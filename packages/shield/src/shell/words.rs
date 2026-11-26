@@ -68,6 +68,20 @@ pub(super) fn literal_words(source: &str, dialect: Dialect) -> Result<Option<Vec
                 word.push(ch);
                 started = true;
             }
+            // A standalone `!=` is a test operand. The equals sign also
+            // inhibits Bash history expansion.
+            (None, '!')
+                if !started
+                    && chars.peek() == Some(&'=')
+                    && chars
+                        .clone()
+                        .nth(1)
+                        .is_none_or(|next| matches!(next, ' ' | '\t')) =>
+            {
+                chars.next();
+                word.push_str("!=");
+                started = true;
+            }
             (Some('"'), '$' | '`')
             | (
                 None,

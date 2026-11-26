@@ -114,6 +114,108 @@ fn optional_script_flag_rule_covers_base_and_forwarded_flag_without_other_suffix
 }
 
 #[test]
+fn trusted_execution_proposal_checks_bounded_node_file_operands() {
+    let (root, context, connection) = fixture();
+    let tools_dir = root.path().join("tools");
+    std::fs::create_dir_all(tools_dir.join("directory.mjs")).unwrap();
+    std::fs::write(tools_dir.join("status.mjs"), "").unwrap();
+    #[cfg(unix)]
+    let outside = assert_fs::TempDir::new().unwrap();
+    #[cfg(unix)]
+    {
+        let script = outside.path().join("outside.mjs");
+        std::fs::write(&script, "").unwrap();
+        std::os::unix::fs::symlink(script, tools_dir.join("escape.mjs")).unwrap();
+    }
+    let grammar = json!({"kind":"options","prefix":[],"flags":[],"values":[],
+        "operands":{"match":{"regex":r"^(?:[.]/)?tools/.+[.]mjs$"},"min":1,"max":1}});
+    let rule = json!({
+        "id":"project-tools","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node",
+            "cwd":{"exact":{"root":"project"}},"arguments":grammar},
+        "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]},
+            "argument_paths":{"grammar":grammar,
+                "operands":{"kind":"file","path":{"within":{"root":"project"},
+                    "match":{"regex":r"^tools/.+[.]mjs$"}}}}},
+        "on_unmet":{"decision":"ask"}
+    });
+    let query = |source| {
+        json!({"input":{"kind":"shell","source":source,
+        "dialect":"bash","original_input":{}},
+        "context":{"cwd":context.project_root,"environment":{}}})
+    };
+    let preview = |candidate: &Value, source| {
+        let mut args = query(source);
+        args["candidate_id"] = candidate.clone();
+        invoke(&context, &connection, "policy_evaluate", args)
+    };
+    let schemas = tools();
+    let schema = &schemas["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "policy_propose")
+        .unwrap()["inputSchema"];
+    let submit = |rule: &Value| {
+        let args = json!({"change":{"kind":"rule_add","rule":rule}});
+        canonic_mcp_kit::schema::validate(schema, &args).unwrap();
+        invoke(&context, &connection, "policy_propose", args)
+    };
+    let documented = submit(&rule);
+    assert_eq!(documented["data"]["status"], "pending", "{documented}");
+    let result = preview(
+        &documented["data"]["after_candidate_id"],
+        "node tools/status.mjs",
+    );
+    assert_eq!(result["data"]["decision"], "allow", "{result}");
+
+    let mut separate_filter = rule;
+    separate_filter["id"] = json!("project-tools-paths");
+    separate_filter["requirements"]["argument_paths"]["grammar"] = json!({"kind":"options","prefix":[],"flags":[],"values":[],"operands":true,
+            "parse":"intermixed","unknown_options":"refuse"});
+    let proposed = submit(&separate_filter);
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    let candidate = &proposed["data"]["after_candidate_id"];
+    for (source, expected) in [
+        ("node tools/status.mjs", "allow"),
+        ("node ./tools/status.mjs", "allow"),
+        ("node tools/missing.mjs", "ask"),
+        ("node tools/directory.mjs", "ask"),
+        ("node tools/status.mjs tools/status.mjs", "ask"),
+        ("node --import tools/status.mjs tools/status.mjs", "ask"),
+        #[cfg(unix)]
+        ("node tools/escape.mjs", "ask"),
+    ] {
+        let result = preview(candidate, source);
+        assert_eq!(result["data"]["decision"], expected, "{source}: {result}");
+    }
+    let result = invoke(
+        &context,
+        &connection,
+        "policy_evaluate",
+        query("node tools/status.mjs"),
+    );
+    assert_eq!(result["data"]["decision"], "ask", "{result}");
+
+    for (field, value) in [
+        ("prefix", json!(["tools/status.mjs"])),
+        ("parse", json!("stop_at_operand")),
+    ] {
+        let mut mismatched = separate_filter.clone();
+        mismatched["requirements"]["argument_paths"]["grammar"][field] = value;
+        let refused = submit(&mismatched);
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("same prefix and option parsing"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
 fn proposed_make_rule_checks_repeated_directory_options_in_order() {
     let (root, context, connection) = fixture();
     let cwd = root.path().join("first/second");

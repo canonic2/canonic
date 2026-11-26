@@ -1721,6 +1721,61 @@ fn native_runtime_status_arguments_keep_ordinary_approval_without_rewrite() {
 }
 
 #[test]
+fn native_docker_image_command_explains_the_unresolved_entrypoint() {
+    let (root, _) = fixture();
+    let reply = call(
+        root.path(),
+        "claude",
+        "docker run -d --rm acme-image acme read",
+    );
+    assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+    let explanation = reason(&reply);
+    assert!(
+        explanation.contains("entrypoint Shield cannot determine"),
+        "{reply}"
+    );
+    assert!(explanation.contains("--entrypoint"), "{reply}");
+}
+
+#[test]
+fn native_docker_image_command_keeps_policy_deny_with_allowing_fallback() {
+    use crate::{
+        cli::public::IntegrationChoice,
+        review::{integrations::AskFallback, operator::integrations},
+    };
+
+    let (root, _) = fixture();
+    integrations::configure_fixture(
+        root.path(),
+        IntegrationChoice::agent("codex"),
+        AskFallback::Allow,
+    );
+    let command = "docker run --rm acme-image git reset --hard";
+    let reply = call(root.path(), "codex", command);
+    assert_eq!(
+        reply["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{reply}"
+    );
+}
+
+#[test]
+fn native_loop_inequality_explains_the_unresolved_quoted_variable() {
+    let (root, _) = fixture();
+    for source in [
+        r#"while [ "$status" != "queued" ]; do acme read; done"#,
+        r#"while test "${status}" != "queued"; do acme read; done"#,
+    ] {
+        let reply = call(root.path(), "claude", source);
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(
+            reason(&reply)
+                .contains("shell variable `$status`, whose value Shield cannot determine"),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
 fn native_rewrite_refusal_history_matches_the_delivered_block() {
     let (root, context) = fixture();
     let source = "pid=$(cat pidfile); kill $pid";
@@ -2842,6 +2897,18 @@ fn web_searches_and_fetches_follow_web_rules() {
     let root = Path::new(&context.project_root);
     let search = json!({"query":"acme express setup","allowed_domains":["docs.example.com"]});
     assert_permitted(&tool(root, "claude", "WebSearch", &search), "claude");
+    for mode in ["standard", "extended"] {
+        let mut search = search.clone();
+        search["mode"] = json!(mode);
+        assert_permitted(&tool(root, "claude", "WebSearch", &search), "claude");
+    }
+    for mode in [json!("unknown"), json!(true), Value::Null] {
+        let mut search = search.clone();
+        search["mode"] = mode;
+        let reply = tool(root, "claude", "WebSearch", &search);
+        assert_eq!(denial_decision(&reply), "deny", "{reply}");
+        assert!(reason(&reply).contains("invalid request"), "{reply}");
+    }
     let docs = json!({"url":"https://docs.example.com/guide","prompt":"Summarize"});
     assert_permitted(&tool(root, "claude", "WebFetch", &docs), "claude");
     let other = json!({"url":"https://other.example.com/","prompt":"Summarize"});
@@ -3106,7 +3173,7 @@ fn unmatched_web_requests_ask_and_codex_uses_its_fallback() {
     .unwrap();
     let context = review::mcp::initialize_fixture(root.path(), &bundle);
     let project = Path::new(&context.project_root);
-    let search = json!({"query":"acme"});
+    let search = json!({"query":"acme","mode":"standard"});
     let value = tool(project, "claude", "WebSearch", &search);
     assert_eq!(
         value["hookSpecificOutput"]["permissionDecision"], "ask",
@@ -5656,7 +5723,11 @@ fn a_denial_of_words_shield_cannot_resolve_asks_for_literal_paths() {
         } else {
             assert!(text.starts_with("Shield: rewrite this request"), "{text}");
             assert!(text.contains("`cat \"$ACME_TARGET\"`"), "{text}");
-            assert!(text.contains("Use literal arguments"), "{text}");
+            assert!(
+                text.contains("uses the shell variable `$ACME_TARGET`"),
+                "{text}"
+            );
+            assert!(text.contains("supply it as a quoted literal"), "{text}");
         }
         assert!(!text.contains("access_path_add"), "{text}");
     }

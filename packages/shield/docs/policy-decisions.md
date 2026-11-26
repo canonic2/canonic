@@ -140,6 +140,21 @@ In a shell request, Shield checks the inner program of `docker exec` and
 `docker compose exec` as well as the outer Docker invocation. The more
 restrictive decision applies to the combined request.
 
+For `docker run` and `docker create`, positional words after the image can be the
+program or arguments to the image's entrypoint. Shield keeps an applicable Deny
+on the possible program and requests review when the entrypoint is unresolved.
+An explicitly empty `--entrypoint` resets the image default, so Shield checks
+the positional program directly.
+
+With the Docker pack's `docker_trusted_exec_contexts` opt-in, an allowed direct
+`docker exec` on an explicitly selected trusted context can proceed in Loose and
+Recommended when only fallback review remains. Explicit Ask and Deny decisions
+still apply to the program and to descendants Shield can analyze, such as commands
+in a literal `sh -c` script or a supported `env` or `sudo` launch. The outer
+Docker invocation and host-side shell operations keep their own decisions. The
+setting covers the selected daemon's
+containers without verifying individual container identities or mounts.
+
 Use a full container ID to preview the running container and its mount table.
 On a Unix host, start with the socket for your local Docker Engine. The default
 socket is `/var/run/docker.sock`. Pass `--socket` for a different local socket.

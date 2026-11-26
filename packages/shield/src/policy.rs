@@ -9,6 +9,7 @@
 //! - `dependencies`: pack dependencies and profiles as ordered levels.
 
 pub(crate) mod dependencies;
+pub(crate) mod docker;
 #[cfg(test)]
 mod historical_tests;
 pub(crate) mod model;
@@ -61,6 +62,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "local-http-requests-v1",
     crate::http_client::local::HOSTNAME_RESOLUTION_CAPABILITY,
     "docker-isolated-bind-v1",
+    docker::TRUSTED_EXEC_CAPABILITY,
     "historical-matchers-v1",
     "historical-normalized-v1",
     "argument-rules-v1",
@@ -441,6 +443,13 @@ struct SelectedPack {
     profile: Profile,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockerRuntime {
+    Unreviewed,
+    Checked,
+    TrustedExec,
+}
+
 impl Evaluation {
     pub(crate) fn allows_trusted_execution(&self) -> bool {
         self.decision == Decision::Allow
@@ -519,23 +528,40 @@ impl Evaluation {
                 .all(|matched| matched.fallback && !matched.precondition)
     }
 
-    pub(crate) fn allows_docker_context_runtime(&self, approved: impl Fn(&str) -> bool) -> bool {
-        self.decision == Decision::Allow
-            && self.matches.iter().any(|matched| {
-                matched.applied
-                    && matched.branch == "met"
-                    && matched.decision == Decision::Allow
-                    && matched.pack_default(&approved)
-                    && matches!(
-                        matched.rule_id.as_str(),
-                        "exec-context"
-                            | "container-exec-context"
-                            | "run-context"
-                            | "container-run-context"
-                            | "create-context"
-                            | "container-create-context"
-                    )
-            })
+    pub(crate) fn docker_runtime(
+        &self,
+        approved: impl Fn(&str) -> bool,
+        trusted: impl Fn(&str) -> bool,
+    ) -> DockerRuntime {
+        let mut runtime = DockerRuntime::Unreviewed;
+        if self.decision != Decision::Allow {
+            return runtime;
+        }
+        for matched in self.matches.iter().filter(|matched| {
+            matched.applied && matched.branch == "met" && matched.decision == Decision::Allow
+        }) {
+            match matched.rule_id.as_str() {
+                "exec-trusted-context" | "container-exec-trusted-context"
+                    if matched.pack_default(&trusted) =>
+                {
+                    return DockerRuntime::TrustedExec;
+                }
+                "exec-trusted-context"
+                | "container-exec-trusted-context"
+                | "exec-context"
+                | "container-exec-context"
+                | "run-context"
+                | "container-run-context"
+                | "create-context"
+                | "container-create-context"
+                    if matched.pack_default(&approved) =>
+                {
+                    runtime = DockerRuntime::Checked;
+                }
+                _ => {}
+            }
+        }
+        runtime
     }
 
     pub(crate) fn stock_fetch_review(&self, approved: impl Fn(&str) -> bool) -> bool {
@@ -549,10 +575,14 @@ impl Evaluation {
             })
     }
 
-    pub(crate) fn allow_container_client_help(&mut self) {
+    pub(crate) fn allow_container_fallback(
+        &mut self,
+        reason: &'static str,
+        yielded_reason: &'static str,
+    ) {
         self.decision = Decision::Allow;
-        self.reason = "checked-docker-client-help";
-        self.yield_matches("container-client-help");
+        self.reason = reason;
+        self.yield_matches(yielded_reason);
         self.requirement_checks.clear();
         self.guidance.clear();
     }

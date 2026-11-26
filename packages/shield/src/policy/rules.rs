@@ -328,17 +328,28 @@ impl Rule {
 
     fn validate_execution_trust(&self) -> Result<(), Error> {
         let arguments = &self.conditions["arguments"];
+        let operands = &arguments["operands"];
         let cwd = &self.conditions["cwd"];
-        let project_file_operands = std::iter::once(&self.conditions)
-            .chain(self.requirements.as_ref())
-            .any(|predicates| {
-                let paths = &predicates["argument_paths"];
-                let operand = &paths["operands"];
-                paths["grammar"] == *arguments
-                    && operand["kind"] == "file"
-                    && (operand["path"]["within"]["root"] == "project"
-                        || operand["path"]["exact"]["root"] == "project")
-            });
+        let bounded_operands = arguments["kind"] == "options" && operands.is_object();
+        let project_file_operands = bounded_operands
+            && std::iter::once(&self.conditions)
+                .chain(self.requirements.as_ref())
+                .any(|predicates| {
+                    let paths = &predicates["argument_paths"];
+                    let operand = &paths["operands"];
+                    operand["kind"] == "file"
+                        && (operand["path"]["within"]["root"] == "project"
+                            || operand["path"]["exact"]["root"] == "project")
+                        && argument_rules::same_operand_layout(arguments, &paths["grammar"])
+                });
+        if bounded_operands
+            && !project_file_operands
+            && agent_outputs::literals(&operands["match"]).is_none()
+        {
+            return Err(Error::Contract(
+                "trust_execution with nonliteral operands requires argument_paths with the same prefix and option parsing, and operands.kind: file with a path inside the project",
+            ));
+        }
         let operation = match arguments["kind"].as_str() {
             Some("exact") => arguments["values"].as_array(),
             Some("sequence")
@@ -350,11 +361,7 @@ impl Rule {
             }
             Some("options")
                 if arguments["unknown_options"] != "skip"
-                    && (arguments["operands"] == false
-                        || arguments["operands"].is_object()
-                            && (agent_outputs::literals(&arguments["operands"]["match"])
-                                .is_some()
-                                || project_file_operands)) =>
+                    && (operands == false || bounded_operands) =>
             {
                 arguments["prefix"].as_array()
             }
@@ -373,8 +380,7 @@ impl Rule {
             .is_some_and(|names| {
                 !names.is_empty() && names.iter().all(|name| !name.is_empty() && name != "--")
             });
-        let scoped_operand =
-            project_file_operands && arguments["operands"]["min"].as_u64().unwrap_or(0) > 0;
+        let scoped_operand = project_file_operands && operands["min"].as_u64().unwrap_or(0) > 0;
         if self.trust_execution != Some(true)
             || self.conditions["domain"] != "argv"
             || !self.decision.allows()
@@ -386,7 +392,7 @@ impl Rule {
                     .iter()
                     .all(|token| agent_outputs::literals(token).is_some())
             })
-            || !(names_operation || scoped_operand && arguments["kind"] == "options")
+            || !(names_operation || scoped_operand)
         {
             return Err(Error::Contract(
                 "trust_execution requires an Allow argv rule with a literal executable, project cwd and bounded operation grammar",

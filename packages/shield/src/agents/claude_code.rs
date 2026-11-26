@@ -410,15 +410,16 @@ fn operation(host: &Value) -> Option<Value> {
                 json!({"kind":"file","action":"read","path":absolute(path, host)?,"recursive":true,"search":search}),
             )
         }
-        // Domain lists only narrow where a search looks; the query is decided.
+        // Domain filters and search mode leave the query subject to web policy.
         "WebSearch" => {
-            if input
-                .keys()
-                .any(|k| !["query", "allowed_domains", "blocked_domains"].contains(&k.as_str()))
-            {
+            if input.iter().any(|(key, value)| match key.as_str() {
+                "query" | "allowed_domains" | "blocked_domains" => false,
+                "mode" => !matches!(value.as_str(), Some("standard" | "extended")),
+                _ => true,
+            }) {
                 return None;
             }
-            let query = text(&host["tool_input"]["query"], 8192)?;
+            let query = text(input.get("query")?, 8192)?;
             Some(json!({"kind":"web","action":"search","query":query,"url":null}))
         }
         "WebFetch" => {

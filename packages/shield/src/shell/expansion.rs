@@ -4,6 +4,21 @@ use super::{Dialect, Error, State, structure::Word};
 
 pub(super) const DEFAULT_IFS: &str = " \t\n";
 
+/// Name a simple quoted variable when it is the only unresolved word.
+pub(super) fn unresolved_quoted_variable(words: &[Word]) -> Option<&str> {
+    let mut unresolved = words.iter().filter(|word| word.literal.is_none());
+    let word = unresolved.next()?;
+    if unresolved.next().is_some() {
+        return None;
+    }
+    let reference = word.raw.strip_prefix("\"$")?.strip_suffix('"')?;
+    let name = reference
+        .strip_prefix('{')
+        .and_then(|name| name.strip_suffix('}'))
+        .unwrap_or(reference);
+    (name.len() <= 128 && super::words::identifier(name)).then_some(name)
+}
+
 /// Suggest literal quoting when a grep filter is the only unresolved argument.
 pub(super) fn quoted_grep_glob(words: &[Word]) -> Option<String> {
     let (command, arguments) = words.split_first()?;

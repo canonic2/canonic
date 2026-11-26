@@ -594,7 +594,11 @@ file using this field declares `trust-execution-v1`.
 
 Use literal arguments or finite choices for fixed tokens. An options grammar can
 also accept a bounded list of file operands when an `argument_paths` check
-requires each one to be an existing regular file in the project.
+requires each one to be an existing regular file in the project. Declare
+`kind: file` on the path operand selection. Use the same prefix and option
+parsing in both grammars. At the top level, omitting a parser setting is
+equivalent to supplying its default. The path grammar can use `operands: true`
+when the rule's argument grammar already sets the operand selector and count.
 
 This rule trusts one project test operation. The same rule can cover multiple
 test files when its [argument and path checks](#check-paths-in-command-arguments)
@@ -610,6 +614,54 @@ conditions:
   cwd: {exact: {root: project}}
   arguments: {kind: exact, values: [-I, -m, unittest]}
 ```
+
+For a folder of project scripts, match one operand and check that it resolves
+to an existing regular file inside the trusted folder. This custom rule covers
+`node tools/status.mjs` and `node ./tools/nested/check.cjs` from the project root.
+It requires an observed empty or unset `NODE_OPTIONS` so the invocation cannot
+preload additional code through that variable.
+
+```yaml
+id: project-tools
+decision: allow
+trust_execution: true
+conditions:
+  domain: argv
+  executable: node
+  cwd: {exact: {root: project}}
+  arguments:
+    kind: options
+    prefix: []
+    flags: []
+    values: []
+    operands: {match: {regex: '^(?:[.]/)?tools/.+[.](?:js|cjs|mjs)$'}, min: 1, max: 1}
+requirements:
+  environment: {unset_or_empty: [NODE_OPTIONS]}
+  argument_paths:
+    grammar:
+      kind: options
+      prefix: []
+      flags: []
+      values: []
+      operands: {match: {regex: '^(?:[.]/)?tools/.+[.](?:js|cjs|mjs)$'}, min: 1, max: 1}
+    operands:
+      kind: file
+      path:
+        within: {root: project}
+        match: {regex: '^tools/.+[.](?:js|cjs|mjs)$'}
+on_unmet: {decision: ask}
+```
+
+To update an existing project rule, run `shield rule edit RULE_ID` and provide
+the complete rule as JSON with the existing ID. Shield shows the change for
+confirmation. For a YAML policy document, declare `structured-rules-v1`,
+`argument-rules-v1`, `argument-paths-v1`, `argument-path-file-kind-v1`,
+`location-v1`, `regex-v1`, `requirements-v1`, `environment-unset-or-empty-v1`,
+and `trust-execution-v1`.
+
+When this rule applies, its Allow takes precedence over a generic pack Ask and
+covers the interpreter's code execution. A missing file, a link that resolves
+outside `tools/`, or unavailable environment evidence still requires review.
 
 Shield still checks the full shell request. Redirections, wrappers, substitutions
 and chained commands keep their usual review. For Codex access outside its

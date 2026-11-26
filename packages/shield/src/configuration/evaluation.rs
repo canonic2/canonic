@@ -2,7 +2,9 @@
 
 use super::{Effective, Snapshot, compose};
 use crate::policy::rules::directories::{self, DirectoryOption};
-use crate::policy::{self, CustomRules, Decision, Error, Pack, Profile, Request, Scope};
+use crate::policy::{
+    self, CustomRules, Decision, DockerRuntime, Error, Pack, Profile, Request, Scope,
+};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -77,11 +79,17 @@ impl CandidateEvaluation {
         self.evaluation.fallback_only_ask()
     }
 
-    pub(crate) fn allows_docker_context_runtime(&self) -> bool {
-        self.evaluation.allows_docker_context_runtime(|source| {
-            self.effective
-                .has_pack_artifact(source, &[super::composition::DOCKER_RUNTIME])
-        })
+    pub(crate) fn docker_runtime(&self) -> DockerRuntime {
+        self.evaluation.docker_runtime(
+            |source| {
+                self.effective
+                    .has_pack_artifact(source, &policy::docker::CHECKED_RUNTIME_ARTIFACTS)
+            },
+            |source| {
+                self.effective
+                    .has_pack_artifact(source, &[policy::docker::TRUSTED_EXEC_ARTIFACT])
+            },
+        )
     }
 
     pub(crate) fn stock_fetch_review(&self) -> bool {
@@ -91,8 +99,13 @@ impl CandidateEvaluation {
         })
     }
 
-    pub(crate) fn allow_container_client_help(&mut self) {
-        self.evaluation.allow_container_client_help();
+    pub(crate) fn allow_container_fallback(
+        &mut self,
+        reason: &'static str,
+        yielded_reason: &'static str,
+    ) {
+        self.evaluation
+            .allow_container_fallback(reason, yielded_reason);
         self.decision = Decision::Allow;
     }
 

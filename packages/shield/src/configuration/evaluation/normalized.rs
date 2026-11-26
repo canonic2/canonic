@@ -7,7 +7,7 @@ use crate::{
             normalized::Input,
         },
     },
-    shell::{Coverage, Operation, PolicyRequest, Report},
+    shell::{ArgumentRewrite, Coverage, Operation, PolicyRequest, Report},
 };
 use serde::Serialize;
 
@@ -293,19 +293,27 @@ fn reason(
     Some(match operation.coverage {
         C::Partial if operation.interpreter_needs_review() => (3, "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(), vec!["Use the complete shell request for one-time approval or an exact-request rule.".into(), "For recurring trusted code, use the pack's execution setting if available or review a bounded Allow rule with trust_execution.".into()]),
         _ if authored && !denied && operation.coverage != C::LiteralArgv => return None,
+        C::IndirectExecution if operation.has_unresolved_docker_entrypoint() => (
+            0,
+            "uses an image whose entrypoint Shield cannot determine from the request".into(),
+            vec!["If the intended executable is known and the container will behave the same, specify it with Docker's --entrypoint option.".into()],
+        ),
         C::IndirectExecution => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
         C::Partial if launcher.is_some() && unwrapped(operation,operations) => (2,format!("runs its command through `{}`, so the user decides",launcher.unwrap_or_default()),vec![]),
         C::Partial if launcher.is_some() => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
         C::ShellAssignment => rewrite("sets a shell variable that later commands may inherit","Write the value directly in each command instead of assigning a variable."),
         C::LoopExecutionSetting => rewrite("changes executable lookup through the loop's PATH binding","Use a loop variable that does not change executable lookup."),
         C::Opaque | C::OpaqueExpression | C::OpaqueArguments | C::PossibleExpansionMutation | C::PossibleBraceExpansion | C::FunctionCall | C::ControlTransfer => {
-            if let Some(quoted) = operation.quoted_grep_glob() {
-                rewrite(
+            match operation.argument_rewrite() {
+                Some(ArgumentRewrite::QuoteGrepGlob(quoted)) => rewrite(
                     "has an unquoted grep wildcard that the shell may expand before grep sees it",
                     &format!("Use `{quoted}` to pass the wildcard literally to grep, then retry."),
-                )
-            } else {
-                rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions.")
+                ),
+                Some(ArgumentRewrite::ResolveVariable(name)) => rewrite(
+                    &format!("uses the shell variable `${name}`, whose value Shield cannot determine before it runs"),
+                    "If the value is known before the command runs, supply it as a quoted literal.",
+                ),
+                None => rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions."),
             }
         }
         C::Partial => (2,"runs a program whose effects Shield cannot inspect, so the user decides".into(),vec![]),

@@ -56,6 +56,8 @@ pub struct Hints {
     pub request: Request,
 }
 
+pub(crate) const DOCKER_IMAGE_COMMAND: &str = "image-command";
+
 /// Retained indirect code with declared uncertainty; never a host launch request.
 #[derive(Debug, Serialize)]
 pub struct NestedExecution {
@@ -63,7 +65,7 @@ pub struct NestedExecution {
     pub kind: &'static str,
     /// Shell source when explicitly supplied as an executable shell alias.
     pub source: Option<String>,
-    /// Literal program and arguments in a different runtime namespace.
+    /// Literal words for the other runtime. Image command words need not name a program.
     pub argv: Vec<String>,
     /// Index in the original argv supplying this evidence.
     pub argument_index: usize,

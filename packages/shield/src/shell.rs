@@ -24,14 +24,14 @@ mod wrappers;
 use crate::{
     configuration::{CandidateEvaluation, Evaluator},
     policy::{
-        Decision, Error, Request,
+        Decision, DockerRuntime, Error, Request,
         resolution::normalized::{Context, Input},
     },
 };
 pub(crate) use history::redact_http_history;
 #[cfg(test)]
 use report::ReportCoverage;
-pub(crate) use report::{Coverage, Operation, PolicyRequest, Report, SourceUnit};
+pub(crate) use report::{ArgumentRewrite, Coverage, Operation, PolicyRequest, Report, SourceUnit};
 
 /// Programs whose arguments are another command line that argv policy alone
 /// does not unwrap.
@@ -42,6 +42,7 @@ pub(crate) const LAUNCHERS: [&str; 12] = [
 
 /// One evaluated invocation and the normalized request it was decided as, if any.
 type Evaluated = (CandidateEvaluation, Option<PolicyRequest>);
+const TRUSTED_DOCKER_EXEC: &str = "trusted-docker-exec";
 struct HttpDecision {
     evaluated: Evaluated,
     can_replace_container_review: bool,
@@ -220,6 +221,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         working_files,
         direct_node,
         direct_execution,
+        trusted_container_script: false,
         checkpoint,
         context,
         directories: crate::location::directory::Directories::new(),
@@ -354,6 +356,7 @@ struct Analysis<'a> {
     working_files: Option<&'a crate::location::WorkingFiles>,
     direct_node: Option<structure::Span>,
     direct_execution: Option<structure::Span>,
+    trusted_container_script: bool,
     checkpoint: &'a dyn Fn() -> Result<(), Error>,
     context: Request,
     directories: crate::location::directory::Directories,
@@ -951,7 +954,12 @@ impl Analysis<'_> {
                         context: ReportFacts::cwd(!state.cwd_unknown)
                             .environment(!state.environment_unknown)
                             .arguments(false),
-                        quoted_grep_glob: expansion::quoted_grep_glob(words),
+                        rewrite: expansion::quoted_grep_glob(words)
+                            .map(ArgumentRewrite::QuoteGrepGlob)
+                            .or_else(|| {
+                                expansion::unresolved_quoted_variable(words)
+                                    .map(|name| ArgumentRewrite::ResolveVariable(name.to_owned()))
+                            }),
                     }),
                 },
             )
@@ -1034,7 +1042,7 @@ impl Analysis<'_> {
                     .last()
                     .is_some_and(|target| matches!(target.as_str(), "." | "./")));
         let directory_change = words[0] == "cd" && !same_directory;
-        let target_directory = if directory_change {
+        let target_directory = if directory_change && !self.trusted_container_script {
             cwd::resolve(
                 words,
                 state,
@@ -1193,6 +1201,9 @@ impl Analysis<'_> {
     }
 
     fn contextual_evaluation(&self, request: &Request, state: &State) -> Result<Evaluated, Error> {
+        if self.trusted_container_script {
+            return self.container_evaluation(request, true);
+        }
         let changed = (state.filesystem_unknown || state.environment_unknown).then(|| {
             let mut scope = self.working_files.cloned().unwrap_or_default();
             scope.filesystem_unknown |= state.filesystem_unknown;
@@ -1479,7 +1490,7 @@ impl Analysis<'_> {
         };
         let stock_review = approved_runtime && argv.stock_fetch_review();
         if stock_review && crate::http_client::help(&request.executable, &request.arguments) {
-            argv.allow_container_client_help();
+            argv.allow_container_fallback("checked-docker-client-help", "container-client-help");
             return Ok((argv, None));
         }
         let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
@@ -1489,7 +1500,12 @@ impl Analysis<'_> {
                 web.retain_container_fetch_review(argv);
                 return Ok((web, input));
             }
-            if web.decision > argv.decision && !web.unmatched_ask() {
+            if !web.unmatched_ask()
+                && (web.decision > argv.decision
+                    || (web.decision == Decision::Ask
+                        && !web.fallback_only_ask()
+                        && argv.fallback_only_ask()))
+            {
                 return Ok((web, input));
             }
         }
@@ -1661,28 +1677,29 @@ impl Analysis<'_> {
         let mut decision = Decision::Allow;
         for nested in effects.into_iter().flat_map(|effects| &effects.nested) {
             self.complete = false;
-            let mut launch = state.clone();
-            launch.brace_expansion = None;
-            launch.cwd_unknown = true;
-            launch.environment_unknown = true;
-            launch.functions.clear();
-            launch.defined_functions.clear();
-            launch.locals.clear();
-            launch.variables.clear();
-            launch.positionals = None;
-            launch.arg0 = None;
             // These forms identify the actual program. Shell source, launchers,
             // image entrypoint arguments and `git for-each-repo` require review.
             let container_program = matches!(nested.kind, "container-exec" | "container-command");
             let explicit =
                 container_program || matches!(nested.kind, "git-bisect-run" | "git-command-alias");
-            let launcher = nested.argv.first().is_some_and(|program| {
-                let name = program.rsplit('/').next().unwrap_or(program);
-                name == "sudo" || LAUNCHERS.contains(&name)
-            });
-            let indirect =
-                !explicit || nested.source.is_some() || nested.argv.is_empty() || launcher;
-            if indirect {
+            let image_command = nested.kind == crate::effects::DOCKER_IMAGE_COMMAND;
+            let indirect_program = nested.source.is_some()
+                || nested.argv.first().is_none_or(|program| {
+                    let name = program.rsplit('/').next().unwrap_or(program);
+                    name == "sudo" || LAUNCHERS.contains(&name)
+                });
+            let indirect = !explicit || indirect_program;
+            let runtime = if container_program && !nested.argv.is_empty() {
+                outer_evaluation.map_or(
+                    DockerRuntime::Unreviewed,
+                    CandidateEvaluation::docker_runtime,
+                )
+            } else {
+                DockerRuntime::Unreviewed
+            };
+            let trusted_exec =
+                nested.kind == "container-exec" && runtime == DockerRuntime::TrustedExec;
+            if indirect && !trusted_exec {
                 self.record(
                     Operation::new(
                         Coverage::IndirectExecution,
@@ -1695,6 +1712,16 @@ impl Analysis<'_> {
                 )?;
                 decision = decision.max(Decision::Ask);
             }
+            let mut launch = state.clone();
+            launch.brace_expansion = None;
+            launch.cwd_unknown = true;
+            launch.environment_unknown = true;
+            launch.functions.clear();
+            launch.defined_functions.clear();
+            launch.locals.clear();
+            launch.variables.clear();
+            launch.positionals = None;
+            launch.arg0 = None;
             if let Some(source) = &nested.source {
                 if !source.trim().is_empty() {
                     if nested.kind == "git-shell-alias" {
@@ -1714,8 +1741,8 @@ impl Analysis<'_> {
                     span,
                     &launch,
                     depth,
-                    container_program && !indirect,
-                    outer_evaluation,
+                    (container_program || image_command) && !indirect_program,
+                    runtime,
                 )?);
             }
         }
@@ -1729,7 +1756,7 @@ impl Analysis<'_> {
         launch: &State,
         depth: usize,
         direct_container: bool,
-        outer_evaluation: Option<&CandidateEvaluation>,
+        runtime: DockerRuntime,
     ) -> Result<Decision, Error> {
         let Some((executable, arguments)) = nested.argv.split_first() else {
             return Ok(Decision::Allow);
@@ -1740,9 +1767,9 @@ impl Analysis<'_> {
             ..self.context.clone()
         };
         let direct_container = direct_container && !opaque_executable(executable);
-        let approved_runtime = direct_container
-            && outer_evaluation.is_some_and(CandidateEvaluation::allows_docker_context_runtime);
-        let (evaluation, policy_request) = if direct_container {
+        let approved_runtime = direct_container && runtime != DockerRuntime::Unreviewed;
+        let trusted_exec = nested.kind == "container-exec" && runtime == DockerRuntime::TrustedExec;
+        let (mut evaluation, policy_request) = if direct_container {
             self.container_evaluation(&request, approved_runtime)?
         } else {
             (
@@ -1751,6 +1778,9 @@ impl Analysis<'_> {
                 None,
             )
         };
+        if trusted_exec && evaluation.fallback_only_ask() {
+            evaluation.allow_container_fallback(TRUSTED_DOCKER_EXEC, TRUSTED_DOCKER_EXEC);
+        }
         budget::measure(
             &evaluation,
             budget::MAX_EVIDENCE_BYTES.saturating_sub(self.evidence_bytes),
@@ -1758,6 +1788,7 @@ impl Analysis<'_> {
         )?;
         let effects = crate::effects::classify(&request).map(Rc::new);
         let decision = evaluation.decision;
+        let trusted_allow = trusted_exec && decision == Decision::Allow;
         self.record(
             Operation::new(
                 Coverage::Partial,
@@ -1767,7 +1798,9 @@ impl Analysis<'_> {
                     evaluation: Box::new(evaluation),
                     detail: Box::new(Invocation::Foreign {
                         effects: effects.clone(),
-                        evaluation_model: if approved_runtime {
+                        evaluation_model: if trusted_allow {
+                            TRUSTED_DOCKER_EXEC
+                        } else if approved_runtime {
                             "checked-docker-context"
                         } else {
                             "cwd-independent-restriction-bound"
@@ -1781,7 +1814,52 @@ impl Analysis<'_> {
             )
             .at(span),
         )?;
-        let indirect = self.tool_nested(effects.as_deref(), span, launch, depth + 1, None)?;
+        if trusted_allow {
+            return self.trusted_container_descendants(
+                nested,
+                effects.as_deref(),
+                span,
+                launch,
+                depth,
+            );
+        }
+        let children = self.foreign_children(nested, effects.as_deref(), span, launch, depth)?;
+        Ok(decision.max(children))
+    }
+
+    fn foreign_children(
+        &mut self,
+        nested: &crate::effects::NestedExecution,
+        effects: Option<&crate::effects::Hints>,
+        span: structure::Span,
+        launch: &State,
+        depth: usize,
+    ) -> Result<Decision, Error> {
+        let indirect = self.tool_nested(effects, span, launch, depth + 1, None)?;
+        if nested.namespace == "container"
+            && let Some(offset) = wrappers::literal_launcher_offset(&nested.argv)
+        {
+            let child = crate::effects::NestedExecution {
+                kind: "container-launcher-child",
+                source: None,
+                argv: nested.argv[offset..].to_vec(),
+                argument_index: nested.argument_index + offset,
+                namespace: nested.namespace,
+            };
+            let runtime = if self.trusted_container_script {
+                DockerRuntime::Checked
+            } else {
+                DockerRuntime::Unreviewed
+            };
+            return Ok(indirect.max(self.foreign_argv(
+                &child,
+                span,
+                launch,
+                depth + 1,
+                true,
+                runtime,
+            )?));
+        }
         let script = self.shell_script(
             &nested.argv,
             span,
@@ -1789,7 +1867,32 @@ impl Analysis<'_> {
             depth + 1,
             "container-shell-script",
         )?;
-        Ok(decision.max(indirect).max(script))
+        Ok(indirect.max(script))
+    }
+
+    fn trusted_container_descendants(
+        &mut self,
+        nested: &crate::effects::NestedExecution,
+        effects: Option<&crate::effects::Hints>,
+        span: structure::Span,
+        launch: &State,
+        depth: usize,
+    ) -> Result<Decision, Error> {
+        let first = self.operations.len();
+        let previous = std::mem::replace(&mut self.trusted_container_script, true);
+        let result = self.foreign_children(nested, effects, span, launch, depth);
+        self.trusted_container_script = previous;
+        let ordinary = result?;
+        if ordinary == Decision::Deny {
+            return Ok(ordinary);
+        }
+        // Trust supplies the review for unknown effects. Preserve explicit
+        // policy decisions and all denials found in the inspected descendants.
+        Ok(self.operations[first..]
+            .iter_mut()
+            .map(Operation::trusted_container_decision)
+            .max()
+            .unwrap_or(Decision::Allow))
     }
 
     fn wrapper(

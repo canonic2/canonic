@@ -277,6 +277,97 @@ fn trusted_execution_uses_pack_arguments_paths_and_environment() {
 }
 
 #[test]
+fn trusted_execution_project_scripts_override_a_generic_pack_ask() {
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let project = temporary.path().join("project");
+    let tools = project.join("tools");
+    std::fs::create_dir_all(tools.join("nested")).unwrap();
+    std::fs::create_dir(tools.join("directory.mjs")).unwrap();
+    for file in ["tools/status.mjs", "tools/nested/check.cjs", "outside.js"] {
+        std::fs::write(project.join(file), "").unwrap();
+    }
+    let outside = temporary.path().join("external.mjs");
+    std::fs::write(&outside, "").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../outside.js", tools.join("escape.js")).unwrap();
+
+    let grammar = json!({"kind":"options","prefix":[],"flags":[],"values":[],
+        "operands":{"match":{"regex":r"^(?:[.]/)?tools/.+[.](?:js|cjs|mjs)$"},"min":1,"max":1}});
+    let ask = json!({"id":"review-node","decision":"ask","conditions":{
+        "domain":"argv","executable":"node","arguments":{"kind":"any"}}});
+    let mut custom = json!({"id":"project-tools","decision":"allow","conditions":{
+        "domain":"argv","executable":"node","cwd":{"exact":{"root":"project"}},
+        "arguments":grammar},
+        "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]},
+            "argument_paths":{"grammar":grammar,
+                "operands":{"kind":"file","path":{"within":{"root":"project"},
+                    "match":{"regex":r"^tools/.+[.](?:js|cjs|mjs)$"}}}}},
+        "on_unmet":{"decision":"ask"}});
+    let cwd = project.to_str().unwrap();
+    let empty = BTreeMap::new();
+    let evaluate = |engine: &Evaluator, source: &str, environment| {
+        analyze_controlled(
+            source,
+            Dialect::Bash,
+            cwd,
+            environment,
+            cwd,
+            engine,
+            &|| Ok(()),
+        )
+        .unwrap()
+    };
+    let source = "node tools/status.mjs";
+    let pack_only = pack(&ask, true, "recommended", &json!({}), None);
+    let ordinary = pack(&ask, true, "recommended", &json!({}), Some(custom.clone()));
+    assert_eq!(
+        evaluate(&pack_only, source, Some(&empty))["decision"],
+        "ask"
+    );
+    assert_eq!(evaluate(&ordinary, source, Some(&empty))["decision"], "ask");
+
+    custom["trust_execution"] = json!(true);
+    let trusted = pack(&ask, true, "recommended", &json!({}), Some(custom));
+    for command in [source, "node ./tools/nested/check.cjs"] {
+        let report = evaluate(&trusted, command, Some(&empty));
+        assert_eq!(report["decision"], "allow", "{command}: {report}");
+    }
+    let outside = format!("node '{}'", outside.display());
+    for command in [
+        outside.as_str(),
+        "node tools/../outside.js",
+        "node tools/missing.mjs",
+        "node tools/directory.mjs",
+        "node --import tools/status.mjs tools/status.mjs",
+        "node tools/status.mjs extra",
+        "node tools/status.mjs > output.txt",
+        "node $(printf tools/status.mjs)",
+        "NODE_OPTIONS= node tools/status.mjs",
+        "env node tools/status.mjs",
+        "node tools/status.mjs && node --version",
+        #[cfg(unix)]
+        "node tools/escape.js",
+    ] {
+        let report = evaluate(&trusted, command, Some(&empty));
+        assert_eq!(report["decision"], "ask", "{command}: {report}");
+    }
+    let preload = BTreeMap::from([("NODE_OPTIONS".into(), "--require=outside.js".into())]);
+    assert_eq!(
+        evaluate(&trusted, source, Some(&preload))["decision"],
+        "ask"
+    );
+    assert_eq!(evaluate(&trusted, source, None)["decision"], "ask");
+
+    #[cfg(unix)]
+    {
+        std::fs::rename(&tools, project.join("moved-tools")).unwrap();
+        std::os::unix::fs::symlink(temporary.path(), &tools).unwrap();
+        let report = evaluate(&trusted, "node tools/external.mjs", Some(&empty));
+        assert_eq!(report["decision"], "ask", "{report}");
+    }
+}
+
+#[test]
 fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes() {
     let project = assert_fs::TempDir::new().unwrap();
     let cwd = project.path().to_str().unwrap();

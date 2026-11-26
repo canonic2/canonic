@@ -1,5 +1,5 @@
 //! Docker command, runtime and management-effect recognition.
-use super::{Effect, Hints, NestedExecution, arguments};
+use super::{DOCKER_IMAGE_COMMAND, Effect, Hints, NestedExecution, arguments};
 use std::collections::BTreeSet;
 
 pub(super) fn classify(hints: &mut Hints) {
@@ -334,6 +334,7 @@ fn docker_runtime(hints: &mut Hints, start: usize, exec: bool) {
         &args[start..],
         &[
             "--name",
+            "--detach-keys",
             "--mount",
             "--volume",
             "-v",
@@ -389,10 +390,10 @@ fn docker_runtime(hints: &mut Hints, start: usize, exec: bool) {
         .iter()
         .rev()
         .find(|option| option.name == "--entrypoint")
-        .and_then(|option| option.value.as_deref())
-        .filter(|value| !value.is_empty());
+        .and_then(|option| option.value.as_deref());
     let mut program = entrypoint
         .into_iter()
+        .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
     program.extend_from_slice(&args[operand + 1..]);
@@ -409,7 +410,7 @@ fn docker_runtime(hints: &mut Hints, start: usize, exec: bool) {
             } else if entrypoint.is_some() {
                 "container-command"
             } else {
-                "image-command"
+                DOCKER_IMAGE_COMMAND
             },
             source: None,
             argv: program,

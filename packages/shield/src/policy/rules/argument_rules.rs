@@ -127,6 +127,37 @@ fn validate_options(value: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+/// Operand selectors and counts filter the result without changing which words
+/// are parsed as operands. The path check may use its own operand filter.
+pub(super) fn same_operand_layout(left: &Value, right: &Value) -> bool {
+    if left["kind"] != "options" || right["kind"] != "options" {
+        return false;
+    }
+    let (Some(left), Some(right)) = (left.as_object(), right.as_object()) else {
+        return false;
+    };
+    left.keys().chain(right.keys()).all(|key| {
+        let name = key.as_str();
+        let (left_value, right_value) = (left.get(key), right.get(key));
+        if name == "operands" || left_value == right_value {
+            return true;
+        }
+        let ((Some(value), None) | (None, Some(value))) = (left_value, right_value) else {
+            return false;
+        };
+        match name {
+            "parse" => value == "intermixed",
+            "unknown_options" => value == "refuse",
+            "short_clusters" | "long_equals" | "short_attached" => value == true,
+            "long_abbreviations" => value == false,
+            "optional_values" | "require_all" | "require_any" | "forbid" => {
+                value.as_array().is_some_and(Vec::is_empty)
+            }
+            _ => false,
+        }
+    })
+}
+
 fn leading(value: &Value) -> Result<Option<BTreeMap<String, Spec>>, Error> {
     value
         .get("leading")

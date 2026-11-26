@@ -5,9 +5,6 @@ use crate::policy::{self, Error, Profile, Scope};
 use serde::{Deserialize, Serialize};
 
 // SHA-256s of reviewed release artifacts from the Canonic registry catalog.
-// Rule names alone do not identify the implementations this behavior depends on.
-pub(super) const DOCKER_RUNTIME: &str =
-    "62e6739e83df2cfcdbca8fc353e1efee75ff72b339b92787964d627ae8a2a230";
 pub(super) const CONTAINER_BASELINES: [&str; 2] = [
     "f59a663e1bd6e3670148dea221bfa5128e73bfaa1084a1af8d6d9b1a96c04615", // 0.16.0
     "d87872dff6ceab06a2c08b947c141a028b9aa7e34fecce5a64ad30d1935aec64", // 0.17.0

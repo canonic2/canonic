@@ -392,6 +392,9 @@ impl Operation {
     pub(crate) fn private_input(&self) -> bool {
         self.private_input
     }
+    pub(crate) fn has_unresolved_docker_entrypoint(&self) -> bool {
+        matches!(&self.data, Data::Indirect { nested } if nested.kind == effects::DOCKER_IMAGE_COMMAND)
+    }
     pub(crate) fn request(&self) -> Option<&Request> {
         match &self.data {
             Data::Invocation { request, .. } => Some(request),
@@ -404,19 +407,36 @@ impl Operation {
             _ => None,
         }
     }
+    pub(super) fn trusted_container_decision(&mut self) -> Decision {
+        if self.decision != Decision::Ask {
+            return self.decision;
+        }
+        if let Data::Invocation { evaluation, .. } | Data::File { evaluation, .. } = &mut self.data
+        {
+            if evaluation.decision == Decision::Ask && !evaluation.fallback_only_ask() {
+                return Decision::Ask;
+            }
+            if evaluation.fallback_only_ask() {
+                evaluation.allow_container_fallback(
+                    super::TRUSTED_DOCKER_EXEC,
+                    super::TRUSTED_DOCKER_EXEC,
+                );
+            }
+        }
+        self.decision = Decision::Allow;
+        self.decision
+    }
     pub(crate) fn interpreter_needs_review(&self) -> bool {
         matches!(&self.data, Data::Invocation { detail, .. } if matches!(
             detail.as_ref(),
             Invocation::Literal { interpreter_needs_review: true, .. }
         ))
     }
-    pub(crate) fn quoted_grep_glob(&self) -> Option<&str> {
+    pub(crate) fn argument_rewrite(&self) -> Option<&ArgumentRewrite> {
         if let Data::Invocation { detail, .. } = &self.data
-            && let Invocation::Bound {
-                quoted_grep_glob, ..
-            } = detail.as_ref()
+            && let Invocation::Bound { rewrite, .. } = detail.as_ref()
         {
-            return quoted_grep_glob.as_deref();
+            return rewrite.as_ref();
         }
         None
     }
@@ -477,6 +497,11 @@ pub(super) enum Data {
     },
     Empty {},
 }
+pub(crate) enum ArgumentRewrite {
+    QuoteGrepGlob(String),
+    ResolveVariable(String),
+}
+
 pub(super) enum Invocation {
     Literal {
         interpreter_needs_review: bool,
@@ -490,7 +515,7 @@ pub(super) enum Invocation {
     Bound {
         evaluation_model: &'static str,
         context: Facts,
-        quoted_grep_glob: Option<String>,
+        rewrite: Option<ArgumentRewrite>,
     },
     Kill {
         targets: Vec<provenance::Job>,

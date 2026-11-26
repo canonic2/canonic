@@ -278,6 +278,9 @@ impl PackDocument {
         if features.variables {
             extra.insert("variables-v1".to_owned());
         }
+        if let Some(capability) = super::docker::required_capability(self) {
+            extra.insert(capability.to_owned());
+        }
         if self
             .variables
             .values()

@@ -750,6 +750,7 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
         working_files: None,
         direct_node: None,
         direct_execution: None,
+        trusted_container_script: false,
         checkpoint: &|| Ok(()),
         context: request.clone(),
         directories: crate::location::directory::Directories::new(),
@@ -1072,6 +1073,43 @@ fn standalone_test_brackets_are_literal_without_admitting_pathname_patterns() {
             );
         }
         assert_eq!(preview("[ -f AGENTS.md ]; acme write")["decision"], "deny");
+    }
+}
+
+#[test]
+fn standalone_test_inequality_is_literal_inside_loops() {
+    for dialect in [Dialect::Posix, Dialect::Bash] {
+        let evaluator = evaluator();
+        for (condition, executable, arguments) in [
+            (
+                r#"[ "pending" != "queued" ]"#,
+                "[",
+                json!(["pending", "!=", "queued", "]"]),
+            ),
+            (
+                r#"test "pending" != "queued""#,
+                "test",
+                json!(["pending", "!=", "queued"]),
+            ),
+        ] {
+            let source = format!("while {condition}; do acme write; done");
+            let report = analyze(&source, dialect, "/acme", "/acme", &evaluator).unwrap();
+            let test = report["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|operation| operation["request"]["executable"] == executable)
+                .unwrap();
+            assert_eq!(test["coverage"], "literal-argv", "{report}");
+            assert_eq!(test["request"]["arguments"], arguments, "{report}");
+            assert_eq!(report["decision"], "deny", "{report}");
+        }
+        for source in ["acme !!", "acme !other", "acme !=other", "acme x!="] {
+            assert!(
+                literal_words(source, dialect).unwrap().is_none(),
+                "{source}"
+            );
+        }
     }
 }
 
@@ -4431,8 +4469,7 @@ fn indirect_tool_execution_retains_only_guaranteed_project_restrictions() {
     }
 }
 
-#[test]
-fn explicit_container_programs_take_their_own_policy_decision() {
+fn nested_program_policy_fixture() -> Evaluator {
     use crate::{configuration::Candidate, policy::Scope};
     let candidate =
         Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.json\n").unwrap();
@@ -4454,11 +4491,16 @@ fn explicit_container_programs_take_their_own_policy_decision() {
     ])
     .unwrap()
     .to_string();
-    let evaluator = Evaluator::new(vec![(
+    Evaluator::new(vec![(
         Scope::Project,
         candidate.capture(&[], Some(&rules)).unwrap(),
     )])
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn explicit_container_programs_take_their_own_policy_decision() {
+    let evaluator = nested_program_policy_fixture();
     let indirect = |result: &serde_json::Value| {
         result["operations"]
             .as_array()
@@ -4495,11 +4537,34 @@ fn explicit_container_programs_take_their_own_policy_decision() {
             "ask",
             false,
         ),
-        // The image's own entrypoint receives these words.
+        // The image may launch the positional command or pass it to its own entrypoint.
         ("docker run acme-image acme read", "ask", true),
+        ("docker run -d --rm acme-image acme blocked", "deny", true),
+        ("docker create acme-image acme blocked", "deny", true),
+        ("docker run acme-image sh -c 'acme blocked'", "deny", true),
+        (
+            "docker run --entrypoint= acme-image acme read",
+            "allow",
+            false,
+        ),
+        (
+            "docker run --entrypoint '' acme-image acme blocked",
+            "deny",
+            false,
+        ),
         (
             "docker run --entrypoint=acme acme-image read",
             "allow",
+            false,
+        ),
+        (
+            "docker run --entrypoint=acme acme-image blocked",
+            "deny",
+            false,
+        ),
+        (
+            "docker run --entrypoint=sh acme-image -c 'acme blocked'",
+            "deny",
             false,
         ),
         ("git bisect run acme read", "allow", false),
@@ -4594,6 +4659,8 @@ fn same_named_docker_pack_cannot_apply_container_defaults() {
         &json!([
             {"id":"exec-context","decision":{"loose":"allow","recommended":"allow","strict":"ask"},
              "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","exec","app"]}}},
+            {"id":"exec-trusted-context","decision":"allow",
+             "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","exec","app"]}}},
             {"id":"run-context","decision":{"loose":"allow","recommended":"allow","strict":"ask"},
              "conditions":{"domain":"argv","executable":"docker","arguments":{"kind":"prefix","values":["--context","acme","run","--rm","--entrypoint","wget"]}}},
             {"id":"host-review","decision":"ask",
@@ -4620,6 +4687,7 @@ fn same_named_docker_pack_cannot_apply_container_defaults() {
     )])
     .unwrap();
     for (source, expected) in [
+        ("docker --context acme exec app acme-inspect", "ask"),
         ("docker --context acme exec app ls /bin /usr/bin", "deny"),
         (
             "docker --context acme exec app curl http://localhost:3200/ready",

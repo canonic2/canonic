@@ -185,7 +185,6 @@ fn zsh_only_command(source: &str) -> bool {
 pub(super) fn offset(words: &[structure::Word]) -> Option<Wrapper> {
     let name = words.first()?.literal.as_deref()?;
     let mut offset = 1;
-    let mut cwd_unknown = false;
     match name {
         "nice" | "/usr/bin/nice" => offset = nice_offset(words)?,
         "nohup" | "/usr/bin/nohup" => offset = end_options(words, offset)?,
@@ -210,8 +209,29 @@ pub(super) fn offset(words: &[structure::Word]) -> Option<Wrapper> {
             }
             offset = end_options(words, offset)?;
         }
+        "sudo" | "/usr/bin/sudo" | "env" | "/usr/bin/env" => {
+            return launcher_offset(|index| words.get(index)?.literal.as_deref());
+        }
+        _ => return None,
+    }
+    let executable = words.get(offset)?.literal.as_deref()?;
+    (!executable.starts_with('-')).then_some(Wrapper {
+        offset,
+        cwd_unknown: false,
+    })
+}
+
+/// Locate an explicit env or sudo launch in already expanded argv.
+pub(super) fn literal_launcher_offset(words: &[String]) -> Option<usize> {
+    launcher_offset(|index| words.get(index).map(String::as_str)).map(|wrapper| wrapper.offset)
+}
+
+fn launcher_offset<'a>(word: impl Fn(usize) -> Option<&'a str>) -> Option<Wrapper> {
+    let mut offset = 1;
+    let mut cwd_unknown = false;
+    match word(0)? {
         "sudo" | "/usr/bin/sudo" => {
-            while let Some(value) = words.get(offset)?.literal.as_deref() {
+            while let Some(value) = word(offset) {
                 if matches!(
                     value,
                     "-u" | "--user"
@@ -228,7 +248,7 @@ pub(super) fn offset(words: &[structure::Word]) -> Option<Wrapper> {
                         | "-T"
                         | "--command-timeout"
                 ) {
-                    words.get(offset + 1)?.literal.as_ref()?;
+                    word(offset + 1)?;
                     cwd_unknown |= matches!(value, "-D" | "--chdir" | "-R" | "--chroot");
                     offset += 2;
                 } else if matches!(
@@ -247,14 +267,13 @@ pub(super) fn offset(words: &[structure::Word]) -> Option<Wrapper> {
                     break;
                 }
             }
-            offset = end_options(words, offset)?;
         }
         "env" | "/usr/bin/env" => {
-            while let Some(value) = words.get(offset)?.literal.as_deref() {
+            while let Some(value) = word(offset) {
                 if value == "-i" || value == "--ignore-environment" || assignment(value) {
                     offset += 1;
                 } else if matches!(value, "-u" | "--unset" | "-C" | "--chdir") {
-                    words.get(offset + 1)?.literal.as_ref()?;
+                    word(offset + 1)?;
                     cwd_unknown |= matches!(value, "-C" | "--chdir");
                     offset += 2;
                 } else if value.starts_with("--unset=") || value.starts_with("--chdir=") {
@@ -264,12 +283,11 @@ pub(super) fn offset(words: &[structure::Word]) -> Option<Wrapper> {
                     break;
                 }
             }
-            offset = end_options(words, offset)?;
         }
         _ => return None,
     }
-    let executable = words.get(offset)?.literal.as_deref()?;
-    (!executable.starts_with('-')).then_some(Wrapper {
+    offset += usize::from(word(offset) == Some("--"));
+    (!word(offset)?.starts_with('-')).then_some(Wrapper {
         offset,
         cwd_unknown,
     })
