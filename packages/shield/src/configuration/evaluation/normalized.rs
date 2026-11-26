@@ -183,7 +183,13 @@ impl Evaluation {
             .operations
             .iter()
             .filter(|operation| operation.decision == self.decision)
-            .filter(|operation| !denied || operation.coverage == Coverage::OpaqueArguments)
+            .filter(|operation| {
+                !denied
+                    || matches!(
+                        operation.coverage,
+                        Coverage::OpaqueArguments | Coverage::UnvalidatedFindExec
+                    )
+            })
             .filter_map(|operation| {
                 reason(operation, &analysis.operations, authored, denied)
                     .map(|(rank, message, alternatives)| (rank, operation, message, alternatives))
@@ -289,16 +295,30 @@ fn reason(
     use Coverage as C;
     let rewrite =
         |message: &str, alternative: &str| (1, message.to_owned(), vec![alternative.to_owned()]);
+    if let Some(ArgumentRewrite::ListReaderFiles(pattern)) = operation.argument_rewrite() {
+        return (!denied).then(|| {
+            (
+                3,
+                format!("uses the shell wildcard `{pattern}`, whose files Shield could not verify"),
+                vec!["List the intended files, then retry with explicit filenames.".into()],
+            )
+        });
+    }
     let launcher = launcher(operation);
     Some(match operation.coverage {
-        C::Partial if operation.interpreter_needs_review() => (3, "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(), vec!["Use the complete shell request for one-time approval or an exact-request rule.".into(), "For recurring trusted code, use the pack's execution setting if available or review a bounded Allow rule with trust_execution.".into()]),
-        _ if authored && !denied && operation.coverage != C::LiteralArgv => return None,
+        C::Partial if operation.interpreter_needs_review() => (
+            3,
+            "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(),
+            vec!["For recurring trusted commands, use the pack's execution setting if available or review a bounded rule with trust_execution. For a one-off, request one-time approval.".into()],
+        ),
+        _ if authored && !denied && !matches!(operation.coverage, C::LiteralArgv | C::ProjectReaderGlob) => return None,
         C::IndirectExecution if operation.has_unresolved_docker_entrypoint() => (
             0,
             "uses an image whose entrypoint Shield cannot determine from the request".into(),
             vec!["If the intended executable is known and the container will behave the same, specify it with Docker's --entrypoint option.".into()],
         ),
         C::IndirectExecution => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
+        C::UnvalidatedFindExec => (0, "uses a find command whose child invocation or file inputs Shield could not validate".into(), vec!["List files with `find PATH -type f -print`, then run the intended command directly with explicit file paths, for example `wc -l FILE…`.".into()]),
         C::Partial if launcher.is_some() && unwrapped(operation,operations) => (2,format!("runs its command through `{}`, so the user decides",launcher.unwrap_or_default()),vec![]),
         C::Partial if launcher.is_some() => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
         C::ShellAssignment => rewrite("sets a shell variable that later commands may inherit","Write the value directly in each command instead of assigning a variable."),
@@ -313,7 +333,7 @@ fn reason(
                     &format!("uses the shell variable `${name}`, whose value Shield cannot determine before it runs"),
                     "If the value is known before the command runs, supply it as a quoted literal.",
                 ),
-                None => rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions."),
+                _ => rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions."),
             }
         }
         C::Partial => (2,"runs a program whose effects Shield cannot inspect, so the user decides".into(),vec![]),
@@ -321,7 +341,12 @@ fn reason(
         C::ComputedAssignment => (2,"sets a shell variable from a value known only when it runs, so the user decides".into(),vec![]),
         C::BackgroundJobKill => (2,"signals a PID originating from a background job in this request; runtime ownership is unverified, so the user decides".into(),vec![]),
         C::RuntimeStatusArguments => (2,"uses an exit status known only when it runs, so the user decides".into(),vec![]),
-        C::LiteralArgv => {
+        C::ProjectReaderGlob if operation.evaluation()?.decision == Decision::Allow => (
+            3,
+            "uses a shell wildcard whose file order can affect the policy decision".into(),
+            vec!["List the intended files in the required order and retry with explicit filenames.".into()],
+        ),
+        C::LiteralArgv | C::ProjectReaderGlob => {
             let evaluated = operation.evaluation()?;
             if !denied && evaluated.unmatched_ask()
                 && let Some(PolicyRequest::Normalized(Input::Web { action, method: Some(method), .. })) = operation.policy_request()
@@ -365,7 +390,9 @@ fn item(
     if rank == 2
         && !matches!(
             operation.coverage,
-            Coverage::BackgroundJobKill | Coverage::RuntimeStatusArguments
+            Coverage::BackgroundJobKill
+                | Coverage::RuntimeStatusArguments
+                | Coverage::ProjectReaderGlob
         )
         && let Some(request) = operation.request()
     {

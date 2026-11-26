@@ -409,7 +409,7 @@ pub(super) fn access(arguments: &[&str]) -> Access {
         "diff" if invocation.diff_inspection() => Access::Diff,
         "diff" if invocation.no_index() => Access::Read,
         "ls-files" if !object_ids(rest) => Access::Metadata,
-        "status" if !verbose(rest) && !status_object_ids(rest) => Access::Metadata,
+        "status" if !verbose(rest) => Access::Metadata,
         "check-ignore" => Access::Metadata,
         _ => Access::Index,
     }
@@ -433,10 +433,6 @@ fn object_ids(rest: &[&str]) -> bool {
 /// Verbose status prints staged and, when repeated, unstaged changes.
 fn verbose(rest: &[&str]) -> bool {
     options(rest).any(|option| option == "--verbose") || short_letters(rest, 'u').contains('v')
-}
-
-fn status_object_ids(rest: &[&str]) -> bool {
-    options(rest).any(|option| matches!(option, "--porcelain=v2" | "--porcelain=2"))
 }
 
 /// The strictest protection among content and writes, using one parsed invocation.
@@ -557,7 +553,7 @@ fn content_of(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Finding {
             Some((&"list", rest)) if patch(rest) => reach.repository(),
             _ => (Protection::None, None),
         },
-        "status" if verbose(rest) || status_object_ids(rest) => {
+        "status" if verbose(rest) => {
             reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Repository)
         }
         "ls-files" if object_ids(rest) => {
@@ -1562,6 +1558,7 @@ mod tests {
         "status --short --branch --untracked-files=all",
         "status -s -uno --ignore-submodules=dirty --renames",
         "status --porcelain=v1 -z --find-renames=50",
+        "status --porcelain=v2 --untracked-files=all",
         "ls-files -o --exclude-standard",
         "ls-files --others --directory --no-empty-directory",
         "ls-files -m -d -c -t -z",

@@ -2,6 +2,108 @@ use super::*;
 
 mod trusted_execution;
 
+#[cfg(unix)]
+#[test]
+fn project_reader_globs_preserve_reader_and_path_policy() {
+    use crate::configuration::Candidate;
+    use crate::policy::Scope;
+    use std::{fs, os::unix::fs::symlink};
+
+    let root = assert_fs::TempDir::new().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    fs::create_dir(root.path().join("src")).unwrap();
+    fs::write(root.path().join("README.md"), "read me").unwrap();
+    fs::write(root.path().join("src/one.rs"), "one").unwrap();
+    fs::write(root.path().join("src/two words.rs"), "two").unwrap();
+    fs::write(root.path().join("src/three.txt"), "three").unwrap();
+    let mut rules = vec![
+        json!({"id":"reader","decision":"allow","conditions":{"domain":"argv",
+            "executable":{"one_of":["wc","cat","head","tail"]},
+            "arguments":{"kind":"options","prefix":[],"flags":["-l"],
+                "values":[{"name":"-n","match":{"regex":"[0-9]+"}}],
+                "operands":{"match":{"regex":".+"},"min":1}}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
+            "on_unmet":{"decision":"deny","message":"Read inside the project."}}),
+    ];
+    let engine = |rules: &[Value]| {
+        let document = crate::policy::rules::document(rules).unwrap().to_string();
+        let candidate = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+            .unwrap()
+            .capture(&[], Some(&document))
+            .unwrap();
+        Evaluator::new(vec![(Scope::Project, candidate)]).unwrap()
+    };
+    let evaluator = engine(&rules);
+    let preview = |source| super::analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+
+    let mixed = preview("wc -l README.md src/*");
+    assert_eq!(mixed["decision"], "allow", "{mixed}");
+    assert_eq!(mixed["coverage"], "project-reader-glob");
+    assert_eq!(
+        mixed["operations"][0]["request"]["arguments"],
+        json!([
+            "-l",
+            "README.md",
+            "src/one.rs",
+            "src/three.txt",
+            "src/two words.rs"
+        ])
+    );
+    for source in ["cat src/*.rs", "head -n 1 src/*", "tail -n 1 src/*"] {
+        let result = preview(source);
+        assert_eq!(result["decision"], "allow", "{source}: {result}");
+    }
+    for source in [
+        "wc -l src/missing*",
+        "wc -l src/?.rs",
+        "wc -l src/.*",
+        "wc -l src/../src/*",
+        "wc -l src/* && wc -l README.md",
+        "wc -l --files0-from=src/list src/*",
+    ] {
+        let result = preview(source);
+        assert_eq!(result["decision"], "ask", "{source}: {result}");
+    }
+    let settings = BTreeMap::from([("GLOBIGNORE".into(), "*.txt".into())]);
+    let result = super::analyze_controlled(
+        "wc -l src/*",
+        Dialect::Bash,
+        cwd,
+        Some(&settings),
+        cwd,
+        &evaluator,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(result["decision"], "ask", "{result}");
+
+    rules.push(json!({"id":"ordered-denial","decision":"deny",
+        "conditions":{"domain":"argv","executable":"wc","arguments":{"kind":"exact",
+            "values":["-l","src/two words.rs","src/three.txt","src/one.rs"]}}}));
+    let order_dependent =
+        super::analyze("wc -l src/*", Dialect::Bash, cwd, cwd, &engine(&rules)).unwrap();
+    assert_eq!(order_dependent["decision"], "ask", "{order_dependent}");
+
+    let external = outside.path().join("external.txt");
+    fs::write(&external, "external").unwrap();
+    symlink(external, root.path().join("src/external.txt")).unwrap();
+    assert_eq!(preview("wc -l src/*")["decision"], "deny");
+    fs::remove_file(root.path().join("src/external.txt")).unwrap();
+    fs::write(root.path().join("src/.hidden"), "hidden").unwrap();
+    assert_eq!(preview("wc -l src/*")["decision"], "ask");
+
+    let private = root.path().join(".private");
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join("private-filename.txt"), "private").unwrap();
+    symlink(&private, root.path().join("private-alias")).unwrap();
+    for source in ["wc -l .private/*", "wc -l private-alias/*"] {
+        let result = preview(source);
+        assert_eq!(result["decision"], "ask", "{result}");
+        assert!(!result.to_string().contains("private-filename.txt"));
+    }
+}
+
 fn analyze(
     source: &str,
     dialect: Dialect,
@@ -749,17 +851,12 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
         evaluator: &evaluator,
         working_files: None,
         direct_node: None,
-        direct_execution: None,
+        standalone_argv: None,
         trusted_container_script: false,
         checkpoint: &|| Ok(()),
         context: request.clone(),
         directories: crate::location::directory::Directories::new(),
-        clients: ClientEnvironment {
-            node_preload: false,
-            http_configuration: false,
-            inherited: None,
-            cdpath_empty: true,
-        },
+        clients: ClientEnvironment::reported(None),
         operations: Vec::new(),
         evidence_bytes: 0,
         complete: true,

@@ -141,7 +141,7 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
                 "To use another folder, run shield mcp setup --cache-dir with an absolute path.",
             ],
         ),
-        Error::PolicyFiles(problem) => invalid_policy_files(problem),
+        Error::PolicyFiles(cause) => invalid_policy_files(&cause.to_string()),
         Error::PolicyFileConflict(_) => invalid_policy_files(&error.to_string()),
         Error::Locked => Report::new(
             "Another Shield operation is writing",

@@ -155,7 +155,7 @@ pub(crate) enum Error {
     /// The project's policy files cannot be read, parsed or resolved, so there
     /// is no policy to apply. The message names the problem.
     #[error("the policy files in .shield/ are invalid: {0}")]
-    PolicyFiles(String),
+    PolicyFiles(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// An invalid policy load with unresolved markers in named policy files.
     #[error("{0}: Unresolved Git conflict markers. Resolve the conflict and retry.")]
     PolicyFileConflict(String),

@@ -244,15 +244,16 @@ agent session. Rerunning setup preserves saved selections until you change them.
 
 - `docs_list`: list page paths, titles and line counts. Optional `cursor`
   continues a page; `limit` is 1–100, default 50. Continue with `next_cursor`.
-- `docs_search`: find case-insensitive literal `query` text in the guides.
-  The query matches within one line: `.*` and `[` match themselves, surrounding
-  spaces are significant, and a query must be 1–1024 bytes, not only whitespace
-  and without line breaks. Optional `path` selects one listed page. Results
+- `docs_search` finds guide lines containing every whitespace-separated query
+  term, ignoring case. `.*` and `[` match themselves. Surrounding whitespace
+  makes the whole query literal. Queries must be 1–1024 bytes, contain text,
+  and have no line breaks. Optional `path` selects one listed page. Results
   contain `path`, one-based `line` and the matching line's `text` without its
   line break, in path and line order. Use `cursor` and `limit` as for listing;
   continue with `next_cursor` and the same query and path.
-- `docs_read`: read a listed `path`, optionally continuing with `cursor`. `limit` is 1–400 lines, default 100. The result includes
-  `content`, `total_lines` and `next_cursor` for continuation. `content`
+- `docs_read` reads a listed `path` with an optional zero-based `offset` or
+  continuation `cursor`. `limit` is 1–400 lines, default 100. The result includes
+  `start_line`, `end_line`, `content`, `total_lines` and `next_cursor`. `content`
   holds the lines exactly as stored, line breaks included, so joining the
   `content` of successive reads reproduces the page.
 

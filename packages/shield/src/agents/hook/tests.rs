@@ -994,6 +994,62 @@ fn argv_fixture(executable: &str, decision: &str) -> assert_fs::TempDir {
     root
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_reader_glob_checks_protected_matches_and_explains_unresolved_patterns() {
+    let root = argv_fixture("wc", "allow");
+    let src = root.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("one.rs"), "one").unwrap();
+    assert_permitted(&call(root.path(), "claude", "wc -l src/*"), "claude");
+
+    let unresolved = call(root.path(), "claude", "wc -l src/missing*");
+    assert_eq!(
+        unresolved["hookSpecificOutput"]["permissionDecision"],
+        "ask"
+    );
+    assert!(
+        reason(&unresolved).contains("shell wildcard `src/missing*`"),
+        "{unresolved}"
+    );
+    assert!(
+        unresolved.to_string().contains("explicit filenames"),
+        "{unresolved}"
+    );
+
+    std::os::unix::fs::symlink(root.path().join(".shield"), src.join("review")).unwrap();
+    let protected = call(root.path(), "claude", "wc -l src/*");
+    assert_eq!(
+        protected["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{protected}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn claude_oversize_reader_glob_retains_explicit_filename_guidance() {
+    let root = argv_fixture("wc", "allow");
+    let directory = "source".repeat(20);
+    let path = root.path().join(&directory);
+    fs::create_dir(&path).unwrap();
+    let suffix = "a".repeat(220);
+    // This stays under the argument-count limit and exceeds the argv byte limit.
+    for index in 0..200 {
+        fs::write(path.join(format!("{index:03}-{suffix}")), "").unwrap();
+    }
+    let source = format!("wc -l {directory}/*");
+    let reply = call(root.path(), "claude", &source);
+    assert_eq!(
+        reply["hookSpecificOutput"]["permissionDecision"], "ask",
+        "{reply}"
+    );
+    assert!(
+        reason(&reply).contains(&format!("shell wildcard `{directory}/*`")),
+        "{reply}"
+    );
+    assert!(reply.to_string().contains("explicit filenames"), "{reply}");
+}
+
 #[test]
 fn native_allow_reads_policy_sources_once_to_evaluate_and_once_to_handoff() {
     let root = argv_fixture("acme", "allow");
@@ -1797,6 +1853,56 @@ fn native_rewrite_refusal_history_matches_the_delivered_block() {
     assert_eq!(decision["code"], "request-rewrite");
     assert_eq!(entry["outcome"], "unobserved");
     assert_eq!(entry["denied"], false); // A rewrite refusal is not a policy Deny.
+}
+
+#[test]
+fn unvalidated_find_exec_denies_with_direct_command_guidance() {
+    let (root, context) = fixture();
+    let reply = call(root.path(), "claude", "find src -execdir wc -l '{}' +");
+    assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(reason(&reply).contains("explicit file paths"), "{reply}");
+    let response = review::mcp::call(
+        &context,
+        &review::mcp::Connection::new("find-exec-history".into()),
+        "history_list",
+        &json!({}),
+        &|| Ok(()),
+    );
+    let entry = &response["data"]["entries"][0];
+    assert_eq!(entry["disposition"], "blocked", "{response}");
+    assert_eq!(entry["observations"][0]["details"]["decision"], "deny");
+}
+
+#[test]
+#[cfg(unix)]
+fn validated_find_exec_reaches_native_policy_allow() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a.rs"), "a\n").unwrap();
+    fs::write(root.join("src/b.rs"), "b\n").unwrap();
+    let rules = crate::policy::rules::document(&[json!({
+        "id":"count-files", "decision":"allow",
+        "conditions":{"domain":"argv", "executable":{"one_of":["find", "wc"]},
+                      "arguments":{"kind":"any"}}
+    })])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: custom.json\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    let source = "find src -type f -exec wc -l {} +";
+    assert_permitted(&call(&root, "claude", source), "claude");
+
+    fs::create_dir(root.join("src/.shield")).unwrap();
+    fs::write(root.join("src/.shield/state.json"), "fixture\n").unwrap();
+    let reply = call(&root, "claude", source);
+    assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(!reason(&reply).contains("state.json"), "{reply}");
 }
 
 #[test]
@@ -5379,6 +5485,12 @@ fn interpreter_review_explains_why_an_allowed_argv_still_asks() {
     assert!(message.contains("approval required"), "{value}");
     assert!(message.contains("cannot inspect the code"), "{value}");
     assert!(message.contains("arguments match an Allow rule"), "{value}");
+    assert!(
+        message.contains("review a bounded rule with trust_execution"),
+        "{value}"
+    );
+    assert!(message.contains("request one-time approval"), "{value}");
+    assert!(!message.contains("exact-request rule"), "{value}");
     assert!(!message.contains("policy_propose"), "{value}");
 }
 
@@ -6054,7 +6166,7 @@ fn unknown_git_subcommands_and_execution_overrides_keep_settings_protected() {
 }
 
 #[test]
-fn object_id_listings_check_unscoped_and_named_settings_but_allow_safe_paths() {
+fn git_listings_protect_index_dumps_and_verbose_status() {
     let root = settings_fixture("git");
     for source in [
         "git ls-files --stage",
@@ -6063,9 +6175,8 @@ fn object_id_listings_check_unscoped_and_named_settings_but_allow_safe_paths() {
         "git ls-files --resolve-undo",
         "git ls-files --format='%(objectname)'",
         "git ls-files --format '%(objectname)'",
-        "git status --porcelain=v2",
-        "git status --porcelain=2",
-        "git status --porcelain=v2 .mcp.json",
+        "git status -v",
+        "git status --verbose -- .mcp.json",
     ] {
         let value = call(root.path(), "codex", source);
         assert_eq!(
@@ -6083,7 +6194,9 @@ fn object_id_listings_check_unscoped_and_named_settings_but_allow_safe_paths() {
         "git -C src ls-files --stage",
         "git status --porcelain",
         "git status --porcelain=v1",
-        "git status --porcelain=v2 -- src",
+        "git status --porcelain=v2 --untracked-files=all",
+        "git status --porcelain=2",
+        "git status --porcelain=v2 -- .mcp.json",
     ] {
         assert_permitted(&call(root.path(), "codex", source), "codex");
     }

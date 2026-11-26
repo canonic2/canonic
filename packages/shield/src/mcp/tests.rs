@@ -901,6 +901,33 @@ fn rule_schema_accepts_a_candidate_handle_with_an_exact_reference() {
 }
 
 #[test]
+fn rule_list_reports_missing_pack_selector_only_for_sections_that_require_it() {
+    let (server, _project) = fixture(None);
+    let mut messages = initialize(&json!({}), "Acme").to_vec();
+    for (id, section) in [(2, "invocations"), (3, "command_sets"), (4, "shared")] {
+        messages.push(tool(json!(id), "rule_list", &json!({"section":section})));
+    }
+    let outputs = exchange(server, &messages);
+    for id in [2, 3] {
+        let response = reply(&outputs, &json!(id));
+        let result = &response["result"];
+        assert_eq!(result["isError"], true, "{response}");
+        let error = &result["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{response}");
+        for message in [&error["message"], &result["content"][0]["text"]] {
+            let message = message.as_str().unwrap();
+            assert!(
+                message.contains("pack_selector") && message.contains("required"),
+                "{message}"
+            );
+            assert!(!message.contains("shared"), "{message}");
+        }
+    }
+    let shared = reply(&outputs, &json!(4));
+    assert_eq!(shared["result"]["isError"], false, "{shared}");
+}
+
+#[test]
 fn structured_errors_carry_the_same_recovery_as_the_text_summary() {
     let (server, _project) = fixture(None);
     let mut messages = initialize(&json!({}), "Acme").to_vec();

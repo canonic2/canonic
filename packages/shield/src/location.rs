@@ -14,12 +14,14 @@ use std::{
 };
 
 pub(crate) mod directory;
+pub(crate) mod find;
 mod git;
+pub(crate) mod glob;
 pub(crate) use git::noop_editor as git_noop_editor;
 mod node;
 mod targets;
 pub(crate) use targets::container_read;
-pub(crate) use targets::{grep_parse, rg_auxiliary_reads};
+pub(crate) use targets::{find_launch_action, grep_parse, rg_auxiliary_reads};
 mod text;
 pub(crate) mod touch;
 #[cfg(windows)]
@@ -27,6 +29,22 @@ pub(crate) mod windows;
 mod working_files;
 mod writers;
 pub(crate) use working_files::WorkingFiles;
+
+fn hidden(path: &Path) -> bool {
+    path.components().any(
+        |part| matches!(part, Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")),
+    )
+}
+
+/// Request-protected roots and Shield's policy files, resolved where they exist.
+fn protected_roots(scope: Option<&WorkingFiles>) -> Vec<PathBuf> {
+    scope
+        .into_iter()
+        .flat_map(|scope| &scope.protected)
+        .chain(&crate::layout::explicit_policy_files())
+        .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
+        .collect()
+}
 
 /// Compare protected entry names using the native filename interpretation.
 pub(crate) fn native_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {

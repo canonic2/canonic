@@ -8,7 +8,9 @@ mod cmd;
 mod control;
 mod cwd;
 mod expansion;
+mod find_exec;
 mod flow;
+mod glob;
 mod history;
 mod native;
 mod node;
@@ -220,7 +222,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         evaluator,
         working_files,
         direct_node,
-        direct_execution,
+        standalone_argv: direct_execution.map(StandaloneArgv::Literal),
         trusted_container_script: false,
         checkpoint,
         context,
@@ -267,7 +269,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         state.variables.insert("HOME".into(), home.clone().into());
         state.exported.insert("HOME".into());
     }
-    let decision = analysis.visit(&tree, &mut state, 0)?;
+    let decision = analysis.evaluate_root(&tree, &mut state)?;
     checkpoint()?;
     let result = Report::new(
         decision,
@@ -351,16 +353,22 @@ pub(crate) fn opaque_native(analysis: &Value) -> bool {
     ) && !supported_dialect(analysis)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandaloneArgv {
+    Literal(structure::Span),
+    ReaderGlob,
+}
+
 struct Analysis<'a> {
     evaluator: &'a Evaluator,
     working_files: Option<&'a crate::location::WorkingFiles>,
     direct_node: Option<structure::Span>,
-    direct_execution: Option<structure::Span>,
+    standalone_argv: Option<StandaloneArgv>,
     trusted_container_script: bool,
     checkpoint: &'a dyn Fn() -> Result<(), Error>,
     context: Request,
     directories: crate::location::directory::Directories,
-    clients: ClientEnvironment,
+    clients: ClientEnvironment<'a>,
     operations: Vec<Operation>,
     evidence_bytes: usize,
     complete: bool,
@@ -373,24 +381,23 @@ struct Analysis<'a> {
     exit_bytes: usize,
 }
 
-/// Reported environment effects that prevent classifying client commands as pure reads.
-struct ClientEnvironment {
+/// The reported environment and its effects on shell and client analysis.
+struct ClientEnvironment<'a> {
+    reported: Option<&'a BTreeMap<String, String>>,
     node_preload: bool,
     http_configuration: bool,
-    /// Names of the reported environment, when the host reported one.
-    inherited: Option<std::collections::BTreeSet<String>>,
     cdpath_empty: bool,
 }
 
-impl ClientEnvironment {
-    fn reported(environment: Option<&BTreeMap<String, String>>) -> Self {
+impl<'a> ClientEnvironment<'a> {
+    fn reported(environment: Option<&'a BTreeMap<String, String>>) -> Self {
         Self {
+            reported: environment,
             node_preload: environment
                 .and_then(|environment| environment.get("NODE_OPTIONS"))
                 .is_some_and(|options| node_preload_options(options)),
             http_configuration: environment
                 .is_some_and(crate::http_client::environment_changes_request),
-            inherited: environment.map(|environment| environment.keys().cloned().collect()),
             // Ordinary agent shells use cwd-relative lookup. Hidden shell-local
             // settings are outside this preview contract; reported CDPATH and
             // source-level environment changes still retain uncertainty.
@@ -437,6 +444,48 @@ fn inert_redirection(redirect: &structure::Redirection) -> Option<Coverage> {
 }
 
 impl Analysis<'_> {
+    fn evaluate_root(&mut self, tree: &Node, state: &mut State) -> Result<Decision, Error> {
+        let Some(arguments) = glob::reader_arguments(
+            tree,
+            self.dialect,
+            &self.context,
+            self.clients.reported,
+            self.working_files,
+            self.checkpoint,
+        )?
+        else {
+            return self.visit(tree, state, 0);
+        };
+        self.standalone_argv = Some(StandaloneArgv::ReaderGlob);
+        let mut decision =
+            self.literal_command(arguments.span, &arguments.words, state, 0, false)?;
+        if decision == Decision::Allow
+            && arguments.order_can_vary
+            && !self.evaluator.reader_glob_order_invariant(
+                &arguments.words[0],
+                arguments.first_glob,
+                self.checkpoint,
+            )?
+        {
+            decision = Decision::Ask;
+        }
+        if let [operation] = self.operations.as_mut_slice() {
+            operation.coverage = Coverage::ProjectReaderGlob;
+            operation.decision = decision;
+        } else {
+            // Keep every observed decision, but require review for effects the
+            // bounded single-reader model did not account for.
+            self.complete = false;
+            decision = self
+                .operations
+                .iter()
+                .fold(decision.max(Decision::Ask), |decision, op| {
+                    decision.max(op.decision)
+                });
+        }
+        Ok(decision)
+    }
+
     fn simple_command(
         &mut self,
         span: structure::Span,
@@ -930,7 +979,19 @@ impl Analysis<'_> {
             budget::MAX_EVIDENCE_BYTES.saturating_sub(self.evidence_bytes),
             self.checkpoint,
         )?;
-        let decision = evaluation.decision.max(Decision::Ask);
+        // An opaque operand still needs ordinary shell analysis. Only a known
+        // command-running action triggers the stricter find-exec decision.
+        let unvalidated_find = find_exec::launches(
+            &request.executable,
+            words[1..]
+                .iter()
+                .map(|word| word.literal.as_deref().unwrap_or(".")),
+        );
+        let decision = if unvalidated_find {
+            Decision::Deny
+        } else {
+            evaluation.decision.max(Decision::Ask)
+        };
         let mut status_only = false;
         for word in words.iter().filter(|word| word.literal.is_none()) {
             status_only = expansion::status_only(word, self.dialect)?;
@@ -940,7 +1001,9 @@ impl Analysis<'_> {
         }
         self.record(
             Operation::new(
-                if status_only {
+                if unvalidated_find {
+                    Coverage::UnvalidatedFindExec
+                } else if status_only {
                     Coverage::RuntimeStatusArguments
                 } else {
                     Coverage::OpaqueArguments
@@ -956,6 +1019,10 @@ impl Analysis<'_> {
                             .arguments(false),
                         rewrite: expansion::quoted_grep_glob(words)
                             .map(ArgumentRewrite::QuoteGrepGlob)
+                            .or_else(|| {
+                                glob::unresolved_reader_pattern(words)
+                                    .map(ArgumentRewrite::ListReaderFiles)
+                            })
                             .or_else(|| {
                                 expansion::unresolved_quoted_variable(words)
                                     .map(|name| ArgumentRewrite::ResolveVariable(name.to_owned()))
@@ -1034,6 +1101,12 @@ impl Analysis<'_> {
             arguments: words[1..].to_vec(),
             ..self.context.clone()
         };
+        if find_exec::launches(
+            &request.executable,
+            request.arguments.iter().map(String::as_str),
+        ) {
+            return self.find_exec(span, request, state);
+        }
         let loop_transfer = control::resolved_loop_transfer(words, &self.frames);
         let same_directory = !state.cwd_unknown
             && same_directory(words, &request.cwd)
@@ -1067,7 +1140,6 @@ impl Analysis<'_> {
             && !same_directory
             && !resolved_directory
             && !loop_transfer)
-            || find_launches(words)
             || bindings::printf_mutates(words);
         let executable_name = words[0].rsplit('/').next().unwrap_or_default();
         let effects = crate::effects::classify(&request);
@@ -1080,7 +1152,7 @@ impl Analysis<'_> {
             && !unknown_context
             && !state.environment_unknown
             && node::allowed(&request, &evaluation, self.evaluator.codex_prefixes());
-        let trusted_execution = self.direct_execution == Some(span)
+        let trusted_execution = self.standalone_argv == Some(StandaloneArgv::Literal(span))
             && !unknown_context
             && !state.environment_unknown
             && policy_request.is_none()
@@ -1200,10 +1272,11 @@ impl Analysis<'_> {
         Ok(decision.max(indirect))
     }
 
-    fn contextual_evaluation(&self, request: &Request, state: &State) -> Result<Evaluated, Error> {
-        if self.trusted_container_script {
-            return self.container_evaluation(request, true);
-        }
+    fn contextual_argv(
+        &self,
+        request: &Request,
+        state: &State,
+    ) -> Result<CandidateEvaluation, Error> {
         let changed = (state.filesystem_unknown || state.environment_unknown).then(|| {
             let mut scope = self.working_files.cloned().unwrap_or_default();
             scope.filesystem_unknown |= state.filesystem_unknown;
@@ -1212,12 +1285,25 @@ impl Analysis<'_> {
             }
             scope
         });
-        let evaluation = self.evaluator.evaluate_context_with_working_files(
+        let environment = self.clients.reported.filter(|_| {
+            matches!(self.dialect, Dialect::Bash | Dialect::Posix)
+                && self.standalone_argv.is_some()
+                && !state.environment_unknown
+        });
+        self.evaluator.evaluate_shell_argv(
             request,
             self.checkpoint,
             !state.cwd_unknown,
             changed.as_ref().or(self.working_files),
-        )?;
+            environment,
+        )
+    }
+
+    fn contextual_evaluation(&self, request: &Request, state: &State) -> Result<Evaluated, Error> {
+        if self.trusted_container_script {
+            return self.container_evaluation(request, true);
+        }
+        let evaluation = self.contextual_argv(request, state)?;
         // The evaluator matched the command as run from the folder its declared
         // directory option chose; report that request beside the written one.
         if let Some(normalized) = evaluation.directory_request() {
@@ -1481,16 +1567,12 @@ impl Analysis<'_> {
         request: &Request,
         approved_runtime: bool,
     ) -> Result<Evaluated, Error> {
-        let mut argv = if approved_runtime {
+        let mut argv =
             self.evaluator
-                .evaluate_container_argv(request, self.checkpoint)?
-        } else {
-            self.evaluator
-                .evaluate_context(request, self.checkpoint, false)?
-        };
+                .evaluate_foreign_argv(request, self.checkpoint, approved_runtime)?;
         let stock_review = approved_runtime && argv.stock_fetch_review();
         if stock_review && crate::http_client::help(&request.executable, &request.arguments) {
-            argv.allow_container_fallback("checked-docker-client-help", "container-client-help");
+            argv.allow_checked_fallback("checked-docker-client-help", "container-client-help");
             return Ok((argv, None));
         }
         let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
@@ -1774,12 +1856,12 @@ impl Analysis<'_> {
         } else {
             (
                 self.evaluator
-                    .evaluate_context(&request, self.checkpoint, false)?,
+                    .evaluate_foreign_argv(&request, self.checkpoint, false)?,
                 None,
             )
         };
         if trusted_exec && evaluation.fallback_only_ask() {
-            evaluation.allow_container_fallback(TRUSTED_DOCKER_EXEC, TRUSTED_DOCKER_EXEC);
+            evaluation.allow_checked_fallback(TRUSTED_DOCKER_EXEC, TRUSTED_DOCKER_EXEC);
         }
         budget::measure(
             &evaluation,
@@ -2174,7 +2256,16 @@ fn literal_command_span(tree: &Node) -> Option<structure::Span> {
             span,
             words,
             redirections,
-        } if redirections.is_empty() && words.iter().all(|word| word.literal.is_some()) => {
+        } if redirections.is_empty()
+            && (words.iter().all(|word| word.literal.is_some())
+                || words
+                    .first()
+                    .and_then(|word| word.literal.as_deref())
+                    .is_some_and(find_exec::is_find)
+                    && words
+                        .iter()
+                        .all(|word| word.literal.is_some() || word.raw == "{}")) =>
+        {
             Some(*span)
         }
         _ => None,
@@ -2242,14 +2333,6 @@ fn builtin_query(words: &[String]) -> bool {
         }),
         _ => false,
     }
-}
-
-// find launches other programs only through its command actions.
-fn find_launches(words: &[String]) -> bool {
-    words[0].rsplit('/').next() == Some("find")
-        && words[1..]
-            .iter()
-            .any(|word| ["-exec", "-execdir", "-ok", "-okdir"].contains(&word.as_str()))
 }
 
 // NODE_OPTIONS uses double-quoted words. Removing quotes and escapes may

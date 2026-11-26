@@ -174,14 +174,15 @@ override that check.
 | Reading agent settings | Ask, or block where the agent cannot prompt | Allow without asking |
 | Changing agent settings | Block | Allow; the agent can then remove Shield's hooks or the host confirmation that MCP policy changes rely on |
 
-Reading agent settings includes commands whose output can print them without
-naming them, such as `git show HEAD:.mcp.json`, an unscoped `git diff` or
-`git log -p`, `git grep`, and `grep -r` over a folder that holds them. Add a
-pathspec that leaves settings out, as in `git diff -- src`, to keep such a
-command out of this group. Listing names and metadata, as `ls`, `find`,
-`git ls-files` and `git status` do, is not reading; `git ls-files --stage`,
-`git status --porcelain=v2` and `git status -v` are, because they print object IDs
-or changes. The same footprint check applies when those commands omit paths.
+Reading agent settings includes commands whose output can print them, such as
+`git show HEAD:.mcp.json`, an unscoped `git log -p`, `git grep`, and `grep -r`
+over a folder that holds them. A pathspec can leave settings out of a Git
+command's output, as in `git log -p -- src`. Listings such as `ls`, `find`,
+`git ls-files` and `git status --porcelain=v2 --untracked-files=all` follow ordinary policy.
+Porcelain v2 reports names, status and Git object IDs as metadata. Verbose status
+(`git status -v`) can print patches, and `git ls-files --stage` can inventory
+indexed objects for settings. Both retain the footprint check even without
+named paths.
 Unknown Git subcommands can be aliases or external commands, so their output
 conservatively reaches repository settings. Explicit `-c` or `--config-env`
 overrides of `alias.*`, `core.pager` or `diff.external` use that same footprint.
@@ -300,11 +301,13 @@ shield rule edit inspect-status
 shield rule remove inspect-status
 ```
 
-The default **Complete request** form binds normalized input, vendor fields,
-cwd, environment, and executable. **Exact command arguments** binds an executable
-and argument array to the project cwd, with broader vendor/environment scope.
-Both ask for a decision, reason, and optional UTC expiration. **Structured rule**
-accepts a complete rule in the [rule format](policy-rules.md).
+The default **Exact command arguments** form binds an executable and argument
+array to the project root. **Structured rule** accepts a complete rule in the
+[rule format](policy-rules.md), including options and operand constraints for a
+command family. Choose **Complete request** for a deliberate exception that
+binds normalized input, vendor fields, cwd, environment, and observed executable.
+The exact argument and complete request forms ask for a decision, reason, and
+optional UTC expiration.
 
 Editing shows the existing rule; empty answers preserve its conditions.
 Confirmation writes the validated change to the policy files; cancellation leaves

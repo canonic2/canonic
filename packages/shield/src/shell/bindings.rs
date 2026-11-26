@@ -1,6 +1,7 @@
 //! Known environment bindings at explicit process boundaries; no ambient reads.
 
 use super::{Dialect, Error, State, assignment, structure::Word, wrapper_offset};
+use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Saved {
@@ -85,11 +86,8 @@ pub(super) fn dynamic_variable(name: &str) -> bool {
 /// be partial, any name with an uppercase letter may also be exported, and the
 /// lowercase proxy names and zsh's array ties to PATH-like settings are read by
 /// clients and shells as well.
-pub(super) fn inherited_name(
-    name: &str,
-    reported: Option<&std::collections::BTreeSet<String>>,
-) -> bool {
-    reported.is_some_and(|names| names.contains(name))
+pub(super) fn inherited_name(name: &str, reported: Option<&BTreeMap<String, String>>) -> bool {
+    reported.is_some_and(|environment| environment.contains_key(name))
         || name.bytes().any(|byte| byte.is_ascii_uppercase())
         || matches!(
             name,

@@ -2362,7 +2362,7 @@ fn every_literal_command_that_asks_in_a_chain_keeps_its_own_guidance() {
 }
 
 #[test]
-fn uninspectable_shell_parts_explain_their_ask_to_agents() {
+fn uninspectable_shell_parts_explain_their_decision_to_agents() {
     let dir = assert_fs::TempDir::new().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let evaluator = prepared(vec![
@@ -2400,11 +2400,13 @@ fn uninspectable_shell_parts_explain_their_ask_to_agents() {
             Some("`pid=$!` sets a shell variable from a value known only when it runs"),
         ),
         ("find . -name '*.txt' -type f | cat", "allow", None),
-        // Rewriting cannot make launched programs inspectable; the user decides.
+        // An unchecked find child is blocked and the guidance names a retry.
         (
             "find . -exec cat {} \\;",
-            "ask",
-            Some("runs a program whose effects Shield cannot inspect, so the user decides"),
+            "deny",
+            Some(
+                "List files with `find PATH -type f -print`, then run the intended command directly with explicit file paths",
+            ),
         ),
         (
             "node acme.js",
@@ -2452,12 +2454,6 @@ fn uninspectable_shell_parts_explain_their_ask_to_agents() {
             .unwrap();
         assert_eq!(value["decision"], decision, "{source}: {value}");
         let detail = crate::agent_message::detail(&value["explanation"]);
-        if source == "node acme.js" {
-            let guidance = &value["explanation"]["guidance"].to_string();
-            assert!(guidance.contains(
-                "Use the complete shell request for one-time approval or an exact-request rule."
-            ));
-        }
         match guidance {
             Some(text) => assert!(
                 detail.as_ref().unwrap().contains(text),

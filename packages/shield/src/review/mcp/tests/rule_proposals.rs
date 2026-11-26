@@ -114,6 +114,85 @@ fn optional_script_flag_rule_covers_base_and_forwarded_flag_without_other_suffix
 }
 
 #[test]
+fn reported_node_options_ask_matches_argv_and_bash() {
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"syntax-check","decision":"allow","conditions":{
+            "domain":"argv","executable":"node","arguments":{"kind":"prefix","values":["--check"]}}}),
+        json!({"id":"review-node-options","decision":"ask","conditions":{
+            "domain":"argv","executable":"node","arguments":{"kind":"prefix","values":["--check"]},
+            "environment":{"fields":{"NODE_OPTIONS":{"regex":".+"}}}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let (_root, context, connection) = fixture_with(&bundle);
+    for path in ["tools/status.mjs", "./tools/status.mjs"] {
+        for (environment, expected) in [
+            (Value::Null, "allow"),
+            (json!({}), "allow"),
+            (json!({"NODE_OPTIONS":""}), "allow"),
+            (json!({"NODE_OPTIONS":"--no-warnings"}), "ask"),
+        ] {
+            for input in [
+                json!({"kind":"argv","executable":"node","arguments":["--check",path],"original_input":{}}),
+                json!({"kind":"shell","source":format!("node --check {path}"),"dialect":"bash","original_input":{}}),
+            ] {
+                let result = invoke(
+                    &context,
+                    &connection,
+                    "policy_evaluate",
+                    json!({"input":input,"context":{"cwd":context.project_root,"environment":environment}}),
+                );
+                assert_eq!(result["data"]["decision"], expected, "{input}: {result}");
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_argv_allow_stays_bound_to_argv_with_or_without_reported_environment() {
+    let (root, context, connection) = fixture();
+    let argv =
+        json!({"kind":"argv","executable":"node","arguments":["--version"],"original_input":{}});
+    let environments = [Value::Null, json!({"NODE_OPTIONS":"--no-warnings"})];
+    let rules = crate::policy::rules::document(&environments.each_ref().map(|environment| {
+        json!({"id":if environment.is_null() { "allow-argv-unreported" } else { "allow-argv-reported" },
+            "decision":"allow","conditions":{"domain":"exact_request","input":argv,
+                "context":{"cwd":context.project_root,"environment":environment},"executable":null}})
+    }))
+    .unwrap();
+    let directory = root.path().join(".shield");
+    std::fs::write(directory.join("rules.yml"), rules.to_string()).unwrap();
+    std::fs::write(
+        directory.join("config.yml"),
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+    )
+    .unwrap();
+    for environment in environments {
+        for (input, expected) in [
+            (argv.clone(), "allow"),
+            (
+                json!({"kind":"shell","source":"node --version","dialect":"bash","original_input":{}}),
+                "ask",
+            ),
+        ] {
+            let result = invoke(
+                &context,
+                &connection,
+                "policy_evaluate",
+                json!({"input":input,"context":{"cwd":context.project_root,"environment":environment}}),
+            );
+            assert_eq!(result["data"]["decision"], expected, "{input}: {result}");
+        }
+    }
+}
+
+#[test]
 fn trusted_execution_proposal_checks_bounded_node_file_operands() {
     let (root, context, connection) = fixture();
     let tools_dir = root.path().join("tools");

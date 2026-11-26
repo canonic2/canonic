@@ -27,6 +27,7 @@ pub(crate) struct Report {
 pub(crate) enum ReportCoverage {
     SingleLiteralInvocation,
     StructuredLiteralOperations,
+    ProjectReaderGlob,
     Partial,
 }
 impl Report {
@@ -55,6 +56,9 @@ impl Report {
         )?;
         let coverage = if !complete {
             ReportCoverage::Partial
+        } else if matches!(operations.as_slice(), [op] if op.coverage == Coverage::ProjectReaderGlob)
+        {
+            ReportCoverage::ProjectReaderGlob
         } else if matches!(structure, structure::Node::Command { .. }) {
             ReportCoverage::SingleLiteralInvocation
         } else {
@@ -349,8 +353,10 @@ pub(crate) enum Coverage {
     ResolvedControlTransfer,
     Partial,
     LiteralArgv,
+    ProjectReaderGlob,
     ControlTransfer,
     IndirectExecution,
+    UnvalidatedFindExec,
     PossibleBraceExpansion,
     PossibleExpansionMutation,
     Coprocess,
@@ -417,10 +423,8 @@ impl Operation {
                 return Decision::Ask;
             }
             if evaluation.fallback_only_ask() {
-                evaluation.allow_container_fallback(
-                    super::TRUSTED_DOCKER_EXEC,
-                    super::TRUSTED_DOCKER_EXEC,
-                );
+                evaluation
+                    .allow_checked_fallback(super::TRUSTED_DOCKER_EXEC, super::TRUSTED_DOCKER_EXEC);
             }
         }
         self.decision = Decision::Allow;
@@ -499,6 +503,7 @@ pub(super) enum Data {
 }
 pub(crate) enum ArgumentRewrite {
     QuoteGrepGlob(String),
+    ListReaderFiles(String),
     ResolveVariable(String),
 }
 

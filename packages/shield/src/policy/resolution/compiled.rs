@@ -181,6 +181,31 @@ fn encode_custom(
     })
 }
 
+fn argv_batch_fields(rule: &Rule, read_targets: bool) -> bool {
+    rule.conditions.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .all(|key| ["domain", "executable", "cwd", "arguments"].contains(&key.as_str()))
+    }) && rule.requirements.as_ref().is_none_or(|requirements| {
+        read_targets
+            && requirements
+                .as_object()
+                .is_some_and(|fields| fields.len() == 1)
+            && requirements["targets"]
+                .as_object()
+                .is_some_and(|targets| targets.len() == 2)
+            && requirements["targets"]["action"] == "read"
+            && requirements["targets"]["all"].is_object()
+    })
+}
+
+fn sole_regex(selector: &serde_json::Value) -> Option<&str> {
+    if selector.as_object()?.len() != 1 {
+        return None;
+    }
+    selector["regex"].as_str()
+}
+
 impl Plan {
     pub(crate) fn compile(
         packs: Vec<(Pack, Profile)>,
@@ -451,6 +476,160 @@ impl Plan {
         self.metadata.packs.iter().any(|p| p.semantic)
             || self.metadata.custom.as_ref().is_some_and(|c| c.semantic)
     }
+
+    /// The observed files cover every possible nonempty batch. Refuse rules
+    /// that could distinguish a smaller batch or a different operand order.
+    pub(crate) fn find_batch_invariant(
+        &self,
+        executable: &str,
+        baseline_digests: &[&str],
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        self.argv_batch_invariant(executable, checkpoint, |rule, owner| {
+            if let Some((_, profile)) =
+                owner.filter(|(digest, _)| baseline_digests.contains(digest))
+            {
+                match rule.id.as_str() {
+                    // Every possible invocation includes explicit file operands.
+                    "stdin-wc" => return true,
+                    // Every operand has the same read requirement.
+                    "read-wc" => {
+                        return rule.decision.selected(profile) == crate::policy::Decision::Allow
+                            && rule.on_unmet.as_ref().is_some_and(|unmet| {
+                                unmet.decision.selected(profile) == crate::policy::Decision::Deny
+                            });
+                    }
+                    _ => {}
+                }
+            }
+            argv_batch_fields(rule, false)
+                && rule
+                    .conditions
+                    .get("arguments")
+                    .is_none_or(|grammar| grammar["kind"] == "any")
+        })
+    }
+
+    pub(crate) fn reader_glob_order_invariant(
+        &self,
+        executable: &str,
+        first_glob: usize,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        self.argv_batch_invariant(executable, checkpoint, |rule, _| {
+            if !argv_batch_fields(rule, true) {
+                return false;
+            }
+            let grammar = &rule.conditions["arguments"];
+            if grammar.is_null() || grammar["kind"] == "any" {
+                return true;
+            }
+            // Glob expansions emit non-option paths. Only a fixed prefix or
+            // an option value could consume one positionally. Model prefixes
+            // before expansion and values that cannot match file paths.
+            grammar["kind"] == "options"
+                && grammar.get("leading").is_none()
+                && grammar
+                    .get("optional_values")
+                    .is_none_or(|values| values.as_array().is_some_and(Vec::is_empty))
+                && grammar["prefix"].as_array().is_some_and(|prefix| {
+                    prefix
+                        .iter()
+                        .skip(first_glob)
+                        .all(|value| sole_regex(value) == Some("-[0-9]+"))
+                })
+                && grammar["values"].as_array().is_some_and(|values| {
+                    values.iter().all(|value| {
+                        matches!(sole_regex(&value["match"]), Some("[0-9]+" | "\\+?[0-9]+"))
+                    })
+                })
+        })
+    }
+
+    fn argv_batch_invariant(
+        &self,
+        executable: &str,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+        invariant: impl Fn(&Rule, Option<(&str, Profile)>) -> bool,
+    ) -> Result<bool, Error> {
+        use crate::policy::rules::directories::Executable;
+        if self.semantic()
+            || self.metadata.historical_semantic
+            || self
+                .directory_options
+                .iter()
+                .any(|option| match &option.executable {
+                    Executable::Name(name) => name == executable,
+                    Executable::OneOf { one_of } => one_of.iter().any(|name| name == executable),
+                })
+        {
+            return Ok(false);
+        }
+        for gate in self
+            .metadata
+            .packs
+            .iter()
+            .flat_map(|pack| &pack.document.preconditions)
+        {
+            checkpoint()?;
+            if gate.conditions["domain"] == "argv"
+                && self.could_match_executable(&gate.conditions, executable)?
+            {
+                return Ok(false);
+            }
+        }
+        for prefix in (0..=4)
+            .map(|kind| query(kind, executable))
+            .chain([query(8, "argv"), query(8, "exact_request")])
+        {
+            let mut end = prefix.clone();
+            *end.last_mut().ok_or(Error::Syntax)? = 1;
+            for position in self.bound(&prefix, false)?..self.bound(&end, false)? {
+                checkpoint()?;
+                if (2..=4).contains(&prefix[0]) {
+                    return Ok(false);
+                }
+                let entry = self.entry(position)?;
+                let bytes = &self.bytes[entry.key_end..entry.end];
+                if !executable_candidate(bytes, executable)? {
+                    continue;
+                }
+                let rule: Rule = serde_json::from_slice(bytes).map_err(|_| Error::Syntax)?;
+                let conditions = &rule.conditions;
+                if conditions["domain"] == "exact_request" {
+                    if conditions["input"]["kind"] == "argv"
+                        && conditions["input"]["executable"] == executable
+                    {
+                        return Ok(false);
+                    }
+                    continue;
+                }
+                if !self.could_match_executable(conditions, executable)? {
+                    continue;
+                }
+                let owner = self
+                    .metadata
+                    .packs
+                    .get(entry.owner)
+                    .map(|pack| (pack.digest.as_str(), pack.profile));
+                if !invariant(&rule, owner) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn could_match_executable(
+        &self,
+        conditions: &serde_json::Value,
+        executable: &str,
+    ) -> Result<bool, Error> {
+        conditions.get("executable").map_or(Ok(true), |selector| {
+            selectors::matches(selector, executable, self)
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn evaluate(
         &self,
@@ -483,20 +662,22 @@ impl Plan {
         };
         self.evaluate_input(request, &facts, checkpoint)
     }
+    #[cfg(test)]
     pub(crate) fn evaluate_input(
         &self,
         request: &Request,
         facts: &Facts<'_>,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<crate::policy::Evaluation, Error> {
-        self.evaluate_input_mcp(request, facts, None, checkpoint)
+        self.evaluate_normalized_input(request, facts, None, true, checkpoint)
     }
 
-    pub(crate) fn evaluate_input_mcp(
+    pub(crate) fn evaluate_normalized_input(
         &self,
         request: &Request,
         facts: &Facts<'_>,
         mcp: Option<&ResolvedMcp>,
+        match_exact: bool,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<crate::policy::Evaluation, Error> {
         request.validate()?;
@@ -557,7 +738,7 @@ impl Plan {
             normalized::Input::Mcp { .. } => "mcp",
             normalized::Input::Unknown { .. } => "unknown",
         };
-        for domain in [domain, "exact_request"] {
+        for domain in std::iter::once(domain).chain(match_exact.then_some("exact_request")) {
             self.collect(
                 &query(8, domain),
                 &mut packs,

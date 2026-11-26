@@ -226,6 +226,11 @@ before retrying. Correcting one operand does not approve other paths or
 unsupported options.
 
 If the message asks for a rewrite, submit the supported literal form it names.
+
+When Shield cannot check a `find -exec` child invocation, it blocks the request.
+For a line count, list the files with `find PATH -type f -print`, then run
+`wc -l` with the permitted file paths as explicit arguments. Shield checks each
+request against the project's policy.
 If it identifies an unsupported tool, a policy change cannot add that support.
 Native Claude and Codex hooks defer unmodeled internal tools to host permissions;
 the separate [read-only SDK adapter](claude-read-only.md) denies tools outside its

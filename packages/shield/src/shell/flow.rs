@@ -441,9 +441,7 @@ impl Analysis<'_> {
                     variable: variable.into(),
                 },
             ))?;
-        } else if !values.is_empty()
-            && bindings::inherited_name(variable, self.clients.inherited.as_ref())
-        {
+        } else if !values.is_empty() && bindings::inherited_name(variable, self.clients.reported) {
             // Like a plain assignment, a binding of an exported name reaches
             // every command launched in or after the loop, such as HOME
             // selecting a client's configuration file.

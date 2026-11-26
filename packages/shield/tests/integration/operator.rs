@@ -1384,7 +1384,7 @@ fn confirmed_rules_publish_immediately_and_cancellation_preserves_authority() {
     let changed = interactive(
         &root,
         &["rule", "add"],
-        "status\nargv\ngit\n[\"status\"]\nallow\nRead repository state\n\nyes\n",
+        "status\n\ngit\n[\"status\"]\nallow\nRead repository state\n\nyes\n",
     );
     assert_eq!(changed["code"], 0, "{changed}");
     // The rule is in the files, which decide the next request.

@@ -162,10 +162,9 @@ instead of making the entire rule miss.
 An `argv` rule can match the executable, arguments, and cwd. File rules match
 typed file operations. Shell rules match shell input. Web rules match searches,
 fetches and supported loopback HTTP requests. MCP rules match MCP requests.
-`exact_request` binds the complete
-normalized input and context rather than just the command arguments. The guided
-CLI defaults to that exact-request form; explicitly choosing `argv` broadens the
-vendor/environment binding.
+The guided CLI defaults to `argv` with fixed arguments at the project root.
+Use a structured rule to include reviewed argument variants. The `exact_request`
+form binds the complete normalized input and context for a deliberate exception.
 
 Path predicates use `exact`, `within`, or `outside`. References use `project`,
 `absolute`, `read`, or `write` roots. Read/write roots require

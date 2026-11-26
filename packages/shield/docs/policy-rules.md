@@ -1,7 +1,7 @@
 # Writing policy rules
 
-Custom rules set project-specific permissions. Start with one exact command,
-then add optional arguments or requirements as needed. Use the
+Custom rules set project-specific permissions. For a recurring operation, write
+one rule that covers its reviewed arguments, options and paths. Use the
 [rule reference](rule-reference.md) for field definitions and
 [policy decisions](policy-decisions.md) for precedence.
 
@@ -21,13 +21,13 @@ Read the first two sections for your first rule, or choose a topic:
 Suppose you have reviewed a tool's `verify` operation and want to allow it.
 We use the fictional executable `acme-check`; substitute your own reviewed tool.
 
-In an initialized project, run `shield rule add` and choose **Exact command
-arguments** (`argv`). Enter ID `verify-project`, executable `acme-check`,
+In an initialized project, run `shield rule add` and accept the default
+**Exact command arguments** (`argv`). Enter ID `verify-project`, executable `acme-check`,
 arguments `["verify"]`, and decision Allow. The arguments array excludes the
 executable. Review and confirm to write the rule for the project cwd.
 
-The default **Complete request** form also binds vendor context and environment.
-Choose the argument form here so the rule can cover more than one exact request.
+Choose **Structured rule** to cover reviewed variants of the operation, such as
+optional flags or project-relative file operands.
 
 For YAML, use this complete document. Its cwd condition also covers project
 subdirectories:

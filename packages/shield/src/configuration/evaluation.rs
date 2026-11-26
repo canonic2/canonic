@@ -4,9 +4,10 @@ use super::{Effective, Snapshot, compose};
 use crate::policy::rules::directories::{self, DirectoryOption};
 use crate::policy::{
     self, CustomRules, Decision, DockerRuntime, Error, Pack, Profile, Request, Scope,
+    resolution::normalized::Context,
 };
 use serde::Serialize;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[cfg(test)]
 mod legacy_tests;
@@ -14,6 +15,13 @@ mod normalized;
 #[cfg(test)]
 mod tests;
 pub(crate) use normalized::Evaluation as NormalizedEvaluation;
+
+#[derive(Clone, Copy)]
+enum ArgvOrigin {
+    Direct,
+    Shell,
+    PartialShell,
+}
 
 /// A read-only decision with effective candidate metadata and rule explanations.
 #[derive(Debug)]
@@ -99,13 +107,22 @@ impl CandidateEvaluation {
         })
     }
 
-    pub(crate) fn allow_container_fallback(
+    pub(crate) fn yield_stock_find_launch_review(&mut self) {
+        if self.evaluation.stock_find_launch_review(|source| {
+            self.effective
+                .has_pack_artifact(source, &super::composition::FIND_EXEC_BASELINES)
+        }) {
+            self.allow_checked_fallback("checked-find-exec", "checked-find-exec");
+        }
+    }
+
+    pub(crate) fn allow_checked_fallback(
         &mut self,
         reason: &'static str,
         yielded_reason: &'static str,
     ) {
         self.evaluation
-            .allow_container_fallback(reason, yielded_reason);
+            .allow_checked_fallback(reason, yielded_reason);
         self.decision = Decision::Allow;
     }
 
@@ -124,6 +141,28 @@ pub struct Evaluator {
 }
 
 impl Evaluator {
+    pub(crate) fn reader_glob_order_invariant(
+        &self,
+        executable: &str,
+        first_glob: usize,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        self.plan
+            .reader_glob_order_invariant(executable, first_glob, checkpoint)
+    }
+
+    pub(crate) fn find_batch_invariant(
+        &self,
+        executable: &str,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        self.plan.find_batch_invariant(
+            executable,
+            &super::composition::FIND_EXEC_BASELINES,
+            checkpoint,
+        )
+    }
+
     pub(crate) fn time_sensitive(&self) -> bool {
         self.plan.time_sensitive()
     }
@@ -174,7 +213,7 @@ impl Evaluator {
         };
         let mut evaluation = self
             .plan
-            .evaluate_input_mcp(request, &facts, resolved, checkpoint)?;
+            .evaluate_normalized_input(request, &facts, resolved, true, checkpoint)?;
         self.constrain_mcp(&mut evaluation, input, request, resolved, checkpoint)?;
         let mut candidate = self.candidate(evaluation);
         if let policy::resolution::normalized::Input::Mcp { tool, .. } = input
@@ -422,7 +461,7 @@ impl Evaluator {
         };
         let mut evaluation = self
             .plan
-            .evaluate_input_mcp(request, &facts, resolved, checkpoint)?;
+            .evaluate_normalized_input(request, &facts, resolved, true, checkpoint)?;
         self.constrain_mcp(&mut evaluation, facts.input, request, resolved, checkpoint)?;
         let complete = !matches!(facts.input, Input::Unknown { .. } | Input::Shell { .. })
             && !self.plan.semantic()
@@ -606,26 +645,58 @@ impl Evaluator {
             sole_operation: true,
             ..Default::default()
         };
-        self.evaluate_known(request, checkpoint, known_cwd, true, Some(&scope))
+        self.evaluate_known(
+            request,
+            checkpoint,
+            known_cwd,
+            ArgvOrigin::Direct,
+            Some(&scope),
+            None,
+        )
     }
 
-    pub(crate) fn evaluate_context_with_working_files(
+    pub(crate) fn evaluate_shell_argv(
         &self,
         request: &Request,
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
-        root: Option<&crate::location::WorkingFiles>,
+        working_files: Option<&crate::location::WorkingFiles>,
+        environment: Option<&BTreeMap<String, String>>,
     ) -> Result<CandidateEvaluation, Error> {
-        self.evaluate_known(request, checkpoint, known_cwd, true, root)
+        self.evaluate_known(
+            request,
+            checkpoint,
+            known_cwd,
+            ArgvOrigin::Shell,
+            working_files,
+            environment,
+        )
     }
 
-    pub(crate) fn evaluate_container_argv(
+    pub(crate) fn evaluate_foreign_argv(
         &self,
         request: &Request,
         checkpoint: &dyn Fn() -> Result<(), Error>,
+        approved_container: bool,
     ) -> Result<CandidateEvaluation, Error> {
-        let read = crate::location::container_read(&request.executable, &request.arguments);
-        self.evaluate_written(request, checkpoint, false, true, None, read)
+        let read = approved_container
+            && crate::location::container_read(&request.executable, &request.arguments);
+        let context = Context {
+            cwd: request.cwd.clone(),
+            environment: None,
+            working_files: (!approved_container).then(|| crate::location::WorkingFiles {
+                sole_operation: true,
+                ..Default::default()
+            }),
+        };
+        self.evaluate_written(
+            request,
+            checkpoint,
+            false,
+            ArgvOrigin::Shell,
+            &context,
+            read,
+        )
     }
 
     pub(crate) fn evaluate_unknown_arguments(
@@ -634,7 +705,14 @@ impl Evaluator {
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
     ) -> Result<CandidateEvaluation, Error> {
-        self.evaluate_known(request, checkpoint, known_cwd, false, None)
+        self.evaluate_known(
+            request,
+            checkpoint,
+            known_cwd,
+            ArgvOrigin::PartialShell,
+            None,
+            None,
+        )
     }
 
     fn evaluate_known(
@@ -642,29 +720,24 @@ impl Evaluator {
         request: &Request,
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
-        known_arguments: bool,
+        origin: ArgvOrigin,
         working_files: Option<&crate::location::WorkingFiles>,
+        environment: Option<&BTreeMap<String, String>>,
     ) -> Result<CandidateEvaluation, Error> {
-        let written = self.evaluate_written(
-            request,
-            checkpoint,
-            known_cwd,
-            known_arguments,
-            working_files,
-            false,
-        )?;
+        let mut context = Context {
+            cwd: request.cwd.clone(),
+            environment: environment.cloned(),
+            working_files: working_files.cloned(),
+        };
+        let written =
+            self.evaluate_written(request, checkpoint, known_cwd, origin, &context, false)?;
         if known_cwd
             && let Some(normalized) =
                 directory_fallback(request, written.evaluation(), self.directory_options())
         {
-            let mut result = self.evaluate_written(
-                &normalized,
-                checkpoint,
-                known_cwd,
-                known_arguments,
-                working_files,
-                false,
-            )?;
+            context.cwd.clone_from(&normalized.cwd);
+            let mut result =
+                self.evaluate_written(&normalized, checkpoint, known_cwd, origin, &context, false)?;
             result.directory_request = Some(normalized);
             return Ok(result);
         }
@@ -676,8 +749,8 @@ impl Evaluator {
         request: &Request,
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
-        known_arguments: bool,
-        working_files: Option<&crate::location::WorkingFiles>,
+        origin: ArgvOrigin,
+        context: &Context,
         container_read: bool,
     ) -> Result<CandidateEvaluation, Error> {
         checkpoint()?;
@@ -686,31 +759,31 @@ impl Evaluator {
             arguments: request.arguments.clone(),
             original_input: serde_json::json!({}),
         };
-        let context = policy::resolution::normalized::Context {
-            cwd: request.cwd.clone(),
-            environment: None,
-            working_files: working_files.cloned(),
-        };
         let now = crate::evidence::policy_now();
         let observer = crate::location::Observer::new(&input, &request.project, &request.cwd, None)
             .with_access_paths(self.effective.access_paths())
-            .with_working_files(working_files);
+            .with_working_files(context.working_files.as_ref());
         let approved = |source: &str| {
             self.effective
                 .has_pack_artifact(source, &super::composition::CONTAINER_BASELINES)
         };
         let facts = policy::rules::Facts {
             input: &input,
-            context: &context,
+            context,
             executable: None,
             now: &now,
             known_cwd,
-            known_arguments,
+            known_arguments: !matches!(origin, ArgvOrigin::PartialShell),
             locations: known_cwd.then_some(&observer as &dyn policy::rules::resources::Resources),
             container_read: container_read.then_some(&approved as &dyn Fn(&str) -> bool),
             effects: None,
         };
-        let evaluation = self.plan.evaluate_input(request, &facts, checkpoint)?;
+        // Shell-extracted argv can use reported values for ordinary rules.
+        // Its original shell request owns exact-request matching.
+        let match_exact = matches!(origin, ArgvOrigin::Direct);
+        let evaluation =
+            self.plan
+                .evaluate_normalized_input(request, &facts, None, match_exact, checkpoint)?;
         checkpoint()?;
         Ok(self.candidate(evaluation))
     }

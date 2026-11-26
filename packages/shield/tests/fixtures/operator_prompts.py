@@ -37,7 +37,7 @@ live = False
 awaiting = False
 confirm_accept = False
 sent = []
-frame_answers = {"yes": b"2\r", "no": b"\r", "argv": b"2\r",
+frame_answers = {"yes": b"2\r", "no": b"\r", "argv": b"1\r",
                  "allow": b"3\r", "history": b"2\r",
                  "review": b"1\r", "leave": b"\x1b",
                  "reject": b"2\r", "accept": b"1\r", "block": b"2\r",

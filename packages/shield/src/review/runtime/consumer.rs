@@ -91,7 +91,7 @@ impl From<Error> for RuntimeError {
             Error::StaleSnapshot => Self::StaleSnapshot,
             Error::StateRecreated => Self::Invalid("project state was recreated; reconnect Shield"),
             Error::CacheUnavailable => Self::CacheUnavailable,
-            Error::PolicyFiles(message) => Self::PolicyFiles(message),
+            Error::PolicyFiles(cause) => Self::PolicyFiles(cause.to_string()),
             error @ Error::PolicyFileConflict(_) => Self::PolicyFiles(error.to_string()),
             Error::ApprovalRequired => Self::Invalid("operator approval is required"),
             Error::WebReviewOffered => {
@@ -627,7 +627,7 @@ pub(in crate::review) fn load(
     let policy = crate::review::files::load_in(Path::new(&context.project_root), cache.as_deref())
         .map_err(|error| match error {
             Error::PolicyFileConflict(_) => error,
-            error => Error::PolicyFiles(error.to_string()),
+            error => Error::PolicyFiles(error.into()),
         })?;
     let registry_guard = crate::review::registry_trust::guard_runtime(
         &state.operator,

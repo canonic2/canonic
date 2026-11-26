@@ -80,14 +80,33 @@ fn guided_rule(id: &str, existing: Option<&Value>, tty: &mut Terminal) -> Result
 /// Matching, its entries, then the decision. Escape on the decision returns to
 /// matching with the earlier choices kept; Escape on matching cancels.
 fn create_rule(id: &str, tty: &mut Terminal) -> Result<Value, Error> {
-    let mut domain = "exact_request".to_owned();
+    let mut domain = "argv".to_owned();
     let mut decision = "ask".to_owned();
     loop {
-        let Step::Done(chosen) = tty.choose_step("Rule matching", "Choose how much of the request this rule binds. The complete request is the narrowest choice.", &[
-            ("exact_request", "Complete request", "Bind normalized input, vendor context and environment"),
-            ("argv", "Exact command arguments", "Broader vendor/environment scope; bind project cwd"),
-            ("structured", "Structured rule", "Enter a complete v1 rule with optional requirements and guidance"),
-        ], &domain, false)? else {
+        let Step::Done(chosen) = tty.choose_step(
+            "Rule matching",
+            "Choose a rule for the operation you want to cover.",
+            &[
+                (
+                    "argv",
+                    "Exact command arguments",
+                    "Match a fixed command at the project root",
+                ),
+                (
+                    "structured",
+                    "Structured rule",
+                    "Match a command family with reviewed options, operands or requirements",
+                ),
+                (
+                    "exact_request",
+                    "Complete request",
+                    "Bind the full input and context for a deliberate exception",
+                ),
+            ],
+            &domain,
+            false,
+        )?
+        else {
             return Err(Error::Cancelled);
         };
         domain = chosen;
@@ -112,7 +131,7 @@ fn rule_entries(
         return Ok(Some(rule));
     }
     let conditions = match domain {
-        "" | "exact_request" => {
+        "exact_request" => {
             let input: Value = serde_json::from_str(
                 &tty.prompt("Complete normalized input JSON including original_input")?,
             )

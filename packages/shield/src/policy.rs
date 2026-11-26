@@ -575,7 +575,21 @@ impl Evaluation {
             })
     }
 
-    pub(crate) fn allow_container_fallback(
+    pub(crate) fn stock_find_launch_review(&self, approved: impl Fn(&str) -> bool) -> bool {
+        self.decision == Decision::Ask
+            && self.semantic_coverage.is_none()
+            && self.matches.iter().any(|matched| matched.applied)
+            && self.matches.iter().all(|matched| {
+                matched.pack_default(&approved)
+                    && match matched.rule_id.as_str() {
+                        "review-find-actions" => matched.decision == Decision::Ask,
+                        "read-find" => !matched.applied,
+                        _ => false,
+                    }
+            })
+    }
+
+    pub(crate) fn allow_checked_fallback(
         &mut self,
         reason: &'static str,
         yielded_reason: &'static str,
@@ -1901,12 +1915,21 @@ fn source(candidate: &Match) -> String {
 
 impl Request {
     pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.arguments.len() > 256 {
+        Self::validate_parts(&self.executable, &self.arguments, &self.cwd, &self.project)
+    }
+
+    pub(crate) fn validate_parts(
+        executable: &str,
+        arguments: &[String],
+        cwd: &str,
+        project: &str,
+    ) -> Result<(), Error> {
+        if arguments.len() > 256 {
             return Err(Error::Limit);
         }
-        let values = std::iter::once(&self.executable)
-            .chain(&self.arguments)
-            .chain([&self.cwd, &self.project]);
+        let values = std::iter::once(executable)
+            .chain(arguments.iter().map(String::as_str))
+            .chain([cwd, project]);
         let mut size = 0;
         for value in values {
             size += value.len();
@@ -1917,9 +1940,9 @@ impl Request {
                 return Err(Error::Contract("NUL in request"));
             }
         }
-        if self.executable.is_empty()
-            || !std::path::Path::new(&self.cwd).is_absolute()
-            || !std::path::Path::new(&self.project).is_absolute()
+        if executable.is_empty()
+            || !std::path::Path::new(cwd).is_absolute()
+            || !std::path::Path::new(project).is_absolute()
         {
             return Err(Error::Contract(
                 "executable and absolute context are required",

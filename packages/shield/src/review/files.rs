@@ -101,7 +101,7 @@ pub(in crate::review) fn sync(
     let root = Path::new(&context.project_root);
     let invalid = |error: Error| match diagnose(root, error) {
         conflict @ Error::PolicyFileConflict(_) => conflict,
-        error => Error::PolicyFiles(error.to_string()),
+        error => Error::PolicyFiles(error.into()),
     };
     // A selected file that cannot be read refuses; only a project with no
     // configuration in either default location has nothing to follow.

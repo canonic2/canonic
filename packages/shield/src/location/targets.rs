@@ -14,7 +14,7 @@ pub(crate) fn container_read(executable: &str, arguments: &[String]) -> bool {
             let (operands, complete) = read_operands(leaf, arguments);
             complete && !operands.is_empty()
         }
-        "find" => find_starts(arguments).1,
+        "find" => find_syntax(arguments.iter().map(String::as_str)).listing,
         _ => false,
     }
 }
@@ -851,10 +851,11 @@ fn rg_metadata_issue(metadata: &std::io::Result<fs::Metadata>) -> Option<&'stati
 // the checked footprint. Actions, output files, link-following options and
 // reference-file tests are unmodeled.
 fn find_argv(arguments: &[String], cwd: &Path) -> Targets {
-    let (starts, syntax_known) = find_starts(arguments);
-    let mut complete = syntax_known && cfg!(any(unix, windows));
+    let syntax = find_syntax(arguments.iter().map(String::as_str));
+    let mut complete = syntax.listing && cfg!(any(unix, windows));
     Targets {
-        items: starts
+        items: syntax
+            .starts
             .into_iter()
             .map(|start| Target {
                 action: "read",
@@ -870,7 +871,17 @@ fn find_argv(arguments: &[String], cwd: &Path) -> Targets {
     }
 }
 
-fn find_starts(arguments: &[String]) -> (Vec<&str>, bool) {
+pub(crate) fn find_launch_action<'a>(arguments: impl Iterator<Item = &'a str>) -> bool {
+    find_syntax(arguments).launches
+}
+
+struct FindSyntax<'a> {
+    starts: Vec<&'a str>,
+    listing: bool,
+    launches: bool,
+}
+
+fn find_syntax<'a>(arguments: impl Iterator<Item = &'a str>) -> FindSyntax<'a> {
     const NULLARY: &str = "! ( ) , -a -and -o -or -not -print -print0 -prune -empty -true -false -depth \
         -xdev -mount -quit -nouser -nogroup -readable -writable -executable -ls -noleaf -daystart \
         -nowarn -warn";
@@ -878,9 +889,10 @@ fn find_starts(arguments: &[String]) -> (Vec<&str>, bool) {
         -type -maxdepth -mindepth -size -mtime -mmin -atime -amin -ctime -cmin -Btime -Bmin -perm \
         -user -group -uid -gid -links -inum -regextype -fstype -printf -flags";
     let mut complete = true;
-    let mut rest = arguments.iter().peekable();
+    let mut launches = false;
+    let mut rest = arguments.peekable();
     while let Some(argument) = rest.next_if(|a| {
-        a.as_str() == "--"
+        *a == "--"
             || (a.len() > 1
                 && a.starts_with('-')
                 && a[1..].bytes().all(|b| b"EHLPXdsx".contains(&b)))
@@ -889,22 +901,27 @@ fn find_starts(arguments: &[String]) -> (Vec<&str>, bool) {
     }
     let mut starts = Vec::new();
     while let Some(start) =
-        rest.next_if(|a| !a.starts_with('-') && !["!", "(", ")", ","].contains(&a.as_str()))
+        rest.next_if(|a| !a.starts_with('-') && !["!", "(", ")", ","].contains(a))
     {
-        starts.push(start.as_str());
+        starts.push(start);
     }
     let listed = |list: &str, argument: &str| list.split_whitespace().any(|p| p == argument);
     while let Some(argument) = rest.next() {
         if listed(VALUED, argument) {
             complete &= rest.next().is_some();
         } else {
+            launches |= matches!(argument, "-exec" | "-execdir" | "-ok" | "-okdir");
             complete &= listed(NULLARY, argument);
         }
     }
     if starts.is_empty() {
         starts.push(".");
     }
-    (starts, complete)
+    FindSyntax {
+        starts,
+        listing: complete,
+        launches,
+    }
 }
 
 // mkdir's missing parents stay below its resolved operand. Modes are unmodeled.

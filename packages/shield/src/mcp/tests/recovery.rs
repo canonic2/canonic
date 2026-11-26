@@ -394,6 +394,66 @@ fn git_restoration_stdio_review_keeps_both_warnings_through_decline_and_accept()
 }
 
 #[test]
+fn incompatible_saved_policy_is_reported_by_rule_and_proposal_tools() {
+    let (server, project) = fixture(Some("codex"));
+    let directory = project.root.path().join(".shield");
+    let config = "schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  profile: recommended\n  path: tools.yml\n";
+    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0",
+        "description":"Acme tools","license":"MIT","maintainers":["Acme"],
+        "engines":{"shield":">9999.0.0"},"capabilities":["structured-rules-v1"],"rules":[]});
+    std::fs::write(directory.join("tools.yml"), pack.to_string()).unwrap();
+    std::fs::write(directory.join("config.yml"), config).unwrap();
+
+    let transport = Transport::start(server);
+    for message in initialize(&json!({}), "codex") {
+        transport.send(&message);
+    }
+    assert!(transport.receive()["result"].is_object());
+    let doctor = transport.call(json!(2), "doctor", &json!({}));
+    let diagnostic = &doctor["result"]["structuredContent"]["data"];
+    let reason = diagnostic["policy_files"]["error"].as_str().unwrap();
+    assert!(
+        reason.contains("pack requires a different Shield version"),
+        "{doctor}"
+    );
+    assert_eq!(
+        diagnostic["enforcement_evidence"]["saved_policy"],
+        "unavailable"
+    );
+
+    let proposal = super::confirmation::rule("acme-read", "acme");
+    for (id, name, arguments) in [
+        (3, "rule_list", json!({})),
+        (
+            4,
+            "rule_add",
+            json!({"review":true,"rule":proposal["change"]["rule"]}),
+        ),
+        (5, "policy_propose", proposal),
+    ] {
+        let response = transport.call(json!(id), name, &arguments);
+        let result = &response["result"];
+        assert_eq!(result["isError"], true, "{name}: {response}");
+        let envelope = &result["structuredContent"];
+        assert!(envelope["data"].is_null(), "{response}");
+        assert!(envelope["policy_revision"].is_null(), "{response}");
+        let error = &envelope["error"];
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(reason), "{name}: {message}");
+        assert_eq!(error["code"], "policy_unavailable", "{response}");
+        assert_eq!(error["operator_route"], "doctor", "{response}");
+        assert_eq!(
+            result["content"][0]["text"],
+            format!("{}.", message.trim_end_matches('.'))
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(directory.join("config.yml")).unwrap(),
+        config
+    );
+}
+
+#[test]
 fn invalid_policy_recovery_stdio_retains_diagnostics_confirmation_and_exact_retry() {
     for agent in ["claude", "codex"] {
         for modern in [false, true] {

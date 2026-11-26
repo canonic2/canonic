@@ -243,10 +243,9 @@ fn keys(answer: &Value, view: &[u8]) -> Vec<u8> {
     } else {
         match answer {
             "no" | "done" => "\r",
-            "yes" | "argv" | "reject" | "deny" | "block" | "strict" | "cloud" | "off"
-            | "history" => "2\r",
+            "yes" | "reject" | "deny" | "block" | "strict" | "cloud" | "off" | "history" => "2\r",
             "allow" | "loose" => "3\r",
-            "review" | "accept" | "recommended" => "1\r",
+            "argv" | "review" | "accept" | "recommended" => "1\r",
             "leave" => "\x1b",
             _ => return format!("{answer}\r").into_bytes(),
         }

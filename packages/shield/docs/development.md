@@ -41,6 +41,13 @@ fixture. It reads pack files and previews policy decisions without running Docke
 SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_preserve_container_policy
 ```
 
+The `find -exec` policy fixture checks traversal and child decisions against
+the reviewed baseline artifacts in the registry checkout.
+
+```sh
+SHIELD_FIND_TEST_REGISTRY=/path/to/shield-registry cargo nextest run --locked --lib --run-ignored only reviewed_baselines_check_find_exec_through_their_wc_rule
+```
+
 To check the in-place upgrade of a pre-continuity checkpoint written by a
 separately retained executable:
 

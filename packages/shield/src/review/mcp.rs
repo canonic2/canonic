@@ -1059,7 +1059,7 @@ pub(crate) fn admin_error(context: &Context, name: &str, error: &Error) -> Value
 
 fn failure(context: &Context, error: &Error) -> Value {
     let (code, mut message) = error_fields(error);
-    let route: Option<String> = match error {
+    let route = match error {
         Error::ApprovalRequired => {
             // The adapter's guidance is the recovery in both structured and text results.
             let adapter = crate::agents::review::for_context(context);
@@ -1067,22 +1067,22 @@ fn failure(context: &Context, error: &Error) -> Value {
             if adapter.confirmation() == crate::agents::review::Confirmation::Terminal {
                 None
             } else {
-                Some("policy_apply".into())
+                Some("policy_apply")
             }
         }
-        Error::StaleSnapshot => Some("policy_propose".into()),
-        Error::Io(_) => Some("doctor".into()),
-        Error::Capacity { kind, .. } => kind.operator_route().map(Into::into),
+        Error::StaleSnapshot => Some("policy_propose"),
+        Error::Io(_) | Error::PolicyFiles(_) | Error::PolicyFileConflict(_) => Some("doctor"),
+        Error::Capacity { kind, .. } => kind.operator_route(),
         Error::CacheUnavailable => {
             message = "Shield cannot use its compiled policy folder. Call doctor and ask the user to fix the folder or choose another with shield mcp setup --cache-dir, then retry the original request.".into();
-            Some("doctor".into())
+            Some("doctor")
         }
         Error::Dependency(canonic_registry_kit::resolution::Error::Unenrolled(_)) => {
-            Some("registry_add".into())
+            Some("registry_add")
         }
         _ => None,
     };
-    let mut value = refused(context, code, &message, route.as_deref());
+    let mut value = refused(context, code, &message, route);
     match error {
         Error::ApprovalFormTooLong { retry, remaining } => {
             value["error"]["retry_arguments"] = json!({"request_ids":retry});
@@ -1181,6 +1181,17 @@ fn error_fields(error: &Error) -> (&'static str, String) {
         return (code, message.to_owned());
     }
     match error {
+        Error::PolicyFiles(cause) => policy_unavailable(match cause.downcast_ref::<Error>() {
+            Some(Error::Policy(error)) => error.to_string(),
+            Some(Error::Invalid(reason)) => (*reason).to_owned(),
+            Some(Error::Io(error)) => format!("file access failed ({})", error.kind()),
+            // Other causes, including a runtime error flattened to text, may
+            // contain local paths or unfiltered details. Doctor owns diagnosis.
+            _ => "policy files could not be read".into(),
+        }),
+        Error::PolicyFileConflict(files) => {
+            policy_unavailable(format_args!("unresolved Git conflict markers in {files}"))
+        }
         Error::RequiredPack { pack, dependents } => (
             "dependency_required",
             format!(
@@ -1225,6 +1236,15 @@ fn error_fields(error: &Error) -> (&'static str, String) {
         }
         _ => ("invalid_input", invalid_input_message(error)),
     }
+}
+
+fn policy_unavailable(problem: impl std::fmt::Display) -> (&'static str, String) {
+    (
+        "policy_unavailable",
+        format!(
+            "Shield could not load the saved policy ({problem}). Use doctor to inspect the problem. Retry after it is resolved"
+        ),
+    )
 }
 
 fn capacity_message(kind: CapacityKind, pending: usize, retained: usize, limit: usize) -> String {
