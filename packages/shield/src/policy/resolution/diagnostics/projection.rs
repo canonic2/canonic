@@ -79,6 +79,7 @@ impl Serialize for Evaluation {
 impl Serialize for Match {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let fields = 8
+            + usize::from(self.trust_execution)
             + usize::from(self.fallback)
             + usize::from(self.precondition)
             + usize::from(self.yielded_reason.is_some())
@@ -93,6 +94,9 @@ impl Serialize for Match {
         value.serialize_field("reason", &self.reason)?;
         value.serialize_field("specificity", &self.specificity)?;
         value.serialize_field("applied", &self.applied)?;
+        if self.trust_execution {
+            value.serialize_field("trust_execution", &true)?;
+        }
         if let Some(reason) = self.yielded_reason {
             value.serialize_field("yielded_reason", reason)?;
         }

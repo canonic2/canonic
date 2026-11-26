@@ -207,6 +207,7 @@ mod tests {
             protected: vec![config.clone()],
             http_environment: false,
             node_options: false,
+            nonempty_environment: None,
             sole_operation: false,
             filesystem_unknown: false,
         };

@@ -1180,6 +1180,7 @@ fn working_files_relocated_configuration_remains_protected_inside_temporary_root
             protected: vec![config.clone()],
             http_environment: false,
             node_options: false,
+            nonempty_environment: None,
             home: None,
             sole_operation: false,
             filesystem_unknown: false,

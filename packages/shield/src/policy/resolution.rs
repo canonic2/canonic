@@ -926,6 +926,9 @@ fn apply_rule(rule: &mut Rule, change: &Override) {
             }
         }
     }
+    if rule.decision.selected(super::Profile::Loose) != Decision::Allow {
+        rule.trust_execution = None;
+    }
 }
 
 fn validate_overrides(

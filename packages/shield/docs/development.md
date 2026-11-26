@@ -668,12 +668,21 @@ work limits, including source capture counts, independent of unrelated retained 
 It prints inclusive stage timings as well as round trips. CLI-owner timings exclude
 process startup and output; they are not full CLI latency measurements.
 
+`cargo nextest run --locked --lib --success-output immediate registered_status_and_doctor_profile`
+measures `status` and `doctor` with one and eight reviewed connections per
+agent in an isolated Claude and Codex fixture. It reports warm MCP round trips
+and traces for the CLI and MCP inspection owners. `integration.mcp_scopes`
+covers competing-scope checks, and `integration.mcp_entry` covers reading and
+comparing the project entry. The binary probe covers executable location and
+receipt checks. Setup verifies the payload digest during registration.
+
 Production state readers select authority metadata, current source, one proposal
-or optional history explicitly. Current policy readers may reuse its authenticated
-compiled plan after checking source integrity; doctor forces source preparation
-as a separate check. Full-source/history fixture readers are unavailable to
-production code. CLI policy changes retain prepared evidence across review and
-commit, with fresh authority and file checks at publication.
+or optional history explicitly. Current policy readers may reuse an authenticated
+compiled plan after checking source integrity. When no cached plan is available,
+`doctor` validates the policy sources and reports integration policy comparison
+as unchecked. Full-source/history fixture readers are unavailable to production
+code. CLI policy changes retain prepared evidence across review and commit, with
+fresh authority and file checks at publication.
 
 ## Adapter and host checks
 

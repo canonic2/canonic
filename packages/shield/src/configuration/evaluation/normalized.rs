@@ -291,14 +291,23 @@ fn reason(
         |message: &str, alternative: &str| (1, message.to_owned(), vec![alternative.to_owned()]);
     let launcher = launcher(operation);
     Some(match operation.coverage {
-        C::Partial if operation.interpreter_needs_review() => (3, "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(), vec!["Use the complete shell request for one-time approval or an exact-request rule.".into()]),
+        C::Partial if operation.interpreter_needs_review() => (3, "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(), vec!["Use the complete shell request for one-time approval or an exact-request rule.".into(), "For recurring trusted code, use the pack's execution setting if available or review a bounded Allow rule with trust_execution.".into()]),
         _ if authored && !denied && operation.coverage != C::LiteralArgv => return None,
         C::IndirectExecution => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
         C::Partial if launcher.is_some() && unwrapped(operation,operations) => (2,format!("runs its command through `{}`, so the user decides",launcher.unwrap_or_default()),vec![]),
         C::Partial if launcher.is_some() => (0,"runs further commands that Shield cannot inspect".into(),vec![run_directly(launcher)]),
         C::ShellAssignment => rewrite("sets a shell variable that later commands may inherit","Write the value directly in each command instead of assigning a variable."),
         C::LoopExecutionSetting => rewrite("changes executable lookup through the loop's PATH binding","Use a loop variable that does not change executable lookup."),
-        C::Opaque | C::OpaqueExpression | C::OpaqueArguments | C::PossibleExpansionMutation | C::PossibleBraceExpansion | C::FunctionCall | C::ControlTransfer => rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions."),
+        C::Opaque | C::OpaqueExpression | C::OpaqueArguments | C::PossibleExpansionMutation | C::PossibleBraceExpansion | C::FunctionCall | C::ControlTransfer => {
+            if let Some(quoted) = operation.quoted_grep_glob() {
+                rewrite(
+                    "has an unquoted grep wildcard that the shell may expand before grep sees it",
+                    &format!("Use `{quoted}` to pass the wildcard literally to grep, then retry."),
+                )
+            } else {
+                rewrite("has words or control flow that Shield cannot resolve before it runs","Use literal arguments and separate simple commands, without command substitution, computed names or shell functions.")
+            }
+        }
         C::Partial => (2,"runs a program whose effects Shield cannot inspect, so the user decides".into(),vec![]),
         C::AssignmentPrefix => (2,"sets environment variables that can change what the command does, so the user decides".into(),vec![]),
         C::ComputedAssignment => (2,"sets a shell variable from a value known only when it runs, so the user decides".into(),vec![]),

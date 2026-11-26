@@ -1,6 +1,8 @@
 //! Diagnostics and pending fallback stay local to the affected agent.
 use super::super::*;
 
+mod profile;
+
 fn installed() -> (assert_fs::TempDir, Context, State) {
     let root = assert_fs::TempDir::new().unwrap();
     let bundle =

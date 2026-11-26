@@ -410,6 +410,16 @@ impl Operation {
             Invocation::Literal { interpreter_needs_review: true, .. }
         ))
     }
+    pub(crate) fn quoted_grep_glob(&self) -> Option<&str> {
+        if let Data::Invocation { detail, .. } = &self.data
+            && let Invocation::Bound {
+                quoted_grep_glob, ..
+            } = detail.as_ref()
+        {
+            return quoted_grep_glob.as_deref();
+        }
+        None
+    }
     pub(crate) fn policy_request(&self) -> Option<&PolicyRequest> {
         match &self.data {
             Data::Invocation { detail, .. } => match detail.as_ref() {
@@ -480,6 +490,7 @@ pub(super) enum Invocation {
     Bound {
         evaluation_model: &'static str,
         context: Facts,
+        quoted_grep_glob: Option<String>,
     },
     Kill {
         targets: Vec<provenance::Job>,

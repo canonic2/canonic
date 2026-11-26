@@ -114,6 +114,68 @@ fn optional_script_flag_rule_covers_base_and_forwarded_flag_without_other_suffix
 }
 
 #[test]
+fn proposed_make_rule_checks_repeated_directory_options_in_order() {
+    let (root, context, connection) = fixture();
+    let cwd = root.path().join("first/second");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let grammar = json!({
+        "kind":"options","prefix":[],"flags":[],"values":["-C","--directory","-f","-I","-o"],
+        "operands":{"match":"test","min":1,"max":1}
+    });
+    let inside = json!({"path":{"within":{"root":"project"}}});
+    let proposed = invoke(
+        &context,
+        &connection,
+        "rule_add",
+        json!({"rule":{
+            "id":"allow-make-test","decision":"allow",
+            "conditions":{"domain":"argv","executable":"make","arguments":grammar},
+            "requirements":{"argument_paths":{"grammar":grammar,
+                "options":{"-C":inside,"--directory":inside,"-f":inside,"-I":inside,"-o":inside}}},
+            "on_unmet":{"decision":"ask"}
+        }}),
+    );
+    assert!(proposed["error"].is_null(), "{proposed}");
+    for (arguments, expected) in [
+        (vec!["-C", "../..", "test"], "allow"),
+        (vec!["-C", "..", "-C", "..", "test"], "allow"),
+        (vec!["-C..", "--directory=..", "test"], "allow"),
+        (vec!["-C", "../..", "-C", "../..", "test"], "ask"),
+        (vec!["-C../..", "--directory=../..", "test"], "ask"),
+        (vec!["-C", "../..", "-f", "Makefile", "test"], "allow"),
+        (vec!["-C", "../..", "-f", "../outside.mk", "test"], "ask"),
+        (
+            vec!["-f", "../outside.mk", "-C..", "--directory=..", "test"],
+            "ask",
+        ),
+        (vec!["-I", "../includes", "-C../..", "test"], "ask"),
+        (vec!["-C../..", "-o", "../old", "test"], "ask"),
+    ] {
+        let query = json!({
+            "input":{"kind":"argv","executable":"make","arguments":arguments,"original_input":{}},
+            "context":{"cwd":cwd,"environment":{}}
+        });
+        let active = invoke(&context, &connection, "policy_evaluate", query.clone());
+        assert_eq!(active["data"]["decision"], "ask", "{active}");
+        for input in [
+            query["input"].clone(),
+            json!({"kind":"shell","source":format!("make {}", arguments.join(" ")),
+                "dialect":"bash","original_input":{}}),
+        ] {
+            let mut preview = query.clone();
+            preview["input"] = input;
+            preview["candidate_id"] = proposed["data"]["after_candidate_id"].clone();
+            let result = invoke(&context, &connection, "policy_evaluate", preview);
+            assert!(result["error"].is_null(), "{result}");
+            assert_eq!(
+                result["data"]["decision"], expected,
+                "{arguments:?}: {result}"
+            );
+        }
+    }
+}
+
+#[test]
 fn codex_prefix_proposal_publishes_exact_rule_after_host_approval() {
     use crate::review::{integrations, project};
 

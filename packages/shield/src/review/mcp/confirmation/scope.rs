@@ -225,6 +225,12 @@ fn details(rule: &Value) -> Vec<String> {
         "Requirements: {}.",
         predicates(&rule["requirements"], domain, false)
     ));
+    if rule["trust_execution"] == true {
+        lines.push(
+            "Trust the code run by matching commands, including their imports and child processes."
+                .into(),
+        );
+    }
     if rule["requirements"]
         .as_object()
         .is_some_and(|v| !v.is_empty())
@@ -383,21 +389,29 @@ fn argument_paths(value: &Value) -> String {
     )];
     for (name, selection) in value["options"].as_object().into_iter().flatten().take(8) {
         parts.push(format!(
-            "option {} paths: {}; recursive: {}",
+            "option {} paths: {}",
             text(&Value::String(name.clone())),
-            path(&selection["path"]),
-            text(&selection["recursive"])
+            argument_path(selection)
         ));
     }
     if value["options"].as_object().is_some_and(|v| v.len() > 8) {
         parts.push("additional option path constraints not shown".into());
     }
     if let Some(selection) = value.get("operands") {
-        parts.push(format!(
-            "operand paths: {}; recursive: {}",
-            path(&selection["path"]),
-            text(&selection["recursive"])
-        ));
+        parts.push(format!("operand paths: {}", argument_path(selection)));
     }
     parts.join("; ")
+}
+
+fn argument_path(selection: &Value) -> String {
+    let kind = if selection["kind"] == "file" {
+        "existing regular file "
+    } else {
+        ""
+    };
+    format!(
+        "{kind}{}; recursive: {}",
+        path(&selection["path"]),
+        text(&selection["recursive"])
+    )
 }

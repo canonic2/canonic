@@ -121,6 +121,10 @@ fn base() -> Value {
             json!({"fields":{"type":"object","minProperties":1,"maxProperties":256,"additionalProperties":reference("text")}}),
             &["fields"],
         ),
+        object(
+            json!({"unset_or_empty":list(nonempty(256), 1)}),
+            &["unset_or_empty"],
+        ),
     ]);
     json!({"text":text,"path_reference":path_ref,"path":path,"quantified":quantified,"target":target,"environment":environment,"field_map":fields(),"method":one_of(vec![json!({"type":"string"}),object(json!({"one_of":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}}}),&["one_of"])])})
 }
@@ -190,7 +194,7 @@ fn arguments() -> Value {
 
 fn argument_paths() -> Value {
     let selection = object(
-        json!({"path":reference("path"),"recursive":{"type":"boolean"}}),
+        json!({"path":reference("path"),"recursive":{"type":"boolean"},"kind":{"const":"file"}}),
         &["path"],
     );
     let mut paths = object(
@@ -285,7 +289,7 @@ fn agent_outputs() -> Value {
     ]);
     let prefix = json!({"type":"array","minItems":2,"maxItems":MAX_TOKENS,"items":token});
     let codex = object(
-        json!({"prefixes":{"type":"array","minItems":1,"maxItems":MAX_PREFIXES,"items":prefix}, "trust_project_node_tests":{"type":"boolean"}}),
+        json!({"prefixes":{"type":"array","minItems":1,"maxItems":MAX_PREFIXES,"items":prefix}, "trust_project_node_tests":{"type":"boolean"}, "trust_project_node_scripts":{"type":"boolean"}}),
         &["prefixes"],
     );
     object(json!({"codex":codex}), &["codex"])
@@ -303,6 +307,7 @@ fn rule() -> Value {
         json!({"id":{"type":"string","minLength":1,"maxLength":128},"decision":{"enum":["allow","ask","deny"]},"conditions":{"anyOf":[reference("conditions"),reference("historical_conditions")]},"requirements":reference("requirements"),"on_unmet":object(json!({"decision":{"enum":["ask","deny"]},"message":message,"alternatives":alternatives}),&["decision"]),"reason":string(4096),"guidance":reference("guidance"),"agents":agent_outputs(),"expires_at":{"type":"string"},"historical_matcher":reference("historical_matcher"),"historical_normalized":reference("historical_normalized")}),
         &["id", "decision", "conditions"],
     );
+    rule["properties"]["trust_execution"] = json!({"const":true,"description":"Trust the code run by the bounded argv rule without granting host access."});
     rule["if"] = json!({"required":["historical_normalized"]});
     rule["then"] = json!({"properties":{"conditions":reference("historical_conditions")},"not":{"anyOf":[{"required":["historical_matcher"]},{"required":["requirements"]},{"required":["on_unmet"]},{"required":["guidance"]},{"required":["agents"]}]}});
     rule["else"] = json!({"properties":{"conditions":reference("conditions"),"reason":nonempty(4096),"expires_at":{"type":"string","format":"date-time"}}});

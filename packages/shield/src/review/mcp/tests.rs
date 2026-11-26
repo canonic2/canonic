@@ -16,6 +16,7 @@ mod parity;
 mod reclamation;
 mod registry_enrollment;
 mod rule_proposals;
+mod storage_growth;
 mod suggestion_workflow;
 mod sweep_cost;
 use super::*;

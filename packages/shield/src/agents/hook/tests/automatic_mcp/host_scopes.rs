@@ -124,7 +124,7 @@ fn hyphenated_aliases() {
             }
         }
     }
-    let (_root, context) = configured_alias_fixture("recommended", Some("acme-browser"));
+    let (_root, context) = configured_alias_fixture("recommended", Some("acme-browser"), None);
     let root = Path::new(&context.project_root);
     configure(root, "codex", "acme-browser", "acme-connector");
     assert_decision(

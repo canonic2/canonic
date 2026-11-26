@@ -66,15 +66,56 @@ pub(in crate::review) fn rules(
                 .map_err(|_| Error::Invalid("invalid rule reference"))
         })
         .transpose()?;
+    let scope = match selected {
+        None => RuleScope::All,
+        Some(RuleRef::Custom { .. }) => RuleScope::Custom,
+        Some(RuleRef::Pack { pack_selector, .. }) => RuleScope::for_pack(metadata, &pack_selector)?,
+    };
+    scoped_rules(reference, metadata, revision, scope)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::review) enum RuleScope {
+    All,
+    Custom,
+    Pack(usize),
+}
+
+impl RuleScope {
+    pub(in crate::review) fn for_pack(metadata: &Value, selector: &str) -> Result<Self, Error> {
+        metadata["installed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .position(|pack| pack["selector"] == selector)
+            .map(Self::Pack)
+            .ok_or(Error::Missing)
+    }
+
+    pub(in crate::review) fn includes_pack(self, position: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Custom => false,
+            Self::Pack(selected) => selected == position,
+        }
+    }
+}
+
+pub(in crate::review) fn scoped_rules(
+    reference: &Value,
+    metadata: &Value,
+    revision: &str,
+    scope: RuleScope,
+) -> Result<Value, Error> {
     let source = Source::open(reference)?;
     let mut candidate = source.header()?;
     // Validate the canonical lock/revision before using any selected body.
     crate::configuration::recorded_effective(&candidate, revision)?;
-    if !matches!(selected, Some(RuleRef::Pack { .. })) {
+    if !matches!(scope, RuleScope::Pack(_)) {
         candidate["rules"] = source.field("rules", None)?;
         candidate["local_rules"] = source.field("local_rules", None)?;
     }
-    if !matches!(selected, Some(RuleRef::Custom { .. })) {
+    if !matches!(scope, RuleScope::Custom) {
         candidate["config"] = source.field("config", None)?;
         candidate["local_config"] = source.field("local_config", None)?;
         let count = metadata["installed"].as_array().map_or(0, Vec::len);
@@ -82,14 +123,10 @@ pub(in crate::review) fn rules(
             return Err(Error::Invalid("pack selection limit"));
         }
         let mut packs = vec![Value::Null; count];
-        for (index, pack) in metadata["installed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            if selected.as_ref().is_some_and(|selected| !matches!(selected, RuleRef::Pack {pack_selector,..} if pack_selector == &pack["selector"])) { continue; }
-            packs[index] = source.field("packs", Some(index))?;
+        for (index, pack) in packs.iter_mut().enumerate() {
+            if scope.includes_pack(index) {
+                *pack = source.field("packs", Some(index))?;
+            }
         }
         candidate["packs"] = json!(packs);
     }

@@ -258,7 +258,7 @@ fn evaluate_captured(
     )?;
     value.annotate_rule_references(&selectors(&captured.metadata));
     let matched = host.map(|(_, resolved, alias)| {
-        json!({"alias":alias,"source":resolved.source,"matches":resolved.matches,
+        json!({"alias":alias,"server":resolved.server,"source":resolved.source,"matches":resolved.matches,
             "effective_connection_identity":"unverified"})
     });
     Ok((value, matched))
@@ -299,7 +299,7 @@ fn host_mcp(
     }
     let mut bound = input.clone();
     if let Input::Mcp { server, .. } = &mut bound {
-        *server = host.server();
+        server.clone_from(&resolved.server);
     }
     Ok(Some((bound, resolved, host.alias)))
 }

@@ -304,19 +304,43 @@ fn docker_isolated_bind(value: &Value) -> Result<(), Error> {
 }
 
 fn argument_path(value: &Value) -> Result<(), Error> {
-    selectors::fields(value, &["path", "recursive"])?;
+    selectors::fields(value, &["path", "recursive", "kind"])?;
     path_predicate(&value["path"])?;
     if value.get("recursive").is_some_and(|v| !v.is_boolean()) {
         return Err(Error::Syntax);
     }
+    if value
+        .get("kind")
+        .is_some_and(|v| v != "file" || value["recursive"] == true)
+    {
+        return Err(Error::Contract(
+            "argument path kind must be a nonrecursive file",
+        ));
+    }
     Ok(())
 }
 fn environment(value: &Value) -> Result<(), Error> {
-    selectors::fields(value, &["exact", "fields"])?;
+    selectors::fields(value, &["exact", "fields", "unset_or_empty"])?;
     if value.as_object().is_none_or(|v| v.len() != 1) {
         return Err(Error::Syntax);
     }
-    if let Some(exact) = value.get("exact") {
+    if let Some(names) = value.get("unset_or_empty") {
+        let names = names.as_array().ok_or(Error::Syntax)?;
+        if names.is_empty() || names.len() > 256 {
+            return Err(Error::Limit);
+        }
+        for name in names {
+            if !name.as_str().is_some_and(|name| {
+                !name.is_empty()
+                    && name.len() <= 256
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }) {
+                return Err(Error::Contract(
+                    "expected a literal environment variable name",
+                ));
+            }
+        }
+    } else if let Some(exact) = value.get("exact") {
         let values: BTreeMap<String, String> =
             serde_json::from_value(exact.clone()).map_err(|_| Error::Syntax)?;
         if values.len() > 256 {

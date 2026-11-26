@@ -706,9 +706,9 @@ impl crate::policy::rules::resources::Resources for Observer {
             let Some(path) = path.to_str() else {
                 return Ok(Some("evidence_unavailable"));
             };
-            return self.argument_path(path, predicate, recursive, patterns);
+            return self.argument_path(path, predicate, recursive, false, patterns);
         }
-        self.argument_path(path, predicate, recursive, patterns)
+        self.argument_path(path, predicate, recursive, false, patterns)
     }
     fn predicate_evidence(&self, key: &str) -> Option<Value> {
         if !matches!(key, "targets" | "sources") {
@@ -780,14 +780,26 @@ impl crate::policy::rules::resources::Resources for Observer {
         path: &str,
         predicate: &Value,
         recursive: bool,
+        existing_file: bool,
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         if path.is_empty() || path == "-" || path.contains('\0') {
             return Ok(Some("evidence_unavailable"));
         }
+        if existing_file
+            && self
+                .working_files
+                .as_ref()
+                .is_some_and(|scope| scope.filesystem_unknown)
+        {
+            return Ok(Some("evidence_unavailable"));
+        }
         let Some(path) = self.observed(Path::new(path), true) else {
             return Ok(Some("evidence_unavailable"));
         };
+        if existing_file && !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return Ok(Some("evidence_unavailable"));
+        }
         self.path(
             predicate,
             &Target {
@@ -800,6 +812,19 @@ impl crate::policy::rules::resources::Resources for Observer {
             },
             patterns,
         )
+    }
+    fn chains_argument_directory(&self, name: &str) -> bool {
+        let Input::Argv { executable, .. } = &self.input else {
+            return false;
+        };
+        let Some(leaf) = Path::new(executable).file_name() else {
+            return false;
+        };
+        // GNU Make applies both spellings to the same ordered list.
+        (name == "-C" || name.starts_with("--di") && "--directory".starts_with(name))
+            && ["make", "gmake", "make.exe", "gmake.exe", "mingw32-make.exe"]
+                .iter()
+                .any(|make| native_name(leaf, (*make).as_ref()))
     }
     fn executable(&self, reference: &Value) -> Option<&'static str> {
         Self::executable(self, reference)

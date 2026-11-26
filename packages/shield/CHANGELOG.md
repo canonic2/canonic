@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Add `trust_execution` for reviewed Allow rules that cover bounded commands
+  that run code (`trust-execution-v1`). Rules can require existing regular file
+  operands or option paths (`argument-path-file-kind-v1`) and check that named
+  environment variables are unset or empty (`environment-unset-or-empty-v1`).
+- Support `agents.codex.trust_project_node_scripts` for scoped project Node
+  script rules that also publish a Codex prefix (`project-node-scripts-v1`).
+- Filter MCP `rule_list` by `pack_selector` and report the resolved server as
+  `mcp_match.server` in MCP policy previews.
+- Resolve GNU Make `-C` and `--directory` switches in order and check the
+  remaining declared argument paths from the final directory.
+- Explain unquoted grep file filters in shell rewrite guidance and show the
+  quoted form that passes the wildcard literally to grep.
+- Inspect literal `sed -e` scripts in order, including repeated expressions
+  in macOS in-place edits. Apply the same checks to input, output and backup
+  paths as for positional sed scripts.
 - Initialize fresh projects through MCP with an in-session human review, then
   use normal policy tools on the same connection. Guide combined Hub and Shield
   setup through initialization, registration, publication and enforcement checks.

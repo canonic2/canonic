@@ -1,30 +1,30 @@
-//! Admission for a literal Node test command explicitly trusted by a policy
-//! that exports its Codex prefix. Test bodies and imports execute as code.
+//! Admission for literal Node invocations explicitly trusted by an Allow rule
+//! that exports their Codex prefix. Scripts, tests and imports execute as code.
 
 use super::structure::{Node, Span};
 use crate::{
     configuration::CandidateEvaluation,
-    policy::{Decision, Request, rules::agent_outputs::CodexPrefix},
+    policy::{
+        Decision, Request,
+        rules::agent_outputs::{CodexPrefix, project_node_script_path},
+    },
 };
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub(super) fn direct(tree: &Node, environment: Option<&BTreeMap<String, String>>) -> Option<Span> {
-    let Node::Command {
-        span,
-        words,
-        redirections,
-    } = tree
-    else {
+    let span = super::literal_command_span(tree)?;
+    let Node::Command { words, .. } = tree else {
         return None;
     };
-    (redirections.is_empty()
-        && words.first().and_then(|word| word.literal.as_deref()) == Some("node")
-        && words.get(1).and_then(|word| word.literal.as_deref()) == Some("--test")
-        && words.iter().all(|word| word.literal.is_some())
+    (words.first().and_then(|word| word.literal.as_deref()) == Some("node")
+        && words
+            .get(1)
+            .and_then(|word| word.literal.as_deref())
+            .is_some_and(|arg| arg == "--test" || project_node_script_path(arg).is_some())
         && environment
             .and_then(|env| env.get("NODE_OPTIONS"))
             .is_none_or(String::is_empty))
-    .then_some(*span)
+    .then_some(span)
 }
 
 pub(super) fn allowed(
@@ -36,8 +36,14 @@ pub(super) fn allowed(
         return false;
     }
     let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
+    let test = arguments.first() == Some(&"--test");
     let authorized = prefixes.iter().any(|prefix| {
-        prefix.trust_project_node_tests
+        let trusted = if test {
+            prefix.trust_project_node_tests
+        } else {
+            prefix.trust_project_node_scripts
+        };
+        trusted
             && prefix.covers(&request.executable, &arguments)
             && result.evaluation().matches.iter().any(|matched| {
                 matched.applied
@@ -49,17 +55,38 @@ pub(super) fn allowed(
                     && matched.rule_id == prefix.rule
             })
     });
-    authorized && project_inputs(request, &arguments)
-}
-
-fn project_inputs(request: &Request, arguments: &[&str]) -> bool {
+    if !authorized {
+        return false;
+    }
     let (Ok(project), Ok(cwd)) = (
         fs::canonicalize(&request.project),
         fs::canonicalize(&request.cwd),
     ) else {
         return false;
     };
-    if !cwd.starts_with(&project) || !cwd.is_dir() {
+    if test {
+        project_test_inputs(&project, &cwd, &arguments)
+    } else {
+        project_script(&project, &cwd, &arguments)
+    }
+}
+
+fn project_script(project: &Path, cwd: &Path, arguments: &[&str]) -> bool {
+    let Some(script) = arguments
+        .first()
+        .and_then(|argument| project_node_script_path(argument))
+    else {
+        return false;
+    };
+    if cwd != project {
+        return false;
+    }
+    let path = project.join(script);
+    fs::canonicalize(&path).is_ok_and(|canonical| canonical == path && canonical.is_file())
+}
+
+fn project_test_inputs(project: &Path, cwd: &Path, arguments: &[&str]) -> bool {
+    if !cwd.starts_with(project) || !cwd.is_dir() {
         return false;
     }
     let Some(mut arguments) = arguments.strip_prefix(&["--test"]) else {
@@ -111,6 +138,6 @@ fn project_inputs(request: &Request, arguments: &[&str]) -> bool {
             && !file.starts_with('!')
             && !file.contains(['*', '?', '[', ']', '{', '}', '(', ')'])
             && fs::canonicalize(cwd.join(Path::new(file)))
-                .is_ok_and(|path| path.starts_with(&project) && path.is_file())
+                .is_ok_and(|path| path.starts_with(project) && path.is_file())
     })
 }

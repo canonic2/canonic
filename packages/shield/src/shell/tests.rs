@@ -1,5 +1,7 @@
 use super::*;
 
+mod trusted_execution;
+
 fn analyze(
     source: &str,
     dialect: Dialect,
@@ -746,7 +748,8 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
     let analysis = Analysis {
         evaluator: &evaluator,
         working_files: None,
-        direct_node_test: None,
+        direct_node: None,
+        direct_execution: None,
         checkpoint: &|| Ok(()),
         context: request.clone(),
         directories: crate::location::directory::Directories::new(),

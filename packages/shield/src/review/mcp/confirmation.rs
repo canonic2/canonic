@@ -101,7 +101,18 @@ pub(super) fn captured_summary(candidate: &Value, reviewed_files: bool, args: &V
         else {
             continue;
         };
-        lines.push(heading.into());
+        if change == "added"
+            && prefixes
+                .iter()
+                .any(|prefix| prefix["trust_project_node_scripts"] == true)
+        {
+            lines.push(
+                "Trust project Node scripts and grant Codex host access outside its sandbox."
+                    .into(),
+            );
+        } else {
+            lines.push(heading.into());
+        }
         for prefix in prefixes {
             let positions = prefix["pattern"].as_array().into_iter().flatten();
             let pattern = positions
@@ -133,25 +144,7 @@ pub(super) fn captured_summary(candidate: &Value, reviewed_files: bool, args: &V
             changes.len() - 6
         ));
     }
-    // Permission descriptions come from the candidate's exact acquired pack bytes.
-    for change in changes
-        .iter()
-        .filter(|c| c["kind"] == "pack" && c["change"] != "removed" && c["change"] != "disabled")
-        .take(2)
-    {
-        let pack = candidate["packs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|source| crate::policy::parse::<Value>(source.as_str()?).ok())
-            .find(|pack| pack["id"] == change["id"] && pack["version"] == change["version"]);
-        if let Some(pack) = pack {
-            lines.extend(pack_lines(
-                &pack,
-                change["profile"].as_str().unwrap_or("recommended"),
-            ));
-        }
-    }
+    append_pack_permissions(&mut lines, candidate, changes);
     lines.push(String::new());
     if let Some(summary) = override_review(comparison) {
         lines.push(summary);
@@ -193,6 +186,28 @@ pub(super) fn captured_summary(candidate: &Value, reviewed_files: bool, args: &V
         lines.push(text(line));
     }
     lines.join("\n").trim_end().to_owned()
+}
+
+fn append_pack_permissions(lines: &mut Vec<String>, candidate: &Value, changes: &[Value]) {
+    // Permission descriptions come from the candidate's exact acquired pack bytes.
+    for change in changes
+        .iter()
+        .filter(|c| c["kind"] == "pack" && c["change"] != "removed" && c["change"] != "disabled")
+        .take(2)
+    {
+        let pack = candidate["packs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|source| crate::policy::parse::<Value>(source.as_str()?).ok())
+            .find(|pack| pack["id"] == change["id"] && pack["version"] == change["version"]);
+        if let Some(pack) = pack {
+            lines.extend(pack_lines(
+                &pack,
+                change["profile"].as_str().unwrap_or("recommended"),
+            ));
+        }
+    }
 }
 
 fn feedback_lines(comparison: &Value) -> Vec<String> {

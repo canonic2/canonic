@@ -1,0 +1,310 @@
+use super::*;
+use crate::{configuration::Candidate, policy::Scope};
+
+fn test_rule() -> Value {
+    // Node can expand quoted patterns itself, after shell parsing completes.
+    let grammar = json!({"kind":"options", "prefix":["--test"],
+        "flags":["--test-only"], "values":["--test-name-pattern"],
+        "operands":{"match":{"regex":r"^[^!\-*?\[\]{}()][^*?\[\]{}()]*$"},"min":0,"max":256}});
+    json!({"id":"project-tests", "decision":{"loose":"allow","recommended":"allow","strict":"ask"},
+        "trust_execution":true, "when":[{"var":"project_tests","equals":"enabled"}],
+        "conditions":{"domain":"argv","executable":"node","arguments":grammar,
+                       "cwd":{"within":{"root":"project"}}},
+        "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]},
+                        "argument_paths":{"grammar":grammar,"operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
+        "on_unmet":{"decision":"ask"}})
+}
+
+fn pack(
+    rule: &Value,
+    enabled: bool,
+    profile: &str,
+    overrides: &Value,
+    custom: Option<Value>,
+) -> Evaluator {
+    let mut custom_shape = rule.clone();
+    custom_shape.as_object_mut().unwrap().remove("when");
+    custom_shape["decision"] = json!("allow");
+    let mut capabilities = crate::policy::rules::document(&[custom_shape]).unwrap()["capabilities"]
+        .as_array()
+        .unwrap()
+        .clone();
+    capabilities.push(json!("variables-v1"));
+    let document = json!({"schema_version":1,"kind":"pack","id":"acme/runtime","version":"1.0.0",
+        "description":"Review execution of project tests", "license":"MIT","maintainers":["Acme"],
+        "engines":{"shield":env!("CARGO_PKG_VERSION")},
+        "capabilities":capabilities,
+        "variables":{"project_tests":{"type":"choice","values":["enabled"],
+            "description":"Trust project tests."}},"rules":[rule]})
+    .to_string();
+    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/runtime","version":"1.0.0",
+        "path":"runtime.yml","profile":profile,"overrides":overrides}]});
+    if enabled {
+        config["packs"][0]["variables"] = json!({"project_tests":"enabled"});
+    }
+    let custom = custom.map(|rule| {
+        config["rules"] = json!("rules.yml");
+        crate::policy::rules::document(&[rule]).unwrap().to_string()
+    });
+    let snapshot = Candidate::from_yaml(&config.to_string())
+        .unwrap()
+        .capture(&[document], custom.as_deref())
+        .unwrap();
+    Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap()
+}
+
+#[test]
+fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
+    let project = assert_fs::TempDir::new().unwrap();
+    std::fs::write(project.path().join("input"), "acme").unwrap();
+    let cwd = project.path().to_str().unwrap();
+    let grammar = json!({"kind":"options","prefix":["inspect"],
+        "flags":[],"values":[],"operands":true});
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"remove-input","decision":"allow","conditions":{
+            "domain":"argv","executable":"rm","arguments":{"kind":"exact","values":["input"]}}}),
+        json!({"id":"replace-with-directory","decision":"allow","conditions":{
+            "domain":"argv","executable":"mkdir","arguments":{"kind":"exact","values":["input"]}}}),
+        json!({"id":"inspect-file","decision":"allow","conditions":{
+            "domain":"argv","executable":"acme-check","arguments":grammar},
+            "requirements":{"argument_paths":{"grammar":grammar,
+                "operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
+            "on_unmet":{"decision":"ask"}}),
+    ])
+    .unwrap()
+    .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    for (source, expected) in [
+        ("acme-check inspect input", "allow"),
+        ("rm input && mkdir input", "allow"),
+        ("rm input && mkdir input && acme-check inspect input", "ask"),
+    ] {
+        let report = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+        assert_eq!(report["decision"], expected, "{source}: {report}");
+    }
+}
+
+#[test]
+fn trusted_execution_needs_an_operation_beyond_the_option_terminator() {
+    let rule = |arguments: Value| {
+        json!({"id":"python-script","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"python3","cwd":{"within":{"root":"project"}},
+            "arguments":arguments}})
+    };
+    let grammar = json!({"kind":"options","prefix":["--"],"flags":[],"values":[],"operands":true});
+    for arguments in [
+        grammar.clone(),
+        json!({"kind":"exact","values":[""]}),
+        json!({"kind":"options","prefix":[{"one_of":["--","-m"]}],
+            "flags":[],"values":[],"operands":true}),
+    ] {
+        assert!(
+            crate::policy::rules::document(&[rule(arguments.clone())]).is_err(),
+            "{arguments}"
+        );
+    }
+    assert!(
+        crate::policy::rules::document(&[rule(json!({"kind":"exact","values":["--","suite.py"]}))])
+            .is_ok()
+    );
+
+    let mut bounded = grammar;
+    bounded["operands"] = json!({"match":{"regex":"^[a-z]+[.]py$"},"min":1,"max":1});
+    let mut checked = rule(bounded.clone());
+    checked["requirements"] = json!({"argument_paths":{"grammar":bounded,
+        "operands":{"kind":"file","path":{"within":{"root":"project"}}}}});
+    checked["on_unmet"] = json!({"decision":"ask"});
+    assert!(crate::policy::rules::document(&[checked]).is_ok());
+}
+
+#[test]
+fn trusted_execution_rejects_unrestricted_positional_arguments() {
+    let rule = |arguments: Value| {
+        json!({"id":"python-suite","decision":"allow","trust_execution":true,
+            "conditions":{"domain":"argv","executable":"python3","cwd":{"within":{"root":"project"}},
+                "arguments":arguments}})
+    };
+    for arguments in [
+        json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],"operands":true}),
+        json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],
+            "operands":{"match":{"regex":".*"},"min":1,"max":1}}),
+        json!({"kind":"sequence","prefix":["-c"],
+            "rest":{"kind":"each","match":{"regex":".*"},"min":1,"max":1}}),
+        json!({"kind":"sequence","prefix":["-c",{"regex":".*"}],"rest":{"kind":"none"}}),
+    ] {
+        let result = crate::policy::rules::document(&[rule(arguments.clone())]);
+        assert!(result.is_err(), "{arguments}");
+    }
+    for arguments in [
+        json!({"kind":"options","prefix":["-m","unittest"],"flags":["-v"],"values":[],"operands":false}),
+        json!({"kind":"sequence","prefix":["-m","unittest"],
+            "rest":{"kind":"each","match":{"one_of":["suite_a","suite_b"]},"min":1,"max":2}}),
+    ] {
+        let result = crate::policy::rules::document(&[rule(arguments.clone())]);
+        assert!(result.is_ok(), "{arguments}: {result:?}");
+    }
+}
+
+#[test]
+fn trusted_execution_uses_native_observations_in_large_environments() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let cwd = project.path().to_str().unwrap();
+    let engine = pack(&test_rule(), true, "recommended", &json!({}), None);
+    let mut files = crate::location::WorkingFiles::default();
+    files.observe_environment((0..300).map(|index| format!("ACME_VAR_{index}")));
+    let evaluate = |files: &crate::location::WorkingFiles| {
+        analyze_with_working_files(
+            "node --test",
+            Dialect::Bash,
+            cwd,
+            None,
+            cwd,
+            &engine,
+            &|| Ok(()),
+            Some(files),
+        )
+        .unwrap()
+    };
+
+    assert_eq!(evaluate(&files)["decision"], "allow");
+    files.observe_environment(std::iter::once("NODE_OPTIONS".into()));
+    assert_eq!(evaluate(&files)["decision"], "ask");
+}
+
+#[test]
+fn trusted_execution_uses_pack_arguments_paths_and_environment() {
+    let temporary = assert_fs::TempDir::new().unwrap();
+    let project = temporary.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    for file in ["first.test.mjs", "second.test.mjs", "!literal.test.mjs"] {
+        std::fs::write(project.join(file), "").unwrap();
+    }
+    std::fs::create_dir(project.join("directory")).unwrap();
+    std::fs::write(temporary.path().join("outside.test.mjs"), "").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../outside.test.mjs", project.join("escape.test.mjs")).unwrap();
+    let cwd = project.to_str().unwrap();
+    let rule = test_rule();
+    let enabled = pack(&rule, true, "recommended", &json!({}), None);
+    let empty = BTreeMap::new();
+    let evaluate =
+        |engine: &Evaluator, source: &str, environment: Option<&BTreeMap<String, String>>| {
+            analyze_controlled(
+                source,
+                Dialect::Bash,
+                cwd,
+                environment,
+                cwd,
+                engine,
+                &|| Ok(()),
+            )
+            .unwrap()
+        };
+    for command in [
+        "node --test",
+        "node --test first.test.mjs",
+        "node --test --test-only second.test.mjs",
+    ] {
+        assert_eq!(
+            evaluate(&enabled, command, Some(&empty))["decision"],
+            "allow",
+            "{command}"
+        );
+    }
+    assert_eq!(enabled.codex_prefixes(), []);
+    for command in [
+        "node --test missing.test.mjs",
+        "node --test directory",
+        "node --test escape.test.mjs",
+        "node --test ../outside.test.mjs",
+        "node --test --import first.test.mjs",
+        "node --test '!literal.test.mjs'",
+        "node --test '*.test.mjs'",
+        "node --test first.test.mjs --unexpected",
+        "node --test > output.txt",
+        "node --test $(ls)",
+        "env node --test",
+        "node --test && node --version",
+        "NODE_OPTIONS= node --test",
+    ] {
+        assert_eq!(
+            evaluate(&enabled, command, Some(&empty))["decision"],
+            "ask",
+            "{command}"
+        );
+    }
+    assert_eq!(evaluate(&enabled, "node --test", None)["decision"], "ask");
+    let preload = BTreeMap::from([("NODE_OPTIONS".into(), "--require=other.cjs".into())]);
+    assert_eq!(
+        evaluate(&enabled, "node --test", Some(&preload))["decision"],
+        "ask"
+    );
+
+    let deny = json!({"id":"deny-tests","decision":"deny","conditions":{"domain":"argv",
+        "executable":"node","arguments":{"kind":"exact","values":["--test"]}}});
+    let ordinary = json!({"id":"ordinary-tests","decision":"allow","conditions":{"domain":"argv",
+        "executable":"node","arguments":{"kind":"exact","values":["--test"]}}});
+    for (active, profile, overrides, custom, expected) in [
+        (false, "recommended", json!({}), None, "ask"),
+        (true, "strict", json!({}), None, "ask"),
+        (
+            true,
+            "strict",
+            json!({"project-tests":"allow"}),
+            None,
+            "ask",
+        ),
+        (
+            true,
+            "recommended",
+            json!({"project-tests":"off"}),
+            None,
+            "ask",
+        ),
+        (true, "recommended", json!({}), Some(ordinary), "ask"),
+        (true, "recommended", json!({}), Some(deny), "deny"),
+    ] {
+        let engine = pack(&rule, active, profile, &overrides, custom);
+        assert_eq!(
+            evaluate(&engine, "node --test", Some(&empty))["decision"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let cwd = project.path().to_str().unwrap();
+    let mut rule = json!({"id":"python-suite","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"python3","cwd":{"within":{"root":"project"}},
+                      "arguments":{"kind":"exact","values":["-I","-m","unittest"]}}});
+    let engine = pack(&rule, true, "recommended", &json!({}), None);
+    let source = "python3 -I -m unittest";
+    assert_eq!(
+        analyze(source, Dialect::Bash, cwd, cwd, &engine).unwrap()["decision"],
+        "allow"
+    );
+    assert_eq!(engine.codex_prefixes(), []);
+
+    rule.as_object_mut().unwrap().remove("trust_execution");
+    rule["agents"] = json!({"codex":{"prefixes":[["python3","-I","-m","unittest"]]}});
+    let engine = pack(&rule, true, "recommended", &json!({}), None);
+    assert_eq!(
+        analyze(source, Dialect::Bash, cwd, cwd, &engine).unwrap()["decision"],
+        "ask"
+    );
+    assert_eq!(engine.codex_prefixes().len(), 1);
+
+    rule.as_object_mut().unwrap().remove("agents");
+    rule["trust_execution"] = json!(true);
+    let mut broad = rule.clone();
+    broad["conditions"]["arguments"] = json!({"kind":"prefix","values":["-I"]});
+    assert!(crate::policy::rules::document(&[broad]).is_err());
+    rule["conditions"].as_object_mut().unwrap().remove("cwd");
+    assert!(crate::policy::rules::document(&[rule]).is_err());
+}

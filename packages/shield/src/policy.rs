@@ -51,7 +51,11 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 /// Every capability this engine implements. A document declaring any other
 /// was written for a different Shield version.
 pub(crate) const CAPABILITIES: &[&str] = &[
+    "trust-execution-v1",
+    "argument-path-file-kind-v1",
+    "environment-unset-or-empty-v1",
     "project-node-tests-v1",
+    "project-node-scripts-v1",
     "structured-rules-v1",
     "url-subdomains-v1",
     "local-http-requests-v1",
@@ -383,6 +387,7 @@ pub struct Match {
     requirement_checks: Vec<rules::Check>,
     guidance: Option<rules::Guidance>,
     exact_request: bool,
+    trust_execution: bool,
     legacy: bool,
     fallback: bool,
     /// A failed pack precondition, deciding its pack before rules compete.
@@ -437,6 +442,18 @@ struct SelectedPack {
 }
 
 impl Evaluation {
+    pub(crate) fn allows_trusted_execution(&self) -> bool {
+        self.decision == Decision::Allow
+            && self.matches.iter().any(|matched| {
+                matched.applied
+                    && matched.trust_execution
+                    && matched
+                        .decision_provenance
+                        .as_ref()
+                        .is_none_or(provenance::Evidence::default_allows)
+            })
+    }
+
     pub(crate) fn mark_private_input(&mut self) {
         self.private_input = true;
         for matched in &mut self.matches {

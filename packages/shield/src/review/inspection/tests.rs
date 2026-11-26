@@ -71,15 +71,31 @@ fn cli_and_mcp_inspect_effective_local_custom_rules() {
 }
 
 fn enroll(source: &str) -> (assert_fs::TempDir, Context) {
+    enroll_sources(&[(SELECTOR, "acme/inspection", source)], None)
+}
+
+fn enroll_sources(
+    packs: &[(&str, &str, &str)],
+    custom: Option<&str>,
+) -> (assert_fs::TempDir, Context) {
     let root = assert_fs::TempDir::new().unwrap();
-    let config = json!({"schema_version":1,"packs":[{"id":"acme/inspection","version":"0.1.0","profile":"recommended","path":"pack.json"}]}).to_string();
-    let bundle = Bundle::capture(&config, &[source.into()], None).unwrap();
+    let mut config = json!({"schema_version":1,"packs":packs.iter().enumerate().map(|(i, (_, id, _))|
+        json!({"id":id,"version":"0.1.0","profile":"recommended","path":format!("pack-{i}.json")})
+    ).collect::<Vec<_>>()});
+    if custom.is_some() {
+        config["rules"] = json!("rules.yml");
+    }
+    let sources: Vec<_> = packs.iter().map(|&(_, _, source)| source.into()).collect();
+    let bundle = Bundle::capture(&config.to_string(), &sources, custom).unwrap();
     let candidates = BTreeMap::from([("project".into(), json!(bundle))]);
     let revision = crate::configuration::Evaluator::new(review::snapshots(&candidates).unwrap())
         .unwrap()
         .revision()
         .to_owned();
-    Store::initialize_active(root.path(),candidates,&revision,json!({"sources":{},"default":null,"installed":[{"selector":SELECTOR,"id":"acme/inspection","version":"0.1.0","profile":"recommended","digest":crate::policy::fingerprint(source.as_bytes())}],"projection":null,"compiled_cache_root":root.path().join("cache")})).unwrap();
+    let installed: Vec<_> = packs.iter().map(|(selector, id, source)|
+        json!({"selector":selector,"id":id,"version":"0.1.0","profile":"recommended","digest":crate::policy::fingerprint(source.as_bytes())})
+    ).collect();
+    Store::initialize_active(root.path(),candidates,&revision,json!({"sources":{},"default":null,"installed":installed,"projection":null,"compiled_cache_root":root.path().join("cache")})).unwrap();
     let mut context = review::open(root.path()).unwrap();
     context.surface = "mcp".into();
     context.connection_id = Some("inspection".into());
@@ -162,5 +178,91 @@ fn compact_mcp_preview_references_materialize_and_lists_keep_shared_definitions(
     assert_eq!(
         listed["data"]["shared"][0]["command_sets"]["safe"]["status"],
         "base-status"
+    );
+    let filtered = mcp::call(
+        &context,
+        &connection,
+        "rule_list",
+        &json!({"pack_selector":SELECTOR,"limit":1}),
+        &|| Ok(()),
+    );
+    assert!(filtered["error"].is_null(), "{filtered}");
+    assert_eq!(filtered["data"]["total"], 1);
+    let mut route = filtered["data"]["shared_list"].clone();
+    assert_eq!(route["pack_selector"], SELECTOR);
+    route.as_object_mut().unwrap().remove("tool");
+    let shared = mcp::call(&context, &connection, "rule_list", &route, &|| Ok(()));
+    assert_eq!(shared["data"]["shared"], listed["data"]["shared"]);
+    let definitions = mcp::call(
+        &context,
+        &connection,
+        "rule_list",
+        &json!({"section":"command_sets","pack_selector":SELECTOR}),
+        &|| Ok(()),
+    );
+    assert_eq!(
+        definitions["data"]["command_sets"],
+        shared["data"]["shared"][0]["command_sets"]
+    );
+}
+
+#[test]
+fn pack_filtered_rule_pages_keep_their_owner_and_cursor() {
+    const OTHER_SELECTOR: &str = "pack:00000000-0000-0000-0000-000000000002";
+    let rule = |id: &str| {
+        json!({"id":id,"decision":"allow","reason":"Inspect Acme",
+            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[id]}}})
+    };
+    let mut selected = pack(json!([rule("status")]));
+    selected["capabilities"] = json!([
+        "structured-rules-v1",
+        "argument-rules-v1",
+        "preconditions-v1"
+    ]);
+    selected["preconditions"] = json!([{
+        "id":"gate","conditions":{"domain":"argv","executable":"acme"},
+        "requires_any":[{"arguments":{"kind":"exact","values":["status"]}}],
+        "on_unmet":{"decision":"deny","message":"Use status."}
+    }]);
+    let mut other = pack(json!([rule("another")]));
+    other["id"] = json!("acme/other");
+    let custom = json!({"schema_version":1,"kind":"custom",
+        "capabilities":["structured-rules-v1","argument-rules-v1"],"rules":[rule("custom")]});
+    let (_root, context) = enroll_sources(
+        &[
+            (SELECTOR, "acme/inspection", &selected.to_string()),
+            (OTHER_SELECTOR, "acme/other", &other.to_string()),
+        ],
+        Some(&custom.to_string()),
+    );
+    let connection = mcp::Connection::new("pack-filter".into());
+    let list = |args| mcp::call(&context, &connection, "rule_list", &args, &|| Ok(()));
+    assert_eq!(list(json!({}))["data"]["total"], 4);
+    let first = list(json!({"pack_selector":SELECTOR,"limit":1}));
+    assert!(first["error"].is_null(), "{first}");
+    assert_eq!(first["data"]["total"], 2);
+    assert_eq!(first["data"]["rules"][0]["id"], "gate");
+    assert_eq!(first["data"]["rules"][0]["kind"], "precondition");
+    let cursor = &first["data"]["next_cursor"];
+    assert!(cursor.is_string(), "{first}");
+    let second = list(json!({"pack_selector":SELECTOR,"limit":1,"cursor":cursor}));
+    assert_eq!(second["data"]["total"], 2);
+    assert_eq!(second["data"]["rules"][0]["id"], "status");
+    assert_eq!(
+        second["data"]["rules"][0]["rule_ref"]["pack_selector"],
+        SELECTOR
+    );
+    assert!(second["data"]["next_cursor"].is_null());
+    assert_eq!(
+        list(json!({"pack_selector":OTHER_SELECTOR,"limit":1,"cursor":cursor}))["error"]["code"],
+        "invalid_cursor"
+    );
+    assert_eq!(
+        list(json!({"pack_selector":"acme/inspection"}))["error"]["code"],
+        "not_found"
+    );
+    assert_eq!(
+        list(json!({"section":"command_sets"}))["error"]["code"],
+        "invalid_input"
     );
 }

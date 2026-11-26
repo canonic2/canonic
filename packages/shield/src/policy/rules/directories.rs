@@ -459,11 +459,25 @@ pub(crate) fn normalize(request: &Request, declarations: &[DirectoryOption]) -> 
 /// folder only when it names a file the tool finds there by default.
 fn resolve(base: &Path, value: &str, declaration: &DirectoryOption) -> Option<PathBuf> {
     let file = declaration.value == Names::File;
-    if value.is_empty()
-        || value.starts_with(['-', '~'])
-        || value.contains(['$', '\0', '`'])
-        || (file && value.ends_with('/'))
-    {
+    if file && value.ends_with('/') {
+        return None;
+    }
+    let path = literal_path(base, value)?;
+    if !file {
+        return Some(path);
+    }
+    let name = path.file_name()?.to_str()?;
+    declaration
+        .files
+        .iter()
+        .any(|known| known == name)
+        .then(|| path.parent().map(Path::to_path_buf))
+        .flatten()
+}
+
+/// Join a directory option's plain path without collapsing symlink/parent order.
+pub(super) fn literal_path(base: &Path, value: &str) -> Option<PathBuf> {
+    if value.is_empty() || value.starts_with(['-', '~']) || value.contains(['$', '\0', '`']) {
         return None;
     }
     let native = Path::new(value);
@@ -478,17 +492,7 @@ fn resolve(base: &Path, value: &str, declaration: &DirectoryOption) -> Option<Pa
         return None;
     }
     // Joining drops `.` components and keeps `..`.
-    let path: PathBuf = base.join(value).components().collect();
-    if !file {
-        return Some(path);
-    }
-    let name = path.file_name()?.to_str()?;
-    declaration
-        .files
-        .iter()
-        .any(|known| known == name)
-        .then(|| path.parent().map(Path::to_path_buf))
-        .flatten()
+    Some(base.join(value).components().collect())
 }
 
 #[cfg(test)]

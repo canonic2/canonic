@@ -94,6 +94,7 @@ impl Serialize for PermissionRule<'_> {
             fallback,
             when,
             agents,
+            trust_execution,
             matcher: _,
         } = self.0;
         if let Some(crate::policy::rules::Guidance {
@@ -104,7 +105,7 @@ impl Serialize for PermissionRule<'_> {
             // A future guidance field must receive an explicit classification.
         }
         // matcher is a derived, nonserialized cache of these same typed fields.
-        (
+        let permission = (
             id,
             legacy,
             legacy_normalized,
@@ -118,8 +119,12 @@ impl Serialize for PermissionRule<'_> {
             fallback,
             when,
             agents,
-        )
-            .serialize(serializer)
+        );
+        if let Some(trust) = trust_execution {
+            (permission, trust).serialize(serializer)
+        } else {
+            permission.serialize(serializer)
+        }
     }
 }
 struct PermissionUnmet<'a>(&'a Unmet);

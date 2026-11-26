@@ -168,3 +168,35 @@ fn confirmation_keeps_required_arguments_and_mcp_fields_visible() {
         paths.contains("option --input paths: within project directory / src; recursive: disabled")
     );
 }
+
+#[test]
+fn confirmation_distinguishes_regular_file_argument_paths() {
+    let mut rule = json!({"id":"inspect","decision":"allow",
+        "conditions":{"domain":"argv","executable":"acme-check",
+            "arguments":{"kind":"options","prefix":["inspect"],"flags":[],"values":["--input"],"operands":true}},
+        "requirements":{"argument_paths":{
+            "grammar":{"kind":"options","prefix":["inspect"],"flags":[],"values":["--input"],"operands":true},
+            "options":{"--input":{"path":{"within":{"root":"project","path":"src"}},"recursive":false}},
+            "operands":{"path":{"within":{"root":"project","path":"tests"}},"recursive":false}}},
+        "on_unmet":{"decision":"ask"}});
+    let before = rule.clone();
+    let paths = &mut rule["requirements"]["argument_paths"];
+    paths["options"]["--input"]["kind"] = json!("file");
+    paths["operands"]["kind"] = json!("file");
+    let form = rule_lines(
+        &json!({"kind":"rule","change":"edited","before":before,"rule":rule}),
+        "",
+    )
+    .join("\n");
+    let (before, after) = form.split_once("After: ").unwrap();
+    assert!(!before.contains("existing regular file"), "{before}");
+    assert!(
+        after
+            .contains("option --input paths: existing regular file within project directory / src"),
+        "{after}"
+    );
+    assert!(
+        after.contains("operand paths: existing regular file within project directory / tests"),
+        "{after}"
+    );
+}

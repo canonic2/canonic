@@ -234,7 +234,12 @@ fn fixture_evaluation(
         }
         (None, Some(input)) => {
             let context = policy::resolution::normalized::Context {
-                working_files: None,
+                // Fixture paths and client configuration are scoped to the
+                // fixture directory, independent of the caller's home.
+                working_files: Some(crate::location::WorkingFiles {
+                    home: Some(cwd.into()),
+                    ..Default::default()
+                }),
                 cwd: cwd.into(),
                 environment: Some(std::collections::BTreeMap::new()),
             };

@@ -16,7 +16,7 @@ pub(crate) trait Resources {
         if relative_to != "cwd" {
             return Ok(Some("evidence_unavailable"));
         }
-        self.argument_path(path, predicate, recursive, patterns)
+        self.argument_path(path, predicate, recursive, false, patterns)
     }
     /// Bounded facts retained by the resource owner, never raw OS errors.
     fn predicate_evidence(&self, _key: &str) -> Option<Value> {
@@ -38,9 +38,14 @@ pub(crate) trait Resources {
         _path: &str,
         _predicate: &Value,
         _recursive: bool,
+        _existing_file: bool,
         _patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         Ok(Some("evidence_unavailable"))
+    }
+    /// Whether the observed tool resolves this option against earlier directory switches.
+    fn chains_argument_directory(&self, _name: &str) -> bool {
+        false
     }
     fn executable(&self, _reference: &Value) -> Option<&'static str> {
         Some("evidence_unavailable")

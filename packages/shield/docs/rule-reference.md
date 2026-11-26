@@ -53,6 +53,7 @@ operator identity, or cache root. A saved edit applies to the next request.
 | `fallback` | Pack-only `true`; lets this rule yield to regular decisions from other packs. |
 | `invocation`, `command_set` | Pack-only references to shared definitions; `command_set` requires `invocation`. |
 | `when` | Pack-only activation tests on declared variables. |
+| `trust_execution` | Optional `true` on a bounded Allow argv rule. See [trusted execution](policy-rules.md#trust-a-bounded-command-that-executes-code). |
 | `agents` | Agent-specific outputs; see [Codex prefix rules](policy-rules.md#codex-prefix-rules). |
 
 Guidance messages are at most 512 UTF-8 bytes. Alternatives contain one to three
@@ -176,6 +177,16 @@ to constrain its observed file effects. Use `argument_paths` to check explicit
 path operands without claiming a complete model of the tool's effects.
 See [path restrictions and supported operations](policy-rules.md#restrict-paths)
 and [web rules](policy-rules.md#allow-searches-and-documentation-fetches).
+
+### MCP servers
+
+For a custom rule with `domain: mcp`, set `conditions.server` to the server
+identity Shield evaluated. A project-managed connection uses its stable ID.
+When an installed pack automatically matches a server in the agent's settings,
+Shield uses `host:<configured alias>`. For example, the configured alias
+`acme` becomes `server: "host:acme"` in the rule. Use
+`data.normalized_request.server` from `policy_evaluate` to read the exact
+identity used in the preview. See [MCP diagnostics](project-mcp.md#diagnostic-input-and-snapshots).
 
 MCP rules can check explicit path arguments with `field_paths`, for example
 `field_paths: {/project: {path: {within: {root: write}}, absolute: true}}`.

@@ -15,9 +15,10 @@ struct Parsed {
     /// Files a sed script writes (`w`, `W`, the `w` flag) or reads (`r`, `R`).
     writes: Vec<String>,
     reads: Vec<String>,
-    /// The sed script word, as the reading took it.
+    /// The sed program, as the reading took it.
     script: Option<String>,
-    /// The position of a sed `-i` followed by a separate nonempty word.
+    sed_expressions: bool,
+    /// The position of a sed `-i` followed by a separate word.
     separate_suffix: Option<usize>,
     /// BSD sed's reading of `-i WORD`, with WORD as the backup suffix, whose
     /// footprint joins this GNU reading's.
@@ -28,6 +29,18 @@ struct Parsed {
 }
 
 impl Parsed {
+    fn set_sed_script(&mut self, script: String) {
+        if !script.is_empty() {
+            if let Some(files) = sed(&script) {
+                self.writes = files.writes;
+                self.reads = files.reads;
+            } else {
+                self.complete = false;
+            }
+        }
+        self.script = Some(script);
+    }
+
     fn read_only(&self) -> bool {
         self.complete
             && self.in_place.is_none()
@@ -213,14 +226,20 @@ fn in_place(argument: &str) -> Option<InPlace> {
 /// (`w`) at compile time can affect anything; a script outside the model counts
 /// as possibly writing when it contains a `w`.
 fn parse(executable: &str, arguments: &[String]) -> Option<Parsed> {
-    let mut parsed = parse_reading(executable, arguments)?;
+    let mut parsed = parse_reading(executable, arguments, false)?;
     let Some(at) = parsed.separate_suffix else {
         return Some(parsed);
     };
     let mut joined = arguments.to_vec();
     let suffix = joined.remove(at + 1);
     joined[at] = format!("--in-place={suffix}");
-    let bsd = parse_reading(executable, &joined)?;
+    let bsd = parse_reading(executable, &joined, false)?;
+    if suffix.is_empty() && bsd.sed_expressions && bsd.complete {
+        // GNU can permute options past the empty operand, giving the same
+        // footprint as BSD. If GNU stops at that operand (POSIXLY_CORRECT),
+        // the remaining words are literal input names, including `-e`.
+        parsed = parse_reading(executable, arguments, true)?;
+    }
     let inert = bsd.operands.is_empty()
         && bsd.script.as_deref().is_none_or(|script| {
             sed(script).map_or(!script.contains('w'), |files| files.writes.is_empty())
@@ -232,7 +251,11 @@ fn parse(executable: &str, arguments: &[String]) -> Option<Parsed> {
     Some(parsed)
 }
 
-fn parse_reading(executable: &str, arguments: &[String]) -> Option<Parsed> {
+fn parse_reading(
+    executable: &str,
+    arguments: &[String],
+    stop_at_empty_suffix: bool,
+) -> Option<Parsed> {
     let path = Path::new(executable);
     let leaf = path.file_name()?.to_str()?;
     if executable != leaf && ![Path::new("/bin"), Path::new("/usr/bin")].contains(&path.parent()?) {
@@ -241,7 +264,7 @@ fn parse_reading(executable: &str, arguments: &[String]) -> Option<Parsed> {
     if leaf == "base64" {
         return Some(base64::parse(arguments));
     }
-    let (flags, values, long, max) = match leaf {
+    let grammar = match leaf {
         "sed" => ("nEru", "", "", 256),
         "awk" => ("", "F", "", 256),
         // --arg, --argjson and --indent are read in `parse_reading`; file-loading
@@ -270,6 +293,20 @@ fn parse_reading(executable: &str, arguments: &[String]) -> Option<Parsed> {
         // start subprocesses or access other files, even with readable operands.
         _ => return None,
     };
+    Some(parse_arguments(
+        leaf,
+        arguments,
+        stop_at_empty_suffix,
+        grammar,
+    ))
+}
+
+fn parse_arguments(
+    leaf: &str,
+    arguments: &[String],
+    stop_at_empty_suffix: bool,
+    (flags, values, long, max): (&str, &str, &str, usize),
+) -> Parsed {
     let program = matches!(leaf, "sed" | "awk" | "jq");
     let total = arguments.len();
     let mut arguments = arguments.iter().peekable();
@@ -280,15 +317,28 @@ fn parse_reading(executable: &str, arguments: &[String]) -> Option<Parsed> {
     let mut options = true;
     let mut literal = false;
     let mut script = !program;
+    let mut sed_expressions = Vec::new();
     while let Some(argument) = arguments.next() {
+        let at = total - arguments.len() - 1;
         if options && leaf == "sed" && argument == "-i" && arguments.peek().is_some() {
             // Only one ambiguous suffix is modeled.
             parsed.complete &= parsed.separate_suffix.is_none();
-            parsed
-                .separate_suffix
-                .get_or_insert(total - arguments.len() - 1);
+            parsed.separate_suffix.get_or_insert(at);
         }
-        if !literal && argument == "--" {
+        if options
+            && stop_at_empty_suffix
+            && argument.is_empty()
+            && parsed
+                .separate_suffix
+                .is_some_and(|suffix| suffix + 1 == at)
+        {
+            // An empty input name cannot open a file. Without prior `-e`, it
+            // is an empty positional script instead.
+            script = true;
+            options = false;
+            literal = true;
+        } else if !literal && argument == "--" {
+            parsed.complete &= options || sed_expressions.is_empty();
             options = false;
             literal = true;
         } else if options
@@ -302,6 +352,21 @@ fn parse_reading(executable: &str, arguments: &[String]) -> Option<Parsed> {
                     String::new()
                 }
             });
+        } else if options
+            && leaf == "sed"
+            && let Some(attached) = argument.strip_prefix("-e")
+        {
+            let expression = if attached.is_empty() {
+                arguments.next().map(String::as_str)
+            } else {
+                Some(attached)
+            };
+            if let Some(expression) = expression {
+                sed_expressions.push(expression);
+                script = true;
+            } else {
+                parsed.complete = false;
+            }
         } else if options && leaf == "jq" && ["--arg", "--argjson"].contains(&argument.as_str()) {
             // A variable name and its value; the program reads them as $name.
             parsed.complete &= arguments.next().is_some() && arguments.next().is_some();
@@ -310,19 +375,12 @@ fn parse_reading(executable: &str, arguments: &[String]) -> Option<Parsed> {
         } else if options && argument.starts_with('-') && argument != "-" {
             parsed.complete &= option(argument, flags, values, long, &mut arguments);
         } else if !script {
-            parsed.script = Some(argument.clone());
-            parsed.complete &= match leaf {
-                // An empty script copies its input unchanged.
-                "sed" if argument.is_empty() => true,
-                "sed" => sed(argument).is_some_and(|files| {
-                    parsed.writes = files.writes;
-                    parsed.reads = files.reads;
-                    true
-                }),
-                "awk" => awk(argument),
-                "jq" => jq(argument),
-                _ => false,
-            };
+            match leaf {
+                "sed" => parsed.set_sed_script(argument.clone()),
+                "awk" => parsed.complete &= awk(argument),
+                "jq" => parsed.complete &= jq(argument),
+                _ => parsed.complete = false,
+            }
             script = true;
             options = false;
         } else {
@@ -331,10 +389,14 @@ fn parse_reading(executable: &str, arguments: &[String]) -> Option<Parsed> {
             options = false;
         }
     }
+    if !sed_expressions.is_empty() {
+        parsed.sed_expressions = true;
+        parsed.set_sed_script(sed_expressions.join("\n"));
+    }
     parsed.complete &= script
         && parsed.operands.len() <= max
         && !(parsed.in_place.is_some() && parsed.operands.iter().any(|o| o.as_str() == "-"));
-    Some(parsed)
+    parsed
 }
 
 fn option<'a>(
@@ -735,6 +797,69 @@ mod tests {
             assert!(files("sed", &arguments(&words)).is_none(), "{words:?}");
         }
         assert!(read_only("sed", &arguments(&["-n", "s/a/b/p", "a.txt"])));
+    }
+
+    #[test]
+    fn sed_expression_options_collect_every_script_and_operand() {
+        let arguments =
+            |words: &[&str]| words.iter().map(|word| (*word).into()).collect::<Vec<_>>();
+        let read = arguments(&["-n", "-e", "1p", "-e/start/,/end/p", "notes.txt"]);
+        assert!(read_only("sed", &read));
+        assert_eq!(files("sed", &read).unwrap(), [(false, "notes.txt".into())]);
+
+        let named = arguments(&["-e", "1r extra.txt", "-e", "s/a/b/w out.txt", "notes.txt"]);
+        assert_eq!(
+            files("sed", &named).unwrap(),
+            [
+                (false, "notes.txt".into()),
+                (false, "extra.txt".into()),
+                (true, "out.txt".into()),
+            ]
+        );
+        for words in [
+            &["-n", "-e"][..],
+            &["-e", "p", "-e", "s/a/b/e", "notes.txt"],
+            &["-e", "p", "-f", "program.sed", "notes.txt"],
+            &["-e", "1{", "-e", "p", "-e", "}", "notes.txt"],
+            &["-e", "p", "notes.txt", "-e", "e id"],
+        ] {
+            assert!(files("sed", &arguments(words)).is_none(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn sed_bsd_empty_suffix_with_expressions_checks_both_input_readings() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let recipe = ["-i", "", "-e", "1s#a#b#", "-e", "2s#c#d#", "notes.txt"].map(str::to_owned);
+        let notes = root.path().join("notes.txt");
+        std::fs::write(&notes, "a\nc\n").unwrap();
+        let targets = collect("sed", &recipe, root.path(), true).unwrap();
+        assert!(targets.complete);
+        assert_eq!(
+            targets
+                .items
+                .iter()
+                .map(|item| (&item.path, item.action))
+                .collect::<Vec<_>>(),
+            [(&notes, "read"), (&notes, "write")]
+        );
+
+        // An ordered GNU option scan can open these literally as input files.
+        let other = root.path().join("-e");
+        std::fs::write(&other, "other\n").unwrap();
+        let targets = collect("sed", &recipe, root.path(), true).unwrap();
+        assert!(targets.complete);
+        assert!(
+            targets
+                .items
+                .iter()
+                .any(|item| item.path == other && item.action == "write")
+        );
+        assert!(
+            !collect("sed", &recipe, root.path(), false)
+                .unwrap()
+                .complete
+        );
     }
 
     #[test]

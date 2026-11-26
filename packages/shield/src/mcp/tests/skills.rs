@@ -100,7 +100,7 @@ fn static_discovery_list_and_read_need_no_project_or_handshake() {
 
 /// Result fields, result codes and rule fields the skills name besides tools
 /// and their arguments.
-const NAMED_FIELDS: [&str; 7] = [
+const NAMED_FIELDS: [&str; 8] = [
     "apply_arguments",
     "after_candidate_id",
     "review_action",
@@ -108,6 +108,7 @@ const NAMED_FIELDS: [&str; 7] = [
     "expires_at",
     "pack_updates",
     "direct_total",
+    "data.normalized_request.server",
 ];
 
 #[test]

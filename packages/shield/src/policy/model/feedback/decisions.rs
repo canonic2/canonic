@@ -22,6 +22,7 @@ impl Serialize for Predicate<'_> {
             fallback,
             when,
             agents,
+            trust_execution,
             matcher: _,
         } = self.0;
         if let Some(crate::policy::rules::Guidance {
@@ -35,7 +36,7 @@ impl Serialize for Predicate<'_> {
             alternatives: _,
         }) = on_unmet
         {}
-        (
+        let predicate = (
             id,
             legacy,
             legacy_normalized,
@@ -48,8 +49,12 @@ impl Serialize for Predicate<'_> {
             fallback,
             when,
             agents,
-        )
-            .serialize(serializer)
+        );
+        if let Some(trust) = trust_execution {
+            (predicate, trust).serialize(serializer)
+        } else {
+            predicate.serialize(serializer)
+        }
     }
 }
 

@@ -229,6 +229,13 @@ pub(crate) struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) agents: Option<agent_outputs::Agents>,
+    /// Trust the code executed by the matched, standalone command.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) trust_execution: Option<bool>,
     #[serde(skip)]
     pub(super) matcher: Option<Matcher>,
 }
@@ -306,12 +313,84 @@ impl Rule {
             return Err(Error::Contract("fallback is true on pack rules only"));
         }
         self.validate_conditions()?;
+        if self.trust_execution.is_some() {
+            self.validate_execution_trust()?;
+        }
         if let Some(agents) = &self.agents {
             agents.validate(self)?;
         }
         let mut value = json!(self);
         if crate::json::contains_nul(&value) || crate::evidence::redact(&mut value) {
             return Err(Error::Contract("NUL or credentials in rule"));
+        }
+        Ok(())
+    }
+
+    fn validate_execution_trust(&self) -> Result<(), Error> {
+        let arguments = &self.conditions["arguments"];
+        let cwd = &self.conditions["cwd"];
+        let project_file_operands = std::iter::once(&self.conditions)
+            .chain(self.requirements.as_ref())
+            .any(|predicates| {
+                let paths = &predicates["argument_paths"];
+                let operand = &paths["operands"];
+                paths["grammar"] == *arguments
+                    && operand["kind"] == "file"
+                    && (operand["path"]["within"]["root"] == "project"
+                        || operand["path"]["exact"]["root"] == "project")
+            });
+        let operation = match arguments["kind"].as_str() {
+            Some("exact") => arguments["values"].as_array(),
+            Some("sequence")
+                if arguments["rest"]["kind"] == "none"
+                    || arguments["rest"]["kind"] == "each"
+                        && agent_outputs::literals(&arguments["rest"]["match"]).is_some() =>
+            {
+                arguments["prefix"].as_array()
+            }
+            Some("options")
+                if arguments["unknown_options"] != "skip"
+                    && (arguments["operands"] == false
+                        || arguments["operands"].is_object()
+                            && (agent_outputs::literals(&arguments["operands"]["match"])
+                                .is_some()
+                                || project_file_operands)) =>
+            {
+                arguments["prefix"].as_array()
+            }
+            _ => None,
+        };
+        let names_operation = operation
+            .and_then(|tokens| {
+                let (first, rest) = tokens.split_first()?;
+                let names = agent_outputs::literals(first)?;
+                if names.iter().all(|name| name == "--") {
+                    rest.first().and_then(agent_outputs::literals)
+                } else {
+                    Some(names)
+                }
+            })
+            .is_some_and(|names| {
+                !names.is_empty() && names.iter().all(|name| !name.is_empty() && name != "--")
+            });
+        let scoped_operand =
+            project_file_operands && arguments["operands"]["min"].as_u64().unwrap_or(0) > 0;
+        if self.trust_execution != Some(true)
+            || self.conditions["domain"] != "argv"
+            || !self.decision.allows()
+            || self.fallback.is_some()
+            || agent_outputs::literals(&self.conditions["executable"]).is_none()
+            || (cwd["within"]["root"] != "project" && cwd["exact"]["root"] != "project")
+            || !operation.is_some_and(|tokens| {
+                tokens
+                    .iter()
+                    .all(|token| agent_outputs::literals(token).is_some())
+            })
+            || !(names_operation || scoped_operand && arguments["kind"] == "options")
+        {
+            return Err(Error::Contract(
+                "trust_execution requires an Allow argv rule with a literal executable, project cwd and bounded operation grammar",
+            ));
         }
         Ok(())
     }
@@ -553,10 +632,16 @@ impl Rule {
         if self.fallback.is_some() {
             result.insert("fallback-rules-v1".into());
         }
+        if self.trust_execution.is_some() {
+            result.insert("trust-execution-v1".into());
+        }
         if let Some(agents) = &self.agents {
             result.insert("agent-outputs-v1".into());
             if agents.trusts_project_node_tests() {
                 result.insert("project-node-tests-v1".into());
+            }
+            if agents.trusts_project_node_scripts() {
+                result.insert("project-node-scripts-v1".into());
             }
         }
         for value in std::iter::once(&self.conditions).chain(self.requirements.as_ref()) {
@@ -607,20 +692,7 @@ pub(crate) fn document_with(rows: &[Value], directory_options: &[Value]) -> Resu
 pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<String>) {
     match value {
         Value::Object(fields) => {
-            if value["kind"] == "prefix" && value.get("leading").is_some() {
-                result.insert("prefix-leading-v1".into());
-            }
-            if matches!(value["kind"].as_str(), Some("prefix" | "options"))
-                && value["leading"]["interleaved"] == true
-            {
-                result.insert(INTERLEAVED_LEADING.into());
-            }
-            if value["kind"] == "options" && value["unknown_options"] == "skip" {
-                result.insert(UNKNOWN_OPTIONS.into());
-            }
-            if value["long_abbreviations"] == true {
-                result.insert(OPTION_ABBREVIATIONS.into());
-            }
+            argument_capabilities(value, result);
             for (key, v) in fields {
                 if key == "graphql" {
                     result.insert("graphql-v1".into());
@@ -651,6 +723,12 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                 if key == "argument_paths" || key == "field_paths" {
                     result.insert("location-v1".into());
                 }
+                if key == "argument_paths"
+                    && (v["operands"].get("kind").is_some()
+                        || any_child_has_key(&v["options"], "kind"))
+                {
+                    result.insert("argument-path-file-kind-v1".into());
+                }
                 if key == "field_paths" && any_child_has_key(v, "each") {
                     result.insert("field-path-arrays-v1".into());
                 }
@@ -663,6 +741,9 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     continue;
                 }
                 if key == "environment" {
+                    if v.get("unset_or_empty").is_some() {
+                        result.insert("environment-unset-or-empty-v1".into());
+                    }
                     for selector in selectors::environment_selectors(v) {
                         capabilities(selector, domain, result);
                     }
@@ -699,6 +780,23 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
             }
         }
         _ => {}
+    }
+}
+
+fn argument_capabilities(value: &Value, result: &mut BTreeSet<String>) {
+    if value["kind"] == "prefix" && value.get("leading").is_some() {
+        result.insert("prefix-leading-v1".into());
+    }
+    if matches!(value["kind"].as_str(), Some("prefix" | "options"))
+        && value["leading"]["interleaved"] == true
+    {
+        result.insert(INTERLEAVED_LEADING.into());
+    }
+    if value["kind"] == "options" && value["unknown_options"] == "skip" {
+        result.insert(UNKNOWN_OPTIONS.into());
+    }
+    if value["long_abbreviations"] == true {
+        result.insert(OPTION_ABBREVIATIONS.into());
     }
 }
 
@@ -834,6 +932,7 @@ impl Rule {
                     requirement_checks: Vec::new(),
                     guidance: None,
                     exact_request: self.conditions["domain"] == "exact_request",
+                    trust_execution: false,
                     legacy: true,
                     fallback: false,
                     precondition: false,
@@ -890,24 +989,19 @@ impl Rule {
         {
             failures.push(("arguments".into(), "evidence_unavailable"));
         }
+        let requirements = self.requirements.as_ref().unwrap_or(&Value::Null);
         if self.decision.allows()
             && self.conditions["domain"] == "argv"
-            && (self.conditions.get("targets").is_some()
-                || self
-                    .requirements
-                    .as_ref()
-                    .is_some_and(|r| r.get("targets").is_some()))
+            && (self.conditions.get("targets").is_some() || requirements.get("targets").is_some())
+            && (!facts.known_arguments
+                || facts
+                    .locations
+                    .is_none_or(|location| !location.coverage(&[&self.conditions, requirements])))
         {
-            let predicates = [
-                &self.conditions,
-                self.requirements.as_ref().unwrap_or(&Value::Null),
-            ];
-            if !facts.known_arguments || facts.locations.is_none_or(|l| !l.coverage(&predicates)) {
-                if self.requirements.is_none() {
-                    return Ok(None);
-                }
-                failures.push(("targets".into(), "evidence_unavailable"));
+            if self.requirements.is_none() {
+                return Ok(None);
             }
+            failures.push(("targets".into(), "evidence_unavailable"));
         }
         let met = failures.is_empty();
         let branch = if met { "met" } else { "unmet" };
@@ -953,6 +1047,9 @@ impl Rule {
             requirement_checks,
             guidance,
             exact_request: self.conditions["domain"] == "exact_request",
+            trust_execution: self.trust_execution == Some(true)
+                && met
+                && decision == Decision::Allow,
             fallback: self.fallback == Some(true),
             precondition: false,
             decision_provenance: None,

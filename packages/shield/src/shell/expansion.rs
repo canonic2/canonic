@@ -4,6 +4,40 @@ use super::{Dialect, Error, State, structure::Word};
 
 pub(super) const DEFAULT_IFS: &str = " \t\n";
 
+/// Suggest literal quoting when a grep filter is the only unresolved argument.
+pub(super) fn quoted_grep_glob(words: &[Word]) -> Option<String> {
+    let (command, arguments) = words.split_first()?;
+    if !matches!(
+        command.literal.as_deref()?,
+        "grep" | "/bin/grep" | "/usr/bin/grep"
+    ) {
+        return None;
+    }
+    let index = arguments.iter().position(|word| word.literal.is_none())?;
+    let word = &arguments[index];
+    if !matches!(word.fragments.as_slice(), [fragment] if fragment.kind == "unquoted")
+        || arguments[..index]
+            .iter()
+            .any(|word| word.literal.as_deref() == Some("--"))
+        || arguments[index + 1..]
+            .iter()
+            .any(|word| word.literal.is_none())
+    {
+        return None;
+    }
+    let (option, pattern) = word.raw.split_once('=')?;
+    if !matches!(option, "--include" | "--exclude" | "--exclude-dir")
+        || pattern.len() > 100
+        || !pattern.contains(['*', '?', '['])
+        || !pattern
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/*?[]".contains(&byte))
+    {
+        return None;
+    }
+    Some(format!("{option}='{pattern}'"))
+}
+
 /// Recognize status-only uncertainty without inventing a literal runtime value.
 pub(super) fn status_only(word: &Word, dialect: Dialect) -> Result<bool, Error> {
     let mut found = false;

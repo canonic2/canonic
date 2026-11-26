@@ -138,7 +138,14 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
 #[test]
 #[ignore = "run by parent with isolated agent configuration homes"]
 fn automatic_mcp_matching_preview_fixture() {
-    let (_root, mut context) = fixture("recommended");
+    let custom = json!({"schema_version":1,"kind":"custom","capabilities":["structured-rules-v1"],"rules":[
+        {"id":"configured-alias","decision":"allow",
+            "conditions":{"domain":"mcp","server":"acme","tool":"alias_status"}},
+        {"id":"policy-server","decision":"allow",
+            "conditions":{"domain":"mcp","server":"host:acme","tool":"custom_status"}}
+    ]});
+    let (_root, mut context) =
+        configured_alias_fixture("recommended", None, Some(&custom.to_string()));
     let root = Path::new(&context.project_root).to_path_buf();
     let preview = |context: &review::Context, server: &str, tool: &str, query: &str| {
         let args = json!({"input":{"kind":"mcp","server":server,"tool":tool,
@@ -163,11 +170,18 @@ fn automatic_mcp_matching_preview_fixture() {
             ("docs_search", "other", "deny"),
             ("delete", "", "deny"),
             ("review", "", "ask"),
+            ("alias_status", "", "ask"),
+            ("custom_status", "", "allow"),
         ] {
             assert_decision(&call(&root, agent, "acme", tool, query), agent, expected);
             let data = preview(&context, "acme", tool, query);
             assert_eq!(data["decision"], expected, "{agent} {tool}: {data}");
             assert_eq!(data["mcp_match"]["alias"], "acme");
+            assert_eq!(data["mcp_match"]["server"], "host:acme");
+            assert_eq!(
+                data["normalized_request"]["server"],
+                data["mcp_match"]["server"]
+            );
             assert_eq!(data["mcp_match"]["matches"][0]["integration"], "connector");
         }
         // A server the agent did not configure, or another agent's settings,
@@ -400,12 +414,13 @@ fn fixture(profile: &str) -> (assert_fs::TempDir, review::Context) {
 }
 
 fn configured_fixture(profile: &str, managed: bool) -> (assert_fs::TempDir, review::Context) {
-    configured_alias_fixture(profile, managed.then_some("acme"))
+    configured_alias_fixture(profile, managed.then_some("acme"), None)
 }
 
 fn configured_alias_fixture(
     profile: &str,
     managed: Option<&str>,
+    custom: Option<&str>,
 ) -> (assert_fs::TempDir, review::Context) {
     let root = assert_fs::TempDir::new().unwrap();
     fs::create_dir_all(root.path().join(".codex")).unwrap();
@@ -413,9 +428,12 @@ fn configured_alias_fixture(
     if let Some(alias) = managed {
         config["mcp"] = json!({"stable":{"transport":{"type":"stdio","command":"acme-connector","args":["mcp","serve"]},"agents":{"codex":alias},"packs":{"acme/connector":"connector"}}});
     }
+    if custom.is_some() {
+        config["rules"] = json!("rules.yml");
+    }
     let context = review::mcp::initialize_fixture(
         root.path(),
-        &Bundle::capture(&config.to_string(), &[pack()], None).unwrap(),
+        &Bundle::capture(&config.to_string(), &[pack()], custom).unwrap(),
     );
     trust_codex(Path::new(&context.project_root), "trusted");
     let settings = claude_home().join("settings.json");

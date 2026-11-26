@@ -105,10 +105,12 @@ section routes for an agent's diagnostics. `history_show` with `entry_id` and
 event ID. The CLI equivalents are `shield doctor --section /agents` and
 `shield history show <ENTRY> --section observations`.
 
-`rule_list` returns rule bodies without repeating shared definitions. Use
-`section: "shared"` to page their pack owners, then the supplied
-`section: "invocations"` or `section: "command_sets"` route with its
-`pack_selector`. CLI callers use `shield rule list --section shared` and
+`rule_list` returns rule bodies. To page the rules and preconditions of one
+installed pack, pass its `pack:<uuid>` selector from `pack_list` as
+`pack_selector`. Follow `shared_list` to page shared definitions, or use
+`section: "shared"` with an optional `pack_selector`. The `invocations` and
+`command_sets` sections each require a `pack_selector`.
+CLI callers use `shield rule list --section shared` and
 `shield rule list --section invocations --pack-selector <SELECTOR>`.
 `policy_show` with a proposal ID previews its rules and authorization events;
 the event route uses `section: "authorization_events"`. CLI callers can also
@@ -975,11 +977,14 @@ For `mcp` input, `server` is the server name the calling agent uses, such as
 `acme` for its `mcp__acme__search` tool. When an installed pack matches that
 server automatically, Shield reads the calling agent's MCP settings from the
 request's cwd, applies the pack's rules as the agent's hook does and returns the
-match in `data.mcp_match`: the configured alias, the settings scope and the
-matched pack, version, profile and integration. The match reflects the settings
-file only; it does not confirm that the agent loaded that server. Without a
-match, `mcp_match` is absent and only rules for project-managed connections and
-the literal server name apply.
+match in `data.mcp_match`, including the configured alias, the settings scope
+and the matched pack, version, profile and integration. Use
+`data.mcp_match.server` for a custom rule's `conditions.server`. For example,
+an automatically matched alias `acme` uses `host:acme` in the rule and
+`acme` in the diagnostic input. The match describes the observed settings.
+For a project-managed connection, pass its stable connection ID as `server`.
+When no automatic match is found, Shield evaluates the submitted server name
+literally.
 
 `policy_compare` selects two handles and `sample`, `literal_argv` or
 `supported_semantic`. Only sample accepts input/context. A sample is one witness;
@@ -1099,8 +1104,8 @@ the client decides whether it supports that version.
 
 ### Result format and limits
 
-For compact packs, `rule_list` lists canonical rule bodies. Its optional
-`shared` array includes each pack selector, invocation groups and command sets.
+For compact packs, `rule_list` lists canonical rule bodies. The `shared`
+section lists each selected pack's invocation groups and command sets.
 Bindings are pack-only source fields. For a rule present in the active policy,
 a `rule_ref` selects the materialized rule, including its matched leading
 arguments and command member, without listing every invocation combination.

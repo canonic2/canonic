@@ -33,12 +33,18 @@ pub(crate) fn verify_mcp_connection_at(
     expected: &crate::mcp_connections::Transport,
 ) -> Result<(), Error> {
     let adapter = agents::find(agent).ok_or(Error::Invalid("unsupported MCP agent"))?;
-    adapter.check_mcp_scopes(root, cwd, alias)?;
+    crate::diagnostics::trace::count("integration.mcp_binding_checks", 1);
+    {
+        let _trace = crate::diagnostics::trace::span("integration.mcp_scopes");
+        adapter.check_mcp_scopes(root, cwd, alias)?;
+    }
+    let _trace = crate::diagnostics::trace::span("integration.mcp_entry");
     let source = match adapter.spec().mcp_path {
         Some(path) => files::read(root, path)?,
         None => read_file(root)?,
     }
     .ok_or(Error::Invalid("bound MCP configuration is missing"))?;
+    crate::diagnostics::trace::count("integration.mcp_entry_bytes", source.len() as u64);
     if adapter.connection(&source, alias)?.as_ref() != Some(expected) {
         return Err(Error::Invalid(
             "bound MCP connection changed; review setup in a terminal",
@@ -731,6 +737,7 @@ fn diagnose_binary(
     metadata: &Value,
     diagnostics: &mut Vec<&'static str>,
 ) -> Result<(), Error> {
+    let _trace = crate::diagnostics::trace::span("integration.binary_probe");
     // Replacing the installed executable at its registered path is an ordinary
     // upgrade. Old setup bytes/version do not establish policy authority.
     let running = std::env::current_exe()?.canonicalize()?;
@@ -810,6 +817,7 @@ fn diagnose_registered<'a>(
     let mut agents = Vec::new();
     let mut ownership_conflicts = Vec::new();
     for (agent, installation) in &r.agents {
+        let _trace = crate::diagnostics::trace::span("integration.native_hooks");
         let before = diagnostics.len();
         match native::diagnose(root, agent, &r.binary, installation, diagnostics) {
             Ok(true) => ownership_conflicts.push(agent.as_str()),
@@ -928,6 +936,7 @@ fn diagnose_prefixes(
     enabled: bool,
     diagnostics: &mut Vec<&'static str>,
 ) {
+    let _trace = crate::diagnostics::trace::span("integration.prefix_probe");
     let prefixed = registered.is_some_and(|r| {
         agents::ADAPTERS
             .iter()
@@ -954,6 +963,7 @@ pub(in crate::review) fn setup_pending(coverage: &Value) -> bool {
 }
 
 pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
+    let _trace = crate::diagnostics::trace::span("integration.coverage");
     let root = Path::new(&context.project_root);
     let meta = crate::review::project::metadata(state);
     let inspected = (|| {

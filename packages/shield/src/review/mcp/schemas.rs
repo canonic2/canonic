@@ -132,12 +132,20 @@ fn selectable(selector: &str, properties: Value, selector_type: Value) -> Value 
     schema
 }
 fn rules_selection() -> Value {
+    let mut pack_selector = id();
+    pack_selector["description"] = json!(
+        "Installed pack:<uuid> selector from pack_list. Filters rules, preconditions or shared definitions to that pack. Required for invocations and command_sets."
+    );
     let mut schema = selectable(
         "rule_ref",
-        json!({"candidate_id":id(),"section":{"enum":["shared","invocations","command_sets"]},"pack_selector":id()}),
+        json!({"candidate_id":id(),"section":{"enum":["shared","invocations","command_sets"]},"pack_selector":pack_selector}),
         rule_ref(),
     );
     schema["then"] = object(json!({"rule_ref":rule_ref(),"candidate_id":id()}), &[]);
+    schema["else"] = json!({
+        "if":{"required":["section"],"properties":{"section":{"enum":["invocations","command_sets"]}}},
+        "then":{"required":["pack_selector"]}
+    });
     schema
 }
 /// Shared by catalog annotations and connection ownership.
@@ -542,7 +550,7 @@ fn policy_inventory() -> Vec<Definition> {
         ),
         (
             "rule_list",
-            "List rules, or show one by rule_ref; candidate_id selects a retained snapshot",
+            "List project and pack rules, filter by installed pack, or show a single rule",
             rules_selection,
         ),
         policy_propose(),

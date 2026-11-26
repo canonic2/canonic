@@ -4579,6 +4579,7 @@ fn sed_edits_and_script_writes_are_decided_by_where_they_write() {
     let copy = outside.path().join("copy.txt");
     for source in [
         "sed -i '' 's/acme/example/' notes.txt",
+        "sed -i '' -e '1s#acme#example#' -e '2s#example#acme#' notes.txt",
         "sed -i.bak 's/acme/example/' notes.txt",
         "sed -n 's/acme/example/w copy.txt' notes.txt",
     ] {
@@ -4591,6 +4592,7 @@ fn sed_edits_and_script_writes_are_decided_by_where_they_write() {
     for source in [
         format!("sed -n 's/acme/example/w {}' notes.txt", copy.display()),
         format!("sed -i '' 's/acme/example/' {}", copy.display()),
+        format!("sed -i '' -e p -e 'w {}' notes.txt", copy.display()),
     ] {
         let value = call(root, "claude", &source);
         assert_eq!(
@@ -5314,6 +5316,32 @@ fn interpreter_review_explains_why_an_allowed_argv_still_asks() {
 }
 
 #[test]
+fn trusted_execution_passes_the_native_hooks_without_publishing_a_prefix() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rules = crate::policy::rules::document(&[json!({
+        "id":"python-suite", "decision":"allow", "trust_execution":true,
+        "conditions":{"domain":"argv", "executable":"python3",
+            "arguments":{"kind":"exact","values":["-I","-m","unittest"]},
+            "cwd":{"within":{"root":"project"}}},
+        "requirements":{"environment":{"unset_or_empty":["ACME_TEST_PRELOAD"]}},
+        "on_unmet":{"decision":"ask"}
+    })])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(root.path(), &bundle);
+    for agent in ["claude", "codex"] {
+        assert_permitted(&call(root.path(), agent, "python3 -I -m unittest"), agent);
+    }
+    assert!(!root.path().join(".codex/rules/shield.rules").exists());
+}
+
+#[test]
 fn trusted_project_node_tests_pass_the_codex_hook_with_the_generated_prefix() {
     let root = assert_fs::TempDir::new().unwrap();
     std::fs::write(root.path().join("probe.test.mjs"), "").unwrap();
@@ -5358,6 +5386,95 @@ fn trusted_project_node_tests_pass_the_codex_hook_with_the_generated_prefix() {
         preload["hookSpecificOutput"]["permissionDecision"], "deny",
         "{preload}"
     );
+}
+
+#[test]
+fn trusted_project_node_scripts_pass_the_codex_hook_only_for_allowed_vm_operations() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let project = root.path();
+    let controllers = project.join("tools/vms");
+    std::fs::create_dir_all(&controllers).unwrap();
+    let linux = "tools/vms/linux-vm.mjs";
+    let windows = "tools/vms/windows-vm.mjs";
+    for script in [linux, windows] {
+        std::fs::write(project.join(script), "throw new Error('analysis only');").unwrap();
+    }
+    let rules = json!({"schema_version":1,"kind":"custom",
+        "capabilities":["agent-outputs-v1","argument-rules-v1","location-v1","project-node-scripts-v1","regex-v1","structured-rules-v1"],
+        "rules":[
+            {"id":"linux-upload","decision":"allow",
+             "agents":{"codex":{"prefixes":[["node",linux]],"trust_project_node_scripts":true}},
+             "conditions":{"domain":"argv","executable":"node","cwd":{"exact":{"root":"project"}},
+                "arguments":{"kind":"sequence","prefix":[linux,"copy-file",{"regex":".+"},{"regex":"workspace/[a-z]+\\.sh"}],"rest":{"kind":"none"}}}},
+            {"id":"windows-run","decision":"allow",
+             "agents":{"codex":{"prefixes":[["node",windows]],"trust_project_node_scripts":true}},
+             "conditions":{"domain":"argv","executable":"node","cwd":{"exact":{"root":"project"}},
+                "arguments":{"kind":"sequence","prefix":[windows,{"one_of":["run","run-build"]},{"regex":"workspace/[a-z]+\\.ps1"}],"rest":{"kind":"none"}}}},
+            {"id":"unrecognized-controller-call","decision":"ask",
+             "conditions":{"domain":"argv","executable":"node","arguments":{"kind":"prefix","values":[{"one_of":[linux,windows]}]}}},
+            {"id":"untrusted-allow","decision":"allow",
+             "conditions":{"domain":"argv","executable":"node","arguments":{"kind":"exact","values":[linux,"status"]}}},
+            {"id":"explicit-deny","decision":"deny",
+             "conditions":{"domain":"argv","executable":"node","arguments":{"kind":"exact","values":[windows,"run","workspace/blocked.ps1"]}}}
+        ]
+    }).to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(project, &bundle);
+    let snapshot = crate::runtime::Project::open(project)
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    let codex = crate::agents::find("codex").unwrap();
+    let prefix = codex.prefix_rules(snapshot.codex_prefixes()).unwrap();
+    std::fs::create_dir_all(project.join(".codex/rules")).unwrap();
+    std::fs::write(project.join(".codex/rules/shield.rules"), &prefix).unwrap();
+    for script in [linux, windows] {
+        assert!(
+            prefix.contains(&format!(r#"pattern = ["node", "{script}"]"#)),
+            "{prefix}"
+        );
+    }
+
+    let upload = format!("node {linux} copy-file probe.sh workspace/probe.sh");
+    let run = format!("node {windows} run-build workspace/probe.ps1");
+    for source in [&upload, &run] {
+        assert_permitted(&call(project, "codex", source), "codex");
+    }
+    for source in [
+        format!("{upload} extra"),
+        format!("{upload} > out.txt"),
+        format!("{upload} && {run}"),
+        format!("NODE_OPTIONS=--require=probe.cjs {upload}"),
+        format!("node {linux} copy-file probe.sh workspace/../probe.sh"),
+        format!("node {linux} status"),
+        format!("node {windows} run workspace/blocked.ps1"),
+    ] {
+        let result = call(project, "codex", &source);
+        assert_eq!(
+            result["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{source}: {result}"
+        );
+    }
+    std::fs::remove_file(project.join(windows)).unwrap();
+    let missing = call(project, "codex", &run);
+    assert_eq!(
+        missing["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{missing}"
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(project.join(linux), project.join(windows)).unwrap();
+        let symlink = call(project, "codex", &run);
+        assert_eq!(
+            symlink["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{symlink}"
+        );
+    }
 }
 
 #[test]
@@ -5455,6 +5572,71 @@ fn outside_paths_are_named_and_broad_folders_are_never_proposed() {
             );
         }
     }
+}
+
+#[test]
+fn grep_glob_rewrite_quotes_only_the_filter_value() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/example.ts"), "0.0.0.0\n").unwrap();
+    fs::write(root.join("--include=example.ts"), "").unwrap();
+    let rules = crate::policy::rules::document(&[json!({
+        "id":"read-grep","decision":"allow",
+        "conditions":{"domain":"argv","executable":"grep","arguments":{"kind":"any"}},
+        "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
+        "on_unmet":{"decision":"deny","message":"Search approved paths."}
+    })])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: custom.json\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(root, &bundle);
+
+    let value = call(
+        root,
+        "claude",
+        r#"grep -rn "0.0.0.0" src --include=*.ts -l"#,
+    );
+    assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+    let text = reason(&value);
+    assert!(text.contains("unquoted grep wildcard"), "{text}");
+    assert!(text.contains("--include='*.ts'"), "{text}");
+    assert_permitted(
+        &call(
+            root,
+            "claude",
+            r#"grep -rn "0.0.0.0" src --include='*.ts' -l"#,
+        ),
+        "claude",
+    );
+
+    for source in [
+        r#"grep -rn "$(printf acme)" src --include=*.ts"#,
+        "grep -r -- --include=*.ts src",
+    ] {
+        let value = call(root, "claude", source);
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(
+            !reason(&value).contains("unquoted grep wildcard"),
+            "{value}"
+        );
+    }
+
+    let outside = assert_fs::TempDir::new().unwrap();
+    let value = call(
+        root,
+        "claude",
+        &format!(
+            "grep -r --include='*.ts' acme '{}'",
+            outside.path().display()
+        ),
+    );
+    assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
 }
 
 #[test]

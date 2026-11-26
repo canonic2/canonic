@@ -414,6 +414,9 @@ pub(super) fn rule(rule: &Value) -> String {
 
 pub(super) fn rule_conditions(rule: &Value) -> String {
     let mut text = conditions(&rule["conditions"]);
+    if rule["trust_execution"] == true {
+        text.push_str(" · trusts the code run by the matched command");
+    }
     if let Some(set) = rule["command_set"].as_str() {
         let _ = write!(text, " · commands in {set}");
     }
@@ -561,10 +564,15 @@ pub(super) fn codex_prefixes(changes: &Value) -> String {
             })
             .collect();
         format!(
-            "{} ({} {})",
+            "{} ({} {}){}",
             label(&Value::String(pattern.join(" "))),
             label(&prefix["owner"]),
-            label(&prefix["rule"])
+            label(&prefix["rule"]),
+            if prefix["trust_project_node_scripts"] == true {
+                " — trusts project Node script execution"
+            } else {
+                ""
+            }
         )
     };
     let mut text = String::new();

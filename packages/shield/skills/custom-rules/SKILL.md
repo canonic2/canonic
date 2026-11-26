@@ -49,6 +49,10 @@ works out the document's capabilities itself.
 - `web`: searches and fetches, including plain `curl` and `wget` downloads.
 - `mcp`: calls to another MCP server's tools.
 
+For an MCP rule, copy `data.normalized_request.server` from `policy_evaluate`
+to `conditions.server`. A server that Shield automatically matches to a pack
+uses `host:<configured alias>`. A project-managed connection uses its stable ID.
+
 Keep the scope as small as the need:
 
 - Match arguments with `exact` for one command, or `options` listing only

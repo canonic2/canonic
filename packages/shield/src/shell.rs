@@ -11,7 +11,7 @@ mod expansion;
 mod flow;
 mod history;
 mod native;
-mod node_tests;
+mod node;
 mod powershell;
 mod provenance;
 mod redirection;
@@ -194,36 +194,36 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         && !matches!(tree, Node::Opaque { .. });
     // Missing inputs are inert only when nothing else in the request can
     // create them first. This observation adds no adapter file permissions.
-    let sole = sole_filter(&tree).then(|| crate::location::WorkingFiles {
-        sole_operation: true,
-        ..working_files.cloned().unwrap_or_default()
+    let direct_execution = literal_command_span(&tree);
+    let text_filter = sole_filter(&tree);
+    let scoped = (text_filter || direct_execution.is_some() && environment.is_some()).then(|| {
+        let mut scope = working_files.cloned().unwrap_or_default();
+        scope.sole_operation |= text_filter;
+        if let Some(environment) = environment {
+            scope.observe_environment(
+                environment
+                    .iter()
+                    .filter(|(_, value)| !value.is_empty())
+                    .map(|(name, _)| name.clone()),
+            );
+        }
+        scope
     });
-    let working_files = sole.as_ref().or(working_files);
-    let direct_node_test = if working_files.is_some_and(|files| files.node_options) {
+    let working_files = scoped.as_ref().or(working_files);
+    let direct_node = if working_files.is_some_and(|files| files.node_options) {
         None
     } else {
-        node_tests::direct(&tree, environment)
+        node::direct(&tree, environment)
     };
     let mut analysis = Analysis {
         evaluator,
         working_files,
-        direct_node_test,
+        direct_node,
+        direct_execution,
         checkpoint,
         context,
         directories: crate::location::directory::Directories::new(),
-        clients: ClientEnvironment {
-            node_preload: environment
-                .and_then(|environment| environment.get("NODE_OPTIONS"))
-                .is_some_and(|options| node_preload_options(options)),
-            http_configuration: environment
-                .is_some_and(crate::http_client::environment_changes_request),
-            inherited: environment.map(|environment| environment.keys().cloned().collect()),
-            // Ordinary agent shells use cwd-relative lookup. Hidden shell-local
-            // settings are outside this preview contract; reported CDPATH and
-            // source-level environment changes still retain uncertainty.
-            cdpath_empty: environment
-                .is_none_or(|environment| environment.get("CDPATH").is_none_or(String::is_empty)),
-        },
+        clients: ClientEnvironment::reported(environment),
         operations: Vec::new(),
         evidence_bytes: 0,
         complete: true,
@@ -352,7 +352,8 @@ pub(crate) fn opaque_native(analysis: &Value) -> bool {
 struct Analysis<'a> {
     evaluator: &'a Evaluator,
     working_files: Option<&'a crate::location::WorkingFiles>,
-    direct_node_test: Option<structure::Span>,
+    direct_node: Option<structure::Span>,
+    direct_execution: Option<structure::Span>,
     checkpoint: &'a dyn Fn() -> Result<(), Error>,
     context: Request,
     directories: crate::location::directory::Directories,
@@ -376,6 +377,24 @@ struct ClientEnvironment {
     /// Names of the reported environment, when the host reported one.
     inherited: Option<std::collections::BTreeSet<String>>,
     cdpath_empty: bool,
+}
+
+impl ClientEnvironment {
+    fn reported(environment: Option<&BTreeMap<String, String>>) -> Self {
+        Self {
+            node_preload: environment
+                .and_then(|environment| environment.get("NODE_OPTIONS"))
+                .is_some_and(|options| node_preload_options(options)),
+            http_configuration: environment
+                .is_some_and(crate::http_client::environment_changes_request),
+            inherited: environment.map(|environment| environment.keys().cloned().collect()),
+            // Ordinary agent shells use cwd-relative lookup. Hidden shell-local
+            // settings are outside this preview contract; reported CDPATH and
+            // source-level environment changes still retain uncertainty.
+            cdpath_empty: environment
+                .is_none_or(|environment| environment.get("CDPATH").is_none_or(String::is_empty)),
+        }
+    }
 }
 
 fn redirection_actions(operator: &str) -> &'static [&'static str] {
@@ -932,6 +951,7 @@ impl Analysis<'_> {
                         context: ReportFacts::cwd(!state.cwd_unknown)
                             .environment(!state.environment_unknown)
                             .arguments(false),
+                        quoted_grep_glob: expansion::quoted_grep_glob(words),
                     }),
                 },
             )
@@ -1047,12 +1067,18 @@ impl Analysis<'_> {
         // unresolved operands have their own coverage checks.
         let unknown_context = state.cwd_unknown;
         let (evaluation, policy_request) = self.contextual_evaluation(&request, state)?;
-        let trusted_node_test = self.direct_node_test == Some(span)
+        let trusted_node = self.direct_node == Some(span)
             && opaque
             && !unknown_context
             && !state.environment_unknown
-            && node_tests::allowed(&request, &evaluation, self.evaluator.codex_prefixes());
-        let needs_review = opaque && !trusted_node_test;
+            && node::allowed(&request, &evaluation, self.evaluator.codex_prefixes());
+        let trusted_execution = self.direct_execution == Some(span)
+            && !unknown_context
+            && !state.environment_unknown
+            && policy_request.is_none()
+            && bindings::script_interpreter(executable_name)
+            && evaluation.evaluation().allows_trusted_execution();
+        let needs_review = opaque && !trusted_node && !trusted_execution;
         let interpreter_needs_review = needs_review
             && evaluation.decision == Decision::Allow
             && bindings::script_interpreter(executable_name);
@@ -1167,12 +1193,14 @@ impl Analysis<'_> {
     }
 
     fn contextual_evaluation(&self, request: &Request, state: &State) -> Result<Evaluated, Error> {
-        let changed = state
-            .filesystem_unknown
-            .then(|| crate::location::WorkingFiles {
-                filesystem_unknown: true,
-                ..self.working_files.cloned().unwrap_or_default()
-            });
+        let changed = (state.filesystem_unknown || state.environment_unknown).then(|| {
+            let mut scope = self.working_files.cloned().unwrap_or_default();
+            scope.filesystem_unknown |= state.filesystem_unknown;
+            if state.environment_unknown {
+                scope.nonempty_environment = None;
+            }
+            scope
+        });
         let evaluation = self.evaluator.evaluate_context_with_working_files(
             request,
             self.checkpoint,
@@ -2035,6 +2063,19 @@ fn positional_words(
         }
     }
     Ok(result)
+}
+
+fn literal_command_span(tree: &Node) -> Option<structure::Span> {
+    match tree {
+        Node::Command {
+            span,
+            words,
+            redirections,
+        } if redirections.is_empty() && words.iter().all(|word| word.literal.is_some()) => {
+            Some(*span)
+        }
+        _ => None,
+    }
 }
 
 /// Whether the whole request is one literal text-filter invocation without

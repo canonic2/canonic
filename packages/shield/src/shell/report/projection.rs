@@ -73,6 +73,7 @@ impl Serialize for Operation {
                     Invocation::Bound {
                         evaluation_model,
                         context,
+                        ..
                     } => {
                         fields.serialize_entry("evaluation_model", evaluation_model)?;
                         fields.serialize_entry("context", context)?;

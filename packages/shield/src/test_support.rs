@@ -36,6 +36,16 @@ pub(crate) fn copy_fixture_directory(from: &Path, to: &Path) {
 /// environment while other test/runtime threads may be active. The caller
 /// returns when false; only the exact child test runs its assertions.
 pub(crate) fn isolated_home(test: &str) -> bool {
+    isolated_home_with(test, false, |_| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+    })
+}
+
+pub(crate) fn isolated_home_with(
+    test: &str,
+    report_output: bool,
+    command: impl FnOnce(&Path) -> std::process::Command,
+) -> bool {
     if std::env::var("SHIELD_ISOLATED_HOME_TEST").as_deref() == Ok(test) {
         let home = std::env::var_os("SHIELD_ISOLATED_HOME").expect("owned test home");
         assert_eq!(
@@ -46,16 +56,16 @@ pub(crate) fn isolated_home(test: &str) -> bool {
     }
     let home = assert_fs::TempDir::new().unwrap();
     let name = test.split_once("::").expect("crate-qualified test name").1;
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut command = command(home.path());
+    command
         .args(["--exact", name, "--nocapture"])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("LOCALAPPDATA", home.path())
         .env("APPDATA", home.path())
         .env("SHIELD_ISOLATED_HOME_TEST", test)
-        .env("SHIELD_ISOLATED_HOME", home.path())
-        .output()
-        .unwrap();
+        .env("SHIELD_ISOLATED_HOME", home.path());
+    let output = command.output().unwrap();
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -66,6 +76,9 @@ pub(crate) fn isolated_home(test: &str) -> bool {
         String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
         "isolated fixture did not execute: {name}"
     );
+    if report_output {
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    }
     false
 }
 

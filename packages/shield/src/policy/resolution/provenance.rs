@@ -36,6 +36,10 @@ pub(crate) struct Evidence {
 }
 
 impl Evidence {
+    pub(crate) fn default_allows(&self) -> bool {
+        self.default_decision == Decision::Allow
+    }
+
     pub(crate) fn unchanged_default(&self) -> bool {
         self.override_layer.is_none()
     }

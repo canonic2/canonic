@@ -22,6 +22,8 @@ struct Codex {
     prefixes: Vec<Vec<Token>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     trust_project_node_tests: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    trust_project_node_scripts: bool,
 }
 
 /// One prefix position: a literal token, or a list of accepted tokens.
@@ -51,6 +53,8 @@ pub(crate) struct CodexPrefix {
     pub(crate) pattern: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) trust_project_node_tests: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) trust_project_node_scripts: bool,
 }
 
 impl CodexPrefix {
@@ -67,6 +71,10 @@ impl CodexPrefix {
 impl Agents {
     pub(super) fn trusts_project_node_tests(&self) -> bool {
         self.codex.trust_project_node_tests
+    }
+
+    pub(super) fn trusts_project_node_scripts(&self) -> bool {
+        self.codex.trust_project_node_scripts
     }
 
     /// Refuse prefixes this rule cannot vouch for. Each prefix starts within
@@ -93,7 +101,7 @@ impl Agents {
                 "agents.codex.prefixes lists between 1 and 16 prefixes",
             ));
         }
-        let bound = bound(rule)?;
+        let bound = bound(rule, self.trusts_project_node_scripts())?;
         for prefix in prefixes {
             let pattern = pattern(prefix)?;
             let within = pattern.len() >= bound.len()
@@ -111,6 +119,16 @@ impl Agents {
             {
                 return Err(Error::Contract(
                     "trusted Node test prefixes must start with node --test",
+                ));
+            }
+            if self.trusts_project_node_scripts()
+                && (pattern[0].as_slice() != ["node"]
+                    || !pattern[1]
+                        .iter()
+                        .all(|script| project_node_script_path(script).is_some()))
+            {
+                return Err(Error::Contract(
+                    "trusted Node script prefixes must start with node and a literal project-relative .js, .cjs or .mjs path",
                 ));
             }
         }
@@ -139,8 +157,25 @@ pub(in crate::policy) fn codex_prefixes(
             rule: rule.id.clone(),
             pattern: prefix.iter().map(Token::tokens).collect(),
             trust_project_node_tests: agents.trusts_project_node_tests(),
+            trust_project_node_scripts: agents.trusts_project_node_scripts(),
         })
         .collect()
+}
+
+/// An explicit path relative to the project root, in portable slash spelling.
+pub(crate) fn project_node_script_path(argument: &str) -> Option<&str> {
+    let path = argument.strip_prefix("./").unwrap_or(argument);
+    (!argument.starts_with('-')
+        && !path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '[' | ']' | '{' | '}'))
+        && path
+            .split('/')
+            .all(|component| !matches!(component, "" | "." | ".."))
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, suffix)| matches!(suffix, "js" | "cjs" | "mjs")))
+    .then_some(path)
 }
 
 /// A declared prefix as Codex positions: an executable and at least one
@@ -165,8 +200,10 @@ fn pattern(prefix: &[Token]) -> Result<Vec<Vec<String>>, Error> {
         .collect()
 }
 
-/// The rule's literal executable and argument prefix, which bounds its prefixes.
-fn bound(rule: &Rule) -> Result<Vec<Vec<String>>, Error> {
+/// Bounds host prefixes by the rule. Explicit script trust can publish a
+/// prefix ending at the script path. Its hook allowance still needs this same
+/// rule's applied Allow, including all remaining arguments and requirements.
+fn bound(rule: &Rule, project_node_scripts: bool) -> Result<Vec<Vec<String>>, Error> {
     let refuse = Error::Contract(
         "agents.codex needs an argv rule with a literal executable and argument prefix",
     );
@@ -183,6 +220,11 @@ fn bound(rule: &Rule) -> Result<Vec<Vec<String>>, Error> {
     if tokens.is_empty() {
         return Err(refuse);
     }
+    let tokens = if project_node_scripts {
+        &tokens[..1]
+    } else {
+        tokens
+    };
     std::iter::once(&rule.conditions["executable"])
         .chain(tokens)
         .map(|selector| {
@@ -193,7 +235,7 @@ fn bound(rule: &Rule) -> Result<Vec<Vec<String>>, Error> {
         .collect()
 }
 
-fn literals(selector: &Value) -> Option<Vec<String>> {
+pub(super) fn literals(selector: &Value) -> Option<Vec<String>> {
     let values: Vec<&Value> = match selector {
         Value::String(_) => vec![selector],
         Value::Object(fields) if fields.len() == 1 => match fields.iter().next()? {
@@ -221,6 +263,32 @@ mod tests {
             "arguments":{"kind":"options","prefix":["logs",{"one_of":["tail","filter"]}],"flags":[],"values":[],"operands":false}}}),
         )
         .expect("rule")
+    }
+
+    #[test]
+    fn trusted_project_node_scripts_must_bind_a_literal_relative_script() {
+        for (script, accepted) in [
+            ("tools/acme.mjs", true),
+            ("./tools/acme.cjs", true),
+            ("../tools/acme.mjs", false),
+            ("/tools/acme.mjs", false),
+            ("tools/../acme.mjs", false),
+            ("tools/*.mjs", false),
+            ("tools/acme.ps1", false),
+            ("--import=tools/acme.mjs", false),
+        ] {
+            let rule: Rule = serde_json::from_value(json!({
+                "id":"script","decision":"allow",
+                "agents":{"codex":{"prefixes":[["node",script]],"trust_project_node_scripts":true}},
+                "conditions":{"domain":"argv","executable":"node",
+                    "arguments":{"kind":"sequence","prefix":[script,{"regex":".+"}],"rest":{"kind":"none"}}}
+            })).unwrap();
+            assert_eq!(
+                rule.agents.as_ref().unwrap().validate(&rule).is_ok(),
+                accepted,
+                "{script}"
+            );
+        }
     }
 
     #[test]
@@ -280,7 +348,7 @@ mod tests {
         ] {
             let mut open = rule(&json!([["acme", "logs", "filter"]]));
             open.conditions["arguments"] = arguments;
-            assert!(bound(&open).is_err());
+            assert!(bound(&open, false).is_err());
         }
     }
 }

@@ -173,6 +173,7 @@ pub(super) fn diagnose(
     registered: Option<&Registration>,
     diagnostics: &mut Vec<&'static str>,
 ) -> Vec<Value> {
+    let _trace = crate::diagnostics::trace::span("integration.connections");
     let mut rows = Vec::new();
     if let Some(snapshot) = snapshot {
         if let Some(registration) = registered {

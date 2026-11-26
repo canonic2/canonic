@@ -1,6 +1,7 @@
 //! Stateless domain/predicate checks over current request facts; no policy authority.
 use super::{Error, Facts, Input, Provider, argument_rules, selectors};
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub(super) fn domain_matches(
     c: &Value,
@@ -79,6 +80,9 @@ fn predicate_codes(
         } else {
             Some("evidence_unavailable")
         }),
+        "environment" if predicate.get("unset_or_empty").is_some() => {
+            codes.extend(unset_or_empty(&predicate["unset_or_empty"], facts)?);
+        }
         "environment" => {
             if let Some(environment) = &facts.context.environment {
                 if let Some(exact) = predicate.get("exact") {
@@ -150,6 +154,31 @@ fn predicate_codes(
         _ => return typed_codes(key, predicate, facts, patterns),
     }
     Ok(codes)
+}
+
+fn unset_or_empty(names: &Value, facts: &Facts<'_>) -> Result<Option<&'static str>, Error> {
+    let reported = facts.context.environment.as_ref();
+    let observed = facts
+        .context
+        .working_files
+        .as_ref()
+        .and_then(|files| files.nonempty_environment.as_deref());
+    if reported.is_none() && observed.is_none() {
+        return Ok(Some("evidence_unavailable"));
+    }
+    for name in names.as_array().ok_or(Error::Syntax)? {
+        let name = name.as_str().ok_or(Error::Syntax)?;
+        let matches_name =
+            |key: &str| key == name || (cfg!(windows) && key.eq_ignore_ascii_case(name));
+        if reported.is_some_and(|env| {
+            env.iter()
+                .any(|(key, value)| matches_name(key) && !value.is_empty())
+        }) || observed.is_some_and(|env| env.iter().any(|key| matches_name(key)))
+        {
+            return Ok(Some("predicate_mismatch"));
+        }
+    }
+    Ok(None)
 }
 
 fn docker_isolated_bind(
@@ -283,41 +312,83 @@ fn argument_paths(
     if !facts.known_arguments || !facts.known_cwd {
         return Ok(Some("evidence_unavailable"));
     }
-    let parsed = argument_rules::matches(&predicate["grammar"], arguments, patterns)?;
+    let grammar = &predicate["grammar"];
+    let parsed = argument_rules::matches(grammar, arguments, patterns)?;
     if let Some(code) = parsed.failures.first() {
         return Ok(Some(*code));
     }
     let Some(locations) = facts.locations else {
         return Ok(Some("evidence_unavailable"));
     };
-    let check = |path: &str, selection: &Value| {
-        locations.argument_path(
-            path,
-            &selection["path"],
-            selection["recursive"] == true,
-            patterns,
-        )
-    };
+    let options = &predicate["options"];
+    let chains = |name: &str| locations.chains_argument_directory(name);
+    let cwd = Path::new(&facts.context.cwd);
+    if chains("-C")
+        && (!cwd.is_absolute()
+            || grammar["unknown_options"] == "skip"
+            || grammar["parse"] == "stop_at_operand"
+            || grammar["prefix"].as_array().is_some_and(|prefix| {
+                prefix
+                    .iter()
+                    .any(|word| word.as_str().is_none_or(|word| word.starts_with('-')))
+            }))
+    {
+        return Ok(Some("evidence_unavailable"));
+    }
     let mut unknown = false;
-    for record in &parsed.records {
-        if let Some(selection) = predicate["options"].get(&record.name) {
-            let Some(path) = record.value.as_deref() else {
-                unknown = true;
-                continue;
-            };
-            match check(path, selection)? {
-                Some("evidence_unavailable") => unknown = true,
-                Some(code) => return Ok(Some(code)),
-                None => {}
-            }
+    let mut check = |path: Option<&str>, selection: Option<&Value>| -> Result<_, Error> {
+        let failure = match (path, selection) {
+            (Some(path), Some(selection)) => locations.argument_path(
+                path,
+                &selection["path"],
+                selection["recursive"] == true,
+                selection["kind"] == "file",
+                patterns,
+            )?,
+            _ => Some("evidence_unavailable"),
+        };
+        if failure == Some("evidence_unavailable") {
+            unknown = true;
+            Ok(None)
+        } else {
+            Ok(failure)
+        }
+    };
+    let mut directory = None;
+    for record in parsed.records.iter().filter(|record| chains(&record.name)) {
+        let base = directory.as_deref().unwrap_or(cwd);
+        let Some(path) = record
+            .value
+            .as_deref()
+            .and_then(|path| super::directories::literal_path(base, path))
+        else {
+            return Ok(Some("evidence_unavailable"));
+        };
+        if let Some(code) = check(path.to_str(), options.get(&record.name))? {
+            return Ok(Some(code));
+        }
+        directory = Some(path);
+    }
+    // Make processes every directory switch before it uses the other paths.
+    let mut check_from_final_directory = |path: Option<&str>, selection: &Value| {
+        if let Some(base) = &directory {
+            let path = path.and_then(|path| super::directories::literal_path(base, path));
+            check(path.as_deref().and_then(Path::to_str), Some(selection))
+        } else {
+            check(path, Some(selection))
+        }
+    };
+    for record in parsed.records.iter().filter(|record| !chains(&record.name)) {
+        if let Some(selection) = options.get(&record.name)
+            && let Some(code) = check_from_final_directory(record.value.as_deref(), selection)?
+        {
+            return Ok(Some(code));
         }
     }
     if let Some(selection) = predicate.get("operands") {
         for operand in &parsed.operands {
-            match check(operand, selection)? {
-                Some("evidence_unavailable") => unknown = true,
-                Some(code) => return Ok(Some(code)),
-                None => {}
+            if let Some(code) = check_from_final_directory(Some(operand), selection)? {
+                return Ok(Some(code));
             }
         }
     }

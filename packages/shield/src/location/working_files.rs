@@ -1,5 +1,5 @@
 //! Trusted integration observations, never deserialized from tool input.
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
 #[expect(
@@ -20,6 +20,8 @@ pub(crate) struct WorkingFiles {
     pub http_environment: bool,
     /// A native hook inherited Node options that can change test execution.
     pub node_options: bool,
+    /// Names observed with nonempty values. Missing observation differs from an empty environment.
+    pub nonempty_environment: Option<Arc<BTreeSet<String>>>,
     /// The shell analyzer found one plain text-filter invocation, so no other
     /// operation in the request can create an input first.
     pub sole_operation: bool,
@@ -28,6 +30,10 @@ pub(crate) struct WorkingFiles {
 }
 
 impl WorkingFiles {
+    pub(crate) fn observe_environment(&mut self, names: impl Iterator<Item = String>) {
+        Arc::make_mut(self.nonempty_environment.get_or_insert_with(Arc::default)).extend(names);
+    }
+
     pub(crate) fn roots(&self, read: bool) -> impl Iterator<Item = &PathBuf> {
         self.write
             .iter()

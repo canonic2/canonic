@@ -391,6 +391,13 @@ in the grammar when one must be supplied. These checks do not constrain implicit
 configuration, build scripts, imports or runtime file access. The rule still
 needs its own execution decision and `on_unmet` branch.
 
+For GNU Make, Shield also checks directory changes in command-line order. Each
+relative `-C` or `--directory` value resolves from the previous directory. Shield
+checks other selected paths, such as `-f` makefiles and `-I` include directories,
+from the final directory, even when those options precede a directory switch.
+Declare a path selection for each directory option spelling your grammar permits,
+and let the grammar parse those options individually.
+
 ### Search files with grep and ripgrep
 
 Shield models a bounded set of GNU and BSD `grep` options. Options that only
@@ -403,8 +410,9 @@ grep -n -A1 PATTERN`, reads only its input and meets a read requirement. A
 recursive search reads every existing entry below each directory, hidden ones
 included, and follows no descendant links; without a path it checks the working
 directory. `--include`, `--exclude` and `--exclude-dir` are accepted but do not
-narrow the checked footprint. Options may follow the operands, written as one
-word such as `--include=*.prisma`. `-R`, BSD `-S`/`-O`, a bare `-C` or `--context`
+narrow the checked footprint. Quote the wildcard so grep receives it literally,
+for example `--include='*.prisma'`. The attached option can follow the operands.
+`-R`, BSD `-S`/`-O`, a bare `-C` or `--context`
 (write `-C3` or `--context=3`), ambiguous abbreviations and options outside the
 modeled set remain unverified. `-d`/`--directories` accepts exact lowercase
 `read`, `skip` or `recurse`; other values remain unverified. Fixed `rg` forms search a pattern in explicit files or
@@ -473,18 +481,21 @@ scripts of `p`, `d`, `s`, `y`, `w`, `W`, `r` and `R` commands separated by `;` o
 newlines, each with an optional numeric, `$` or slash-delimited regex address
 or range, including mixed ranges, escaped slashes, `I`/`M` regex flags and `!`
 inversion. For example, `sed -n '/start/,/end/p' FILE` reads only FILE.
+Supply a positional script or one or more `-e` expressions before the input
+files. Shield checks the expressions in order as one script.
 `s` accepts the
 `g`, `p`, number, `i`/`I`, `m`/`M` and `w` flags. Files a script writes (`w`,
 `W`, the `w` flag) are write targets and files it reads (`r`, `R`) are read
 targets; a file name runs to the end of its line. In-place editing (`-i`,
 `-iSUFFIX`, `--in-place[=SUFFIX]`) makes each input a write target too, plus
 its backup when a suffix is given; when either name is a symbolic link, the
-write target is the link itself, which sed replaces. Because GNU sed reads
-`-i WORD` as a script and BSD sed reads WORD as a backup suffix followed by the
-script, such a form counts the targets of both readings and is modeled only
-when both are. This includes `-i ''`: GNU sed reads the empty word as an empty
-script and the following script word as another file to edit, so
-`sed -i '' 's/a/b/' notes.txt` is also read as editing a file named `s/a/b/`.
+write target is the link itself, which sed replaces. For `-i WORD`, BSD sed
+takes WORD as the backup suffix. GNU sed can take WORD as its positional script
+or as an input when `-e` supplies the script. Shield checks the combined file
+targets of both readings. For example, `sed -i '' 's/a/b/' notes.txt` can name
+`s/a/b/` as an additional input. With `sed -i '' -e 's/a/b/' notes.txt`, GNU sed
+can parse `-e` as an option or take the remaining words as input names when
+option scanning stops at the empty word.
 When the whole command is that one sed invocation, with literal words and no
 redirections or variable assignments, it is checked through an agent hook, and
 it keeps no backup and writes no `w` file, sed creates nothing it could then
@@ -572,6 +583,37 @@ be scalar or complete monotonic Loose/Recommended/Strict maps; custom decisions
 are scalar.
 A pack rule can set `fallback: true` so it applies only when no other pack
 decides the request, such as a broad review rule a tool-specific pack replaces.
+
+### Trust a bounded command that executes code
+
+Set `trust_execution: true` on an Allow rule when you want Shield to permit
+the code run by a matching standalone command, including its imports and child
+processes. The rule needs a literal executable, a working directory inside the
+project, and an argument grammar that checks the complete command. A policy
+file using this field declares `trust-execution-v1`.
+
+Use literal arguments or finite choices for fixed tokens. An options grammar can
+also accept a bounded list of file operands when an `argument_paths` check
+requires each one to be an existing regular file in the project.
+
+This rule trusts one project test operation. The same rule can cover multiple
+test files when its [argument and path checks](#check-paths-in-command-arguments)
+describe their shared scope.
+
+```yaml
+id: project-python-tests
+decision: allow
+trust_execution: true
+conditions:
+  domain: argv
+  executable: python3
+  cwd: {exact: {root: project}}
+  arguments: {kind: exact, values: [-I, -m, unittest]}
+```
+
+Shield still checks the full shell request. Redirections, wrappers, substitutions
+and chained commands keep their usual review. For Codex access outside its
+sandbox, review a separate [prefix permission](#codex-prefix-rules).
 
 ## Allow searches and documentation fetches
 
@@ -967,6 +1009,18 @@ may add tokens after it. A rule matching `aws logs` can list
 `[aws, logs, tail]` but not `[aws]` or `[aws, s3]`. The rule's executable and
 argument prefix must be literals or a `one_of` of literals.
 
+Codex matches the executable and leading arguments across the project. The
+prefix cannot match the working directory or require the argument list to end
+there. Shield still checks the full request, including any working-directory
+conditions. If another Shield rule allows a matching command, the prefix can
+also let that command run outside the Codex sandbox without prompting.
+
+In the Acme workspace, suppose separate Shield rules allow `cargo xtask install`
+from `packages/cli` and `packages/worker`. Exporting `[cargo, xtask, install]`
+from the CLI rule can skip Codex approval for both installs. To give only one
+installer host access, use a command whose arguments distinguish it and scope
+its Shield rule to the intended working directory.
+
 Set `agents.codex.trust_project_node_tests: true` on an Allow rule that exports
 the `[node, --test]` prefix to trust literal Node test runs in the project.
 The Node pack exposes the same choice as `host_node_tests`. Enable it only
@@ -974,8 +1028,20 @@ when you trust the project's test code, its imports, and any subprocesses it
 starts outside the Codex sandbox. Shield checks explicit test paths against the
 project and requires a separate review when it sees a nonempty `NODE_OPTIONS`.
 
-Agents can include `agents.codex.prefixes`, `agents.codex.trust_project_node_tests`
-and `argument_paths` in a custom rule proposal through MCP. The review identifies
+An Allow rule can opt into `agents.codex.trust_project_node_scripts: true`
+with the `project-node-scripts-v1` capability. The rule must name literal `node`
+and the script path as its first argument. Export a Codex prefix starting with
+those two tokens. The prefix can end at the script path while the rule validates
+the rest of the arguments, including options and paths.
+
+This covers one literal invocation from the project root with an existing
+project-relative `.js`, `.cjs` or `.mjs` file. The command must match the
+exporting rule's applied Allow. Symlink paths, shell chains, expansions,
+redirects, preloads and reported nonempty `NODE_OPTIONS` require ordinary
+review. The grant trusts the script, its imports and the processes it starts.
+
+Agents can include these trust settings, `agents.codex.prefixes` and
+`argument_paths` in a custom rule proposal through MCP. The review identifies
 the change to Codex's sandbox permissions and requires your confirmation before
 publishing the prefix.
 

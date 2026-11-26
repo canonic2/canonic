@@ -1,8 +1,9 @@
 //! Source-key selection precedes rule projection and resolution. Parsed bodies
 //! live only for this request; diagnostic captures retain their existing owner.
 use super::{Context, Error, Value, Views, json, text};
+use crate::review::inspection::source::{self, RuleScope};
 use crate::review::{inspection, page};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 struct Rule {
     key: Vec<u8>,
@@ -15,10 +16,16 @@ struct Rule {
 struct Index {
     rules: Vec<Rule>,
     custom: Vec<Value>,
-    shared: BTreeSet<usize>,
+    shared: Vec<usize>,
 }
 
-fn index(source: &Value, metadata: &Value) -> Result<Index, Error> {
+fn pack_bytes(source: &Value, position: usize) -> Result<&str, Error> {
+    source["packs"][position]
+        .as_str()
+        .ok_or(Error::Invalid("pack bytes missing"))
+}
+
+fn index(source: &Value, metadata: &Value, scope: RuleScope) -> Result<Index, Error> {
     let mut custom = Vec::new();
     let mut custom_rules = BTreeMap::new();
     for field in ["rules", "local_rules"] {
@@ -48,22 +55,20 @@ fn index(source: &Value, metadata: &Value) -> Result<Index, Error> {
         custom.push(doc);
     }
     let mut rules: Vec<_> = custom_rules.into_values().collect();
-    let mut shared = BTreeSet::new();
+    let mut shared = Vec::new();
     for (position, pack) in metadata["installed"]
         .as_array()
         .into_iter()
         .flatten()
         .enumerate()
+        .filter(|(position, _)| scope.includes_pack(*position))
     {
-        let bytes = source["packs"][position]
-            .as_str()
-            .ok_or(Error::Invalid("pack bytes missing"))?;
-        let doc: Value = crate::policy::parse(bytes)?;
+        let doc: Value = crate::policy::parse(pack_bytes(source, position)?)?;
         if ["invocations", "command_sets"]
             .iter()
             .any(|field| doc[field].as_object().is_some_and(|rows| !rows.is_empty()))
         {
-            shared.insert(position);
+            shared.push(position);
         }
         for (field, precondition) in [("rules", false), ("preconditions", true)] {
             for row in doc[field].as_array().into_iter().flatten() {
@@ -102,11 +107,7 @@ fn definition_route(args: &Value, pack: &Value, field: &str) -> Value {
 }
 
 fn shared_row(source: &Value, pack: &Value, position: usize, args: &Value) -> Result<Value, Error> {
-    let doc: Value = crate::policy::parse(
-        source["packs"][position]
-            .as_str()
-            .ok_or(Error::Invalid("pack bytes missing"))?,
-    )?;
+    let doc: Value = crate::policy::parse(pack_bytes(source, position)?)?;
     let mut row = json!({"pack_selector":pack["selector"],"source":pack,"invocations":doc["invocations"].as_object().cloned().unwrap_or_default(),"command_sets":doc["command_sets"].as_object().cloned().unwrap_or_default()});
     for field in ["invocations", "command_sets"] {
         page::preview(&mut row, field, definition_route(args, pack, field));
@@ -118,13 +119,13 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
     let section = text(args, "section")?;
     let pack_selector = text(args, "pack_selector")?;
     match section {
-        None | Some("shared") if pack_selector.is_none() => {}
-        Some("invocations" | "command_sets") if pack_selector.is_some() => {}
-        _ => {
+        Some("invocations" | "command_sets") if pack_selector.is_none() => {
             return Err(Error::Invalid(
-                "shared takes no pack_selector; invocation and command-set sections require pack_selector",
+                "invocations and command_sets sections require pack_selector from pack_list",
             ));
         }
+        None | Some("shared" | "invocations" | "command_sets") => {}
+        Some(_) => return Err(Error::Invalid("invalid rule_list section")),
     }
     let candidate = text(args, "candidate_id")?;
     let id = candidate.map_or_else(|| views.active_readonly(context), |id| Ok(id.to_owned()))?;
@@ -135,17 +136,17 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
             error
         }
     })?;
-    let source = inspection::source::rules(
+    let scope = match pack_selector {
+        Some(selector) => RuleScope::for_pack(&captured.metadata, selector)?,
+        None => RuleScope::All,
+    };
+    let source = source::scoped_rules(
         &captured.candidate,
         &captured.metadata,
         captured.revision(),
-        None,
+        scope,
     )?;
     let query = page::query(context, "rule_list", args);
-    let request =
-        canonic_mcp_kit::page::Request::from_mcp(args, canonic_mcp_kit::page::Limits::STANDARD)
-            .map_err(page::error)?;
-    let after = page::after(&page::scope("rule_list", &query), &request)?;
     let mut result = json!({"policy_revision":captured.revision()});
     if let Some(section) = section {
         result["section"] = json!(section);
@@ -153,57 +154,19 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
     if candidate.is_some() {
         result["candidate_id"] = json!(id);
     }
-    if let Some(field @ ("invocations" | "command_sets")) = section {
-        let pack_selector = pack_selector.ok_or(Error::Missing)?;
-        let (position, _pack) = captured.metadata["installed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .find(|(_, pack)| pack["selector"] == pack_selector)
-            .ok_or(Error::Missing)?;
-        let doc: Value = crate::policy::parse(
-            source["packs"][position]
-                .as_str()
-                .ok_or(Error::Invalid("pack bytes missing"))?,
-        )?;
-        result["pack_selector"] = json!(pack_selector);
+    if let Some(selector) = pack_selector {
+        result["pack_selector"] = json!(selector);
+    }
+    if let (Some(field @ ("invocations" | "command_sets")), RuleScope::Pack(position)) =
+        (section, scope)
+    {
+        let doc: Value = crate::policy::parse(pack_bytes(&source, position)?)?;
         result[field] = json!(doc[field].as_object().cloned().unwrap_or_default());
         return page::bounded("rule_list", &query, result, field);
     }
-    let index = index(&source, &captured.metadata)?;
+    let index = index(&source, &captured.metadata, scope)?;
     if section == Some("shared") {
-        let mut owners: Vec<_> = index
-            .shared
-            .iter()
-            .map(|position| {
-                let pack = &captured.metadata["installed"][*position];
-                (page::key(&json!([pack["id"], pack["selector"]])), *position)
-            })
-            .collect();
-        owners.sort_by(|a, b| a.0.cmp(&b.0));
-        let rows = owners
-            .into_iter()
-            .filter(|(key, _)| after.as_ref().is_none_or(|last| key > last))
-            .map(|(key, position)| {
-                shared_row(
-                    &source,
-                    &captured.metadata["installed"][position],
-                    position,
-                    args,
-                )
-                .map(|row| (key, row))
-            });
-        let page = page::collect_results(
-            "rule_list",
-            &query,
-            rows,
-            "rule_list with section invocations or command_sets",
-        )?;
-        result["shared"] = json!(page.items);
-        result["next_cursor"] = json!(page.next_cursor);
-        result["total"] = json!(index.shared.len());
-        return Ok(result);
+        return shared_page(&source, &captured.metadata, &index.shared, &query, result);
     }
     rule_page(
         views,
@@ -214,6 +177,47 @@ pub(super) fn rules(context: &Context, views: &mut Views, args: &Value) -> Resul
         &query,
         result,
     )
+}
+
+fn shared_page(
+    source: &Value,
+    metadata: &Value,
+    shared: &[usize],
+    query: &Value,
+    mut result: Value,
+) -> Result<Value, Error> {
+    let request =
+        canonic_mcp_kit::page::Request::from_mcp(query, canonic_mcp_kit::page::Limits::STANDARD)
+            .map_err(page::error)?;
+    let after = page::after(&page::scope("rule_list", query), &request)?;
+    let mut owners: Vec<_> = shared
+        .iter()
+        .map(|&position| {
+            let pack = &metadata["installed"][position];
+            (
+                page::key(&json!([pack["id"], pack["selector"]])),
+                position,
+                pack,
+            )
+        })
+        .collect();
+    owners.sort_by(|a, b| a.0.cmp(&b.0));
+    let rows = owners
+        .into_iter()
+        .filter(|(key, _, _)| after.as_ref().is_none_or(|last| key > last))
+        .map(|(key, position, pack)| {
+            shared_row(source, pack, position, query).map(|row| (key, row))
+        });
+    let page = page::collect_results(
+        "rule_list",
+        query,
+        rows,
+        "rule_list with section invocations or command_sets",
+    )?;
+    result["shared"] = json!(page.items);
+    result["next_cursor"] = json!(page.next_cursor);
+    result["total"] = json!(shared.len());
+    Ok(result)
 }
 
 fn rule_page(
@@ -236,9 +240,7 @@ fn rule_page(
         .filter(|rule| after.as_ref().is_none_or(|last| rule.key > *last))
         .map(|rule| {
             let mut row = if let Some(position) = rule.pack {
-                let artifact = source["packs"][position]
-                    .as_str()
-                    .ok_or(Error::Invalid("pack bytes missing"))?;
+                let artifact = pack_bytes(source, position)?;
                 if let std::collections::btree_map::Entry::Vacant(entry) = documents.entry(position)
                 {
                     entry.insert(crate::policy::parse(artifact)?);
@@ -292,8 +294,10 @@ fn rule_page(
         result["shared"] = json!([]);
         result["shared_total"] = json!(index.shared.len());
         let mut route = json!({"tool":"rule_list","section":"shared"});
-        if let Some(candidate) = query["candidate_id"].as_str() {
-            route["candidate_id"] = json!(candidate);
+        for field in ["candidate_id", "pack_selector"] {
+            if let Some(value) = query.get(field) {
+                route[field] = value.clone();
+            }
         }
         result["shared_list"] = route;
     }

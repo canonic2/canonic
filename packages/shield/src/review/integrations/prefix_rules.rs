@@ -250,6 +250,7 @@ mod tests {
             rule: "logs".into(),
             pattern: vec![vec!["acme".into()], vec!["logs".into()]],
             trust_project_node_tests: false,
+            trust_project_node_scripts: false,
         }];
         for enabled in [true, false] {
             let mut review = super::super::setup::preview(root.path(), Some(&plan));
