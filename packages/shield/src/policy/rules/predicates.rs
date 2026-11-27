@@ -31,6 +31,61 @@ pub(super) fn domain_matches(
 }
 
 pub(super) type Failures = Vec<(String, &'static str)>;
+
+#[cfg(test)]
+#[test]
+fn supabase_test_db_requires_request_path_before_observing_the_container() {
+    use crate::policy::{
+        resolution::normalized::Context,
+        rules::{patterns::Store, resources::Resources},
+    };
+    struct Fixture;
+    impl Resources for Fixture {
+        fn supabase_test_db(&self, _: &str, path: &str) -> bool {
+            assert_eq!(path, "/request/bin");
+            true
+        }
+    }
+    let input = Input::Argv {
+        executable: "supabase".into(),
+        arguments: vec!["test".into(), "db".into()],
+        original_input: json!({}),
+    };
+    for (environment, expected) in [
+        (None, vec!["evidence_unavailable"]),
+        (
+            Some([("PATH".into(), "/request/bin".into())].into()),
+            vec![],
+        ),
+    ] {
+        let context = Context {
+            cwd: "/project".into(),
+            environment,
+            working_files: None,
+        };
+        let facts = Facts {
+            input: &input,
+            context: &context,
+            executable: None,
+            now: "",
+            known_cwd: true,
+            known_arguments: true,
+            locations: Some(&Fixture),
+            container_read: None,
+            effects: None,
+        };
+        assert_eq!(
+            predicate_codes(
+                "supabase_test_db",
+                &json!("a".repeat(64)),
+                &facts,
+                &Store::default()
+            )
+            .unwrap(),
+            expected
+        );
+    }
+}
 pub(super) fn checks(
     value: &Value,
     facts: &Facts<'_>,
@@ -125,6 +180,7 @@ fn predicate_codes(
         "docker_isolated_bind" => {
             codes.extend(docker_isolated_bind(predicate, facts, patterns)?);
         }
+        "supabase_test_db" => codes.extend(supabase_test_db(predicate, facts)?),
         "graphql" => codes.extend(graphql(predicate, facts, patterns)?.map(|f| f.code)),
         "field_paths" => codes.extend(field_paths(predicate, facts, patterns)?),
         "targets" | "sources" | "destination" if !facts.known_arguments => {
@@ -154,6 +210,23 @@ fn predicate_codes(
         _ => return typed_codes(key, predicate, facts, patterns),
     }
     Ok(codes)
+}
+
+fn supabase_test_db(predicate: &Value, facts: &Facts<'_>) -> Result<Option<&'static str>, Error> {
+    let id = predicate.as_str().ok_or(Error::Syntax)?;
+    let path = facts
+        .context
+        .environment
+        .as_ref()
+        .and_then(|env| env.get("PATH"));
+    let verified = facts.known_cwd
+        && facts.known_arguments
+        && path.is_some_and(|path| {
+            facts
+                .locations
+                .is_some_and(|locations| locations.supabase_test_db(id, path))
+        });
+    Ok((!verified).then_some("evidence_unavailable"))
 }
 
 fn unset_or_empty(names: &Value, facts: &Facts<'_>) -> Result<Option<&'static str>, Error> {

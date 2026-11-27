@@ -53,5 +53,30 @@ class TargetGlibcTests(unittest.TestCase):
                     release.target_glibc("target-gcc", 183)
 
 
+class SharedUpstreamLicenseTests(unittest.TestCase):
+    def test_uses_the_license_from_the_matching_locked_upstream_release(self):
+        fields = dict(version="0.60.2", source="registry+locked",
+                      repository="https://github.com/Stranger6667/jsonschema", license="MIT")
+        parent = dict(fields, name="jsonschema", manifest_path="/registry/jsonschema/Cargo.toml")
+        for name in ("jsonschema-regex", "jsonschema-value"):
+            child = dict(fields, name=name)
+            self.assertEqual(release.shared_upstream_license(child, [parent]), Path("/registry/jsonschema/LICENSE"))
+            self.assertIsNone(release.shared_upstream_license(child, [dict(parent, version="0.60.3")]))
+        self.assertIsNone(release.shared_upstream_license(dict(fields, name="unrelated"), [parent]))
+
+    def test_uses_the_vendored_simd_license_for_the_published_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "Cargo.toml"
+            vcs = manifest.with_name(".cargo_vcs_info.json")
+            item = dict(name="vsimd", version="0.8.0", license="MIT",
+                        manifest_path=str(manifest), repository="https://github.com/Nugine/simd")
+            vcs.write_text('{"git":{"sha1":"d74c030d9dc4f3cae02146d1f497ff62726ef09a"}}')
+            notice = release.shared_upstream_license(item, [])
+            self.assertEqual(notice.name, "simd-0.8.0.LICENSE")
+            self.assertIn("Copyright (c) 2021 Nugine", notice.read_text())
+            vcs.write_text('{"git":{"sha1":"other"}}')
+            self.assertIsNone(release.shared_upstream_license(item, []))
+
+
 if __name__ == "__main__":
     unittest.main()

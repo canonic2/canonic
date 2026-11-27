@@ -12,6 +12,7 @@ mod writes;
 use crate::review::integrations::protected_files;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
+pub(super) use writes::force_stage_paths;
 #[cfg(test)]
 use writes::policy_files;
 

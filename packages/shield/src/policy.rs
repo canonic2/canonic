@@ -62,6 +62,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "local-http-requests-v1",
     crate::http_client::local::HOSTNAME_RESOLUTION_CAPABILITY,
     "docker-isolated-bind-v1",
+    "supabase-test-db-v1",
     docker::TRUSTED_EXEC_CAPABILITY,
     "historical-matchers-v1",
     "historical-normalized-v1",

@@ -74,11 +74,12 @@ fn raw_deny(code: &str) -> Reply {
         "policy-file-unknown" => "Shield: this Git command can replace Shield's policy files or its policy writes cannot be determined. Use the exact in-session approval route when offered, or name paths that leave policy files out. Direct policy-file edits require policy_propose.".to_owned(),
         "invalid-host-input" | "invalid-host-event" | "invalid-input" => "Shield: invalid request. Correct the tool input before retrying.".to_owned(),
         "invalid-context" => "Shield: the working directory is unavailable or outside this project's permitted context. Use an existing project directory or an external directory approved for this tool. An external shell working directory requires write access. Additional folder access requires policy_propose and the user's policy_apply confirmation.".to_owned(),
-        "runtime-busy" => "Shield: Shield state is briefly locked; retry the request.".to_owned(),
-        "policy-changed" => "Shield: policy changed or a rule expired while checking this request. Retry the identical request to evaluate current policy.".to_owned(),
-        "handoff-failed" | "project-changed" => "Shield: current authorization could not be verified. Inspect the status tool and retry only after the user resolves any protection problem.".to_owned(),
-        "compiled-cache-unavailable" => "Shield: its compiled policy folder is unusable. Call the doctor tool and ask the user to fix the folder or choose another with shield mcp setup --cache-dir, then retry the original request.".to_owned(),
-        "protection-failure" => "Shield could not verify this hook's project state. Use the doctor or status MCP tool to diagnose it, then request any necessary integration repair with mcp_setup and in-session user confirmation. Do not edit protected runtime state.".to_owned(),
+        "runtime-busy" => "Shield: project state is briefly locked (runtime-busy), so retry the request.".to_owned(),
+        "runtime-unavailable" => "Shield: could not load this project's runtime state (runtime-unavailable). Call the doctor MCP tool and follow its recovery guidance before retrying.".to_owned(),
+        "policy-changed" => "Shield: policy changed or a rule expired while checking this request (policy-changed). Retry the identical request to evaluate current policy.".to_owned(),
+        "handoff-failed" | "project-changed" => format!("Shield: current authorization could not be verified ({code}). Inspect the status tool and retry only after the user resolves any protection problem."),
+        "compiled-cache-unavailable" => "Shield: its compiled policy folder is unusable (compiled-cache-unavailable). Call the doctor tool and ask the user to fix the folder or choose another with shield mcp setup --cache-dir, then retry the original request.".to_owned(),
+        "protection-failure" => "Shield could not verify this hook's project state (protection-failure). Use the doctor or status MCP tool to diagnose it, then request any necessary integration repair with mcp_setup and in-session user confirmation. Do not edit protected runtime state.".to_owned(),
         _ => format!("Shield blocked this tool ({code}). Call the doctor or status MCP tool and follow its in-session recovery route before retrying."),
     };
     Reply {

@@ -58,6 +58,7 @@ fn an_edit_to_a_setting_applies_to_the_next_read() {
 #[test]
 fn repeated_settings_reads_follow_replacements_invalid_files_and_layer_removal() {
     let (root, _) = project();
+    let mut reader = super::Reader::default();
     let shared = root.child(".shield/config.yml");
     let private = root.child(".shield/config.local.yml");
     shared
@@ -69,7 +70,8 @@ fn repeated_settings_reads_follow_replacements_invalid_files_and_layer_removal()
             .unwrap();
         for _ in 0..2 {
             assert_eq!(
-                super::read(root.path())
+                reader
+                    .read(root.path())
                     .unwrap()
                     .unwrap()
                     .values()
@@ -81,10 +83,12 @@ fn repeated_settings_reads_follow_replacements_invalid_files_and_layer_removal()
     private
         .write_str("schema_version: 1\nenforcement: invalid\n")
         .unwrap();
-    assert!(super::read(root.path()).is_err());
+    assert!(reader.read(root.path()).is_err());
+    assert!(reader.0.is_none());
     std::fs::remove_file(private.path()).unwrap();
     assert_eq!(
-        super::read(root.path())
+        reader
+            .read(root.path())
             .unwrap()
             .unwrap()
             .values()
@@ -95,7 +99,8 @@ fn repeated_settings_reads_follow_replacements_invalid_files_and_layer_removal()
         .write_str("schema_version: 1\npacks: []\nhistory: {limit: 44}\n")
         .unwrap();
     assert_eq!(
-        super::read(root.path())
+        reader
+            .read(root.path())
             .unwrap()
             .unwrap()
             .values()
@@ -103,7 +108,8 @@ fn repeated_settings_reads_follow_replacements_invalid_files_and_layer_removal()
         44
     );
     std::fs::remove_file(shared.path()).unwrap();
-    assert!(super::read(root.path()).unwrap().is_none());
+    assert!(reader.read(root.path()).unwrap().is_none());
+    assert!(reader.0.is_none());
 }
 
 #[test]

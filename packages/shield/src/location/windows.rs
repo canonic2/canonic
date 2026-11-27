@@ -8,15 +8,22 @@ use std::{
 
 /// Observe the entry itself; parent components retain ordinary native resolution.
 pub(crate) fn entry(path: &Path) -> io::Result<(u64, u64)> {
+    identity(&open_entry(path)?)
+}
+
+pub(super) fn single_link(path: &Path) -> io::Result<bool> {
+    Ok(winapi_util::file::information(&open_entry(path)?)?.number_of_links() == 1)
+}
+
+fn open_entry(path: &Path) -> io::Result<File> {
     // Opening a directory requires BACKUP_SEMANTICS; OPEN_REPARSE_POINT keeps
     // the final link's identity rather than silently inspecting its target.
     const FLAGS: u32 = 0x0200_0000 | 0x0020_0000;
-    let file = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .access_mode(0x0080) // FILE_READ_ATTRIBUTES, without reading file contents.
         .custom_flags(FLAGS)
-        .open(path)?;
-    identity(&file)
+        .open(path)
 }
 
 fn identity(file: &File) -> io::Result<(u64, u64)> {

@@ -936,6 +936,14 @@ capacity is reserved before persisting a proposal that needs new handles.
 within the enrolled project, and a nullable explicit environment map. It selects
 active policy by default, or a retained `candidate_id`.
 
+For an enrolled agent, Shield observes the MCP server host's verified native
+temporary directories and includes them in the preview's `read` and `write`
+roots. `data.temporary_roots_observed` reports whether that observation was
+available. Sample comparisons use the same discovery. Temporary roots come from
+the registered adapter and server host. The diagnostic environment map supplies
+request facts for policy matching. Session-specific working files require live
+host observations.
+
 ```json
 {
   "name": "policy_evaluate",

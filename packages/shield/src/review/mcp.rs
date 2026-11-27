@@ -903,6 +903,8 @@ pub(crate) fn invalid_arguments(context: &Context, tool: &str, path: &str, detai
         .collect();
     let hint = if tool == "policy_propose" && path.ends_with(".cwd.exact") {
         ". cwd.exact takes a path-reference object. For project-root-only scope, use \"cwd\":{\"exact\":{\"root\":\"project\"}}. Preserve the intended path and exact operator; within also matches subdirectories."
+    } else if tool == "request_approve" && path == "arguments" {
+        ". Supply exactly one of request_id (one request) or request_ids (1-8 distinct requests)."
     } else {
         ""
     };

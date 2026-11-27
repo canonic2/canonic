@@ -520,12 +520,16 @@ fn read_plan(path: &Path, key: &str) -> Option<Evaluator> {
     crate::diagnostics::trace::count("cache.plan_bytes_read", bytes.len() as u64);
     let (recorded, rest) = bytes.split_at_checked(key.len())?;
     let (digest, plan) = rest.split_at_checked(32)?;
-    if recorded != key.as_bytes()
-        || blake3::hash(plan).as_bytes() != digest
-        || plan.len() > policy::resolution::compiled::MAX_BYTES
     {
-        return None;
+        let _trace = crate::diagnostics::trace::span("cache.integrity");
+        if recorded != key.as_bytes()
+            || blake3::hash(plan).as_bytes() != digest
+            || plan.len() > policy::resolution::compiled::MAX_BYTES
+        {
+            return None;
+        }
     }
+    let _trace = crate::diagnostics::trace::span("cache.admission");
     Evaluator::from_authenticated_compiled(plan.to_vec()).ok()
 }
 

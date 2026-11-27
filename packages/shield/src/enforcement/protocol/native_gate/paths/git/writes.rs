@@ -5,6 +5,8 @@
 //! file, such as an agent's hook settings, they follow the protected-file
 //! access the policy files set. When the paths they write cannot be
 //! determined the user decides.
+//! Force staging also checks protected paths because it can include ignored
+//! files in the Git index.
 //!
 //! Branch switches, hard resets, merges, rebases, picks, stashes and cleans
 //! move the tree to committed content, which an agent can commit itself.
@@ -144,9 +146,10 @@ fn inspect_with(
     ))
 }
 
-/// What the paths a command names, or all of them, let it write.
+/// What the paths a command names let it write or forcibly stage.
 fn written_paths(target: &Target, subcommand: &str, rest: &[&str]) -> Finding {
     match subcommand {
+        "add" => force_stage(target, rest),
         "checkout" => checkout(target, rest),
         "restore" => restore(target, rest),
         "checkout-index" => checkout_index(target, rest),
@@ -581,12 +584,13 @@ fn has(rest: &[&str], names: &[&str], valued: &[&str]) -> bool {
 /// accepts unique abbreviations of long names, so any prefix matches: a
 /// looser match only asks where Git would refuse the word.
 fn widens(rest: &[&str], names: &[&str], valued: &[&str]) -> bool {
-    options(rest, valued).iter().any(|option| {
+    has_widening_option(&options(rest, valued), names)
+}
+
+fn has_widening_option(options: &[String], names: &[&str]) -> bool {
+    options.iter().any(|option| {
         names.iter().any(|name| {
-            *name == option.as_str()
-                || (option.len() > 2
-                    && option.starts_with("--")
-                    && name.starts_with(option.as_str()))
+            *name == option || (option.starts_with("--") && super::long_prefix(option, name))
         })
     })
 }
@@ -622,6 +626,33 @@ fn operands<'a>(rest: &[&'a str], valued: &[&str]) -> (Vec<&'a str>, Option<usiz
         words.push(word);
     }
     (words, separator)
+}
+
+/// Ordinary staging honors ignore rules. Force can include private runtime
+/// files below a submitted directory, so check the entire selected scope.
+fn force_stage(target: &Target, rest: &[&str]) -> Finding {
+    const VALUED: &[&str] = &["--chmod", "--pathspec-from-file"];
+    match force_stage_paths(rest, VALUED, &["--pathspec-from-file"]) {
+        None => none(),
+        Some(specs) if specs.is_empty() => target.check([":/"]),
+        Some(specs) => target.check(specs),
+    }
+}
+
+/// Empty paths mean that the command lacks a bounded set of literal operands.
+pub(in crate::enforcement::protocol::native_gate::paths) fn force_stage_paths<'a>(
+    rest: &[&'a str],
+    valued: &[&str],
+    unbound: &[&str],
+) -> Option<Vec<&'a str>> {
+    let options = options(rest, valued);
+    has_widening_option(&options, &["-f", "--force"]).then(|| {
+        if has_widening_option(&options, unbound) {
+            Vec::new()
+        } else {
+            operands(rest, valued).0
+        }
+    })
 }
 
 /// `git checkout [<tree-ish>] [--] <pathspec>...` writes the named paths

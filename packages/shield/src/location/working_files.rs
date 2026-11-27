@@ -22,6 +22,9 @@ pub(crate) struct WorkingFiles {
     pub node_options: bool,
     /// Names observed with nonempty values. Missing observation differs from an empty environment.
     pub nonempty_environment: Option<Arc<BTreeSet<String>>>,
+    /// All Docker lookups during one shell evaluation share this deadline.
+    #[cfg(unix)]
+    pub docker_deadline: Arc<std::sync::OnceLock<std::time::Instant>>,
     /// The shell analyzer found one plain text-filter invocation, so no other
     /// operation in the request can create an input first.
     pub sole_operation: bool,
@@ -30,6 +33,13 @@ pub(crate) struct WorkingFiles {
 }
 
 impl WorkingFiles {
+    #[cfg(unix)]
+    pub(crate) fn docker_deadline(&self) -> std::time::Instant {
+        *self
+            .docker_deadline
+            .get_or_init(crate::docker::inspection_deadline)
+    }
+
     pub(crate) fn observe_environment(&mut self, names: impl Iterator<Item = String>) {
         Arc::make_mut(self.nonempty_environment.get_or_insert_with(Arc::default)).extend(names);
     }

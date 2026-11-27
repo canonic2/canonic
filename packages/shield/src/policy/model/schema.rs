@@ -263,6 +263,7 @@ fn domains() -> Value {
             .extend(predicates.as_object().expect("schema object").clone());
         let mut req = object(fields.clone(), &[]);
         if domain == "argv" {
+            req["properties"]["supabase_test_db"] = nonempty(4096);
             req["properties"]["docker_isolated_bind"] = object(
                 json!({"context":nonempty(128),"image":nonempty(4096),"command":list(nonempty(4096),1),"source":reference("path"),"target":nonempty(4096),"environment":list(nonempty(4096),1)}),
                 &["context", "image", "command", "source", "target"],

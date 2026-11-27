@@ -170,6 +170,10 @@ Path predicates use `exact`, `within`, or `outside`. References use `project`,
 `absolute`, `read`, or `write` roots. Read/write roots require
 `access-paths-v1`; their configured directories are described in
 [additional access paths](project-review.md#additional-access-paths).
+Enrolled agent requests also include their verified native temporary directories
+in these unions. Use a root-relative value such as
+`{exact: {root: write, path: acme-build-output}}` to match a named destination
+across writable roots and native path aliases.
 
 Use a cwd predicate to constrain where a command starts. Use target predicates
 to constrain its observed file effects. Use `argument_paths` to check explicit
@@ -327,6 +331,20 @@ docker --context dev run --rm --pull never --network none \
   --mount type=bind,source=./config.yml,target=/etc/acme/config.yml,readonly \
   --env MODE=validate acme/validator:1 check /etc/acme/config.yml
 ```
+
+### Local Supabase database tests
+
+The `supabase_test_db` argv requirement checks `supabase test db` against one
+reviewed local Docker container. Use its full 64-character lowercase container
+ID and declare `supabase-test-db-v1`. The check uses the checkout's default
+TOML configuration, verifies the local Postgres port and the unique `db` network
+alias, and requires a contained `supabase/tests` tree and evidence of the
+command's PATH. If the evaluation has no PATH evidence or can find a Podman
+fallback, the requirement is unmet. Native shell hooks currently lack this
+launch evidence. Set `on_unmet` to `ask` to review those requests.
+
+Keep the ID in local policy. Recreating the database changes its container ID
+and requires another review of the new instance.
 
 ## GraphQL requests
 
@@ -495,6 +513,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `argument-rules-v1` | Argument selectors in argv rules. |
 | `argument-paths-v1` | Explicit argument-path checks. |
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |
+| `supabase-test-db-v1` | A `supabase_test_db` requirement verifies a reviewed local Docker database for `supabase test db`. |
 | `local-http-requests-v1` | The web `request` action selects a method and URL for a supported loopback HTTP request. |
 | `local-http-hostname-resolution-v1` | A web `request` rule explicitly accepts hostname resolution for one local curl endpoint. |
 | `graphql-v1` | Parsed inline GitHub GraphQL query predicates and finite selection models. |

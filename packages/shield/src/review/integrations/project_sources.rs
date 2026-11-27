@@ -172,6 +172,7 @@ pub(in crate::review) fn read_retaining(config: &Path) -> Result<Sources, Error>
 }
 
 fn read_with(config: &Path, retain: bool) -> Result<Sources, Error> {
+    let _trace = crate::diagnostics::trace::span("policy.source_files");
     crate::diagnostics::trace::count("policy.file_source_reads", 1);
     let path = regular_file(config)?;
     let root = path.parent().ok_or(Error::Context)?;

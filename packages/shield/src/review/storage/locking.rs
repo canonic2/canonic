@@ -101,6 +101,8 @@ fn acquire_inner(directory: &Path, checkpoint: Checkpoint<'_>, wait: bool) -> Re
             if !wait {
                 return Err(Error::Locked);
             }
+            let _trace = crate::diagnostics::trace::span("authority.lock_backoff");
+            crate::diagnostics::trace::count("authority.polls", 1);
             backoff.wait();
             continue;
         };
@@ -140,6 +142,8 @@ fn acquire_inner(directory: &Path, checkpoint: Checkpoint<'_>, wait: bool) -> Re
             ticket = Some(admission.join()?);
         }
         drop(admission);
+        let _trace = crate::diagnostics::trace::span("authority.lock_backoff");
+        crate::diagnostics::trace::count("authority.polls", 1);
         if legacy_wait {
             thread::sleep(Duration::from_millis(25));
         } else {

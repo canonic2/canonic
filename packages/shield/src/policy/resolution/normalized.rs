@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub(crate) struct Context {
     pub(crate) cwd: String,
     pub(crate) environment: Option<BTreeMap<String, String>>,
-    /// Supplied only by the native adapter, never deserialized from tool input.
+    /// Discovered through a registered adapter, never deserialized from tool input.
     #[serde(skip)]
     pub(crate) working_files: Option<crate::location::WorkingFiles>,
 }

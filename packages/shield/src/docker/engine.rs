@@ -25,6 +25,10 @@ pub(super) struct Engine {
 
 impl Engine {
     pub(super) fn open(socket: &Path) -> Result<Self, Error> {
+        Self::open_until(socket, super::inspection_deadline())
+    }
+
+    pub(super) fn open_until(socket: &Path, deadline: Instant) -> Result<Self, Error> {
         if !socket.is_absolute() {
             return Err(Error::Observation("select an absolute Unix socket path"));
         }
@@ -34,7 +38,7 @@ impl Engine {
         Ok(Self {
             identity: socket_identity(&path)?,
             path,
-            deadline: Instant::now() + Duration::from_secs(3),
+            deadline,
         })
     }
 
@@ -89,7 +93,8 @@ impl Engine {
         }
     }
 
-    fn get<T: serde::de::DeserializeOwned>(&self, route: &str) -> Result<T, Error> {
+    pub(super) fn get<T: serde::de::DeserializeOwned>(&self, route: &str) -> Result<T, Error> {
+        self.remaining()?;
         self.revalidate()?;
         let mut stream = connect(&self.path)?;
         self.revalidate()?;
@@ -209,6 +214,10 @@ mod tests {
         };
         assert!(matches!(
             engine.ready(&stream, PollFlags::IN),
+            Err(Error::Observation("inspection deadline exceeded"))
+        ));
+        assert!(matches!(
+            engine.get::<serde_json::Value>("/info"),
             Err(Error::Observation("inspection deadline exceeded"))
         ));
     }

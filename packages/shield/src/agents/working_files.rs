@@ -136,16 +136,9 @@ fn temporary_in(candidates: Vec<PathBuf>, home: Option<&Path>) -> WorkingFiles {
     write.sort();
     write.dedup();
     WorkingFiles {
-        read: vec![],
         write,
-        skills: vec![],
         home,
-        protected: vec![],
-        http_environment: false,
-        node_options: false,
-        nonempty_environment: None,
-        sole_operation: false,
-        filesystem_unknown: false,
+        ..WorkingFiles::default()
     }
 }
 

@@ -403,6 +403,7 @@ fn working_files_default_temporary_and_skill_access_reaches_all_native_adapters(
 #[test]
 #[ignore = "run by the parent test with an isolated native environment"]
 fn default_temporary_access_fixture() {
+    temporary_release_preview_matches_the_hook();
     let root = assert_fs::TempDir::new().unwrap();
     let context = scoped_project(root.path());
     let root = Path::new(&context.project_root);
@@ -490,6 +491,66 @@ fn default_temporary_access_fixture() {
     check_codex_plugin_and_memory_access(root);
     check_google_skill_access(root);
     check_google_session_access(root);
+}
+
+fn temporary_release_preview_matches_the_hook() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let grammar = json!({"kind":"options","prefix":["-B","tools/package.py","build"],"flags":[],
+        "values":[{"name":"--output","repeat":"forbid"}],"require_all":["--output"],"operands":false});
+    let rule = json!({"id":"package-acme","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"python3","cwd":{"exact":{"root":"project"}},"arguments":grammar},
+        "requirements":{"argument_paths":{"grammar":grammar,"options":{
+            "--output":{"path":{"exact":{"root":"write","path":"acme-release-output"}}}}}},
+        "on_unmet":{"decision":"ask"},"agents":{"codex":{"prefixes":[["python3","-B","tools/package.py","build"]]}}});
+    let rules = crate::policy::rules::document(&[rule]).unwrap().to_string();
+    let bundle = Bundle::capture(
+        r#"{"schema_version":1,"packs":[],"rules":"rules.yml"}"#,
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let mut context = review::mcp::initialize_fixture(project.path(), &bundle);
+    let root = PathBuf::from(&context.project_root);
+    context.surface = "mcp".into();
+    context.agent = Some("codex".into());
+    let connection = review::mcp::Connection::new("temporary-release-acme".into());
+    let source = |output: &Path| {
+        format!(
+            "python3 -B tools/package.py build --output '{}'",
+            output.display()
+        )
+    };
+    let valid = source(&std::env::temp_dir().join("acme-release-output"));
+    let untrusted = std::env::home_dir().unwrap();
+    let preview = |context: &review::Context, source: &str| {
+        review::mcp::call(
+            context,
+            &connection,
+            "policy_evaluate",
+            &json!({
+                "input":{"kind":"shell","dialect":"posix","source":source,"original_input":{}},
+                "context":{"cwd":root,"environment":{"TMPDIR":untrusted}}
+            }),
+            &|| Ok(()),
+        )
+    };
+    let response = preview(&context, &valid);
+    assert_eq!(response["data"]["decision"], "allow", "{response}");
+    assert_eq!(response["data"]["temporary_roots_observed"], true);
+    assert!(response["data"]["approval_request_id"].is_null());
+
+    // The hook classifies the invocation without launching the interpreter.
+    let native = shell_tool(&root, "codex", &valid);
+    assert_ne!(denial_decision(&native), "deny", "{native}");
+    assert_ne!(denial_decision(&native), "ask", "{native}");
+    let forged = preview(&context, &source(&untrusted.join("acme-release-output")));
+    assert_eq!(forged["data"]["decision"], "ask", "{forged}");
+
+    context.agent = None;
+    context.client = Some("codex".into());
+    let unenrolled = preview(&context, &valid);
+    assert_eq!(unenrolled["data"]["decision"], "ask", "{unenrolled}");
+    assert_eq!(unenrolled["data"]["temporary_roots_observed"], false);
 }
 
 fn check_google_session_access(project: &Path) {
@@ -1176,14 +1237,8 @@ fn working_files_relocated_configuration_remains_protected_inside_temporary_root
         let scope = WorkingFiles {
             write: vec![scratch.clone()],
             read: vec![outputs.clone()],
-            skills: vec![],
             protected: vec![config.clone()],
-            http_environment: false,
-            node_options: false,
-            nonempty_environment: None,
-            home: None,
-            sole_operation: false,
-            filesystem_unknown: false,
+            ..WorkingFiles::default()
         };
         let evaluate = |operation: Value| {
             protocol::evaluate_native(

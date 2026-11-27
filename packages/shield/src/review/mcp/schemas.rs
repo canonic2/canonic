@@ -300,10 +300,12 @@ fn policy_propose() -> Definition {
 fn request_approve() -> Definition {
     (
         "request_approve",
-        "Request user approval for 1-8 native-hook, SDK-read or checked-execution requests from this session. Forms are limited to 12,000 bytes; oversized groups return retry_arguments and remaining_request_ids. Follow each grant's next_action; checked commands need --approval-request when retried.",
+        "Request user approval for native-hook, SDK-read or checked-execution requests from this session. Supply exactly one of request_id (one request) or request_ids (1-8 distinct requests). Forms are limited to 12,000 bytes; oversized groups return retry_arguments and remaining_request_ids. Follow each grant's next_action; checked commands need --approval-request when retried.",
         || {
+            let mut single = id();
+            single["description"] = json!("ID of one refused request. Supply this or request_ids.");
             let mut schema = object(
-                json!({"request_id":id(),"request_ids":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":id()}}),
+                json!({"request_id":single,"request_ids":{"type":"array","description":"IDs of refused requests to review together. Supply this or request_id.","minItems":1,"maxItems":8,"uniqueItems":true,"items":id()}}),
                 &[],
             );
             schema["if"] = json!({"required":["request_id"]});

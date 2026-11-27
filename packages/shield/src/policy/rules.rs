@@ -761,6 +761,7 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     "connection" if domain == "mcp" => Some("mcp-connection-facts-v1"),
                     "argument_paths" => Some("argument-paths-v1"),
                     "docker_isolated_bind" => Some("docker-isolated-bind-v1"),
+                    "supabase_test_db" => Some("supabase-test-db-v1"),
                     "field_paths" => Some("field-paths-v1"),
                     "glob" => Some("glob-v1"),
                     "regex" => Some("regex-v1"),

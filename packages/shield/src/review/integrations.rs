@@ -482,23 +482,6 @@ fn fallback_changes(
     changes
 }
 
-/// Hands off under the state lock when the activation and the protected path
-/// access the request was checked against are both still current.
-pub(crate) fn with_fallback<T>(
-    root: &Path,
-    agent: &str,
-    checked: super::path_access::PathAccess,
-    handoff: impl FnOnce(AskFallback) -> T,
-) -> Result<T, Error> {
-    let context = review::open(root)?;
-    Store::open(root)?.inspect_checkpoint(&context, &|| Ok(()), |state| {
-        if super::settings::path_access(&state.settings) != checked {
-            return Err(Error::StaleSnapshot);
-        }
-        Ok(handoff(fallback(&state.operator, &state.settings, agent)?))
-    })
-}
-
 #[cfg(test)]
 pub(in crate::review) fn apply(
     context: &Context,

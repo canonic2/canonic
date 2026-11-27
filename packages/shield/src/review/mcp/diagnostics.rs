@@ -64,6 +64,7 @@ pub(super) fn evaluate(
         mcp_match: Option<Value>,
         candidate_id: &'a str,
         policy_revision: &'a str,
+        temporary_roots_observed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         next_action: Option<&'static str>,
     }
@@ -88,6 +89,10 @@ pub(super) fn evaluate(
         mcp_match,
         candidate_id: &id,
         policy_revision: captured.revision(),
+        temporary_roots_observed: request_context
+            .working_files
+            .as_ref()
+            .is_some_and(|scope| !scope.write.is_empty()),
         next_action,
     };
     let projected =
@@ -235,6 +240,17 @@ fn request(context: &Context, args: &Value) -> Result<(Input, RequestContext), E
         ));
     }
     ctx.cwd = cwd.to_string_lossy().into_owned();
+    if let Some(adapter) = context.agent.as_deref().and_then(crate::agents::find) {
+        // No native tool envelope is available. Reuse the adapter's verified
+        // temporary roots and configuration boundaries without session files,
+        // skill libraries, or the server process's environment observations.
+        let scope = adapter.working_files(&Value::Null, Path::new(&context.project_root));
+        ctx.working_files = Some(crate::location::WorkingFiles {
+            write: scope.write,
+            protected: scope.protected,
+            ..Default::default()
+        });
+    }
     Ok((input, ctx))
 }
 fn evaluate_captured(

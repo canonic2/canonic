@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build and package GNU/Linux workspace candidates without signing or publishing."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+import linux_release
 
 PACKAGE = Path(__file__).resolve().parents[1]
 TARGETS = {"x64": ("x86_64-unknown-linux-gnu", 62), "arm64": ("aarch64-unknown-linux-gnu", 183)}
@@ -23,9 +23,7 @@ def run(arguments, *, env=None):
     return subprocess.check_output(arguments, cwd=PACKAGE, env=env, text=True, encoding="utf-8").strip()
 
 
-def digest(path):
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
+digest = linux_release.digest
 
 
 def binary_path(triple):
@@ -71,16 +69,39 @@ def dependencies(data):
     return [packages[identity] for identity in sorted(seen)]
 
 
+def shared_upstream_license(item, crates):
+    # These versions omitted the workspace's MIT license from their crate archives.
+    if item["license"] != "MIT":
+        return None
+    name, version, repository = item["name"], item["version"], item["repository"]
+    if (name in {"uuid-simd", "vsimd"} and version == "0.8.0"
+            and repository == "https://github.com/Nugine/simd"):
+        vcs = Path(item["manifest_path"]).with_name(".cargo_vcs_info.json")
+        commit = json.loads(vcs.read_text(encoding="utf-8"))["git"]["sha1"]
+        if commit == "d74c030d9dc4f3cae02146d1f497ff62726ef09a":
+            return PACKAGE / "third-party/simd-0.8.0.LICENSE"
+    if (name in {"jsonschema-regex", "jsonschema-value"} and version == "0.60.2"
+            and repository == "https://github.com/Stranger6667/jsonschema"):
+        for sibling in crates:
+            if sibling["name"] == "jsonschema" and all(
+                    sibling[field] == item[field] for field in ("version", "source", "repository", "license")):
+                return Path(sibling["manifest_path"]).parent / "LICENSE"
+    return None
+
+
 def build(architecture, triple, machine):
     prefix = "CARGO_TARGET_" + triple.upper().replace("-", "_")
     for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", prefix + "_RUSTFLAGS", "CFLAGS", "CXXFLAGS", "CFLAGS_" + triple.replace("-", "_")]:
         if os.environ.get(name):
             raise RuntimeError(f"Clear {name} before a distribution build")
-    host = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine())
-    compiler = shutil.which("cc" if host == architecture else triple.replace("unknown-", "").replace("-gnu", "-gnu-gcc"))
+    compiler = shutil.which(linux_release.compiler_environment(architecture)[prefix + "_LINKER"])
     if not compiler:
         raise RuntimeError("Install the selected architecture's GNU C cross-compiler and Rust target")
     libc_version = target_glibc(compiler, machine)
+    linux_release.require_glibc(libc_version)
+    builder = os.environ.get("CANONIC_LINUX_BUILDER_IMAGE", "")
+    if not linux_release.IMAGE_ID.fullmatch(builder):
+        raise RuntimeError("Build the Linux release in the pinned Canonic builder")
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     if not cargo_home.is_absolute():
         cargo_home = PACKAGE / cargo_home
@@ -96,13 +117,17 @@ def build(architecture, triple, machine):
     binary = binary_path(triple)
     check_image(binary, machine)
     content = binary.read_bytes()
-    if any(str(path).encode("utf-8") in content for path, _ in mappings):
-        raise RuntimeError("Executable contains a publisher path; do not distribute it")
+    for path, neutral in mappings:
+        if str(path) in {"/", "/root", neutral}:
+            continue  # The container roots and canonical source path are public.
+        if str(path).encode("utf-8") in content:
+            raise RuntimeError(f"Executable contains an unremapped path from {neutral}; do not distribute it")
     data = metadata(triple)
     root = next(item for item in data["packages"] if item["id"] == data["resolve"]["root"])
-    versions = run(["readelf", "--version-info", str(binary)], env=env)
-    required = {match for match in re.findall(r"\bGLIBC_(\d+(?:\.\d+)+)\b", versions)}
-    version_key = lambda version: tuple(map(int, version.split(".")))
+    versions = run(["readelf", "--wide", "--program-headers", "--dynamic", "--version-info", str(binary)], env=env)
+    abi = linux_release.elf_requirements(versions, linux_release.TARGETS[architecture][2])
+    required = {name[6:] for name in abi["symbol_versions"] if name.startswith("GLIBC_")}
+    version_key = linux_release.symbol_version
     record = {
         "kind": "workspace-candidate", "product": "Shield", "version": root["version"], "target": triple,
         "compiler": run(["rustc", "--version"]), "binary_sha256": digest(binary),
@@ -110,9 +135,12 @@ def build(architecture, triple, machine):
         # Conservatively retain the target libc baseline; symbol versions alone do
         # not account for every loader ABI or distribution compatibility detail.
         "target_glibc": libc_version,
+        "base_image": linux_release.BASE_IMAGE,
+        "builder_image": builder,
         "minimum_glibc": max(required | {libc_version}, key=version_key),
         "symbol_glibc_requirement": max(required, key=version_key) if required else None,
-        "glibc_abi_requirements": sorted(set(re.findall(r"\bGLIBC_ABI_[A-Z0-9_]+\b", versions))),
+        "glibc_abi_requirements": [name for name in abi["symbol_versions"] if name.startswith("GLIBC_ABI_")],
+        "elf": abi,
     }
     binary.with_suffix(".build.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"Built {triple}; required glibc: {record['minimum_glibc']}; SHA256: {record['binary_sha256']}")
@@ -124,6 +152,9 @@ def package(triple, machine, output):
     record = json.loads(binary.with_suffix(".build.json").read_text(encoding="utf-8"))
     if record["target"] != triple or record["binary_sha256"] != digest(binary) or record["cargo_lock_sha256"] != digest(PACKAGE / "Cargo.lock"):
         raise RuntimeError("Build or dependency bytes changed; rebuild before packaging")
+    if record.get("base_image") != linux_release.BASE_IMAGE or record.get("builder_image") != os.environ.get("CANONIC_LINUX_BUILDER_IMAGE") or not linux_release.IMAGE_ID.fullmatch(record.get("builder_image", "")):
+        raise RuntimeError("Rebuild and package with the same pinned Linux environment")
+    linux_release.require_glibc(record["minimum_glibc"])
     output.mkdir(parents=True, exist_ok=True)
     name = f"shield-{record['version']}-{triple}"
     archive = output / (name + ".tar.gz")
@@ -151,8 +182,9 @@ def package(triple, machine, output):
         if digest(stage / "shield") != record["binary_sha256"]:
             raise RuntimeError("Executable changed while packaging")
         shutil.copyfile(PACKAGE / "LICENSE", stage / "LICENSE")
-        rows, first_party = [], []
-        for item in dependencies(metadata(triple)):
+        rows, first_party, missing_notices = [], [], []
+        crates = dependencies(metadata(triple))
+        for item in crates:
             if item["name"] in FIRST_PARTY and not item["source"]:
                 first_party.append(f"{item['name']} {item['version']}")
                 continue
@@ -162,13 +194,19 @@ def package(triple, machine, output):
             files = {file for file in root.rglob("*") if file.is_file() and re.search(r"licen[sc]e|copying|copyright|notice", file.name, re.I)}
             if item.get("license_file"):
                 files.add(root / item["license_file"])
-            if not files:
-                raise RuntimeError(f"Missing notices: {item['name']} {item['version']}")
             notices = []
             for file in sorted(files):
                 relative = file.resolve().relative_to(root)
                 notices.append(notice(file, Path("licenses") / f"{item['name']}-{item['version']}" / relative))
+            if not notices:
+                upstream = shared_upstream_license(item, crates)
+                if upstream is None:
+                    missing_notices.append(f"{item['name']} {item['version']}")
+                    continue
+                notices.append(notice(upstream, Path("licenses") / f"{item['name']}-{item['version']}" / "LICENSE"))
             rows.append(dict(name=item["name"], version=item["version"], license=item["license"], notices=notices))
+        if missing_notices:
+            raise RuntimeError(f"Missing notices: {', '.join(missing_notices)}")
         rust_notice = Path(run(["rustc", "--print", "sysroot"])) / "share/doc/rust/COPYRIGHT-library.html"
         notice(rust_notice, Path("licenses/rust-standard-library/COPYRIGHT-library.html"))
         record.update(first_party=first_party, dependencies=rows)

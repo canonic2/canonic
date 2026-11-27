@@ -818,7 +818,7 @@ fn pending_hook_requests(project: &Project, action: String, count: usize) -> Vec
 }
 
 #[test]
-fn request_approve_asks_once_for_a_group_and_the_schema_refuses_both_forms() {
+fn request_approve_requires_exactly_one_id_form_and_asks_once_for_a_group() {
     let (server, project) = fixture(Some("codex"));
     let ids = pending_hook_requests(
         &project,
@@ -831,20 +831,48 @@ fn request_approve_asks_once_for_a_group_and_the_schema_refuses_both_forms() {
     }
     assert!(transport.receive()["result"].is_object());
 
-    // The published schema refuses both argument forms before dispatch.
-    let both = transport.call(
-        json!(2),
-        "request_approve",
-        &json!({"request_id":ids[0],"request_ids":ids}),
-    );
-    assert_eq!(error_code(&both), "invalid_input", "{both}");
-    let text = both["result"]["content"][0]["text"].as_str().unwrap();
+    let catalog =
+        transport.request(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}));
+    let tool = catalog["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "request_approve")
+        .unwrap();
     assert!(
-        text.starts_with("Tool arguments do not match the input schema: "),
-        "{text}"
+        tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("Supply exactly one")
+    );
+    assert_eq!(
+        tool["inputSchema"]["if"],
+        json!({"required":["request_id"]})
+    );
+    assert_eq!(
+        tool["inputSchema"]["then"],
+        json!({"not":{"required":["request_ids"]}})
+    );
+    assert_eq!(
+        tool["inputSchema"]["else"],
+        json!({"required":["request_ids"]})
     );
 
-    let form = transport.call(json!(3), "request_approve", &json!({"request_ids":ids}));
+    for (id, args) in [
+        (3, json!({})),
+        (4, json!({"request_id":ids[0],"request_ids":ids})),
+    ] {
+        let refused = transport.call(json!(id), "request_approve", &args);
+        assert_eq!(error_code(&refused), "invalid_input", "{refused}");
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("Tool arguments do not match the input schema: ")
+                && text.contains("Supply exactly one of request_id (one request) or request_ids"),
+            "{text}"
+        );
+    }
+
+    let form = transport.call(json!(5), "request_approve", &json!({"request_ids":ids}));
     assert_eq!(form["method"], "elicitation/create", "{form}");
     let message = form["params"]["message"].as_str().unwrap();
     assert!(
@@ -852,7 +880,7 @@ fn request_approve_asks_once_for_a_group_and_the_schema_refuses_both_forms() {
         "{message}"
     );
     let response = transport.request(&answer(&form, &json!({"action":"accept"})));
-    assert_eq!(response["id"], 3, "{response}");
+    assert_eq!(response["id"], 5, "{response}");
     assert_eq!(response["result"]["isError"], false, "{response}");
     let grants = &response["result"]["structuredContent"]["data"]["grants"];
     assert_eq!(grants.as_array().map(Vec::len), Some(2), "{response}");

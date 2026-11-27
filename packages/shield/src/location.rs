@@ -19,6 +19,7 @@ mod git;
 pub(crate) mod glob;
 pub(crate) use git::noop_editor as git_noop_editor;
 mod node;
+mod supabase;
 mod targets;
 pub(crate) use targets::container_read;
 pub(crate) use targets::{find_launch_action, grep_parse, rg_auxiliary_reads};
@@ -219,6 +220,7 @@ pub(crate) struct Observer {
     #[cfg(any(unix, windows))]
     entries: RefCell<BTreeMap<PathBuf, EntryIdentity>>,
     targets: OnceCell<Targets>,
+    supabase_test_db: supabase::test_db::Inspection,
     observations: Cell<usize>,
     unverified: Cell<bool>,
 }
@@ -267,6 +269,7 @@ impl Observer {
             #[cfg(any(unix, windows))]
             entries: RefCell::new(BTreeMap::new()),
             targets: OnceCell::new(),
+            supabase_test_db: supabase::test_db::Inspection::default(),
             observations: Cell::new(0),
             unverified: Cell::new(false),
         }
@@ -678,7 +681,8 @@ impl Observer {
             .working_files
             .as_ref()
             .is_none_or(|scope| !scope.filesystem_unknown);
-        targets::collect(&self.input, &self.cwd, alone, stable)
+        supabase::migration_new(self, stable)
+            .unwrap_or_else(|| targets::collect(&self.input, &self.cwd, alone, stable))
     }
 
     pub(crate) fn ensure_budget(&self) -> Result<(), Error> {
@@ -846,6 +850,9 @@ impl crate::policy::rules::resources::Resources for Observer {
     }
     fn executable(&self, reference: &Value) -> Option<&'static str> {
         Self::executable(self, reference)
+    }
+    fn supabase_test_db(&self, container: &str, path: &str) -> bool {
+        self.supabase_test_db.verified(self, container, path)
     }
     fn project_file(
         &self,

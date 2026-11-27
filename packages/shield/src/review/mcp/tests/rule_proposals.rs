@@ -155,6 +155,54 @@ fn reported_node_options_ask_matches_argv_and_bash() {
 }
 
 #[test]
+fn reported_node_options_ask_takes_precedence_over_trusted_bash_allow() {
+    let conditions = json!({"domain":"argv","executable":"node",
+        "arguments":{"kind":"exact","values":["scripts/check.mjs"]},
+        "cwd":{"exact":{"root":"project"}}});
+    let mut with_options = conditions.clone();
+    with_options["environment"] = json!({"fields":{"NODE_OPTIONS":{"regex":"(?s).+"}}});
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"trusted-check","decision":"allow","trust_execution":true,"conditions":conditions}),
+        json!({"id":"review-node-options","decision":"ask","conditions":with_options}),
+    ])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let (_root, context, connection) = fixture_with(&bundle);
+
+    for (reported, decision, applied_rule) in [
+        ("", "allow", "trusted-check"),
+        ("--no-warnings", "ask", "review-node-options"),
+    ] {
+        let result = invoke(
+            &context,
+            &connection,
+            "policy_evaluate",
+            json!({"input":{"kind":"shell","source":"node scripts/check.mjs",
+                "dialect":"bash","original_input":{}},
+                "context":{"cwd":context.project_root,"environment":{"NODE_OPTIONS":reported}}}),
+        );
+        assert_eq!(result["data"]["decision"], decision, "{result}");
+        let matches = result["data"]["explanation"]["matches"]
+            .as_array()
+            .expect("argv match evidence");
+        assert!(
+            matches.iter().any(|row| {
+                row["rule_id"] == applied_rule
+                    && row["decision"] == decision
+                    && row["applied"] == true
+            }),
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn exact_argv_allow_stays_bound_to_argv_with_or_without_reported_environment() {
     let (root, context, connection) = fixture();
     let argv =

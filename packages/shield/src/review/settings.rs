@@ -8,7 +8,11 @@ use crate::configuration::settings::{
 };
 use canonic_registry_kit::registrations::Registrations;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 #[cfg(test)]
 mod tests;
@@ -16,14 +20,118 @@ mod tests;
 const LOCAL: &str = "config.local.yml";
 
 struct Parsed {
+    sources: Sources,
+    layer: Layer,
+}
+
+#[derive(PartialEq, Eq)]
+struct Sources {
     shared: String,
     local: Option<String>,
-    layer: Layer,
+}
+
+impl Sources {
+    fn read(root: &Path) -> Result<Option<Self>, Error> {
+        let _trace = crate::diagnostics::trace::span("settings.source_files");
+        let selection = crate::layout::select(root)?;
+        if selection.source == crate::layout::Source::Absent {
+            return Ok(None);
+        }
+        let Some(shared) = text(&selection.file)? else {
+            return Ok(None);
+        };
+        let local = text(&selection.bundle().join(LOCAL))?;
+        Ok(Some(Self { shared, local }))
+    }
+
+    fn parse(&self) -> Result<Layer, Error> {
+        crate::diagnostics::trace::count("settings.parses", 1);
+        let shared: Layer = crate::policy::parse(&self.shared)?;
+        shared.validate()?;
+        let local = match &self.local {
+            Some(local) => crate::policy::parse(local)?,
+            None => Layer::default(),
+        };
+        local.validate()?;
+        Ok(shared.under(&local))
+    }
 }
 // A single bounded pure decode, never file metadata or authority. Every use
 // still reads both current files, including while holding the writer lock.
-static LAST_PARSED: Mutex<Option<Parsed>> = Mutex::new(None);
+static LAST_PARSED: Mutex<Option<Arc<Parsed>>> = Mutex::new(None);
 const PARSED_BYTES: usize = 64 * 1024;
+
+/// Own parsed settings across one request's fresh, independently locked reads.
+/// Legacy checkpoint settings are merged from each fresh state separately.
+#[derive(Default)]
+pub(in crate::review) struct Reader(Option<Arc<Parsed>>);
+
+impl Reader {
+    fn read(&mut self, root: &Path) -> Result<Option<Layer>, Error> {
+        crate::diagnostics::trace::count("settings.source_reads", 1);
+        // Discard the previous value on absence, read error or invalid bytes.
+        let previous = self.0.take();
+        let Some(sources) = Sources::read(root)? else {
+            return Ok(None);
+        };
+        let cached = match previous.filter(|parsed| parsed.sources == sources) {
+            Some(parsed) => {
+                crate::diagnostics::trace::count("settings.request_reuses", 1);
+                Some(parsed)
+            }
+            None => LAST_PARSED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .filter(|parsed| parsed.sources == sources)
+                .cloned(),
+        };
+        if let Some(parsed) = cached {
+            let layer = parsed.layer.clone();
+            self.0 = Some(parsed);
+            return Ok(Some(layer));
+        }
+        let layer = sources.parse()?;
+        if sources
+            .shared
+            .len()
+            .saturating_add(sources.local.as_ref().map_or(0, String::len))
+            <= PARSED_BYTES
+        {
+            let parsed = Arc::new(Parsed {
+                sources,
+                layer: layer.clone(),
+            });
+            *LAST_PARSED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&parsed));
+            self.0 = Some(parsed);
+        }
+        Ok(Some(layer))
+    }
+
+    /// Use legacy values for unset keys and keep enforcement active when file
+    /// settings cannot be read.
+    fn current(&mut self, root: &Path, legacy: &Legacy) -> Values {
+        match self.read(root) {
+            Ok(Some(files)) => legacy.under(&files).values(),
+            Ok(None) => legacy.layer().values(),
+            Err(_) => {
+                let mut values = legacy.layer().values();
+                values.enforcement = Enforcement::Enabled;
+                values
+            }
+        }
+    }
+
+    pub(in crate::review) fn load(&mut self, root: &Path, state: &mut State) {
+        let taken = Legacy::take(state);
+        if !taken.is_empty() {
+            state.legacy_settings = taken;
+        }
+        state.settings = self.current(root, &state.legacy_settings);
+    }
+}
 
 /// The settings of the policy files under `root`, local layer applied, or
 /// `None` for a folder without `config.yml`.
@@ -31,44 +139,7 @@ const PARSED_BYTES: usize = 64 * 1024;
 /// # Errors
 /// Refuses unreadable files and invalid settings.
 pub(in crate::review) fn read(root: &Path) -> Result<Option<Layer>, Error> {
-    let selection = crate::layout::select(root)?;
-    if selection.source == crate::layout::Source::Absent {
-        return Ok(None);
-    }
-    let Some(shared) = text(&selection.file)? else {
-        return Ok(None);
-    };
-    let local = text(&selection.bundle().join(LOCAL))?;
-    if let Some(parsed) = LAST_PARSED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .filter(|parsed| parsed.shared == shared && parsed.local == local)
-    {
-        return Ok(Some(parsed.layer.clone()));
-    }
-    let shared_layer: Layer = crate::policy::parse(&shared)?;
-    shared_layer.validate()?;
-    let local_layer = match &local {
-        Some(local) => crate::policy::parse(local)?,
-        None => Layer::default(),
-    };
-    local_layer.validate()?;
-    let layer = shared_layer.under(&local_layer);
-    if shared
-        .len()
-        .saturating_add(local.as_ref().map_or(0, String::len))
-        <= PARSED_BYTES
-    {
-        *LAST_PARSED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Parsed {
-            shared,
-            local,
-            layer: layer.clone(),
-        });
-    }
-    Ok(Some(layer))
+    Reader::default().read(root)
 }
 
 fn text(path: &Path) -> Result<Option<String>, Error> {
@@ -81,32 +152,14 @@ fn text(path: &Path) -> Result<Option<String>, Error> {
     }
 }
 
-/// The settings in effect for the folder at `root`: the files' values, over
-/// what an earlier checkpoint still holds for keys the files leave unset.
-/// Files that cannot be read keep native enforcement on, since a request then
-/// asks anyway.
+/// Read one effective settings value for callers with no retained reader.
 pub(in crate::review) fn current(root: &Path, legacy: &Legacy) -> Values {
-    match read(root) {
-        Ok(Some(files)) => legacy.under(&files).values(),
-        Ok(None) => legacy.layer().values(),
-        Err(_) => {
-            let mut values = legacy.layer().values();
-            values.enforcement = Enforcement::Enabled;
-            values
-        }
-    }
+    Reader::default().current(root, legacy)
 }
 
-/// Read the settings for a state just loaded from its checkpoint: take the
-/// settings records an earlier checkpoint held out of its operator metadata,
-/// then read the files over them. Settings already taken by a conversion that
-/// could not move them yet stay in effect.
+/// Load the checkpoint's legacy fields and overlay the current policy files.
 pub(in crate::review) fn load(root: &Path, state: &mut State) {
-    let taken = Legacy::take(state);
-    if !taken.is_empty() {
-        state.legacy_settings = taken;
-    }
-    state.settings = current(root, &state.legacy_settings);
+    Reader::default().load(root, state);
 }
 
 /// Whether a checkpoint just decoded holds settings records, as earlier

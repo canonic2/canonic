@@ -50,6 +50,9 @@ pub(crate) trait Resources {
     fn executable(&self, _reference: &Value) -> Option<&'static str> {
         Some("evidence_unavailable")
     }
+    fn supabase_test_db(&self, _container: &str, _path: &str) -> bool {
+        false
+    }
     fn project_file(
         &self,
         _path: &str,

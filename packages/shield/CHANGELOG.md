@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Include stable codes in native hook refusal messages, including
+  `unsupported-shell` and runtime authorization failures.
+- Let ordinary Gate staging and status follow policy for shared `.shield`
+  files. Check protected paths in Git and Gate force-staging selections.
+- Check the project write targets of `supabase migration new` and add
+  `supabase-test-db-v1` for reviewed local Docker database tests.
 - Add `trust_execution` for reviewed Allow rules that cover bounded commands
   that run code (`trust-execution-v1`). Rules can require existing regular file
   operands or option paths (`argument-path-file-kind-v1`) and check that named

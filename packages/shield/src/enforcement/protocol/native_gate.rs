@@ -1,9 +1,6 @@
 //! Native handoff uses current protected integration permission, never SDK grant state.
 use super::{NativeApproval, NativeContext, Path, Value, json};
-use crate::review::{
-    integrations::{self, AskFallback},
-    path_access,
-};
+use crate::review::{integrations::AskFallback, path_access};
 mod paths;
 mod recovery;
 pub(crate) use paths::git_scope_check;
@@ -137,8 +134,14 @@ pub(super) fn resolve(
         .to_path_buf();
     let (owner, cwd) = (owner.as_path(), cwd.as_path());
     let cache = crate::review::compiled_cache_root(owner).map_err(|_| "runtime-unavailable")?;
-    // An unreadable or invalid choice blocks; the handoff below rechecks it.
-    let allow = path_access::current(root).map_err(|error| handoff_error(&error))?;
+    let project_id = value["identity"]["project_id"]
+        .as_str()
+        .ok_or("handoff-failed")?;
+    let mut settings = path_access::NativeSettings::open(owner, project_id)
+        .map_err(|error| handoff_error(&error))?;
+    let allow = settings
+        .path_access()
+        .map_err(|error| handoff_error(&error))?;
     let guard = paths::Guard {
         cache: cache.as_deref(),
         allow,
@@ -154,7 +157,7 @@ pub(super) fn resolve(
     } else {
         native
     };
-    let result = gate(root, native, value, owner, cwd, guard);
+    let result = gate(&mut settings, native, value, owner, cwd, guard);
     // A refused request records whether it touches state no approval may open,
     // so in-session approval is offered only for the groups a person can open.
     if result.is_ok() && value["disposition"] != "allowed" {
@@ -269,7 +272,7 @@ fn opened(guard: paths::Guard<'_>) -> paths::Guard<'_> {
 }
 
 fn gate(
-    root: &Path,
+    settings: &mut path_access::NativeSettings,
     native: NativeContext<'_>,
     value: &mut Value,
     owner: &Path,
@@ -357,11 +360,11 @@ fn gate(
         });
         return Ok(());
     }
-    resolve_fallback(root, native, allow, value)
+    resolve_fallback(settings, native, allow, value)
 }
 
 fn resolve_fallback(
-    root: &Path,
+    settings: &mut path_access::NativeSettings,
     native: NativeContext<'_>,
     allow: path_access::PathAccess,
     value: &mut Value,
@@ -375,26 +378,27 @@ fn resolve_fallback(
     // without a prompt, so its Ask blocks whatever the configured fallback.
     let prefixed = value["_codex_covered"] == true
         && crate::agents::find(agent).is_some_and(|a| a.spec().prefix_rules_path.is_some());
-    integrations::with_fallback(root, agent, allow, |configured| {
-        let fallback = if prefixed {
-            AskFallback::Block
-        } else {
-            configured
-        };
-        // The agent is told why an allowing fallback did not apply.
-        if asked && prefixed && configured == AskFallback::Allow {
-            value["ask_fallback_reason"] = json!("codex-prefix-rules");
-        }
-        value["integration"] = json!(agent);
-        value["host_context_complete"] = json!(native.context_complete);
-        value["ask_fallback"] = if asked && native.approval == NativeApproval::Fallback {
-            json!(fallback)
-        } else {
-            Value::Null
-        };
-        value["disposition"] = json!(disposition(value, native, fallback, asked));
-    })
-    .map_err(|error| handoff_error(&error))
+    settings
+        .with_fallback(agent, allow, |configured| {
+            let fallback = if prefixed {
+                AskFallback::Block
+            } else {
+                configured
+            };
+            // The agent is told why an allowing fallback did not apply.
+            if asked && prefixed && configured == AskFallback::Allow {
+                value["ask_fallback_reason"] = json!("codex-prefix-rules");
+            }
+            value["integration"] = json!(agent);
+            value["host_context_complete"] = json!(native.context_complete);
+            value["ask_fallback"] = if asked && native.approval == NativeApproval::Fallback {
+                json!(fallback)
+            } else {
+                Value::Null
+            };
+            value["disposition"] = json!(disposition(value, native, fallback, asked));
+        })
+        .map_err(|error| handoff_error(&error))
 }
 
 fn handoff_error(error: &crate::review::Error) -> &'static str {

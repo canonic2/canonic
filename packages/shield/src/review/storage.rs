@@ -768,6 +768,13 @@ impl Store {
 
     // Current enrollment, authorization and source identities, without preparing policy.
     pub(in crate::review) fn read_checkpoint(&self) -> Result<State, Error> {
+        self.read_checkpoint_using(&mut super::settings::Reader::default())
+    }
+
+    fn read_checkpoint_using(
+        &self,
+        settings: &mut super::settings::Reader,
+    ) -> Result<State, Error> {
         let _trace = crate::diagnostics::trace::span("state.checkpoint");
         crate::diagnostics::trace::count("state.checkpoint_reads", 1);
         let bytes = self.checkpoint_bytes()?;
@@ -778,7 +785,7 @@ impl Store {
             _ => upgrades::convert(self, &bytes)?,
         };
         let mut state = admit(state);
-        super::settings::load(Path::new(&self.root), &mut state);
+        settings.load(Path::new(&self.root), &mut state);
         Self::validate_checkpoint(&state)?;
         super::proposal_lifecycle::refresh_inspection(&mut state);
         Ok(state)
@@ -915,6 +922,7 @@ impl Store {
             let _trace = crate::diagnostics::trace::span("authority.lock_wait");
             locking::acquire(&self.directory, checkpoint)?
         };
+        crate::diagnostics::trace::count("authority.acquisitions", 1);
         let hold = crate::diagnostics::trace::current()
             .map(|trace| trace.wait("authority.lock_hold", "authority.lock_hold_us"));
         *self
@@ -932,7 +940,7 @@ impl Store {
     fn locked_state(
         &self,
         checkpoint: Checkpoint<'_>,
-        read: fn(&Self) -> Result<State, Error>,
+        mut read: impl FnMut(&Self) -> Result<State, Error>,
     ) -> Result<(Writer<'_>, State), Error> {
         for attempt in 0..2 {
             let lock = self.lock(checkpoint)?;
@@ -1069,7 +1077,23 @@ impl Store {
         checkpoint: Checkpoint<'_>,
         operation: impl FnOnce(&State) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let (lock, state) = self.locked_state(checkpoint, Self::read_checkpoint)?;
+        self.inspect_checkpoint_using(
+            context,
+            checkpoint,
+            &mut super::settings::Reader::default(),
+            operation,
+        )
+    }
+
+    pub(in crate::review) fn inspect_checkpoint_using<T>(
+        &self,
+        context: &Context,
+        checkpoint: Checkpoint<'_>,
+        settings: &mut super::settings::Reader,
+        operation: impl FnOnce(&State) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let (lock, state) =
+            self.locked_state(checkpoint, |store| store.read_checkpoint_using(settings))?;
         state.check(context)?;
         checkpoint()?;
         let result = operation(&state)?;

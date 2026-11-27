@@ -7,6 +7,7 @@ use crate::review::{
     integrations::protected_files,
     path_access::{Change, PathAccess, Read},
 };
+mod gate;
 mod git;
 
 /// Non-authorizing preparation uses the same Git protected-file footprint as
@@ -248,7 +249,7 @@ pub(super) fn inspected(
     }
 }
 
-fn access(request: &Value) -> Access {
+fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
     let Some(executable) = request["executable"].as_str() else {
         return Access::Write;
     };
@@ -278,6 +279,7 @@ fn access(request: &Value) -> Access {
         "ls" => Access::Metadata,
         "find" if !arguments.iter().any(|a| listed(FIND_ACTIONS, a)) => Access::Metadata,
         "git" => git::access(&arguments),
+        _ if executable == "gate" => gate::access(&arguments, gate_context),
         _ => Access::Write,
     }
 }
@@ -329,6 +331,11 @@ fn output_recorded(
             restorations.merge(result.restorations);
             result.finding
         }
+        _ if native_name(leaf.as_ref(), "gate".as_ref())
+            || native_name(leaf.as_ref(), "gate.exe".as_ref()) =>
+        {
+            gate::force_staging(&arguments, root, cwd, cwd_known, guard)
+        }
         "grep" | "egrep" | "fgrep" => grep_protection(
             &arguments
                 .iter()
@@ -370,13 +377,19 @@ pub(super) fn outside(
     unapproved: &dyn Fn(&Path, &str) -> bool,
 ) -> Option<Outside> {
     let request = &operation["request"];
-    let access = if matches!(access(request), Access::Write | Access::Restore) {
+    let cwd = operation["cwd"].as_str().map_or(cwd, Path::new);
+    let access = if matches!(
+        access(
+            request,
+            (operation["context"]["cwd_known"] != false).then_some((root, cwd)),
+        ),
+        Access::Write | Access::Restore
+    ) {
         "write"
     } else {
         "read"
     };
     let root = resolve_existing(root);
-    let cwd = operation["cwd"].as_str().map_or(cwd, Path::new);
     request["arguments"]
         .as_array()?
         .iter()
@@ -537,7 +550,11 @@ fn operator_name(name: &std::ffi::OsStr) -> bool {
 
 /// Operations carry their request; parsed structures carry literal words and
 /// redirection roles. Preserve each command's access when inspecting compounds.
-fn inspected_access(value: &Value, fallback: Access) -> Access {
+fn inspected_access(
+    value: &Value,
+    fallback: Access,
+    gate_context: Option<(&Path, &Path)>,
+) -> Access {
     let input = |operator: &Value| {
         if operator == "<" || operator == "<<" || operator == "<<-" || operator == "<<<" {
             Access::Read
@@ -546,7 +563,7 @@ fn inspected_access(value: &Value, fallback: Access) -> Access {
         }
     };
     if value["request"].is_object() {
-        access(&value["request"])
+        access(&value["request"], gate_context)
     } else if value["coverage"] == "redirection" {
         input(&value["redirection"]["operator"])
     } else if let Some(words) = value["words"].as_array() {
@@ -557,6 +574,7 @@ fn inspected_access(value: &Value, fallback: Access) -> Access {
                 let (executable, arguments) = words.split_first()?;
                 Some(access(
                     &serde_json::json!({"executable":executable,"arguments":arguments}),
+                    gate_context,
                 ))
             })
             .unwrap_or(Access::Write)
@@ -612,7 +630,7 @@ fn inspect_recorded(
             if unresolved_redirect(value) || destructive(value, root, cwd, cwd_known, guard) {
                 return (Protection::Blocked, None);
             }
-            let access = inspected_access(value, access);
+            let access = inspected_access(value, access, cwd_known.then_some((root, cwd)));
             let named = named_files(&value["request"], cwd, guard);
             let output =
                 output_recorded(&value["request"], root, cwd, cwd_known, guard, restorations);

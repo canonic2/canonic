@@ -392,8 +392,8 @@ fn operation(host: &Value) -> Option<Value> {
             let source = text(&input["command"], 65_536)?;
             // The native Windows default is PowerShell. Its aliases, quoting
             // and operators cannot be interpreted using the POSIX grammar.
-            // An explicitly selected shell stays opaque until its provenance
-            // and dialect can be established from the host contract.
+            // The hook lacks the effective launch environment. Non-login Bash
+            // can still run startup code through BASH_ENV.
             let dialect = if input.contains_key("shell") {
                 "unsupported"
             } else if cfg!(windows) {
@@ -470,14 +470,24 @@ mod tests {
             mapped["dialect"],
             if cfg!(windows) { "powershell" } else { "posix" }
         );
-        for shell in [
-            json!("powershell.exe"),
-            json!("cmd.exe"),
-            json!("bash.exe"),
-            Value::Null,
+        for (shell, login) in [
+            (json!("powershell.exe"), json!(false)),
+            (json!("cmd.exe"), json!(false)),
+            (json!("bash.exe"), json!(false)),
+            (json!("bash"), json!(false)),
+            (json!("./bin/bash"), json!(false)),
+            (json!("/bin/bash"), json!(true)),
+            (json!("/bin/bash"), Value::Null),
+            (json!("/bin/bash"), json!(false)),
+            (Value::Null, json!(false)),
         ] {
             host["tool_input"]["shell"] = shell;
-            assert_eq!(operation(&host).unwrap()["dialect"], "unsupported");
+            host["tool_input"]["login"] = login;
+            assert_eq!(
+                operation(&host).unwrap()["dialect"],
+                "unsupported",
+                "{host}"
+            );
         }
     }
 

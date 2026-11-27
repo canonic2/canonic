@@ -1053,6 +1053,8 @@ fn claude_oversize_reader_glob_retains_explicit_filename_guidance() {
 #[test]
 fn native_allow_reads_policy_sources_once_to_evaluate_and_once_to_handoff() {
     let root = argv_fixture("acme", "allow");
+    let expected_reply = call(root.path(), "claude", "acme read");
+    assert_permitted(&expected_reply, "claude");
     let logs = assert_fs::TempDir::new().unwrap();
     let cli = <crate::cli::Cli as clap::Parser>::parse_from([
         "shield",
@@ -1064,9 +1066,37 @@ fn native_allow_reads_policy_sources_once_to_evaluate_and_once_to_handoff() {
     let trace = log
         .request("hook", "native-source-budget", None, None)
         .unwrap();
-    let _scope = trace.enter();
-    assert_permitted(&call(root.path(), "claude", "acme read"), "claude");
+    {
+        let _scope = trace.enter();
+        assert_eq!(call(root.path(), "claude", "acme read"), expected_reply);
+    }
     assert_eq!(trace.recorded_count("policy.file_source_reads"), 2);
+    for counter in ["state.checkpoint_reads", "settings.source_reads"] {
+        let reads = trace.recorded_count(counter);
+        assert!((1..=14).contains(&reads), "{counter}: {reads}");
+    }
+    assert_eq!(trace.recorded_count("settings.request_reuses"), 1);
+    assert_eq!(trace.recorded_count("authority.acquisitions"), 4);
+    assert_eq!(trace.recorded_count("authority.polls"), 0);
+    trace.finish("success");
+    log.flush();
+    let records: Vec<Value> = fs::read_to_string(log.path().unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.iter().any(|row| row["event"] == "request_end"));
+
+    let events = review::history_events(root.path()).unwrap();
+    let decisions: Vec<_> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "decision")
+        .map(|row| &row["details"])
+        .collect();
+    assert_eq!(decisions.len(), 2, "{events}");
+    assert_eq!(decisions[0], decisions[1]);
 }
 
 #[test]
@@ -4662,6 +4692,95 @@ fn agents_read_and_record_policy_files_but_not_state_and_ask_for_agent_settings(
 }
 
 #[test]
+fn git_stages_and_commits_shared_policy_while_protecting_runtime_files() {
+    let fixture = argv_fixture("git", "allow");
+    let root = fixture.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join(".gate/repos/private")).unwrap();
+    for source in [
+        "git add -- .shield/config.yml .shield/rules.yml .shield/shield.lock",
+        "git add .shield",
+        "git status --short -- .shield/config.yml .shield/rules.yml .shield/shield.lock",
+        "git commit -m 'Record reviewed Shield policy'",
+        "git commit -m 'Record reviewed Shield policy' -- .shield/config.yml",
+        "git -C .gate/repos/private add -- :/.shield/config.yml",
+        "git add --force -- example.txt",
+        "git add -- --force .shield",
+    ] {
+        for agent in ["claude", "codex"] {
+            assert_permitted(&call(&root, agent, source), agent);
+        }
+    }
+
+    for source in [
+        "git add -- .shield/state/state.json",
+        "git status --short -- .shield/cache",
+        "git add --force .shield",
+        "git add --forc .shield",
+        "git add -vf .shield",
+        "git add --force --all",
+        "git add --force --pathspec-from-file=stage-list",
+        "git status --short -- .shield/config.yml > .shield/rules.yml",
+    ] {
+        let result = call(&root, "claude", source);
+        assert_eq!(denial_decision(&result), "deny", "{source}: {result}");
+        assert!(
+            reason(&result).starts_with("Shield: protected path."),
+            "{source}: {result}"
+        );
+    }
+}
+
+#[test]
+fn gate_staging_and_status_keep_policy_files_under_ordinary_policy() {
+    let fixture = argv_fixture("gate", "allow");
+    let root = fixture.path().canonicalize().unwrap();
+    fs::write(
+        root.join("gate.yml"),
+        "version: 2\nrepositories:\n  private:\n    exclude: []\n",
+    )
+    .unwrap();
+
+    for source in [
+        "gate add -r private .shield/config.yml .shield/rules.yml .shield/shield.lock",
+        "gate --json add --repo=private -- .shield/config.yml",
+        "gate add -r private .shield",
+        "gate add -r private --all",
+        "gate add -r private --force example.txt",
+        "gate add -r private -- -f example.txt",
+        "gate status -r private --short .shield/config.yml .shield/rules.yml",
+        "gate commit -r private -m 'Record reviewed Shield policy'",
+        "gate status .shield; gate add -r private .shield/config.yml",
+    ] {
+        for agent in ["claude", "codex"] {
+            assert_permitted(&call(&root, agent, source), agent);
+        }
+    }
+
+    for source in [
+        "gate add -r private .shield/state/state.json",
+        "gate status -r private .shield/cache",
+        "gate add -r private --force .shield",
+        "gate add -r private --force --all",
+        "gate --json add -r private -Af",
+        "gate add -r private --force .",
+        "gate add -r private --force ./ example.txt",
+        "gate add -r private --force --pathspec-from-file=stage-list",
+        "gate --project=other add -r private --force example.txt",
+        "gate add -r private -nf .shield",
+        "gate add -r private --pathspec-from-file=.shield/rules.yml",
+        "gate add -r private --project other .shield/config.yml",
+        "gate status -r private .shield/config.yml > .shield/rules.yml",
+    ] {
+        let result = call(&root, "claude", source);
+        assert_eq!(denial_decision(&result), "deny", "{source}: {result}");
+        assert!(
+            reason(&result).starts_with("Shield: protected path."),
+            "{source}: {result}"
+        );
+    }
+}
+
+#[test]
 fn claude_recursive_reads_use_the_decided_root_without_inspecting_descendants() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
@@ -5540,6 +5659,63 @@ fn trusted_execution_passes_the_native_hooks_without_publishing_a_prefix() {
         assert_permitted(&call(root.path(), agent, "python3 -I -m unittest"), agent);
     }
     assert!(!root.path().join(".codex/rules/shield.rules").exists());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn codex_blocks_explicit_bash_with_unverified_startup_environment() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let project = root.path().canonicalize().unwrap();
+    fs::create_dir(project.join("scripts")).unwrap();
+    fs::write(project.join("scripts/probe.test.mjs"), "").unwrap();
+    fs::write(project.join("scripts/seed.mjs"), "").unwrap();
+    let grammar = json!({"kind":"options","prefix":["--test"],"flags":[],"values":[],
+        "operands":{"match":{"regex":r"^[a-z/]+[.]test[.]mjs$"},"min":1,"max":1}});
+    let rules = crate::policy::rules::document(&[json!({
+        "id":"project-tests", "decision":"allow", "trust_execution":true,
+        "conditions":{"domain":"argv", "executable":"node", "arguments":grammar,
+            "cwd":{"within":{"root":"project"}}},
+        "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]},
+            "argument_paths":{"grammar":grammar,"operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
+        "on_unmet":{"decision":"ask"}
+    })])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(&project, &bundle);
+    assert_permitted(
+        &call(&project, "codex", "node --test scripts/probe.test.mjs"),
+        "codex",
+    );
+    for (command, detail) in [
+        ("node scripts/seed.mjs --check", "approval"),
+        (
+            "node --test scripts/probe.test.mjs > .shield/config.yml",
+            "protected path",
+        ),
+    ] {
+        let reply = call(&project, "codex", command);
+        assert_eq!(denial_decision(&reply), "deny", "{command}: {reply}");
+        assert!(reason(&reply).contains(detail), "{command}: {reply}");
+    }
+
+    for shell in ["/bin/bash", "./bin/bash"] {
+        let input = json!({"command":"node --test scripts/probe.test.mjs",
+            "shell":shell,"login":false,"workdir":project});
+        let reply = tool(&project, "codex", "Bash", &input);
+        assert_unsupported_shell(&reply);
+        assert!(
+            reply["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .is_some_and(|message| message.contains("(unsupported-shell)")),
+            "{reply}"
+        );
+    }
 }
 
 #[test]

@@ -201,15 +201,8 @@ mod tests {
         let host = json!({"session_id":"acme-session","transcript_path":directory.join("acme-session.jsonl")});
         let scope = crate::location::WorkingFiles {
             read: vec![root(&host, &project, &config).unwrap()],
-            write: vec![],
-            skills: vec![],
-            home: None,
             protected: vec![config.clone()],
-            http_environment: false,
-            node_options: false,
-            nonempty_environment: None,
-            sole_operation: false,
-            filesystem_unknown: false,
+            ..crate::location::WorkingFiles::default()
         };
         let evaluate = |operation: Value, scoped: bool| {
             let input = json!({"protocol_version":1,"request_id":"acme","expected_project_id":context.project_id,"cwd":project,

@@ -10,6 +10,13 @@ use std::{collections::BTreeMap, path::Path};
 
 #[cfg(unix)]
 mod engine;
+#[cfg(unix)]
+pub(crate) mod supabase;
+
+#[cfg(unix)]
+pub(crate) fn inspection_deadline() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(3)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -148,7 +155,7 @@ fn file_policy(
     Ok(evaluation.evaluation().decision)
 }
 
-fn id(value: &str) -> bool {
+fn full_id(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -156,7 +163,7 @@ fn id(value: &str) -> bool {
 }
 
 pub(crate) fn inspect(socket: &Path, container: &str, paths: &[String]) -> Result<Review, Error> {
-    if !id(container) {
+    if !full_id(container) {
         return Err(Error::ContainerId);
     }
     if paths.len() > 64 {
@@ -210,7 +217,7 @@ fn review(
 ) -> Result<Review, Error> {
     if observed.id != selected
         || observed.platform != "linux"
-        || !observed.image.strip_prefix("sha256:").is_some_and(id)
+        || !observed.image.strip_prefix("sha256:").is_some_and(full_id)
     {
         return Err(Error::Observation(
             "unexpected container ID, image or platform",

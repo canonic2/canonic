@@ -71,39 +71,34 @@ The CLI needs no Node installation. Interactive commands require terminal
 stdin/stdout and a cursor-capable `TERM`; hooks and MCP stdio remain noninteractive.
 
 From this package directory, `cargo build --locked` builds `target/debug/shield`.
-The distribution helper additionally requires Python 3.11+ and GNU binutils:
+For a portable archive, run the shared release driver from the repository root.
+Shield owns the driver and container recipes. Testrun and Workbench use the
+same implementation for their Linux release workflows.
+It requires Python 3.10 or newer, Docker on Linux and the ability to execute
+the selected architecture in Docker. Prepare the images once per recipe change:
 
 ```sh
-python3 scripts/release-linux.py build --architecture x64
-python3 scripts/release-linux.py package --architecture x64
+python3 packages/shield/scripts/linux_release.py setup builder x64
+python3 packages/shield/scripts/linux_release.py setup verifier x64
+python3 packages/shield/scripts/linux_release.py release shield x64 --source . --output packages/shield/dist --cache /tmp/canonic-linux-release-cache
 ```
 
-Outputs are `target/x86_64-unknown-linux-gnu/release/shield` and
-`dist/shield-<version>-x86_64-unknown-linux-gnu.tar.gz`, with a `.sha256` sidecar.
-`CARGO_TARGET_DIR` selects another build directory; `--output-directory` selects
-another package directory. Existing archives/checksums are refused. The helper
-remaps publisher paths in Rust/C code, checks the ELF architecture and scans the
-binary for publisher paths before accepting a build. Clear custom Rust/C flags
-before using it. Package after rebuilding changed code or dependencies.
-
-For a cross-build from x64, install an `aarch64-linux-gnu-gcc` cross-compiler
-and its GNU target libraries, then add the pinned Rust target:
-
-```sh
-rustup target add --toolchain nightly-2026-11-09 aarch64-unknown-linux-gnu
-python3 scripts/release-linux.py build --architecture arm64
-python3 scripts/release-linux.py package --architecture arm64
-```
-
-An ARM64 Linux host can build that target with its native C compiler. Cross-builds
-do not establish native ARM64 acceptance. The packager includes Canonic's license,
+Use the builder matching the Docker host. Select an `arm64` verifier and release
+to cross-build from x64 and check ARM64 startup through native execution or
+configured emulation. The driver publishes
+`shield-<version>-<target>.tar.gz` to the selected output directory with SHA-256
+and Linux verification sidecars. It refuses existing output names. The build
+remaps publisher paths in Rust and C code and checks the executable for leaks.
+The packager includes Canonic's license,
 resolved normal/build dependency notices and Rust standard-library notices.
 It normalizes archive ownership and indexes notices in `BUILD.json`, alongside
 the executable checksum, versioned glibc symbol requirements and a conservative
 minimum glibc baseline at least as new as the selected compiler's target libc.
 The helper locates `libc.so.6` through that compiler, checks its architecture
-and reads its release version without executing it. An unavailable or
-unrecognized target libc refuses the build, including cross-builds.
+and reads its release version without executing it. The release gate rejects
+glibc requirements newer than 2.35. It checks dependencies and runs Shield's
+version command and skills-only MCP initialization from the packaged bytes in
+a separate Ubuntu 22.04 image.
 These are workspace candidates without source-revision attestation.
 
 ### Linux installation and compatibility
@@ -117,10 +112,9 @@ registered agents again with `shield mcp setup --agent <agent>`. To remove an
 installation, run `shield mcp remove` for each connected agent in each project, then delete the
 executable. Preserve project `.shield` folders to retain policy and history.
 
-The GNU executable's minimum glibc version depends on the target toolchain and is
-recorded in `BUILD.json`. Build on the oldest intended supported GNU system to
-target older hosts; a successful build on a new Ubuntu release does not prove
-compatibility with older distributions. The bounded native runner additionally
+The portable GNU/Linux release uses Ubuntu 22.04 and caps its glibc requirements
+at 2.35. `BUILD.json` records the observed target toolchain and ELF requirements.
+The bounded native runner additionally
 requires a supported glibc 1.1 loader cache, readable kernel procfs, protected
 system images and the exact commands in [native execution](native-run.md#supported-contract).
 Musl-only hosts are outside this GNU build target.
@@ -617,6 +611,13 @@ checkpoint encoding, file writes, connection publication and durable sync
 operations. `cache.load` measures persisted plan loading and integrity checks.
 `cache.plan_bytes_read` counts bytes from those reads. Lock hold can overlap
 other spans recorded while the writer owns the lock.
+
+The focused `native_allow_reads_policy_sources` test attaches a request trace
+to an ordinary native callback. `policy.source_files` and `settings.source_files`
+measure file captures, while `cache.integrity` and `cache.admission` separate
+validation of the saved plan bytes from loading its descriptors and effective
+policy metadata. `authority.lock_backoff` measures time spent waiting to retry
+inside `authority.lock_wait`. `authority.lock_hold` starts after acquisition.
 
 For stdio, join a handler `trace_id` to `(connection, request)` through
 `request_transport`. Match the `start` and `end` records in `mcp_transport` by

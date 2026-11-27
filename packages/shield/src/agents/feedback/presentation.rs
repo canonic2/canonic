@@ -2,35 +2,43 @@
 use super::{Reply, Value};
 
 pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
-    let code = receipt["code"].as_str().unwrap_or_default();
-    let resource_failure = crate::agent_message::resource_failure(&receipt["diagnostics"]);
+    let code = receipt["code"]
+        .as_str()
+        .filter(|code| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        .unwrap_or("protection-failure");
+    let diagnostics = &receipt["diagnostics"];
     let explanation = match code {
         _ if receipt["policy_unavailable"] == true && receipt["fixed_protection"] == false => {
-            let detail = receipt["diagnostics"]["message"].as_str().filter(|text| {
+            let detail = diagnostics["message"].as_str().filter(|text| {
                 !text.is_empty() && text.len() <= crate::agent_message::MAX_MESSAGE
                     && !text.chars().any(char::is_control)
             });
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
             format!("The policy files in .shield/ are invalid.{cause} Only an exact one-time review can authorize this request until they are repaired.")
         }
-        _ if crate::agent_message::rewrite_detail(&receipt["diagnostics"]).is_some() => "The command could not be checked in this form. The agent has instructions to revise it.".into(),
-        "policy-deny" if receipt["outside_path"]["path"].is_string() => format!(
-            "`{}` is outside the approved folders. Additional folder access requires your approval.",
-            receipt["outside_path"]["path"].as_str().unwrap_or_default()
-        ),
-        "policy-deny" if resource_failure.is_some() => resource_failure.unwrap_or_default(),
-        "policy-deny" if receipt["diagnostics"]["requirement_checks"]
-            .as_array()
-            .is_some_and(|checks| checks.iter().any(|check| check["code"] == "evidence_unavailable")) =>
-            "A required check could not be completed. The agent must diagnose the failure before requesting more permission.".into(),
-        "policy-deny" if receipt["diagnostics"]["requirement_checks"]
-            .as_array()
-            .is_some_and(|checks| checks.first().is_some_and(|check| check["status"] != "met")) => format!(
-            "{} The agent has instructions to revise the request.",
-            crate::agent_message::failure(&receipt["diagnostics"]).unwrap_or_default()
-        ),
-        "policy-deny" => crate::agent_message::denial_detail(&receipt["diagnostics"]).unwrap_or_else(|| "The active policy does not allow this request. Inspect the matching rule before proposing a policy change.".into()),
-        "request-rewrite" => "The command could not be checked in this form. The agent has instructions to revise it.".into(),
+        "unsupported-shell" => "The selected shell uses a dialect Shield cannot inspect (unsupported-shell).".into(),
+        _ if code == "request-rewrite" || crate::agent_message::rewrite_detail(diagnostics).is_some() =>
+            "The command could not be checked in this form. The agent has instructions to revise it.".into(),
+        "policy-deny" => {
+            let checks = diagnostics["requirement_checks"].as_array().map_or(&[][..], Vec::as_slice);
+            if let Some(path) = receipt["outside_path"]["path"].as_str() {
+                format!("`{path}` is outside the approved folders. Additional folder access requires your approval.")
+            } else if let Some(detail) = crate::agent_message::resource_failure(diagnostics) {
+                detail
+            } else if checks.iter().any(|check| check["code"] == "evidence_unavailable") {
+                "A required check could not be completed. The agent must diagnose the failure before requesting more permission.".into()
+            } else if checks.first().is_some_and(|check| check["status"] != "met") {
+                format!("{} The agent has instructions to revise the request.", crate::agent_message::failure(diagnostics).unwrap_or_default())
+            } else {
+                crate::agent_message::denial_detail(diagnostics).unwrap_or_else(|| "The active policy does not allow this request. Inspect the matching rule before proposing a policy change.".into())
+            }
+        }
         "approval-required" => "A reusable site allowance needs your review before this request runs. The agent has instructions to open the review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
         "git-stash-index-unverified" => "Git records the full index in a stash. Shield could not verify that protected index entries are unchanged.".into(),
@@ -55,11 +63,13 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         "operator-cli" => "Agents use Shield's MCP tools for diagnostics and reviewed administration. This command was not executed; the agent has the corresponding recovery routes.".into(),
         "invalid-host-input" | "invalid-host-event" | "invalid-input" => "The tool input is invalid. The agent must correct the request.".into(),
         "invalid-context" => "The working directory is unavailable or outside this project's permitted context. External folder access requires your approval.".into(),
-        "runtime-busy" => "Shield state was briefly locked by another update. Retrying the request can succeed.".into(),
-        "handoff-failed" | "project-changed" => "The project's current authorization could not be verified. Check Shield's project status before retrying.".into(),
-        "compiled-cache-unavailable" => "The policy cache is unavailable. The agent can rebuild it, or ask you to approve a new cache location in this session.".into(),
-        "protection-failure" => "Project protection could not be verified. The agent can inspect it and request a repair in this session.".into(),
-        _ => "Authorization could not be verified. The agent can inspect Shield and request recovery in this session.".into(),
+        "runtime-busy" => "Shield state was briefly locked by another update (runtime-busy). Retrying the request can succeed.".into(),
+        "runtime-unavailable" => "Shield could not load the project's runtime state (runtime-unavailable). The agent can diagnose it with Shield doctor.".into(),
+        "policy-changed" => "The policy changed or a rule expired during the check (policy-changed). The agent can retry the same request.".into(),
+        "handoff-failed" | "project-changed" => format!("The project's current authorization could not be verified ({code}). Check Shield's project status before retrying."),
+        "compiled-cache-unavailable" => "The policy cache is unavailable (compiled-cache-unavailable). The agent can rebuild it, or ask you to approve a new cache location in this session.".into(),
+        "protection-failure" => "Project protection could not be verified (protection-failure). The agent can inspect it and request a repair in this session.".into(),
+        _ => format!("Authorization could not be verified ({code}). The agent can diagnose it with Shield doctor."),
     };
     let context = reply.agent_context.take();
     reply.agent_context = Some(context.map_or_else(
@@ -137,6 +147,45 @@ mod tests {
             assert!(!reply.reason.contains("policy_apply"));
             assert!(!reply.reason.contains("{\""));
             assert!(reply.agent_context.is_some());
+        }
+    }
+
+    #[test]
+    fn native_authorization_failures_name_the_code_and_recovery() {
+        for (code, user_action, agent_action) in [
+            ("runtime-busy", "Retrying", "retry the request"),
+            ("runtime-unavailable", "Shield doctor", "doctor MCP tool"),
+            ("compiled-cache-unavailable", "rebuild", "doctor tool"),
+            (
+                "policy-changed",
+                "retry the same request",
+                "Retry the identical request",
+            ),
+            ("handoff-failed", "project status", "status tool"),
+            ("project-changed", "project status", "status tool"),
+            ("protection-failure", "inspect", "doctor or status MCP tool"),
+            (
+                "unclassified-failure",
+                "Shield doctor",
+                "doctor or status MCP tool",
+            ),
+        ] {
+            let reply = super::super::deny(code);
+            for agent in ["claude", "codex"] {
+                let wire = crate::agents::find(agent)
+                    .unwrap()
+                    .reply(Event::Before, &reply);
+                let output = &wire["hookSpecificOutput"];
+                assert_eq!(output["permissionDecision"], "deny", "{wire}");
+                let user = output["permissionDecisionReason"].as_str().unwrap();
+                assert!(user.contains(code) && user.contains(user_action), "{user}");
+                let context = output["additionalContext"].as_str().unwrap();
+                assert!(
+                    context.contains(code) && context.contains(agent_action),
+                    "{context}"
+                );
+                assert!(!context.contains("request_approve"), "{context}");
+            }
         }
     }
 

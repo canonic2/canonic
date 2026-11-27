@@ -1,9 +1,9 @@
 //! Real file/state acceptance for owned registration and interrupted reconciliation.
 use super::*;
 use crate::configuration::{Bundle, Evaluator, settings::Values};
-use crate::review::path_access::{Change, PathAccess};
+use crate::review::path_access::{Change, NativeSettings, PathAccess};
 use crate::review::{
-    integrations::{fallback, publish, status, with_fallback},
+    integrations::{fallback, publish, status},
     storage::Store,
 };
 use std::collections::BTreeMap;
@@ -1570,8 +1570,14 @@ fn fallback_is_preserved_by_agent_repair_and_validated_under_current_activation(
         AskFallback::Block,
     );
     assert_eq!(fallback_in(&context, "codex").unwrap(), AskFallback::Allow);
-    let checked = PathAccess::default();
-    assert!(with_fallback(root.path(), "codex", checked, |s| s == AskFallback::Allow).unwrap());
+    let mut settings = NativeSettings::open(root.path(), &context.project_id).unwrap();
+    let checked = settings.path_access().unwrap();
+    assert_eq!(checked, PathAccess::default());
+    assert!(
+        settings
+            .with_fallback("codex", checked, |s| s == AskFallback::Allow)
+            .unwrap()
+    );
     // A request checked against access the operator has since changed is stale.
     let relaxed = PathAccess {
         agent_settings_change: Change::Allow,
@@ -1579,12 +1585,13 @@ fn fallback_is_preserved_by_agent_repair_and_validated_under_current_activation(
     };
     crate::review::path_access::configure_fixture(root.path(), relaxed);
     assert!(
-        with_fallback(root.path(), "codex", checked, |_| panic!(
-            "handoff checked against replaced access"
-        ))
-        .is_err()
+        settings
+            .with_fallback("codex", checked, |_| panic!(
+                "handoff checked against replaced access"
+            ))
+            .is_err()
     );
-    assert!(with_fallback(root.path(), "codex", relaxed, |_| ()).is_ok());
+    assert!(settings.with_fallback("codex", relaxed, |_| ()).is_ok());
     let report = status(&context, &crate::review::project::load(&context).unwrap());
     assert!(
         report["installed_integrations"]
@@ -1726,9 +1733,10 @@ fn interrupted_fallback_revocation_blocks_until_confirmed_repair_finishes() {
         })
         .unwrap();
     assert!(
-        with_fallback(root.path(), "codex", PathAccess::default(), |s| s
-            == AskFallback::Block)
-        .unwrap()
+        NativeSettings::open(root.path(), &context.project_id)
+            .unwrap()
+            .with_fallback("codex", PathAccess::default(), |s| s == AskFallback::Block)
+            .unwrap()
     );
     let report = status(&context, &crate::review::project::load(&context).unwrap());
     assert_eq!(report["repair_needed"], true);

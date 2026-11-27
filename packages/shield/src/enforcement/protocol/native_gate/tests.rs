@@ -162,23 +162,30 @@ fn a_busy_protection_check_reports_contention_instead_of_invalid_authorization()
     let root = Path::new(&context.project_root);
     let marker = root.join(".shield/state/state.lock");
     std::fs::write(&marker, "fixture writer").unwrap();
-    let mut receipt =
-        json!({"identity":{"project_root":root},"_observation":{"request":{"cwd":root}}});
-    assert_eq!(
-        resolve(
-            root,
-            NativeContext {
-                integration: "codex",
-                event: crate::agents::Event::Before,
-                approval: NativeApproval::Fallback,
-                context_complete: true,
-                working_files: None,
-            },
-            None,
-            &mut receipt
+    for (identity, result) in [
+        (json!({"project_root":root}), Err("handoff-failed")),
+        (
+            json!({"project_root":root,"project_id":context.project_id}),
+            Err("runtime-busy"),
         ),
-        Err("runtime-busy")
-    );
+    ] {
+        let mut receipt = json!({"identity":identity,"_observation":{"request":{"cwd":root}}});
+        assert_eq!(
+            resolve(
+                root,
+                NativeContext {
+                    integration: "codex",
+                    event: crate::agents::Event::Before,
+                    approval: NativeApproval::Fallback,
+                    context_complete: true,
+                    working_files: None,
+                },
+                None,
+                &mut receipt
+            ),
+            result
+        );
+    }
     std::fs::remove_file(marker).unwrap();
 }
 

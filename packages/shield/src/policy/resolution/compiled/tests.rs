@@ -37,20 +37,50 @@ fn sources() -> (String, String) {
 #[test]
 fn finite_executable_choices_preserve_aliases_patterns_denies_and_unknown_context() {
     let mut pack: Value = serde_json::from_str(&sources().0).unwrap();
-    pack["capabilities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("regex-v1"));
-    pack["capabilities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!(crate::policy::rules::NEGATED_SELECTORS));
+    pack["capabilities"].as_array_mut().unwrap().extend([
+        json!("regex-v1"),
+        json!(crate::policy::rules::NEGATED_SELECTORS),
+    ]);
     pack["rules"] = json!([
         {"id":"inspect","decision":"allow","reason":"Acme aliases","conditions":{"domain":"argv","executable":{"one_of":["acme","/usr/bin/acme"]},"arguments":{"kind":"prefix","values":["read"]}}},
         {"id":"unrelated","decision":"deny","reason":"Other tool","conditions":{"domain":"argv","executable":{"one_of":["other","/usr/bin/other"]},"arguments":{"kind":"any"}}},
         {"id":"deny-pattern","decision":"deny","reason":"Pattern restriction","conditions":{"domain":"argv","executable":{"regex":".*acme"},"arguments":{"kind":"exact","values":["read","secret"]}}},
         {"id":"deny-inverse","decision":"deny","reason":"Inverse restriction","conditions":{"domain":"argv","executable":{"not":{"one_of":["acme","/usr/bin/acme"]}},"arguments":{"kind":"exact","values":["restricted"]}}}
     ]);
+    assert_executable_evidence(&pack, &["acme", "/usr/bin/acme", "other", "unrelated"]);
+
+    pack["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("glob-v1"));
+    let rows = pack["rules"].as_array_mut().unwrap();
+    for index in 0..240 {
+        let tool = format!("acme-tool-{index:03}");
+        let selector = match index % 12 {
+            0 => json!({"regex":format!("^(?:/opt/acme/bin/)?{tool}$")}),
+            1 => json!({"glob":format!("*{tool}")}),
+            _ => {
+                json!({"one_of":[tool,format!("/usr/bin/{tool}"),format!("/opt/acme/bin/{tool}")]})
+            }
+        };
+        rows.push(json!({"id":tool,"decision":"deny","reason":"Acme tool restrictions",
+            "conditions":{"domain":"argv","executable":selector,"arguments":{"kind":"prefix","values":["read"]}}}));
+    }
+    assert_executable_evidence(
+        &pack,
+        &[
+            "acme",
+            "/usr/bin/acme",
+            "other",
+            "unrelated",
+            "/opt/acme/bin/acme-tool-000",
+            "acme-tool-001",
+            "/usr/bin/acme-tool-002",
+        ],
+    );
+}
+
+fn assert_executable_evidence(pack: &Value, executables: &[&str]) {
     let text = pack.to_string();
     let reference = Pack::from_yaml(&text).unwrap();
     let plan = Plan::compile(
@@ -60,7 +90,7 @@ fn finite_executable_choices_preserve_aliases_patterns_denies_and_unknown_contex
     )
     .unwrap();
     let loaded = Plan::load(plan.bytes().to_vec()).unwrap();
-    for executable in ["acme", "/usr/bin/acme", "other", "unrelated"] {
+    for &executable in executables {
         for arguments in [vec!["read"], vec!["read", "secret"], vec!["restricted"]] {
             for known in [true, false] {
                 let request = Request {
