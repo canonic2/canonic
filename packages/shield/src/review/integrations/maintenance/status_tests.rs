@@ -157,15 +157,16 @@ fn pending_setup_blocks_only_affected_agent_fallback_and_status() {
 }
 
 #[cfg(not(windows))]
-fn with_box(handover: bool) -> (assert_fs::TempDir, Context, State) {
+fn with_publisher(publisher: &str, handover: bool) -> (assert_fs::TempDir, Context, State) {
     let (root, context, _) = installed();
-    fs::create_dir(root.path().join(".box")).unwrap();
-    fs::write(root.path().join(".box/config.yml"), "schema_version: 1\n").unwrap();
+    let config = root.path().join(format!(".{publisher}"));
+    fs::create_dir(&config).unwrap();
+    fs::write(config.join("config.yml"), "schema_version: 1\n").unwrap();
     let metadata = review::project::metadata(&review::project::checkpoint(&context).unwrap());
     let plan = setup::prepare_with(
         root.path(),
         &metadata,
-        IntegrationChoice::agent("box"),
+        IntegrationChoice::agent(publisher),
         false,
         None,
         handover,
@@ -181,7 +182,7 @@ fn with_box(handover: bool) -> (assert_fs::TempDir, Context, State) {
 #[cfg(not(windows))]
 #[test]
 fn box_only_prefix_and_binary_drift_are_attributed_to_box() {
-    let (root, context, mut state) = with_box(true);
+    let (root, context, mut state) = with_publisher("box", true);
     assert!(
         state.operator["integration"]["agents"]
             .as_object()
@@ -206,7 +207,7 @@ fn box_only_prefix_and_binary_drift_are_attributed_to_box() {
 #[cfg(not(windows))]
 #[test]
 fn healthy_box_is_not_blamed_for_damage_to_a_retained_direct_agent() {
-    let (root, context, state) = with_box(false);
+    let (root, context, state) = with_publisher("box", false);
     fs::write(
         root.path().join(".codex/config.toml"),
         "{ malformed direct Codex configuration",
@@ -220,4 +221,71 @@ fn healthy_box_is_not_blamed_for_damage_to_a_retained_direct_agent() {
     );
     assert_agent(&report, "codex", "degraded", "degraded");
     assert_agent(&report, "claude", "installed", "registered");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn hub_definition_with_local_shield_drift_routes_to_shield_setup() {
+    let (root, context, mut state) = with_publisher("hub", true);
+    let healthy = review::project::status(&context).unwrap();
+    assert_eq!(healthy["enforcement"], "installed", "{healthy}");
+    assert!(healthy["next"].is_null(), "{healthy}");
+
+    let prefix = root.path().join(".codex/rules/shield.rules");
+    fs::create_dir_all(prefix.parent().unwrap()).unwrap();
+    fs::write(&prefix, "foreign Codex rules").unwrap();
+    let mut report = review::project::doctor(&context).unwrap();
+    assert_eq!(
+        report["coverage"]["host_integration"]["definition_status"], "installed",
+        "{report}"
+    );
+    assert_eq!(
+        report["coverage"]["host_integration"]["agent_output_drift"],
+        json!(["codex"])
+    );
+    assert!(
+        report["summary"]
+            .as_str()
+            .unwrap()
+            .contains("agent settings need repair for codex"),
+        "{report}"
+    );
+    assert_eq!(report["next"]["server"], "shield");
+    assert_eq!(report["next"]["tool"], "mcp_setup");
+    assert_eq!(report["next"]["arguments"], json!({"agents":["hub"]}));
+    assert_eq!(
+        report["next"]["argv"],
+        json!([
+            "--project",
+            context.project_root,
+            "mcp",
+            "setup",
+            "--agent",
+            "hub"
+        ])
+    );
+    fs::remove_file(prefix).unwrap();
+
+    state.operator["integration"]["binary"] = json!(root.path().join("missing-shield"));
+    let mut binary = review::project::status_from(&context, &state);
+    review::project::describe(&mut binary, false);
+    assert!(
+        binary["summary"]
+            .as_str()
+            .unwrap()
+            .contains("registered binary is missing"),
+        "{binary}"
+    );
+    assert_eq!(binary["next"], report["next"]);
+
+    fs::remove_file(root.path().join(host_definition::HUB.path)).unwrap();
+    report = review::project::status(&context).unwrap();
+    assert!(
+        report["summary"]
+            .as_str()
+            .unwrap()
+            .contains("definition is missing"),
+        "{report}"
+    );
+    assert_eq!(report["next"], binary["next"]);
 }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 mod doctor;
 mod outcome;
 pub(super) use doctor::report as doctor;
-pub(super) use outcome::describe;
+pub(super) use outcome::{describe, hub_notice, hub_publication};
 
 pub(super) fn metadata(state: &State) -> Value {
     state.operator.clone()

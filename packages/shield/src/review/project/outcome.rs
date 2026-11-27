@@ -1,6 +1,8 @@
 //! Shared status and doctor outcomes with project-bound recovery.
 use serde_json::{Value, json};
 
+type Notice = (String, &'static str, Value);
+
 pub(super) fn shield_action(value: &Value, tool: &str, arguments: &Value, argv: &[&str]) -> Value {
     let project = &value["project_root"];
     let mut command = vec![json!("--project"), project.clone()];
@@ -21,12 +23,12 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     let (summary, guidance, next) = if value["policy_files"]["error"].is_string() {
         match value["policy_files"]["code"].as_str() {
             Some("missing_pack") => (
-                "Shield policy is unavailable because a locked pack is missing.",
+                "Shield policy is unavailable because a locked pack is missing.".into(),
                 "Restore the locked pack artifacts.",
                 action("pack_restore", &["pack", "restore"]),
             ),
             _ => (
-                "Shield policy is unavailable.",
+                "Shield policy is unavailable.".into(),
                 if doctor {
                     "Resolve the reported policy file problem, then rerun doctor."
                 } else {
@@ -37,13 +39,13 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
         }
     } else if value["enabled"] == false {
         (
-            "Shield enforcement is paused. Protected controls remain guarded.",
+            "Shield enforcement is paused. Protected controls remain guarded.".into(),
             "Use enable to review resuming enforcement.",
             action("enable", &["enable"]),
         )
     } else if pending {
         (
-            "Previously approved Shield setup needs attention.",
+            "Previously approved Shield setup needs attention.".into(),
             "Review the interrupted setup with mcp_setup.",
             shield_action(
                 value,
@@ -52,37 +54,37 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
                 &["mcp", "setup", "--pending", "review"],
             ),
         )
-    } else if let Some(notice) = publisher_notice(value) {
+    } else if let Some(notice) = publisher_notice(value, doctor) {
         notice
     } else if value["repair_needed"] == true {
         if doctor {
             (
-                "Shield agent configuration needs attention.",
+                "Shield agent configuration needs attention.".into(),
                 "Review the named integration repair.",
                 native_repair_action(value),
             )
         } else {
             (
-                "Shield agent configuration needs attention.",
+                "Shield agent configuration needs attention.".into(),
                 "Use Shield doctor for the repair action.",
                 action("doctor", &["doctor"]),
             )
         }
     } else if value["runtime_state"] == "absent" {
         (
-            "Shield has no local runtime state. Agent integration is unverified.",
+            "Shield has no local runtime state. Agent integration is unverified.".into(),
             "Use Shield setup to check and connect agents.",
             action("setup", &["setup"]),
         )
     } else if value["enforcement"] == "not-installed" {
         (
-            "No Shield agent integration is configured.",
+            "No Shield agent integration is configured.".into(),
             "Use Shield setup to connect an agent.",
             action("setup", &["setup"]),
         )
     } else {
         (
-            "Shield policy is enabled and agent hooks are configured.",
+            "Shield policy is enabled and agent hooks are configured.".into(),
             "",
             Value::Null,
         )
@@ -124,68 +126,150 @@ fn native_repair_action(value: &Value) -> Value {
     shield_action(value, "mcp_setup", &arguments, &argv)
 }
 
-fn publisher_notice(value: &Value) -> Option<(&'static str, &'static str, Value)> {
+fn publisher_notice(value: &Value, doctor: bool) -> Option<Notice> {
     let coverage = &value["coverage"];
     let host = &coverage["host_integration"];
     let project = &value["project_root"];
-    let managed_drift: Vec<_> = coverage["installed_integrations"]
+    if host["agent"] == "hub" {
+        return hub_notice(value, project, doctor);
+    }
+    if value["enforcement"] == "defined-for-box" {
+        return Some((
+            "Box publication pending.".into(),
+            "Run Box config sync for this project.",
+            json!({"server":"box","tool":"config_sync","project":project,
+            "arguments":{"project":project,"servers":["shield"]}}),
+        ));
+    }
+    let drift = managed_drift(coverage, "box");
+    (host["agent"] == "box" && host["status"] == "installed" && !drift.is_empty()).then(|| {
+        (
+            "Box-published Shield hooks need repair.".into(),
+            "Review hook repair through Box config sync.",
+            json!({"server":"box","tool":"config_sync","project":project,
+            "arguments":{"project":project,"repair_hooks":true,"agents":drift}}),
+        )
+    })
+}
+
+fn managed_drift<'a>(coverage: &'a Value, manager: &str) -> Vec<&'a str> {
+    coverage["installed_integrations"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["managed_by"] == host["agent"] && row["status"] == "degraded")
+        .filter(|row| row["managed_by"] == manager && row["status"] == "degraded")
         .filter_map(|row| row["agent"].as_str())
+        .collect()
+}
+
+pub(in crate::review) fn hub_notice(
+    value: &Value,
+    project: &Value,
+    doctor: bool,
+) -> Option<Notice> {
+    let coverage = &value["coverage"];
+    let host = &coverage["host_integration"];
+    if host["agent"] != "hub" {
+        return None;
+    }
+    let definition = host.get("definition_status").unwrap_or(&host["status"]);
+    let shield_repair = |summary| {
+        (
+            summary,
+            "Review `shield --project <project> mcp setup --agent hub` or call Shield `mcp_setup` with `agents: [hub]`.",
+            json!({"server":"shield","tool":"mcp_setup","project":project,"arguments":{"agents":["hub"]},
+            "command":"shield","argv":["--project",project,"mcp","setup","--agent","hub"]}),
+        )
+    };
+    if let Some(state @ ("missing" | "changed")) = definition.as_str() {
+        return Some(shield_repair(format!(
+            "Shield's Hub definition is {state}."
+        )));
+    }
+    if let Some(detail) = host["binary_diagnostic"].as_str() {
+        return Some(shield_repair(format!(
+            "Shield's Hub definition is present. The {detail}."
+        )));
+    }
+    let settings_drift: Vec<_> = host["agent_output_drift"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
         .collect();
-    Some(
-        if host["agent"] == "hub"
-            && (value["enforcement"] == "defined-for-hub"
-                || host["definition_status"] == "installed" && host["status"] == "degraded")
-        {
-            (
-                "Hub publication pending.",
-                "Run Hub setup for this project.",
-                json!({"server":"hub","tool":"setup","project":project,"arguments":{"project":project},
-                "command":"hub","argv":["--project",project,"setup"]}),
-            )
-        } else if host["agent"] == "hub"
-            && host["status"] == "installed"
-            && !managed_drift.is_empty()
-        {
-            let mut argv = vec![
-                json!("--project"),
-                project.clone(),
-                json!("setup"),
-                json!("--repair-hooks"),
-            ];
-            for agent in &managed_drift {
-                argv.extend([json!("--agent"), json!(agent)]);
-            }
-            (
-                "Hub-published Shield hooks need repair.",
-                "Review hook repair through Hub setup.",
-                json!({"server":"hub","tool":"setup","project":project,
-                "arguments":{"project":project,"repair_hooks":true,"agents":managed_drift},
-                "command":"hub","argv":argv}),
-            )
-        } else if value["enforcement"] == "defined-for-box" {
-            (
-                "Box publication pending.",
-                "Run Box config sync for this project.",
-                json!({"server":"box","tool":"config_sync","project":project,
-                "arguments":{"project":project,"servers":["shield"]}}),
-            )
-        } else if host["agent"] == "box"
-            && host["status"] == "installed"
-            && !managed_drift.is_empty()
-        {
-            (
-                "Box-published Shield hooks need repair.",
-                "Review hook repair through Box config sync.",
-                json!({"server":"box","tool":"config_sync","project":project,
-                "arguments":{"project":project,"repair_hooks":true,"agents":managed_drift}}),
-            )
+    if !settings_drift.is_empty() {
+        return Some(shield_repair(format!(
+            "Shield-owned agent settings need repair for {}.",
+            settings_drift.join(", ")
+        )));
+    }
+    let drift = managed_drift(coverage, "hub");
+    if definition == "installed" && !drift.is_empty() {
+        let mut argv = vec![
+            json!("--project"),
+            project.clone(),
+            json!("setup"),
+            json!("--repair-hooks"),
+            json!("--server"),
+            json!("shield"),
+        ];
+        for agent in &drift {
+            argv.extend([json!("--agent"), json!(agent)]);
+        }
+        return Some((
+            format!(
+                "Hub-managed Shield hooks need repair for {}.",
+                drift.join(", ")
+            ),
+            "Run `hub --project <project> setup --repair-hooks --server shield` with `--agent` for each named agent, or call Hub `setup` with the project, those agents, `servers: [shield]`, and `repair_hooks: true`.",
+            json!({"server":"hub","tool":"setup","project":project,
+            "arguments":{"project":project,"repair_hooks":true,"servers":["shield"],"agents":drift},
+            "command":"hub","argv":argv}),
+        ));
+    }
+    if definition == "installed" && host["status"] == "degraded" {
+        let discovery_issues: Vec<_> = host["agent_discovery_issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let summary = if discovery_issues.is_empty() {
+            "Shield found its Hub definition and reported degraded integration coverage.".into()
         } else {
-            return None;
-        },
+            format!(
+                "Shield reported MCP discovery problems for {}.",
+                discovery_issues.join(", ")
+            )
+        };
+        let (guidance, next) = if doctor {
+            ("Inspect the reported coverage diagnostics.", Value::Null)
+        } else {
+            (
+                "Use Shield doctor to inspect the coverage diagnostics.",
+                json!({"server":"shield","tool":"doctor","project":project,"arguments":{},
+                "command":"shield","argv":["--project",project,"doctor"]}),
+            )
+        };
+        return Some((summary, guidance, next));
+    }
+    let hub_hooks_found = coverage["installed_integrations"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["managed_by"] == "hub"));
+    (definition == "installed" && !hub_hooks_found && value["repair_needed"] != true).then(|| {
+        hub_publication(
+            project,
+            "Shield's Hub definition is present. Shield found no published Shield hooks.",
+        )
+    })
+}
+
+pub(in crate::review) fn hub_publication(project: &Value, summary: &str) -> Notice {
+    (
+        summary.into(),
+        "Run `hub --project <project> setup` without agent or server filters, or call Hub `setup` with only the project.",
+        json!({"server":"hub","tool":"setup","project":project,"arguments":{"project":project},
+        "command":"hub","argv":["--project",project,"setup"]}),
     )
 }
 
@@ -219,7 +303,24 @@ mod tests {
             "coverage":{"host_integration":{"agent":"hub","status":"installed"}}});
         describe(&mut report, false);
         assert_eq!(report["next"]["server"], "hub");
+        assert_eq!(report["next"]["tool"], "setup");
         assert_eq!(report["next"]["arguments"], json!({"project":"/srv/acme"}));
+        assert_eq!(
+            report["next"]["argv"],
+            json!(["--project", "/srv/acme", "setup"])
+        );
+        assert!(
+            report["summary"]
+                .as_str()
+                .unwrap()
+                .contains("found no published Shield hooks")
+        );
+        assert!(
+            report["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("without agent or server filters")
+        );
         assert_eq!(report["enforcement_evidence"]["published_hooks"], "absent");
 
         report["enforcement"] = json!("installed");
@@ -246,5 +347,63 @@ mod tests {
             report["next"]["argv"],
             json!(["--project", "/srv/acme", "enable"])
         );
+    }
+
+    #[test]
+    fn hub_hook_repair_selects_only_degraded_hub_agents() {
+        for host in [
+            json!({"agent":"hub","status":"installed"}),
+            json!({"agent":"hub","status":"degraded","definition_status":"installed"}),
+        ] {
+            let report = json!({"project_root":"/srv/acme","enabled":true,"repair_needed":true,
+            "enforcement":"degraded","coverage":{"host_integration":host,"installed_integrations":[
+                {"agent":"claude","managed_by":"hub","status":"degraded"},
+                {"agent":"codex","managed_by":"hub","status":"installed"},
+                {"agent":"opencode","status":"degraded"}
+            ]}});
+            for doctor in [false, true] {
+                let mut report = report.clone();
+                describe(&mut report, doctor);
+                let summary = report["summary"].as_str().unwrap();
+                assert!(
+                    summary.contains("hooks") && summary.contains("claude"),
+                    "{report}"
+                );
+                assert!(
+                    !summary.contains("codex") && !summary.contains("opencode"),
+                    "{report}"
+                );
+                assert_eq!(
+                    report["next"],
+                    json!({"server":"hub","tool":"setup","project":"/srv/acme",
+                    "arguments":{"project":"/srv/acme","agents":["claude"],"servers":["shield"],"repair_hooks":true},
+                    "command":"hub","argv":["--project","/srv/acme","setup","--repair-hooks","--server","shield","--agent","claude"]})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unattributed_hub_degradation_routes_to_inspection_without_guessing_a_repair() {
+        let mut report = json!({"project_root":"/srv/acme","enabled":true,"repair_needed":true,
+            "enforcement":"degraded","coverage":{"host_integration":{
+                "agent":"hub","status":"degraded","definition_status":"installed"}}});
+        describe(&mut report, false);
+        assert!(
+            report["summary"]
+                .as_str()
+                .unwrap()
+                .contains("degraded integration coverage")
+        );
+        assert_eq!(report["next"]["server"], "shield");
+        assert_eq!(report["next"]["tool"], "doctor");
+        describe(&mut report, true);
+        assert!(report["next"].is_null(), "{report}");
+
+        report["coverage"]["host_integration"]["agent_discovery_issues"] = json!(["codex"]);
+        describe(&mut report, true);
+        let summary = report["summary"].as_str().unwrap();
+        assert!(summary.contains("MCP discovery") && summary.contains("codex"));
+        assert!(report["next"].is_null(), "{report}");
     }
 }

@@ -7,6 +7,34 @@ use std::path::Path;
 /// Shield never replaces a file it did not write; only moving it repairs this.
 const UNOWNED: &str =
     "agent prefix rules file is not Shield's; move it aside, then run shield mcp setup";
+pub(super) const CODEX_RULES_IGNORE: &str = ".codex/rules/.gitignore";
+
+/// Install the ignore entry before publishing machine-specific rules. Retain
+/// existing entries and append after any patterns that could re-include it.
+fn home_prefix_ignore(root: &Path) -> Result<Option<files::Change>, Error> {
+    const ENTRY: &str = "/shield.rules";
+    let before = files::read(root, CODEX_RULES_IGNORE)?;
+    let source = before.as_deref().unwrap_or_default();
+    if source
+        .lines()
+        .rev()
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        == Some(ENTRY)
+    {
+        return Ok(None);
+    }
+    let separator = if source.is_empty() || source.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let after = format!("{source}{separator}{ENTRY}\n");
+    Ok(Some(files::Change {
+        path: CODEX_RULES_IGNORE.into(),
+        before,
+        after: Some(after),
+    }))
+}
 
 /// Whether `registration` keeps `agent`'s prefix rules file. Box publishes
 /// Codex's hooks but not this file, so Shield keeps writing it for an agent it
@@ -52,6 +80,12 @@ pub(in crate::review) fn plan_for(
             continue;
         }
         let after = installed.then(|| adapter.prefix_rules(prefixes)).flatten();
+        if after.is_some()
+            && adapter.spec().id == "codex"
+            && prefixes.iter().any(CodexPrefix::has_home_executable)
+        {
+            changes.extend(home_prefix_ignore(root)?);
+        }
         if before != after {
             changes.push(files::Change {
                 path: path.into(),
@@ -138,7 +172,19 @@ pub(in crate::review) fn preview_for(
         if before != after {
             review["prefix_files_changed"] = serde_json::json!(true);
         }
+        let ignore = if after.is_some()
+            && adapter.spec().id == "codex"
+            && prefixes.iter().any(CodexPrefix::has_home_executable)
+        {
+            home_prefix_ignore(root).ok().flatten()
+        } else {
+            None
+        };
+        if ignore.is_some() {
+            review["prefix_files_changed"] = serde_json::json!(true);
+        }
         if let Some(files) = review["files"].as_array_mut() {
+            files.extend(ignore.map(|change| serde_json::json!(change)));
             files.push(serde_json::json!({"path":path,"before":before,"after":after}));
         }
         if after.is_some() {

@@ -712,9 +712,9 @@ must be separate arguments, such as `--output guide.html`; wget also accepts
 and bare content. Shield evaluates the URL with its encoded query included.
 `@file`, `name@file` and `@-` inputs stay outside this fetch model, as do data
 values without `-G` (which send a request body). Uploads, request
-bodies, headers, credentials, cookies, proxies, configuration files (including
-an existing `~/.curlrc`, `~/.wgetrc`, or `~/.netrc` for wget without
-`--no-netrc`) and other options leave the command to
+bodies, headers outside the supported set, credentials, cookies, proxy options
+such as `--proxy` and configuration files (including an existing `~/.curlrc`,
+`~/.wgetrc`, or `~/.netrc` for wget without `--no-netrc`) leave the command to
 your argv rules, as do explicit argv rules for curl or wget. Fetches carry
 `client` (`agent` for WebFetch and Codex opens, `shell` for curl and wget) and,
 for shell clients, `redirects` (`follow` or `none`), so a rule can cover only
@@ -724,7 +724,7 @@ going to stdout, following [curl's output rules](https://curl.se/docs/manpage.ht
 Repeated output options, mixed `--url` and positional URLs, and `--next` remain
 outside this model.
 
-For example:
+This rule allows shell downloads from one HTTPS host.
 
 ```yaml
 - id: docs-downloads
@@ -757,6 +757,11 @@ that follow redirects require another matching rule or approval.
 This includes service names such as `auth.workspace.localhost` on every port.
 Shield's generated localhost suggestion uses this same scope and requires
 `url-subdomains-v1` in the custom document's capabilities.
+
+Curl fetches can use `--noproxy 127.0.0.1` or `--noproxy '*'` with `-q` first
+when every URL uses the literal `127.0.0.1` host and redirects are off. A
+reported proxy environment setting can still require argv review. Fetch and
+output checks also apply. See [curl's proxy bypass option](https://curl.se/docs/manpage.html#--noproxy).
 
 When a modeled fetch needs permission, Shield returns it to the agent before
 execution and directs it to open a reusable domain review with `policy_apply`.
@@ -1060,6 +1065,26 @@ Each prefix must start with the rule's own executable and argument prefix, and
 may add tokens after it. A rule matching `aws logs` can list
 `[aws, logs, tail]` but not `[aws]` or `[aws, s3]`. The rule's executable and
 argument prefix must be literals or a `one_of` of literals.
+
+Use `~/` in both the rule's executable and its Codex prefix for a tool
+installed under each person's home folder.
+
+```yaml
+    conditions:
+      domain: argv
+      executable: ~/.cargo/bin/cargo
+      arguments: {kind: prefix, values: [xtask, install]}
+      cwd: {exact: {root: project, path: packages/cli}}
+    agents:
+      codex:
+        prefixes:
+          - [~/.cargo/bin/cargo, xtask, install]
+```
+
+Shield matches the account's absolute executable path. It also matches shell
+tilde expansion when the shell's home is known and resolves to that path.
+Shield writes both spellings as Codex alternatives and adds a Git ignore entry
+for the generated rules file. Keep the portable spelling in shared policy.
 
 Codex matches the executable and leading arguments across the project. The
 prefix cannot match the working directory or require the argument list to end

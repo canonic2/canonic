@@ -1569,8 +1569,30 @@ fn ripgrep_codebase_searches_allow_descendants_but_protect_direct_reads_and_writ
         ] {
             assert_permitted(&call(root.path(), agent, source), agent);
         }
+        for (source, path) in [
+            ("rg -n -i 'webfetch|docs' .shield src", ".shield"),
+            (
+                "rg Acme .shield/state/state.json",
+                ".shield/state/state.json",
+            ),
+        ] {
+            let reply = call(root.path(), agent, source);
+            assert_eq!(denial_decision(&reply), "deny", "{source}: {reply}");
+            let guidance = reason(&reply);
+            assert!(guidance.contains(&format!("`{path}`")), "{reply}");
+            for expected in [
+                "Shield MCP",
+                "rule_list",
+                "policy_show",
+                "policy_propose",
+                "policy_apply",
+                "user confirmation",
+            ] {
+                assert!(guidance.contains(expected), "{source}: {reply}");
+            }
+            assert!(!guidance.contains("treated as a change"), "{reply}");
+        }
         for source in [
-            "rg Acme .shield/state/state.json",
             "rg --file=.shield/state/state.json Acme src",
             "rg -f.shield/state/state.json src",
             "rg --ignore-file .shield/state/state.json Acme src",

@@ -118,9 +118,27 @@ reports `not-checked` because it does not inspect agent integration files.
 When paused, `enforcement` reports `disabled` even when hooks remain installed;
 `enabled` is false. Protected-file and operator guards remain in place while
 ordinary policy enforcement is paused. Use the MCP `enable` tool or
-`shield enable` to review resuming enforcement. If publication or repair is
-pending, follow the `next` action in Shield's report. Use
-`hub setup --dry-run` to inspect a Hub publication plan or
+`shield enable` to review resuming enforcement.
+
+When Shield finds its Hub definition and no published Shield hooks, run
+`hub setup` in the project without `--agent` or `--server` filters. From
+elsewhere, use `hub --project <project> setup`. In an agent session, call Hub
+`setup` with only `project`. Shield inspects the current hook files, so missing
+hooks alone cannot tell you whether an earlier setup skipped Shield or the hooks
+were later removed.
+
+When Shield names agents whose Hub-managed hooks need repair, follow the report's
+`next` action. It uses `hub --project <project> setup --repair-hooks --server shield`
+with `--agent` for each affected agent. The equivalent Hub `setup` call supplies
+`project`, `agents`, `servers: [shield]`, and `repair_hooks: true`. For a problem
+with Shield's own definition, registered binary, or agent settings, review
+`shield mcp setup --agent hub` in the project.
+
+These checks cover Shield's own hooks and registration. For a Codex approval
+prompt on another MCP server published by Hub, inspect that server's native
+approval settings through Hub.
+
+Use `hub setup --dry-run` to inspect a publication plan or
 `box config sync --server shield --dry-run` for Box.
 If Hub reports that published hooks were removed, review their restoration
 with Hub's returned action or run `hub setup --adopt` in the same project.

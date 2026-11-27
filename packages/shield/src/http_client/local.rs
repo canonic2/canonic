@@ -1,8 +1,8 @@
 //! Closed grammar for requests to explicitly reviewed local development routes.
 
 use super::{
-    Client, Fetch, curl_value_option, header_parts, inspection_write_out, literal_url, positive,
-    set_once,
+    Client, CurlUrls, Fetch, curl_value_option, header_parts, inspection_write_out, literal_host,
+    literal_url, positive, set_once,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,13 +60,13 @@ impl CurlMethod {
 
 #[derive(Default)]
 struct Curl<'a> {
-    urls: Vec<&'a str>,
+    urls: CurlUrls<'a>,
     resolve: BTreeSet<(&'a str, u16)>,
     method: CurlMethod,
     body: Option<&'a str>,
     headers: BTreeSet<String>,
     skips_config: bool,
-    proxy_disabled: bool,
+    noproxy: Option<&'a str>,
     basic_auth: bool,
 }
 
@@ -86,9 +86,12 @@ impl<'a> Curl<'a> {
                 self.basic_auth = true;
                 Some(())
             }
-            "noproxy" if value == "*" => {
-                self.proxy_disabled = true;
+            "noproxy" if value == "*" && self.noproxy != Some("127.0.0.1") => {
+                self.noproxy = Some(value);
                 Some(())
+            }
+            "noproxy" if value == "127.0.0.1" && self.skips_config => {
+                set_once(&mut self.noproxy, value)
             }
             "resolve" => {
                 let (host, port) = value.strip_suffix(":127.0.0.1")?.split_once(':')?;
@@ -131,29 +134,33 @@ impl<'a> Curl<'a> {
             CurlMethod::Head => "HEAD",
             CurlMethod::Explicit(method) => method,
         };
-        if self.urls.is_empty()
-            || self.urls.len() > 64
-            || (method != "POST" && self.body.is_some())
-            || (matches!(method, "POST" | "DELETE") && self.urls.len() != 1)
-            || (matches!(method, "GET" | "HEAD") && self.headers.is_empty() && !self.basic_auth)
+        let read_only = matches!(method, "GET" | "HEAD");
+        let loopback_only = self.noproxy == Some("127.0.0.1");
+        if self.urls.named.is_some() && !read_only {
+            return None;
+        }
+        let urls = self.urls.finish()?;
+        if (method != "POST" && self.body.is_some())
+            || (matches!(method, "POST" | "DELETE") && urls.len() != 1)
+            || (read_only && self.headers.is_empty() && !self.basic_auth)
+            || (loopback_only && !read_only)
         {
             return None;
         }
         let fields = fields(self.body, self.basic_auth, &self.headers)?;
         Some(
-            self.urls
-                .into_iter()
+            urls.into_iter()
                 .map(|url| {
                     let target = local_url(url)?;
                     let mut fields = fields.clone();
                     match literal_host(url)? {
                         "127.0.0.1" => {}
-                        host if Some(host) != target.host_str() => return None,
+                        host if loopback_only || Some(host) != target.host_str() => return None,
                         _ if self.resolve.is_empty() => {
                             fields["hostname_resolution"] = json!(SYSTEM_RESOLUTION);
                         }
                         host if self.skips_config
-                            && self.proxy_disabled
+                            && self.noproxy == Some("*")
                             && self
                                 .resolve
                                 .contains(&(host, target.port_or_known_default()?)) => {}
@@ -161,7 +168,7 @@ impl<'a> Curl<'a> {
                     }
                     Some(Request {
                         transfer: transfer(Client::Curl, url, method, self.skips_config),
-                        proxy_disabled: self.proxy_disabled,
+                        proxy_disabled: self.noproxy.is_some(),
                         fields,
                     })
                 })
@@ -178,7 +185,7 @@ fn curl<'a>(args: &[&'a str]) -> Option<Vec<Option<Request<'a>>>> {
     }
     while let Some(arg) = args.next() {
         if arg == "--" {
-            parsed.urls.extend(args);
+            parsed.urls.positional.extend(args);
             break;
         }
         if let Some(long) = arg.strip_prefix("--") {
@@ -191,6 +198,7 @@ fn curl<'a>(args: &[&'a str]) -> Option<Vec<Option<Request<'a>>>> {
                     None,
                 ) => (),
                 ("head", None) => parsed.method.set_head()?,
+                ("url", None) => set_once(&mut parsed.urls.named, args.next()?)?,
                 _ => parsed.value(flag, attached.or_else(|| args.next())?)?,
             }
         } else if let Some(short) = arg.strip_prefix('-') {
@@ -218,7 +226,7 @@ fn curl<'a>(args: &[&'a str]) -> Option<Vec<Option<Request<'a>>>> {
                 break;
             }
         } else {
-            parsed.urls.push(arg);
+            parsed.urls.positional.push(arg);
         }
     }
     parsed.finish()
@@ -381,11 +389,6 @@ pub(crate) fn local_url(value: &str) -> Option<url::Url> {
 
 pub(crate) fn local_name(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost")
-}
-
-fn literal_host(url: &str) -> Option<&str> {
-    let (_, authority_and_path) = url.split_once("://")?;
-    authority_and_path.split(['/', ':']).next()
 }
 
 fn fields(body: Option<&str>, basic_auth: bool, headers: &BTreeSet<String>) -> Option<Value> {

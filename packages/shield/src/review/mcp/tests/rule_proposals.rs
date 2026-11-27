@@ -504,6 +504,160 @@ fn codex_prefix_proposal_preserves_argument_path_checks_and_review() {
     assert!(snapshot.codex_prefixes()[0].covers("cargo", &["nextest", "run", "-E", "test(smoke)"]));
 }
 
+#[cfg(unix)]
+#[test]
+fn codex_prefix_proposal_materializes_home_relative_executable() {
+    use crate::review::{integrations, project};
+
+    if !crate::test_support::isolated_home(concat!(
+        module_path!(),
+        "::codex_prefix_proposal_materializes_home_relative_executable"
+    )) {
+        return;
+    }
+    let (root, mut context, connection) = fixture();
+    context.agent = Some("codex".into());
+    let home = std::env::home_dir().unwrap();
+    let cargo = home.join(".cargo/bin/cargo");
+    let cargo = cargo.to_str().unwrap();
+    let package = root.path().join("package");
+    std::fs::create_dir(&package).unwrap();
+    let before = project::checkpoint(&context).unwrap();
+    let metadata = project::metadata(&before);
+    let setup = integrations::setup::prepare(
+        root.path(),
+        &metadata,
+        integrations::IntegrationChoice::agent("codex"),
+    )
+    .unwrap()
+    .unwrap();
+    integrations::apply(&context, &metadata, &setup).unwrap();
+    let generated = root.path().join(".codex/rules");
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(generated.join(".gitignore"), "private.rules\n!shield.rules").unwrap();
+
+    let proposed = invoke(
+        &context,
+        &connection,
+        "policy_propose",
+        json!({
+            "change":{"kind":"rule_add","layer":"project","rule":{
+                "id":"rustup-installer","decision":"allow",
+                "conditions":{"domain":"argv","executable":"~/.cargo/bin/cargo",
+                    "cwd":{"exact":{"root":"project","path":"package"}},
+                    "arguments":{"kind":"prefix","values":["xtask","install"]}},
+                "agents":{"codex":{"prefixes":[["~/.cargo/bin/cargo","xtask","install"]]}}
+            }}
+        }),
+    );
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    assert!(!generated.join("shield.rules").exists());
+    let candidate = &proposed["data"]["after_candidate_id"];
+    for (program, args, cwd, environment, expected) in [
+        (cargo, "install", package.as_path(), Value::Null, "allow"),
+        (
+            cargo,
+            "install --tower",
+            package.as_path(),
+            Value::Null,
+            "allow",
+        ),
+        (
+            cargo,
+            "install -- --debug",
+            package.as_path(),
+            Value::Null,
+            "allow",
+        ),
+        (cargo, "install", root.path(), Value::Null, "ask"),
+        (cargo, "build", package.as_path(), Value::Null, "ask"),
+        (
+            "~/.cargo/bin/cargo",
+            "install",
+            package.as_path(),
+            json!({"HOME":home}),
+            "allow",
+        ),
+        (
+            "~/.cargo/bin/cargo",
+            "install",
+            package.as_path(),
+            Value::Null,
+            "ask",
+        ),
+        (
+            "~/.cargo/bin/cargo",
+            "install",
+            package.as_path(),
+            json!({"HOME":"/other"}),
+            "ask",
+        ),
+        (
+            "'~/.cargo/bin/cargo'",
+            "install",
+            package.as_path(),
+            json!({"HOME":home}),
+            "ask",
+        ),
+    ] {
+        let source = format!("{program} xtask {args}");
+        let result = invoke(
+            &context,
+            &connection,
+            "policy_evaluate",
+            json!({
+                "candidate_id":candidate,"context":{"cwd":cwd,"environment":environment},
+                "input":{"kind":"shell","dialect":"bash","source":source,"original_input":{}}
+            }),
+        );
+        assert_eq!(result["data"]["decision"], expected, "{source}: {result}");
+    }
+
+    let applied = application::apply(&context, &connection, &proposed["data"]["apply_arguments"]);
+    assert_eq!(applied["data"]["status"], "applied", "{applied}");
+    let published = std::fs::read_to_string(generated.join("shield.rules")).unwrap();
+    assert!(
+        published.contains(&format!(
+            r#"pattern = [["~/.cargo/bin/cargo", "{cargo}"], "xtask", "install"]"#
+        )),
+        "{published}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(generated.join(".gitignore")).unwrap(),
+        "private.rules\n!shield.rules\n/shield.rules\n"
+    );
+    let git = |arguments: &[&str]| {
+        let output = crate::test_support::git()
+            .current_dir(root.path())
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    git(&["init", "--quiet"]);
+    assert_eq!(
+        git(&["check-ignore", "--", ".codex/rules/shield.rules"]),
+        b".codex/rules/shield.rules\n"
+    );
+    let rules = std::fs::read_to_string(root.path().join(".shield/rules.yml")).unwrap();
+    assert!(
+        rules.contains("~/.cargo/bin/cargo") && !rules.contains(cargo),
+        "{rules}"
+    );
+    let snapshot = crate::runtime::Project::open(root.path())
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert_eq!(
+        snapshot.codex_prefixes()[0].pattern[0],
+        ["~/.cargo/bin/cargo"]
+    );
+    for executable in [cargo, "~/.cargo/bin/cargo"] {
+        assert!(snapshot.codex_prefixes()[0].covers(executable, &["xtask", "install", "--"]));
+    }
+}
+
 fn development_pack() -> String {
     // Option grammars exercise the retained pack parsing used by development
     // packs without copying registry artifacts or relying on a local registry.

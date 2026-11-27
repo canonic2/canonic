@@ -580,7 +580,7 @@ impl Rule {
         if self.conditions["domain"] != "argv" {
             return None;
         }
-        let executable = selectors::exact(&self.conditions["executable"])?;
+        let executable = self.executable()?;
         let arguments = &self.conditions["arguments"];
         if !matches!(arguments["kind"].as_str(), Some("exact" | "prefix" | "any"))
             || arguments.get("leading").is_some()
@@ -608,6 +608,7 @@ impl Rule {
     pub(super) fn executable(&self) -> Option<&str> {
         if self.conditions["domain"] == "argv" {
             selectors::exact(&self.conditions["executable"])
+                .filter(|executable| selectors::home_executable_suffix(executable).is_none())
         } else {
             None
         }

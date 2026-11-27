@@ -108,27 +108,46 @@ pub(crate) fn environment_entry_changes_request(name: &str, nonempty: bool) -> b
         .contains(&name)
 }
 
+#[derive(Default)]
+struct CurlUrls<'a> {
+    positional: Vec<&'a str>,
+    named: Option<&'a str>,
+}
+
+impl<'a> CurlUrls<'a> {
+    fn finish(mut self) -> Option<Vec<&'a str>> {
+        if let Some(url) = self.named {
+            // Mixing --url and positional URLs affects transfer and output order.
+            if !self.positional.is_empty() {
+                return None;
+            }
+            self.positional.push(url);
+        }
+        (1..=64)
+            .contains(&self.positional.len())
+            .then_some(self.positional)
+    }
+}
+
 fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
-    let mut url = None;
-    let mut urls = Vec::new();
+    let mut urls = CurlUrls::default();
     let mut outputs = (None, 0);
     let mut head = false;
     let mut request = None;
     let mut follow = false;
-    let mut skips_config = false;
+    let skips_config = arguments.first() == Some(&"-q");
+    let mut noproxy = false;
     let mut get = false;
     let mut query = Vec::new();
     let mut options = true;
-    let mut position = 0;
+    let mut position = usize::from(skips_config);
     while position < arguments.len() {
         let argument = arguments[position];
         position += 1;
         if !options || argument == "-" || !argument.starts_with('-') {
-            urls.push(argument);
+            urls.positional.push(argument);
         } else if argument == "--" {
             options = false;
-        } else if position == 1 && argument == "-q" {
-            skips_config = true;
         } else if let Some(name) = argument.strip_prefix("--") {
             // curl long options take their value as the next argument.
             match name {
@@ -138,14 +157,16 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
                 "head" => head = true,
                 "get" => get = true,
                 "location" => follow = true,
-                "data-urlencode" => {
-                    query.push(encoded_query(arguments.get(position)?)?);
-                    position += 1;
-                }
                 _ => {
                     let value = *arguments.get(position)?;
                     position += 1;
-                    curl_value(name, value, &mut url, &mut outputs, &mut request)?;
+                    match (name, value) {
+                        ("noproxy", "*" | "127.0.0.1") if skips_config && !noproxy => {
+                            noproxy = true;
+                        }
+                        ("data-urlencode", _) => query.push(encoded_query(value)?),
+                        _ => curl_value(name, value, &mut urls, &mut outputs, &mut request)?,
+                    }
                 }
             }
         } else {
@@ -165,7 +186,7 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
                         } else {
                             attached
                         };
-                        curl_value(name, value, &mut url, &mut outputs, &mut request)?;
+                        curl_value(name, value, &mut urls, &mut outputs, &mut request)?;
                         break;
                     }
                 }
@@ -175,16 +196,18 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
     if !query.is_empty() && !get {
         return None;
     }
-    if let Some(url) = url {
-        // Mixing --url with positional URLs has ordering-sensitive output
-        // assignment; leave that form to argv policy.
-        if !urls.is_empty() {
-            return None;
-        }
-        urls.push(url);
-    }
+    let urls = urls.finish()?;
     let (file, output_count) = outputs;
-    if urls.is_empty() || urls.len() > 64 || output_count > urls.len() {
+    if output_count > urls.len() {
+        return None;
+    }
+    // Proxy bypass is scoped to the complete set of literal loopback URLs.
+    if noproxy
+        && (follow
+            || urls
+                .iter()
+                .any(|url| literal_host(url) != Some("127.0.0.1")))
+    {
         return None;
     }
     let method = match (head, request) {
@@ -268,7 +291,7 @@ fn curl_value_option(flag: char) -> Option<&'static str> {
 fn curl_value<'a>(
     name: &str,
     value: &'a str,
-    url: &mut Option<&'a str>,
+    urls: &mut CurlUrls<'a>,
     outputs: &mut (Option<&'a str>, usize),
     request: &mut Option<&'a str>,
 ) -> Option<()> {
@@ -293,7 +316,7 @@ fn curl_value<'a>(
             *count += 1;
             Some(())
         }
-        "url" => set_once(url, value),
+        "url" => set_once(&mut urls.named, value),
         _ => None,
     }
 }
@@ -472,6 +495,12 @@ fn literal_url(value: &str) -> Option<&str> {
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(value)
+}
+
+/// The host spelling in the submitted URL, before URL parser normalization.
+fn literal_host(value: &str) -> Option<&str> {
+    let (_, authority_and_path) = value.split_once("://")?;
+    authority_and_path.split(['/', ':', '?', '#']).next()
 }
 
 #[cfg(test)]

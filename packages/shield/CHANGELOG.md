@@ -24,8 +24,13 @@
   namespace collision and scope checks.
 - Report paused enforcement as disabled even when hooks are installed, and
   distinguish configured hooks from verified live interception in setup reports.
+- Point agents blocked by `.shield`, protected runtime state or cache guards
+  to Shield MCP tools for inspection and reviewed policy changes.
 - Recognize curl GET and HEAD probes with an `Accept` header or multiple
   stdout or `/dev/null` outputs. Every destination still receives a web check.
+- Apply existing fetch rules to curl `--noproxy 127.0.0.1` and `--noproxy '*'`
+  when `-q` comes first, every URL targets literal `127.0.0.1`, and redirects
+  are disabled.
 - Let a reviewed local HTTP rule opt into hostname resolution for one local
   development endpoint, with method and JSON-RPC selectors for workspace MCP
   diagnostics.

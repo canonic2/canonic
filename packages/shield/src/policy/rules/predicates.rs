@@ -11,7 +11,7 @@ pub(super) fn domain_matches(
     Ok(match input {
         Input::Argv { executable, .. } if c["domain"] == "argv" => {
             c["executable"].get("root").is_some()
-                || selectors::matches(&c["executable"], executable, patterns)?
+                || selectors::executable_matches(&c["executable"], executable, patterns)?
         }
         Input::Shell { dialect, .. } if c["domain"] == "shell" => {
             selectors::matches(&c["dialect"], dialect, patterns)?

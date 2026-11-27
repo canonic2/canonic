@@ -90,17 +90,19 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
             if data["setup_error"].is_string() {
                 return with_guidance("Shield setup needs attention.", data);
             }
-            if data["next"]["server"] == "hub" {
-                return with_guidance("Hub publication pending.", data);
-            }
             let outcome = match data["setup_status"].as_str() {
                 Some("initialized") => "Shield set up for this project.",
+                Some("unchanged") if data["summary"].is_string() => "Shield setup made no changes.",
                 Some("unchanged") => "Shield setup is current.",
                 Some("configured") => "Shield integrations configured.",
                 Some("resumed") => "Previously approved Shield setup finished.",
                 _ => "Shield setup needs attention.",
             };
-            with_guidance(outcome, data)
+            let outcome = data["summary"].as_str().map_or_else(
+                || outcome.to_owned(),
+                |summary| format!("{outcome} {summary}"),
+            );
+            with_guidance(&outcome, data)
         }
         "enable" | "disable" => {
             let outcome = match (name, data["changed"] == false) {
@@ -451,11 +453,37 @@ mod tests {
             summary("enable", None, &enabled),
             "Shield enabled for this project."
         );
-        let hub = json!({"data":{"setup_status":"configured","next":{"server":"hub"},
-            "next_action":"Run Hub setup for this project."},"error":null});
+    }
+
+    #[test]
+    fn setup_message_matches_the_hub_action_for_publication_or_hook_repair() {
+        let root = std::path::Path::new("/srv/acme");
+        let mut status = json!({"enforcement":"defined-for-hub","enabled":true,
+            "coverage":{"host_integration":{"agent":"hub","status":"installed"}}});
+        let receipt = crate::review::setup::receipt(root, status.clone(), "configured");
+        let text = summary("setup", None, &json!({"data":receipt}));
+        assert!(
+            text.starts_with("Shield integrations configured."),
+            "{text}"
+        );
+        assert!(text.contains("found no published Shield hooks"), "{text}");
+        assert!(text.contains("without agent or server filters"), "{text}");
+        assert_eq!(receipt["next"]["arguments"], json!({"project":root}));
+
+        status["enforcement"] = json!("degraded");
+        status["coverage"]["installed_integrations"] =
+            json!([{"agent":"codex","managed_by":"hub","status":"degraded"}]);
+        let receipt = crate::review::setup::receipt(root, status, "unchanged");
+        let text = summary("setup", None, &json!({"data":receipt}));
+        assert!(text.starts_with("Shield setup made no changes."), "{text}");
+        assert!(text.contains("hooks need repair for codex"), "{text}");
+        assert!(
+            text.contains("--repair-hooks") && text.contains("repair_hooks: true"),
+            "{text}"
+        );
         assert_eq!(
-            summary("setup", None, &hub),
-            "Hub publication pending. Run Hub setup for this project."
+            receipt["next"]["arguments"],
+            json!({"project":root,"agents":["codex"],"servers":["shield"],"repair_hooks":true})
         );
     }
 

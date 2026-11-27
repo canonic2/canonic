@@ -493,6 +493,40 @@ fn local_http_requests_require_the_reviewed_method_route_and_rpc_tool() {
 }
 
 #[test]
+fn local_curl_noproxy_requires_a_literal_loopback_read() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let accept = "-H 'Accept: application/json'";
+    for (method, options, host, system_resolution, expected) in [
+        ("GET", accept, "127.0.0.1", false, "allow"),
+        ("POST", "-X POST", "127.0.0.1", false, "ask"),
+        ("POST", "--data-raw '{}'", "127.0.0.1", false, "ask"),
+        ("DELETE", "-X DELETE", "127.0.0.1", false, "ask"),
+        ("GET", accept, "localhost", true, "ask"),
+        (
+            "GET",
+            "--resolve api.localhost:4780:127.0.0.1 -H 'Accept: application/json'",
+            "api.localhost",
+            false,
+            "ask",
+        ),
+    ] {
+        let mut rule = json!({"domain":"web","action":"request","method":method,
+            "url":{"schemes":["http"],"hosts":[host],"ports":[4780],"path":{"exact":"/healthz"}}});
+        if system_resolution {
+            rule["request_fields"] = json!({"/hostname_resolution":{"exact":"system"}});
+        }
+        let engine = http_client_evaluator(&rule, None);
+        for (noproxy, decision) in [("'*'", "allow"), ("127.0.0.1", expected)] {
+            let source =
+                format!("curl -q --noproxy {noproxy} {options} http://{host}:4780/healthz");
+            let result = analyze(&source, Dialect::Posix, cwd, cwd, &engine).unwrap();
+            assert_eq!(result["decision"], decision, "{source}: {result}");
+        }
+    }
+}
+
+#[test]
 fn local_curl_session_probes_use_fetch_policy_and_check_every_host() {
     let root = assert_fs::TempDir::new().unwrap();
     let cwd = root.path().to_str().unwrap();
@@ -769,6 +803,51 @@ fn curl_batches_check_every_host_and_the_output_before_allowing() {
 }
 
 #[test]
+fn curl_noproxy_fetch_requires_literal_loopback_and_existing_permissions() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let fetch = json!({"domain":"web","action":"fetch",
+        "url":{"schemes":["http"],"hosts":["127.0.0.1","localhost","example.com"],
+            "ports":[4780],"path":{"exact":"/healthz"}}});
+    let evaluator = http_client_evaluator(&fetch, None);
+    let loopback = "http://127.0.0.1:4780/healthz";
+    let external = "http://example.com:4780/healthz";
+    let loopback_batch = format!("{loopback} {loopback}");
+    let mixed_batch = format!("{loopback} {external}");
+    for (options, urls, expected) in [
+        ("-q -s", loopback, "allow"),
+        ("-q -s", external, "allow"),
+        ("-q -s --noproxy '127.0.0.1'", loopback, "allow"),
+        ("-q -sI --noproxy '*' --url", loopback, "allow"),
+        ("-q --noproxy '*'", loopback_batch.as_str(), "allow"),
+        (
+            "-q --noproxy 127.0.0.1",
+            "http://127.0.0.1:4780/other",
+            "ask",
+        ),
+        (
+            "-q --noproxy 127.0.0.1 -o ../outside.json",
+            loopback,
+            "deny",
+        ),
+        ("-q --noproxy '*'", external, "ask"),
+        (
+            "-q --noproxy 127.0.0.1",
+            "http://localhost:4780/healthz",
+            "ask",
+        ),
+        ("-q --noproxy '*'", mixed_batch.as_str(), "ask"),
+        ("-q --noproxy '127.0.0.1,example.com'", loopback, "ask"),
+        ("-q -L --noproxy '*'", loopback, "ask"),
+        ("-s --noproxy 127.0.0.1", loopback, "ask"),
+    ] {
+        let source = format!("curl {options} {urls}");
+        let result = analyze(&source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+        assert_eq!(result["decision"], expected, "{source}: {result}");
+    }
+}
+
+#[test]
 fn curl_batches_retain_each_transfers_explicit_web_restrictions() {
     let root = assert_fs::TempDir::new().unwrap();
     let cwd = root.path().to_str().unwrap();
@@ -783,6 +862,8 @@ fn curl_batches_retain_each_transfers_explicit_web_restrictions() {
             "url":{"schemes":["http"],"hosts":["127.0.0.1"],"path":{"exact":"/blocked"}}}}),
         json!({"id":"fetch-allow","decision":"allow","conditions":{"domain":"web","action":"fetch",
             "url":{"schemes":["https"],"hosts":["allowed.example.com"]}}}),
+        json!({"id":"fetch-loopback","decision":"allow","conditions":{"domain":"web","action":"fetch",
+            "url":{"schemes":["http"],"hosts":["127.0.0.1"],"path":{"exact":"/private"}}}}),
     ]).unwrap().to_string();
     let candidate = crate::configuration::Candidate::from_yaml(
         "schema_version: 1\npacks: []\nrules: rules.json\n",
@@ -827,6 +908,21 @@ fn curl_batches_retain_each_transfers_explicit_web_restrictions() {
     ] {
         for (first, second) in [(first, second), (second, first)] {
             let source = format!("curl -q -H 'Accept: application/json' {first} {second}");
+            let result = analyze(&source, Dialect::Bash, cwd, cwd, &engine).unwrap();
+            assert_eq!(result["decision"], expected, "{source}: {result}");
+        }
+    }
+    for noproxy in ["'127.0.0.1'", "'*'"] {
+        for (urls, expected) in [
+            ("http://127.0.0.1/private", "deny"),
+            ("--url http://127.0.0.1/private", "deny"),
+            (
+                "--url http://127.0.0.1/private http://127.0.0.1/allowed",
+                "ask",
+            ),
+        ] {
+            let source =
+                format!("curl -q --noproxy {noproxy} -H 'Accept: application/json' {urls}");
             let result = analyze(&source, Dialect::Bash, cwd, cwd, &engine).unwrap();
             assert_eq!(result["decision"], expected, "{source}: {result}");
         }
@@ -4843,6 +4939,9 @@ fn published_docker_and_baseline_packs_preserve_container_policy() {
                "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["blocked.example.com"]}}}),
         json!({"id":"ask-web","decision":"ask","reason":"Review this origin.",
                "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["review.example.com"]}}}),
+        json!({"id":"allow-local-ready","decision":"allow",
+               "conditions":{"domain":"web","action":"request","method":"GET",
+                   "url":{"schemes":["http"],"hosts":["127.0.0.1"],"ports":[3200],"path":{"exact":"/ready"}}}}),
         json!({"id":"allow-fetch-argv","decision":"allow","reason":"Test typed restrictions on a previously allowed client.",
                "conditions":{"domain":"argv","executable":"curl","arguments":{"kind":"prefix","values":["-q","https://first.example.com"]}}}),
         json!({"id":"require-long-listing","decision":"allow","reason":"Require detailed output for this listing.",
@@ -5001,6 +5100,16 @@ fn assert_published_container_fetches(
         ),
         (
             "docker --context acme exec app curl -q -H 'Accept: application/json' http://localhost:3200/ready",
+            "ask",
+            None,
+        ),
+        (
+            "docker --context acme exec app curl -q --noproxy 127.0.0.1 -H 'Accept: application/json' http://127.0.0.1:3200/ready",
+            "allow",
+            Some("allow-local-ready"),
+        ),
+        (
+            "docker --context acme exec app curl -q -H 'Accept: application/json' http://127.0.0.1:3200/ready",
             "ask",
             None,
         ),

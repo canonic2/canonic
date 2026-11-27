@@ -104,21 +104,19 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
     }
     let coverage = &status["coverage"];
     let hub = coverage["host_integration"]["agent"] == "hub";
-    let hub_hooks = coverage["installed_integrations"]
-        .as_array()
-        .is_some_and(|rows| {
-            rows.iter()
-                .any(|row| row["managed_by"] == "hub" && row["status"] == "installed")
-        });
-    let (next_action, mut next) = if hub
-        && (outcome != "unchanged"
-            || !hub_hooks
-            || coverage["host_integration"]["status"] == "degraded")
-    {
-        (
-            "Publish the Shield definition with Hub setup in this project.",
-            json!({"server":"hub","tool":"setup","arguments":{"project":root},"command":"hub","argv":["--project",root,"setup"]}),
-        )
+    let project = json!(root);
+    let hub_notice = super::project::hub_notice(&status, &project, false).or_else(|| {
+        (hub && outcome != "unchanged").then(|| {
+            super::project::hub_publication(
+                &project,
+                "Shield's Hub definition is ready to publish.",
+            )
+        })
+    });
+    let mut summary = None;
+    let (next_action, mut next) = if let Some((notice, guidance, next)) = hub_notice {
+        summary = Some(notice);
+        (guidance, next)
     } else if coverage["host_integration"]["agent"] == "box" && outcome != "unchanged" {
         (
             "Run Box setup or Box config sync to publish the Shield definition in this project.",
@@ -140,7 +138,11 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
     if next.is_object() {
         next["project"] = json!(root);
     }
-    json!({"setup_status":outcome,"project":root,"project_id":status["project_id"],"policy_revision":status["policy_revision"],"enabled":status["enabled"],"enforcement":status["enforcement"],"cache_location":status["cache_location"],"next_action":next_action,"next":next})
+    let mut receipt = json!({"setup_status":outcome,"project":project,"project_id":status["project_id"],"policy_revision":status["policy_revision"],"enabled":status["enabled"],"enforcement":status["enforcement"],"cache_location":status["cache_location"],"next_action":next_action,"next":next});
+    if let Some(summary) = summary {
+        receipt["summary"] = json!(summary);
+    }
+    receipt
 }
 
 #[cfg(test)]

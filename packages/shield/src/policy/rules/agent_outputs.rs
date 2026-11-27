@@ -3,6 +3,9 @@
 use crate::policy::{Decision, Error, Profile, rules::Rule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::{borrow::Cow, path::Path};
+
+use super::selectors;
 
 /// Most prefixes one rule can declare.
 pub(in crate::policy) const MAX_PREFIXES: usize = 16;
@@ -58,13 +61,44 @@ pub(crate) struct CodexPrefix {
 }
 
 impl CodexPrefix {
+    pub(crate) fn has_home_executable(&self) -> bool {
+        self.pattern
+            .first()
+            .iter()
+            .flat_map(|position| position.iter())
+            .any(|token| selectors::home_executable_suffix(token).is_some())
+    }
+
+    /// Local Codex projection. The policy and compiled plan retain the source
+    /// tokens so a copied project derives its own executable paths.
+    pub(crate) fn materialized_pattern(&self, home: Option<&Path>) -> Cow<'_, [Vec<String>]> {
+        let Some(home) = home.filter(|_| self.has_home_executable()) else {
+            return Cow::Borrowed(&self.pattern);
+        };
+        let mut pattern = self.pattern.clone();
+        for source in &self.pattern[0] {
+            if let Some(suffix) = selectors::home_executable_suffix(source)
+                && let Some(absolute) = selectors::expand_home_executable(suffix, home)
+                && !pattern[0].contains(&absolute)
+            {
+                pattern[0].push(absolute);
+            }
+        }
+        Cow::Owned(pattern)
+    }
+
     /// Whether this pattern covers an argv the way Codex matches it.
     pub(crate) fn covers(&self, executable: &str, arguments: &[&str]) -> bool {
-        let mut argv = std::iter::once(executable).chain(arguments.iter().copied());
-        self.pattern.iter().all(|position| {
-            argv.next()
-                .is_some_and(|token| position.iter().any(|t| t == token))
-        })
+        let Some((executables, tail)) = self.pattern.split_first() else {
+            return false;
+        };
+        executables.iter().any(|token| {
+            token == executable || selectors::executable_literal_matches(token, executable)
+        }) && arguments.len() >= tail.len()
+            && tail
+                .iter()
+                .zip(arguments)
+                .all(|(position, argument)| position.iter().any(|token| token == argument))
     }
 }
 

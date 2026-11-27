@@ -21,7 +21,7 @@ use std::{
 /// The plan format this engine writes and loads. Change it whenever compiled
 /// bytes would decide differently, such as how patterns are prepared, so
 /// plans written before the change are rebuilt instead of loaded.
-pub(crate) const FORMAT: &str = "SHPLAN18";
+pub(crate) const FORMAT: &str = "SHPLAN19";
 const MAGIC: &[u8] = FORMAT.as_bytes();
 const HEADER: usize = 16;
 const ENTRY: usize = 16;
@@ -626,7 +626,7 @@ impl Plan {
         executable: &str,
     ) -> Result<bool, Error> {
         conditions.get("executable").map_or(Ok(true), |selector| {
-            selectors::matches(selector, executable, self)
+            selectors::executable_matches(selector, executable, self)
         })
     }
 
@@ -999,9 +999,7 @@ fn key(rule: &Rule, owner: usize) -> Vec<u8> {
 }
 fn scope_key(rule: &Rule) -> Vec<u8> {
     let c = &rule.conditions;
-    if c["domain"] == "argv"
-        && let Some(executable) = selectors::exact(&c["executable"])
-    {
+    if let Some(executable) = rule.executable() {
         let arguments = &c["arguments"];
         let kind = arguments["kind"].as_str().unwrap_or("any");
         let prefix: Vec<_> =
@@ -1076,20 +1074,21 @@ fn executable_candidate(bytes: &[u8], executable: &str) -> Result<bool, Error> {
     }
     let selector = &row.conditions.executable;
     if let Some(literal) = selector.as_str() {
-        return Ok(literal == executable);
+        return Ok(selectors::executable_literal_matches(literal, executable));
     }
     let Some(fields) = selector.as_object().filter(|fields| fields.len() == 1) else {
         return Ok(true);
     };
     if let Some(literal) = fields.get("exact").and_then(serde_json::Value::as_str) {
-        return Ok(literal == executable);
+        return Ok(selectors::executable_literal_matches(literal, executable));
     }
     if let Some(choices) = fields.get("one_of").and_then(serde_json::Value::as_array)
         && choices.iter().all(serde_json::Value::is_string)
     {
         return Ok(choices
             .iter()
-            .any(|choice| choice.as_str() == Some(executable)));
+            .filter_map(serde_json::Value::as_str)
+            .any(|choice| selectors::executable_literal_matches(choice, executable)));
     }
     Ok(true)
 }

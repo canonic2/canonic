@@ -60,9 +60,11 @@ use `shield init --no-baseline`. An empty policy returns Ask for unmatched reque
 
 ## 2. Load the agent integration
 
-If setup returns a Hub publication action, run `hub setup` in the same project
-and review the agent publication there. Shield supplies the definition and Hub
-publishes it. With a direct agent setup, Shield installs the registrations.
+If setup says Shield's Hub definition is ready or reports missing published
+hooks, run `hub setup` in the same project without `--agent` or `--server`
+filters and review the publication there. In an agent session, call Hub `setup`
+with only the project path. Shield supplies the definition and Hub publishes
+it. With a direct agent setup, Shield installs the registrations.
 Run `shield setup` again to reuse your saved choices and repair the registration.
 Use an explicit selection to add an agent later:
 

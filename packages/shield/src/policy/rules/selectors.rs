@@ -1,7 +1,7 @@
 //! Strict, reusable selectors. Patterns are prepared by the owning policy snapshot.
 use crate::policy::{Error, rules::patterns::Provider};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 pub(crate) fn fields(value: &Value, allowed: &[&str]) -> Result<(), Error> {
     if value
@@ -103,6 +103,57 @@ pub(in crate::policy) fn exact(value: &Value) -> Option<&str> {
     value
         .as_str()
         .or_else(|| value.get("exact").and_then(Value::as_str))
+}
+
+/// The portable suffix of a home-relative executable. Require normal path
+/// components so joining it cannot escape or replace the home directory.
+pub(super) fn home_executable_suffix(token: &str) -> Option<&str> {
+    let suffix = token.strip_prefix("~/")?;
+    (!suffix.contains(['\\', ':'])
+        && !suffix.chars().any(char::is_control)
+        && suffix
+            .split('/')
+            .all(|component| !matches!(component, "" | "." | "..")))
+    .then_some(suffix)
+}
+
+pub(super) fn expand_home_executable(suffix: &str, home: &Path) -> Option<String> {
+    if !home.is_absolute() {
+        return None;
+    }
+    let mut resolved = home.to_path_buf();
+    resolved.extend(suffix.split('/'));
+    let resolved = resolved.into_os_string().into_string().ok()?;
+    (!resolved.chars().any(char::is_control)).then_some(resolved)
+}
+
+pub(in crate::policy) fn executable_literal_matches(literal: &str, value: &str) -> bool {
+    let Some(suffix) = home_executable_suffix(literal) else {
+        return literal == value;
+    };
+    std::env::home_dir()
+        .and_then(|home| expand_home_executable(suffix, &home))
+        .is_some_and(|absolute| absolute == value)
+}
+
+pub(in crate::policy) fn executable_matches(
+    selector: &Value,
+    value: &str,
+    patterns: &dyn Provider,
+) -> Result<bool, Error> {
+    if let Some(literal) = exact(selector) {
+        return Ok(executable_literal_matches(literal, value));
+    }
+    if let Some(items) = selector["one_of"].as_array() {
+        return Ok(items
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|literal| executable_literal_matches(literal, value)));
+    }
+    if let Some(inner) = selector.get("not") {
+        return Ok(!executable_matches(inner, value, patterns)?);
+    }
+    matches(selector, value, patterns)
 }
 
 pub(crate) fn matches(

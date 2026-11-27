@@ -198,6 +198,7 @@ pub(super) fn initialized(value: &Value) -> String {
 /// The receipt of `shield setup`.
 pub(super) fn project_setup(value: &Value) -> String {
     let outcome = match value["setup_status"].as_str() {
+        Some("unchanged") if value["summary"].is_string() => "Shield setup made no changes",
         Some("unchanged") => "Shield setup is current",
         Some("initialized") => "Shield set up",
         Some("resumed") => "Shield setup resumed",
@@ -205,6 +206,9 @@ pub(super) fn project_setup(value: &Value) -> String {
         _ => return configured(value),
     };
     let mut output = format!("{outcome} for {}.\n", label(&value["project"]));
+    if value["summary"].is_string() {
+        let _ = writeln!(output, "{}", label(&value["summary"]));
+    }
     if let Some(next) = value["next_action"]
         .as_str()
         .filter(|text| !text.is_empty())
