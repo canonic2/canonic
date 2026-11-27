@@ -3,12 +3,28 @@ use serde_json::{Value, json};
 
 type Notice = (String, &'static str, Value);
 
-pub(super) fn shield_action(value: &Value, tool: &str, arguments: &Value, argv: &[&str]) -> Value {
-    let project = &value["project_root"];
+pub(in crate::review) fn project_action(
+    project: &Value,
+    server: &str,
+    tool: &str,
+    arguments: &Value,
+    argv: &[&str],
+) -> Value {
     let mut command = vec![json!("--project"), project.clone()];
     command.extend(argv.iter().map(|arg| json!(arg)));
-    json!({"server":"shield","tool":tool,"project":project,"arguments":arguments,
-        "command":"shield","argv":command})
+    json!({"server":server,"tool":tool,"project":project,"arguments":arguments,
+        "command":server,"argv":command})
+}
+
+pub(in crate::review) fn box_config_sync_action(
+    project: &Value,
+    repair_agents: Option<&[&str]>,
+) -> Value {
+    let arguments = match repair_agents {
+        Some(agents) => json!({"project":project,"repair_hooks":true,"agents":agents}),
+        None => json!({"project":project,"servers":["shield"]}),
+    };
+    json!({"server":"box","tool":"config_sync","project":project,"arguments":arguments})
 }
 
 pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
@@ -17,7 +33,8 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
         .as_array()
         .is_some_and(|rows| rows.iter().any(|row| row["status"] == "installed"))
         || coverage["legacy_interceptor"]["status"] == "installed";
-    let action = |tool, argv: &[&str]| shield_action(value, tool, &json!({}), argv);
+    let project = &value["project_root"];
+    let action = |tool, argv: &[&str]| project_action(project, "shield", tool, &json!({}), argv);
     let pending =
         value["pending_setup"].is_object() || crate::review::integrations::setup_pending(coverage);
     let (summary, guidance, next) = if value["policy_files"]["error"].is_string() {
@@ -47,8 +64,9 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
         (
             "Previously approved Shield setup needs attention.".into(),
             "Review the interrupted setup with mcp_setup.",
-            shield_action(
-                value,
+            project_action(
+                project,
+                "shield",
                 "mcp_setup",
                 &json!({"pending":"review"}),
                 &["mcp", "setup", "--pending", "review"],
@@ -123,7 +141,13 @@ fn native_repair_action(value: &Value) -> Value {
     if arguments["repair"] == true {
         argv.push("--repair");
     }
-    shield_action(value, "mcp_setup", &arguments, &argv)
+    project_action(
+        &value["project_root"],
+        "shield",
+        "mcp_setup",
+        &arguments,
+        &argv,
+    )
 }
 
 fn publisher_notice(value: &Value, doctor: bool) -> Option<Notice> {
@@ -137,29 +161,35 @@ fn publisher_notice(value: &Value, doctor: bool) -> Option<Notice> {
         return Some((
             "Box publication pending.".into(),
             "Run Box config sync for this project.",
-            json!({"server":"box","tool":"config_sync","project":project,
-            "arguments":{"project":project,"servers":["shield"]}}),
+            box_config_sync_action(project, None),
         ));
     }
-    let drift = managed_drift(coverage, "box");
-    (host["agent"] == "box" && host["status"] == "installed" && !drift.is_empty()).then(|| {
+    if host["agent"] != "box" || host["status"] != "installed" {
+        return None;
+    }
+    let (_, drift) = managed_hooks(coverage, "box");
+    (!drift.is_empty()).then(|| {
         (
             "Box-published Shield hooks need repair.".into(),
             "Review hook repair through Box config sync.",
-            json!({"server":"box","tool":"config_sync","project":project,
-            "arguments":{"project":project,"repair_hooks":true,"agents":drift}}),
+            box_config_sync_action(project, Some(&drift)),
         )
     })
 }
 
-fn managed_drift<'a>(coverage: &'a Value, manager: &str) -> Vec<&'a str> {
-    coverage["installed_integrations"]
+fn managed_hooks<'a>(coverage: &'a Value, manager: &str) -> (bool, Vec<&'a str>) {
+    let mut hooks = coverage["installed_integrations"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["managed_by"] == manager && row["status"] == "degraded")
+        .filter(|row| row["managed_by"] == manager)
+        .peekable();
+    let hooks_found = hooks.peek().is_some();
+    let degraded_agents = hooks
+        .filter(|row| row["status"] == "degraded")
         .filter_map(|row| row["agent"].as_str())
-        .collect()
+        .collect();
+    (hooks_found, degraded_agents)
 }
 
 pub(in crate::review) fn hub_notice(
@@ -177,8 +207,13 @@ pub(in crate::review) fn hub_notice(
         (
             summary,
             "Review `shield --project <project> mcp setup --agent hub` or call Shield `mcp_setup` with `agents: [hub]`.",
-            json!({"server":"shield","tool":"mcp_setup","project":project,"arguments":{"agents":["hub"]},
-            "command":"shield","argv":["--project",project,"mcp","setup","--agent","hub"]}),
+            project_action(
+                project,
+                "shield",
+                "mcp_setup",
+                &json!({"agents":["hub"]}),
+                &["mcp", "setup", "--agent", "hub"],
+            ),
         )
     };
     if let Some(state @ ("missing" | "changed")) = definition.as_str() {
@@ -203,18 +238,14 @@ pub(in crate::review) fn hub_notice(
             settings_drift.join(", ")
         )));
     }
-    let drift = managed_drift(coverage, "hub");
-    if definition == "installed" && !drift.is_empty() {
-        let mut argv = vec![
-            json!("--project"),
-            project.clone(),
-            json!("setup"),
-            json!("--repair-hooks"),
-            json!("--server"),
-            json!("shield"),
-        ];
-        for agent in &drift {
-            argv.extend([json!("--agent"), json!(agent)]);
+    if definition != "installed" {
+        return None;
+    }
+    let (hooks_found, drift) = managed_hooks(coverage, "hub");
+    if !drift.is_empty() {
+        let mut argv = vec!["setup", "--repair-hooks", "--server", "shield"];
+        for &agent in &drift {
+            argv.extend(["--agent", agent]);
         }
         return Some((
             format!(
@@ -222,12 +253,16 @@ pub(in crate::review) fn hub_notice(
                 drift.join(", ")
             ),
             "Run `hub --project <project> setup --repair-hooks --server shield` with `--agent` for each named agent, or call Hub `setup` with the project, those agents, `servers: [shield]`, and `repair_hooks: true`.",
-            json!({"server":"hub","tool":"setup","project":project,
-            "arguments":{"project":project,"repair_hooks":true,"servers":["shield"],"agents":drift},
-            "command":"hub","argv":argv}),
+            project_action(
+                project,
+                "hub",
+                "setup",
+                &json!({"project":project,"repair_hooks":true,"servers":["shield"],"agents":drift}),
+                &argv,
+            ),
         ));
     }
-    if definition == "installed" && host["status"] == "degraded" {
+    if host["status"] == "degraded" {
         let discovery_issues: Vec<_> = host["agent_discovery_issues"]
             .as_array()
             .into_iter()
@@ -247,16 +282,12 @@ pub(in crate::review) fn hub_notice(
         } else {
             (
                 "Use Shield doctor to inspect the coverage diagnostics.",
-                json!({"server":"shield","tool":"doctor","project":project,"arguments":{},
-                "command":"shield","argv":["--project",project,"doctor"]}),
+                project_action(project, "shield", "doctor", &json!({}), &["doctor"]),
             )
         };
         return Some((summary, guidance, next));
     }
-    let hub_hooks_found = coverage["installed_integrations"]
-        .as_array()
-        .is_some_and(|rows| rows.iter().any(|row| row["managed_by"] == "hub"));
-    (definition == "installed" && !hub_hooks_found && value["repair_needed"] != true).then(|| {
+    (!hooks_found && value["repair_needed"] != true).then(|| {
         hub_publication(
             project,
             "Shield's Hub definition is present. Shield found no published Shield hooks.",
@@ -268,8 +299,13 @@ pub(in crate::review) fn hub_publication(project: &Value, summary: &str) -> Noti
     (
         summary.into(),
         "Run `hub --project <project> setup` without agent or server filters, or call Hub `setup` with only the project.",
-        json!({"server":"hub","tool":"setup","project":project,"arguments":{"project":project},
-        "command":"hub","argv":["--project",project,"setup"]}),
+        project_action(
+            project,
+            "hub",
+            "setup",
+            &json!({"project":project}),
+            &["setup"],
+        ),
     )
 }
 
@@ -346,6 +382,30 @@ mod tests {
         assert_eq!(
             report["next"]["argv"],
             json!(["--project", "/srv/acme", "enable"])
+        );
+    }
+
+    #[test]
+    fn box_publication_and_hook_repair_keep_their_action_arguments() {
+        let mut report = json!({"project_root":"/srv/acme","enabled":true,
+            "enforcement":"defined-for-box","coverage":{"host_integration":{"agent":"box","status":"installed"}}});
+        describe(&mut report, false);
+        assert_eq!(
+            report["next"],
+            json!({"server":"box","tool":"config_sync","project":"/srv/acme",
+            "arguments":{"project":"/srv/acme","servers":["shield"]}})
+        );
+
+        report["enforcement"] = json!("degraded");
+        report["coverage"]["installed_integrations"] = json!([
+            {"agent":"claude","managed_by":"box","status":"degraded"},
+            {"agent":"codex","managed_by":"box","status":"installed"}
+        ]);
+        describe(&mut report, true);
+        assert_eq!(
+            report["next"],
+            json!({"server":"box","tool":"config_sync","project":"/srv/acme",
+            "arguments":{"project":"/srv/acme","repair_hooks":true,"agents":["claude"]}})
         );
     }
 

@@ -552,66 +552,15 @@ fn codex_prefix_proposal_materializes_home_relative_executable() {
     );
     assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
     assert!(!generated.join("shield.rules").exists());
-    let candidate = &proposed["data"]["after_candidate_id"];
-    for (program, args, cwd, environment, expected) in [
-        (cargo, "install", package.as_path(), Value::Null, "allow"),
-        (
-            cargo,
-            "install --tower",
-            package.as_path(),
-            Value::Null,
-            "allow",
-        ),
-        (
-            cargo,
-            "install -- --debug",
-            package.as_path(),
-            Value::Null,
-            "allow",
-        ),
-        (cargo, "install", root.path(), Value::Null, "ask"),
-        (cargo, "build", package.as_path(), Value::Null, "ask"),
-        (
-            "~/.cargo/bin/cargo",
-            "install",
-            package.as_path(),
-            json!({"HOME":home}),
-            "allow",
-        ),
-        (
-            "~/.cargo/bin/cargo",
-            "install",
-            package.as_path(),
-            Value::Null,
-            "ask",
-        ),
-        (
-            "~/.cargo/bin/cargo",
-            "install",
-            package.as_path(),
-            json!({"HOME":"/other"}),
-            "ask",
-        ),
-        (
-            "'~/.cargo/bin/cargo'",
-            "install",
-            package.as_path(),
-            json!({"HOME":home}),
-            "ask",
-        ),
-    ] {
-        let source = format!("{program} xtask {args}");
-        let result = invoke(
-            &context,
-            &connection,
-            "policy_evaluate",
-            json!({
-                "candidate_id":candidate,"context":{"cwd":cwd,"environment":environment},
-                "input":{"kind":"shell","dialect":"bash","source":source,"original_input":{}}
-            }),
-        );
-        assert_eq!(result["data"]["decision"], expected, "{source}: {result}");
-    }
+    assert_home_relative_cargo_previews(
+        &context,
+        &connection,
+        &proposed["data"]["after_candidate_id"],
+        &home,
+        cargo,
+        root.path(),
+        &package,
+    );
 
     let applied = application::apply(&context, &connection, &proposed["data"]["apply_arguments"]);
     assert_eq!(applied["data"]["status"], "applied", "{applied}");
@@ -655,6 +604,59 @@ fn codex_prefix_proposal_materializes_home_relative_executable() {
     );
     for executable in [cargo, "~/.cargo/bin/cargo"] {
         assert!(snapshot.codex_prefixes()[0].covers(executable, &["xtask", "install", "--"]));
+    }
+}
+
+#[cfg(unix)]
+fn assert_home_relative_cargo_previews(
+    context: &Context,
+    connection: &Connection,
+    candidate: &Value,
+    home: &std::path::Path,
+    cargo: &str,
+    root: &std::path::Path,
+    package: &std::path::Path,
+) {
+    for (program, args, cwd, environment, expected) in [
+        (cargo, "install", package, Value::Null, "allow"),
+        (cargo, "install --tower", package, Value::Null, "allow"),
+        (cargo, "install -- --debug", package, Value::Null, "allow"),
+        (cargo, "install", root, Value::Null, "ask"),
+        (cargo, "build", package, Value::Null, "ask"),
+        (
+            "~/.cargo/bin/cargo",
+            "install",
+            package,
+            json!({"HOME":home}),
+            "allow",
+        ),
+        ("~/.cargo/bin/cargo", "install", package, Value::Null, "ask"),
+        (
+            "~/.cargo/bin/cargo",
+            "install",
+            package,
+            json!({"HOME":"/other"}),
+            "ask",
+        ),
+        (
+            "'~/.cargo/bin/cargo'",
+            "install",
+            package,
+            json!({"HOME":home}),
+            "ask",
+        ),
+    ] {
+        let source = format!("{program} xtask {args}");
+        let result = invoke(
+            context,
+            connection,
+            "policy_evaluate",
+            json!({
+                "candidate_id":candidate,"context":{"cwd":cwd,"environment":environment},
+                "input":{"kind":"shell","dialect":"bash","source":source,"original_input":{}}
+            }),
+        );
+        assert_eq!(result["data"]["decision"], expected, "{source}: {result}");
     }
 }
 

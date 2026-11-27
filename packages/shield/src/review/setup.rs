@@ -1,5 +1,5 @@
 //! The project setup defaults shared by the CLI and MCP.
-use super::{Error, integrations};
+use super::{Error, integrations, project};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -103,41 +103,37 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
         return status;
     }
     let coverage = &status["coverage"];
-    let hub = coverage["host_integration"]["agent"] == "hub";
+    let host = &coverage["host_integration"]["agent"];
+    let changed = outcome != "unchanged";
     let project = json!(root);
-    let hub_notice = super::project::hub_notice(&status, &project, false).or_else(|| {
-        (hub && outcome != "unchanged").then(|| {
-            super::project::hub_publication(
-                &project,
-                "Shield's Hub definition is ready to publish.",
-            )
+    let hub_notice = project::hub_notice(&status, &project, false).or_else(|| {
+        (host == "hub" && changed).then(|| {
+            project::hub_publication(&project, "Shield's Hub definition is ready to publish.")
         })
     });
-    let mut summary = None;
-    let (next_action, mut next) = if let Some((notice, guidance, next)) = hub_notice {
-        summary = Some(notice);
-        (guidance, next)
-    } else if coverage["host_integration"]["agent"] == "box" && outcome != "unchanged" {
+    let (summary, next_action, next) = if let Some((summary, guidance, next)) = hub_notice {
+        (Some(summary), guidance, next)
+    } else if host == "box" && changed {
         (
+            None,
             "Run Box setup or Box config sync to publish the Shield definition in this project.",
-            json!({"server":"box","tool":"config_sync","arguments":{"project":root,"servers":["shield"]}}),
+            project::box_config_sync_action(&project, None),
         )
     } else if status["enabled"] == false {
         (
+            None,
             "Shield is paused. Use enable to review resuming enforcement.",
-            json!({"server":"shield","tool":"enable","arguments":{},"command":"shield","argv":["--project",root,"enable"]}),
+            project::project_action(&project, "shield", "enable", &json!({}), &["enable"]),
         )
-    } else if outcome != "unchanged" {
+    } else if changed {
         (
+            None,
             "Reload the affected agents to load Shield, then check Shield doctor.",
-            json!({"server":"shield","tool":"doctor","arguments":{}}),
+            project::project_action(&project, "shield", "doctor", &json!({}), &["doctor"]),
         )
     } else {
-        ("", Value::Null)
+        (None, "", Value::Null)
     };
-    if next.is_object() {
-        next["project"] = json!(root);
-    }
     let mut receipt = json!({"setup_status":outcome,"project":project,"project_id":status["project_id"],"policy_revision":status["policy_revision"],"enabled":status["enabled"],"enforcement":status["enforcement"],"cache_location":status["cache_location"],"next_action":next_action,"next":next});
     if let Some(summary) = summary {
         receipt["summary"] = json!(summary);
@@ -148,6 +144,17 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_native_setup_receipt_includes_project_bound_doctor_command() {
+        let root = Path::new("/srv/acme project");
+        let result = receipt(root, json!({"enabled":true}), "configured");
+        assert_eq!(
+            result["next"],
+            json!({"server":"shield","tool":"doctor","project":root,"arguments":{},
+                "command":"shield","argv":["--project",root,"doctor"]})
+        );
+    }
 
     #[test]
     fn setup_infers_one_detected_agent_and_refuses_ambiguous_or_missing_targets() {

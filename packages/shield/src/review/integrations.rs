@@ -1087,18 +1087,21 @@ fn diagnose_publisher_outputs(
     if registration.definition.is_none() {
         return;
     }
-    let targets = agents::ADAPTERS
+    let mut affected = Vec::new();
+    let mut discovery_issues = Vec::new();
+    for agent in agents::ADAPTERS
         .iter()
         .filter(|adapter| adapter.supports_box_hooks())
         .map(|adapter| adapter.spec().id)
-        .filter(|agent| !registration.agents.contains_key(*agent));
-    let affected: Vec<_> = targets
-        .clone()
-        .filter(|agent| agent_output_drift(root, state, snapshot, registration, agent, connections))
-        .collect();
-    let discovery_issues: Vec<_> = targets
-        .filter(|agent| agent_discovery_issue(connections, agent))
-        .collect();
+        .filter(|agent| !registration.agents.contains_key(*agent))
+    {
+        if agent_output_drift(root, state, snapshot, registration, agent, connections) {
+            affected.push(agent);
+        }
+        if agent_discovery_issue(connections, agent) {
+            discovery_issues.push(agent);
+        }
+    }
     if !affected.is_empty() || !discovery_issues.is_empty() {
         if host.get("definition_status").is_none() {
             host["definition_status"] = host["status"].clone();

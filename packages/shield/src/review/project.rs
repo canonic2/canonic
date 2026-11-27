@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 mod doctor;
 mod outcome;
 pub(super) use doctor::report as doctor;
-pub(super) use outcome::{describe, hub_notice, hub_publication};
+pub(super) use outcome::{
+    box_config_sync_action, describe, hub_notice, hub_publication, project_action,
+};
 
 pub(super) fn metadata(state: &State) -> Value {
     state.operator.clone()
@@ -124,7 +126,13 @@ pub(super) fn restore_packs(
     let mut value = json!({"project_root":root,"fetched":restored.releases,
         "fetch_failures":failures,"policy_files":policy_files(root, &metadata)});
     if value["policy_files"]["error"].is_string() {
-        value["next"] = outcome::shield_action(&value, "doctor", &json!({}), &["doctor"]);
+        value["next"] = project_action(
+            &value["project_root"],
+            "shield",
+            "doctor",
+            &json!({}),
+            &["doctor"],
+        );
         value["next_action"] = json!("Run Shield doctor to inspect the remaining problems.");
     }
     Ok(value)
