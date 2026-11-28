@@ -13,6 +13,7 @@ remain available when you choose to use them directly.
 | Old behavior after installing a new Shield | [Reload the new version](#the-agent-still-uses-the-previous-shield) |
 | A command proceeds despite a recorded Ask | [Codex Ask handling](#a-command-runs-even-though-policy-says-ask) |
 | An unexpected Allow or Deny | [Inspect the request and matching rule](#the-request-was-allowed-or-blocked-unexpectedly) |
+| A hook refusal includes a code | [Hook refusal codes](#use-the-hook-refusal-code) |
 | A read-only GitHub GraphQL query is blocked | [Check versions, scope and query form](#a-read-only-github-graphql-query-is-blocked) |
 | A YAML edit has no effect or requests report invalid policy | [Check the policy files](#i-edited-a-rule-but-behavior-did-not-change) |
 | An old proposal cannot be applied | [Stale proposals](#a-proposal-is-stale) |
@@ -160,17 +161,11 @@ skips, disables, kills, or times out a hook. See
 
 ## The agent still uses the previous Shield
 
-Hooks start the installed `shield` for every request, but the MCP server is one
-process that the agent starts with its session. After installing a new build:
-
-1. In each project, run `shield mcp setup --agent claude` or `shield mcp setup --agent codex` and
-   confirm. Setup records the new executable's digest; until then
-   `shield status` reports that the registered binary changed.
-2. Exit the agent session and start a new one, so the agent launches the new MCP
-   server. Reconnecting the MCP server from the agent (for example `/mcp` in
-   Claude Code) also restarts it. An open session keeps the old server process.
-3. Run `shield doctor` to confirm the integration. The new version compiles
-   the policy files into a new plan on its first request.
+Follow [Update Shield](installation.md#update-shield) and check the version in
+the shell that starts the agent. Hooks launch Shield for each request. The MCP
+server runs for the session, so restart the session or reconnect the server from
+the host. If `shield status` reports a changed installation, review repair for
+the registered agent and follow any publisher action reported by `shield doctor`.
 
 Policy files, proposals, history and approvals stay in place across updates.
 Do not delete `.shield/state/` to recover; only the compiled cache is
@@ -190,6 +185,22 @@ permission or lock failures still produce the warning. Use `shield doctor` and
 is enabled, `history_failed_busy`, `history_failed_io`, `history_failed_invalid`
 and `history_failed_unavailable` distinguish the failure category without storing
 raw operating-system messages.
+
+## Use the hook refusal code
+
+When a native hook includes a code in its message, use it to choose the
+recovery path. In an agent session, use the equivalent `status` or `doctor`
+MCP tool and follow the recovery action it reports.
+
+| Code | What to do |
+| --- | --- |
+| `unsupported-shell` or `unsupported-operation` | Use the host's supported file or tool interface for the task, or ask the operator to perform it. |
+| `runtime-busy` | Retry after the current writer finishes. See [concurrent updates](#shield-says-state-is-briefly-locked). |
+| `policy-changed` | Retry the identical request so Shield evaluates the current policy. |
+| `compiled-cache-unavailable` | Follow the [compiled cache recovery](#the-compiled-policy-cache-cannot-load). |
+| `runtime-unavailable` or `protection-failure` | Run `shield doctor` and follow its recovery instructions. Keep the project's runtime state in place. |
+| `handoff-failed` or `project-changed` | Check `shield status`. Resolve the reported protection problem before retrying. |
+| `policy-deny` | Inspect the [request and matching rule](#the-request-was-allowed-or-blocked-unexpectedly). Review any intended policy change through Shield. |
 
 ## The request was allowed or blocked unexpectedly
 
@@ -229,6 +240,10 @@ Shield does not add a separate credential-read review for those diffs. Output
 files, helper execution, direct settings reads and other Git content commands
 retain their own checks.
 
+Ordinary staging of shared `.shield/` policy files follows the active Git or
+Gate policy. Force staging gets an additional protected-path check because it
+can include ignored runtime files. Keep `.shield/state/` out of the index.
+
 For `rg` searches, a missing file or directory within permitted locations can
 proceed when the request meets the other policy requirements. Shield checks its
 existing parent directories and links, and `rg` reports the missing path. For
@@ -242,6 +257,13 @@ For a blocked search, filesystem access failures, invalid directory components
 and unresolved links have separate messages. Correct the named path or its access
 before retrying. Correcting one operand does not approve other paths or
 unsupported options.
+
+When a direct `docker exec` refusal names the container filesystem, check the
+Docker context and container selector in the request. For `grep`, use one
+reviewed `--context`, no exec options, and a nonrecursive search of explicit
+absolute file paths without pattern files. Use that form only if it preserves
+the intended operation. If Shield offers approval, you can review the exact
+command once in the agent session.
 
 If the message asks for a rewrite, submit the supported literal form it names.
 
@@ -259,17 +281,16 @@ request or an appropriate policy change instead. See
 
 ## A read-only GitHub GraphQL query is blocked
 
-Inspect `shield pack list`, `shield pack show PACK_SELECTOR` and the request's
-`shield history show ENTRY` output. The published GitHub 0.3.0 pack asks for raw
-API access when unscoped; its `cli-scope` precondition rejects API calls when the
-optional `repository` setting is active. Read-only intent does not establish
-permission, and updating the engine alone does not change installed pack rules.
-
-Inspect the rule or precondition named in the recorded decision before proposing
-an appropriate policy change. Adding `-R` does not prove the repository scope of
-a GraphQL query. For custom rules using the implemented `graphql-v1` capability,
-see the [GraphQL reference](rule-reference.md#graphql-requests) for supported
-carriers, selection models and refusal conditions.
+1. Use `shield pack list` and `shield pack show PACK_SELECTOR` to check the
+   installed GitHub pack's version, profile, and `repository` setting.
+2. Open the recorded request with `shield history show ENTRY`. Check the
+   matching rule or failed requirement. When a repository-root rule applies,
+   check every query root for the same listed owner and repository. Shield
+   checks the repository in the query itself.
+3. Compare the request with the [GraphQL reference](rule-reference.md#graphql-requests)
+   for supported inline fields, operation selection, and pagination. If the
+   installed pack lacks the rule you need, review a
+   [pack update](local-registry.md#change-an-installed-pack).
 
 ## A command runs even though policy says Ask
 

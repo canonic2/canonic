@@ -106,16 +106,37 @@ pub(crate) fn failure(explanation: &Value) -> Option<String> {
     )
 }
 
-/// A short recovery step that remains useful when a host shows only its tool
-/// error. Structured evidence retains the operand; raw OS errors are not echoed.
-pub(crate) fn resource_failure(explanation: &Value) -> Option<String> {
-    let check = explanation["requirement_checks"]
+fn unavailable_resource(explanation: &Value) -> Option<&Value> {
+    explanation["requirement_checks"]
         .as_array()?
         .iter()
         .find(|check| {
             check["code"] == "evidence_unavailable" && check["evidence"]["resource"].is_object()
-        })?;
-    let resource = &check["evidence"]["resource"];
+        })
+        .map(|check| &check["evidence"]["resource"])
+}
+
+fn is_container_filesystem(resource: &Value) -> bool {
+    resource["kind"] == "container_filesystem" && resource["code"] == "scope_unverified"
+}
+
+pub(crate) fn container_filesystem_unavailable(explanation: &Value) -> bool {
+    unavailable_resource(explanation).is_some_and(is_container_filesystem)
+}
+
+/// A short recovery step that remains useful when a host shows only its tool
+/// error. Structured evidence retains the operand; raw OS errors are not echoed.
+pub(crate) fn resource_failure(explanation: &Value) -> Option<String> {
+    describe_unavailable_resource(unavailable_resource(explanation)?)
+}
+
+fn describe_unavailable_resource(resource: &Value) -> Option<String> {
+    if is_container_filesystem(resource) {
+        return Some(
+            "The Docker container's filesystem targets could not be verified for this rule. For grep, use one reviewed `--context`, no exec options, and a nonrecursive search with explicit absolute file paths and no pattern files."
+                .into(),
+        );
+    }
     let path = resource["path"].as_str()?;
     if path.is_empty() || path.len() > 512 || path.chars().any(|c| c.is_control() || c == '`') {
         return None;
@@ -235,8 +256,13 @@ pub(crate) fn detail(explanation: &Value) -> Option<String> {
 }
 
 fn detail_from(explanation: &Value, rule_fallback: bool) -> Option<String> {
-    let guidance = explanation["guidance"].as_array().and_then(|v| v.first());
-    let message = resource_failure(explanation)
+    let resource = unavailable_resource(explanation);
+    let guidance = explanation["guidance"]
+        .as_array()
+        .and_then(|v| v.first())
+        .filter(|_| !resource.is_some_and(is_container_filesystem));
+    let message = resource
+        .and_then(describe_unavailable_resource)
         .or_else(|| {
             guidance
                 .and_then(|g| g["message"].as_str())

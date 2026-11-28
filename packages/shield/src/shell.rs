@@ -24,7 +24,7 @@ mod words;
 mod wrappers;
 
 use crate::{
-    configuration::{CandidateEvaluation, Evaluator},
+    configuration::{CandidateEvaluation, ContainerScope, Evaluator},
     policy::{
         Decision, DockerRuntime, Error, Request,
         resolution::normalized::{Context, Input},
@@ -1301,7 +1301,13 @@ impl Analysis<'_> {
 
     fn contextual_evaluation(&self, request: &Request, state: &State) -> Result<Evaluated, Error> {
         if self.trusted_container_script {
-            return self.container_evaluation(request, true);
+            return self.container_evaluation(
+                request,
+                ContainerScope {
+                    runtime: DockerRuntime::Checked,
+                    exec_target: None,
+                },
+            );
         }
         let evaluation = self.contextual_argv(request, state)?;
         // The evaluator matched the command as run from the folder its declared
@@ -1565,12 +1571,12 @@ impl Analysis<'_> {
     fn container_evaluation(
         &self,
         request: &Request,
-        approved_runtime: bool,
+        scope: ContainerScope<'_>,
     ) -> Result<Evaluated, Error> {
         let mut argv =
             self.evaluator
-                .evaluate_foreign_argv(request, self.checkpoint, approved_runtime)?;
-        let stock_review = approved_runtime && argv.stock_fetch_review();
+                .evaluate_foreign_argv(request, self.checkpoint, Some(scope))?;
+        let stock_review = scope.approved() && argv.stock_fetch_review();
         if stock_review && crate::http_client::help(&request.executable, &request.arguments) {
             argv.allow_checked_fallback("checked-docker-client-help", "container-client-help");
             return Ok((argv, None));
@@ -1824,7 +1830,10 @@ impl Analysis<'_> {
                     &launch,
                     depth,
                     (container_program || image_command) && !indirect_program,
-                    runtime,
+                    ContainerScope {
+                        runtime,
+                        exec_target: effects.and_then(|effects| effects.docker_exec_target(nested)),
+                    },
                 )?);
             }
         }
@@ -1838,7 +1847,7 @@ impl Analysis<'_> {
         launch: &State,
         depth: usize,
         direct_container: bool,
-        runtime: DockerRuntime,
+        scope: ContainerScope<'_>,
     ) -> Result<Decision, Error> {
         let Some((executable, arguments)) = nested.argv.split_first() else {
             return Ok(Decision::Allow);
@@ -1849,14 +1858,15 @@ impl Analysis<'_> {
             ..self.context.clone()
         };
         let direct_container = direct_container && !opaque_executable(executable);
-        let approved_runtime = direct_container && runtime != DockerRuntime::Unreviewed;
-        let trusted_exec = nested.kind == "container-exec" && runtime == DockerRuntime::TrustedExec;
+        let approved_runtime = direct_container && scope.approved();
+        let trusted_exec =
+            nested.kind == "container-exec" && scope.runtime == DockerRuntime::TrustedExec;
         let (mut evaluation, policy_request) = if direct_container {
-            self.container_evaluation(&request, approved_runtime)?
+            self.container_evaluation(&request, scope)?
         } else {
             (
                 self.evaluator
-                    .evaluate_foreign_argv(&request, self.checkpoint, false)?,
+                    .evaluate_foreign_argv(&request, self.checkpoint, None)?,
                 None,
             )
         };
@@ -1939,7 +1949,10 @@ impl Analysis<'_> {
                 launch,
                 depth + 1,
                 true,
-                runtime,
+                ContainerScope {
+                    runtime,
+                    exec_target: None,
+                },
             )?));
         }
         let script = self.shell_script(

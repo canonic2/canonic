@@ -40,19 +40,8 @@ cargo xtask install
 This installs `shield` into `~/.local/bin`; add that folder to your `PATH`, or
 pass `--prefix /path/to/prefix` to install somewhere else.
 
-Windows source builds support enrollment,
-setup, Claude Code/Codex hooks, bounded System32 checked execution and protected
-Git for Windows inspection. Windows release tooling targets AMD64 and ARM64.
-Portable build/package commands, installation prerequisites and platform coverage
-are in the development guide. Windows signing and publication remain pending.
-PowerShell and cmd have dedicated bounded literal native grammars, including
-PowerShell sequences/call operators and cmd command chains. Unclassified native
-source and unverified explicit shell overrides are blocked. See
-[development](docs/development.md#native-windows-development).
-
-GNU/Linux compatibility is implemented for x64 and ARM64, including the used
-MCP, Registry and TUI libraries. See [Linux development and packaging](docs/development.md#native-linux-development)
-for build prerequisites, the glibc baseline and platform coverage.
+See [Install and update Shield](docs/installation.md) for Windows source builds,
+GNU/Linux portability, updates, and removal.
 
 ## Quick start
 
@@ -152,7 +141,8 @@ the review shows this setting, and Deny still blocks. In a Hub project,
 `.hub/local/mcp/shield.yml` that pins this binary instead, and `hub setup`
 publishes Shield to each developer's agents. In a Box project, `--agent box`
 writes the same two files under `.box/`, and `box config sync` publishes them.
-See [connecting Claude and Codex](docs/claude-project.md),
+See [supported agents](docs/introduction.md#supported-agents),
+[connecting Claude and Codex](docs/claude-project.md),
 [connecting Gemini and Antigravity](docs/google-agents.md),
 [connecting Copilot CLI](docs/copilot-cli.md),
 [connecting OpenCode V1](docs/opencode.md), and

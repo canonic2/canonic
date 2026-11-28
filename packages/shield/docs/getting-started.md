@@ -5,23 +5,10 @@ request. For an overview of the concepts, read [What is Shield?](introduction.md
 
 ## Before you begin
 
-You need the `shield` command on your path. The terminal steps below require an
-interactive terminal; a connected agent uses the host's confirmation form. If you
-are building from the Canonic checkout, the local installer is:
-
-```sh
-cd packages/shield
-cargo xtask install
-```
-
-The installer puts `shield` in `~/.local/bin`; add that directory to your `PATH`.
-See [development](development.md) for build details. macOS and AMD64 Windows have
-native verification; ARM64 Windows is implemented but unverified. On Windows,
-follow the [portable installation instructions](development.md#portable-windows-packages)
-and read the [command coverage](development.md#supported-windows-commands-and-acceptance).
-On GNU/Linux, use the [Linux build and portable installation instructions](development.md#native-linux-development).
-The Linux binary's glibc requirement is recorded with its build; broader host
-coverage and ARM64 behavior are accepted without extra tests for this stage.
+Follow [Install and update Shield](installation.md) and check `shield --version`.
+The steps below use Claude Code or Codex and an interactive terminal. For other
+agents, see [Supported agents](introduction.md#supported-agents). A connected
+agent can request setup review through its host.
 
 Open a terminal in your project. Default setup downloads a signed baseline
 pack from Shield's main registry, so you need network access.
@@ -133,7 +120,9 @@ rules, and any reported completion. A decision alone does not show that executio
 finished. If history is empty, follow
 [integration troubleshooting](troubleshooting.md#the-agent-does-not-seem-to-use-shield).
 
-## Where to go next
+## Next steps
+
+<a id="where-to-go-next"></a>
 
 Read [policy decisions](policy-decisions.md) to understand the result of a
 request. Then [find a permission pack](local-registry.md#find-and-install-a-pack)

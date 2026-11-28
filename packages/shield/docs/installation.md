@@ -1,0 +1,74 @@
+# Install and update Shield
+
+Build the `shield` CLI, put it on your `PATH`, then set up a project. Shield's
+CLI is distributed as source. The portable archive recipes build local
+candidates for GNU/Linux and Windows.
+
+## macOS and GNU/Linux
+
+Install Rust through [rustup](https://rustup.rs/) and install your platform's
+compiler tools. The checkout selects the pinned Rust toolchain. In a terminal:
+
+```sh
+git clone https://github.com/canonic2/canonic.git
+cd canonic/packages/shield
+cargo xtask install
+```
+
+The installer puts `shield` in `~/.local/bin`. Add that directory to your
+`PATH`, or pass `--prefix /path/to/prefix` and add the chosen prefix's `bin`
+directory. Run `shield --version` to check that the command is available.
+
+To build and check a portable Linux archive, follow
+[Linux development and packaging](development.md#native-linux-development).
+The GNU/Linux targets are x64 and ARM64. The portable release checks startup
+on Ubuntu 22.04 and caps its glibc symbol requirements at 2.35. See
+[Linux compatibility](development.md#linux-installation-and-compatibility)
+for the archive metadata and checked-execution requirements.
+
+## Windows
+
+Build a portable `shield.exe` using the pinned MSVC Rust toolchain and Visual
+Studio C++ build tools. Follow the
+[Windows build instructions](development.md#native-windows-development) and
+[portable package instructions](development.md#portable-windows-packages).
+Extract the archive to a stable folder you own and add that folder to `PATH`.
+Run `shield --version` from a new terminal.
+
+AMD64 has native verification for the CLI and the Claude Code and Codex
+integrations. The ARM64 build and packaging paths are implemented. Native ARM64
+acceptance remains pending. See
+[Windows coverage](development.md#supported-windows-commands-and-acceptance)
+for the verified commands and host boundaries.
+
+## Set up a project
+
+Once `shield --version` works, follow
+[Your first Shield project](getting-started.md). For integration choices and
+host-specific approval behavior, see [Supported agents](introduction.md#supported-agents).
+
+## Update Shield
+
+1. Close the agent sessions that use this installation. For a source install,
+   build and install the desired revision with the same command and prefix.
+   For a portable build, replace the executable at its installed path.
+2. Check `shield --version`. In each enrolled project, run `shield status` and
+   `shield doctor`. If either reports a changed executable or registration,
+   review `shield setup` to refresh the saved integration. For a managed
+   integration, follow the reported publisher action before restarting the agent.
+3. Restart the agent and inspect `shield history list` after a supported request
+   to check that the hook ran. An existing MCP session keeps the server process
+   it already started.
+
+Keep the project's `.shield/` directory across updates. See
+[upgrade and recovery](troubleshooting.md#the-agent-still-uses-the-previous-shield)
+if the host still uses the previous build.
+
+## Remove Shield
+
+In each project, run `shield mcp setup --remove`, select the owned integrations,
+and review the changes. A Hub or Box installation also needs the host to remove
+its published entries. Follow
+[managed integration removal](claude-project.md#set-up-through-hub-or-box).
+Once the agents stop using Shield, remove the installed executable or portable
+folder. Keep `.shield/` if you want to retain the project's policy and history.

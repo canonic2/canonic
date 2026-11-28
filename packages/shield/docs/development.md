@@ -39,6 +39,8 @@ fixture. It reads pack files and previews policy decisions without running Docke
 
 ```sh
 SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_preserve_container_policy
+SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_scope_grep_to_the_container
+SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only baseline_interface_address_candidate_preserves_container_grep
 ```
 
 The `find -exec` policy fixture checks traversal and child decisions against
@@ -104,13 +106,9 @@ These are workspace candidates without source-revision attestation.
 ### Linux installation and compatibility
 
 Extract the archive, then copy its `shield` executable to a stable folder on PATH,
-for example `~/.local/bin/shield`, with mode 755. Check `shield --version` and
-follow [Your first Shield project](getting-started.md). Close Shield and connected
-agents before replacing the executable. Updates at the same installed path
-keep existing registrations; moving the executable requires setting up the
-registered agents again with `shield mcp setup --agent <agent>`. To remove an
-installation, run `shield mcp remove` for each connected agent in each project, then delete the
-executable. Preserve project `.shield` folders to retain policy and history.
+for example `~/.local/bin/shield`, with mode 755. Follow
+[Install and update Shield](installation.md) for verification, project setup,
+updates, and removal.
 
 The portable GNU/Linux release uses Ubuntu 22.04 and caps its glibc requirements
 at 2.35. `BUILD.json` records the observed target toolchain and ELF requirements.
@@ -119,11 +117,33 @@ requires a supported glibc 1.1 loader cache, readable kernel procfs, protected
 system images and the exact commands in [native execution](native-run.md#supported-contract).
 Musl-only hosts are outside this GNU build target.
 
-Linux compatibility completion is owner-accepted for this stage with focused
-x64 checks and other behavior assumed from the shared Unix implementation.
-Full package suites, live Claude/Codex sessions, additional distributions and
-ARM64 build/runtime acceptance are not claimed. Signing and publication remain
-separate distribution work; these scripts perform neither.
+### Linux release signing
+
+Install Cosign 3.1.3 or newer. Set `CANONIC_LINUX_SIGNING_KEY` to the signing
+key reference and `CANONIC_LINUX_SIGNING_PUBLIC_KEY` to the trusted public PEM
+path. From the repository root, check the configuration before a signed release:
+
+```sh
+python3 -B packages/shield/scripts/linux_signing.py check
+```
+
+Add `--sign` to the release command to write a `.sigstore.json` bundle alongside
+the archive. Verify the archive with its bundle and the trusted public PEM:
+
+```sh
+python3 -B packages/shield/scripts/linux_signing.py verify <archive.tar.gz>
+```
+
+The signer skips the transparency log. The `verify` helper already passes
+`--insecure-ignore-tlog=true`. Supply that flag if you use `cosign verify-blob`
+directly.
+
+To run the signing tests with temporary local keys, replace `/path/to/cosign`
+with the executable path and run from `packages/shield/scripts/`:
+
+```sh
+env CANONIC_TEST_COSIGN=/path/to/cosign python3 -B -m unittest test_linux_signing
+```
 
 ## Native Windows development
 
@@ -215,14 +235,8 @@ The scripts do not sign or publish anything. Sign before packaging and compute
 checksums after signing. ARM64 build/package execution has not been verified;
 its implementation is accepted for this stage without native runtime acceptance.
 
-To install a portable package, extract it into a stable folder you own and add
-that folder to PATH. Check `shield --version`, then follow
-[Your first Shield project](getting-started.md). Before an update, close Shield
-and connected agents, replace the executable at the same installed path,
-and restart the agent. After moving the installation, set up its registered
-agents again with `shield mcp setup --agent <agent>`. To remove it, run
-`shield mcp remove` for each connected agent in each project, then delete the
-installation folder. Preserve project `.shield` folders to keep policy/history.
+See [Windows installation](installation.md#windows) to install the archive,
+verify the command, and manage later updates or removal.
 
 ### Supported Windows commands and acceptance
 

@@ -5021,6 +5021,109 @@ fn published_docker_and_baseline_packs_preserve_container_policy() {
     }
 }
 
+#[test]
+#[ignore = "requires the published artifacts in SHIELD_DOCKER_TEST_REGISTRY"]
+fn published_docker_and_baseline_packs_scope_grep_to_the_container() {
+    let registry = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    assert_docker_grep_fixture(&registry, &registry, "0.21.1");
+}
+
+#[test]
+#[ignore = "requires the registry checkout containing the Baseline 0.21.2 candidate"]
+fn baseline_interface_address_candidate_preserves_container_grep() {
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    assert_docker_grep_fixture(&public, &public.join(".."), "0.21.2");
+}
+
+fn assert_docker_grep_fixture(
+    public: &std::path::Path,
+    baseline_root: &std::path::Path,
+    version: &str,
+) {
+    use crate::{configuration::Candidate, policy::Scope};
+    let packs = [
+        baseline_root.join(format!("packs/canonic/baseline/{version}/pack.yml")),
+        public.join("packs/canonic/docker/0.2.0/pack.yml"),
+    ]
+    .map(|path| std::fs::read_to_string(path).unwrap());
+    let project = assert_fs::TempDir::new().unwrap();
+    let project_path = project.path().canonicalize().unwrap();
+    let cwd = project_path.to_str().unwrap();
+    let candidate = Candidate::from_yaml(&format!(
+        "schema_version: 1
+packs:
+  - id: canonic/baseline
+    version: {version}
+    profile: recommended
+    path: baseline.yml
+    registry_identity: main
+  - id: canonic/docker
+    version: 0.2.0
+    profile: recommended
+    path: docker.yml
+    registry_identity: main
+    variables:
+      docker_contexts: [acme]
+",
+    ))
+    .unwrap();
+    let evaluator = Evaluator::new(vec![(
+        Scope::Project,
+        candidate.capture(&packs, None).unwrap(),
+    )])
+    .unwrap();
+    let cases = [
+        (
+            "docker --context=acme container exec app /usr/bin/grep -e CapEff /proc/1/status",
+            "allow",
+        ),
+        (
+            "docker --context other exec app grep CapEff /proc/1/status",
+            "deny",
+        ),
+        (
+            "docker --context acme exec app grep -R CapEff /proc",
+            "deny",
+        ),
+        (
+            "docker --context acme exec app grep -f /proc/patterns /proc/1/status",
+            "deny",
+        ),
+        ("docker --context acme exec app grep CapEff status", "deny"),
+        (
+            "docker --context acme exec --env LC_ALL=C app grep CapEff /proc/1/status",
+            "deny",
+        ),
+        ("grep CapEff /proc/1/status", "deny"),
+    ]
+    .map(|(source, decision)| (source, decision, Some("read-grep")));
+    assert_container_rule_decisions(&evaluator, cwd, &format!("{version} / 0.2.0"), &cases);
+
+    let source = "docker --context acme exec app grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/1/status";
+    let result = analyze(source, Dialect::Posix, cwd, cwd, &evaluator).unwrap();
+    assert_eq!(result["decision"], "allow", "{source}");
+    let grep = result["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["request"]["executable"] == "grep")
+        .unwrap();
+    assert_eq!(grep["decision"], "allow", "{grep}");
+    let matches = grep["evaluation"]["evaluation"]["matches"]
+        .as_array()
+        .unwrap();
+    assert!(matches.iter().filter(|matched| matched["rule_id"] == "read-grep" && matched["applied"] == true)
+        .any(|matched| matched["requirement_checks"].as_array().unwrap().iter().any(|check| {
+            check["predicate_path"] == "/requirements/targets"
+                && check["status"] == "met"
+                && check["evidence"] == json!({"namespace":"container", "docker_context":"acme", "container_selector":"app"})
+        })), "{grep}");
+}
+
 fn assert_published_container_cases(evaluator: &Evaluator, cwd: &str, version: &str) {
     for payload in [
         "python3 -c 'print(1)'",

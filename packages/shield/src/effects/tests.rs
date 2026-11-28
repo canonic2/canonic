@@ -146,6 +146,55 @@ fn option_values_and_namespaces_cannot_be_reinterpreted_as_host_commands() {
     assert_eq!(terminal.nested[0].argv, ["acme", "write"]);
 }
 
+#[test]
+fn docker_exec_target_keeps_context_and_exec_option_boundaries() {
+    for (prefix, context, plain_exec) in [
+        (&["--context", "acme", "exec"][..], Some("acme"), true),
+        (&["--context=acme", "exec"][..], Some("acme"), true),
+        (
+            &["--context", "acme", "container", "exec"][..],
+            Some("acme"),
+            true,
+        ),
+        (
+            &["--context=acme", "container", "exec"][..],
+            Some("acme"),
+            true,
+        ),
+        (
+            &["--context", "acme", "--context=other", "exec"][..],
+            None,
+            false,
+        ),
+        (
+            &["--context=acme", "-H", "unix:///acme.sock", "exec"][..],
+            Some("acme"),
+            false,
+        ),
+        (
+            &["--context=acme", "exec", "-u", "root"][..],
+            Some("acme"),
+            false,
+        ),
+        (&["--context=acme", "exec", "--"][..], Some("acme"), false),
+        (&["-c", "acme", "exec"][..], None, false),
+        (&["-c=acme", "exec"][..], None, false),
+        (&["exec"][..], None, false),
+    ] {
+        let args = [prefix, &["app", "grep", "pattern", "/acme/input"]].concat();
+        let hints = classify(&request("docker", &args)).unwrap();
+        let [nested] = hints.nested.as_slice() else {
+            panic!("expected one exec request: {args:?}");
+        };
+        let target = hints.docker_exec_target(nested).unwrap();
+        assert_eq!(
+            (target.context, target.container, target.plain_exec),
+            (context, "app", plain_exec),
+            "{args:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn fixed_owned_git_fixture_confirms_config_arity_and_shell_alias_code() {

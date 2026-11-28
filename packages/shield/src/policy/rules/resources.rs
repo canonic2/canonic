@@ -1,6 +1,9 @@
 //! Explicit resource evidence boundary; unavailable facts never prove containment.
-use crate::policy::{Error, rules::patterns::Provider};
-use serde_json::Value;
+use crate::{
+    effects::DockerExecTarget,
+    policy::{Error, rules::patterns::Provider},
+};
+use serde_json::{Value, json};
 
 pub(crate) trait Resources {
     /// Check an MCP path in the declared server coordinate system. A caller
@@ -88,12 +91,48 @@ pub(crate) trait Resources {
 pub(in crate::policy) struct Unavailable;
 impl Resources for Unavailable {}
 
-/// A parsed read in an approved container namespace. Used only for reviewed
-/// stock reader rules. No host path or executable identity is established.
-pub(in crate::policy) struct ContainerRead;
-impl Resources for ContainerRead {
+type ContainerRuleAuthorization<'a> = &'a dyn Fn(&str, &str) -> bool;
+
+/// Evidence about container reads. Only reviewed stock reader rules may use
+/// the modeled read; other rules retain an unavailable filesystem scope.
+pub(crate) struct ContainerRead<'a> {
+    pub(crate) target: Option<DockerExecTarget<'a>>,
+    pub(crate) authorizes_rule: Option<ContainerRuleAuthorization<'a>>,
+}
+
+impl ContainerRead<'_> {
+    pub(crate) fn authorizes(&self, source: &str, rule: &str) -> bool {
+        self.authorizes_rule
+            .is_some_and(|authorizes| authorizes(source, rule))
+    }
+}
+
+impl Resources for ContainerRead<'_> {
     fn predicate_evidence(&self, key: &str) -> Option<Value> {
-        (key == "targets").then(|| serde_json::json!({"namespace": "container"}))
+        if key != "targets" {
+            return None;
+        }
+        let mut evidence = json!({"namespace": "container"});
+        if let Some(target) = self.target {
+            for (key, value) in [
+                ("docker_context", target.context),
+                ("container_selector", Some(target.container)),
+            ] {
+                if let Some(value) = value.filter(|value| {
+                    value.len() <= 128
+                        && value
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/".contains(&byte))
+                }) {
+                    evidence[key] = json!(value);
+                }
+            }
+        }
+        if self.authorizes_rule.is_none() {
+            evidence["resource"] =
+                json!({"kind": "container_filesystem", "code": "scope_unverified"});
+        }
+        Some(evidence)
     }
 
     fn predicate(
@@ -102,10 +141,13 @@ impl Resources for ContainerRead {
         predicate: &Value,
         _patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
-        Ok((key != "targets" || predicate["action"] != "read").then_some("evidence_unavailable"))
+        Ok(
+            (self.authorizes_rule.is_none() || key != "targets" || predicate["action"] != "read")
+                .then_some("evidence_unavailable"),
+        )
     }
 
     fn coverage(&self, _predicates: &[&Value]) -> bool {
-        true
+        self.authorizes_rule.is_some()
     }
 }

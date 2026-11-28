@@ -1,78 +1,78 @@
 # Shield documentation
 
 Shield checks coding-agent requests against your project's permission rules.
-
-Start with [What is Shield?](introduction.md), then set up
-[your first project](getting-started.md).
-
-For an existing project, choose a task below or go to
-[troubleshooting](troubleshooting.md).
+Use it to review changes to policy, authorize requests, and inspect the rules
+that produced a decision.
 
 ## Get started
 
-- [What is Shield?](introduction.md): why you would use it, its main concepts,
-  and the boundary between policy and agent enforcement.
-- [Your first project](getting-started.md): initialize policy, connect an agent,
-  and check the installation.
-- [Understand policy decisions](policy-decisions.md): Allow, Ask, Deny, profiles,
-  and the difference between a decision and what the host does next.
-- [Use the terminal](operator-experience.md): picker controls, reviews, JSON
-  output, and a command overview.
+- [Your first Shield project](getting-started.md) walks you through setup,
+  connecting an agent, and inspecting a request.
+- [Install and update Shield](installation.md) covers source and portable
+  installation, updates, and removal.
+- [What is Shield?](introduction.md) explains project policy, agent enforcement,
+  and what Shield checks.
+- [Understand policy decisions](policy-decisions.md) explains Allow, Ask and
+  Deny, profiles, and how the host handles a decision.
+- [Shield in the terminal](operator-experience.md) covers reviews, controls,
+  and JSON output.
 
 ## Work with your project
 
-- [Policy files and settings](policy-files.md): what the `.shield/` files hold,
-  how changes take effect, and every setting key.
-- [Manage policy, approvals, and history](project-review.md): review changes,
-  manage protected files, add access paths, and inspect requests.
-- [Approve a batch for one conversation](session-grants.md): reuse a bounded,
-  temporary approval while keeping project policy unchanged.
-- [Find and manage permission packs](local-registry.md): search, inspect, install,
-  configure, update, and remove packs; register your own sources.
-- [Check GitHub GraphQL permissions](local-registry.md#github-graphql-reads):
-  distinguish engine analysis support from installed pack permissions.
-- [Connect Claude and Codex](claude-project.md): load hooks and MCP directly or
-  through Hub or Box, understand request coverage, and check the limits of native
-  interception.
-- [Connect Gemini and Antigravity](google-agents.md): set up native integrations,
-  understand confirmation and session access, and check verification limits.
-- [Connect Copilot CLI](copilot-cli.md): install its native hooks and understand
-  prompt-mode Ask, timeout behavior and request coverage.
-- [Connect OpenCode V1](opencode.md): install its owned plugin and understand
-  standing Ask fallback, V1/V2 boundaries and loading requirements.
-- [Configure project MCP servers](mcp-connections.md): bind connections and pack
-  permissions, review host projections, and keep local stdio settings private.
-- [Troubleshoot Shield](troubleshooting.md): investigate unexpected decisions,
-  missing integrations, invalid policy files, and recovery errors.
+- [Policy files and settings](policy-files.md) describes the `.shield/` files,
+  supported settings, and when changes take effect.
+- [Project policy, approvals and history](project-review.md) shows how to
+  review changes, manage access paths, and inspect requests.
+- [Approve a batch for one conversation](session-grants.md) explains how to
+  reuse a bounded temporary approval.
+- [Registry sources and packs](local-registry.md) covers finding, inspecting,
+  installing, and updating permission packs. See
+  [GitHub GraphQL reads](local-registry.md#github-graphql-reads) for pack requirements.
 
-## Write and look up rules
+## Write rules
 
-- [Write your first rule](policy-rules.md): start with one exact command, then
-  learn argument matching, path restrictions, web rules, and reusable pack rules.
-- [Rule reference](rule-reference.md): look up document fields, rule fields,
+<a id="write-and-look-up-rules"></a>
+
+- [Writing policy rules](policy-rules.md) starts with one exact command and
+  covers arguments, paths, web rules, and reusable pack rules.
+- [Validating permission packs](pack-validation.md) shows how to test expected
+  decisions without running the commands.
+
+## Connect agents
+
+<a id="use-shield-from-an-agent"></a>
+
+- [Connect Claude Code and Codex](claude-project.md) covers setup, request
+  coverage, and native interception.
+- [Connect Gemini CLI and Antigravity CLI](google-agents.md) covers setup,
+  confirmation, and session access.
+- [Connect Copilot CLI](copilot-cli.md) covers native hooks, prompt-mode Ask,
+  timeouts, and request coverage.
+- [Connect OpenCode V1](opencode.md) covers plugin setup, standing Ask, and
+  loading requirements.
+- [Configure project MCP servers](mcp-connections.md) covers connection bindings,
+  pack permissions, and local stdio settings.
+- [Use Shield from an agent (MCP)](project-mcp.md) covers inspecting policy,
+  reading guides, and proposing changes for review.
+
+## Integrate Shield
+
+- [Claude Agent SDK read-only integration](claude-read-only.md) covers the
+  text-read consumer and one-time approvals.
+- [Bounded native execution](native-run.md) covers checked macOS, GNU/Linux and
+  Windows launches and process cleanup.
+- [Embedded enforcement handoff](enforcement-handoff.md) describes the
+  transport contract for a host application.
+
+## Reference
+
+<a id="recovery-and-development-details"></a>
+
+- [Rule reference](rule-reference.md) lists document fields, rule fields,
   selectors, and required capabilities.
-- [Validate permission packs](pack-validation.md): check artifacts and test
-  expected decisions without executing the commands.
-
-## Use Shield from an agent
-
-- [Project MCP](project-mcp.md): inspect policy, read these guides, propose a
-  change, request approval, and evaluate diagnostic requests.
-
-## Integrate with Shield
-
-For developers embedding Shield in a host application:
-
-- [Claude SDK integration](claude-read-only.md): integrate the restricted
-  text-read consumer and its one-time approval flow.
-- [Native execution](native-run.md): use the separate bounded macOS runner for
-  checked launches and owned process cleanup.
-- [Enforcement handoff](enforcement-handoff.md): understand the transport contract
-  when embedding enforcement in a trusted host.
-
-## Recovery and development details
-
-- [Compiled policy cache](compiled-cache.md): locate the disposable cache of
-  compiled policy files or choose another folder for it.
-- [Developing Shield](development.md): build the CLI, find source ownership,
-  choose engineering checks, and collect diagnostics.
+- [Troubleshoot Shield](troubleshooting.md) helps diagnose unexpected decisions,
+  missing integrations, invalid policy, and recovery errors.
+- [Compiled policy cache](compiled-cache.md) explains where the cache lives and
+  how to choose another location.
+- [Developing Shield](development.md) covers build, verification, and diagnostics
+  for contributors to the public source.

@@ -128,17 +128,22 @@ registry operations remain available. No automatic background refresh runs.
 
 ## GitHub GraphQL reads
 
-GraphQL analysis and permission are separate. The engine implements `graphql-v1`
-for custom rules and packs that declare it. The published GitHub 0.3.0 pack does
-not use that capability: unscoped raw API calls require review, and setting its
-optional `repository` boundary excludes raw API calls. Updating the binary alone
-does not add query permissions to the installed pack.
+Shield uses `graphql-v1` to analyze supported inline `gh api graphql` calls.
+The installed pack's version, profile, settings and rules govern permission.
+Use `shield pack list` to find the installed selection and
+`shield pack show PACK_SELECTOR` to inspect it.
 
-Use `shield pack list` and `shield pack show PACK_SELECTOR` to inspect the
-installed version, profile, settings and rules. Review available permission
-changes through [the pack update workflow](#change-an-installed-pack). For
-authoring custom GraphQL rules, see the [GraphQL reference](rule-reference.md#graphql-requests);
-to investigate a refusal, see [troubleshooting](troubleshooting.md#a-read-only-github-graphql-query-is-blocked).
+Compatible GitHub packs can allow supported inline reads. With the pack's
+`repository` setting configured, the repository-root query rules require
+every root to name the same listed owner and repository. Send a separate query
+for each repository. Matching roots can return related data through nested
+selections, including data about other repositories. Mutations use their own
+rules.
+
+Use [the pack update workflow](#change-an-installed-pack) to review changes to
+an installed selection. The [GraphQL reference](rule-reference.md#graphql-requests)
+explains the formats Shield can analyze. For a blocked query, see
+[troubleshooting](troubleshooting.md#a-read-only-github-graphql-query-is-blocked).
 
 ## Register a source
 

@@ -1819,6 +1819,73 @@ fn a_retry_with_changed_execution_options_needs_its_own_approval() {
 }
 
 #[test]
+fn docker_exec_with_unavailable_filesystem_evidence_offers_exact_approval() {
+    let folder = assert_fs::TempDir::new().unwrap();
+    let rules = crate::policy::rules::document(&[json!({"id":"read-grep","decision":"allow",
+               "conditions":{"domain":"argv","executable":"grep"},
+               "requirements":{"arguments":{"kind":"any"},
+                               "targets":{"action":"read","all":{"within":{"root":"read"}}}},
+               "on_unmet":{"decision":"deny","message":"Search approved paths.",
+                           "alternatives":["grep PATTERN FILE"]}})])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let context = review::mcp::initialize_fixture(folder.path(), &bundle);
+    let root = Path::new(&context.project_root);
+
+    let command =
+        "docker --context acme exec app grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/1/status";
+    let with_exec_option = command.replace("exec app", "exec -u root app");
+    let unregistered = shell(root, "codex", &with_exec_option);
+    assert_eq!(
+        unregistered["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    assert!(offered_id(&unregistered).is_none(), "{unregistered}");
+    assert!(
+        agent_context(&unregistered).contains("no exact approval is offered, ask the user"),
+        "{unregistered}"
+    );
+
+    enroll(root);
+    let refused = shell(root, "codex", command);
+    assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(
+        reason(&refused).contains("Docker container's filesystem targets"),
+        "{refused}"
+    );
+    let agent = agent_context(&refused);
+    assert!(
+        agent.starts_with("Shield: blocked.")
+            && agent.contains("Docker container's filesystem targets")
+            && agent.contains("one reviewed `--context`, no exec options")
+            && agent.contains("explicit absolute file paths"),
+        "{refused}"
+    );
+    assert!(
+        !agent.contains("Search approved paths") && !agent.contains("history_show"),
+        "{refused}"
+    );
+    let id = offered_id(&refused).expect("the refusal offers exact approval");
+    assert_eq!(
+        request_approve(root, "codex", &id, true)["data"]["status"],
+        "approved"
+    );
+    let changed = shell(root, "codex", &command.replace("exec app", "exec other"));
+    assert_eq!(changed["hookSpecificOutput"]["permissionDecision"], "deny");
+    let retried = shell(root, "codex", command);
+    assert!(
+        agent_context(&retried).contains("allowed once"),
+        "{retried}"
+    );
+}
+
+#[test]
 fn a_policy_deny_names_its_rule_and_recovers_once() {
     let (_root, context) = policy_fixture();
     let root = Path::new(&context.project_root);

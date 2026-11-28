@@ -2,8 +2,8 @@
 
 Shield checks coding-agent requests against permissions you set for a project.
 You can allow a test command, ask before a deployment, or deny changes to agent
-settings. Its integrations check supported Claude Code and Codex tool calls,
-and its history shows which rules decided them.
+settings. Its integrations check supported tool calls, and its history shows
+which rules decided them.
 
 ## When would I use it?
 
@@ -61,10 +61,28 @@ Shield checks submitted requests. It cannot observe every effect of a running
 command or replace your agent's sandbox. A host that skips, disables, or times
 out a hook can bypass its checks.
 
-After setup, restart and trust the agent so it loads the hooks. The
-[integration guide](claude-project.md) covers supported requests and loading.
-The [SDK adapter and macOS runner](README.md#integrate-with-shield) are separate
-integration options.
+After setup, restart and trust the agent so it loads the hooks. Use
+`shield doctor` to check registration and `shield history list` after a
+supported tool call to check observed activity.
+
+## Supported agents
+
+The agent host controls how it handles Ask. Choose the guide for your host for
+the intercepted tools, platform verification, and setup and approval steps.
+
+| Agent | Handling of Ask |
+| --- | --- |
+| [Claude Code](claude-project.md#load-the-hooks) | Claude can present its own tool approval prompt. |
+| [Codex](claude-project.md#codex-approval-handling) | New setups default to Allow for valid Asks. Review the saved fallback in setup. |
+| [Gemini CLI and Antigravity CLI](google-agents.md) | Ordinary tool approval uses the host's native prompt. Policy changes use a separate confirmation flow when supported by the client. |
+| [Copilot CLI](copilot-cli.md) | Prompt mode refuses Ask when it cannot show a prompt. |
+| [OpenCode V1](opencode.md) | The plugin uses a standing Ask decision, Deny by default. |
+
+Projects that publish integrations through Hub or Box can use
+[managed setup](claude-project.md#set-up-through-hub-or-box). Hosts that embed
+Shield directly can use the [SDK adapter](claude-read-only.md),
+[bounded native execution](native-run.md), or the
+[Rust handoff API](enforcement-handoff.md).
 
 ## Start with one project
 

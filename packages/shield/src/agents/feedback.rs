@@ -553,7 +553,8 @@ fn policy_denial(
     receipt: &Value,
     operation: &Value,
 ) -> Option<Reply> {
-    let guidance = &receipt["diagnostics"]["guidance"][0];
+    let diagnostics = &receipt["diagnostics"];
+    let guidance = &diagnostics["guidance"][0];
     let entry = receipt["history"]["request_id"].as_str();
     if receipt["code"] == "policy-deny"
         && let Some(value) = rewrite(receipt)
@@ -562,10 +563,10 @@ fn policy_denial(
     }
     let mut value = raw_deny(receipt["code"].as_str()?);
     if receipt["code"] == "policy-deny"
-        && let Some(detail) = receipt["diagnostics"]["message"].as_str()
+        && let Some(detail) = diagnostics["message"].as_str()
     {
         // An unmet requirement is fixed in the request, not by a new rule.
-        let checks = receipt["diagnostics"]["requirement_checks"]
+        let checks = diagnostics["requirement_checks"]
             .as_array()
             .map_or_default(Vec::as_slice);
         let unmet = checks.iter().any(|check| check["status"] != "met");
@@ -595,8 +596,13 @@ fn policy_denial(
                     .as_str()
                     .map_or_else(String::new, |message| format!("{message} "))
             ),
+            (None, _) if crate::agent_message::container_filesystem_unavailable(diagnostics) => {
+                format!(
+                    "Shield: blocked. {detail} If a rewrite would change the intended operation and no exact approval is offered, ask the user."
+                )
+            }
             (None, _) if unavailable => {
-                let detail = crate::agent_message::resource_failure(&receipt["diagnostics"])
+                let detail = crate::agent_message::resource_failure(diagnostics)
                     .unwrap_or_else(|| "Shield could not complete a required verification.".into());
                 let inspect = entry.map_or_else(
                     || "Inspect the failed requirement in the recorded evaluation".into(),
@@ -615,7 +621,7 @@ fn policy_denial(
                     .iter()
                     .any(|check| check["code"] == "location_outside") =>
             {
-                let rule = crate::agent_message::denial_detail(&receipt["diagnostics"])
+                let rule = crate::agent_message::denial_detail(diagnostics)
                     .unwrap_or_else(|| "Inspect the matching rule before retrying.".into());
                 format!(
                     "Shield: an affected path does not meet the matching rule's location requirement. {rule}"
@@ -626,7 +632,7 @@ fn policy_denial(
             }
             (None, _) => format!(
                 "Shield: denied. {detail} {} {PROPOSE}",
-                crate::agent_message::denial_detail(&receipt["diagnostics"]).unwrap_or_default()
+                crate::agent_message::denial_detail(diagnostics).unwrap_or_default()
             ),
         };
     }

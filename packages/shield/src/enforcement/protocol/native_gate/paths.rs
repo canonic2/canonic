@@ -350,7 +350,7 @@ fn output_recorded(
 
 /// Protect explicit auxiliary reads, including attached pattern-file values.
 fn grep_protection(arguments: &[String], cwd: &Path, guard: Guard<'_>) -> Finding {
-    let parsed = crate::location::grep_parse(arguments, cwd);
+    let parsed = crate::location::grep_parse(arguments, Some(cwd));
     strictest(
         parsed
             .reads

@@ -1710,12 +1710,12 @@ fn collect_pack_matches(
         let read;
         let facts = if rule.id.starts_with("read-")
             && !pack.origins.contains_key(&rule.id)
-            && facts
+            && let Some(locations) = facts
                 .container_read
-                .is_some_and(|approved| approved(pack.id()))
+                .filter(|read| read.authorizes(pack.id(), &rule.id))
         {
             read = rules::Facts {
-                locations: Some(&rules::resources::ContainerRead),
+                locations: Some(locations),
                 ..*facts
             };
             &read

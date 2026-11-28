@@ -5,10 +5,7 @@ use std::{fs, path::Path};
 
 /// Recognize the portable reader forms whose parsers need no host observations.
 pub(crate) fn container_read(executable: &str, arguments: &[String]) -> bool {
-    let leaf = executable
-        .strip_prefix("/bin/")
-        .or_else(|| executable.strip_prefix("/usr/bin/"))
-        .unwrap_or(executable);
+    let leaf = system_leaf(executable);
     match leaf {
         "ls" | "cat" | "head" | "tail" | "wc" => {
             let (operands, complete) = read_operands(leaf, arguments);
@@ -16,6 +13,66 @@ pub(crate) fn container_read(executable: &str, arguments: &[String]) -> bool {
         }
         "find" => find_syntax(arguments.iter().map(String::as_str)).listing,
         _ => false,
+    }
+}
+
+/// The bare name, or the name under `/bin/` or `/usr/bin/`.
+fn system_leaf(executable: &str) -> &str {
+    executable
+        .strip_prefix("/bin/")
+        .or_else(|| executable.strip_prefix("/usr/bin/"))
+        .unwrap_or(executable)
+}
+
+/// A bounded Docker grep read with no working-directory or host observations.
+pub(crate) fn container_grep_read(executable: &str, arguments: &[String]) -> bool {
+    if system_leaf(executable) != "grep" {
+        return false;
+    }
+    let request = grep_parse(arguments, None);
+    let paths = request.paths();
+    request.complete
+        && !request.recursive
+        && request.reads.is_empty()
+        && !paths.is_empty()
+        && paths.iter().all(|path| path.starts_with('/'))
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn container_grep_requires_explicit_nonrecursive_file_operands() {
+    for (executable, args, expected) in [
+        ("grep", &["pattern", "/acme/input"][..], true),
+        (
+            "/usr/bin/grep",
+            &["-E", "-e", "pattern", "/one", "/two"][..],
+            true,
+        ),
+        ("grep", &["-d", "skip", "pattern", "/acme/input"][..], true),
+        ("grep", &["-r", "pattern", "/acme/input"][..], false),
+        (
+            "grep",
+            &["-d", "recurse", "pattern", "/acme/input"][..],
+            false,
+        ),
+        (
+            "grep",
+            &["--directories=recurse", "pattern", "/acme/input"][..],
+            false,
+        ),
+        ("grep", &["pattern", "/acme/input", "relative"][..], false),
+        ("grep", &["pattern", "/acme/input", "-"][..], false),
+        ("grep", &["pattern", "/acme/input", "-n"][..], false),
+        ("grep", &["-f", "/acme/patterns", "/acme/input"][..], false),
+        ("grep", &["pattern"][..], false),
+        ("/acme/grep", &["pattern", "/acme/input"][..], false),
+    ] {
+        let arguments: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(
+            container_grep_read(executable, &arguments),
+            expected,
+            "{executable} {args:?}"
+        );
     }
 }
 
@@ -374,15 +431,21 @@ fn grep_short(argument: &str) -> (bool, bool, Option<(char, &str)>) {
 
 /// A grep request parsed as GNU and BSD grep parse it.
 pub(crate) struct GrepRequest<'a> {
-    pub(crate) operands: Vec<&'a str>,
+    operands: Vec<&'a str>,
     /// Pattern and exclusion files read besides the searched paths.
     pub(crate) reads: Vec<&'a str>,
-    pub(crate) recursive: bool,
-    pub(crate) pattern_given: bool,
-    pub(crate) complete: bool,
+    recursive: bool,
+    pattern_given: bool,
+    complete: bool,
 }
 
 impl<'a> GrepRequest<'a> {
+    fn paths(&self) -> &[&'a str] {
+        self.operands
+            .get(usize::from(!self.pattern_given)..)
+            .unwrap_or_default()
+    }
+
     /// Records what a valued option changes; other values shape output only.
     fn valued(&mut self, name: &str, value: Option<&'a str>) {
         match (name, value) {
@@ -404,7 +467,7 @@ impl<'a> GrepRequest<'a> {
     }
 }
 
-pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: &Path) -> GrepRequest<'a> {
+pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> GrepRequest<'a> {
     let listed = |list: &str, word: &str| list.split_whitespace().any(|item| item == word);
     let mut request = GrepRequest {
         operands: Vec::new(),
@@ -421,7 +484,8 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: &Path) -> GrepRequest
             continue;
         }
         let late = !request.operands.is_empty();
-        request.complete &= !late || cwd.join(argument).symlink_metadata().is_err();
+        request.complete &=
+            !late || cwd.is_some_and(|cwd| cwd.join(argument).symlink_metadata().is_err());
         if argument == "--" {
             options = false;
         } else if let Some(long) = argument.strip_prefix("--") {
@@ -489,18 +553,19 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: &Path) -> GrepRequest
 // POSIXLY_CORRECT makes them operands: a later option naming an existing path,
 // or taking its value from the next word, stays unmodeled.
 fn grep_argv(arguments: &[String], cwd: &Path) -> Targets {
-    let GrepRequest {
-        operands,
-        reads,
-        recursive,
-        pattern_given,
-        mut complete,
-    } = grep_parse(arguments, cwd);
-    let mut paths: Vec<&str> = operands
-        .into_iter()
-        .skip(usize::from(!pattern_given))
+    let request = grep_parse(arguments, Some(cwd));
+    let mut paths: Vec<&str> = request
+        .paths()
+        .iter()
+        .copied()
         .filter(|operand| *operand != "-")
         .collect();
+    let GrepRequest {
+        reads,
+        recursive,
+        mut complete,
+        ..
+    } = request;
     if recursive && paths.is_empty() {
         paths.push(".");
     }

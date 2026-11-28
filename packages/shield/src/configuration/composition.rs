@@ -10,10 +10,17 @@ pub(super) const CONTAINER_BASELINES: [&str; 2] = [
     "d87872dff6ceab06a2c08b947c141a028b9aa7e34fecce5a64ad30d1935aec64", // 0.17.0
 ];
 
-pub(super) const FIND_EXEC_BASELINES: [&str; 3] = [
+const BASELINE_0_21_1: &str = "2eaa65c7b911fc224c548079014be51a1598a346ea3cd045c926f8cb308538d1";
+// The registry release suite verifies this candidate with the selected Shield binary.
+const BASELINE_0_21_2: &str = "21b7740720a64555d9b964afaf0c38faedaaac5688538b4890798b15480e593b";
+
+pub(super) const CONTAINER_GREP_BASELINES: [&str; 2] = [BASELINE_0_21_1, BASELINE_0_21_2];
+
+pub(super) const FIND_EXEC_BASELINES: [&str; 4] = [
     "d7c07a902abc67d5474ebcb9ffbb81ae4fede1214b9931b82b4b78f0c2c867e7", // 0.20.0
     "4d16327eef075b060f26907914c9ed670643ec250d7ebfaabcf33407ece146d0", // 0.21.0
-    "2eaa65c7b911fc224c548079014be51a1598a346ea3cd045c926f8cb308538d1", // 0.21.1
+    BASELINE_0_21_1,
+    BASELINE_0_21_2,
 ];
 
 #[cfg(test)]

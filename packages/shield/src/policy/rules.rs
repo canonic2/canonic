@@ -854,7 +854,7 @@ pub(crate) struct Facts<'a> {
     pub(crate) known_cwd: bool,
     pub(crate) known_arguments: bool,
     pub(crate) locations: Option<&'a dyn super::resources::Resources>,
-    pub(crate) container_read: Option<&'a dyn Fn(&str) -> bool>,
+    pub(crate) container_read: Option<&'a resources::ContainerRead<'a>>,
     pub(crate) effects: Option<&'a crate::effects::Hints>,
 }
 
