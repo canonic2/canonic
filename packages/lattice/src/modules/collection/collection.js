@@ -5,7 +5,7 @@
  * values). Pure: it uses no DOM or Node API. Importing it has no effects.
  */
 
-import { fallback, isThenable } from '../../report.js';
+import { deliverError, fallback, isThenable } from '../../report.js';
 import { synchronousResult } from './synchronous-result.js';
 
 /**
@@ -550,9 +550,7 @@ export function createCollection(entries, options = {}) {
   // that changed several stores arrays.
   /** @type {number[]} */
   const queuedVersions = [];
-  /** @type {boolean[]} */
-  const queuedKeys = [];
-  /** @type {KeysChange[]} */
+  /** @type {(KeysChange | null)[]} */
   const queuedChanges = [];
   /** @type {(Incarnation | Incarnation[] | null)[]} */
   const queuedItems = [];
@@ -577,8 +575,6 @@ export function createCollection(entries, options = {}) {
   const inserted = [];
   /** @type {Incarnation[]} */
   const removed = [];
-  /** @type {readonly string[]} */
-  let baseKeys = NONE;
 
   /** @type {CollectionView<ItemRecord>} */
   const view = Object.freeze({
@@ -599,20 +595,6 @@ export function createCollection(entries, options = {}) {
       return items.size;
     },
   });
-
-  /**
-   * Passes a delivery error to `report`, and anything `report` throws to the
-   * fallback, so nothing escapes into the delivery loop.
-   * @param {unknown} error The error from a subscription.
-   * @returns {void}
-   */
-  function deliverError(error) {
-    try {
-      report(error);
-    } catch (failure) {
-      fallback(failure);
-    }
-  }
 
   /**
    * Rejects a write made while a patch is being resolved.
@@ -706,7 +688,7 @@ export function createCollection(entries, options = {}) {
       run(value, subscription.last);
       if (subscription.active) subscription.last = value;
     } catch (error) {
-      deliverError(error);
+      deliverError(report, error);
     }
   }
 
@@ -772,9 +754,8 @@ export function createCollection(entries, options = {}) {
     try {
       for (let at = 0; at < queued; at++) {
         const commitVersion = /** @type {number} */ (queuedVersions[at]);
-        const keysChanged = queuedKeys[at] === true;
-        if (keysChanged) {
-          const change = /** @type {KeysChange} */ (queuedChanges[at]);
+        const change = queuedChanges[at];
+        if (change) {
           for (let index = 0; index < membership.length; index++) {
             const subscription = /** @type {Subscription} */ (membership[index]);
             if (!subscription.active || subscription.version >= commitVersion) continue;
@@ -787,7 +768,7 @@ export function createCollection(entries, options = {}) {
               run(value, /** @type {readonly string[]} */ (subscription.last), change);
               if (subscription.active) subscription.last = value;
             } catch (error) {
-              deliverError(error);
+              deliverError(report, error);
             }
           }
         }
@@ -824,6 +805,7 @@ export function createCollection(entries, options = {}) {
             if (aggregateValues && resultAt !== -1) {
               if (aggregateValues[resultAt + 2] !== null)
                 deliverError(
+                  report,
                   /** @type {{ caught: unknown }} */ (aggregateValues[resultAt + 2]).caught,
                 );
               else {
@@ -843,19 +825,19 @@ export function createCollection(entries, options = {}) {
                   run(value, subscription.last);
                   if (subscription.active) subscription.last = value;
                 } catch (error) {
-                  deliverError(error);
+                  deliverError(report, error);
                 }
               }
             }
             continue;
           }
-          if (!keysChanged && !touches(subscription.fields, at)) continue;
+          if (!change && !touches(subscription.fields, at)) continue;
           evaluate(subscription, view);
         }
       }
     } finally {
       for (let at = 0; at < queued; at++) {
-        queuedChanges[at] = NO_CHANGE;
+        queuedChanges[at] = null;
         queuedItems[at] = null;
         queuedBefore[at] = null;
         queuedAfter[at] = null;
@@ -870,23 +852,20 @@ export function createCollection(entries, options = {}) {
 
   /**
    * Queues a commit and delivers it unless a delivery is already running.
-   * @param {boolean} keysChanged Whether membership or order changed.
-   * @param {KeysChange} change The inserted and removed keys.
+   * @param {KeysChange | null} change Membership metadata, or null if keys are unchanged.
    * @param {Incarnation | Incarnation[] | null} changed The changed items.
    * @param {ItemRecord | ItemRecord[] | null} before Their records before the commit.
    * @param {ItemRecord | ItemRecord[] | null} after Their records after it.
    * @param {MembershipOperands | null} [membershipOperands] Committed old/new membership pairs.
    * @returns {void}
    */
-  function commit(keysChanged, change, changed, before, after, membershipOperands = null) {
-    version++;
-    queuedVersions[queued] = version;
-    queuedKeys[queued] = keysChanged;
-    queuedChanges[queued] = change;
-    queuedItems[queued] = changed;
-    queuedBefore[queued] = before;
-    queuedAfter[queued] = after;
-    queued++;
+  function commit(change, changed, before, after, membershipOperands = null) {
+    const at = queued++;
+    queuedVersions[at] = ++version;
+    queuedChanges[at] = change;
+    queuedItems[at] = changed;
+    queuedBefore[at] = before;
+    queuedAfter[at] = after;
     if (aggregateCount > 0) {
       // Abort inside a projection must not splice the wide array while another
       // aggregate is still awaiting maintenance. Drain owns the deferred unlink.
@@ -894,15 +873,15 @@ export function createCollection(entries, options = {}) {
       delivering = true;
       let values;
       try {
-        values = maintainAggregates(changed, before, after, membershipOperands);
+        values = maintainAggregates(at, membershipOperands);
       } finally {
         delivering = wasDelivering;
       }
       if (values !== null) {
-        if (queuedAggregate === null && queued === 1) queuedAggregate = [values];
+        if (queuedAggregate === null && at === 0) queuedAggregate = [values];
         else {
           queuedAggregate ??= [];
-          queuedAggregate[queued - 1] = values;
+          queuedAggregate[at] = values;
         }
       }
     }
@@ -968,7 +947,7 @@ export function createCollection(entries, options = {}) {
       }
       return;
     }
-    commit(false, NO_CHANGE, item, previous, item.record);
+    commit(null, item, previous, item.record);
   }
 
   /**
@@ -1009,7 +988,6 @@ export function createCollection(entries, options = {}) {
     }
     if (depth === 0)
       commit(
-        true,
         { inserted: insertedKeys, removed: removedKeys },
         null,
         null,
@@ -1043,7 +1021,6 @@ export function createCollection(entries, options = {}) {
       return;
     }
     commit(
-      true,
       { inserted: [key], removed: NONE },
       null,
       null,
@@ -1067,7 +1044,6 @@ export function createCollection(entries, options = {}) {
     }
     end(item);
     commit(
-      true,
       { inserted: NONE, removed: [key] },
       null,
       null,
@@ -1097,7 +1073,7 @@ export function createCollection(entries, options = {}) {
       log.push(KEYS, previous, undefined);
       return;
     }
-    commit(true, NO_CHANGE, null, null, null);
+    commit(NO_CHANGE, null, null, null);
   }
 
   /**
@@ -1111,17 +1087,16 @@ export function createCollection(entries, options = {}) {
     inserted.length = 0;
     removed.length = 0;
     log.length = 0;
-    baseKeys = NONE;
   }
 
   /**
    * Builds and queues the outermost batch's commit: ends the removed items,
    * then reports membership, order and the items whose final records differ
    * from their records before the batch.
+   * @param {readonly string[]} baseKeys The key order at the start of the batch.
    * @returns {void}
    */
-  function commitBatch() {
-    const base = baseKeys;
+  function commitBatch(baseKeys) {
     /** @type {MembershipOperands | null} */
     const aggregateMembership =
       aggregateCount > 0 && (inserted.length > 0 || removed.length > 0) ? [] : null;
@@ -1162,22 +1137,22 @@ export function createCollection(entries, options = {}) {
       after.push(item.record);
     }
     resetBatch();
-    const membershipChanged = insertedKeys.length > 0 || removedKeys.length > 0;
-    if (!membershipChanged && sameKeys(base, keys)) keys = base;
-    const keysChanged = membershipChanged || keys !== base;
-    if (!keysChanged && changed.length === 0) return;
-    const change = membershipChanged ? { inserted: insertedKeys, removed: removedKeys } : NO_CHANGE;
-    if (changed.length === 0) commit(keysChanged, change, null, null, null, aggregateMembership);
-    else if (changed.length === 1) {
+    let change = null;
+    if (insertedKeys.length > 0 || removedKeys.length > 0) {
+      change = { inserted: insertedKeys, removed: removedKeys };
+    } else if (sameKeys(baseKeys, keys)) keys = baseKeys;
+    else change = NO_CHANGE;
+    if (changed.length === 0) {
+      if (change !== null) commit(change, null, null, null, aggregateMembership);
+    } else if (changed.length === 1) {
       commit(
-        keysChanged,
         change,
         /** @type {Incarnation} */ (changed[0]),
         /** @type {ItemRecord} */ (before[0]),
         /** @type {ItemRecord} */ (after[0]),
         aggregateMembership,
       );
-    } else commit(keysChanged, change, changed, before, after, aggregateMembership);
+    } else commit(change, changed, before, after, aggregateMembership);
   }
 
   /** @type {Collection<ItemRecord>['batch']} */
@@ -1185,10 +1160,8 @@ export function createCollection(entries, options = {}) {
     guard();
     const mark = log.length;
     const outermost = depth === 0;
-    if (outermost) {
-      baseKeys = keys;
-      batchId++;
-    }
+    const baseKeys = outermost ? keys : NONE;
+    if (outermost) batchId++;
     depth++;
     let failed = true;
     try {
@@ -1209,7 +1182,7 @@ export function createCollection(entries, options = {}) {
     } finally {
       if (outermost && failed) resetBatch();
     }
-    if (outermost) commitBatch();
+    if (outermost) commitBatch(baseKeys);
   }
 
   /**
@@ -1420,36 +1393,21 @@ export function createCollection(entries, options = {}) {
 
   /**
    * Maintains affected aggregates before user delivery can queue a later commit.
-   * @param {Incarnation | Incarnation[] | null} changed Surviving changed items.
-   * @param {ItemRecord | ItemRecord[] | null} before Their pre-commit records.
-   * @param {ItemRecord | ItemRecord[] | null} after Their committed records.
+   * @param {number} slot The queued commit with surviving changed items and their records.
    * @param {MembershipOperands | null} membershipOperands Removed/inserted records.
    * @returns {AggregateValues | null} Results and errors, or no affected watcher.
    */
-  function maintainAggregates(changed, before, after, membershipOperands) {
+  function maintainAggregates(slot, membershipOperands) {
+    const changed = queuedItems[slot];
+    const before = queuedBefore[slot];
+    const after = queuedAfter[slot];
+    const many = Array.isArray(changed);
     /** @type {AggregateValues | null} */
     let values = null;
     for (const subscription of wide) {
       if (!subscription.aggregate || !subscription.active || subscription.version >= version)
         continue;
-      const many = Array.isArray(changed);
-      let relevant = membershipOperands !== null && membershipOperands.length > 0;
-      if (!relevant && changed !== null && subscription.fields.length > 0) {
-        if (!many)
-          relevant = changedIn(
-            subscription.fields,
-            /** @type {ItemRecord} */ (after),
-            /** @type {ItemRecord} */ (before),
-          );
-        else
-          for (let at = 0; at < changed.length && !relevant; at++)
-            relevant = changedIn(
-              subscription.fields,
-              /** @type {ItemRecord} */ (/** @type {ItemRecord[]} */ (after)[at]),
-              /** @type {ItemRecord} */ (/** @type {ItemRecord[]} */ (before)[at]),
-            );
-      }
-      if (!relevant) continue;
+      if (!membershipOperands?.length && !touches(subscription.fields, slot)) continue;
       let total = subscription.total,
         error = null;
       try {
@@ -1467,7 +1425,7 @@ export function createCollection(entries, options = {}) {
                 membershipOperands[at],
                 membershipOperands[at + 1],
               );
-          if (changed !== null && aggregateAlive(subscription)) {
+          if (changed && aggregateAlive(subscription)) {
             if (!many) {
               const previousRecord = /** @type {ItemRecord} */ (before);
               const nextRecord = /** @type {ItemRecord} */ (after);
