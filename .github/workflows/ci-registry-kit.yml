@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/ci-registry-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-registry-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
       - 'LICENSE'
       - 'packages/registry-kit/**'
   push:
@@ -13,6 +16,9 @@ on:
     paths:
       - '.github/workflows/ci-registry-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-registry-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
       - 'LICENSE'
       - 'packages/registry-kit/**'
   workflow_dispatch:

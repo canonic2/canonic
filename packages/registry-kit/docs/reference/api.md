@@ -8,8 +8,7 @@ public API reference:
 cargo doc --locked --no-deps --open
 ```
 
-Add `--features test-support` to include consumer test fixtures. This package is
-unpublished, so its API reference is built locally rather than hosted on docs.rs.
+Add `--features test-support` to include consumer test fixtures.
 
 ## Choose an entry point
 
