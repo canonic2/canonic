@@ -3,9 +3,11 @@ name = "canonic-tui-kit"
 version = "0.6.0"
 edition = "2024"
 rust-version = "1.102"
-publish = false
-license-file = "../../LICENSE"
+publish = ["crates-io"]
+license-file = "LICENSE"
 description = "Reusable Canonic terminal components and local component gallery"
+repository = "https://github.com/canonic2/canonic"
+include = ["/src", "/tests", "/examples", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [features]
 default = []

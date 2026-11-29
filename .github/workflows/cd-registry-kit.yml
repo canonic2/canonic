@@ -1,0 +1,30 @@
+name: Registry Kit Release
+run-name: ${{ format('{0} Registry Kit {1}', inputs.publish && 'Publish' || 'Check', inputs.version) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version in the package manifest
+        required: true
+        type: string
+      commit:
+        description: Full commit SHA from public main
+        required: true
+        type: string
+      publish:
+        description: Publish through the registry's trusted publisher
+        type: boolean
+        default: false
+
+jobs:
+  release:
+    uses: ./.github/workflows/package-release.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      package: registry-kit
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}
+      publish: ${{ inputs.publish }}
