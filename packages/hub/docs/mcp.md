@@ -1,0 +1,782 @@
+# AI agents (MCP)
+
+`hub mcp serve` lets an AI agent use Hub through the Model Context Protocol: it
+can inspect workspaces, run configured targets and commands, and read logs and URLs. Command tools run the same command as the CLI and
+return the same JSON as `--json`. Documentation tools read guides bundled with
+the installed binary, for the installed version.
+
+To give an agent local tools that follow its checkout, see
+[Connect servers to the current workspace](agent-configuration.md#connect-servers-to-the-current-workspace).
+That guide covers workspace HTTP MCP routes and stdio servers that use managed ports.
+
+- [Register Hub with your agent](#set-up-hub) and verify its tools are visible.
+- [Find a tool](#tools) or [read the bundled guides](#bundled-documentation).
+- [Run services through MCP](#services-the-agent-starts) and understand
+  [when your approval is needed](#actions-that-ask-you).
+- [Troubleshoot a connection](#troubleshooting).
+
+## Set up Hub
+
+Use one command to initialize the project, register this directory and configure
+the agent integrations:
+
+```sh
+hub setup
+hub setup --agent codex --yes --json
+```
+
+Hub's own MCP integration is automatic. Fresh setup leaves tool approvals to
+the host or Shield. Existing explicit approvals are preserved. The normal
+review and result describe outcomes in a few lines. For the complete
+configuration and file inventory, use `hub setup --dry-run --details` or call
+`setup_preview` with `details: true`.
+
+The MCP `setup` tool performs the same onboarding. It asks through the host
+for first setup and meaningful integration changes. Routine updates to owned
+entries apply directly. If the host cannot show a required confirmation, run the
+terminal command in the result to review the same selection, or use a session
+with MCP confirmation support.
+
+Reload affected agents when setup reports `reload_required`. Check for
+Hub’s `workspace_list` tool in the reloaded agent. Calling it lists existing
+workspaces without starting an application service.
+
+### Register only the MCP server
+
+Use `hub mcp setup` to register Hub's MCP server with selected agents:
+
+```sh
+hub mcp setup --agent codex --yes
+hub mcp setup --scope user --agent codex
+hub mcp setup --agent codex --remove --yes
+hub mcp setup --agent codex --dry-run --details --json
+```
+
+The guided flow selects agents and confirms registration; it has no tool
+permission page. Unselected registrations and unrelated host settings are
+preserved. Edited owned entries and conflicting unowned entries refuse even
+with `--yes`. Project entries launch `hub mcp serve` through PATH without a
+fixed working directory; user-scope registrations use the installed path.
+
+The optional `--agent hub` target writes a definition for Hub publication
+rather than a native host file. Normal `hub setup` needs no such definition.
+An explicit shared or local Hub definition overrides the built-in integration.
+
+For deliberate permission maintenance, repeat `--approve-tool NAME` to choose
+the complete approval set, or use bare `--approve-tool` for none.
+Use a terminal to review setup that publishes tool allowances.
+`--reset-tool-permissions` explicitly restores catalog defaults and conflicts
+with removal. Omission preserves saved choices and otherwise leaves host
+approval settings alone. Unknown names refuse. These options are unnecessary
+for normal setup.
+
+## How agents find workspace context
+
+Hub’s connection instructions direct an agent to use `workspace_create`
+when asked to start a coding workspace, including one named after an issue
+or card. The agent can then use the returned [terminal handoff](#continue-the-conversation-in-a-workspace).
+Creating a workspace prepares its checkout. Starting another agent takes
+a separate request.
+
+To resume work, the instructions direct the agent to call `task_show` with
+`section: "summary"`. The summary includes the saved goal, description,
+progress, next steps, pending checks, and three latest notes. It can supply
+context such as a saved PR URL when the user asks to fix a PR. If both
+`workspace` and `project` are omitted, Hub uses the server’s current checkout.
+
+On connection, Hub includes one saved task snapshot when it has one. Hosts
+can show only part of the instructions, and the saved summary can be stale.
+Use `task_show` when you need the latest task context. In its response,
+`runtime_observation` is `live` for observations from a serving manager and
+`saved` for committed state, including removed workspaces. The native host
+decides how it presents and follows the instructions.
+
+`agent_start` and `agent_message` act on explicit user requests. On macOS,
+Hub can start supported local CLI agents in a terminal. For login, trust,
+approval, or a returned `pending_prompt`, read `agent_terminal_read` and use
+the attach command it returns. Terminal capture stays paused after the user
+detaches until they resume it locally. If Hub returns
+`outcome: "requires_terminal"`, use its launch command and prompt.
+See [Agents in workspaces](agents.md) for the full workflow.
+
+## Installed implementation updates
+
+`cargo xtask install` publishes a verified update receipt beside the installed
+command and keeps private executable images in `.hub-mcp/` in that command's
+directory. A running server observes only that installation. Installing a newer
+compatible release lets future command calls use a new worker while the same
+server process and MCP connection remain open. Initialization and the version
+shown to the host remain those of the original frontend.
+
+Updates wait for active calls and pending legacy questions. Hub releases the
+worker and workspace scheduling key while the question is open. The original
+generation stays available to resume the request. Existing foreground
+execution owners, services and manager attachments remain with the frontend.
+The worker switch itself leaves project managers running. A subsequent
+`process_run` uses the worker's release to select its project manager and
+requests a handover when the manager is older. Modern
+selections and confirmations stay answerable across a compatible switch.
+During cutover a new call can receive a busy refusal. Retry
+that refused call after active work settles.
+
+Changed tool schemas, resident policy, bundled guides or skills require a host
+reconnect. If an open connection cannot read the project's newer state format,
+the tool result includes `recovery_action: reconnect_mcp`. It also names the
+installed build when the connection has verified its update receipt. Reconnect
+Hub in the MCP host to load that build. A development binary or installation
+without the verified receipt serves its original implementation until
+reconnected. `serve --check`, setup
+and ordinary CLI invocations do not watch installations or start MCP workers.
+A stale installation receipt or failed optional worker startup also keeps the
+original implementation serving and prints a warning on stderr.
+When Hub verifies that an idle worker has exited, it starts a fresh worker from
+the same verified image and keeps the MCP connection open. The frontend keeps
+that image available across installations until it replaces the worker. Calls refused before
+dispatch during this restart can be retried after the new worker is ready.
+If an exchange fails after effects may have occurred, inspect the operation or
+workspace through the CLI before deciding whether to retry, then reconnect the
+MCP host. Hub does not replay uncertain work.
+
+Native replacement fixtures are recorded for macOS, Linux and Windows.
+Foreground service/manager retention is verified on macOS; Windows foreground
+execution retains the runtime's unsupported-platform refusal.
+
+## Tools
+
+Tools take the CLI's options as snake_case arguments, such as `workspace`,
+`request_id`, `no_wait` and `provider`. Command tools also accept `project`, the CLI's
+`--project`; omit it when the server's working directory already selects the
+intended project. Documentation tools take only the arguments below.
+
+`workspace_create` without `from` uses the configured or remote default integration
+branch and fetches it before pinning its commit. Use `from: "HEAD"` for committed
+local work, with `source: "feature"` to resolve it in a registered workspace.
+`copy_source` independently selects the workspace supplying configured ignored
+files; it defaults to the project root. `no_fetch: true` explicitly selects cached
+remote refs. Missing defaults or failed fetches refuse. Results expose
+`base_selection` (ref, commit, freshness and reason) and `copy_source`.
+
+Each command tool's name is its CLI words after `hub`, joined with `_`:
+`hub config check` is `config_check`. The `docs_*` tools
+exist only over MCP.
+
+`config_check_compose` runs the host Docker CLI to resolve Compose groups and
+collect overridable findings. It requires its own tool permission and maps to
+`hub config check --lenient`. `process_run` supports `show_private: true` to include
+captured output on failure.
+
+For Gate worktrees, `workspace_create` accepts `provider: "gate"` and a `repo_from` map,
+for example `{"a":"origin/review"}`. `workspace_attach` also accepts `provider: "gate"`
+for a ready Gate worktree. Hub owns their workspace and runtime lifecycle; repository commands
+remain in Gate. See [Gate worktrees](checkouts.md#gate-worktrees).
+
+The table lists common tools. Run `hub mcp serve --check` for the full catalog.
+
+| Use | Tools |
+| --- | --- |
+| Inspect workspaces | `workspace_list`, `workspace_show`, `status`, `operation_list`, `operation_show`, `manager_blocker_list` |
+| Manage workspaces | `workspace_create`, `workspace_prepare`, `workspace_attach`, `workspace_remove`, `workspace_data_reset`, `operation_cancel` |
+| Read the task | `task_show`, `task_history`, `task_export`, `task_step_list`, `task_step_next` |
+| Change the task | `task_update`, `task_import`, `task_step_add`, `task_step_update`, `task_step_remove`, `task_check_add`, `task_check_update`, `task_check_remove`, `task_note_add`, `task_note_update`, `task_note_remove` |
+| Run things | `process_list`, `process_run`, `process_exec`, `process_stop`, `process_forget`, `process_restart`, `process_pause`, `process_resume`, `process_logs`, `process_url`, `process_gateway_enable`, `process_gateway_disable`, `process_gateway_status` |
+| Connect public routes | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
+| Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
+| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`; on an explicit user request `agent_start`, `agent_message`, `agent_stop` |
+| Project configuration | `init`, `config_check`, `config_check_compose`, `config_plan`, `config_schema` |
+| Agent configuration | `setup`, `mcp_catalog_show`, `mcp_catalog_probe`, `mcp_app_create_preview` |
+| Project | `doctor`, `manager_status`, `manager_stop`, `manager_drain` |
+| Bundled guides | `docs_list`, `docs_search`, `docs_read` |
+
+On macOS, a newer Hub can offer a handover after a compatible manager accepts a
+change or foreground execution. For the supported format 17 to 18 transition,
+the requesting client waits for handover before sending the change. Running
+guards and foreground clients that need format 17 defer the transition until
+their work settles. A deferral leaves that manager serving.
+MCP implementation updates follow the connection rules above. Supported
+connection-owned executions remain attached during a project manager handover.
+Inspection tools, including `manager_status`, never initiate upgrades. Status
+includes the handover phase and reason for any deferral. A lost mutation reply
+can include `observed_outcome` from its stable operation ID with `replayed: false`.
+
+### Continue blocked checkout preparation
+
+Creation and `workspace_prepare` return a `preparation` summary. `outcome` is
+`pending`, `ready`, `blocked` or `unknown`; it describes the checkout, not task
+completion or application health. A successful `workspace_show` or
+`operation_show` call can report a blocked preparation. Preparation replies lead with a short
+outcome/blocker message and retain the complete JSON envelope as structured
+content and the following text block.
+
+`next_actions` supplies exact project-bound calls, prerequisites and any required
+user choice or confirmation. A branch-source choice is one alternative, not a
+batch to execute. Call `workspace_prepare` with `workspace` to retry its current
+attempt after resolving the blocker. Use `operation` and `generation` together
+to pin an attempt. Hub derives a stable request ID for ordinary calls. If a new
+source choice is needed, supply `from` (Git) or the complete replacement
+`repo_from` map (Gate). Preparation preserves workspace content and history and refuses when
+native effects prevent safe reselection. MCP `workspace_create`,
+`workspace_attach` and `workspace_prepare` wait up to ten minutes for the
+checkout and its copied paths; CLI `--json` create and prepare wait up to five
+seconds. When the wait ends first, the operation keeps running and the pending
+reply includes the operation polling action. Cancelling the
+request also leaves the operation running, without a reply; find it again with
+`workspace_show` or `operation_show`. Base resolution and fresh fetching precede
+creation acceptance. `no_wait: true` returns after durable base admission without
+waiting for checkout preparation.
+
+While copying, `operation_show` and `workspace_show` include `copying` with the current
+`path`, the number of copies `done` and their `total`. With MCP
+`_meta.progressToken`, the waiting creation tools send a progress notification
+as each copy starts (`Copying 3 of 13: apps/web/node_modules`), at most 32 per
+call. A `deferred` Task shows the same text as its `statusMessage` when polled.
+
+### Close completed workspaces
+
+When the user selects a workspace for removal, call `workspace_remove` for that
+target. It previews the exact change and asks for confirmation in the same call.
+The user's statement that the workspace is done establishes completion. Hub checks
+checkout ownership, local branch preservation and removal blockers. Use
+`workspace_remove_preview` when the user requests read-only inspection.
+
+When the user asks you to find workspaces ready for cleanup, read the bundled
+`skill://hub/workspace-cleanup/SKILL.md` workflow through MCP `resources/read`.
+Use Hub for resources it manages, including Gate checkouts. Standalone branches
+use repository tools. `state` describes runtime and lifecycle state, and
+`work.work_status` describes recorded work progress. Runtime `stopped` never
+establishes completion or abandonment.
+
+Use MCP consistently when connected. Use the CLI for a capability the tools
+do not expose or for an explicit terminal handoff; switching interfaces does
+not resolve an unchanged refusal.
+
+1. Use `status` to identify the caller, then `workspace_list` with `removed: true`
+   for the requested project. Inspect plausible candidates with `task_show`
+   (`section: "summary"`), then `workspace_remove_preview` with each
+   candidate's exact workspace ID. Supply no other choices or `request_id` in this mode.
+   The read-only assessment combines state, repository changes/remotes,
+   kept resources, unsettled records and removal blockers without deletion.
+2. Preserve active work and verify completion separately. A clean checkout, stopped
+   runtime, age, gone upstream or commits preserved elsewhere do not prove completion.
+   Check that the actual remote's PR/merge request was merged into the intended
+   target and accounts for the current branch tip, or verify Git integration into
+   that target. Later commits need separate evidence; squash/rebase merges may
+   need hosting or content evidence. Check every repository in a Gate checkout.
+   Removal itself deletes a created branch that the source checkout's current
+   HEAD contains or already holds through a squash or rebase merge, and keeps
+   a branch Git's reflog shows was renamed from it as `branch_renamed` for the
+   user to delete.
+   Preserve candidates whose completion is unknown.
+   Ordinary Git checkout
+   assessments include their configured remotes. Do not infer hosting identity
+   from a local folder or workspace name.
+3. Leave unsettled records to Hub. The assessment's `unsettled.steps` lists them in the order
+   Hub's automatic reconciliation settles them; it is read-only and needs no
+   call. A blocked record shows `recovery_required` with `cleanup_errors`; relay
+   the condition and the action that clears it, such as starting the recorded
+   Docker engine or quitting a named process, to the user. The next mutating Hub
+   command retries it. A pending process termination and an
+   ownership/observation failure need different next actions.
+4. Call `workspace_remove`, naming in `keep` anything the user
+   wants preserved or excluded from the requested scope. Requested workspace
+   removal uses Hub's defaults, including deletion of its data and volumes,
+   after exact host-user confirmation. If the assessment or task notes identify
+   data that must be preserved or may hold unique work, resolve that choice
+   first and keep the affected resource while it is unresolved. A merged branch
+   alone does not settle that choice. Leave out `forget` unless the user
+   explicitly requested deleting the task and agent records. Hub previews and
+   asks the host to confirm the exact review; ordinary removal needs no separate
+   blanket permission question or CLI preview.
+5. Report observed outcomes separately: registration removed, checkout deleted,
+   data cleared, record forgotten, and resources kept with reasons. A removal
+   with `cleanup_partial` still keeps resources.
+
+See [Remove workspaces](workspaces.md#remove-workspaces-and-reset-data) for what
+blocks deletion and partial results. `workspace_remove_preview`
+matches `hub workspace remove -w WORKSPACE --dry-run`; its assessment is advisory and does not
+reserve an inventory for later deletion. The preview opens no confirmation and
+has its own read-only tool permissions.
+
+There is no tool for `hub shell` or its `hub -w WORKSPACE` and `hub -- COMMAND` shortcuts, which need a
+terminal, or for `hub mcp setup`.
+
+`workspace_remove` deletes or removes a Hub workspace, including its Gate
+checkout under `.gate/worktrees/` or any folder holding
+`.hub/local/workspace.json`; never delete one through Gate, Git or the
+filesystem. By default it deletes the managed checkout, merged branches the
+workspace created, and its data, volumes and finished command history, after
+stopping its running work. Its arguments are `workspace`, `keep` (any of
+`"checkout"`, `"branches"`, `"data"`), `discard_changes`, `forget`,
+`allow_self_stop`, `request_id` and `no_wait`. For example,
+`{"workspace":"WORKSPACE_ID","keep":["data"]}` asks the host's user to confirm the
+exact review before deleting the checkout and merged branches. Keeping all three
+without `forget` removes only the registration and asks nothing. It shares the
+CLI's [removal rules](workspaces.md#choose-what-to-keep), including kept unmerged
+branches and partial results. Tools never accept a confirmation digest from
+the agent; if the host cannot ask, Hub gives a terminal handoff.
+
+For explicitly abandoned uncommitted work, add `discard_changes: true`. It
+permits permanent file loss only after the host confirms the previewed changes,
+and conflicts with keeping the checkout. `forget: true` also deletes the
+removed-workspace record (its task and agent records) after a complete
+removal; it conflicts with keeping the checkout or data. Use
+`workspace_remove_preview` to assess a workspace and its default cleanup. Use
+`workspace_remove` to review and confirm a specific disposal selection. The
+unavailable-confirmation handoff carries the same options as CLI flags.
+
+`workspace_list` returns current workspaces by default. Use `{"removed":true}` to include
+removed workspaces' records and find what they kept; `workspace_remove` with a
+removed workspace's exact ID deletes what is left.
+
+`process_logs` takes exactly one of `service` and `operation`, plus `cursor`
+and `limit` in raw bytes (default 65,536, maximum 131,072). Read `data.text`
+for the full page and `data.bytes` for the original bytes in base64. Invalid
+UTF-8 sequences display as replacement characters in the text. MCP content
+also includes a short preview of the end of the page.
+Add `tail` to start with the last N lines of the current saved log within the
+byte limit. Continue until the cursor is null. A live end retains a cursor.
+Lists and composite previews follow the
+[pagination reference](pagination.md), including their matching CLI flags.
+
+When a caller supplies MCP `_meta.progressToken`, `process_run` and `process_exec` send best-effort
+progress notifications for startup and observed readiness waits, execution and
+cleanup phases. Repeated observations are suppressed, with at most 32 fixed,
+short messages per call. Progress numbers count phase notifications; no total or
+percentage is supplied. Fast transitions between observations may be missed.
+Detached runs report observed startup phases when `wait_ms` is supplied.
+Notifications end with the tool reply.
+
+`task_show`, `workspace_show`, `status` and `operation_show` advertise output schemas for their
+version 2 envelopes and core result fields. MCP Kit validates structured results
+before sending them. These tools retain their text fallback and ordinary error
+envelopes, including offline observations and paginated sections. Additional
+diagnostic fields remain allowed.
+
+## Workspace dashboard
+
+In a host supporting MCP Apps, `workspace_show` opens an optional embedded
+workspace dashboard with the goal, step and check states, service phases and
+operation outcomes. Refresh repeats the same read-only `workspace_show` call for
+the exact workspace and project. The view labels saved observations and retains previous data with an
+error notice when refresh fails. Hosts without tool-call support can still
+display the initial snapshot.
+
+The bundled `ui://hub/workspace-dashboard` document uses no external assets or
+network access. It exposes no runtime or cleanup actions; the ordinary tools
+retain their existing permissions and confirmations. Hosts without Apps keep
+the ordinary text and structured `workspace_show` result. Task and runtime observations
+are read separately, so the view is a snapshot rather than a transaction across
+both. Task details exceeding 64 KiB direct callers to `task_show`; at most
+100 steps and 100 checks are displayed, each with an explicit omitted count.
+
+Host sandboxing, layout and presentation depend on the selected Apps host.
+Protocol and frame fixtures verify packaging and interaction; they do not
+establish presentation acceptance in a chat host.
+
+## Deferred workspace operations
+
+Modern hosts declaring `io.modelcontextprotocol/tasks` can pass `deferred: true`
+to `workspace_create`, `workspace_attach` or `workspace_prepare`. The call returns
+a Task handle after durable tracking intent and ordinary no-wait operation
+admission. Omit `deferred` for the ordinary call, including on older hosts.
+Other tools, including foreground `process_run` and `process_exec`, keep their existing ownership.
+
+Use `tasks/get` with `taskId` to retrieve current state and the final version 2
+tool envelope. `tasks/cancel` records cancellation intent and requests Hub's
+cooperative operation cancellation; acknowledgement does not prove cleanup has
+finished or undo completed work. Poll again to see the outcome. These tasks
+accept no input, so `tasks/update` refuses. Cancelling a poll RPC does not cancel
+the underlying operation.
+
+Handles are scoped to the server's project and local OS user's private Hub state.
+Reconnect a server to that same project to retrieve a handle. Deferred creation
+cannot select a different project through a tool override. Tracking records expire
+one hour after creation; polling does not renew them. At most 32 unexpired handles
+are retained. Expiry retires tracking, while the manager retains responsibility
+for operation execution and settling interrupted work. Record access does not grant new workspace
+or cleanup authority. Tracking uses its own lock, so configuration publication
+does not block it. A concurrent tracker can return retryable error `-32000`
+with `retryAfterMs`; retry the same Task request after that delay.
+
+Hub never replays an interrupted admission. It looks up the recorded operation
+or request ID; missing outcomes return an uncertainty failure directing inspection.
+Terminal Task results stay fixed even if later reconciliation revises the
+operation. Large outcomes return a bounded Task failure with an `operation_show`
+route. Save your supplied `request_id` to inspect a lost creation reply; blindly
+retrying without it can create another operation.
+
+## Selection forms
+
+For ambiguous `process_run`, `process_exec`, `workspace_show`, `task_show`, `task_step_list` and
+`task_step_next` calls, Hub offers a single-choice workspace form. Choices use
+stable workspace IDs and include their project addresses. A valid current
+workspace or explicit ID keeps its ordinary behavior.
+
+Pass `select: true` to `setup` to choose a nonempty set of agents through a
+multiple-choice form, with installed agents marked. Omit it to keep the usual
+defaults or pass explicit `agents`. Hub rechecks the selected project or
+workspace when the answer comes back. If it is gone, Hub returns
+`selection_changed` and tells you how to choose again. Guided setup asks
+for a separate confirmation before applying any new publication changes.
+For inspection without a selection form or publication, pass explicit `agents`
+to `setup_preview`.
+
+Modern hosts retry with the original tool and arguments plus the returned
+`requestState` and validated `inputResponses`. Selection state is connection-bound,
+single-use and stays answerable while the connection and question are live.
+Up to 32 selections can be pending, subject to the retained-byte limit. If
+Hub returns `selection_capacity`, answer or cancel a pending form, or pass
+the explicit selection. Answer the subsequent publication confirmation with
+its new state and the same original arguments. Legacy hosts use ordinary form
+elicitation. Hosts without suitable
+forms receive instructions to supply explicit choices. Decline, cancellation or
+unavailable forms perform no dependent work. Form acceptance selects inputs;
+it does not replace final publication approval.
+
+## Current workspace resources
+
+When the server starts inside a registered workspace, `resources/list` includes
+two JSON resources scoped to that workspace's stable ID:
+
+- `hub://workspace/WORKSPACE_ID/task`: the `task_show` summary, including the
+  latest notes.
+- `hub://workspace/WORKSPACE_ID/steps`: every step with its readiness.
+
+Reads load the freshly committed task without starting runtime services. Each
+result includes the workspace ID and task revision. The scope stays fixed for the
+connection; tool calls selecting another project do not change it. If startup
+cannot select a workspace, use the ordinary task tools or reconnect from the
+intended workspace. Large resources can exceed the response limit; use paginated
+`task_show` or `task_step_list` reads in that case.
+
+Hosts using protocol `2026-07-28` can call `subscriptions/listen` with exact
+resource URIs in `notifications.resourceSubscriptions`. Hub checks committed
+storage stamps with an idle interval that grows from one to thirty seconds,
+including updates made by CLI commands and other agents. Changed storage triggers
+a task revision read; a revision change invalidates both resources. Notifications may
+coalesce; read the resource again for current content. Subscription streams expire
+after five minutes by default and must be renewed; disconnect releases streams
+and stops the observer. Resource reads have private, immediately stale cache hints.
+Older hosts can read resources or keep using `task_show` with section `summary`
+and `task_step_list`.
+
+## Missing folders
+
+Moving, renaming or copying a project needs no tool call; the server finds the
+project from its working directory. When a recorded folder is not where Hub
+expects it, `doctor`, `status`, `workspace_show` and `workspace_list` still return saved
+information and add a `path_missing` diagnostic with the folder's
+`relative_path`, for example `../acme-feature`. Ask the user to move the folder
+back, or to move the project so the folder is there again; no tool searches for
+or relocates a folder. A server started in a checkout whose project moved away
+refuses with `project_missing` and names the link in `context.link`.
+Filesystem warnings do not mean a remote MCP login needs reconnecting. See
+[missing folders and ownership warnings](workspaces.md#missing-folders-and-ownership-warnings)
+for details.
+
+## Continue the conversation in a workspace
+
+Use `status` to see the project and this MCP server process's place in it: its
+hosting executions under `caller`, separately from the workspace its working
+directory selects, and that workspace's task summary, processes and agents. It
+reports `verified`, `hinted` or `unknown` hosting evidence and starts no manager
+or application. It does not identify a remote client's process or conversation.
+Tool `project` arguments do not change hosting ownership.
+
+An agent started with `hub -w WORKSPACE -- AGENT` has a
+manager-owned execution and native guard. `status` reports that hosting
+execution when its containment is verified. Workspace stop includes the session
+and its owned children, with confirmation required to stop the caller's own session.
+
+`workspace_remove` from that owned session accepts closure and lets the agent
+finish its response. It returns `closing: true`, `state: "awaiting_session_exit"`,
+`graceful_exit_supported: false` and `retry_required: false`: end the session,
+and Hub performs the accepted removal without another tool call. There is no
+verified automatic exit-after-response integration. With user-confirmed
+`allow_self_stop: true`, Hub signals the session immediately; the final reply
+may be lost. Inspect `workspace_show` by workspace ID for the retained `closure` outcome.
+
+For a workspace transition, prepare and verify the destination first, then present
+the concrete launch/resume command. A stop that includes this server's hosting
+execution refuses by default; `allow_self_stop: true` deliberately permits it to
+end this session. Never automatically retry a refusal with that option. If delivery
+of the handoff to the user cannot be verified, leave the final stop to the user.
+Failure to prepare the destination must leave the source session available.
+
+Creating a checkout does not move the current agent conversation into it.
+After creation finishes, Hub's MCP instructions tell the agent to offer a
+terminal command for a new session or for resuming an identified session.
+Initialization selects connected-agent guidance from the MCP client's declared
+name. Codex receives its adapter's launch and resume syntax. Claude Code
+(`claude-code`) receives an explicit fresh-session command:
+
+```sh
+hub -w 'acme#review' -- claude
+```
+
+The CLI's successful creation result also prints Claude and Codex launch commands,
+so this next step is available when an agent falls back from MCP to the CLI.
+Unrecognized clients receive a generic terminal handoff and must verify agent-specific
+syntax before suggesting it. Installed executables do not identify the client
+on this connection, and client detection grants no permissions.
+For example, from the project or one of its checkouts, open Codex in `acme#review`:
+
+```sh
+hub -w 'acme#review' -- codex
+```
+
+From any other terminal directory, select the project explicitly:
+
+```sh
+hub --project /path/to/acme -w 'acme#review' -- codex
+```
+
+Hub starts Codex in the selected workspace's checkout, with its workspace environment.
+To resume a Codex conversation there, use its exact session ID and explicitly
+select the returned checkout as Codex's working root:
+
+```sh
+hub -w 'acme#review' -- codex resume -C /path/to/acme-review SESSION_ID
+```
+
+The agent should replace the workspace address, checkout path and session ID
+with verified values and quote them for the user's shell. When the Hub MCP
+server found its project from the agent's working directory, the guidance omits
+`--project`, and the agent adds it only for a terminal outside the project and
+its checkouts. When the server was started with `--project`, the guidance
+includes it and the agent omits it only when the terminal is known to select
+the intended project. Hub MCP does not receive
+the calling agent's session ID; use host-provided session metadata or a session
+explicitly identified by the user. If that ID is unavailable, offer a new
+session or ask for it. `--last` can select a different conversation.
+
+Run the command in a terminal. Interactive agents need a PTY and are not an
+MCP `process_exec` handoff. The unqualified shortcut `hub -- codex` selects the workspace
+containing the caller's current directory, so add `-w WORKSPACE` when targeting
+another checkout.
+
+## The workspace task and its agents
+
+Use `task_show` (optionally with `section: summary`) to read the current revision before changing
+[the task](task.md). The `task_*` tools share the CLI's revision and retry
+semantics. In a `task_import` change list, `op: "update"` changes the task's own
+fields and each other op takes the fields of its `task_*` tool. Task edits never
+message an agent, and agent requests never change the task. `agent_list` and
+`agent_show` report each agent's capabilities; the [agent tools](agents.md)
+retain exact host identities, and `operation_show` and `operation_cancel`
+(with `reason`) inspect and acknowledge unknown outcomes. Native tool
+visibility does not provide Hub a host connection.
+
+## Bundled documentation
+
+The documentation tools expose Hub's usage guides, configuration examples and troubleshooting;
+`hub docs list`, `hub docs search QUERY` and `hub docs read PAGE` read the same
+pages from a terminal, with `--cursor` and `--limit`. Search also accepts
+`--path`, and read accepts `--offset`.
+They work offline from any folder without `hub.yml`, a workspace, checkout, daemon or runtime resources. They never ask for
+Hub confirmation. The pages describe the installed binary's version; local
+documentation files cannot replace them.
+The compressed bundle is decoded inside Hub; no external decompressor is needed.
+
+| Tool | Arguments | Data returned |
+| --- | --- | --- |
+| `docs_list` | Optional opaque `cursor`, `limit` 1–100 (default 50) | `documents` with `path`, `title`, `total_lines`; `total`, `next_cursor` |
+| `docs_search` | Required `query`, optional exact `path`, same `cursor` and `limit` as listing | `matches` with `path`, one-based `line`, `text`; `next_cursor` |
+| `docs_read` | Required exact `path`, optional zero-based `offset` or opaque `cursor`, `limit` 1–400 (default 100) | `path`, `title`, `start_line`, `end_line`, `content`, `total_lines`, `next_cursor` |
+
+Every result includes the binary's version in `data.version`, inside Hub's
+normal version 2 envelope. The complete envelope appears in `structuredContent`
+and the first text block. Markdown, indentation, examples and blank lines are
+preserved. Reads return the exact stored text, including each line's `\n` or
+`\r\n` terminator and any final newline. Concatenating successive reads
+reproduces the page byte for byte. Each result stops early at 256 KiB of serialized rows or line strings; follow `next_cursor` until null,
+even when fewer rows or lines than `limit` are returned. The existing MCP
+response-size limit also applies to docs.
+
+Paths are sorted and relative to Hub's `docs/`, for example `mcp.md`,
+and `workspaces.md`. Use paths exactly as listed;
+unknown paths return `not_found` with a route to `docs_list`.
+Search matches every whitespace-separated term on the same line, in any order
+and ignoring case. A query with leading or trailing whitespace matches the
+entire string literally. Queries must be 1–1024 bytes, contain text, and have
+no line breaks.
+Invalid queries and unknown arguments return `invalid_arguments`. Matches are ordered
+by catalog path then line. Pass the returned `next_cursor` as `cursor` with the same filters until it is
+null. Cursors bind the tool, filters and bundle digest; `invalid_cursor` means
+restart without a cursor. Search omits `total` and stops at the page boundary;
+a conservative search cursor can lead to an empty final page.
+
+```json
+{"name":"docs_list","arguments":{"limit":10}}
+{"name":"docs_search","arguments":{"query":"restart process service","path":"processes.md","limit":5}}
+{"name":"docs_read","arguments":{"path":"processes.md","offset":170,"limit":40}}
+```
+
+A first item larger than the byte budget is returned alone within transport
+bounds. Reads default to line 1. To start at a search result, use its `path`
+and set `offset` to its `line` minus one. Use `cursor` alone to continue an
+offset read. The response reports the one-based inclusive `start_line` and
+`end_line`. `end_line` is null for an empty read.
+
+## Optional workspace workflows
+
+Hub bundles three optional workflows:
+
+- `project-setup`, at `skill://hub/project-setup/SKILL.md`, for analyzing a
+  project's workspace prerequisites and configuring dependency copies, setup
+  commands, isolated services, Docker Compose and browser gateways. Its detailed
+  inventory stays private; the user receives concise findings and verification.
+- `workspace-cleanup`, at `skill://hub/workspace-cleanup/SKILL.md`, for assessing
+  completed workspaces and merged/stale branches before selecting cleanup resources.
+- `workspace-progress`, at `skill://hub/workspace-progress/SKILL.md`, for resuming,
+  checkpointing and finishing ongoing work from saved intent and evidence.
+
+Ordinary workspace use requires no skill. Modern MCP hosts discover them through
+`skills/list` and `skills/get`, then read their files through `resources/read`.
+Discovery and these reads work before initialization, offline, without a project or runtime.
+The bytes and manifest are bundled with the installed binary; project files
+cannot replace them. Unknown files are refused.
+
+Hosts using either supported legacy revision can list and read the same files
+as an ordinary resource. They receive no Skills capability and cannot call
+`skills/*`. Skill discovery does not activate the workflow, approve an action
+or establish completion or cleanup. Hub does not install skills into local agent folders.
+
+### Modern host integration
+
+Hub accepts modern requests with per-request MCP version and client capability
+metadata, including `server/discover` before a legacy handshake. Client identity
+selects agent-specific tool guidance; it grants no authority. Discovery gives
+generic terminal handoff instructions and the same startup task snapshot as
+legacy initialization. Modern results retain Hub's structured
+envelope inside a complete MCP result. Catalogs and static files use the shared
+library's conservative private cache defaults; runtime tool results receive no
+catalog cache policy.
+
+A modern confirmation returns `resultType: "input_required"` with one
+`inputRequests.confirmation` form and opaque `requestState`. The host must show
+the form to the user, then retry the same tool and arguments with a new RPC ID,
+the same client identity, the returned state and, for example,
+`inputResponses: {"confirmation":{"action":"accept"}}`. Only the user's
+answer approves the operation. A retry must declare form support again.
+
+The question stays answerable while the connection is live. A valid answer
+consumes it once. A retry with a missing answer, mismatched call or missing form
+support leaves the question pending. A removal or reset whose inventory changed
+needs a fresh review. Removal also checks the reviewed list of running
+executions before stopping anything. Up to
+32 confirmations can be pending, subject to the retained-byte limit.
+If Hub returns `confirmation_capacity`, answer or cancel a pending form
+before requesting a new preview. If the setup plan itself exceeds the limit,
+Hub returns the terminal command for a fresh review.
+
+Closing the connection revokes all its forms. After an interim reply, its RPC
+ID has finished. To cancel the question, retry the original call with its
+state and `inputResponses: {"confirmation":{"action":"cancel"}}` (use
+`selection` for a selection form). Cancelling an outstanding retry interrupts
+that request. After a lost reply, inspect the operation's state before retrying.
+Legacy hosts use server-originated forms while the original request stays open.
+
+## Services the agent starts
+
+- `process_run` starts targets the way `hub process run` does in a terminal: the agent's
+  connection owns them. It returns when the targets finish, or when every
+  target is a ready service and `process_exec` can use them, waiting at most `wait_ms` (two minutes by
+  default). If they are not ready by then, the result has `"ready": false`
+  and the services keep starting; check them with `workspace_show`. `set_env` takes
+  `NAME=VALUE` overrides of the project configuration's top-level `env`, like `hub process run --set-env`.
+- Services the agent started stop when the agent stops them with `process_stop`, or
+  when the agent's session ends and the connection closes. A service that you
+  also run with `hub process run` in a terminal keeps running until both have
+  stopped it.
+- `process_run` with `detach` hands the services to Hub's manager, like
+  `hub process run --detach`. Omit `wait_ms` to return at admission, or set it
+  to wait for readiness or completion while the manager keeps ownership. An
+  admitted run keeps starting if the wait expires or the agent disconnects.
+  If the wait loses observation, `wait_error` accompanies the admitted handle.
+- `process_exec` runs one program in the workspace's environment and returns its exit
+  status with the end of its stdout and stderr (`output_bytes`, 16 KiB by
+  default). Its `timeout_ms` defaults to ten minutes.
+- `process_stop` needs exactly one of `workspace` and `execution`; without either it
+  returns `invocation`. With `workspace` it stops every execution of that workspace,
+  including ones started in a terminal. Only workspace-wide stop accepts
+  `request_id`. If a stop returns a pending `operation_id`, pass it to
+  `operation_show` with `wait_ms` to wait for cleanup or a terminal blocker.
+- An exact `process_stop` reply can have `ok: true` with
+  `data.stop_outcome: "recovery_required"`. The execution still has blocked
+  cleanup. If `process_run` points to a blocking generation, follow the
+  error's `context.next` call to `operation_show`. Look in the reply's
+  `data.recovery` for the last verification result and in
+  `data.cleanup_in_progress` for current activity. See [cleanup diagnostics](processes.md#when-cleanup-is-blocked).
+- Use `process_forget` with `{"execution":"EXECUTION_ID"}` after the host user
+  handles the leftovers. Hub asks the user to confirm the preview. If the
+  refusal identifies an active cleanup worker, inspect it with `operation_show`
+  using `error.context.operation_id` as the `id`. See
+  [Release a blocked execution](processes.md#release-a-blocked-execution).
+- For a Compose replacement, use `process_stop` with `execution` and
+  `check_replacement: true`. Hub resolves the incoming model and checks volume
+  ownership before it stops the execution. `doctor` with `execution` shows
+  the same assessment without stopping anything. If the incoming selection is
+  missing an original root or a previous Compose target, `compose_selection`
+  reports the missing name and includes the ordinary-stop action in `next`.
+  To proceed without preflight, call that action and wait for the execution to
+  stop. Then call `process_run` with the intended targets.
+- `process_url` returns the workspace's verified direct endpoints and live
+  gateway URLs; `process_gateway_enable`, `process_gateway_disable` and
+  `process_gateway_status` control the project's [gateway](routing.md).
+
+The manager accepts at most eight foreground runs and commands at once,
+across the CLI and agents.
+
+## Actions that ask you
+
+Every command with a dry-run mode publishes a read-only `TOOL_preview`
+variant, such as `workspace_remove_preview`, `setup_preview`,
+`task_import_preview` and `plugin_workflow_run_preview`. Use these for inspection:
+they accept the same selectors, force dry-run execution and reject `dry_run`,
+`select` and `deferred`. They write nothing, execute no workflow and ask for no
+approval. The applying tools retain their confirmations. Fresh setup approves
+previews; existing saved host permissions remain authoritative. MCP tools reject
+`dry_run`; use the preview identity. CLI `--dry-run` remains available.
+
+Some commands ask a person before they act. Over MCP, Hub presents the
+confirmation review in your agent's form and waits for your answer.
+
+| Tool | You are asked |
+| --- | --- |
+| `setup` with changes | To approve the proposed agent configuration changes |
+| `workspace_remove` that deletes anything, `workspace_data_reset` | To approve the summarized deletions and any running work stopped first. The form links to the exact JSON inventory |
+| `workspace_remove` keeping everything, or `process_stop`, with `allow_self_stop` | To acknowledge that the action may end the agent session hosting this tool |
+
+If you decline, nothing changes and the result says `cancelled_by_user`. If
+the files listed for deletion change before you answer, Hub refuses, as the
+CLI does.
+
+If your agent cannot show confirmation forms, the result has the error
+`confirmation_unavailable`. The terminal-command fallback covers `setup`, `workspace_remove`,
+`workspace_data_reset`, `process_stop` with `allow_self_stop`,
+`plugin_workflow_run`, and `plugin_workflow_resume` when those calls require
+confirmation.
+
+A legacy MCP host can show up to 16 KiB of confirmation text. Hub summarizes
+setup by integration so the form stays short as the catalog grows. If a form
+exceeds the active limit, Hub returns the same terminal review command.
+
+## Troubleshooting
+
+| Result | Meaning |
+| --- | --- |
+| `invalid_arguments` | A required argument is missing, or an argument has the wrong type, an out-of-range value or an unknown name; nothing ran. |
+| `invocation` | The arguments combine options the CLI refuses together, or one needs another, as the message names; nothing ran. |
+| `workspace_selection` | No registered checkout contains the server's folder; pass `workspace`. |
+| `selection_changed` | Ask for a fresh setup selection, or call `workspace_list` and pass a current workspace ID. |
+| `selection_capacity` | Answer or cancel a pending selection, or pass the choice explicitly. |
+| `execution_owner_capacity` | Eight foreground runs are active; stop one or use `detach`. |
+| `cancelled` | The agent cancelled `process_run` or `process_exec`, or it ran past its time; its execution was stopped. |
+| `confirmation_unavailable` | The host could not confirm the action. Use the returned terminal command to review it, or use a session with confirmation prompts. |
+| `human_input_busy` (RPC error data) | Answer or cancel the open prompt on the legacy connection, then retry. |
+| `confirmation_review_too_large` | The setup summary exceeds the session's form limit. Use the returned terminal command to review the same selection. For the full plan, call `setup_preview` with `details: true`. |
+| `confirmation_capacity` | Answer or cancel a pending confirmation, then request a new review. If Hub returns a terminal command, use it for that review. |
+| `candidate_stale` or `inventory_changed` | Start a fresh call with the same scope and options so Hub can show the current review. |
+
+Diagnostics from Hub and the commands it runs go to the server's standard
+error, which most agents keep in their MCP logs.

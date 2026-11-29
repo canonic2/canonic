@@ -482,7 +482,7 @@ fn reserved_extension_names_are_refused_for_requests_and_notifications() {
             max_bytes: 1024,
             max_running: 1,
             max_input_rounds: 1,
-            execution_timeout: Duration::from_secs(1),
+            execution_timeout: Some(Duration::from_secs(1)),
         }),
         ..modern.clone()
     };

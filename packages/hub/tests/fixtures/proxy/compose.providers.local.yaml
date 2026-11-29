@@ -1,0 +1,14 @@
+services:
+  webhook:
+    command: [node, /fixture/provider-receiver.local.mjs]
+    volumes:
+      - type: bind
+        source: ./provider-receiver.local.mjs
+        target: /fixture/provider-receiver.local.mjs
+        read_only: true
+        bind: {create_host_path: false}
+    secrets: [paypal_fixture_public_key]
+
+secrets:
+  paypal_fixture_public_key:
+    file: ${PROXY_FIXTURE_PAYPAL_KEY_FILE:?Set the local PayPal fixture public key path}

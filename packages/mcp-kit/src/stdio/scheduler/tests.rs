@@ -35,7 +35,7 @@ fn scheduler_with_progress(frames: Vec<(u64, Value)>) -> (Scheduler, Session) {
                 id: None,
                 lane: 0,
                 key: None,
-                timeout: Duration::from_mins(1),
+                timeout: Some(Duration::from_mins(1)),
                 deadline: Arc::default(),
                 read_only: true,
                 progress_token: None,
@@ -106,6 +106,65 @@ fn stale_progress_consumes_the_turn_budget() {
     assert_eq!(next.len(), 1);
     assert!(matches!(next.pop(), Some(Outgoing::Value(value)) if value == "live"));
     assert!(scheduler.settle(&mut session).is_empty());
+}
+
+#[test]
+fn deadline_free_requests_stay_queued_or_running_until_cancelled_or_disconnected() {
+    for disconnect in [false, true] {
+        let (mut scheduler, mut session) = scheduler_with_progress(vec![]);
+        scheduler.budget_start = BudgetStart::Never;
+        let running = scheduler.running.get_mut(&0).unwrap();
+        running.meta.id = Some(json!(7));
+        running.meta.timeout = None;
+        let control = request_control(None);
+        running.control = control.clone();
+        let queued = scheduler.admit(
+            &mut session,
+            Submission {
+                trace: Trace::default(),
+                id: Some(json!(8)),
+                grant: None,
+                request: Request::Method {
+                    method: "acme/test".into(),
+                    params: json!({}),
+                },
+                admission: Admission {
+                    timeout: Some(Duration::ZERO),
+                    ..Admission::default()
+                },
+                deadline: DeadlineMessages::default(),
+                read_only: false,
+                progress_token: None,
+            },
+        );
+        assert!(queued.is_empty());
+        assert!(scheduler.lanes[0].queue[0].control.deadline().is_none());
+        assert!(scheduler.next_wake().is_none());
+        let mut outgoing = Vec::new();
+        scheduler.expire(
+            &mut session,
+            &mut outgoing,
+            Instant::now() + Duration::from_hours(48),
+        );
+        assert!(outgoing.is_empty());
+        assert_eq!(scheduler.lanes[0].queue.len(), 1);
+        assert!(control.check().is_ok());
+
+        if disconnect {
+            scheduler.disconnect(&mut session);
+            scheduler.expire(
+                &mut session,
+                &mut outgoing,
+                Instant::now() + scheduler.disconnect_grace,
+            );
+        } else {
+            for id in [7, 8] {
+                scheduler.cancel(&mut session, &json!(id), &Trace::default());
+            }
+        }
+        assert!(scheduler.lanes[0].queue.is_empty());
+        assert!(control.cancelled());
+    }
 }
 
 #[test]

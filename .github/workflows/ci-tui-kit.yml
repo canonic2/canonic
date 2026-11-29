@@ -1,0 +1,31 @@
+name: TUI Kit CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-tui-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - 'LICENSE'
+      - 'packages/tui-kit/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-tui-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - 'LICENSE'
+      - 'packages/tui-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-tui-kit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: tui-kit

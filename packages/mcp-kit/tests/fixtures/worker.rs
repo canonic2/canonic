@@ -184,9 +184,12 @@ fn run_worker(build: &str) {
         let call: wire::Call = wire::decode(&bytes, 1024 * 1024).expect("private call");
         call.check("acme-frontend", &format!("worker-{}", std::process::id()))
             .expect("channel identity");
-        let control = Arc::new(canonic_mcp_kit::Control::until(
-            checkpoint + Duration::from_millis(call.remaining_ms),
-        ));
+        let control = Arc::new(
+            call.remaining_ms
+                .map_or_else(canonic_mcp_kit::Control::without_deadline, |ms| {
+                    canonic_mcp_kit::Control::until(checkpoint + Duration::from_millis(ms))
+                }),
+        );
         let (request, context) = call
             .restore(&call.assignment, &decoder, control, None)
             .expect("typed work and context");

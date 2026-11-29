@@ -1,0 +1,493 @@
+//! Machine-local publication state: current entry receipts and the journal of
+//! accepted operations. Both live in the private state folder, never in
+//! committed files; a clone without receipts owns nothing.
+
+use super::super::{
+    Error, Result,
+    layout::{Layer, Root, Scope},
+};
+use crate::integrations::hosts::Format;
+use crate::integrations::mcp_project;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::PathBuf};
+
+const VERSION: u32 = 1;
+/// Aggregate ownership and recovery records can exceed any one source file.
+const STATE_LIMIT: u64 = 64 * 1024 * 1024;
+/// Most unresolved operations per scope.
+pub(crate) const MAX_UNRESOLVED: usize = 8;
+/// Newest completed or discarded operations kept for inspection.
+pub(crate) const KEEP_COMPLETED: usize = 128;
+
+/// The boolean `private` field that receipts and journal effects written by
+/// earlier Hub versions carry. It is accepted when read so their ownership and
+/// accepted intent stay readable, never written, and equal to its absence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RetiredPrivate;
+
+impl<'de> Deserialize<'de> for RetiredPrivate {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        bool::deserialize(deserializer)?;
+        Ok(Self)
+    }
+}
+
+/// Hub's ownership of one native entry.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Receipt {
+    /// Required for native skill files; absent for MCP entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle_root: Option<String>,
+    pub(crate) destination: String,
+    pub(crate) format: Format,
+    /// The object path holding the entry, or the list's key.
+    pub(crate) key: Vec<String>,
+    pub(crate) alias: String,
+    /// A list item Hub inserted, rather than an object entry.
+    #[serde(default)]
+    pub(crate) list: bool,
+    #[serde(default, rename = "private", skip_serializing)]
+    pub(crate) retired_private: RetiredPrivate,
+    pub(crate) server: String,
+    pub(crate) surfaces: Vec<String>,
+    /// The exact value Hub wrote or adopted.
+    pub(crate) value: Value,
+    pub(crate) identity: String,
+    pub(crate) catalog: String,
+    /// Hash of the exact reviewed tools' advertised metadata, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tool_review: Option<String>,
+    /// Approved generation for a route forwarded through Hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) managed_grant: Option<super::super::managed_catalog::Grant>,
+    pub(crate) operation: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Receipts {
+    pub(crate) schema_version: u32,
+    pub(crate) next_sequence: u64,
+    /// The agents this checkout is set up for, chosen by the last `hub setup`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) agents: Vec<String>,
+    /// Keyed by the physical entry ID.
+    pub(crate) entries: BTreeMap<String, Receipt>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OperationState {
+    /// Intent recorded; no effect has started.
+    Accepted,
+    /// Effects started and did not all finish.
+    RecoveryRequired,
+    Complete,
+    /// Discarded after a reviewed confirmation because an affected entry
+    /// changed; native files keep their current values.
+    Discarded,
+}
+
+impl OperationState {
+    pub(crate) fn terminal(self) -> bool {
+        matches!(self, Self::Complete | Self::Discarded)
+    }
+}
+
+/// One entry change of an accepted operation.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Effect {
+    #[serde(default)]
+    pub(crate) owner_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle_root: Option<String>,
+    pub(crate) destination: String,
+    pub(crate) key: Vec<String>,
+    pub(crate) alias: String,
+    #[serde(default)]
+    pub(crate) list: bool,
+    pub(crate) format: Format,
+    #[serde(default, rename = "private", skip_serializing)]
+    pub(crate) retired_private: RetiredPrivate,
+    /// The observed value when the operation was reviewed.
+    pub(crate) before: Option<Value>,
+    /// The value to write; `None` removes the entry.
+    pub(crate) desired: Option<Value>,
+    pub(crate) done: bool,
+}
+
+/// An accepted publication, journaled before its first effect.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Operation {
+    pub(crate) schema_version: u32,
+    pub(crate) id: String,
+    pub(crate) sequence: u64,
+    pub(crate) state: OperationState,
+    pub(crate) catalog: String,
+    pub(crate) sources: String,
+    pub(crate) effects: Vec<Effect>,
+    /// The reviewed definition edit that must precede native publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_edit: Option<SourceEdit>,
+    /// The receipts this operation establishes once every effect is done.
+    #[serde(default, skip_serializing_if = "empty_receipts")]
+    pub(crate) receipts: Receipts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failure: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SourceEdit {
+    pub(super) relative: PathBuf,
+    pub(super) before: String,
+    pub(super) after: String,
+}
+
+impl SourceEdit {
+    pub(super) fn path(&self, root: &Root) -> Result<PathBuf> {
+        let parent = self.relative.parent();
+        if parent != Some(root.mcp(Layer::Shared).as_path())
+            && !(root.has_local_layer() && parent == Some(root.mcp(Layer::Local).as_path()))
+        {
+            return Err(Error::RecoveryRequired(
+                "Invalid publication source path".into(),
+            ));
+        }
+        if !matches!(
+            self.relative.extension().and_then(std::ffi::OsStr::to_str),
+            Some("yml" | "yaml")
+        ) {
+            return Err(Error::RecoveryRequired(
+                "Invalid publication definition filename".into(),
+            ));
+        }
+        mcp_project::checked(&root.path, &self.relative).map_err(other)
+    }
+
+    pub(super) fn read(&self, root: &Root) -> Result<Option<String>> {
+        super::files::read(&self.path(root)?, false)
+    }
+
+    pub(super) fn apply(&self, root: &Root) -> Result<()> {
+        let path = self.path(root)?;
+        if super::files::read(&path, false)?.as_deref() == Some(self.after.as_str()) {
+            return Ok(());
+        }
+        let private = root.scope == Scope::User || self.relative.starts_with(root.local());
+        super::storage::write(&path, &self.after, private, Some(&self.before))
+            .map_err(|error| super::codec(&error, &path.to_string_lossy()))
+    }
+
+    pub(super) fn verify(&self, root: &Root) -> Result<()> {
+        if self.read(root)?.as_deref() != Some(self.after.as_str()) {
+            return Err(Error::Stale(format!(
+                "{} changed during publication",
+                self.relative.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn empty_receipts(receipts: &Receipts) -> bool {
+    receipts == &Receipts::default()
+}
+
+impl Operation {
+    pub(crate) fn destinations(&self) -> impl Iterator<Item = &str> {
+        self.effects
+            .iter()
+            .map(|effect| effect.destination.as_str())
+    }
+}
+
+fn receipts_path(root: &Root) -> PathBuf {
+    root.state().join("receipts.json")
+}
+
+fn operations_dir(root: &Root) -> PathBuf {
+    root.state().join("operations")
+}
+
+fn operation_path(root: &Root, id: &str) -> PathBuf {
+    operations_dir(root).join(format!("{id}.json"))
+}
+
+fn completed_dir(root: &Root) -> PathBuf {
+    operations_dir(root).join("completed")
+}
+
+fn completed_path(root: &Root, operation: &Operation) -> PathBuf {
+    completed_dir(root).join(format!("{:020}-{}.json", operation.sequence, operation.id))
+}
+
+fn other(error: anyhow::Error) -> Error {
+    Error::Other(error)
+}
+
+/// The current receipts and their exact bytes, for revalidation.
+pub(crate) fn receipts(root: &Root) -> Result<(Option<Vec<u8>>, Receipts)> {
+    let bytes =
+        mcp_project::read_bounded(&root.path, &receipts_path(root), STATE_LIMIT).map_err(other)?;
+    let receipts = match &bytes {
+        None => Receipts {
+            schema_version: VERSION,
+            ..Receipts::default()
+        },
+        Some(bytes) => {
+            let receipts: Receipts = serde_json::from_slice(bytes).map_err(|_| {
+                Error::RecoveryRequired(format!(
+                    "Publication receipts at {} are unreadable; restore or remove them, then review again",
+                    receipts_path(root).display()
+                ))
+            })?;
+            if receipts.schema_version != VERSION {
+                return Err(Error::RecoveryRequired(
+                    "Unsupported publication receipt version".into(),
+                ));
+            }
+            validate_receipts(&receipts)?;
+            receipts
+        }
+    };
+    Ok((bytes, receipts))
+}
+
+pub(crate) fn save_receipts(root: &Root, receipts: &Receipts) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(receipts).map_err(|e| other(e.into()))?;
+    write(root, &receipts_path(root), &bytes)
+}
+
+/// Refuse a candidate before confirmation, using the exact durable encoding.
+pub(super) fn admit(operation: &Operation) -> Result<()> {
+    for bytes in [
+        serde_json::to_vec_pretty(operation),
+        serde_json::to_vec_pretty(&operation.receipts),
+    ] {
+        if bytes.map_err(|error| other(error.into()))?.len() as u64 > STATE_LIMIT {
+            return Err(Error::invalid(
+                "publication",
+                "capacity",
+                "recovery state exceeds 64 MiB; reduce the publication selection",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write(root: &Root, path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    if bytes.len() as u64 > STATE_LIMIT {
+        return Err(Error::RecoveryRequired(
+            "Publication state exceeds 64 MiB; reduce the publication selection before retrying"
+                .into(),
+        ));
+    }
+    prepare(root)?;
+    mcp_project::publish_bounded(&root.path, path, bytes, true, STATE_LIMIT).map_err(other)
+}
+
+pub(in crate::integrations::agent_config) fn prepare(root: &Root) -> Result<()> {
+    if root.has_local_layer() {
+        mcp_project::prepare_local(&root.path).map_err(other)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn save(root: &Root, operation: &Operation) -> Result<()> {
+    let mut compact;
+    let record = if operation.state.terminal() {
+        compact = operation.clone();
+        compact.receipts = Receipts::default();
+        compact.source_edit = None;
+        &compact
+    } else {
+        operation
+    };
+    let bytes = serde_json::to_vec_pretty(record).map_err(|e| other(e.into()))?;
+    // First replace the active journal with the terminal record. A crash before
+    // archival leaves a recognizable terminal record, never stale active intent.
+    let active = operation_path(root, &operation.id);
+    write(root, &active, &bytes)?;
+    if operation.state.terminal() {
+        write(root, &completed_path(root, operation), &bytes)?;
+        std::fs::remove_file(mcp_project::checked(&root.path, &active).map_err(other)?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn load(root: &Root, id: &str) -> Result<Operation> {
+    if !valid_id(id) {
+        return Err(Error::RecordUnavailable(format!(
+            "No configuration operation {id}"
+        )));
+    }
+    let bytes = if let Some(bytes) =
+        mcp_project::read_bounded(&root.path, &operation_path(root, id), STATE_LIMIT)
+            .map_err(other)?
+    {
+        bytes
+    } else {
+        let filename = format!("{id}.json");
+        let path = completed(root)?
+            .into_iter()
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.split_once('-')
+                            .is_some_and(|(_, tail)| tail == filename)
+                    })
+            })
+            .ok_or_else(|| Error::RecordUnavailable(format!("No configuration operation {id}")))?;
+        mcp_project::read_bounded(&root.path, &path, STATE_LIMIT)
+            .map_err(other)?
+            .ok_or_else(|| Error::RecordUnavailable(format!("No configuration operation {id}")))?
+    };
+    let operation: Operation = serde_json::from_slice(&bytes).map_err(|_| {
+        Error::RecoveryRequired(format!("Configuration operation {id} is unreadable"))
+    })?;
+    validate_receipts(&operation.receipts)?;
+    for effect in operation
+        .effects
+        .iter()
+        .filter(|effect| effect.key.is_empty())
+    {
+        require_boundary(effect.bundle_root.as_deref())?;
+        if let Some(value) = &effect.before {
+            super::files::validate_identity(value)?;
+        }
+        if let Some(value) = &effect.desired {
+            super::files::validate(value)?;
+        }
+    }
+    Ok(operation)
+}
+
+fn require_boundary(boundary: Option<&str>) -> Result<()> {
+    if boundary.is_none_or(str::is_empty) {
+        return Err(Error::RecoveryRequired(
+            "Missing native skill bundle boundary".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_receipts(receipts: &Receipts) -> Result<()> {
+    for receipt in receipts
+        .entries
+        .values()
+        .filter(|receipt| receipt.key.is_empty())
+    {
+        require_boundary(receipt.bundle_root.as_deref())?;
+        super::files::validate_identity(&receipt.value)?;
+    }
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// History remains ordered even if the independent ownership ledger was lost,
+/// or a discarded operation did not advance that ledger.
+pub(crate) fn next_sequence(root: &Root, ledger: u64) -> Result<u64> {
+    let archived = completed(root)?
+        .into_iter()
+        .filter_map(|path| {
+            path.file_name()?
+                .to_str()?
+                .split_once('-')?
+                .0
+                .parse::<u64>()
+                .ok()
+        })
+        .max();
+    let active = operations(root)?
+        .into_iter()
+        .map(|operation| operation.sequence)
+        .max();
+    match archived.into_iter().chain(active).max() {
+        Some(last) => last.checked_add(1).map(|next| next.max(ledger)).ok_or_else(||
+            Error::RecoveryRequired("Publication history sequence is exhausted; preserve the state folder and inspect its history".into())),
+        None => Ok(ledger),
+    }
+}
+
+/// Active journals, oldest first. Legacy terminal journals are recognized here
+/// until the next retirement archives them. Archived history is never parsed.
+pub(crate) fn operations(root: &Root) -> Result<Vec<Operation>> {
+    let dir = mcp_project::checked(&root.path, &operations_dir(root)).map_err(other)?;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut operations = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+            continue;
+        };
+        if !valid_id(id) {
+            continue;
+        }
+        operations.push(load(root, id)?);
+        if operations.len() > KEEP_COMPLETED + MAX_UNRESOLVED + 1 {
+            return Err(Error::RecoveryRequired(
+                "Too many retained configuration operations; inspect the state folder".into(),
+            ));
+        }
+    }
+    operations.sort_by_key(|operation| operation.sequence);
+    Ok(operations)
+}
+
+/// Archive legacy terminal journals, then retire by ordered file name alone.
+pub(crate) fn retire(root: &Root) -> Result<()> {
+    for operation in operations(root)? {
+        if operation.state.terminal() {
+            save(root, &operation)?;
+        }
+    }
+    let completed = completed(root)?;
+    let excess = completed.len().saturating_sub(KEEP_COMPLETED);
+    for path in &completed[..excess] {
+        let path = mcp_project::checked(&root.path, path).map_err(other)?;
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Names carry the sequence and operation identity; history contents are not
+/// consulted to check admission, find an operation, or enforce retention.
+fn completed(root: &Root) -> Result<Vec<PathBuf>> {
+    let dir = mcp_project::checked(&root.path, &completed_dir(root)).map_err(other)?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some((sequence, id)) = name.split_once('-') else {
+            continue;
+        };
+        if sequence.len() == 20
+            && sequence.bytes().all(|b| b.is_ascii_digit())
+            && id.strip_suffix(".json").is_some_and(valid_id)
+        {
+            paths.push(completed_dir(root).join(name));
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}

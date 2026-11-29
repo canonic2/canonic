@@ -38,6 +38,18 @@ def elf(machine):
 
 
 class LinuxReleaseTests(unittest.TestCase):
+    def test_hub_archive_checks_the_extracted_mcp_catalog(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "package"
+            binary = root / "hub-1.2.3-aarch64-unknown-linux-gnu" / "hub"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            catalog = json.dumps({"ok": True, "server": {"name": "hub"}, "tools": ["workspace_list"]})
+            with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, stdout=catalog)) as run:
+                self.assertEqual(release.smoke("hub", "arm64", root), ["hub --version", "hub MCP catalog"])
+                self.assertEqual(run.call_args.args[0], [str(binary), "mcp", "serve", "--check"])
+                self.assertEqual(run.call_args.kwargs["cwd"], root.parent / "empty-project")
+
     def test_enforces_numeric_glibc_version_needs_including_weak(self):
         report = release.elf_requirements(REPORT, LOADER)
         self.assertEqual(report["symbol_versions"], ["GLIBC_2.34", "GLIBC_2.35"])

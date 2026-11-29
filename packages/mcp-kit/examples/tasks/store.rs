@@ -74,7 +74,7 @@ pub(crate) fn policy() -> TaskOptions {
         max_bytes: 8 * RECORD_BYTES,
         max_running: 8,
         max_input_rounds: 1,
-        execution_timeout: std::time::Duration::from_mins(1),
+        execution_timeout: Some(std::time::Duration::from_mins(1)),
     }
 }
 
@@ -362,17 +362,20 @@ impl Store {
             }
             _ => return Err(storage("Missing persisted report decision")),
         };
+        let elapsed = now
+            .elapsed_millis_since(record.snapshot.metadata().updated_at())
+            .map_err(storage)?;
+        let expired = self
+            .policy
+            .execution_timeout
+            .is_some_and(|timeout| elapsed >= timeout.as_millis());
         let mut next = record.clone();
         next.snapshot = Snapshot::new(
             record
                 .snapshot
                 .updated_metadata(now.clone())
                 .map_err(storage)?,
-            if now
-                .elapsed_millis_since(record.snapshot.metadata().updated_at())
-                .map_err(storage)?
-                >= self.policy.execution_timeout.as_millis()
-            {
+            if expired {
                 State::Failed(RpcError::new(
                     -32001,
                     "Report execution deadline exceeded; review its state before retrying.",

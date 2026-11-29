@@ -375,6 +375,12 @@ queueing. Set client budgets for the calls and queue waits the product supports.
 
 ### Owned Windows application trees
 
+`launch::spawn_owned_command` starts a standard `Command` in a private
+kill-on-close job assigned at process creation. It returns the root `Child`
+and an `OwnedJob` guard. Retain the guard for as long as the command and its
+descendants may run. This API uses the standard library's command lookup,
+environment and standard streams.
+
 `launch::spawn_owned_pipe_tree` and `launch::spawn_owned_stdio_tree` are
 Windows-only launches returning `launch::OwnedTree`. Supply a `Command` with an
 absolute executable, literal arguments, the intended working directory and a

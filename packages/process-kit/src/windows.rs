@@ -86,7 +86,9 @@ pub(crate) fn contain_worker() -> io::Result<OwnedHandle> {
 mod launch;
 pub(crate) mod transfer;
 pub(crate) use launch::spawn_detached;
-pub use launch::{OwnedTree, spawn_owned_pipe_tree, spawn_owned_stdio_tree};
+pub use launch::{
+    OwnedJob, OwnedTree, spawn_owned_command, spawn_owned_pipe_tree, spawn_owned_stdio_tree,
+};
 use std::{
     ffi::{OsString, c_void},
     fs::{File, OpenOptions},

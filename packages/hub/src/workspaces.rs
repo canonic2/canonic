@@ -1,0 +1,1871 @@
+//! Workspace registration, durable operations and the local lifecycle owner.
+
+pub(crate) mod base64;
+#[cfg(unix)]
+pub(crate) mod client;
+pub(crate) mod closure;
+pub(crate) mod direct;
+pub(crate) mod engine;
+pub(crate) mod inspection;
+pub(crate) mod manager;
+pub(crate) mod model;
+pub(crate) mod pagination;
+pub(crate) mod project;
+mod reconciliation;
+pub(crate) mod recovery;
+pub(crate) mod removal;
+mod root;
+pub(crate) mod storage;
+
+#[cfg(unix)]
+pub(crate) use client::owned;
+#[cfg(unix)]
+use closure::caller;
+use inspection::status;
+#[cfg(unix)]
+use manager::transport;
+pub(crate) use model::{Action, Error, Result};
+use removal::assessment;
+
+pub(crate) use crate::features::task::coordination::saved_summary;
+
+use crate::interface::cli::WorkspaceCommand;
+use std::path::{Path, PathBuf};
+
+/// A verified native image held by the caller's active MCP worker generation.
+pub(crate) type ManagerImage<'a> = (&'a str, &'a Path);
+
+#[cfg(unix)]
+pub(crate) fn start_workspace_mcp_target(
+    root: &Path,
+    workspace: &str,
+    target: &str,
+    fingerprint: &str,
+) -> Result<String> {
+    let (operation, action) = client::targets::run_action(
+        root,
+        workspace,
+        &[target.into()],
+        None,
+        true,
+        false,
+        &std::collections::BTreeMap::new(),
+        None,
+        None,
+        Some(fingerprint),
+    )?;
+    request(root, action, true)?;
+    Ok(operation)
+}
+
+/// One committed workspace/content snapshot for workflow-plugin inspection.
+pub(crate) fn workflow_context(
+    project: &project::Location,
+    selector: Option<&str>,
+) -> Result<(model::Workspace, crate::features::task::model::Document)> {
+    let action = Action::WorkflowContext {
+        workspace: selector.map(str::to_owned),
+        directory: std::env::current_dir()?.canonicalize()?,
+    };
+    // This is a typed internal snapshot, before public Gate policy redaction.
+    #[cfg(unix)]
+    let mut value = transport::request_with(&project.state, action, false, true)?;
+    #[cfg(not(unix))]
+    let mut value = inspection::inspect(&project.state, &action)?;
+    Ok((
+        serde_json::from_value(value["workspace"].take())?,
+        serde_json::from_value(value["document"].take())?,
+    ))
+}
+
+/// Plugin binding edits share content admission, CAS, history and reclamation.
+pub(crate) fn workflow_apply(
+    root: &Path,
+    input: crate::features::task::model::Input,
+) -> Result<serde_json::Value> {
+    #[cfg(unix)]
+    let _local = transport::Local::enter();
+    request(
+        root,
+        crate::features::task::coordination::action("plugin_apply".into(), input),
+        root.join("format.json").exists(),
+    )
+}
+
+/// Whether a polled operation moved: its phase, preparation or copy position.
+fn waiting_changed(previous: &serde_json::Value, next: &serde_json::Value) -> bool {
+    previous["operation"]["phase"] != next["operation"]["phase"]
+        || previous["preparation"]["outcome"] != next["preparation"]["outcome"]
+        || previous["copying"] != next["copying"]
+}
+
+/// The current copy of a live operation view: matches finished, their total
+/// and the path being copied. Saved views carry none.
+pub(crate) fn copy_position(view: &serde_json::Value) -> Option<(u64, u64, &str)> {
+    let copying = &view["copying"];
+    Some((
+        copying["done"].as_u64()?,
+        copying["total"].as_u64()?,
+        copying["path"].as_str()?,
+    ))
+}
+
+/// A longer JSON wait for an operation's outcome, for callers that report
+/// progress while they wait, such as MCP tools. `stopped` ends the wait early,
+/// leaving the operation running as `detached`.
+pub(crate) struct Wait<'a> {
+    pub(crate) limit: std::time::Duration,
+    pub(crate) stopped: &'a dyn Fn() -> bool,
+}
+
+pub(crate) fn command(
+    cli: &crate::interface::cli::Cli,
+    progress: &mut dyn FnMut(&serde_json::Value),
+) -> Result<serde_json::Value> {
+    command_waiting(cli, progress, None)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "CLI mapping shares one bounded operation polling path for registration and runtime commands"
+)]
+pub(crate) fn command_waiting(
+    cli: &crate::interface::cli::Cli,
+    progress: &mut dyn FnMut(&serde_json::Value),
+    wait: Option<&Wait<'_>>,
+) -> Result<serde_json::Value> {
+    use crate::interface::cli::{
+        Command, GatewayCommand, ManagerCommand, OperationCommand, ProcessCommand,
+    };
+    let project = project::locate(&cli.root, cli.root_explicit)?;
+    let root = project.state.clone();
+    if matches!(cli.command, Command::Status) {
+        return status::inspect(cli, &project);
+    }
+    // Without a manager, this command's operations run and settle in-process.
+    #[cfg(unix)]
+    let _local = transport::Local::enter();
+    if let Command::Workspace {
+        command:
+            WorkspaceCommand::Remove {
+                workspace,
+                removal,
+                dry_run,
+                confirm,
+                request_id,
+                no_wait,
+                allow_self_stop,
+            },
+    } = &cli.command
+    {
+        removal
+            .validate()
+            .map_err(|message| Error::new("invocation", message))?;
+        if *dry_run {
+            if removal.chosen()
+                || confirm.is_some()
+                || request_id.is_some()
+                || *no_wait
+                || *allow_self_stop
+            {
+                return Err(Error::new(
+                    "invocation",
+                    "remove --dry-run cannot combine --keep, --discard-changes, --forget, confirmation, request IDs, --no-wait or --allow-self-stop",
+                ));
+            }
+            return assessment::inspect(cli, &root, &select(&root, workspace.as_deref())?);
+        }
+        if removal.forget && *no_wait {
+            return Err(Error::new(
+                "invocation",
+                "--forget waits for the removal it follows; drop --no-wait",
+            ));
+        }
+    }
+    #[cfg(unix)]
+    match &cli.command {
+        Command::Manager {
+            command: ManagerCommand::Status,
+        } => return client::controls::manager_status(&root),
+        Command::Manager {
+            command: ManagerCommand::Stop,
+        } => return client::controls::shutdown(&root),
+        Command::Manager {
+            command: ManagerCommand::Drain,
+        } => return client::controls::drain(&root),
+        Command::Process {
+            command: ProcessCommand::Stats { selection },
+        } => {
+            return request(
+                &root,
+                Action::ComposeRead {
+                    selection: container_selection(&root, selection)?,
+                    query: crate::execution::compose::Query::Stats,
+                },
+                false,
+            );
+        }
+        Command::Process {
+            command:
+                ProcessCommand::Logs {
+                    workspace,
+                    execution: Some(execution),
+                    target,
+                    service,
+                    since,
+                    tail,
+                    stream,
+                    cursor,
+                    limit,
+                    ..
+                },
+        } => {
+            return request(
+                &root,
+                Action::ComposeRead {
+                    selection: crate::execution::compose::Selection {
+                        workspace: select(&root, workspace.as_deref())?,
+                        execution: execution.clone(),
+                        target: target.clone(),
+                        service: service.clone(),
+                    },
+                    query: crate::execution::compose::Query::Logs {
+                        since: since.clone(),
+                        tail: *tail,
+                        stream: stream.clone(),
+                        cursor: cursor.clone(),
+                        limit: *limit,
+                    },
+                },
+                false,
+            );
+        }
+        Command::Process {
+            command:
+                ProcessCommand::Stop {
+                    execution: Some(execution),
+                    allow_self_stop,
+                    check_replacement,
+                    ..
+                },
+        } => {
+            let assessment = if *check_replacement {
+                let assessment =
+                    check_compose_replacement(&root, execution, cli.config.as_deref())?;
+                crate::execution::compose::require_replacement(&assessment)?;
+                Some(assessment)
+            } else {
+                None
+            };
+            let mut result = client::controls::stop(&root, execution, cli.json, *allow_self_stop)?;
+            if let Some(assessment) = assessment {
+                result["replacement"] = assessment;
+            }
+            return Ok(result);
+        }
+        Command::Process {
+            command:
+                ProcessCommand::Stop {
+                    workspace,
+                    request_id,
+                    allow_self_stop,
+                    ..
+                },
+        } => {
+            let workspace = select(&root, workspace.as_deref())?;
+            let result = caller::stop(
+                &root,
+                caller::Action::Workspace {
+                    workspace,
+                    request_id: request_id.clone().map_or_else(model::id, Ok)?,
+                    reviewed_stops: None,
+                },
+                *allow_self_stop,
+            )?;
+            return wait_for_stopped_executions(&root, result, cli.json);
+        }
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    removal,
+                    confirm,
+                    no_wait: false,
+                    allow_self_stop,
+                    request_id,
+                    ..
+                },
+        } => {
+            if let Some(result) = close_from_inside(
+                &root,
+                &select(&root, workspace.as_deref())?,
+                removal,
+                confirm.as_deref(),
+                *allow_self_stop,
+                request_id.as_deref(),
+            )? {
+                return Ok(result);
+            }
+        }
+        _ => {}
+    }
+    if matches!(
+        cli.command,
+        Command::Manager {
+            command: ManagerCommand::Start
+        }
+    ) {
+        serve(&root)?;
+        return Ok(serde_json::json!({"stopped":true}));
+    }
+    let workspace_collection = |name: &str, workspace: Option<&str>, page| {
+        select(&root, workspace).map(|workspace| Action::Collection {
+            name: name.into(),
+            workspace: Some(workspace),
+            page,
+            filters: crate::features::task::filter::Filters::default(),
+            removed: false,
+        })
+    };
+    let action = match &cli.command {
+        Command::Manager {
+            command:
+                ManagerCommand::Blocker {
+                    command: crate::interface::cli::BlockerCommand::List { page },
+                },
+        } => Action::Collection {
+            name: "manager_blocker_list".into(),
+            workspace: None,
+            page: page.clone(),
+            filters: crate::features::task::filter::Filters::default(),
+            removed: false,
+        },
+        Command::Agent { command } => {
+            let (name, mut input) = command.input()?;
+            input.project = Some(project.root.clone());
+            if input.workspace.is_empty() {
+                input.workspace = select(&root, None)?;
+            }
+            if crate::features::agents::api::read_only(name) {
+                let mut value = crate::features::agents::read::inspect(&root, name, &input)?;
+                storage::assessment::decorate(&root, &mut value)?;
+                return Ok(value);
+            }
+            // A kind Hub cannot start needs no manager: only its terminal command.
+            if name == "agent_start"
+                && let Some(value) = crate::features::agents::read::start_fallback(&root, &input)?
+            {
+                return Ok(value);
+            }
+            Action::Agent {
+                name: name.into(),
+                input: Box::new(input),
+            }
+        }
+        Command::Planning(command) => {
+            let (name, mut input) = command.input()?;
+            input.project = Some(project.root.clone());
+            let task_summary = crate::features::task::coordination::is_summary(&name, &input);
+            if input.all {
+                if name != "task_step_next" || !input.workspace.is_empty() {
+                    return Err(Error::new(
+                        "task_invalid",
+                        "--all is only valid for task step next without a workspace",
+                    ));
+                }
+            } else if input.workspace.is_empty() && !(cfg!(unix) && task_summary) {
+                input.workspace = select(&root, None)?;
+            }
+            if crate::features::task::api::read_only(&name) {
+                let mut value = crate::features::task::coordination::inspect(&root, &name, &input)?;
+                storage::assessment::decorate(&root, &mut value)?;
+                return Ok(value);
+            }
+            crate::features::task::coordination::action(name, input)
+        }
+        // Keeping every resource without forgetting is a plain registration removal.
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    removal,
+                    confirm,
+                    request_id,
+                    ..
+                },
+        } if !removal.selection().is_empty() => {
+            let workspace = select(&root, workspace.as_deref())?;
+            if let Some(confirm) = confirm {
+                stop_before_removal(
+                    &root,
+                    &workspace,
+                    &removal.selection(),
+                    confirm,
+                    removal.reviewed_stops.as_deref(),
+                    cli.json,
+                )?;
+            }
+            Action::Cleanup {
+                workspace,
+                selection: removal.selection(),
+                confirm: confirm.clone(),
+                request_id: request_id.clone().map_or_else(model::id, Ok)?,
+            }
+        }
+        Command::Process {
+            command:
+                ProcessCommand::Stop {
+                    execution: Some(execution),
+                    ..
+                },
+        } => Action::StopExecution {
+            execution: execution.clone(),
+            reason: None,
+        },
+        Command::Process {
+            command: ProcessCommand::Forget { execution, confirm },
+        } => Action::ForgetExecution {
+            execution: execution.clone(),
+            confirm: confirm.clone(),
+        },
+        Command::Process {
+            command:
+                ProcessCommand::Stop {
+                    workspace,
+                    request_id,
+                    ..
+                },
+        } => Action::StopWorkspace {
+            workspace: select(&root, workspace.as_deref())?,
+            request_id: request_id.clone().map_or_else(model::id, Ok)?,
+        },
+        Command::Process {
+            command:
+                ProcessCommand::Logs {
+                    workspace,
+                    service,
+                    operation,
+                    stream,
+                    cursor,
+                    limit,
+                    tail,
+                    ..
+                },
+        } => Action::LogPage {
+            workspace: select(&root, workspace.as_deref())?,
+            service: service.clone(),
+            operation: operation.clone(),
+            stream: stream.clone(),
+            cursor: cursor.clone(),
+            limit: *limit,
+            tail: *tail,
+        },
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Create {
+                    initial,
+                    name,
+                    path,
+                    branch,
+                    existing_branch,
+                    from,
+                    source,
+                    copy_source,
+                    no_fetch,
+                    repo_from,
+                    request_id,
+                    provider,
+                    no_copy,
+                    ..
+                },
+        } => {
+            let settings = checkout_settings(&project.root, cli.config.as_deref())?;
+            let uses_gate = if settings.is_none() && provider.is_none() {
+                ["gate.yml", ".config/gate.yml"]
+                    .iter()
+                    .any(|file| project.root.join(file).is_file())
+            } else {
+                gate_provider(settings.as_ref(), provider.as_deref())?
+            };
+            let settings = settings.unwrap_or_default();
+            Action::Create {
+                selection: Some(crate::checkout::base::Request {
+                    base: settings.base.clone(),
+                    bases: settings.bases.clone(),
+                    no_fetch: *no_fetch,
+                    caller: cli.root.canonicalize()?,
+                    source: source.clone(),
+                    copy_source: copy_source.clone(),
+                    default_copy_source: settings.copy_source.clone(),
+                }),
+                initial: initial.normalized()?,
+                name: name.clone(),
+                project: project.root.clone(),
+                destination: match path {
+                    Some(path) => path.clone(),
+                    // The terminal prompt offers this same default.
+                    None => default_destination(
+                        &project.root,
+                        name,
+                        match (uses_gate, settings.location) {
+                            (true, location) => Layout::Gate {
+                                nested: location
+                                    == crate::features::configuration::model::Location::Gate,
+                            },
+                            (false, crate::features::configuration::model::Location::Sibling) => {
+                                Layout::Git
+                            }
+                            _ => {
+                                return Err(Error::new(
+                                    "creation_arguments",
+                                    "checkout.location gate needs the Gate provider",
+                                ));
+                            }
+                        },
+                    )?,
+                },
+                branch: existing_branch
+                    .clone()
+                    .or_else(|| branch.clone())
+                    .unwrap_or_else(|| name.clone()),
+                new_branch: existing_branch.is_none(),
+                revision: from.clone(),
+                repo_from: repo_from.clone(),
+                request_id: request_id.clone().map_or_else(model::id, Ok)?,
+                gate: uses_gate,
+                copy: if *no_copy {
+                    Vec::new()
+                } else {
+                    settings.copy_patterns()
+                },
+            }
+        }
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Prepare {
+                    workspace,
+                    operation,
+                    generation,
+                    from,
+                    repo_from,
+                    request_id,
+                    ..
+                },
+        } => {
+            let (workspace, operation, generation) = crate::checkout::preparation::pin(
+                &root,
+                workspace.as_deref(),
+                operation.as_deref(),
+                generation.as_deref(),
+            )?;
+            let selection = model::PreparationRequest {
+                operation,
+                generation,
+                from: from.clone(),
+                repo_from: repo_from.clone(),
+            };
+            let request_id = match request_id {
+                Some(id) => id.clone(),
+                None => crate::checkout::preparation::request_id(&selection)?,
+            };
+            Action::Prepare {
+                workspace,
+                selection,
+                request_id,
+            }
+        }
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Remove {
+                    workspace,
+                    request_id,
+                    ..
+                },
+        } => Action::Remove {
+            workspace: select(&root, workspace.as_deref())?,
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: request_id.clone().map_or_else(model::id, Ok)?,
+        },
+        Command::Workspace {
+            command:
+                WorkspaceCommand::DataReset {
+                    workspace,
+                    confirm,
+                    request_id,
+                    ..
+                },
+        } => Action::DataReset {
+            workspace: select(&root, workspace.as_deref())?,
+            confirm: confirm.clone(),
+            request_id: request_id.clone().map_or_else(model::id, Ok)?,
+        },
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Attach {
+                    initial,
+                    name,
+                    path,
+                    request_id,
+                    provider,
+                    ..
+                },
+        } => Action::Attach {
+            initial: initial.normalized()?,
+            name: name.clone(),
+            project: project.root.clone(),
+            checkout: path.clone(),
+            request_id: request_id.clone().map_or_else(model::id, Ok)?,
+            gate: provider == "gate",
+        },
+        Command::Workspace {
+            command:
+                WorkspaceCommand::List {
+                    removed,
+                    filters,
+                    page,
+                },
+        } => Action::Collection {
+            name: "workspace_list".into(),
+            workspace: None,
+            page: page.clone(),
+            filters: filters.clone(),
+            removed: *removed,
+        },
+        Command::Process {
+            command:
+                ProcessCommand::List {
+                    workspace,
+                    page,
+                    running,
+                },
+        } => {
+            let name = if *running {
+                "process_list_running"
+            } else {
+                "process_list"
+            };
+            workspace_collection(name, workspace.as_deref(), page.clone())?
+        }
+        Command::Operation {
+            command: OperationCommand::List { workspace, page },
+        } => workspace_collection("operation_list", workspace.as_deref(), page.clone())?,
+        Command::Workspace {
+            command: WorkspaceCommand::Show { workspace },
+        } => Action::Status {
+            workspace: select(&root, workspace.as_deref())?,
+        },
+        Command::Operation {
+            command: OperationCommand::Show { id },
+        } => Action::Operation {
+            operation: id.clone(),
+        },
+        Command::Operation {
+            command:
+                OperationCommand::Cancel {
+                    id,
+                    generation,
+                    reason,
+                },
+        } => Action::Cancel {
+            operation: id.clone(),
+            generation: generation.clone(),
+            reason: reason.clone(),
+            origin: model::Origin::current(),
+        },
+        Command::Manager { .. } => Action::Ping,
+        Command::Process {
+            command: ProcessCommand::Gateway { command },
+        } => match command {
+            GatewayCommand::Enable { port } => Action::GatewayEnable { port: *port },
+            GatewayCommand::Disable => Action::GatewayDisable,
+            GatewayCommand::Status => Action::GatewayStatus,
+        },
+        Command::Process {
+            command: ProcessCommand::Url { workspace, page },
+        } => workspace_collection("process_url", workspace.as_deref(), page.clone())?,
+        _ => return Err(Error::new("invocation", "not a workspace command")),
+    };
+    if let Action::Create {
+        name,
+        request_id,
+        gate: true,
+        ..
+    } = &action
+    {
+        model::creation_arguments(name, request_id)?;
+    }
+    // Inspection may start an existing owner's transport, but never initializes
+    // an absent state profile. A manager status probe never launches a process.
+    let launch = matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::Attach { .. } | WorkspaceCommand::Create { .. }
+        } | Command::Process {
+            command: ProcessCommand::Gateway {
+                command: GatewayCommand::Enable { .. }
+            }
+        }
+    ) || (root.join("format.json").exists()
+        && !matches!(cli.command, Command::Manager { .. }));
+    // Agent/script creation needs a manager so its bounded wait can return a
+    // pending handle. Explicit --no-wait also needs an owner after client exit.
+    let background = (cli.json
+        && matches!(
+            cli.command,
+            Command::Workspace {
+                command: WorkspaceCommand::Create { .. } | WorkspaceCommand::Prepare { .. }
+            }
+        ))
+        || matches!(
+            cli.command,
+            Command::Workspace {
+                command: WorkspaceCommand::Attach { no_wait: true, .. }
+                    | WorkspaceCommand::Create { no_wait: true, .. }
+                    | WorkspaceCommand::Prepare { no_wait: true, .. }
+                    | WorkspaceCommand::Remove { no_wait: true, .. }
+                    | WorkspaceCommand::DataReset { no_wait: true, .. }
+            }
+        );
+    let mut result = request_with(&root, action, launch, !background)?;
+    // An in-process operation ends with this command, so it is always followed
+    // to its outcome and Ctrl+C ends it like any interrupted owner.
+    #[cfg(unix)]
+    let local = transport::local_active();
+    #[cfg(not(unix))]
+    let local = false;
+    let stop = matches!(
+        cli.command,
+        Command::Process {
+            command: ProcessCommand::Stop { .. }
+        }
+    );
+    if stop && (result.get("execution").is_some() || result["stop_requested"] == true) {
+        return wait_for_stopped_executions(&root, result, cli.json);
+    }
+    // Confirmed deletion may take longer than registration or startup admission.
+    let cleanup = matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::Remove {
+                confirm: Some(_),
+                no_wait: false,
+                ..
+            } | WorkspaceCommand::DataReset {
+                confirm: Some(_),
+                no_wait: false,
+                ..
+            }
+        }
+    );
+    let mut polled_preparation = false;
+    if cleanup
+        || (!cli.json && stop)
+        || matches!(
+            cli.command,
+            Command::Workspace {
+                command: WorkspaceCommand::Attach { no_wait: false, .. }
+                    | WorkspaceCommand::Create { no_wait: false, .. }
+                    | WorkspaceCommand::Prepare { no_wait: false, .. }
+            }
+        )
+    {
+        // Scripts get a bounded wait; a person waits for the outcome and may
+        // stop waiting with Ctrl+C, which leaves the operation running.
+        let deadline = (cli.json && !local).then(|| {
+            std::time::Instant::now()
+                + wait.map_or(
+                    std::time::Duration::from_secs(if cleanup { 120 } else { 5 }),
+                    |wait| wait.limit,
+                )
+        });
+        // A reporting wait backs off while nothing changes; a short script
+        // wait keeps its fine-grained polling.
+        let mut delay = std::time::Duration::from_millis(if deadline.is_some() && wait.is_none() {
+            10
+        } else {
+            100
+        });
+        let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(unix)]
+        if deadline.is_none() && !local {
+            signal_hook::flag::register(
+                signal_hook::consts::SIGINT,
+                std::sync::Arc::clone(&interrupted),
+            )?;
+        }
+        progress(&result);
+        while (result["recovery_pending"] == true
+            || matches!(
+                result["operation"]["phase"].as_str(),
+                Some("accepted" | "effect_pending")
+            ))
+            && deadline.is_none_or(|deadline| std::time::Instant::now() < deadline)
+        {
+            if interrupted.load(std::sync::atomic::Ordering::SeqCst)
+                || wait.is_some_and(|wait| (wait.stopped)())
+            {
+                result["detached"] = serde_json::json!(true);
+                break;
+            }
+            std::thread::sleep(delay);
+            let operation = result["operation"]["id"]
+                .as_str()
+                .ok_or_else(|| Error::new("protocol_frame", "operation handle missing"))?
+                .into();
+            let next = request(&root, Action::OperationProgress { operation }, false)?;
+            if wait.is_some() {
+                delay = if waiting_changed(&result, &next) {
+                    std::time::Duration::from_millis(100)
+                } else {
+                    (delay * 2).min(std::time::Duration::from_secs(1))
+                };
+            }
+            result = next;
+            polled_preparation = result.get("preparation").is_some();
+            progress(&result);
+        }
+    }
+    refresh_preparation(&mut result, polled_preparation, |operation| {
+        request(&root, Action::Operation { operation }, false)
+    })?;
+    if let Command::Workspace {
+        command: WorkspaceCommand::Remove { removal, .. },
+    } = &cli.command
+        && removal.forget
+        && result["operation"]["phase"] == "succeeded"
+        && result["operation"]["detail"].is_null()
+    {
+        let workspace = result["workspace"]["id"]
+            .as_str()
+            .ok_or_else(|| Error::new("protocol_frame", "removal workspace ID missing"))?;
+        match request(
+            &root,
+            Action::Forget {
+                workspace: workspace.into(),
+            },
+            true,
+        ) {
+            Ok(forgotten) => result["forgotten"] = forgotten,
+            Err(error) => {
+                result["forget_error"] =
+                    serde_json::json!({"code":error.code,"message":error.message});
+            }
+        }
+    }
+    // Current-workspace listings omit saved removal records unless requested.
+    if matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::List { removed: false, .. }
+        }
+    ) {
+        result["tombstones"] = serde_json::json!([]);
+    }
+    if let Command::Workspace {
+        command: WorkspaceCommand::Remove { removal, .. },
+    } = &cli.command
+        && !removal.selection().is_empty()
+    {
+        assessment::outcomes(&mut result, removal.selection().data);
+    }
+    // A remove saved from inside the workspace waits for its session to exit.
+    #[cfg(unix)]
+    if matches!(
+        cli.command,
+        Command::Workspace {
+            command: WorkspaceCommand::Show { .. }
+        }
+    ) && result["closure"].is_null()
+        && let Some(id) = result["id"].as_str()
+    {
+        match direct::observation(&root, id) {
+            Ok(Some(observation)) => {
+                result["closure"] = observation.clone();
+                if matches!(
+                    observation["state"].as_str(),
+                    Some("awaiting_session_exit" | "removing")
+                ) {
+                    result["closing"] = observation;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                result["closing_observation"] = serde_json::json!({"state":"unknown","code":error.code,"message":error.message});
+            }
+        }
+    }
+    storage::assessment::decorate(&root, &mut result)?;
+    Ok(result)
+}
+
+fn refresh_preparation(
+    result: &mut serde_json::Value,
+    polled: bool,
+    inspect: impl FnOnce(String) -> Result<serde_json::Value>,
+) -> Result<()> {
+    if polled
+        && result["detached"] != true
+        && result["operation"]["phase"] == "succeeded"
+        && let Some(operation) = result["operation"]["id"].as_str()
+    {
+        let observed = inspect(operation.into())?;
+        result["preparation"] = observed["preparation"].clone();
+        result["workspace"]["preparation"] = observed["workspace"]["preparation"].clone();
+    }
+    Ok(())
+}
+
+/// `remove` from inside one of the workspace's own direct sessions. It stops the
+/// workspace's other executions, checks the request and saves it to run when the
+/// session exits; with `allow_self_stop` it also ends the session now. A
+/// removal that deletes resources returns its preview for confirmation as usual. `None`
+/// when this process is not inside the workspace, so ordinary removal applies.
+#[cfg(unix)]
+fn close_from_inside(
+    root: &Path,
+    selector: &str,
+    removal: &crate::interface::cli::RemovalOptions,
+    confirm: Option<&str>,
+    allow_self_stop: bool,
+    request_id: Option<&str>,
+) -> Result<Option<serde_json::Value>> {
+    let selection = removal.selection();
+    let observed = caller::context(root)?;
+    if observed["hosting"]
+        .as_array()
+        .is_some_and(|hosts| !hosts.is_empty())
+    {
+        let state = storage::Store::snapshot(root)?;
+        let selected = crate::execution::coordination::select_workspace(&state, selector).ok();
+        if !selected.is_some_and(|workspace| {
+            observed["hosting"].as_array().is_some_and(|hosts| {
+                hosts
+                    .iter()
+                    .any(|host| host["workspace_id"] == workspace.id)
+            })
+        }) {
+            return Ok(None);
+        }
+        return transport::caller_request(
+            root,
+            caller::Request {
+                caller_version: 2,
+                hints: caller::Hints::inherited(),
+                allow_self_stop,
+                action: caller::Action::Close {
+                    workspace: selector.into(),
+                    delete_checkout: false,
+                    discard_changes: selection.discard_changes,
+                    // Keeping everything is a plain close, as before selections existed.
+                    selection: (!selection.is_empty()).then_some(selection),
+                    reviewed_stops: removal.reviewed_stops.clone(),
+                    confirm: confirm.map(str::to_owned),
+                    request_id: request_id.map_or_else(model::id, |id| Ok(id.into()))?,
+                },
+            },
+        )
+        .map(Some);
+    }
+    legacy_close_from_inside(root, selector)
+}
+
+#[cfg(unix)]
+fn legacy_close_from_inside(root: &Path, selector: &str) -> Result<Option<serde_json::Value>> {
+    if !root.join("format.json").exists() {
+        return Ok(None);
+    }
+    let state = storage::Store::snapshot(root)?;
+    let Ok(selected) = crate::execution::coordination::select_workspace(&state, selector) else {
+        return Ok(None);
+    };
+    direct::refuse_legacy(root, &selected.id)?;
+    Ok(None)
+}
+
+/// Before a confirmed removal, stops the workspace's running executions as
+/// `hub process stop -w WORKSPACE` does and waits for them, so the removal can be admitted.
+/// A workspace that runs nothing, or one already removed, stops nothing.
+#[cfg(unix)]
+fn stop_before_removal(
+    root: &Path,
+    selector: &str,
+    selection: &model::CleanupSelection,
+    confirm: &str,
+    reviewed_stops: Option<&[String]>,
+    bounded: bool,
+) -> Result<()> {
+    // Stop only the exact workspace the removal resolves, and only while this
+    // confirmation still matches its review. A stale digest, an ambiguous name
+    // or any other refusal stops nothing; the confirmed removal reports it.
+    let Ok(preview) = request(
+        root,
+        Action::Cleanup {
+            workspace: selector.into(),
+            selection: selection.clone(),
+            confirm: None,
+            request_id: model::id()?,
+        },
+        false,
+    ) else {
+        return Ok(());
+    };
+    let (Some(digest), Some(workspace)) =
+        (preview["digest"].as_str(), preview["workspace_id"].as_str())
+    else {
+        return Ok(());
+    };
+    // The manager lists the running work in the same read that computed the
+    // digest; nothing to stop needs no second registry read.
+    if digest != confirm {
+        return Ok(());
+    }
+    let running = preview["stops"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    removal::validate_reviewed_stops(&running, reviewed_stops)?;
+    if running.is_empty() {
+        return Ok(());
+    }
+    let result = caller::stop(
+        root,
+        caller::Action::Workspace {
+            workspace: workspace.into(),
+            request_id: model::id()?,
+            reviewed_stops: reviewed_stops.map(<[String]>::to_vec),
+        },
+        false,
+    )?;
+    let stopped = wait_for_stopped_executions(root, result, bounded)?;
+    if stopped["stop_outcome"] == "stopped" {
+        return Ok(());
+    }
+    Err(Error::new(
+        "runtime_active",
+        format!(
+            "the workspace's running work did not stop ({}); inspect hub workspace show -w {} and retry the removal",
+            stopped["stop_outcome"].as_str().unwrap_or("unknown"),
+            workspace
+        ),
+    ))
+}
+
+#[cfg(not(unix))]
+fn stop_before_removal(
+    _: &Path,
+    _: &str,
+    _: &model::CleanupSelection,
+    _: &str,
+    _: Option<&[String]>,
+    _: bool,
+) -> Result<()> {
+    Ok(())
+}
+
+fn wait_for_stopped_executions(
+    root: &Path,
+    mut result: serde_json::Value,
+    bounded: bool,
+) -> Result<serde_json::Value> {
+    use serde_json::{Value, json};
+    let ids: Vec<String> = result["execution"]["id"].as_str().map_or_else(
+        || {
+            result["executions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        },
+        |id| vec![id.into()],
+    );
+    let deadline = bounded.then(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
+    loop {
+        let mut pending = false;
+        let mut uncertain = false;
+        for execution in &ids {
+            let observed = request(
+                root,
+                Action::Execution {
+                    execution: execution.clone(),
+                },
+                false,
+            )?;
+            let phase = observed["execution"]["phase"].as_str().unwrap_or("unknown");
+            pending |= !matches!(
+                phase,
+                "succeeded" | "failed" | "cancelled" | "recovery_required" | "cleanup_blocked"
+            );
+            uncertain |= matches!(phase, "recovery_required" | "cleanup_blocked");
+            if result.get("execution").is_some() {
+                result = observed;
+            }
+        }
+        if !pending || deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            result["stop_outcome"] = json!(if uncertain {
+                "recovery_required"
+            } else if pending {
+                "pending"
+            } else {
+                "stopped"
+            });
+            return Ok(result);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
+/// The checkout `create NAME` proposes when no `--path` is given; `config`
+/// is the `--config` file, else the project's default location.
+pub(crate) fn default_checkout(
+    root: &Path,
+    config: Option<&Path>,
+    name: &str,
+    provider: Option<&str>,
+) -> Result<PathBuf> {
+    default_destination(root, name, layout(root, config, provider)?)
+}
+
+/// How `create` makes a checkout when no `--path` is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Git,
+    Gate { nested: bool },
+}
+
+/// The project's statically parsed checkout settings; nothing runs.
+fn checkout_settings(
+    root: &Path,
+    config: Option<&Path>,
+) -> Result<Option<crate::features::configuration::model::Checkout>> {
+    if !crate::features::configuration::location::configured(root, config) {
+        return Ok(None);
+    }
+    let config =
+        crate::features::configuration::load_at(root, config, &std::collections::BTreeMap::new())
+            .map_err(|error| Error::new("runtime_configuration", error.to_string()))?;
+    Ok(Some(config.recipe.checkout.clone()))
+}
+
+/// Whether `create` uses Gate: an explicit `--provider`, else `checkout.provider`
+/// in the project configuration, else whether the project is a Gate worktree.
+pub(crate) fn gate(root: &Path, config: Option<&Path>, provider: Option<&str>) -> Result<bool> {
+    let settings = if provider.is_some() {
+        None
+    } else {
+        checkout_settings(root, config)?
+    };
+    if settings.is_none()
+        && provider.is_none()
+        && ["gate.yml", ".config/gate.yml"]
+            .iter()
+            .any(|policy| root.join(policy).is_file())
+    {
+        return Ok(true);
+    }
+    gate_provider(settings.as_ref(), provider)
+}
+
+fn gate_provider(
+    settings: Option<&crate::features::configuration::model::Checkout>,
+    provider: Option<&str>,
+) -> Result<bool> {
+    use crate::features::configuration::model::Provider;
+    if let Some(provider) = provider {
+        return Ok(provider == "gate");
+    }
+    match settings.map(|checkout| &checkout.provider) {
+        None | Some(Provider::Git) => Ok(false),
+        Some(Provider::Gate) => Ok(true),
+        Some(Provider::Directory) => Err(Error::new(
+            "creation_arguments",
+            "the checkout provider in hub.yml is directory; register folders with hub workspace attach NAME PATH",
+        )),
+    }
+}
+
+/// The default layout: the provider from [`gate()`] and the recipe's
+/// `checkout.location`. The Gate location refuses with an explicit Git
+/// provider rather than choosing a different place.
+fn layout(root: &Path, config: Option<&Path>, provider: Option<&str>) -> Result<Layout> {
+    use crate::features::configuration::model::Location;
+    let settings = checkout_settings(root, config)?;
+    let location = settings
+        .as_ref()
+        .map_or(Location::Sibling, |checkout| checkout.location);
+    match (gate(root, config, provider)?, location) {
+        (true, location) => Ok(Layout::Gate {
+            nested: location == Location::Gate,
+        }),
+        (false, Location::Sibling) => Ok(Layout::Git),
+        (false, Location::Gate) => Err(Error::new(
+            "creation_arguments",
+            "checkout.location gate needs the Gate provider; pass --path or --provider gate",
+        )),
+    }
+}
+
+/// The default checkout for `create NAME`: `<repository>-NAME` beside the
+/// repository's working root, or `<source>/.gate/worktrees/NAME` for the nested
+/// Gate layout. Gate checks and creates its own container.
+fn default_destination(root: &Path, name: &str, layout: Layout) -> Result<PathBuf> {
+    model::workspace_name(name)?;
+    if name.is_empty()
+        || name.starts_with('.')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(Error::new(
+            "creation_arguments",
+            "the name is not a plain folder name; pass --path",
+        ));
+    }
+    let top = match layout {
+        Layout::Gate { nested: true } => {
+            return Ok(crate::checkout::gate::container(&root.canonicalize()?).join(name));
+        }
+        Layout::Gate { nested: false } => root.canonicalize()?,
+        Layout::Git => {
+            let [top, _] = crate::checkout::git::source_boundaries(root)?;
+            top.path
+        }
+    };
+    let parent = top.parent().ok_or_else(|| {
+        Error::new(
+            "creation_arguments",
+            "the repository has no parent folder; pass --path",
+        )
+    })?;
+    let repository = top
+        .file_name()
+        .map_or_else(|| "checkout".into(), |n| n.to_string_lossy().into_owned());
+    let mut component = format!("{repository}-{name}");
+    if component.len() > 255 {
+        let suffix = crate::interface::hash::digest(component.as_bytes());
+        let mut end = 238;
+        while !component.is_char_boundary(end) {
+            end -= 1;
+        }
+        component.truncate(end);
+        component.push('-');
+        component.push_str(&suffix[..16]);
+    }
+    Ok(parent.join(component))
+}
+
+/// Parses `run --set-env` values before any manager request; the manager's
+/// recipe validation then refuses reserved or unsupported names.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn run_overrides(
+    values: &[String],
+) -> Result<std::collections::BTreeMap<String, String>> {
+    crate::overrides(values).map_err(|error| Error::new("invocation", error.to_string()))
+}
+
+/// Runs foreground and streaming commands that manage their own output and status.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match dispatches every streaming and terminal command"
+)]
+pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_json::Value, u8)> {
+    use crate::interface::cli::{Command, ProcessCommand};
+    let root = state_root(cli)?;
+    #[cfg(unix)]
+    {
+        if let Command::Shell {
+            workspace,
+            execution,
+            shell,
+            timeout_ms,
+            secret_profile,
+            command,
+        } = &cli.command
+        {
+            let argv =
+                if command.is_empty() {
+                    vec![shell.clone().unwrap_or_else(|| {
+                        std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+                    })]
+                } else {
+                    command.clone()
+                };
+            let workspace = select(&root, workspace.as_deref())?;
+            // A shell that borrows no services runs on this terminal.
+            return client::attached(
+                &root,
+                &workspace,
+                &argv,
+                *timeout_ms,
+                execution.as_deref(),
+                cli.config.as_deref(),
+                true,
+                !std::io::IsTerminal::is_terminal(&std::io::stdin()),
+                secret_profile.as_deref(),
+            );
+        }
+        let Command::Process { command } = &cli.command else {
+            return Err(Error::new("invocation", "not a command invocation"));
+        };
+        match command {
+            ProcessCommand::Pause {
+                selection,
+                timeout_ms,
+                request_id,
+            }
+            | ProcessCommand::Resume {
+                selection,
+                timeout_ms,
+                request_id,
+                ..
+            } => {
+                let selected = container_selection(&root, selection)?;
+                let step = if let ProcessCommand::Resume { wait_ready, .. } = command {
+                    crate::execution::compose::MemberStep::Resume {
+                        wait_ready: *wait_ready,
+                    }
+                } else {
+                    crate::execution::compose::MemberStep::Pause
+                };
+                let member = member_control(&root, &selected, step)?;
+                client::targets::ad_hoc(
+                    &root,
+                    &selected.workspace,
+                    &["docker".into()],
+                    *timeout_ms,
+                    request_id.as_deref(),
+                    Some(&selected.execution),
+                    cli.config.as_deref(),
+                    !cli.json,
+                    Some(&member),
+                )
+            }
+            ProcessCommand::Run {
+                workspace,
+                targets,
+                request_id,
+                detach,
+                show_private,
+                set_env,
+            } => client::targets::run(
+                &root,
+                &select(&root, workspace.as_deref())?,
+                targets,
+                request_id.as_deref(),
+                *detach,
+                &run_overrides(set_env)?,
+                cli.config.as_deref(),
+                !cli.json,
+                *show_private,
+            ),
+            // Without borrowed services, a request ID or captured JSON output,
+            // nothing needs a supervisor: run the command on this terminal.
+            ProcessCommand::Exec {
+                workspace,
+                execution: None,
+                target: None,
+                service: None,
+                timeout_ms,
+                request_id: None,
+                command,
+            } if !cli.json => client::attached(
+                &root,
+                &select(&root, workspace.as_deref())?,
+                command,
+                *timeout_ms,
+                None,
+                cli.config.as_deref(),
+                false,
+                !(std::io::IsTerminal::is_terminal(&std::io::stdin())
+                    && std::io::IsTerminal::is_terminal(&std::io::stdout())
+                    && std::io::IsTerminal::is_terminal(&std::io::stderr())),
+                None,
+            ),
+            ProcessCommand::Exec {
+                workspace,
+                execution: Some(execution),
+                target: Some(target),
+                service: Some(service),
+                timeout_ms,
+                request_id,
+                command,
+            } => client::targets::ad_hoc(
+                &root,
+                &select(&root, workspace.as_deref())?,
+                &["docker".into()],
+                *timeout_ms,
+                request_id.as_deref(),
+                Some(execution),
+                cli.config.as_deref(),
+                !cli.json,
+                Some(&crate::execution::compose::MemberRequest {
+                    target: target.clone(),
+                    service: Some(service.clone()),
+                    steps: vec![crate::execution::compose::MemberStep::Exec(command.clone())],
+                }),
+            ),
+            ProcessCommand::Restart {
+                workspace,
+                execution,
+                target,
+                service: None,
+                timeout_ms,
+                request_id,
+                ..
+            } => client::targets::restart(
+                &root,
+                &select(&root, workspace.as_deref())?,
+                execution,
+                target,
+                *timeout_ms,
+                request_id.as_deref(),
+            ),
+            ProcessCommand::Restart {
+                workspace,
+                execution,
+                target,
+                service: Some(service),
+                wait_ready,
+                timeout_ms,
+                request_id,
+            } => client::targets::ad_hoc(
+                &root,
+                &select(&root, workspace.as_deref())?,
+                &["docker".into()],
+                *timeout_ms,
+                request_id.as_deref(),
+                Some(execution),
+                cli.config.as_deref(),
+                !cli.json,
+                Some(&crate::execution::compose::MemberRequest {
+                    target: target.clone(),
+                    service: Some(service.clone()),
+                    steps: vec![crate::execution::compose::MemberStep::Restart {
+                        wait_ready: *wait_ready,
+                    }],
+                }),
+            ),
+            ProcessCommand::Exec {
+                workspace,
+                execution,
+                timeout_ms,
+                request_id,
+                command,
+                target: None,
+                service: None,
+            } => client::targets::ad_hoc(
+                &root,
+                &select(&root, workspace.as_deref())?,
+                command,
+                *timeout_ms,
+                request_id.as_deref(),
+                execution.as_deref(),
+                cli.config.as_deref(),
+                !cli.json,
+                None,
+            ),
+            ProcessCommand::Logs {
+                workspace,
+                service,
+                operation,
+                stream,
+                follow,
+                cursor,
+                limit,
+                execution,
+                target,
+                since,
+                tail,
+            } => {
+                let workspace = select(&root, workspace.as_deref())?;
+                if let Some(execution) = execution {
+                    return follow_container(
+                        &root,
+                        &crate::execution::compose::Selection {
+                            workspace,
+                            execution: execution.clone(),
+                            target: target.clone(),
+                            service: service.clone(),
+                        },
+                        since.as_deref(),
+                        *tail,
+                        stream,
+                        (cursor.as_deref(), *limit),
+                        cli.json,
+                    );
+                }
+                if let (Some(operation), false) = (operation, *follow) {
+                    return operation_tail(&root, &workspace, operation, stream, cli.json);
+                }
+                client::follow(
+                    &root,
+                    &workspace,
+                    service.as_deref(),
+                    operation.as_deref(),
+                    stream,
+                    cli.json,
+                    (cursor.as_deref(), *limit, *tail),
+                )
+            }
+            _ => Err(Error::new("invocation", "not a command invocation")),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cli, root);
+        Err(Error::new(
+            "unsupported_platform",
+            "commands require a Unix host",
+        ))
+    }
+}
+
+fn container_selection(
+    root: &Path,
+    selection: &crate::interface::cli::ContainerSelection,
+) -> Result<crate::execution::compose::Selection> {
+    Ok(crate::execution::compose::Selection {
+        workspace: select(root, selection.workspace.as_deref())?,
+        execution: selection.execution.clone(),
+        target: selection.target.clone(),
+        service: selection.service.clone(),
+    })
+}
+
+/// CLI and MCP controls resolve the same frozen target before command admission.
+#[cfg(unix)]
+pub(crate) fn member_control(
+    root: &Path,
+    selection: &crate::execution::compose::Selection,
+    step: crate::execution::compose::MemberStep,
+) -> Result<crate::execution::compose::MemberRequest> {
+    let value = request(
+        root,
+        Action::ComposeRead {
+            selection: selection.clone(),
+            query: crate::execution::compose::Query::Select,
+        },
+        false,
+    )?;
+    Ok(crate::execution::compose::MemberRequest {
+        target: value["target"]
+            .as_str()
+            .ok_or_else(|| Error::new("compose_target", "target selection missing"))?
+            .into(),
+        service: selection.service.clone(),
+        steps: vec![step],
+    })
+}
+
+#[cfg(unix)]
+fn follow_container(
+    root: &Path,
+    selection: &crate::execution::compose::Selection,
+    since: Option<&str>,
+    tail: Option<u64>,
+    stream: &str,
+    page: (Option<&str>, Option<u64>),
+    json: bool,
+) -> Result<(serde_json::Value, u8)> {
+    let mut started = false;
+    let read = |cursor: Option<&str>| {
+        request(
+            root,
+            Action::ComposeRead {
+                selection: selection.clone(),
+                query: crate::execution::compose::Query::Logs {
+                    since: since.map(str::to_owned),
+                    tail,
+                    stream: stream.into(),
+                    cursor: cursor.map(str::to_owned),
+                    limit: page.1,
+                },
+            },
+            false,
+        )
+    };
+    client::follow_pages(
+        &selection.workspace,
+        json,
+        page.0,
+        std::time::Duration::from_millis(500),
+        |cursor| match read(cursor) {
+            Ok(value) => {
+                started = true;
+                Ok(value)
+            }
+            Err(error)
+                if started
+                    && matches!(
+                        error.code.as_str(),
+                        "execution_missing" | "compose_not_running"
+                    ) =>
+            {
+                Ok(serde_json::json!({"bytes":"","running":false,"next_cursor":null}))
+            }
+            Err(error) => Err(error),
+        },
+    )
+}
+
+/// `process logs --operation` without `--follow`: a bounded tail like a service's,
+/// printed as its raw bytes or as one JSON result.
+#[cfg(unix)]
+fn operation_tail(
+    root: &Path,
+    workspace: &str,
+    operation: &str,
+    stream: &str,
+    json: bool,
+) -> Result<(serde_json::Value, u8)> {
+    let (bytes, truncated) =
+        owned::TailReader::new(root).tail(workspace, None, Some(operation), stream, 64 * 1024)?;
+    if json {
+        return Ok((
+            serde_json::json!({"workspace":workspace,"operation":operation,"stream":stream,
+                "tail_only":truncated,"text":String::from_utf8_lossy(&bytes)}),
+            0,
+        ));
+    }
+    std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
+    Ok((serde_json::json!({"streamed":true}), 0))
+}
+
+/// Resolves an explicit selector, or the one registered checkout containing the
+/// current directory. Ambiguity refuses rather than guessing a workspace.
+pub(crate) fn select(root: &Path, explicit: Option<&str>) -> Result<String> {
+    if let Some(workspace) = explicit {
+        return Ok(workspace.to_owned());
+    }
+    select_directory(root, selection_directory()?)
+}
+
+pub(crate) fn selection_directory() -> Result<PathBuf> {
+    std::env::current_dir()?
+        .canonicalize()
+        .map_err(|_| Error::new("workspace_selection", "current directory is unavailable"))
+}
+
+pub(crate) fn select_directory(root: &Path, here: PathBuf) -> Result<String> {
+    // Selection needs committed IDs and paths only, without reports, repository
+    // observations or replaying durable history when a manager is available.
+    // Without one, selection reads committed records and starts nothing.
+    let selected = request(
+        root,
+        Action::SelectWorkspace {
+            directory: here,
+            routing: false,
+        },
+        false,
+    )?;
+    selected["workspace"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::new("protocol_frame", "workspace selection handle missing"))
+}
+
+/// The registered ID of the workspace [`select`] names, so work confirmed later
+/// cannot reach a new workspace that reuses its name. A removed workspace's ID stays
+/// as given for the command's own tombstone result.
+pub(crate) fn select_id(root: &Path, explicit: Option<&str>) -> Result<String> {
+    let Some(selector) = explicit else {
+        return select(root, None);
+    };
+    let state = storage::Store::snapshot(root)?;
+    match crate::execution::coordination::select_workspace(&state, selector) {
+        Ok(workspace) => Ok(workspace.id),
+        Err(_) if state.workspaces.contains_key(selector) => Ok(selector.to_owned()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn sync_secrets(
+    cli: &crate::interface::cli::Cli,
+    workspace: Option<&str>,
+    target: &str,
+    file: &str,
+) -> Result<serde_json::Value> {
+    if cli.config.is_some() {
+        return Err(Error::new(
+            "secret_configuration",
+            "secret sync requires the workspace's default configuration",
+        ));
+    }
+    let root = state_root(cli)?;
+    let id = select_id(&root, workspace)?;
+    let state = storage::Store::snapshot(&root)?;
+    let workspace = crate::execution::coordination::select_workspace(&state, &id)?;
+    crate::execution::secrets::sync_file(
+        (project::root_of(&root), &workspace.project_id),
+        &workspace.checkout,
+        target,
+        file,
+    )
+}
+
+pub(crate) fn selection_view(
+    state: &model::Registry,
+    here: &Path,
+    routing: bool,
+) -> Result<serde_json::Value> {
+    let id = select_registered(state, here)?;
+    let mut selection = serde_json::json!({"workspace":id});
+    if routing {
+        selection["address"] = serde_json::json!(state.address(&state.workspaces[&id]));
+        selection["gateway_configured"] = serde_json::json!(state.gateway_port.is_some());
+    }
+    Ok(selection)
+}
+
+pub(crate) fn select_registered(state: &model::Registry, here: &Path) -> Result<String> {
+    let containing: Vec<_> = state
+        .workspaces
+        .values()
+        .filter(|workspace| workspace.removal.is_none())
+        .filter_map(|workspace| {
+            let path = &workspace.checkout.path;
+            here.starts_with(path)
+                .then(|| (path.components().count(), workspace.id.as_str()))
+        })
+        .collect();
+    // A workspace stored inside another workspace's checkout, such as a Hub workspace in its
+    // source's .gate/worktrees, wins over the enclosing checkout. Selection is by
+    // recorded path, so a missing or replaced inner checkout is still selected
+    // and reports its own condition instead of falling back to its source.
+    let deepest = containing.iter().map(|(depth, _)| *depth).max();
+    let matches: Vec<_> = containing
+        .into_iter()
+        .filter(|(depth, _)| Some(*depth) == deepest)
+        .map(|(_, id)| id)
+        .collect();
+    // Retained managed checkouts keep their link after removal. Their deeper
+    // binding still refuses, even when the project root is now registered.
+    let removed = state
+        .workspaces
+        .values()
+        .filter(|workspace| {
+            let Some(removal) = &workspace.removal else {
+                return false;
+            };
+            let path = &workspace.checkout.path;
+            let managed = workspace.provider == "git"
+                || state
+                    .operations
+                    .get(&workspace.operation_id)
+                    .and_then(|operation| operation.arguments.as_ref())
+                    .is_some_and(engine::creates_gate_workspace);
+            here.starts_with(path)
+                && managed
+                && removal.checkout != "deleted"
+                && deepest.is_none_or(|depth| path.components().count() > depth)
+        })
+        .max_by_key(|workspace| workspace.checkout.path.components().count());
+    if let Some(removed) = removed {
+        let mut error = Error::new(
+            "workspace_removed",
+            format!(
+                "this checkout belongs to removed workspace {}; delete what it kept with hub workspace remove {}, or name another workspace",
+                removed.id, removed.id
+            ),
+        );
+        error
+            .context
+            .insert("workspace_id".into(), serde_json::json!(removed.id));
+        return Err(error);
+    }
+    match matches.as_slice() {
+        [one] => Ok((*one).to_owned()),
+        [] => Err(Error::new(
+            "workspace_selection",
+            "no registered checkout contains the current directory; name a workspace",
+        )),
+        _ => Err(Error::new(
+            "workspace_selection",
+            "several workspaces contain the current directory; name one",
+        )),
+    }
+}
+
+/// The project state of the project `cli` selects or discovers.
+pub(crate) fn state_root(cli: &crate::interface::cli::Cli) -> Result<PathBuf> {
+    Ok(project::locate(&cli.root, cli.root_explicit)?.state)
+}
+
+pub(crate) fn request(root: &Path, action: Action, launch: bool) -> Result<serde_json::Value> {
+    request_with(root, action, launch, true)
+}
+
+#[cfg(unix)]
+pub(crate) fn check_compose_replacement(
+    root: &Path,
+    execution: &str,
+    config: Option<&Path>,
+) -> Result<serde_json::Value> {
+    let check = |environment| {
+        request(
+            root,
+            Action::CheckReplacement {
+                execution: execution.into(),
+                environment,
+                config: config.map(Path::to_path_buf),
+            },
+            false,
+        )
+    };
+    let view = check(None)?;
+    match view.get("keys") {
+        Some(keys) => check(Some(client::inherited(keys)?)),
+        None => Ok(view),
+    }
+}
+
+/// Whether the profile's manager answers, without starting one.
+#[cfg(unix)]
+pub(crate) fn manager_available(root: &Path) -> bool {
+    client::controls::status(root).is_ok()
+}
+
+/// [`request`], where `local` false keeps the work in a manager so it can
+/// continue after this command returns.
+fn request_with(
+    root: &Path,
+    action: Action,
+    launch: bool,
+    local: bool,
+) -> Result<serde_json::Value> {
+    #[cfg(unix)]
+    return transport::request_with(root, action, launch, local).map(|mut value| {
+        crate::checkout::gate::public_view(&mut value);
+        value
+    });
+    #[cfg(not(unix))]
+    {
+        let _ = (root, action, launch, local);
+        Err(Error::new(
+            "unsupported_platform",
+            "workspace management requires a Unix host",
+        ))
+    }
+}
+
+pub(crate) fn serve(root: &Path) -> Result<()> {
+    #[cfg(unix)]
+    return transport::serve(root);
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        Err(Error::new(
+            "unsupported_platform",
+            "workspace management requires a Unix host",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

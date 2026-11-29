@@ -1,0 +1,39 @@
+version: 2
+checkout:
+  provider: git
+env:
+  APP_MODE: base
+services:
+  cache:
+    kind: compose
+    files: [infra/compose.yaml]
+    ports:
+      CACHE_PORT: {protocol: tcp}
+    ready: {compose: healthy}
+  api:
+    kind: process
+    command: [node, server.mjs]
+    cwd: backend
+    depends_on: {setup: completed, cache: ready}
+    ports:
+      API_PORT: {protocol: tcp}
+    env:
+      CACHE_URL: "redis://127.0.0.1:${hub.ports.CACHE_PORT}"
+    ready:
+      tcp: {port: API_PORT}
+  web:
+    kind: process
+    command: [pnpm, exec, vite, --port, "${hub.ports.WEB_PORT}", --strictPort]
+    cwd: frontend
+    depends_on: {api: ready}
+    ports:
+      WEB_PORT: {protocol: tcp}
+    ready:
+      http: {url: "http://localhost:${hub.ports.WEB_PORT}/"}
+    route: {port: WEB_PORT}
+commands:
+  setup:
+    command: [pnpm, install, --frozen-lockfile]
+  test:
+    command: [pnpm, test]
+    depends_on: {api: ready}

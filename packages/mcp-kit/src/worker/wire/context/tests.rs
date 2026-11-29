@@ -46,7 +46,7 @@ fn fixture(modern: bool, progress: bool) -> Fixture {
             max_bytes: 65536,
             max_running: 2,
             max_input_rounds: 3,
-            execution_timeout: Duration::from_secs(30),
+            execution_timeout: Some(Duration::from_secs(30)),
         }),
         ..SessionOptions::default()
     };
@@ -187,6 +187,25 @@ fn worker_context_progress_respects_token_backpressure_cancellation_and_settleme
     let (_, context) = no_token.restore(&no_token.call(), Some(sink)).unwrap();
     assert!(context.progress_reporter().is_none());
     assert!(!context.progress(1.0, None, None));
+}
+
+#[test]
+fn worker_context_preserves_connection_owned_work_and_cancellation() {
+    let fixture = fixture(false, false);
+    let control = Arc::new(Control::without_deadline());
+    let source = Context::from_worker(control.clone(), None, None, None, None, false, None);
+    let sent = Call::new(assignment(), &fixture.request, &source).unwrap();
+    let encoded = wire::encode(&sent, 1024 * 1024).unwrap();
+    let call: Call = wire::decode(&encoded, 1024 * 1024).unwrap();
+    assert!(call.remaining_ms.is_none());
+    assert!(fixture.restore(&call, None).is_err());
+    let (_, restored) = call
+        .restore(&assignment(), &fixture.decoder, control.clone(), None)
+        .unwrap();
+    assert!(restored.control().deadline().is_none());
+    assert!(restored.check().is_ok());
+    control.cancel();
+    assert!(restored.check().is_err());
 }
 
 #[test]

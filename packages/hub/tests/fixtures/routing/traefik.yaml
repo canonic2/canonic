@@ -1,0 +1,38 @@
+# Acme project-owned Traefik: file provider only, no Docker engine access.
+# Hub publishes the edge entry point on an allocated loopback port; the store
+# is reached on the workspace's own Compose network and the native API through
+# Docker Desktop's host alias, without widening the API's loopback binding.
+services:
+  edge:
+    image: traefik:v3.7.15
+    command:
+      - --entrypoints.web.address=:8080
+      - --providers.file.directory=/etc/acme/traefik
+      - --providers.file.watch=false
+      - --ping=true
+      - --ping.entrypoint=web
+      - --log.level=ERROR
+    environment:
+      API_PORT: "${API_PORT}"
+    ports: ["127.0.0.1:${EDGE_PORT}:8080"]
+    volumes:
+      - type: bind
+        source: ./traefik
+        target: /etc/acme/traefik
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, traefik, healthcheck, --ping, --ping.entrypoint=web, --entrypoints.web.address=:8080]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  store:
+    image: busybox:1.37.0
+    environment:
+      WORKSPACE: "${HUB_WORKSPACE_ID}"
+    command: [sh, -c, "mkdir -p /www && printf 'store:%s' \"$$WORKSPACE\" > /www/index.html && exec httpd -f -p 8080 -h /www"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/"]
+      interval: 1s
+      timeout: 1s
+      retries: 20

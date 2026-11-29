@@ -1,0 +1,15 @@
+services:
+  cache:
+    image: busybox:1.37.0
+    command: [sh, -c, '[ -f /state/index.html ] || printf "%s" "$$MARK" > /state/index.html; exec httpd -f -p 8080 -h /state']
+    environment:
+      MARK: "cache ${MARK}"
+    ports: ["127.0.0.1:${CACHE_PORT}:8080"]
+    volumes: ["state:/state"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/]
+      interval: 1s
+      timeout: 1s
+      retries: 20
+volumes:
+  state: {}

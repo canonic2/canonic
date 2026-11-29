@@ -251,11 +251,20 @@ def smoke(product, target, root):
                 if response.status != 200:
                     raise RuntimeError("Workbench did not serve the test workspace")
         return ["workbench --version", "node --version", "workbench serve and HTTP"]
-    paths = list(root.glob("*/shield" if product == "shield" else "*/bin/testrun"))
+    locations = {"hub": "*/hub", "shield": "*/shield", "testrun": "*/bin/testrun"}
+    paths = list(root.glob(locations[product]))
     if len(paths) != 1:
         raise RuntimeError(f"Expected one packaged {product} executable")
     binary = paths[0]
     run([str(binary), "--version"], timeout=15, stdout=subprocess.DEVNULL)
+    if product == "hub":
+        catalog = run([str(binary), "mcp", "serve", "--check"], cwd=project, timeout=15,
+                      capture_output=True, encoding="utf-8")
+        report = json.loads(catalog.stdout)
+        if (report.get("ok") is not True or report.get("server", {}).get("name") != "hub"
+                or "workspace_list" not in report.get("tools", [])):
+            raise RuntimeError("Hub did not report its MCP catalog")
+        return ["hub --version", "hub MCP catalog"]
     arguments = [str(binary), "mcp", "serve"]
     if product == "shield":
         arguments.append("--skills-only")
@@ -539,7 +548,7 @@ def main():
     testrun.add_argument("architecture", choices=TARGETS)
     for name in ("verify", "_verify"):
         action = commands.add_parser(name)
-        action.add_argument("product", choices=("shield", "testrun", "workbench"))
+        action.add_argument("product", choices=("hub", "shield", "testrun", "workbench"))
         action.add_argument("architecture", choices=TARGETS)
         action.add_argument("artifact", type=Path)
         action.add_argument("builder_image")

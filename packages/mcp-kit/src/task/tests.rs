@@ -16,7 +16,7 @@ fn options() -> TaskOptions {
         max_bytes: 4 * MAX_SNAPSHOT_BYTES,
         max_running: 2,
         max_input_rounds: 2,
-        execution_timeout: Duration::from_mins(1),
+        execution_timeout: Some(Duration::from_mins(1)),
     }
 }
 fn metadata() -> Metadata {
@@ -49,6 +49,13 @@ fn capabilities() -> Value {
     json!({"extensions":{EXTENSION:{}},"elicitation":{"form":{}}})
 }
 fn context(method: &str, task_id: Option<&str>) -> Arc<RequestContext> {
+    context_with_options(method, task_id, &options())
+}
+fn context_with_options(
+    method: &str,
+    task_id: Option<&str>,
+    options: &TaskOptions,
+) -> Arc<RequestContext> {
     let mut params = json!({});
     if let Some(id) = task_id {
         params["taskId"] = json!(id);
@@ -58,7 +65,7 @@ fn context(method: &str, task_id: Option<&str>) -> Arc<RequestContext> {
         &value["params"],
         &ModernOptions::new(ServerInfo::new("acme", "1")),
         method,
-        Some(&options()),
+        Some(options),
         None,
     )
     .unwrap()
@@ -101,9 +108,9 @@ fn tasks_default_off_and_configuration_is_explicit() {
     invalid.max_records = 0;
     assert!(invalid.validate().is_err());
     invalid = options();
-    invalid.execution_timeout = Duration::ZERO;
+    invalid.execution_timeout = Some(Duration::ZERO);
     assert!(invalid.validate().is_err());
-    invalid.execution_timeout = Duration::from_nanos(1);
+    invalid.execution_timeout = Some(Duration::from_nanos(1));
     assert!(invalid.validate().is_err());
     invalid = options();
     invalid.max_input_rounds = MAX_MILLIS + 1;
@@ -837,6 +844,27 @@ fn tasks_input_is_pending_only_and_history_refuses_reuse() {
         InputHistory::restore(vec!["x".into(), "x".into()], &options()),
         Err(TaskError::Transition)
     );
+}
+
+#[test]
+fn ownership_bound_tasks_publish_no_ttl_while_working() {
+    let working = Snapshot::new(metadata(), State::Working).unwrap();
+    let cancelled = Snapshot::new(metadata(), State::Cancelled).unwrap();
+    let mut policy = options();
+    policy.execution_timeout = None;
+    let call = context_with_options("tools/call", None, &policy);
+    let get = context_with_options("tasks/get", Some("acme-job"), &policy);
+    for (context, result, expected_ttl) in [
+        (&call, TaskResult::Created(working.clone()), Value::Null),
+        (&get, TaskResult::Snapshot(working), Value::Null),
+        (&get, TaskResult::Snapshot(cancelled), json!(60_000)),
+    ] {
+        let bytes = context
+            .encode_task(&json!(1), &result, 4096, &|| Ok(()))
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reply["result"].get("ttlMs"), Some(&expected_ttl));
+    }
 }
 
 #[test]

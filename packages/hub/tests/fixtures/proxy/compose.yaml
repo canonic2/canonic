@@ -1,0 +1,26 @@
+x-receiver: &receiver
+  image: node:24-bookworm-slim
+  command: [node, /fixture/receiver.mjs]
+  volumes:
+    - type: bind
+      source: ./receiver.mjs
+      target: /fixture/receiver.mjs
+      read_only: true
+      bind: {create_host_path: false}
+  healthcheck:
+    test: [CMD, node, -e, "fetch('http://127.0.0.1:8080/health').then(r => {process.exitCode = r.ok ? 0 : 1})"]
+    interval: 2s
+    timeout: 2s
+    retries: 10
+
+services:
+  callback:
+    <<: *receiver
+    environment:
+      RECEIVER: callback
+    ports: ["127.0.0.1:${CALLBACK_PORT:-18081}:8080"]
+  webhook:
+    <<: *receiver
+    environment:
+      RECEIVER: webhook
+    ports: ["127.0.0.1:${WEBHOOK_PORT:-18082}:8080"]

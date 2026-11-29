@@ -581,6 +581,13 @@ impl RequestContext {
                 json!({"resultType":"complete"})
             }
         };
+        if value["status"] == "working"
+            && self
+                .task_options()
+                .is_some_and(|options| options.execution_timeout.is_none())
+        {
+            value["ttlMs"] = Value::Null;
+        }
         value["_meta"] = json!({SERVER_KEY:self.server.as_ref()});
         rpc::encode_success(id, &value, limit, check)
     }

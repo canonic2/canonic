@@ -3,6 +3,7 @@
 //! Products own requests, durable outcomes, resource cleanup and exit policy.
 //! One-shot calls never replay; opt-in recovery requires product authority.
 #![doc = include_str!("../docs/getting-started.md")]
+#![cfg_attr(windows, feature(windows_process_extensions_raw_attribute))]
 
 #[cfg(any(unix, windows))]
 pub mod client;

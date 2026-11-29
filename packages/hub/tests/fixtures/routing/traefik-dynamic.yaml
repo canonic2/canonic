@@ -1,0 +1,31 @@
+# Workspace-local Traefik routes. Go templating reads the container environment.
+# The api route reaches a native service that listens only on host loopback,
+# through Docker Desktop's host alias; Hub never widens that binding.
+http:
+  routers:
+    acme-store:
+      rule: "PathPrefix(`/store`)"
+      service: acme-store
+      middlewares: [acme-strip]
+    acme-api:
+      rule: "PathPrefix(`/api`)"
+      service: acme-api
+  middlewares:
+    acme-strip:
+      stripPrefix:
+        prefixes: ["/store"]
+  serversTransports:
+    acme-bounded:
+      forwardingTimeouts:
+        dialTimeout: 10s
+        responseHeaderTimeout: 10s
+  services:
+    acme-store:
+      loadBalancer:
+        servers:
+          - url: "http://store:8080"
+    acme-api:
+      loadBalancer:
+        serversTransport: acme-bounded
+        servers:
+          - url: "http://host.docker.internal:{{ env "API_PORT" }}"

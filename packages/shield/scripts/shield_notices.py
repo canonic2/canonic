@@ -47,7 +47,7 @@ def shared_upstream_license(item, crates):
     return None
 
 
-def stage_notices(stage, crates, rust_sysroot):
+def stage_notices(stage, crates, rust_sysroot, *, first_party_packages=FIRST_PARTY, notice_override=None):
     count, total = 0, 0
 
     def notice(source, relative):
@@ -65,7 +65,7 @@ def stage_notices(stage, crates, rust_sysroot):
 
     rows, first_party, missing_notices = [], [], []
     for item in crates:
-        if item["name"] in FIRST_PARTY and not item["source"]:
+        if item["name"] in first_party_packages and not item["source"]:
             first_party.append(f"{item['name']} {item['version']}")
             continue
         if not (item["source"] or "").startswith("registry+"):
@@ -80,6 +80,8 @@ def stage_notices(stage, crates, rust_sysroot):
             notices.append(notice(file, Path("licenses") / f"{item['name']}-{item['version']}" / relative))
         if not notices:
             upstream = shared_upstream_license(item, crates)
+            if upstream is None and notice_override is not None:
+                upstream = notice_override(item)
             if upstream is None:
                 missing_notices.append(f"{item['name']} {item['version']}")
                 continue

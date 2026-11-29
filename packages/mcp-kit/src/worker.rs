@@ -18,7 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod diagnostics;
+pub mod installation;
 pub mod wire;
+pub use diagnostics::Diagnostics;
 
 pub use lifecycle::{
     Commit, Options as SupervisorOptions, Outcome, Phase, Request, Selection, Status, Transition,

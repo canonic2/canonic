@@ -94,6 +94,9 @@ key counts under `BudgetStart::Admission`. If the remaining budget runs out,
 the host gets `-32001` before the continuation starts. With
 `BudgetStart::Dispatch`, the remaining budget starts when the worker resumes.
 
+Use `BudgetStart::Explicit` to count queue time only for requests whose
+`Admission` supplies a timeout. Requests without one have no default budget.
+
 When the active budget runs out, the host gets `-32001` and the request's
 context is cancelled. Check the context at safe points and stop when it fails:
 
@@ -246,6 +249,9 @@ Records identify a connection, input, lane, worker and execution assignment.
 Use `(connection, request)` to correlate work; protocol IDs can be reused while
 an old cancelled worker still runs. Legacy continuations retain their input
 identity and receive new assignments. Modern retries are independent inputs.
+Use `Context::observation_ids()` in stdio handlers to associate application
+diagnostics with those records. It returns `None` when accounting is disabled
+or the handler is running on a different transport.
 Protocol IDs are omitted by default. `observations.with_rpc_ids(true)` enables
 bounded inbound string/integer IDs on that producer clone. Request IDs are
 client-selected; confirmation and elicitation answers can echo server-issued
@@ -260,8 +266,9 @@ oversized frame.
 `ObservationKind::Start`/`End` report inclusive intervals for decode/input
 validation, callbacks, lane queues, workers, handlers, result validation,
 encoding, host-input waits, output and cleanup. `Observation::parent` identifies
-nested intervals. Decode includes routing and prepared schema work; encoding
-can include result-schema validation. Worker intervals include completion
+nested intervals. `Validation` under `Decode` covers parsed input routing and
+prepared schema checks. `Validation` under `Worker` covers result checks.
+Some encoders also include validation. Worker intervals include completion
 collection, while `OutputQueue` also measures completion delivery and prepared
 frame queueing. Intervals can overlap; do not sum them into exclusive CPU time.
 Reader time includes external input waits. Host-input waits include form

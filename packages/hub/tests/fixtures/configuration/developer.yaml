@@ -1,0 +1,6 @@
+version: 2
+env:
+  APP_MODE: developer
+services:
+  web:
+    command: [pnpm, exec, vite, --port, "${hub.ports.WEB_PORT}", --strictPort, --debug]

@@ -289,7 +289,7 @@ pub struct Admission {
     pub lane: usize,
     /// Requests with the same key in one lane run one at a time, in admission order.
     pub key: Option<String>,
-    /// Active budget from admission, excluding human waits; [`Options::timeout`] when `None`.
+    /// Overrides [`Options::timeout`], or supplies the only budget with [`BudgetStart::Explicit`].
     pub timeout: Option<Duration>,
 }
 
@@ -308,10 +308,15 @@ pub enum BudgetStart {
     /// At admission: time waiting in its lane's queue counts.
     #[default]
     Admission,
+    /// At admission, only when the handler supplies [`Admission::timeout`].
+    Explicit,
     /// When a worker starts it: queued requests wait in admission order and
     /// never expire before running, so slow work cannot time out the requests
     /// behind it. The lane capacity still bounds what waits.
     Dispatch,
+    /// Requests have no elapsed-time limit while the connection is live.
+    /// Shutdown and explicit cancellation still stop work at its next check.
+    Never,
 }
 
 /// One group of worker threads with its own queue.
@@ -361,8 +366,8 @@ pub struct Options {
     pub session: SessionOptions,
     /// Worker lanes; [`Admission::lane`] indexes this list.
     pub lanes: Vec<Lane>,
-    /// The default active request budget, excluding human waits; queueing
-    /// counts unless [`Options::budget_start`] is [`BudgetStart::Dispatch`].
+    /// The default active request budget, excluding human waits. Ignored with
+    /// [`BudgetStart::Never`] and [`BudgetStart::Explicit`].
     pub timeout: Duration,
     /// When each request's active budget starts.
     pub budget_start: BudgetStart,
@@ -372,8 +377,8 @@ pub struct Options {
     /// With [`BudgetStart::Admission`], the wait to reacquire the key counts
     /// toward the remaining budget after the answer arrives.
     pub release_key_while_waiting: bool,
-    /// How long running mutations continue after the input closes before
-    /// they are cancelled.
+    /// How long running mutations and deadline-free reads may continue after
+    /// the input closes before they are cancelled.
     pub disconnect_grace: Duration,
     /// The longest encoded output frame, in bytes. Oversized replies become
     /// errors, progress is dropped, and confirmations resume as unavailable.
@@ -442,6 +447,7 @@ pub struct Context {
     protocol: Option<Arc<crate::RequestContext>>,
     grant: Option<Arc<crate::http::Grant>>,
     id: Option<Value>,
+    observation_ids: Option<(u64, u64)>,
     control: Arc<Control>,
     progress: Option<Progress>,
     result_schema: Option<crate::ResultSchema>,
@@ -502,6 +508,7 @@ impl Context {
             protocol,
             grant,
             id,
+            observation_ids: None,
             result_schema,
             apps,
             progress: progress.map(|sink| Progress::Remote {
@@ -558,6 +565,14 @@ impl Context {
         self.id.as_ref()
     }
 
+    /// Connection and input IDs from the local lifecycle observation feed.
+    /// Absent when observations are disabled or in a delegated process.
+    /// These diagnostic IDs carry no protocol identity or authority.
+    #[must_use]
+    pub fn observation_ids(&self) -> Option<(u64, u64)> {
+        self.observation_ids
+    }
+
     /// The request's cancellation and deadline.
     #[must_use]
     pub fn control(&self) -> &Control {
@@ -580,7 +595,7 @@ impl Context {
         self.control.check()
     }
 
-    /// Time left before the deadline.
+    /// Time left before the deadline, or `Duration::MAX` with no deadline.
     #[must_use]
     pub fn remaining(&self) -> Duration {
         self.control.remaining()
@@ -664,8 +679,10 @@ impl Drop for Context {
 /// After the input ends, queued requests for tools not annotated read-only are
 /// refused with [`rpc::REQUEST_CANCELLED`], a pending confirmation is withdrawn,
 /// running mutations are cancelled after [`Options::disconnect_grace`], and
-/// read-only work continues to its deadline. Replies are still written while
-/// the output accepts them.
+/// read-only work continues to its deadline. With [`BudgetStart::Never`] or
+/// [`BudgetStart::Explicit`] without a budget, read-only work may run during
+/// disconnect grace, including queued reads dispatched to drain the input.
+/// Replies are still written while the output accepts them.
 /// Resource reads follow the same lifetime as read-only tools.
 ///
 /// # Errors
@@ -882,8 +899,10 @@ impl<H: Handler, W: Write> Connection<H, W> {
                     self.output.observe(Direction::Input, &frame);
                     let inbound = {
                         let _decode = trace.span(Stage::Decode);
-                        self.session
-                            .receive_inspected(&frame, |value| trace.bind(value))
+                        self.session.receive_inspected(&frame, |value| {
+                            trace.bind(value);
+                            trace.span_with_parent(Stage::Validation, Stage::Decode)
+                        })
                     };
                     let settlement = match &inbound {
                         Inbound::Ignored

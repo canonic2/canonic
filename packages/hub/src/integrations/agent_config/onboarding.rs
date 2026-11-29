@@ -1,0 +1,156 @@
+//! Project setup composes the existing configuration and workspace owners.
+//! Preparation reads only; application never launches configured targets.
+
+use super::{
+    Error, Result,
+    layout::{Root, Scope},
+};
+use crate::{
+    features::configuration,
+    interface::cli::{Cli, Command, WorkspaceCommand},
+    workspaces,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub(crate) struct Plan {
+    cli: Cli,
+    root: Root,
+    create: bool,
+    inputs: Vec<(String, String)>,
+    workspace: Option<String>,
+    provider: &'static str,
+}
+
+fn failure(error: impl std::fmt::Display) -> Error {
+    Error::Other(anyhow::anyhow!("{error}"))
+}
+
+fn inputs(cli: &Cli, root: &Root) -> Result<Vec<(String, String)>> {
+    Ok(
+        configuration::load_at(&root.path, cli.config.as_deref(), &BTreeMap::new())
+            .map_err(failure)?
+            .inputs
+            .into_iter()
+            .map(|input| (input.file, input.sha256))
+            .collect(),
+    )
+}
+
+fn workspace(root: &Root) -> Result<Option<String>> {
+    let project = workspaces::project::locate(&root.path, true).map_err(failure)?;
+    match workspaces::select_directory(&project.state, root.path.clone()) {
+        Ok(id) => Ok(Some(id)),
+        Err(error) if error.code == "workspace_selection" && project.linked_checkout.is_none() => {
+            Ok(None)
+        }
+        Err(error) => Err(failure(error)),
+    }
+}
+
+impl Plan {
+    pub(crate) fn prepare(cli: &Cli, root: &Root) -> Result<Option<Self>> {
+        if root.scope != Scope::Project {
+            return Ok(None);
+        }
+        let create = configuration::location::select(&root.path, cli.config.as_deref())
+            .map_err(failure)?
+            .is_none();
+        let inputs = if create {
+            Vec::new()
+        } else {
+            inputs(cli, root)?
+        };
+        let provider = if root.path.join("gate.yml").is_file() {
+            "gate"
+        } else if root.path.join(".git").exists() {
+            "git"
+        } else {
+            "directory"
+        };
+        Ok(Some(Self {
+            cli: cli.clone(),
+            root: root.clone(),
+            create,
+            inputs,
+            workspace: workspace(root)?,
+            provider,
+        }))
+    }
+
+    pub(crate) fn changes(&self) -> bool {
+        self.create || self.workspace.is_none()
+    }
+
+    pub(crate) fn review(&self) -> Value {
+        json!({"configuration": if self.create { "create" } else { "present" },
+            "provider": self.provider,
+            "workspace": if self.workspace.is_some() { "registered" } else { "register" }})
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.create {
+            if configuration::location::configured(&self.root.path, self.cli.config.as_deref()) {
+                return Err(Error::Stale(
+                    "Project configuration appeared during setup; run setup again".into(),
+                ));
+            }
+        } else if inputs(&self.cli, &self.root)? != self.inputs {
+            return Err(Error::Stale(
+                "Project configuration changed during setup; run setup again".into(),
+            ));
+        }
+        if self.workspace.is_some() && workspace(&self.root)? != self.workspace {
+            return Err(Error::Stale(
+                "Workspace registration changed during setup; run setup again".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply(self) -> Result<Value> {
+        self.validate()?;
+        if self.create {
+            configuration::initialize(
+                &self.root.path,
+                self.cli.config.as_deref(),
+                false,
+                Some(self.provider),
+            )
+            .map_err(failure)?;
+            // A pre-existing local overlay also participates in readiness.
+            inputs(&self.cli, &self.root)?;
+        }
+        let mut selected = workspace(&self.root)?;
+        if self.workspace.is_some() && selected != self.workspace {
+            return Err(Error::Stale(
+                "Workspace registration changed during setup; run setup again".into(),
+            ));
+        }
+        if selected.is_none() {
+            let mut cli = self.cli.clone();
+            cli.root.clone_from(&self.root.path);
+            cli.root_explicit = true;
+            cli.json = true;
+            cli.command = Command::Workspace {
+                command: WorkspaceCommand::Attach {
+                    initial: crate::features::task::initial::Initial::default(),
+                    name: "main".into(),
+                    path: self.root.path.clone(),
+                    request_id: None,
+                    no_wait: false,
+                    provider: "directory".into(),
+                },
+            };
+            let outcome = workspaces::command(&cli, &mut |_| {}).map_err(failure)?;
+            if outcome["operation"]["phase"] != "succeeded" {
+                return Err(Error::RecoveryRequired(format!(
+                    "Workspace registration is unfinished; inspect operation {}",
+                    outcome["operation"]["id"]
+                )));
+            }
+            selected = workspace(&self.root)?;
+        }
+        Ok(json!({"configuration":"present", "workspace":"registered", "workspace_id": selected}))
+    }
+}

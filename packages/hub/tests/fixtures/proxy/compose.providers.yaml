@@ -1,0 +1,14 @@
+services:
+  webhook:
+    command: [node, /fixture/provider-receiver.mjs]
+    volumes:
+      - type: bind
+        source: ./provider-receiver.mjs
+        target: /fixture/provider-receiver.mjs
+        read_only: true
+        bind: {create_host_path: false}
+    secrets: [provider_fixture]
+
+secrets:
+  provider_fixture:
+    file: ${PROXY_FIXTURE_CONFIG_FILE:?Set the provider fixture config file path}

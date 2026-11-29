@@ -1,0 +1,1001 @@
+//! Isolated coding workspaces with ordinary Git worktrees.
+//!
+//! Modules are grouped by family: the front door (`interface`), the workspace
+//! core (`workspaces`), checkout providers (`checkout`), execution
+//! (`execution`), project-level features (`features`) and agent configuration
+//! with MCP integrations (`integrations`). This file dispatches commands.
+
+mod checkout;
+mod execution;
+mod features;
+pub mod integrations;
+pub mod interface;
+mod workspaces;
+
+use crate::features::{configuration, plugins};
+use crate::integrations::{agent_setup, mcp_options};
+#[cfg(any(unix, windows))]
+use crate::interface::mcp;
+use crate::interface::{cli, output, trace};
+use crate::workspaces::inspection::doctor;
+
+use crate::interface::cli::{Cli, Command, WorkspaceCommand};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    io::{self, IsTerminal, Write},
+    process::ExitCode,
+};
+
+#[derive(Debug, thiserror::Error, serde::Serialize)]
+#[serde(untagged)]
+enum CommandError {
+    #[error(transparent)]
+    Configuration(#[from] configuration::Error),
+    #[error(transparent)]
+    Workspace(#[from] workspaces::Error),
+}
+
+/// Parses this process's arguments and runs them, with the `HUB_TRACE`
+/// clock already started so argument parsing is attributed.
+pub fn main() -> ExitCode {
+    trace::start();
+    let cli = {
+        let _parse = trace::span("cli.parse");
+        Cli::from_args()
+    };
+    run(&cli)
+}
+
+/// Runs a Hub command and writes its human or machine-readable result, then
+/// its `HUB_TRACE` report when tracing is on.
+pub fn run(cli: &Cli) -> ExitCode {
+    #[cfg(any(unix, windows))]
+    let _image = match mcp::hold_installation_image() {
+        Ok(image) => image,
+        Err(error) => {
+            if cli.json && matches!(cli.command, Command::ProcessGuard { .. }) {
+                let error = workspaces::Error::new("guard_image", error.to_string());
+                return write_output(&failure(&error.into()).to_string(), false, 1);
+            }
+            eprintln!("hub: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    trace::start();
+    let code = dispatch(cli);
+    trace::finish();
+    code
+}
+
+/// Set by `hub mcp serve`, which runs many commands in one long-lived process, so
+/// command code keeps process-wide state such as signal handling unchanged.
+static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// Keep manager replacement policy independent from replaceable MCP workers.
+pub(crate) static MCP_MANAGER_IMAGE: std::sync::OnceLock<(String, std::path::PathBuf)> =
+    std::sync::OnceLock::new();
+pub(crate) fn mcp_manager_image() -> Option<(&'static str, &'static std::path::Path)> {
+    MCP_MANAGER_IMAGE
+        .get()
+        .map(|(build, path)| (build.as_str(), path.as_path()))
+}
+
+/// Whether this process is the long-lived MCP server rather than one command.
+pub(crate) fn serving() -> bool {
+    SERVING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn dispatch(cli: &Cli) -> ExitCode {
+    if let Some(code) = dispatch_mcp(cli).or_else(|| dispatch_agent_terminal(cli)) {
+        return code;
+    }
+    if let Command::Config {
+        command: cli::ConfigCommand::Schema { local },
+    } = cli.command
+    {
+        return write_output(&configuration::schema(local).to_string(), false, 0);
+    }
+    if streams(&cli.command) {
+        return interactive(cli);
+    }
+    match execute(cli) {
+        Ok((data, shown)) => {
+            if let Some(command) = shown.as_ref().filter(|command| command.is_shell()) {
+                return interactive(&Cli {
+                    command: command.clone(),
+                    ..cli.clone()
+                });
+            }
+            let command = shown.as_ref().unwrap_or(&cli.command);
+            let (output, code) = if data["cancelled_by_user"] == true && !cli.json {
+                let (text, _) = output::render_result(cli, command, &data, output::Style::detect());
+                (text, CANCELLED)
+            } else if cli.json {
+                (
+                    json!({"version":2,"ok":true,"data":data}).to_string(),
+                    u8::from(
+                        data["stop_outcome"] == "recovery_required"
+                            || matches!(
+                                data["operation"]["detail"].as_str(),
+                                Some("cleanup_partial" | "cleanup_cancelled")
+                            )
+                            || (matches!(
+                                command,
+                                Command::Workspace {
+                                    command: WorkspaceCommand::Remove { .. }
+                                }
+                            ) && data["operation"]["cleanup"]["kind"] == "cleanup"
+                                && matches!(
+                                    data["operation"]["phase"].as_str(),
+                                    Some("failed" | "recovery_required")
+                                ))
+                            || data["forget_error"].is_object()
+                            || matches!(command, Command::Plugin { .. })
+                                && data["exit_status"]
+                                    .as_u64()
+                                    .is_some_and(|status| status != 0),
+                    ),
+                )
+            } else if configuration_command(command) {
+                (human(command, &data), 0)
+            } else {
+                output::render_result(cli, command, &data, output::Style::detect())
+            };
+            if cli.json || !output::is_logs(command) {
+                return write_output(&output, false, code);
+            }
+            // Log pages are the service's exact bytes; the next-page hint goes
+            // to standard error so redirected output holds only the log.
+            let written = io::stdout().lock().write_all(output.as_bytes());
+            if let Some(hint) = output::log_continuation(command, &data) {
+                eprintln!("{hint}");
+            }
+            match written {
+                Err(error) if error.kind() != io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+                _ => ExitCode::from(code),
+            }
+        }
+        Err(error) => {
+            let code = match &error {
+                CommandError::Workspace(error) => error.exit_code(),
+                CommandError::Configuration(error) if error.source_file == "invocation" => 2,
+                CommandError::Configuration(_) => 1,
+            };
+            let output = if cli.json {
+                failure(&error).to_string()
+            } else if let CommandError::Workspace(error) = &error {
+                let message = output::error(error, output::Style::detect());
+                if error.code == "compose_configuration" {
+                    format!(
+                        "{message}\n{}",
+                        output::config(&json!({
+                            "errors":error.context["errors"], "warnings":error.context["warnings"],
+                        }))
+                    )
+                } else {
+                    message
+                }
+            } else {
+                escape_controls(&format!("hub: {error}"))
+            };
+            write_output(&output, !cli.json, code)
+        }
+    }
+}
+
+fn dispatch_agent_terminal(cli: &Cli) -> Option<ExitCode> {
+    let Command::Agent {
+        command:
+            crate::features::agents::api::Command::Attach {
+                execution,
+                resume_capture,
+            },
+    } = &cli.command
+    else {
+        return None;
+    };
+    if cli.json {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let result = workspaces::state_root(cli).and_then(|root| {
+        workspaces::client::agent_terminal::attach(&root, execution, *resume_capture)
+    });
+    #[cfg(not(target_os = "macos"))]
+    let result: workspaces::Result<u8> = {
+        let _ = (execution, resume_capture);
+        Err(workspaces::Error::new(
+            "unsupported_platform",
+            "live agent terminals require macOS",
+        ))
+    };
+    Some(match result {
+        Ok(status) => ExitCode::from(status),
+        Err(error) => write_output(
+            &output::error(&error, output::Style::detect()),
+            true,
+            error.exit_code(),
+        ),
+    })
+}
+
+fn dispatch_mcp(cli: &Cli) -> Option<ExitCode> {
+    #[cfg(any(unix, windows))]
+    if let Some(code) = mcp_internal(cli) {
+        return Some(code);
+    }
+    if let Some(code) =
+        integrations::workspace_mcp::dispatch(cli).or_else(|| mcp_options::dispatch(cli))
+    {
+        return Some(code);
+    }
+    let Command::Mcp {
+        command: cli::McpCommand::Serve { check },
+    } = cli.command
+    else {
+        return None;
+    };
+    SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(any(unix, windows))]
+    {
+        Some(mcp::serve(cli, check))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = check;
+        Some(write_output(
+            "hub: the MCP server requires a Unix host",
+            true,
+            1,
+        ))
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn mcp_internal(cli: &Cli) -> Option<ExitCode> {
+    match &cli.command {
+        Command::McpWorker { bootstrap } => {
+            SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(mcp::worker_main(bootstrap))
+        }
+        Command::McpInstallation { executable } => Some(mcp::publish_installation(executable)),
+        _ => None,
+    }
+}
+
+pub(crate) fn escape_controls(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                character.escape_default().to_string()
+            } else {
+                character.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Escapes controls within each line while keeping the line breaks.
+fn escape_lines(text: &str) -> String {
+    text.lines()
+        .map(escape_controls)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The exit status when the user cancels at a prompt.
+const CANCELLED: u8 = 130;
+
+/// The version 2 failure envelope `--json` prints for a command error.
+fn failure(error: &CommandError) -> Value {
+    let code = match error {
+        CommandError::Configuration(_) => "configuration_error",
+        CommandError::Workspace(error) => &error.code,
+    };
+    json!({"version":2,"ok":false,"error":{"code":code,"context":error}})
+}
+
+/// Process commands that run on this terminal or stream their own output:
+/// `shell`, `process run`, `exec`, and `logs` with `--follow`.
+fn streams(command: &Command) -> bool {
+    if command.is_shell() {
+        return true;
+    }
+    let Command::Process { command } = command else {
+        return false;
+    };
+    match command {
+        cli::ProcessCommand::Run { .. }
+        | cli::ProcessCommand::Exec { .. }
+        | cli::ProcessCommand::Restart { .. }
+        | cli::ProcessCommand::Pause { .. }
+        | cli::ProcessCommand::Resume { .. } => true,
+        cli::ProcessCommand::Logs { follow, .. } => *follow,
+        _ => false,
+    }
+}
+
+/// The versioned JSON envelope `--json` prints for a command with one result,
+/// for in-process callers. It never prompts or prints. Streaming and terminal
+/// commands (`process run`, `exec`, `shell`, `logs --follow`, `mcp`) are refused.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn envelope(cli: &Cli) -> Value {
+    if let Command::Config {
+        command: cli::ConfigCommand::Schema { local },
+    } = cli.command
+    {
+        return json!({"version":2,"ok":true,"data":configuration::schema(local)});
+    }
+    if streams(&cli.command)
+        || matches!(
+            cli.command,
+            Command::Mcp { .. }
+                | Command::Plugin {
+                    command: plugins::api::Command::Launch { .. }
+                }
+        )
+    {
+        return failure(&CommandError::Workspace(workspaces::Error::new(
+            "invocation",
+            "this command streams its output and has no single result",
+        )));
+    }
+    let cli = Cli {
+        json: true,
+        ..cli.clone()
+    };
+    match execute(&cli) {
+        Ok((data, _)) => json!({"version":2,"ok":true,"data":data}),
+        Err(error) => failure(&error),
+    }
+}
+
+/// Run and exec stream their own output and exit with the command's status.
+fn interactive(cli: &Cli) -> ExitCode {
+    match workspaces::interactive(cli) {
+        // Streams already wrote their own output; only the status remains.
+        Ok((data, code)) if data.get("streamed").is_some() => ExitCode::from(code),
+        // Human output already streamed the command's own stdout and stderr.
+        Ok((data, code)) if cli.json => write_output(
+            &json!({"version":2,"ok":true,"data":data}).to_string(),
+            false,
+            code,
+        ),
+        Ok((data, code)) if data["operation"]["runtime_command"] == "restart_target" => {
+            write_output(&output::restart_summary(&data), false, code)
+        }
+        Ok((data, _)) if data.get("exit_status").is_none() => write_output(
+            &serde_json::to_string_pretty(&data).expect("operation serialization"),
+            false,
+            0,
+        ),
+        Ok((data, code)) => {
+            let failure = &data["failure_diagnostic"];
+            if let Some(observed) = failure["observed"]
+                .as_str()
+                .filter(|observed| !observed.is_empty())
+            {
+                let target = failure["target"]
+                    .as_str()
+                    .map_or_else(String::new, |target| {
+                        format!("{}: ", escape_controls(target))
+                    });
+                eprintln!("hub: {target}{}", escape_lines(observed));
+            }
+            print_private_output(&failure["private_output"]);
+            if let Some(command) = failure["next"]["command"].as_str() {
+                eprintln!("Next: {}", escape_controls(command));
+            }
+            ExitCode::from(code)
+        }
+        Err(error) => {
+            let output = if cli.json {
+                json!({"version":2,"ok":false,"error":{"code":error.code,"context":error}})
+                    .to_string()
+            } else {
+                let mut message = format!("hub: {}: {}", error.code, escape_lines(&error.message));
+                if let Some(command) = error
+                    .context
+                    .get("next")
+                    .and_then(|next| next["command"].as_str())
+                {
+                    message.push_str("\nNext: ");
+                    message.push_str(&escape_controls(command));
+                }
+                message
+            };
+            let code = write_output(&output, !cli.json, error.exit_code());
+            if !cli.json
+                && let Some(private) = error.context.get("private_output")
+            {
+                print_private_output(private);
+            }
+            code
+        }
+    }
+}
+
+fn print_private_output(output: &Value) {
+    for stream in ["stdout", "stderr"] {
+        if let Some(text) = output[stream]["text"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            eprintln!("Private {stream}:\n{}", escape_lines(text));
+            if output[stream]["truncated"] == true {
+                eprintln!("[output truncated]");
+            }
+        }
+    }
+}
+
+/// Commands whose results use the configuration text formats.
+fn configuration_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Init { .. } | Command::Config { .. } | Command::Secret { .. }
+    )
+}
+
+/// The result, and the command to render it as when that differs.
+fn execute(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
+    #[cfg(any(unix, windows))]
+    if let Command::Proxy { command } = &cli.command {
+        return Ok((crate::integrations::proxy::run(cli, command)?, None));
+    }
+    if let Command::Plugin { command } = &cli.command {
+        return Ok(plugins::execute(cli, command)?);
+    }
+    if let Command::Mcp {
+        command: cli::McpCommand::Add(options),
+    } = &cli.command
+    {
+        let result = integrations::agent_config::workspace_server::add(cli, options)
+            .map_err(|error| workspaces::Error::new(error.code(), error.to_string()))?;
+        return Ok((result, Some(Command::Setup(cli::SetupArgs::default()))));
+    }
+    if let Command::Mcp {
+        command: cli::McpCommand::Setup(options),
+    } = &cli.command
+    {
+        return Ok((setup_mcp(cli, options)?, None));
+    }
+    if let Command::Mcp {
+        command: cli::McpCommand::Catalog { command, scope },
+    } = &cli.command
+    {
+        use integrations::agent_config::catalog::{self, Probe};
+        let result = match command {
+            cli::CatalogCommand::Import { server, from } => {
+                catalog::record(cli, *scope, server, from)
+            }
+            cli::CatalogCommand::Probe { server } => {
+                Probe::prepare(cli, *scope, server).and_then(|probe| probe.run_cli(cli.json))
+            }
+            cli::CatalogCommand::Show { server, page } => {
+                catalog::inspect(cli, *scope, server, page.cursor.as_deref(), page.limit)
+            }
+        }
+        .map_err(|error| workspaces::Error::new(error.code(), error.to_string()))?;
+        return Ok((result, None));
+    }
+    if let Command::TerminalChild {
+        receipt,
+        program,
+        profile,
+        command,
+    } = &cli.command
+    {
+        // Only returns when exec fails.
+        crate::execution::process::terminal::child(
+            program.as_deref(),
+            profile.as_deref(),
+            receipt.as_deref(),
+            command,
+        )?;
+        return Ok((json!({"exec":false}), None));
+    }
+    if let Command::SandboxChild {
+        profile,
+        program,
+        command,
+    } = &cli.command
+    {
+        // Only returns when confinement or exec fails.
+        crate::execution::process::sandbox::child(profile, program.as_deref(), command)?;
+        return Ok((json!({"exec":false}), None));
+    }
+    if let Command::ProcessGuard { plan, service } = &cli.command {
+        crate::execution::process::guard(plan, service)?;
+        return Ok((json!({"guard_stopped":true}), None));
+    }
+    if let Command::HookChild = &cli.command {
+        crate::execution::hooks::worker()?;
+        return Ok((json!({"hook_stopped":true}), None));
+    }
+    if let Command::ProcessGateway { root } = &cli.command {
+        crate::execution::routing::gateway::worker::serve(root)?;
+        return Ok((json!({"gateway_stopped":true}), None));
+    }
+    if let Command::Docs { command } = &cli.command {
+        return Ok((docs(command)?, None));
+    }
+    if let Command::Doctor { execution } = &cli.command {
+        return Ok((doctor::inspect_selected(cli, execution.as_deref()), None));
+    }
+    if configuration_command(&cli.command) {
+        return Ok((execute_configuration(cli)?, None));
+    }
+    workspace(cli, None, None)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "All configuration commands share discovery and apply their own validation and output contract"
+)]
+fn execute_configuration(cli: &Cli) -> Result<Value, CommandError> {
+    match &cli.command {
+        Command::Secret {
+            command: cli::SecretsCommand::Approve(options),
+        } => Ok(crate::interface::secret_approval::run(cli, options)?),
+        Command::Config {
+            command: cli::ConfigCommand::Check { secrets: true, .. },
+        } => Ok(crate::execution::secrets::check_settings()?),
+        Command::Config {
+            command:
+                cli::ConfigCommand::SecretsSync {
+                    target,
+                    file,
+                    workspace,
+                },
+        } => Ok(workspaces::sync_secrets(
+            cli,
+            workspace.as_deref(),
+            target,
+            file,
+        )?),
+        Command::Init { local, provider } => Ok(configuration::initialize(
+            &cli.root,
+            cli.config.as_deref(),
+            *local,
+            provider.as_deref(),
+        )
+        .map(|files| {
+            let mut arguments = json!({"project":cli.root});
+            if *local && let Some(config) = &cli.config {
+                arguments["config"] = json!(configuration::location::absolute(config, &cli.root));
+            }
+            json!({"created":files,"next":{
+                "tool":if *local { "config_check" } else { "workspace_list" },
+                "arguments":arguments,
+            }})
+        })?),
+        Command::Config {
+            command:
+                cli::ConfigCommand::Check { set_env, .. } | cli::ConfigCommand::Plan { set_env, .. },
+        } => {
+            let config =
+                configuration::load_at(&cli.root, cli.config.as_deref(), &overrides(set_env)?)?;
+            let location = config
+                .location
+                .as_ref()
+                .map(configuration::location::Location::view);
+            if let Command::Config {
+                command: cli::ConfigCommand::Plan { targets, .. },
+            } = &cli.command
+            {
+                let mut inspection = config.inspection();
+                inspection["location"] = json!(location);
+                if !targets.is_empty() {
+                    let selected = config.recipe.select(targets, false).map_err(|error| {
+                        configuration::Error::new("invocation", &error.field, error.message)
+                    })?;
+                    inspection["selection"] =
+                        serde_json::to_value(selected).expect("selection serialization");
+                }
+                return Ok(inspection);
+            }
+            let hooks = &config.recipe.hooks;
+            let disabled_command_hooks = if hooks.allow_commands {
+                0
+            } else {
+                hooks
+                    .events()
+                    .into_iter()
+                    .flat_map(|(_, hooks)| hooks)
+                    .filter(|hook| matches!(hook, configuration::hooks::Hook::Command { .. }))
+                    .count()
+            };
+            let mut result = json!({"location":location,"inputs":config.inputs,"services":config.recipe.services.len(),"commands":config.recipe.commands.len(),"valid":true,"disabled_command_hooks":disabled_command_hooks});
+            if matches!(
+                cli.command,
+                Command::Config {
+                    command: cli::ConfigCommand::Check { lenient: true, .. }
+                }
+            ) {
+                #[cfg(unix)]
+                {
+                    result["warnings"] =
+                        json!(execution::compose::check_configuration(&cli.root, &config)?);
+                }
+                #[cfg(not(unix))]
+                {
+                    if config
+                        .recipe
+                        .services
+                        .values()
+                        .any(|service| service.kind == configuration::model::Kind::Compose)
+                    {
+                        return Err(workspaces::Error::new(
+                            "unsupported_platform",
+                            "Compose resolution requires a Unix host",
+                        )
+                        .into());
+                    }
+                    result["warnings"] = json!([]);
+                }
+            }
+            Ok(result)
+        }
+        Command::Config {
+            command: cli::ConfigCommand::Schema { .. },
+        } => unreachable!("config schema is handled at the output boundary"),
+        _ => unreachable!("workspace commands are handled above"),
+    }
+}
+
+/// Compose agent registration independently of workspace and runtime startup.
+#[cfg(any(unix, windows))]
+fn setup_mcp(cli: &Cli, options: &agent_setup::Options) -> workspaces::Result<Value> {
+    let arguments = vec!["mcp".into(), "serve".into()];
+    let tools = mcp::setup_tools().map_err(|e| {
+        workspaces::Error::new(
+            "agent_setup_catalog_check",
+            format!("Invalid MCP catalog: {e}; no agent configuration changed"),
+        )
+    })?;
+    let context = if cli.root_explicit {
+        agent_setup::Context::local_at_root("hub", &cli.root, arguments)
+    } else {
+        agent_setup::Context::local("hub", &cli.root, arguments)
+    }
+    .map_err(|e| workspaces::Error::new(e.code(), e.to_string()))?
+    .with_tools(tools);
+    agent_setup::run(&context, options.clone(), cli.json)
+        .map_err(|e| workspaces::Error::new(e.code(), e.to_string()))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn setup_mcp(_: &Cli, _: &agent_setup::Options) -> workspaces::Result<Value> {
+    Err(workspaces::Error::new(
+        "unsupported_platform",
+        "Hub's own MCP server requires a Unix host",
+    ))
+}
+
+/// `hub docs`, through the same bundled documentation as the `docs_*` tools.
+#[cfg(any(unix, windows))]
+fn docs(command: &cli::DocsCommand) -> workspaces::Result<Value> {
+    let (name, arguments) = command.tool();
+    mcp::documentation::read(name, &arguments)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn docs(_: &cli::DocsCommand) -> workspaces::Result<Value> {
+    Err(workspaces::Error::new(
+        "unsupported_platform",
+        "Hub's bundled documentation requires a Unix host",
+    ))
+}
+
+/// Reject a confirmation for a registration-only removal.
+fn validate_removal(cli: &Cli) -> Result<(), CommandError> {
+    let Command::Workspace {
+        command: WorkspaceCommand::Remove {
+            removal, confirm, ..
+        },
+    } = &cli.command
+    else {
+        return Ok(());
+    };
+    removal
+        .validate()
+        .map_err(|message| workspaces::Error::new("invocation", message))?;
+    if confirm.is_some() && removal.selection().is_empty() {
+        return Err(workspaces::Error::new(
+            "invocation",
+            "--confirm applies only to a removal that deletes something",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Terminal checkout selection leaves registration and progress with its caller.
+fn choose_checkout_path(cli: &Cli, style: output::Style) -> Result<Option<Cli>, CommandError> {
+    // A person always chooses where a checkout goes; the default is offered.
+    if let Command::Workspace {
+        command:
+            WorkspaceCommand::Create {
+                path: None,
+                name,
+                provider,
+                ..
+            },
+    } = &cli.command
+        && !cli.json
+        && output::interactive()
+    {
+        // Without a usable default (a non-folder name, or a location the
+        // provider cannot use) the person types a path; other errors, such as
+        // an invalid project configuration, refuse before asking.
+        let suggested = match workspaces::default_checkout(
+            &cli.root,
+            cli.config.as_deref(),
+            name,
+            provider.as_deref(),
+        ) {
+            Ok(path) => Some(path),
+            Err(error) if error.code == "creation_arguments" => None,
+            Err(error) => return Err(error.into()),
+        };
+        let chosen = output::ask_path(suggested.as_deref(), style)
+            .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
+            .ok_or_else(|| {
+                workspaces::Error::new("creation_arguments", "no checkout path was given")
+            })?;
+        let mut asked = cli.clone();
+        if let Command::Workspace {
+            command: WorkspaceCommand::Create { path, .. },
+        } = &mut asked.command
+        {
+            *path = Some(chosen);
+        }
+        return Ok(Some(asked));
+    }
+    Ok(None)
+}
+
+/// The JSON envelope of a workspace command that waits up to `wait` for its
+/// operation's outcome and passes each observation to `report`, for MCP tools
+/// that send progress while they wait.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn envelope_waiting(
+    cli: &Cli,
+    wait: &workspaces::Wait<'_>,
+    report: &mut dyn FnMut(&Value),
+) -> Value {
+    let cli = Cli {
+        json: true,
+        ..cli.clone()
+    };
+    match workspace(&cli, Some(wait), Some(report)) {
+        Ok((data, _)) => json!({"version":2,"ok":true,"data":data}),
+        Err(error) => failure(&error),
+    }
+}
+
+/// Workspace commands, with live progress and typed confirmation of destructive requests.
+fn workspace(
+    cli: &Cli,
+    wait: Option<&workspaces::Wait<'_>>,
+    report: Option<&mut dyn FnMut(&Value)>,
+) -> Result<(Value, Option<Command>), CommandError> {
+    if let Command::Workspace {
+        command:
+            WorkspaceCommand::Create {
+                name, request_id, ..
+            }
+            | WorkspaceCommand::Attach {
+                name, request_id, ..
+            },
+    } = &cli.command
+    {
+        workspaces::model::workspace_name(name)?;
+        if let Some(request) = request_id {
+            workspaces::model::creation_arguments(name, request)?;
+        }
+    }
+    validate_removal(cli)?;
+    workspace_chosen(cli, wait, report)
+}
+
+fn workspace_chosen(
+    cli: &Cli,
+    wait: Option<&workspaces::Wait<'_>>,
+    mut report: Option<&mut dyn FnMut(&Value)>,
+) -> Result<(Value, Option<Command>), CommandError> {
+    let style = output::Style::detect();
+    let live = !cli.json && io::stdout().is_terminal();
+    let mut progress = output::Progress::new(style);
+    let mut print = |value: &Value| {
+        if live {
+            for line in progress.update(value) {
+                let _ = writeln!(io::stdout().lock(), "{line}");
+            }
+        }
+        if let Some(report) = report.as_mut() {
+            report(value);
+        }
+    };
+    if let Some(asked) = choose_checkout_path(cli, style)? {
+        return workspace(&asked, None, None);
+    }
+    if !cli.json && output::needs_confirmation(&cli.command) && output::interactive() {
+        // What changed between the review and the confirmation is shown and
+        // asked again; the confirmation always covers what is deleted.
+        loop {
+            let plan = workspaces::command(cli, &mut print)?;
+            // A preview that needs no confirmation, such as a removal that is
+            // already complete, is the result.
+            if plan["confirmation_required"] != true {
+                return Ok((plan, None));
+            }
+            let (text, _) = output::render_result(cli, &cli.command, &plan, style);
+            let _ = writeln!(io::stdout().lock(), "{text}");
+            let address = plan["address"].as_str().unwrap_or_default();
+            if !output::confirm(address, style)
+                .map_err(|error| workspaces::Error::new("prompt", error.to_string()))?
+            {
+                return Ok((json!({"cancelled_by_user":true}), None));
+            }
+            let digest = plan["digest"].as_str().map(str::to_owned);
+            let mut confirmed = cli.clone();
+            match &mut confirmed.command {
+                Command::Workspace {
+                    command:
+                        WorkspaceCommand::Remove {
+                            confirm, workspace, ..
+                        }
+                        | WorkspaceCommand::DataReset {
+                            confirm, workspace, ..
+                        },
+                } => {
+                    *confirm = digest;
+                    *workspace = plan["workspace_id"].as_str().map(str::to_owned);
+                }
+                _ => unreachable!("only destructive requests are confirmed"),
+            }
+            match workspaces::command(&confirmed, &mut print) {
+                Err(error) if error.code == "inventory_changed" => {
+                    let _ = writeln!(
+                        io::stdout().lock(),
+                        "\nThis changed since you reviewed it. Review it again:\n"
+                    );
+                }
+                result => return Ok((result?, None)),
+            }
+        }
+    }
+    let result = workspaces::command_waiting(cli, &mut print, wait)?;
+    if let Command::Workspace {
+        command: WorkspaceCommand::Create { shell, command, .. },
+    } = &cli.command
+        && (*shell || !command.is_empty())
+        && result["operation"]["phase"] == "succeeded"
+        && result["detached"] != true
+    {
+        if !cli.json {
+            let (text, _) = output::render(&cli.command, &result, style);
+            let _ = writeln!(io::stdout().lock(), "{text}");
+        }
+        let workspace = result["workspace"]["id"]
+            .as_str()
+            .ok_or_else(|| {
+                workspaces::Error::new("protocol_frame", "created workspace identity missing")
+            })?
+            .to_owned();
+        return Ok((
+            result,
+            Some(Command::shell(Some(workspace), command.clone())),
+        ));
+    }
+    Ok((result, None))
+}
+
+/// Repeated `--set-env NAME=VALUE` values for check, plan and run;
+/// configuration validation then refuses reserved or unsupported names.
+pub(crate) fn overrides(
+    values: &[String],
+) -> Result<BTreeMap<String, String>, configuration::Error> {
+    let mut result = BTreeMap::new();
+    for value in values {
+        let (key, value) = value.split_once('=').ok_or_else(|| {
+            configuration::Error::new("invocation", "/env", "--set-env expects NAME=VALUE")
+        })?;
+        if result.insert(key.into(), value.into()).is_some() {
+            return Err(configuration::Error::new(
+                "invocation",
+                "/env",
+                "duplicate --set-env name",
+            ));
+        }
+    }
+    Ok(result)
+}
+
+fn human(command: &Command, data: &Value) -> String {
+    match command {
+        Command::Secret { .. } => crate::interface::secret_approval::human(data),
+        Command::Config {
+            command: cli::ConfigCommand::Check { secrets: true, .. },
+        } => data["message"].as_str().unwrap_or_default().to_owned(),
+        Command::Config {
+            command: cli::ConfigCommand::SecretsSync { .. },
+        } => {
+            format!("Synced {}", data["path"].as_str().unwrap_or_default())
+        }
+        Command::Init { .. } => format!(
+            "Created {}",
+            data["created"]
+                .as_array()
+                .expect("created is an array")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Command::Config {
+            command: cli::ConfigCommand::Check { .. },
+        } => {
+            let mut message = format!(
+                "Valid project configuration ({} services, {} commands)",
+                data["services"], data["commands"]
+            );
+            let disabled = data["disabled_command_hooks"].as_u64().unwrap_or_default();
+            if disabled > 0 {
+                write!(
+                    message,
+                    "\n{disabled} command hook(s) disabled. Enable hooks.allow_commands in hub.local.yml."
+                ).expect("writing to a string");
+            }
+            message
+        }
+        Command::Config {
+            command: cli::ConfigCommand::Schema { .. },
+        } => unreachable!("config schema is handled at the output boundary"),
+        _ => serde_json::to_string_pretty(data)
+            .expect("workspace output serialization is infallible"),
+    }
+}
+
+fn write_output(text: &str, stderr: bool, code: u8) -> ExitCode {
+    let result = if stderr {
+        writeln!(io::stderr().lock(), "{text}")
+    } else {
+        writeln!(io::stdout().lock(), "{text}")
+    };
+    match result {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+        _ => ExitCode::from(code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn container_logs_dispatch_to_streaming_only_with_follow() {
+        let args = [
+            "hub",
+            "process",
+            "logs",
+            "--execution",
+            "execution",
+            "--target",
+            "stack",
+            "--service",
+            "api",
+        ];
+        assert!(!streams(&Cli::try_parse_from(args).unwrap().command));
+        assert!(streams(
+            &Cli::try_parse_from(args.into_iter().chain(["--follow"]))
+                .unwrap()
+                .command
+        ));
+    }
+}

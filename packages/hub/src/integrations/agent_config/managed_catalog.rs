@@ -1,0 +1,149 @@
+//! A managed route names the exact publication receipt that approved it.
+//! Observations can revoke that generation. Only reviewed setup can replace it.
+
+use super::{
+    catalog,
+    layout::{Root, Scope},
+    publication::state,
+};
+use crate::{integrations::mcp_project, interface::hash::digest};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+pub(crate) const PREFIX: &str = "g/";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Route {
+    root: PathBuf,
+    scope: Scope,
+    entry: String,
+    generation: String,
+}
+
+/// Only native allowances are subject to this guard. Ask and Deny remain
+/// decisions of the native host even when the bridge has observed drift.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Grant {
+    pub(crate) generation: String,
+    pub(crate) approved: BTreeMap<String, String>,
+    pub(crate) default_allow: bool,
+    pub(crate) exceptions: BTreeSet<String>,
+}
+
+impl Route {
+    pub(crate) fn new(root: &Root, entry: &str, grant: &Grant) -> Self {
+        Self {
+            root: root.path.clone(),
+            scope: root.scope,
+            entry: entry.into(),
+            generation: grant.generation.clone(),
+        }
+    }
+
+    pub(crate) fn decode(encoded: &str) -> Option<Self> {
+        if encoded.len() > 8192 {
+            return None;
+        }
+        let route: Self = crate::integrations::workspace_mcp::unpack(encoded).ok()?;
+        (route.root.is_absolute()
+            && route.entry.len() <= 4096
+            && crate::integrations::mcp_auth::valid_project_id(&route.generation))
+        .then_some(route)
+    }
+
+    fn root(&self) -> Root {
+        Root::new(self.root.clone(), self.scope)
+    }
+
+    pub(crate) fn belongs_to(&self, checkout: &Path) -> bool {
+        self.scope == Scope::Project && self.root == checkout
+    }
+
+    pub(crate) fn scope_flag(&self) -> &'static str {
+        match self.scope {
+            Scope::Project => "",
+            Scope::User => " --scope user",
+        }
+    }
+
+    pub(crate) fn recovery(&self, server: &str) -> String {
+        let scope = self.scope_flag();
+        format!(
+            "Record a fresh catalog with `hub mcp catalog import {server}{scope} --from FILE`, review it with `hub setup{scope} --server {server}`, and reconnect this server."
+        )
+    }
+
+    pub(crate) fn marker(&self) -> PathBuf {
+        let name = digest(format!("{}\0{}", self.entry, self.generation).as_bytes());
+        self.root().state().join("catalog-drift").join(name)
+    }
+
+    pub(crate) fn marker_location(&self) -> PathBuf {
+        self.root.join(self.marker())
+    }
+
+    /// Check acceptance after the journal has finished publishing the route.
+    /// This also refuses stale native clients after a republish or withdrawal.
+    pub(crate) fn accepted(&self, target: &str) -> anyhow::Result<(String, Grant)> {
+        let (_, mut receipts) = state::receipts(&self.root())?;
+        let receipt = receipts.entries.remove(&self.entry);
+        receipt
+            .filter(|receipt| accepts_target(&receipt.value, target))
+            .and_then(|receipt| Some((receipt.server, receipt.managed_grant?)))
+            .filter(|(_, grant)| grant.generation == self.generation)
+            .ok_or_else(|| anyhow::anyhow!("Managed MCP route generation is no longer current"))
+    }
+
+    pub(crate) fn revoked(&self) -> anyhow::Result<bool> {
+        Ok(self.revocation()?.is_some())
+    }
+
+    pub(crate) fn revocation(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        let marker = mcp_project::read_bounded(&self.root, &self.marker(), 64)?;
+        anyhow::ensure!(marker.as_ref().is_none_or(|digest| digest.len() == 64 && digest.iter().all(u8::is_ascii_hexdigit)), "Invalid MCP catalog revocation record");
+        Ok(marker)
+    }
+
+    pub(crate) fn revoke(&self, server: &str) -> anyhow::Result<()> {
+        if self.revoked()? {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            super::layout::valid_id(server),
+            "Invalid managed MCP server ID"
+        );
+        let root = self.root();
+        let evidence = catalog::read(&root, &catalog::path(&root, server))?;
+        let fingerprint = digest(evidence.as_deref().unwrap_or_default());
+        mcp_project::publish_bounded(
+            &self.root,
+            &self.marker(),
+            fingerprint.as_bytes(),
+            false,
+            64,
+        )
+    }
+}
+
+pub(crate) fn accepts_target(value: &Value, target: &str) -> bool {
+    value["url"].as_str().is_some_and(|url| {
+        url::Url::parse(url).is_ok_and(|url| &url[url::Position::BeforePath..] == target)
+    })
+}
+
+impl Grant {
+    pub(crate) fn covers(&self, name: &str) -> bool {
+        (self.default_allow && !self.exceptions.contains(name)) || self.approved.contains_key(name)
+    }
+
+    pub(crate) fn observe_tool(&self, tool: &Value) -> Option<String> {
+        let (name, hash) = catalog::fingerprint(tool.clone())?;
+        (!self.covers(&name) || self.approved.get(&name) == Some(&hash)).then_some(name)
+    }
+}

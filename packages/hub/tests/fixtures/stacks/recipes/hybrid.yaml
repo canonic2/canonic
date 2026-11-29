@@ -1,0 +1,38 @@
+# The native stack plus a Compose cache with a retained named volume.
+version: 2
+services:
+  cache:
+    kind: compose
+    docker_context: desktop-linux
+    files: [compose.yaml]
+    env:
+      MARK: "${hub.generation_id}"
+    ports:
+      CACHE_PORT: {protocol: tcp}
+    ready: {compose: healthy, timeout_ms: 60000}
+  api:
+    kind: process
+    # Executables resolve when the generation is planned, before the build job
+    # runs; env launches the built binary in place.
+    command: [/usr/bin/env, "${hub.paths.cache}/acme-api"]
+    env:
+      XDG_DATA_HOME: "${hub.paths.data}"
+    depends_on: {build: completed}
+    ports:
+      API_PORT: {protocol: tcp}
+    ready:
+      http: {url: "http://127.0.0.1:${hub.ports.API_PORT}/health"}
+  web:
+    kind: process
+    command: [php, -S, "127.0.0.1:${hub.ports.WEB_PORT}", -t, web]
+    depends_on: {api: ready, cache: ready}
+    ports:
+      WEB_PORT: {protocol: tcp}
+    ready:
+      http: {url: "http://127.0.0.1:${hub.ports.WEB_PORT}/health"}
+    route: {port: WEB_PORT}
+commands:
+  build:
+    command: [rustc, -O, --edition, "2021", api/server.rs, -o, "${hub.paths.cache}/acme-api"]
+  visits:
+    command: [/bin/cat, "${hub.paths.data}/api-visits"]

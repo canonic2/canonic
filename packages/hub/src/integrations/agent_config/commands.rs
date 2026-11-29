@@ -1,0 +1,914 @@
+//! `hub setup`: publishing the agent configuration in `.hub/` to the agents a
+//! developer chose. One preparation serves the CLI and the MCP `setup` tool:
+//! it finishes an interrupted publication exactly as accepted, or offers to
+//! discard one whose entries changed, chooses the agents, creates a missing
+//! marker as part of the review, and prepares the reviewed publication. The
+//! CLI and MCP share onboarding, compact reviews and owned publication.
+
+use super::{
+    Error, Result, discovery, init,
+    layout::{self, Root, Scope},
+    onboarding,
+    publication::{
+        self, Environment,
+        projection::Selection,
+        unfinished::{self, Unfinished},
+    },
+    resolve,
+    sources::Snapshot,
+    summary,
+};
+use crate::integrations::hosts;
+use crate::integrations::mcp_options::Cancelled;
+use crate::interface::cli::{Cli, SetupArgs};
+use serde_json::{Value, json};
+use std::{
+    io::{self, IsTerminal, Write},
+    path::Path,
+};
+
+pub(super) fn interactive(json: bool) -> bool {
+    !json && io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// A readable rendering of a review or result.
+pub(crate) fn human(value: &Value) -> String {
+    let mut review = value.clone();
+    // Follow-up tool calls are agent guidance, not publication effects for
+    // the person to approve. Keep the readiness evidence in their review.
+    if let Some(fields) = review.as_object_mut() {
+        fields.remove("setup_scope");
+    }
+    if let Some(configuration) = review
+        .get_mut("project_configuration")
+        .and_then(Value::as_object_mut)
+    {
+        configuration.remove("next");
+    }
+    crate::interface::output::config(&review)
+}
+
+/// Ask for the final confirmation in a terminal. The safe choice is the
+/// default; without a terminal nothing is applied.
+pub(super) fn confirm(title: &str, review: &Value, json: bool) -> Result<()> {
+    if !interactive(json) {
+        return Err(Error::ConfirmationRequired(
+            "Run setup with --yes for unattended setup, or use a terminal to choose Apply".into(),
+        ));
+    }
+    let mut out = io::stdout().lock();
+    writeln!(out, "{}", summary::human(review)).map_err(|e| Error::Other(e.into()))?;
+    drop(out);
+    let answer = canonic_tui_kit::runtime::prompts::choose_choices(
+        title,
+        "Set up this project and its agent integrations. Use --dry-run --details to inspect configuration.",
+        vec![
+            canonic_tui_kit::picker::Choice::new("cancel", "Cancel"),
+            canonic_tui_kit::picker::Choice::new("apply", "Apply reviewed changes"),
+        ],
+        Some("cancel"),
+    )
+    .map_err(|e| Error::Other(e.into()))?;
+    if answer.as_deref() == Some("apply") {
+        Ok(())
+    } else {
+        Err(Error::Other(anyhow::Error::new(Cancelled(
+            "Cancelled; nothing changed",
+        ))))
+    }
+}
+
+/// The configuration root of `scope`, without creating anything.
+pub(crate) fn root_for(cli: &Cli, scope: crate::integrations::agent_setup::Scope) -> Result<Root> {
+    match scope {
+        crate::integrations::agent_setup::Scope::Project => {
+            discovery::discover(&cli.root, cli.root_explicit, cli.agent_config.as_deref())
+        }
+        crate::integrations::agent_setup::Scope::User => {
+            if cli.root_explicit {
+                return Err(Error::InvalidSelection(
+                    "--scope user selects the home folder; remove --project".into(),
+                ));
+            }
+            if cli.agent_config.is_some() {
+                return Err(Error::InvalidSelection(
+                    "--scope user uses ~/.hub/config.yml; remove --agent-config".into(),
+                ));
+            }
+            discovery::user_root()
+        }
+    }
+}
+
+/// The root setup publishes, and the marker it creates there when the root
+/// has none: the explicit project, the incomplete `.hub/` that stopped
+/// discovery, the closest checkout or project boundary, or the invocation
+/// directory; for user scope, the home folder.
+fn locate(
+    cli: &Cli,
+    scope: crate::integrations::agent_setup::Scope,
+) -> Result<(Root, Option<init::Plan>)> {
+    let located = root_for(cli, scope);
+    let scope = Scope::from(scope);
+    let path = match located {
+        // An explicit marker that does not exist yet is created as reviewed.
+        Err(Error::Invalid { .. })
+            if scope == Scope::Project
+                && cli
+                    .agent_config
+                    .as_deref()
+                    .is_some_and(|marker| marker.symlink_metadata().is_err()) =>
+        {
+            return explicit_marker(cli);
+        }
+        Ok(root) => return Ok((root, None)),
+        Err(Error::NotConfigured { suggestion, .. }) => suggestion,
+        Err(Error::Incomplete { root, .. })
+            if scope == Scope::Project
+                && discovery::classify(&root)? == discovery::State::Incomplete =>
+        {
+            root
+        }
+        Err(error) => return Err(error),
+    };
+    // Creation preserves the grouped layout when an incomplete grouped tree,
+    // and no root folder with sources, is what the project already has.
+    let source = if scope == Scope::Project
+        && !path.join(layout::SOURCE).join("mcp").exists()
+        && !path.join(layout::SOURCE).join("skills").exists()
+        && path.join(layout::GROUPED_SOURCE).is_dir()
+    {
+        layout::GROUPED_SOURCE
+    } else {
+        layout::SOURCE
+    };
+    let marker = init::plan(&path, scope, Path::new(source))?;
+    Ok((marker.root().clone(), Some(marker)))
+}
+
+/// The root and creation plan for an `--agent-config` marker that does not
+/// exist yet: its folder, inside the project discovery selects.
+fn explicit_marker(cli: &Cli) -> Result<(Root, Option<init::Plan>)> {
+    let marker = cli.agent_config.as_deref().expect("explicit marker");
+    let invalid = |message: String| Error::invalid(marker.to_string_lossy(), "", message);
+    if marker.file_name().is_none_or(|name| name != "config.yml") {
+        return Err(invalid(
+            "--agent-config must name a config.yml marker".into(),
+        ));
+    }
+    let project = match discovery::discover(&cli.root, cli.root_explicit, None) {
+        Ok(root) => root.path,
+        Err(Error::NotConfigured { suggestion, .. }) => suggestion,
+        Err(error) => return Err(error),
+    };
+    let folder = marker
+        .parent()
+        .and_then(|folder| {
+            let parent = folder.parent()?.canonicalize().ok()?;
+            Some(parent.join(folder.file_name()?))
+        })
+        .ok_or_else(|| invalid("--agent-config needs an existing parent folder".into()))?;
+    let source = folder
+        .strip_prefix(&project)
+        .map_err(|_| {
+            invalid(format!(
+                "--agent-config must be in a folder inside {}",
+                project.display()
+            ))
+        })?
+        .to_path_buf();
+    let marker = init::plan(&project, Scope::Project, &source)?;
+    Ok((marker.root().clone(), Some(marker)))
+}
+
+/// `agents` in catalog order without repeats. An unknown agent, or one this
+/// scope cannot configure, refuses.
+fn known_agents(root: &Root, agents: &[String]) -> Result<Vec<String>> {
+    for agent in agents {
+        let Some(surface) = hosts::get(agent) else {
+            return Err(Error::InvalidSelection(format!(
+                "Unknown agent {agent}; choose one of: {}",
+                hosts::SURFACES
+                    .iter()
+                    .map(|surface| surface.id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
+        if let Err(reason) = surface.file(root.scope.into()) {
+            return Err(Error::InvalidSelection(format!(
+                "{agent} cannot be set up at this scope: {reason}"
+            )));
+        }
+    }
+    Ok(hosts::SURFACES
+        .iter()
+        .filter(|surface| agents.iter().any(|agent| agent == surface.id))
+        .map(|surface| surface.id.to_owned())
+        .collect())
+}
+
+/// PATH hints that can select a host automatically, and why others cannot.
+fn installed_choices(root: &Root, installed: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+    let scope = hosts::Scope::from(root.scope);
+    let mut eligible = Vec::new();
+    let mut skipped = Vec::new();
+    for surface in installed.iter().filter_map(|id| hosts::get(id)) {
+        if let Some(reason) = surface.automatic_refusal(scope) {
+            skipped.push((surface.id.into(), reason.into()));
+        } else {
+            eligible.push(surface.id.into());
+        }
+    }
+    (eligible, skipped)
+}
+
+/// Finds the installed agents without running them.
+pub(crate) type Installed = fn() -> Vec<String>;
+
+/// Where the agents a setup publishes to come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Choice {
+    /// Named with `--agent`, the MCP `agents` argument or the picker.
+    Selected,
+    /// This checkout's saved choice.
+    Recorded,
+    /// The recorded choice of the project this workspace checkout links to.
+    Project,
+    /// The installed agents that can take every definition.
+    Installed,
+}
+
+impl Choice {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Selected => "selected",
+            Self::Recorded => "recorded",
+            Self::Project => "project",
+            Self::Installed => "installed",
+        }
+    }
+}
+
+/// The configuration a setup publishes and where its agents came from.
+pub(crate) struct Chosen {
+    pub(crate) effective: resolve::Effective,
+    pub(crate) choice: Choice,
+    /// Installed agents left out, each with the reason it cannot take the
+    /// definitions.
+    pub(crate) skipped: Vec<(String, String)>,
+}
+
+/// Resolve the configuration with its agents: `selected` when given,
+/// otherwise the saved choice. Like a Git clone, a checkout with `.hub/` needs
+/// no setup step: without publication records, a workspace checkout takes the
+/// agents its project chose, and any other checkout the installed agents that
+/// can take every definition. Existing records are never replaced implicitly,
+/// so a choice cleared by `hub setup --remove` stays empty.
+pub(crate) fn choose(
+    root: &Root,
+    marker: Option<&str>,
+    selected: Option<&[String]>,
+    installed: Installed,
+) -> Result<Chosen> {
+    choose_servers(root, marker, selected, installed, &[])
+}
+
+fn choose_servers(
+    root: &Root,
+    marker: Option<&str>,
+    selected: Option<&[String]>,
+    installed: Installed,
+    servers: &[String],
+) -> Result<Chosen> {
+    let mut snapshot = Snapshot::capture_with(root, marker)?.with_hub();
+    let use_saved_choice = !servers.is_empty() || selected.is_none();
+    let choice = if use_saved_choice && snapshot.recorded {
+        Choice::Recorded
+    } else if use_saved_choice && let Some(agents) = project_choice(root)? {
+        snapshot.agents = agents;
+        Choice::Project
+    } else if let Some(agents) = selected {
+        snapshot.agents = agents.to_vec();
+        Choice::Selected
+    } else {
+        Choice::Installed
+    };
+    if choice != Choice::Installed {
+        if !servers.is_empty()
+            && selected.is_some_and(|agents| agents.iter().any(|id| !snapshot.agents.contains(id)))
+        {
+            return Err(Error::InvalidSelection("Select agents already set up here, or run `hub setup --agent` without --server to change the agent choice".into()));
+        }
+        return Ok(Chosen {
+            effective: resolve::resolve(snapshot)?,
+            choice,
+            skipped: Vec::new(),
+        });
+    }
+    let (agents, mut skipped) = installed_choices(root, &installed());
+    snapshot.agents = agents;
+    let all = resolve::resolve(snapshot)?;
+    let homes = crate::integrations::agent_setup::agent_homes();
+    let previously_skipped = skipped.len();
+    for host in &all.snapshot.agents {
+        if let Some(reason) = refusal(&all, host, &homes, servers)? {
+            skipped.push((host.clone(), reason));
+        }
+    }
+    let effective = if skipped.len() == previously_skipped {
+        all
+    } else {
+        let mut snapshot = all.snapshot;
+        snapshot
+            .agents
+            .retain(|host| !skipped.iter().any(|(id, _)| id == host));
+        resolve::resolve(snapshot)?
+    };
+    Ok(Chosen {
+        effective,
+        choice: Choice::Installed,
+        skipped,
+    })
+}
+
+/// The agents recorded by the project a workspace checkout links to, when it
+/// is linked and the project has chosen some.
+fn project_choice(root: &Root) -> Result<Option<Vec<String>>> {
+    if root.scope != Scope::Project {
+        return Ok(None);
+    }
+    // A link that no longer resolves is reported with its path and fix, as
+    // every other Hub command reports it, never guessed past.
+    let project = crate::workspaces::project::linked(&root.path).map_err(|error| {
+        if error.code == "project_missing" {
+            Error::ProjectMissing(error.message)
+        } else {
+            Error::Other(anyhow::anyhow!("{}", error.message))
+        }
+    })?;
+    let Some(project) = project.filter(|project| *project != root.path) else {
+        return Ok(None);
+    };
+    let (_, receipts) = publication::state::receipts(&Root::new(project, Scope::Project))?;
+    Ok(Some(receipts.agents).filter(|agents| !agents.is_empty()))
+}
+
+/// Why `host` cannot take every active definition and skill, or `None`.
+/// Project-scoped logins are checked against a stand-in project ID, since
+/// the real one is assigned when the publication is applied.
+fn refusal(
+    effective: &resolve::Effective,
+    host: &str,
+    homes: &std::collections::BTreeMap<String, std::path::PathBuf>,
+    servers: &[String],
+) -> Result<Option<String>> {
+    let selection = Selection {
+        agents: vec![host.to_owned()],
+        servers: servers.to_vec(),
+    };
+    let stand_in = "00000000-0000-4000-8000-000000000000";
+    let outcome =
+        publication::projection::project(effective, &selection, Some(stand_in), homes, None)
+            .and_then(|_| super::skills::project(effective, &selection, homes));
+    match outcome {
+        Ok(_) => Ok(None),
+        Err(Error::CapabilityUnavailable(reason)) => Ok(Some(
+            reason
+                .strip_prefix(publication::projection::UNREPRESENTABLE)
+                .unwrap_or(&reason)
+                .to_owned(),
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+/// The agents the picker offers and the ones it marks: every catalog agent
+/// with a file at this scope, marking the project's choice in a workspace
+/// checkout, otherwise the installed ones.
+pub(crate) fn offered(root: &Root, installed: Installed) -> Result<(Vec<String>, Vec<String>)> {
+    let scope = hosts::Scope::from(root.scope);
+    let all = hosts::SURFACES
+        .iter()
+        .filter(|surface| surface.file(scope).is_ok())
+        .map(|surface| surface.id.to_owned())
+        .collect();
+    let marked = match project_choice(root)? {
+        Some(agents) => agents,
+        None => installed_choices(root, &installed()).0,
+    };
+    Ok((all, marked))
+}
+
+fn pick(root: &Root, marked: &[String]) -> Result<Vec<String>> {
+    let scope = hosts::Scope::from(root.scope);
+    let choices = hosts::SURFACES
+        .iter()
+        .map(|surface| {
+            let mut choice = canonic_tui_kit::picker::Choice::new(surface.id, surface.id);
+            choice.detail = surface
+                .version_requirement(scope)
+                .unwrap_or(surface.name)
+                .into();
+            if let Err(reason) = surface.file(scope) {
+                choice.disabled = Some(reason.into());
+            }
+            choice
+        })
+        .collect();
+    let marked: Vec<&str> = marked.iter().map(String::as_str).collect();
+    canonic_tui_kit::runtime::prompts::choose_many(
+        "Choose your agents",
+        &format!(
+            "Space marks the agents you use; Enter continues to the review of {}.",
+            root.path.display()
+        ),
+        choices,
+        &marked,
+        1,
+        "continue",
+    )
+    .map_err(|e| Error::Other(e.into()))?
+    .ok_or_else(|| Error::Other(anyhow::Error::new(Cancelled("Cancelled; nothing changed"))))
+}
+
+/// Opens the agent picker with the given agents marked; the CLI's terminal only.
+pub(crate) type Picker<'a> = &'a dyn Fn(&Root, &[String]) -> Result<Vec<String>>;
+
+/// What a setup does next.
+pub(crate) enum Prepared {
+    /// An interrupted publication whose entries changed: confirming the
+    /// review discards it, then setup reviews the publication again.
+    Discard(Box<Unfinished>),
+    /// The reviewed publication, with the marker it creates.
+    Publish(Box<Publication>),
+    /// A dry run with an unfinished publication: its review, writing nothing.
+    Report(Value),
+}
+
+/// A reviewed publication and the marker created with it.
+pub(crate) struct Publication {
+    plan: publication::Plan,
+    marker: Option<init::Plan>,
+    runtime_config: Option<std::path::PathBuf>,
+    onboarding: Option<onboarding::Plan>,
+}
+
+impl Publication {
+    pub(crate) fn retained_bytes(&self, limit: usize) -> usize {
+        let marker = self.marker.as_ref().map_or(0, init::Plan::retained_bytes);
+        marker + self.plan.retained_bytes(limit.saturating_sub(marker))
+    }
+
+    /// Creating the marker or onboarding the project writes and needs review.
+    fn creates_or_onboards(&self) -> bool {
+        self.marker.is_some()
+            || self
+                .onboarding
+                .as_ref()
+                .is_some_and(onboarding::Plan::changes)
+    }
+
+    pub(crate) fn requires_confirmation(&self) -> bool {
+        self.creates_or_onboards() || self.plan.requires_confirmation()
+    }
+    #[cfg(test)]
+    pub(crate) fn from_plan(plan: publication::Plan) -> Self {
+        Self {
+            plan,
+            marker: None,
+            runtime_config: None,
+            onboarding: None,
+        }
+    }
+
+    pub(crate) fn review(&self) -> Value {
+        self.with_marker(self.plan.review())
+    }
+
+    fn with_marker(&self, mut review: Value) -> Value {
+        review["changed"] = json!(self.changes());
+        review["requires_confirmation"] = json!(self.requires_confirmation());
+        if let Some(onboarding) = &self.onboarding {
+            review["onboarding"] = onboarding.review();
+        }
+        if let Some(marker) = &self.marker {
+            review["creates"] = marker.review();
+        }
+        setup_scope(&mut review, self.runtime_config.as_deref());
+        review
+    }
+
+    /// Whether applying writes anything.
+    pub(crate) fn changes(&self) -> bool {
+        self.creates_or_onboards() || self.plan.changes()
+    }
+
+    /// Apply after the person confirmed this exact review.
+    pub(crate) fn apply(self, environment: &Environment) -> Result<Value> {
+        let changed = self.changes();
+        let created = self.marker.as_ref().map(init::Plan::review);
+        self.plan
+            .validate(self.marker.as_ref().map(init::Plan::config))?;
+        if let Some(onboarding) = &self.onboarding {
+            onboarding.validate()?;
+        }
+        if let Some(marker) = &self.marker {
+            marker.apply()?;
+        }
+        let onboarding = self.onboarding.map(onboarding::Plan::apply).transpose()?;
+        let mut result = self.plan.apply(environment)?;
+        if let Some(onboarding) = onboarding {
+            result["onboarding"] = onboarding;
+        }
+        result["changed"] = json!(changed);
+        if let Some(created) = created {
+            result["creates"] = created;
+        }
+        setup_scope(&mut result, self.runtime_config.as_deref());
+        Ok(result)
+    }
+}
+
+/// Publication is one part of project setup. Make a missing runtime config
+/// visible without creating it as an unreviewed side effect of publication.
+fn setup_scope(report: &mut Value, config: Option<&Path>) {
+    report["setup_scope"] = json!(if report.get("onboarding").is_some() {
+        "project"
+    } else {
+        "agent_configuration"
+    });
+    if report["scope"] != "project" || report["setup_action"] == "remove" {
+        return;
+    }
+    let Some(root) = report["root"].as_str() else {
+        return;
+    };
+    let location = crate::features::configuration::location::select(Path::new(root), config);
+    report["project_configuration"] = match location {
+        Ok(Some(location)) => {
+            json!({"state":"present","validation":"unchecked","location":location.view()})
+        }
+        Ok(None) => {
+            json!({"state":"missing"})
+        }
+        Err(error) => json!({"state":"unavailable","message":error.to_string()}),
+    };
+}
+
+/// Prepare `hub setup` for `args`. An unfinished publication whose entries
+/// are unchanged is finished first, exactly as accepted, without a new
+/// confirmation; `pick` opens the picker when the CLI may show one.
+pub(crate) fn prepare(
+    cli: &Cli,
+    args: &SetupArgs,
+    environment: &Environment,
+    installed: Installed,
+    pick: Option<Picker<'_>>,
+) -> Result<Prepared> {
+    if args.remove
+        && (!args.agents.is_empty() || !args.servers.is_empty() || args.repair_hooks || args.adopt)
+    {
+        return Err(Error::InvalidSelection(
+            "--remove withdraws every entry at this scope; it takes no --agent, --server, --adopt or --repair-hooks"
+                .into(),
+        ));
+    }
+    let (root, marker) = locate(cli, args.scope)?;
+    let mut finished = None;
+    if let Some(pending) = unfinished::assess(&root)? {
+        if args.dry_run {
+            return Ok(Prepared::Report(json!({
+                "root": root.path,
+                "scope": root.scope,
+                "unfinished_publication": pending.review(),
+                "notes": ["`hub setup` finishes or discards this publication first, then reviews the publication again"],
+                "applied": false,
+            })));
+        }
+        if !pending.finishable() {
+            return Ok(Prepared::Discard(Box::new(pending)));
+        }
+        let review = pending.review();
+        pending.finish(environment)?;
+        finished = Some(review);
+    }
+    let scoped = !args.servers.is_empty();
+    let onboarding = if args.remove || scoped {
+        if args.remove && marker.is_some() {
+            return Err(Error::SelectionEmpty(
+                "There is no agent configuration here, so Hub owns no agent entries to remove"
+                    .into(),
+            ));
+        }
+        None
+    } else {
+        onboarding::Plan::prepare(cli, &root)?
+    };
+    let selected = if args.agents.is_empty() {
+        None
+    } else {
+        Some(known_agents(&root, &args.agents)?)
+    };
+    let marker_text = marker.as_ref().map(init::Plan::config);
+    let mut chosen = choose_servers(
+        &root,
+        marker_text,
+        selected.as_deref(),
+        installed,
+        &args.servers,
+    )?;
+    if !args.remove && chosen.effective.snapshot.agents.is_empty() {
+        let pick = pick.filter(|_| !args.dry_run);
+        if let Some(pick) = pick {
+            let (_, preselected) = offered(&root, installed)?;
+            let agents = pick(&root, &preselected)?;
+            chosen = choose(&root, marker_text, Some(&agents), installed)?;
+        } else {
+            return Err(empty_choice(&chosen));
+        }
+    }
+    let effective = &chosen.effective;
+    let selection = Selection {
+        agents: selected.filter(|_| scoped).unwrap_or_default(),
+        servers: args.servers.clone(),
+    };
+    let mut plan = if args.remove {
+        publication::removal(effective, environment)?
+    } else if args.repair_hooks {
+        publication::plan_repair_hooks(effective, &selection, args.adopt, environment)?
+    } else {
+        publication::plan(effective, &selection, args.adopt, environment)?
+    };
+    if args.remove {
+        plan.set("setup_action", json!("remove"));
+    } else {
+        annotate(&mut plan, &chosen, environment)?;
+        if scoped {
+            plan.set("selected_servers", json!(selection.servers));
+            plan.set("selected_agents", json!(selection.agents));
+        }
+    }
+    if marker.is_none() {
+        plan.set(
+            "owned_entries",
+            publication::status(&root)?["owned_entries"].take(),
+        );
+    }
+    if let Some(finished) = finished {
+        plan.set("unfinished_publication", finished);
+    }
+    Ok(Prepared::Publish(Box::new(Publication {
+        plan,
+        marker,
+        runtime_config: cli.config.clone(),
+        onboarding,
+    })))
+}
+
+/// The review fields of a publication: the effective configuration, where
+/// the agents came from, the agents left out and inherited hook conflicts.
+fn annotate(
+    plan: &mut publication::Plan,
+    chosen: &Chosen,
+    environment: &Environment,
+) -> Result<()> {
+    plan.set("configuration", effective_review(&chosen.effective));
+    plan.set("agent_choice", json!(chosen.choice.name()));
+    plan.set(
+        "agents_skipped",
+        json!(
+            chosen
+                .skipped
+                .iter()
+                .map(|(agent, reason)| json!({"agent": agent, "reason": reason}))
+                .collect::<Vec<_>>()
+        ),
+    );
+    plan.set(
+        "hook_conflicts",
+        json!(publication::hooks::status(&chosen.effective, environment)?),
+    );
+    match chosen.choice {
+        Choice::Selected | Choice::Recorded => {}
+        Choice::Project => plan.note(
+            "Agents come from this workspace's project; applying records them for this checkout"
+                .into(),
+        ),
+        Choice::Installed => plan.note(
+            "Agents are the installed ones that can take this configuration; applying records them for this checkout".into(),
+        ),
+    }
+    for (agent, reason) in &chosen.skipped {
+        plan.note(format!("Skipped installed agent {agent}: {reason}"));
+    }
+    Ok(())
+}
+
+/// The effective configuration with provenance, private values redacted,
+/// for the setup review.
+pub(crate) fn effective_review(effective: &resolve::Effective) -> Value {
+    json!({
+        "authority": effective.authority,
+        "packages": effective.packages,
+        "attribution": effective.attribution,
+        "servers": effective.servers.values().map(super::privacy::server).collect::<Vec<_>>(),
+        "skills": super::skills::inventory(&effective.skills),
+        "skill_outcomes": super::skills::outcomes(effective),
+    })
+}
+
+/// The refusal when no agents are chosen and no picker can open.
+fn empty_choice(chosen: &Chosen) -> Error {
+    match chosen.choice {
+        Choice::Installed if !chosen.skipped.is_empty() => Error::CapabilityUnavailable(format!(
+            "No installed agent can take this configuration; revise the definitions or choose agents with `hub setup --agent`: {}",
+            chosen
+                .skipped
+                .iter()
+                .map(|(_, reason)| reason.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )),
+        Choice::Installed => Error::SelectionEmpty(
+            "No agents are set up in this checkout and Hub found none installed; choose them with `hub setup --agent`".into(),
+        ),
+        _ => Error::SelectionEmpty(
+            "No agents are set up in this checkout; choose them with `hub setup --agent`, or run `hub setup` in a terminal".into(),
+        ),
+    }
+}
+
+/// `hub setup` in a terminal.
+pub(super) fn setup(cli: &Cli, args: &SetupArgs) -> Result<Value> {
+    let environment = Environment::native()?;
+    let report = |value| summary::report(value, args.details);
+    let terminal = !args.yes && interactive(cli.json);
+    let picker = |root: &Root, marked: &[String]| pick(root, marked);
+    let pick: Option<Picker<'_>> = terminal.then_some(&picker);
+    let publication = match prepare(
+        cli,
+        args,
+        &environment,
+        crate::integrations::agent_setup::detection::installed,
+        pick,
+    )? {
+        Prepared::Report(review) => return Ok(report(review)),
+        Prepared::Discard(pending) => {
+            let review = json!({"unfinished_publication": pending.review()});
+            if !terminal && !args.yes {
+                return Err(Error::ConfirmationRequired(format!(
+                    "Publication {} cannot be finished because agent entries changed ({}); run `hub setup` in a terminal to review discarding it",
+                    pending.id(),
+                    changed_entries(&review)
+                )));
+            }
+            if !args.yes {
+                confirm("Discard the unfinished publication?", &review, cli.json)?;
+            }
+            let discarded = (*pending).discard(&environment)?;
+            match prepare(
+                cli,
+                args,
+                &environment,
+                crate::integrations::agent_setup::detection::installed,
+                pick,
+            )? {
+                Prepared::Publish(mut publication) => {
+                    publication.plan.set("unfinished_publication", discarded);
+                    *publication
+                }
+                Prepared::Report(review) => return Ok(report(review)),
+                Prepared::Discard(_) => {
+                    return Err(Error::Stale(
+                        "Another publication became unfinished; run `hub setup` again".into(),
+                    ));
+                }
+            }
+        }
+        Prepared::Publish(publication) => *publication,
+    };
+    if args.dry_run {
+        return Ok(report(publication.review()));
+    }
+    if args.yes && publication.plan.changes_permissions() {
+        return Err(Error::ConfirmationRequired(
+            "Tool permission changes need review. Run `hub setup` without --yes in a terminal, or call MCP setup in a session that supports confirmation.".into(),
+        ));
+    }
+    if !args.yes && publication.requires_confirmation() {
+        let question = if args.remove {
+            "Remove Hub's entries from your agents?"
+        } else {
+            "Set up these agents?"
+        };
+        confirm(question, &publication.review(), cli.json)?;
+    }
+    let result = publication.apply(&environment)?;
+    Ok(report(result))
+}
+
+/// `destination: alias` for each changed entry of a discard review.
+pub(crate) fn changed_entries(review: &Value) -> String {
+    review["unfinished_publication"]["changed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            format!(
+                "{} in {}",
+                entry["alias"].as_str().unwrap_or_default(),
+                entry["destination"].as_str().unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Agent configuration state for `hub status`: an unfinished publication and
+/// the installed agents setup skips, at project and user scope. Reads
+/// recorded state and sources only; writes nothing.
+pub(crate) fn status(cli: &Cli) -> Value {
+    status_with(cli, crate::integrations::agent_setup::detection::installed)
+}
+
+pub(crate) fn status_with(cli: &Cli, installed: Installed) -> Value {
+    let scope = |scope| -> Value {
+        let root = match root_for(cli, scope) {
+            Ok(root) => root,
+            Err(Error::NotConfigured { .. }) => return json!({"configured": false}),
+            Err(error) => {
+                return json!({"error": {"code": error.code(), "message": error.to_string()}});
+            }
+        };
+        let read = || -> Result<Value> {
+            let pending = unfinished::assess(&root)?;
+            let chosen = choose(&root, None, None, installed)?;
+            Ok(json!({
+                "configured": true,
+                "root": root.path,
+                "agents": chosen.effective.snapshot.agents,
+                "agent_choice": chosen.choice.name(),
+                "agents_skipped": chosen.skipped.iter().map(|(agent, reason)| json!({"agent": agent, "reason": reason})).collect::<Vec<_>>(),
+                "unfinished_publication": pending.as_ref().map(Unfinished::review),
+            }))
+        };
+        read().unwrap_or_else(
+            |error| json!({"configured": true, "root": root.path, "error": {"code": error.code(), "message": error.to_string()}}),
+        )
+    };
+    let user = if cli.root_explicit {
+        Value::Null
+    } else {
+        scope(crate::integrations::agent_setup::Scope::User)
+    };
+    json!({
+        "project": scope(crate::integrations::agent_setup::Scope::Project),
+        "user": user,
+    })
+}
+
+fn render(result: Result<Value>, json: bool) -> std::process::ExitCode {
+    match result {
+        Ok(data) => {
+            if json {
+                println!("{}", crate::integrations::mcp_options::json_result(data));
+            } else {
+                println!(
+                    "{}",
+                    if data.get("changes").is_some() {
+                        summary::human(&data)
+                    } else {
+                        human(&data)
+                    }
+                );
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            let cancelled = matches!(&error, Error::Other(inner) if inner.is::<Cancelled>());
+            let code = if cancelled { "cancelled" } else { error.code() };
+            if json {
+                println!(
+                    "{}",
+                    json!({"version":2,"ok":false,"error":{"code":code,"context":{"message":error.to_string()}}})
+                );
+            } else {
+                eprintln!("hub: {error}");
+            }
+            std::process::ExitCode::from(match error {
+                _ if cancelled => 130,
+                Error::InvalidSelection(_) | Error::ConfirmationRequired(_) => 2,
+                _ => 1,
+            })
+        }
+    }
+}
+
+/// Route `hub setup` before any runtime or workspace discovery.
+pub(crate) fn dispatch(cli: &Cli) -> Option<std::process::ExitCode> {
+    let crate::interface::cli::Command::Setup(args) = &cli.command else {
+        return None;
+    };
+    Some(render(setup(cli, args), cli.json))
+}

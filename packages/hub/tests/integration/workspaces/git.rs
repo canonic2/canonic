@@ -1,0 +1,1301 @@
+//! Real CLI/manager Git creation, races, restart and borrowed checkout boundaries.
+
+use super::*;
+
+pub(super) fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Acme",
+            "-c",
+            "user.email=dev@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .expect("fixture git");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("fixture git")
+        .trim()
+        .into()
+}
+
+/// Fixtures race Git's detached automatic maintenance, which holds
+/// objects/maintenance.lock, unless the test configuration turns it off.
+#[test]
+fn test_git_runs_without_automatic_maintenance() {
+    let hostile = TempDir::new().unwrap();
+    fs::write(
+        hostile.path().join(".gitconfig"),
+        "[maintenance]\n auto = true\n[gc]\n auto = 1\n[user]\n name = Foreign\n email = foreign@example.com\n",
+    )
+    .unwrap();
+    let unprotected = Command::new("git")
+        .env("HOME", hostile.path())
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .args(["config", "--get", "maintenance.auto"])
+        .output()
+        .unwrap();
+    assert!(unprotected.status.success());
+    assert_eq!(String::from_utf8_lossy(&unprotected.stdout).trim(), "true");
+    for scrubbed in [false, true] {
+        for (key, value) in [
+            ("maintenance.auto", "false"),
+            ("gc.auto", "0"),
+            ("user.name", "Acme"),
+            ("user.email", "acme@example.com"),
+        ] {
+            let mut git = if scrubbed {
+                let mut git = Command::new(std::env::var_os("HUB_GIT").unwrap());
+                git.env_remove("GIT_CONFIG_GLOBAL");
+                git
+            } else {
+                Command::new("git")
+            };
+            let output = git
+                .env("HOME", hostile.path())
+                .args(["config", "--get", key])
+                .output()
+                .expect("run git config");
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                value,
+                "{key} (scrubbed={scrubbed}): the test environment must override user Git configuration"
+            );
+        }
+    }
+}
+
+fn initialize(manager: &Manager) {
+    git(&manager.project, &["init", "-b", "main"]);
+    fs::write(manager.project.join("tracked"), "committed\n").expect("fixture initialize");
+    git(&manager.project, &["add", "."]);
+    git(&manager.project, &["commit", "-m", "fixture"]);
+}
+
+fn args(manager: &Manager, name: &str, request: &str) -> Vec<String> {
+    vec![
+        "--project".into(),
+        manager.project.to_str().expect("fixture args").into(),
+        "workspace".into(),
+        "create".into(),
+        name.into(),
+        "--path".into(),
+        manager
+            .project
+            .parent()
+            .expect("fixture args")
+            .join(name)
+            .to_str()
+            .expect("fixture args")
+            .into(),
+        "--branch".into(),
+        name.into(),
+        "--request-id".into(),
+        request.into(),
+        "--from".into(),
+        "HEAD".into(),
+    ]
+}
+
+fn invoke(manager: &Manager, args: &[String]) -> Value {
+    settled(
+        manager,
+        call(
+            &manager.root,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        ),
+    )
+}
+
+#[test]
+fn checkout_hooks_sync_ignored_files_and_can_be_disabled_locally() {
+    let manager = Manager::new();
+    initialize(&manager);
+    fs::write(
+        manager.project.join(".gitignore"),
+        ".env\n.env.local\nhub.local.yml\n.hub/\n",
+    )
+    .unwrap();
+    fs::write(
+        manager.project.join("hub.yml"),
+        "version: 2\n\
+         commands:\n  app: {command: [/bin/sh, -c, 'touch started']}\n\
+         secrets:\n  app:\n    files:\n      APP_ENV: {path: .env.local, dotenv: {TOKEN: dotenv}}\n\
+         hooks:\n  after_checkout:\n    - {id: app-env, action: secrets_sync, target: app, file: APP_ENV}\n",
+    )
+    .unwrap();
+    git(&manager.project, &["add", ".gitignore", "hub.yml"]);
+    git(
+        &manager.project,
+        &["commit", "-m", "configure checkout hook"],
+    );
+    fs::write(manager.project.join(".env"), "TOKEN=fixture-first\n").unwrap();
+
+    let arguments = args(&manager, "with-hook", &fresh_id());
+    let created = invoke(&manager, &arguments);
+    assert_eq!(
+        created["data"]["preparation"]["outcome"], "ready",
+        "{created}"
+    );
+    assert_eq!(
+        created["data"]["workspace"]["hooks"]["after_checkout"],
+        json!([{"id":"app-env","action":"secrets_sync","target":"app","file":"APP_ENV","status":"completed"}])
+    );
+    assert!(!created.to_string().contains("fixture-first"));
+    let checkout = manager.project.with_file_name("with-hook");
+    let file = checkout.join(".env.local");
+    assert!(fs::read_to_string(&file).unwrap().contains("fixture-first"));
+    assert!(!checkout.join("started").exists());
+    assert!(!manager.project.join(".env.local").exists());
+
+    // Replaying create returns the recorded operation and does not refresh files.
+    fs::write(manager.project.join(".env"), "TOKEN=fixture-second\n").unwrap();
+    let replay = invoke(&manager, &arguments);
+    assert_eq!(
+        replay["data"]["operation"]["id"],
+        created["data"]["operation"]["id"]
+    );
+    assert!(fs::read_to_string(file).unwrap().contains("fixture-first"));
+
+    fs::write(
+        manager.project.join("hub.local.yml"),
+        "version: 2\nhooks:\n  after_checkout: []\n",
+    )
+    .unwrap();
+    let disabled = invoke(&manager, &args(&manager, "without-hook", &fresh_id()));
+    assert_eq!(
+        disabled["data"]["preparation"]["outcome"], "ready",
+        "{disabled}"
+    );
+    assert!(disabled["data"]["workspace"].get("hooks").is_none());
+    assert!(
+        !manager
+            .project
+            .with_file_name("without-hook")
+            .join(".env.local")
+            .exists()
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "A single checkout and operation prove that resuming runs only the blocked step"
+)]
+fn checkout_hooks_resume_at_the_blocked_step_in_the_same_checkout() {
+    let mut manager = Manager::new();
+    initialize(&manager);
+    fs::write(
+        manager.project.join(".gitignore"),
+        ".env\n.env.local\n.env.other\nhub.local.yml\n.hub/\n",
+    )
+    .unwrap();
+    fs::write(
+        manager.project.join("hub.yml"),
+        "version: 2\n\
+         commands:\n  app: {command: [/bin/true]}\n\
+         secrets:\n  app:\n    files:\n      APP_ENV: {path: .env.local, dotenv: {TOKEN: dotenv}}\n      OTHER_ENV: {path: .env.other, dotenv: {SECOND: dotenv}}\n\
+         hooks:\n  after_checkout:\n    - {id: app-env, action: secrets_sync, target: app, file: APP_ENV}\n    - {id: other-env, action: secrets_sync, target: app, file: OTHER_ENV}\n",
+    )
+    .unwrap();
+    git(&manager.project, &["add", ".gitignore", "hub.yml"]);
+    git(
+        &manager.project,
+        &["commit", "-m", "configure two checkout hooks"],
+    );
+    fs::write(manager.project.join(".env"), "TOKEN=fixture-first\n").unwrap();
+
+    let original = fresh_id();
+    let create = invoke(&manager, &args(&manager, "blocked-hook", &original));
+    assert_eq!(
+        create["data"]["preparation"]["outcome"], "blocked",
+        "{create}"
+    );
+    let blocked = call(&manager.root, &["operation", "show", &original]);
+    assert_eq!(
+        blocked["data"]["preparation"]["outcome"], "blocked",
+        "{blocked}"
+    );
+    assert_eq!(
+        blocked["data"]["preparation"]["blocker"]["context"]["hook"],
+        "other-env"
+    );
+    let hooks = &blocked["data"]["workspace"]["hooks"]["after_checkout"];
+    assert_eq!(hooks[0]["status"], "completed", "{blocked}");
+    assert_eq!(hooks[1]["status"], "blocked", "{blocked}");
+    let generation = blocked["data"]["operation"]["generation_id"]
+        .as_str()
+        .unwrap();
+    let workspace = blocked["data"]["workspace"]["id"].as_str().unwrap();
+    let retry_command = blocked["data"]["workspace"]["retry_command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        retry_command.ends_with(&format!("workspace prepare -w {workspace}")),
+        "{retry_command}"
+    );
+    let retry = blocked["data"]["preparation"]["next_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["tool"] == "workspace_prepare")
+        .unwrap();
+    assert_eq!(retry["arguments"]["operation"], original);
+    assert_eq!(retry["arguments"]["generation"], generation);
+    let failure = command(&manager.root)
+        .args(["workspace", "prepare", "-w", workspace])
+        .output()
+        .unwrap();
+    assert!(!failure.status.success(), "{failure:?}");
+    let failure: Value = serde_json::from_slice(&failure.stdout).unwrap();
+    assert_eq!(failure["error"]["code"], "workspace_hook", "{failure}");
+
+    manager.stop();
+    let saved = call(&manager.root, &["operation", "show", &original]);
+    assert_eq!(
+        saved["data"]["workspace"]["hooks"]["after_checkout"],
+        *hooks
+    );
+    let checkout = manager.project.with_file_name("blocked-hook");
+    fs::write(checkout.join(".env.local"), "user edit").unwrap();
+    assert!(!checkout.join(".env.other").exists());
+    fs::write(
+        manager.project.join(".env"),
+        "TOKEN=fixture-first\nSECOND=fixture-second\n",
+    )
+    .unwrap();
+    // The pending action was frozen even though future workspaces opt out.
+    fs::write(
+        manager.project.join("hub.local.yml"),
+        "version: 2\nhooks:\n  after_checkout: []\n",
+    )
+    .unwrap();
+    manager.start();
+    let shown = call(&manager.root, &["workspace", "show", "-w", workspace]);
+    let next = shown["data"]["preparation"]["next_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["tool"] == "workspace_prepare")
+        .unwrap();
+    let mut client =
+        crate::workspaces::mcp::Client::start(&manager.root, &manager.project, json!({}));
+    let call_id = client.request("workspace_prepare", next["arguments"].clone());
+    let prepared = settled(&manager, client.result(call_id));
+    assert_eq!(
+        prepared["data"]["preparation"]["outcome"], "ready",
+        "{prepared}"
+    );
+    assert_eq!(prepared["data"]["operation"]["id"], original);
+    assert_eq!(prepared["data"]["operation"]["generation_id"], generation);
+    assert!(client.close().success());
+    assert_eq!(
+        fs::read_to_string(checkout.join(".env.local")).unwrap(),
+        "user edit"
+    );
+    assert!(
+        fs::read_to_string(checkout.join(".env.other"))
+            .unwrap()
+            .contains("fixture-second")
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One project exercises the full approval boundary for checkout and removal hooks"
+)]
+fn checkout_and_removal_command_hooks_require_local_approval_and_exact_confirmation() {
+    let manager = Manager::new();
+    initialize(&manager);
+    fs::create_dir(manager.project.join("scripts")).unwrap();
+    fs::write(manager.project.join("scripts/marker"), "fixture").unwrap();
+    fs::write(
+        manager.project.join(".gitignore"),
+        "hub.local.yml\n.hook-marker\n.hub/\n",
+    )
+    .unwrap();
+    fs::write(
+        manager.project.join("hub.yml"),
+        "version: 2
+commands:
+  create-marker:
+    cwd: scripts
+    command: [/usr/bin/touch, ../.hook-marker]
+hooks:
+  after_checkout:
+    - id: create-marker
+      action: command
+      command: create-marker
+  before_remove:
+    - id: export-marker
+      action: command
+      command: [/bin/cp, .hook-marker, ../hook-export]
+",
+    )
+    .unwrap();
+    git(
+        &manager.project,
+        &["add", ".gitignore", "hub.yml", "scripts"],
+    );
+    git(
+        &manager.project,
+        &["commit", "-m", "configure command hooks"],
+    );
+
+    let mut create = args(&manager, "no-approval", &fresh_id());
+    create.truncate(create.len() - 2);
+    let unapproved = invoke(&manager, &create);
+    assert_eq!(unapproved["data"]["preparation"]["outcome"], "ready");
+    let base = &unapproved["data"]["workspace"]["base_selection"]["git"];
+    assert_eq!(base["reason"], "local_head", "{unapproved}");
+    assert_eq!(
+        base["commit"],
+        git(&manager.project, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        unapproved["data"]["workspace"]["hooks"]["after_checkout"][0]["status"], "skipped",
+        "{unapproved}"
+    );
+    assert!(
+        !manager
+            .project
+            .with_file_name("no-approval")
+            .join(".hook-marker")
+            .exists()
+    );
+    let approval = manager.project.with_file_name("approval.yml");
+    fs::write(&approval, "version: 2\nhooks: {allow_commands: true}\n").unwrap();
+    let local = manager.project.join("hub.local.yml");
+    std::os::unix::fs::symlink(approval, &local).unwrap();
+    let refused = command(&manager.root)
+        .args([
+            "--project",
+            manager.project.to_str().unwrap(),
+            "config",
+            "check",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("not a symlink"),
+        "{}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    fs::remove_file(local).unwrap();
+    fs::write(
+        manager.project.join("hub.local.yml"),
+        "version: 2\nhooks: {allow_commands: true}\n",
+    )
+    .unwrap();
+    let created = invoke(&manager, &args(&manager, "with-approval", &fresh_id()));
+    assert_eq!(
+        created["data"]["preparation"]["outcome"], "ready",
+        "{created}"
+    );
+    assert_eq!(
+        created["data"]["workspace"]["hooks"]["after_checkout"][0]["status"], "completed",
+        "{created}"
+    );
+    let checkout = manager.project.with_file_name("with-approval");
+    assert!(checkout.join(".hook-marker").exists());
+    assert_removal_requires_current_hook_preview(&manager, &checkout);
+
+    git(&manager.project, &["add", "-f", "hub.local.yml"]);
+    let applied = command(&manager.root)
+        .args(args(&manager, "tracked-approval", &fresh_id()))
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "runtime_configuration", "{reply}");
+    assert!(
+        reply["error"]["context"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ignored, untracked")
+    );
+    assert!(!manager.project.with_file_name("tracked-approval").exists());
+}
+
+fn assert_removal_requires_current_hook_preview(manager: &Manager, checkout: &Path) {
+    let preview = call(
+        &manager.root,
+        &[
+            "workspace",
+            "remove",
+            "-w",
+            "with-approval",
+            "--keep",
+            "branches",
+            "--keep",
+            "data",
+        ],
+    );
+    assert_eq!(
+        preview["data"]["hooks"]["before_remove"][0]["command"],
+        json!(["/bin/cp", ".hook-marker", "../hook-export"]),
+        "{preview}"
+    );
+    let exported = manager.project.with_file_name("hook-export");
+    assert!(!exported.exists());
+    let digest = preview["data"]["digest"].as_str().unwrap();
+    let local = manager.project.join("hub.local.yml");
+    fs::write(
+        &local,
+        "version: 2\nhooks: {allow_commands: true, before_remove: []}\n",
+    )
+    .unwrap();
+    let stale = command(&manager.root)
+        .args([
+            "workspace",
+            "remove",
+            "-w",
+            "with-approval",
+            "--keep",
+            "branches",
+            "--keep",
+            "data",
+            "--confirm",
+            digest,
+        ])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "inventory_changed", "{reply}");
+    assert!(checkout.is_dir());
+    assert!(!exported.exists());
+    fs::write(local, "version: 2\nhooks: {allow_commands: true}\n").unwrap();
+    let removed = settled(
+        manager,
+        call(
+            &manager.root,
+            &[
+                "workspace",
+                "remove",
+                "-w",
+                "with-approval",
+                "--keep",
+                "branches",
+                "--keep",
+                "data",
+                "--confirm",
+                digest,
+            ],
+        ),
+    );
+    assert_eq!(
+        removed["data"]["operation"]["phase"], "succeeded",
+        "{removed}"
+    );
+    assert!(exported.exists());
+    assert!(!checkout.exists());
+}
+
+fn approved_checkout_command(manager: &Manager, script: &str) {
+    initialize(manager);
+    fs::write(manager.project.join(".gitignore"), "hub.local.yml\n.hub/\n").unwrap();
+    let recipe = json!({"version":2,"hooks":{"after_checkout":[{
+        "id":"setup","action":"command","command":["/bin/sh","-c",script],"timeout_ms":60_000
+    }]}});
+    fs::write(manager.project.join("hub.yml"), recipe.to_string()).unwrap();
+    git(&manager.project, &["add", ".gitignore", "hub.yml"]);
+    git(
+        &manager.project,
+        &["commit", "-m", "Configure checkout command"],
+    );
+    fs::write(
+        manager.project.join("hub.local.yml"),
+        "version: 2\nhooks: {allow_commands: true}\n",
+    )
+    .unwrap();
+}
+
+fn wait_for_checkout_command(manager: &Manager, name: &str, request: &str) -> std::process::Child {
+    let child = command(&manager.root)
+        .args(args(manager, name, request))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let marker = manager.project.with_file_name(name).join("hook-started");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !marker.is_file() {
+        assert!(Instant::now() < deadline, "checkout hook did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+#[test]
+fn interrupted_checkout_command_has_no_retry_and_prepare_explains_why() {
+    let mut manager = Manager::new();
+    approved_checkout_command(&manager, "echo first >> hook-started; exec /bin/sleep 60");
+    let request = fresh_id();
+    let mut client = wait_for_checkout_command(&manager, "interrupted-hook", &request);
+    manager.kill();
+    client.wait().unwrap();
+    manager.start();
+    let view = settled(
+        &manager,
+        call(&manager.root, &["operation", "show", &request]),
+    );
+    let operation = &view["data"]["operation"];
+    let generation = operation["generation_id"].as_str().unwrap();
+    assert_eq!(operation["detail"], "workspace_hook_interrupted", "{view}");
+    assert!(
+        view["data"]["workspace"]["retry_command"].is_null(),
+        "{view}"
+    );
+    assert!(
+        view["data"]["preparation"]["next_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|action| action["tool"] != "workspace_prepare"),
+        "{view}"
+    );
+    let retry = command(&manager.root)
+        .args([
+            "workspace",
+            "prepare",
+            "-w",
+            "interrupted-hook",
+            "--operation",
+            &request,
+            "--generation",
+            generation,
+            "--request-id",
+            &fresh_id(),
+        ])
+        .output()
+        .unwrap();
+    let retry: Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(
+        retry["error"]["code"], "workspace_hook_interrupted",
+        "{retry}"
+    );
+    assert_eq!(
+        fs::read_to_string(
+            manager
+                .project
+                .with_file_name("interrupted-hook")
+                .join("hook-started")
+        )
+        .unwrap(),
+        "first\n"
+    );
+}
+
+#[test]
+fn checkout_command_retry_rechecks_local_approval() {
+    let manager = Manager::new();
+    approved_checkout_command(&manager, "echo attempt >> hook-started; exit 7");
+    let request = fresh_id();
+    let view = invoke(&manager, &args(&manager, "revoked-hook", &request));
+    let generation = view["data"]["operation"]["generation_id"].as_str().unwrap();
+    fs::remove_file(manager.project.join("hub.local.yml")).unwrap();
+    let retry = command(&manager.root)
+        .args([
+            "workspace",
+            "prepare",
+            "-w",
+            "revoked-hook",
+            "--operation",
+            &request,
+            "--generation",
+            generation,
+            "--request-id",
+            &fresh_id(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!retry.status.success());
+    let retry: Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(
+        retry["error"]["context"]["cause"], "hook_approval_required",
+        "{retry}"
+    );
+    assert_eq!(
+        fs::read_to_string(
+            manager
+                .project
+                .with_file_name("revoked-hook")
+                .join("hook-started")
+        )
+        .unwrap(),
+        "attempt\n"
+    );
+}
+
+#[test]
+fn copied_secret_file_is_preserved_and_sync_can_resume_at_a_vacant_destination() {
+    let manager = Manager::new();
+    initialize(&manager);
+    fs::write(
+        manager.project.join(".gitignore"),
+        ".env\n.env.local\n.hub/\n",
+    )
+    .unwrap();
+    let config = json!({"version":2,"checkout":{"copy":{".env.local":true}},
+        "commands":{"app":{"command":["/usr/bin/true"]}},
+        "secrets":{"app":{"files":{"APP_ENV":{"path":".env.local","dotenv":{"TOKEN":"dotenv"}}}}},
+        "hooks":{"after_checkout":[{"id":"env","action":"secrets_sync","target":"app","file":"APP_ENV"}]}});
+    fs::write(manager.project.join("hub.yml"), config.to_string()).unwrap();
+    git(&manager.project, &["add", ".gitignore", "hub.yml"]);
+    git(
+        &manager.project,
+        &["commit", "-m", "Configure copy and secret sync"],
+    );
+    fs::write(manager.project.join(".env.local"), "copied-value").unwrap();
+    fs::write(manager.project.join(".env"), "TOKEN=fixture\n").unwrap();
+    let request = fresh_id();
+    let view = invoke(&manager, &args(&manager, "copied-secret", &request));
+    assert_eq!(
+        view["data"]["preparation"]["blocker"]["context"]["cause"], "secret_file_conflict",
+        "{view}"
+    );
+    let checkout = manager.project.with_file_name("copied-secret");
+    let output = checkout.join(".env.local");
+    fs::rename(&output, checkout.join("preserved")).unwrap();
+    let generation = view["data"]["operation"]["generation_id"].as_str().unwrap();
+    let result = settled(
+        &manager,
+        call(
+            &manager.root,
+            &[
+                "workspace",
+                "prepare",
+                "-w",
+                "copied-secret",
+                "--operation",
+                &request,
+                "--generation",
+                generation,
+                "--request-id",
+                &fresh_id(),
+            ],
+        ),
+    );
+    assert_eq!(
+        result["data"]["preparation"]["outcome"], "ready",
+        "{result}"
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), "TOKEN='fixture'\n");
+    assert_eq!(
+        fs::read_to_string(checkout.join("preserved")).unwrap(),
+        "copied-value"
+    );
+}
+
+#[test]
+fn cancelling_a_running_checkout_hook_leaves_the_checkout_unpublished() {
+    let manager = Manager::new();
+    approved_checkout_command(&manager, "touch hook-started; exec /bin/sleep 60");
+    let request = fresh_id();
+    let mut client = wait_for_checkout_command(&manager, "cancelled-hook", &request);
+    let view = call(&manager.root, &["operation", "show", &request]);
+    let generation = view["data"]["operation"]["generation_id"].as_str().unwrap();
+    call(
+        &manager.root,
+        &["operation", "cancel", &request, "--generation", generation],
+    );
+    client.wait().unwrap();
+    let view = settled(
+        &manager,
+        call(&manager.root, &["operation", "show", &request]),
+    );
+    assert_eq!(view["data"]["operation"]["phase"], "cancelled", "{view}");
+    assert_eq!(
+        view["data"]["workspace"]["hooks"]["after_checkout"][0]["status"], "cancelled",
+        "{view}"
+    );
+    assert!(
+        view["data"]["workspace"]["data_receipt"].is_null(),
+        "{view}"
+    );
+}
+
+#[test]
+fn workspace_base_cli_mcp_and_direct_creation_share_remote_and_copy_defaults() {
+    let mut manager = Manager::new();
+    initialize(&manager);
+    fs::write(manager.project.join(".gitignore"), ".env\n.hub/\n").unwrap();
+    fs::write(
+        manager.project.join("hub.yml"),
+        "version: 2\ncheckout:\n  base: {branch: main}\n  copy_source: main\n  copy: {.env: true}\n",
+    )
+    .unwrap();
+    git(&manager.project, &["add", ".gitignore", "hub.yml"]);
+    git(&manager.project, &["commit", "-m", "project configuration"]);
+    let base = git(&manager.project, &["rev-parse", "HEAD"]);
+    let remote = manager.project.parent().unwrap().join("remote.git");
+    git(
+        &manager.project,
+        &["clone", "--bare", ".", remote.to_str().unwrap()],
+    );
+    git(
+        &manager.project,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    fs::write(manager.project.join("tracked"), "unpublished source work").unwrap();
+    git(&manager.project, &["commit", "-am", "local only"]);
+    let local = git(&manager.project, &["rev-parse", "HEAD"]);
+    fs::write(manager.project.join(".env"), "MAIN=fixture").unwrap();
+    let mut arguments = args(&manager, "optimization", "000000000000000000000000000000a1");
+    arguments.truncate(arguments.len() - 2);
+    let created = invoke(&manager, &arguments);
+    assert_eq!(
+        created["data"]["operation"]["phase"], "succeeded",
+        "{created}"
+    );
+    assert_eq!(
+        created["data"]["workspace"]["base_selection"]["git"]["commit"],
+        base
+    );
+    let checkout = manager.project.parent().unwrap().join("optimization");
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        fs::read_to_string(checkout.join(".env")).unwrap(),
+        "MAIN=fixture"
+    );
+    assert_eq!(git(&manager.project, &["rev-parse", "HEAD"]), local);
+    assert_eq!(
+        git(
+            &checkout,
+            &[
+                "for-each-ref",
+                "--format=%(upstream)",
+                "refs/heads/optimization"
+            ]
+        ),
+        ""
+    );
+    fs::write(checkout.join("tracked"), "feature follow-up").unwrap();
+    git(&checkout, &["commit", "-am", "feature work"]);
+    let feature = git(&checkout, &["rev-parse", "HEAD"]);
+    fs::write(checkout.join(".env"), "FEATURE=fixture").unwrap();
+    let mut client = super::mcp::Client::start(&manager.root, &manager.project, json!({}));
+    let continued = client.call("workspace_create", json!({"name":"continued","from":"HEAD","source":"optimization","copy_source":"optimization","no_fetch":true}));
+    assert_eq!(
+        continued["data"]["preparation"]["outcome"], "ready",
+        "{continued}"
+    );
+    let continued_path = PathBuf::from(
+        continued["data"]["workspace"]["checkout"]["path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(git(&continued_path, &["rev-parse", "HEAD"]), feature);
+    assert_eq!(
+        fs::read_to_string(continued_path.join(".env")).unwrap(),
+        "FEATURE=fixture"
+    );
+    drop(client);
+    manager.stop();
+    direct_creation_observes_base(&manager, &base);
+}
+
+fn direct_creation_observes_base(manager: &Manager, base: &str) {
+    let trace_path = manager
+        .project
+        .parent()
+        .expect("fixture direct creation observes base")
+        .join("base-trace.jsonl");
+    let output = scoped(&manager.root, &["workspace", "create", "direct-base"])
+        .env("HUB_TRACE", &trace_path)
+        .current_dir(&manager.project)
+        .output()
+        .expect("fixture direct creation observes base");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let direct = manager
+        .project
+        .parent()
+        .expect("fixture direct creation observes base")
+        .join("project-direct-base");
+    assert_eq!(git(&direct, &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        fs::read_to_string(direct.join(".env")).expect("fixture direct creation observes base"),
+        "MAIN=fixture"
+    );
+    let local_trace = manager
+        .project
+        .parent()
+        .expect("fixture direct creation observes base")
+        .join("local-trace.jsonl");
+    let local_output = scoped(
+        &manager.root,
+        &["workspace", "create", "local-baseline", "--from", "HEAD"],
+    )
+    .env("HUB_TRACE", &local_trace)
+    .current_dir(&manager.project)
+    .output()
+    .expect("fixture direct creation observes base");
+    assert!(
+        local_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&local_output.stderr)
+    );
+    let report = |path: &Path| -> Value {
+        fs::read_to_string(path)
+            .expect("fixture direct creation observes base")
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).expect("fixture direct creation observes base")
+            })
+            .find(|value| value["command"] == json!(["workspace", "create"]))
+            .expect("fixture direct creation observes base")
+    };
+    let remote_report = report(&trace_path);
+    let local_report = report(&local_trace);
+    let calls = |report: &Value, name: &str| -> u64 {
+        report["phases"]
+            .as_array()
+            .expect("fixture direct creation observes base")
+            .iter()
+            .filter(|row| {
+                row["phase"]
+                    .as_str()
+                    .expect("fixture direct creation observes base")
+                    .rsplit(" > ")
+                    .next()
+                    == Some(name)
+            })
+            .map(|row| {
+                row["calls"]
+                    .as_u64()
+                    .expect("fixture direct creation observes base")
+            })
+            .sum()
+    };
+    assert_eq!(calls(&remote_report, "create.base.fetch"), 1);
+    assert_eq!(calls(&local_report, "create.base.fetch"), 0);
+    assert_eq!(calls(&remote_report, "create.base.resolve"), 1);
+    eprintln!(
+        "workspace base fresh-process fixture (warm host cache, local bare remote): fetched {} us / {} Git calls; local {} us / {} Git calls",
+        remote_report["us"],
+        calls(&remote_report, "spawn git"),
+        local_report["us"],
+        calls(&local_report, "spawn git")
+    );
+}
+
+pub(super) fn settled(manager: &Manager, mut value: Value) -> Value {
+    // Create may return a durable pending handle after its documented five-second
+    // CLI wait. The native fixture's final success assertion applies to completion.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while matches!(
+        value["data"]["operation"]["phase"].as_str(),
+        Some("accepted" | "effect_pending")
+    ) {
+        assert!(Instant::now() < deadline, "create did not settle: {value}");
+        std::thread::sleep(Duration::from_millis(20));
+        value = call(
+            &manager.root,
+            &[
+                "operation",
+                "show",
+                value["data"]["operation"]["id"]
+                    .as_str()
+                    .expect("fixture settled"),
+            ],
+        );
+    }
+    value
+}
+
+/// Runs `script` in a direct exec of `workspace`, which keeps no manager running.
+fn inside(manager: &Manager, workspace: &str, script: &str) -> std::process::Output {
+    scoped(
+        &manager.root,
+        &[
+            "process",
+            "exec",
+            "--workspace",
+            workspace,
+            "--",
+            "/bin/sh",
+            "-c",
+            script,
+        ],
+    )
+    .stdin(Stdio::null())
+    .output()
+    .expect("fixture inside")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_created_checkout_starts_with_the_projects_private_agent_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+    let manager = Manager::new();
+    let project = &manager.project;
+    fs::create_dir_all(project.join(".hub")).unwrap();
+    fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    initialize(&manager);
+    fs::create_dir_all(project.join(".hub/local/mcp")).unwrap();
+    fs::write(
+        project.join(".hub/local/mcp/acme.yml"),
+        "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\n",
+    )
+    .unwrap();
+    fs::write(project.join(".hub/local/config.yml"), "schema_version: 1\n").unwrap();
+    for (path, mode) in [
+        (".hub/local", 0o700),
+        (".hub/local/mcp", 0o700),
+        (".hub/local/mcp/acme.yml", 0o600),
+        (".hub/local/config.yml", 0o600),
+    ] {
+        fs::set_permissions(project.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    let created = invoke(
+        &manager,
+        &args(&manager, "alpha", "00000000000000000000000000000081"),
+    );
+    assert_eq!(
+        created["data"]["operation"]["phase"], "succeeded",
+        "{created}"
+    );
+    let checkout = project.parent().unwrap().join("alpha");
+    for copied in [".hub/local/config.yml", ".hub/local/mcp/acme.yml"] {
+        assert_eq!(
+            fs::read(checkout.join(copied)).unwrap(),
+            fs::read(project.join(copied)).unwrap(),
+            "{copied}"
+        );
+        let mode = fs::metadata(checkout.join(copied))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{copied}");
+    }
+    // Publication state stays with the project; the checkout takes its choice
+    // on first sync.
+    assert!(!checkout.join(".hub/local/agent-config").exists());
+}
+
+#[test]
+fn checkout_deletion_confirmed_from_inside_waits_for_the_session_and_keeps_later_work() {
+    let mut manager = Manager::new();
+    initialize(&manager);
+    for (name, request) in [
+        ("alpha", "00000000000000000000000000000071"),
+        ("beta", "00000000000000000000000000000072"),
+    ] {
+        let created = invoke(&manager, &args(&manager, name, request));
+        assert_eq!(
+            created["data"]["operation"]["phase"], "succeeded",
+            "{created}"
+        );
+    }
+    manager.stop();
+    let outside = manager.project.parent().unwrap().to_owned();
+    // No --project: inside a managed sibling checkout, its link names the project.
+    let executable = format!(
+        "HUB_TEST_USER_DIR='{}' '{}' --json",
+        user_dir(&manager.root).display(),
+        env!("CARGO_BIN_EXE_hub"),
+    );
+    for (name, after) in [("alpha", ""), ("beta", "touch later-work; ")] {
+        assert!(
+            outside
+                .join(name)
+                .join(".hub/local/workspace.json")
+                .is_file()
+        );
+        let checkout = outside.join(name);
+        // The preview works from inside and says the session keeps running.
+        let plan = outside.join(format!("{name}-plan.json"));
+        let output = inside(
+            &manager,
+            name,
+            &format!(
+                "{executable} workspace remove -w {name} --keep branches --keep data > '{}'",
+                plan.display()
+            ),
+        );
+        assert!(output.status.success());
+        let plan: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+        assert_eq!(plan["data"]["closes_after_session"], true, "{plan}");
+        let digest = plan["data"]["digest"].as_str().unwrap();
+        // Confirmed from inside, the deletion waits for this session to exit.
+        let result = outside.join(format!("{name}-closing.json"));
+        let output = inside(
+            &manager,
+            name,
+            &format!(
+                "{executable} workspace remove -w {name} --keep branches --keep data --confirm {digest} > '{}'; test -d . && {after}touch '{}/{name}-alive'",
+                result.display(),
+                outside.display()
+            ),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(outside.join(format!("{name}-alive")).exists(), "{stderr}");
+        let result: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
+        assert_eq!(result["data"]["closing"], true, "{result}");
+        assert_eq!(
+            result["data"]["resources"]["checkout"], "delete",
+            "{result}"
+        );
+        assert_eq!(result["data"]["resources"]["data"], "retain", "{result}");
+        if after.is_empty() {
+            assert!(!checkout.exists(), "{stderr}");
+            assert!(stderr.contains("deleted its checkout"), "{stderr}");
+        } else {
+            // Work written after confirmation keeps the checkout and the workspace.
+            assert!(checkout.join("later-work").exists(), "{stderr}");
+            assert!(stderr.contains("blocked"), "{stderr}");
+            let status = call(&manager.root, &["workspace", "show", "-w", name]);
+            assert!(status["data"]["removal"].is_null());
+            assert_eq!(status["data"]["closure"]["state"], "blocked", "{status}");
+            assert_eq!(
+                status["data"]["closure"]["code"], "checkout_dirty",
+                "{status}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_checkout_deletion_preview_from_inside_leaves_running_work_until_confirmed() {
+    let manager = Manager::new();
+    git(&manager.project, &["init", "-b", "main"]);
+    fs::write(
+        manager.project.join("hub.yml"),
+        "version: 2\nservices:\n  sleeper:\n    kind: process\n    command: [/bin/sleep, '300']\n",
+    )
+    .unwrap();
+    git(&manager.project, &["add", "."]);
+    git(&manager.project, &["commit", "-m", "fixture"]);
+    let created = invoke(
+        &manager,
+        &args(&manager, "gamma", "00000000000000000000000000000073"),
+    );
+    assert_eq!(
+        created["data"]["operation"]["phase"], "succeeded",
+        "{created}"
+    );
+    let started = call(
+        &manager.root,
+        &[
+            "process",
+            "run",
+            "sleeper",
+            "--workspace",
+            "gamma",
+            "--detach",
+        ],
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let running = |manager: &Manager| {
+        call(&manager.root, &["workspace", "show", "-w", "gamma"])["data"]["executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|execution| {
+                !matches!(
+                    execution["phase"].as_str(),
+                    Some("succeeded" | "failed" | "cancelled")
+                )
+            })
+    };
+    assert!(running(&manager));
+    let outside = manager.project.parent().unwrap().to_owned();
+    let executable = format!("{} --json", shell_hub(&manager.root));
+    // The preview stops nothing; declining it leaves the service running.
+    let plan = outside.join("gamma-plan.json");
+    let output = inside(
+        &manager,
+        "gamma",
+        &format!(
+            "{executable} workspace remove -w gamma --keep branches --keep data > '{}'",
+            plan.display()
+        ),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    assert_eq!(plan["data"]["stops_running_work"], true, "{plan}");
+    assert!(
+        running(&manager),
+        "the preview stopped the workspace's work"
+    );
+    // Confirming stops it, then deletes the checkout when the session exits.
+    let digest = plan["data"]["digest"].as_str().unwrap();
+    let output = inside(
+        &manager,
+        "gamma",
+        &format!(
+            "{executable} workspace remove -w gamma --keep branches --keep data --confirm {digest} > /dev/null"
+        ),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("deleted its checkout"), "{stderr}");
+    assert!(!outside.join("gamma").exists(), "{stderr}");
+}
+
+#[test]
+fn concurrent_create_retries_survive_manager_kill_and_reciprocal_moves_are_visible() {
+    let mut manager = Manager::new();
+    initialize(&manager);
+    fs::write(manager.project.join("tracked"), "source edits\n").unwrap();
+    git(&manager.project, &["add", "tracked"]);
+    let index = fs::read(manager.project.join(".git/index")).unwrap();
+    let request = "00000000000000000000000000000091";
+    let arguments = args(&manager, "alpha", request);
+    let clients: Vec<_> = (0..4)
+        .map(|_| {
+            command(&manager.root)
+                .args(&arguments)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut ids = Vec::new();
+    for client in clients {
+        let output = client.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let value = settled(&manager, serde_json::from_slice(&output.stdout).unwrap());
+        assert_eq!(value["data"]["operation"]["phase"], "succeeded");
+        ids.push(value["data"]["workspace"]["id"].clone());
+    }
+    assert!(ids.iter().all(|id| id == &ids[0]));
+    let beta = invoke(
+        &manager,
+        &args(&manager, "beta", "00000000000000000000000000000092"),
+    );
+    assert_eq!(beta["data"]["operation"]["phase"], "succeeded");
+    assert_eq!(fs::read(manager.project.join(".git/index")).unwrap(), index);
+    let alpha_path = manager.project.parent().unwrap().join("alpha");
+    assert_eq!(
+        fs::read_to_string(alpha_path.join("tracked")).unwrap(),
+        "committed\n"
+    );
+    manager.kill();
+    let repeated = invoke(&manager, &arguments); // JSON creation starts a new manager.
+    assert_eq!(repeated["data"]["workspace"]["id"], ids[0]);
+    // Live checkout observation uses the manager started by JSON creation.
+    assert!(call(&manager.root, &["manager", "status"])["data"]["manager_id"].is_string());
+    assert_eq!(
+        call(&manager.root, &["workspace", "remove", "-w", "alpha"])["data"]["confirmation_required"],
+        true
+    );
+    let moved = manager.project.parent().unwrap().join("moved");
+    git(
+        &manager.project,
+        &[
+            "worktree",
+            "move",
+            alpha_path.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        call(&manager.root, &["workspace", "show", "-w", "alpha"])["data"]["state"],
+        "recovery_required"
+    );
+    fs::create_dir(&alpha_path).unwrap();
+    fs::write(alpha_path.join("foreign"), "replacement").unwrap();
+    assert_eq!(
+        call(&manager.root, &["workspace", "show", "-w", "alpha"])["data"]["checkout_observation"],
+        "missing_or_replaced"
+    );
+    let output = command(&manager.root)
+        .args(["workspace", "remove", "-w", "alpha"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        fs::read_to_string(alpha_path.join("foreign")).unwrap(),
+        "replacement"
+    );
+    manager.stop();
+}
+
+#[test]
+fn occupied_paths_branches_and_attached_removal_refuse_without_source_mutation() {
+    let mut manager = Manager::new();
+    initialize(&manager);
+    // A destination inside the project's private state folder is refused.
+    let invalid = manager.project.join(".hub/local/invalid");
+    let output = command(&manager.root)
+        .args([
+            "workspace",
+            "create",
+            "invalid",
+            "--path",
+            invalid.to_str().unwrap(),
+            "--branch",
+            "invalid",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"]["code"],
+        "path_overlap"
+    );
+    assert!(!invalid.exists());
+    let attached = manager.attach();
+    let output = command(&manager.root)
+        .args([
+            "workspace",
+            "remove",
+            "-w",
+            attached["data"]["workspace"]["id"].as_str().unwrap(),
+            "--discard-changes",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"]["code"],
+        "checkout_borrowed"
+    );
+    let mut arguments = args(&manager, "alpha", "00000000000000000000000000000093");
+    arguments.truncate(arguments.len() - 2);
+    let branch = arguments.iter().position(|a| a == "--branch").unwrap();
+    arguments[branch] = "--existing-branch".into();
+    arguments[branch + 1] = "main".into();
+    let output = command(&manager.root).args(&arguments).output().unwrap();
+    assert!(!output.status.success());
+    git(&manager.project, &["branch", "available"]);
+    arguments[branch + 1] = "available".into();
+    assert_eq!(
+        invoke(&manager, &arguments)["data"]["operation"]["phase"],
+        "succeeded"
+    );
+    assert_eq!(git(&manager.project, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(manager.checkout.join("sentinel")).unwrap(),
+        "user changes"
+    );
+    manager.stop();
+}

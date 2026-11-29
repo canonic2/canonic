@@ -1,0 +1,1365 @@
+//! Real PTY shells: bound environment, resize, Ctrl+C, exit status, hang-up and stop.
+
+use super::*;
+use crate::owned_child::OwnedChild;
+use crate::workspaces::mcp::Client;
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+use std::{fs::File, io::Read, sync::mpsc};
+
+#[test]
+fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
+    let runtime = Runtime::new(json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin"}}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let make_client = || {
+        Client::start_with_env(
+            &runtime.manager.root,
+            &runtime.manager.checkout,
+            &[
+                ("PATH", &path),
+                ("CLAUDECODE", "1"),
+                ("ANTHROPIC_API_KEY", "fixture-only"),
+            ],
+        )
+    };
+    let mut client = make_client();
+    let (execution, cursor) = assert_agent_terminal_start(&runtime, &mut client);
+
+    let mut other = make_client();
+    assert_eq!(
+        other.call("agent_terminal_read", json!({"execution":execution}))["error"]["code"],
+        "terminal_missing"
+    );
+    assert!(other.close().success());
+
+    assert_agent_terminal_attachment(&runtime, &mut client, &execution);
+    assert_agent_terminal_prompts(&mut client, &cursor);
+    assert!(client.close().success());
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
+    let checkout_tools = runtime.manager.checkout.join("tools");
+    fs::create_dir(&checkout_tools).unwrap();
+    let competing = checkout_tools.join("claude");
+    fs::write(&competing, "#!/bin/sh\nprintf 'checkout launcher\\n'\n").unwrap();
+    fs::set_permissions(&competing, fs::Permissions::from_mode(0o700)).unwrap();
+    let tools = runtime.manager.temp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for name in ["claude", "gemini", "codex", "amp"] {
+        let path = tools.join(name);
+        fs::write(
+            &path,
+            concat!(
+                "#!/bin/sh\n",
+                "test -t 0 && test -t 1 && test -t 2 || exit 91\n",
+                "test -z \"${CLAUDECODE+x}\" && test -z \"${ANTHROPIC_API_KEY+x}\" || exit 92\n",
+                "test -n \"$TERM\" || exit 93\n",
+                "printf 'program: %s\\n' \"${0##*/}\"\n",
+                "printf 'checkout: %s\\n' \"$PWD\"\n",
+                "printf 'argument: %s\\n' \"$@\"\n",
+                "while IFS= read -r line; do\n",
+                "  if [ \"$line\" = private-delayed ]; then\n",
+                "    printf 'private reply queued\\n'\n",
+                "    while [ ! -f release-private-reply ]; do /bin/sleep 0.02; done\n",
+                "    printf 'delayed private reply\\n'\n",
+                "    exit 7\n",
+                "  fi\n",
+                "  printf 'reply: %s\\n' \"$line\"\n",
+                "done\n",
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    format!("{}:/usr/bin:/bin", tools.display())
+}
+
+fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (String, String) {
+    let handoff = runtime.call(&["agent", "start", "codex", "-w", "acme"]);
+    assert_eq!(handoff["outcome"], "requires_terminal", "{handoff}");
+    let missing_host = format!(
+        "unix://{}",
+        runtime
+            .manager
+            .temp
+            .path()
+            .join("missing-codex.sock")
+            .display()
+    );
+    let explicit_host = client.call("agent_start", json!({"kind":"codex","host":missing_host}));
+    assert_eq!(
+        explicit_host["data"]["outcome"], "requires_terminal",
+        "{explicit_host}"
+    );
+    assert_eq!(
+        explicit_host["data"]["capabilities"]["start"]["status"], "unverified",
+        "{explicit_host}"
+    );
+    let editor = client.call(
+        "agent_start",
+        json!({"kind":"copilot-vscode","prompt":"Review"}),
+    );
+    assert_eq!(editor["data"]["outcome"], "requires_terminal", "{editor}");
+    let request = json!({"kind":"claude","request_id":"1234567890abcdef1234567890abcdef","model":"fixture","prompt":"--help; touch escaped"});
+    let started = client.call("agent_start", request.clone());
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap();
+    assert_eq!(client.call("agent_start", request.clone()), started);
+    let mut modified = request;
+    modified["prompt"] = json!("changed input");
+    assert_eq!(
+        client.call("agent_start", modified)["error"]["code"],
+        "request_id"
+    );
+    let page = await_agent_terminal_page(client, execution, |page| {
+        terminal_output_contains(page, "argument: --help; touch escaped")
+    });
+    assert!(terminal_output_contains(
+        &page,
+        &format!(
+            "checkout: {}",
+            runtime.manager.checkout.canonicalize().unwrap().display()
+        )
+    ));
+    assert!(terminal_output_contains(&page, "argument: --model=fixture"));
+    assert!(
+        !terminal_output_contains(&page, "checkout launcher"),
+        "{page}"
+    );
+    assert!(!runtime.manager.checkout.join("escaped").exists());
+
+    let first = client.call(
+        "agent_terminal_read",
+        json!({"execution":execution,"limit":4}),
+    );
+    assert_eq!(first["data"]["output"], "prog", "{first}");
+    let cursor = first["data"]["next_cursor"].as_str().unwrap();
+    let next = client.call(
+        "agent_terminal_read",
+        json!({"execution":execution,"cursor":cursor,"limit":4}),
+    );
+    assert_eq!(next["data"]["output"], "ram:", "{next}");
+    let malformed = client.call(
+        "agent_terminal_read",
+        json!({"execution":execution,"cursor":"bad cursor"}),
+    );
+    assert_eq!(malformed["error"]["code"], "invalid_cursor", "{malformed}");
+    (execution.to_owned(), cursor.to_owned())
+}
+
+fn assert_agent_terminal_attachment(runtime: &Runtime, client: &mut Client, execution: &str) {
+    let mut operator = Terminal::spawn(
+        runtime,
+        &["agent", "attach", execution],
+        &runtime.manager.checkout,
+    );
+    operator.expect_bytes("argument: --help; touch escaped");
+    await_agent_terminal_page(client, execution, |page| page["operator_attached"] == true);
+    operator.send("operator-only\n");
+    operator.expect_bytes("reply: operator-only");
+    operator.send("\u{1d}");
+    assert_eq!(operator.wait(), Some(0));
+    let page =
+        await_agent_terminal_page(client, execution, |page| page["operator_attached"] == false);
+    assert!(!terminal_output_contains(&page, "operator-only"), "{page}");
+    assert_eq!(page["capture_paused"], true, "{page}");
+
+    let mut resume = Terminal::spawn(
+        runtime,
+        &["agent", "attach", execution, "--resume-capture"],
+        &runtime.manager.checkout,
+    );
+    assert_eq!(resume.wait(), Some(0));
+    let page = await_agent_terminal_page(client, execution, |page| page["capture_paused"] == false);
+    assert!(!terminal_output_contains(&page, "operator-only"), "{page}");
+
+    let mut operator = Terminal::spawn(
+        runtime,
+        &["agent", "attach", execution],
+        &runtime.manager.checkout,
+    );
+    operator.expect_bytes("argument: --help; touch escaped");
+    operator.send("private-delayed\n");
+    operator.expect_bytes("private reply queued");
+    operator.send("\u{1d}");
+    assert_eq!(operator.wait(), Some(0));
+    await_agent_terminal_page(client, execution, |page| page["operator_attached"] == false);
+    fs::write(runtime.manager.checkout.join("release-private-reply"), []).unwrap();
+    let page = await_agent_terminal_page(client, execution, |page| page["exit_status"] == 7);
+    assert!(page["next_cursor"].is_null(), "{page}");
+    assert_eq!(page["capture_paused"], true, "{page}");
+    assert!(
+        !terminal_output_contains(&page, "delayed private reply"),
+        "{page}"
+    );
+}
+
+fn assert_agent_terminal_prompts(client: &mut Client, cursor: &str) {
+    for (kind, expected) in [
+        ("gemini", Some("argument: --prompt-interactive=Vote for A")),
+        ("codex", Some("argument: Vote for A")),
+        ("amp", None),
+    ] {
+        let request_id = if kind == "amp" {
+            Some("22222222222222222222222222222222")
+        } else {
+            None
+        };
+        let mut request = json!({"kind":kind,"prompt":"Vote for A"});
+        if let Some(request_id) = request_id {
+            request["request_id"] = json!(request_id);
+        }
+        let started = client.call("agent_start", request.clone());
+        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+        let id = started["data"]["execution"]
+            .as_str()
+            .expect("terminal execution");
+        let foreign = client.call(
+            "agent_terminal_read",
+            json!({"execution":id,"cursor":cursor}),
+        );
+        assert_eq!(foreign["error"]["code"], "invalid_cursor", "{foreign}");
+        assert_eq!(
+            started["data"]["pending_prompt"],
+            json!(expected.is_none().then_some("Vote for A"))
+        );
+        if expected.is_none() {
+            assert_eq!(client.call("agent_start", request.clone()), started);
+            request["prompt"] = json!("Vote for B");
+            assert_eq!(
+                client.call("agent_start", request)["error"]["code"],
+                "request_id"
+            );
+        }
+        let marker = format!("program: {kind}");
+        let page = await_agent_terminal_page(client, id, |page| {
+            terminal_output_contains(page, &marker)
+                && expected.is_none_or(|text| terminal_output_contains(page, text))
+        });
+        if expected.is_none() {
+            assert!(!terminal_output_contains(&page, "Vote for A"));
+        }
+    }
+}
+
+fn await_agent_terminal_page(
+    client: &mut Client,
+    execution: &str,
+    ready: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let page = client.call("agent_terminal_read", json!({"execution":execution}));
+        assert_eq!(page["ok"], true, "{page}");
+        if ready(&page["data"]) {
+            return page["data"].clone();
+        }
+        assert!(Instant::now() < deadline, "{page}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn terminal_output_contains(page: &Value, marker: &str) -> bool {
+    page["output"].as_str().unwrap().contains(marker)
+}
+
+#[test]
+fn agent_terminal_respects_one_argument_prompt_budget() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for kind in ["claude", "gemini"] {
+        let path = tools.join(kind);
+        fs::write(
+            &path,
+            "#!/bin/sh\nfor arg in \"$@\"; do printf 'argument bytes: %s\\n' \"${#arg}\"; done\n",
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))],
+    );
+    for (kind, budget) in [
+        ("claude", 32 * 1024),
+        ("gemini", 32 * 1024 - "--prompt-interactive=".len()),
+    ] {
+        for (length, manual) in [(budget, false), (budget + 1, true)] {
+            let prompt = "x".repeat(length);
+            let started = client.call("agent_start", json!({"kind":kind,"prompt":prompt}));
+            assert_eq!(
+                started["data"]["outcome"], "terminal_started",
+                "{kind} {length}"
+            );
+            assert_eq!(
+                started["data"]["pending_prompt"].as_str(),
+                manual.then_some(prompt.as_str()),
+                "{kind} {length}"
+            );
+            let execution = &started["data"]["execution"];
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let page = client.call("agent_terminal_read", json!({"execution":execution}));
+                assert_eq!(page["ok"], true, "{page}");
+                if !page["data"]["exit_status"].is_null() {
+                    assert_eq!(page["data"]["exit_status"], 0, "{page}");
+                    let output = page["data"]["output"].as_str().unwrap();
+                    assert_eq!(
+                        output.contains("argument bytes: 32768"),
+                        !manual,
+                        "{output}"
+                    );
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{page}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    assert!(client.close().success());
+}
+
+/// A `hub shell` client on a PTY that this test drives as its terminal.
+struct Terminal {
+    child: OwnedChild,
+    master: File,
+    output: mpsc::Receiver<Vec<u8>>,
+    seen: String,
+}
+
+impl Terminal {
+    fn open(runtime: &Runtime) -> Self {
+        Self::spawn(
+            runtime,
+            &["shell", "--workspace", "acme", "--shell", "/bin/sh"],
+            &runtime.manager.checkout,
+        )
+    }
+
+    /// An owned shell bound to a running execution's services.
+    fn bound(runtime: &Runtime, execution: &str) -> Self {
+        Self::spawn(
+            runtime,
+            &[
+                "shell",
+                "--workspace",
+                "acme",
+                "--execution",
+                execution,
+                "--shell",
+                "/bin/sh",
+            ],
+            &runtime.manager.checkout,
+        )
+    }
+
+    fn spawn(runtime: &Runtime, arguments: &[&str], directory: &Path) -> Self {
+        Self::spawn_with_environment(runtime, arguments, directory, &[])
+    }
+
+    fn spawn_with_environment(
+        runtime: &Runtime,
+        arguments: &[&str],
+        directory: &Path,
+        environment: &[(&str, &str)],
+    ) -> Self {
+        let size = nix::pty::Winsize {
+            ws_row: 30,
+            ws_col: 100,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pty = private_pty(Some(&size));
+        let slave = File::from(pty.slave);
+        let child = Command::new(env!("CARGO_BIN_EXE_hub"))
+            .envs(scope_env(&runtime.manager.root))
+            .args(project_args(&runtime.manager.root))
+            .args(arguments)
+            .envs(environment.iter().copied())
+            .current_dir(directory)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .spawn()
+            .unwrap();
+        let child = OwnedChild(child);
+        let master = File::from(pty.master);
+        let mut reader = master.try_clone().unwrap();
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(count) = reader.read(&mut buffer) {
+                if count == 0 || sender.send(buffer[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            master,
+            child,
+            output,
+            seen: String::new(),
+        }
+    }
+
+    fn send(&mut self, text: &str) {
+        self.master.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn expect_bytes(&mut self, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(start) = self.seen.find(text) {
+                self.seen = self.seen[start + text.len()..].into();
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "missing {text:?} in {:?}", self.seen);
+            if let Ok(bytes) = self.output.recv_timeout(remaining) {
+                self.seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+
+    /// Waits for a marker line and returns the text that follows its prefix.
+    fn expect(&mut self, prefix: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(start) = self.seen.find(prefix) {
+                let rest = &self.seen[start + prefix.len()..];
+                if let Some(end) = rest.find(['\r', '\n']) {
+                    let value = rest[..end].to_owned();
+                    self.seen = rest[end..].to_owned();
+                    return value;
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "missing {prefix:?} in {:?}",
+                self.seen
+            );
+            if let Ok(bytes) = self.output.recv_timeout(remaining) {
+                self.seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+
+    fn wait(&mut self) -> Option<i32> {
+        self.wait_with_budget(Duration::from_secs(20))
+    }
+
+    fn wait_with_budget(&mut self, budget: Duration) -> Option<i32> {
+        let deadline = Instant::now() + budget;
+        loop {
+            if let Some(status) = self.child.0.try_wait().unwrap() {
+                return status.code();
+            }
+            assert!(Instant::now() < deadline, "shell client did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn alive(pid: &str) -> bool {
+    kill(Pid::from_raw(pid.trim().parse().unwrap()), None).is_ok()
+}
+
+#[test]
+fn shell_hangup_reaches_the_manager_while_terminal_output_is_blocked() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+
+    let runtime = Runtime::new(json!({"version":2}));
+    let pty = private_pty(None);
+    let slave = File::from(pty.slave);
+    let _unread_master = pty.master;
+    let child = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .envs(scope_env(&runtime.manager.root))
+        .args(project_args(&runtime.manager.root))
+        .args([
+            "shell",
+            "-w",
+            "acme",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s %s' \"$HUB_EXECUTION_ID\" \"$$\" > output-owner; exec /usr/bin/yes line",
+        ])
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave.try_clone().unwrap()))
+        .spawn()
+        .unwrap();
+    let mut launcher = OwnedChild(child);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let owner = runtime.manager.checkout.join("output-owner");
+    let (execution, process) = loop {
+        let mut output = [PollFd::new(slave.as_fd(), PollFlags::POLLOUT)];
+        if poll(&mut output, PollTimeout::ZERO).unwrap() == 0
+            && let Ok(marker) = fs::read_to_string(&owner)
+            && let Some((execution, process)) = marker.split_once(' ')
+        {
+            break (execution.to_owned(), process.to_owned());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the launcher did not fill its terminal"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(alive(&process));
+    kill(
+        Pid::from_raw(i32::try_from(launcher.0.id()).unwrap()),
+        Signal::SIGHUP,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = launcher.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a blocked terminal prevented hangup"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(129));
+    let result = runtime.call(&["operation", "show", &execution]);
+    assert_eq!(result["execution"]["references_released"], true, "{result}");
+    assert!(!alive(&process));
+}
+
+#[test]
+fn handover_pty_keeps_input_output_resize_and_exit_through_two_managers() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut terminal = Terminal::open(&runtime);
+    terminal.send("printf 'B''IRTH=%s|%s\\n' \"$$\" \"$HUB_EXECUTION_ID\"\n");
+    let birth = terminal.expect("BIRTH=");
+    let (pid, execution) = birth.split_once('|').unwrap();
+    super::targets::wait_execution(&runtime, execution, |state| {
+        state["execution"]["phase"] == "running"
+    });
+    for _ in 0..2 {
+        let request = fresh_id();
+        let reply =
+            super::handover::prepare(&runtime, Path::new(env!("CARGO_BIN_EXE_hub")), &request);
+        assert!(reply["code"].is_null(), "{reply}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if super::handover::progress(&runtime)
+                .is_some_and(|status| status["phase"] == "candidate_validation")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "predecessor did not pause");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        terminal.send("printf 'D''URING=%s|%s\\n' \"$$\" \"$HUB_EXECUTION_ID\"\n");
+        assert_eq!(terminal.expect("DURING="), birth);
+        super::handover::await_replacement(&runtime, &request);
+        terminal.send("printf 'A''FTER=%s|%s\\n' \"$$\" \"$HUB_EXECUTION_ID\"\n");
+        assert_eq!(terminal.expect("AFTER="), birth);
+    }
+    terminal.send("printf 'W''=ready\\n'; while :; do size=$(stty size); if [ \"$size\" = '40 120' ]; then printf 'R''=%s\\n' \"$size\"; break; fi; done\n");
+    assert_eq!(terminal.expect("W="), "ready");
+    rustix::termios::tcsetwinsize(
+        &terminal.master,
+        rustix::termios::Winsize {
+            ws_row: 40,
+            ws_col: 120,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    kill(
+        Pid::from_raw(i32::try_from(terminal.child.0.id()).unwrap()),
+        Signal::SIGWINCH,
+    )
+    .unwrap();
+    assert_eq!(terminal.expect("R="), "40 120");
+    terminal.send("exit 7\n");
+    assert_eq!(terminal.wait(), Some(7));
+    assert!(!alive(pid));
+}
+
+#[test]
+fn handover_pty_exiting_during_pause_keeps_its_real_exit_status() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut terminal = Terminal::open(&runtime);
+    terminal.send("printf 'O''WNED=%s\\n' \"$HUB_EXECUTION_ID\"\n");
+    let execution = terminal.expect("OWNED=");
+    super::targets::wait_execution(&runtime, &execution, |state| {
+        state["execution"]["phase"] == "running"
+    });
+    let reply =
+        super::handover::prepare(&runtime, Path::new(env!("CARGO_BIN_EXE_hub")), &fresh_id());
+    assert!(reply["code"].is_null(), "{reply}");
+    super::handover::await_paused(&runtime);
+    terminal.send("exit 7\n");
+    // Completion may wait for the existing 35s + 35s transfer budgets and
+    // ordinary 30s cleanup. The non-handover fixtures retain their 20s bound.
+    let status = terminal.wait_with_budget(Duration::from_secs(100));
+    while let Ok(bytes) = terminal.output.recv_timeout(Duration::from_millis(100)) {
+        terminal.seen.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    assert_eq!(
+        status,
+        Some(7),
+        "{}; {}",
+        terminal.seen,
+        fs::read_to_string(runtime.manager.root.join("manager-start.log")).unwrap_or_default()
+    );
+}
+
+fn recipe() -> Value {
+    json!({"version":2,"services":{"web":{"kind":"process",
+        "command":[node(),"-e","require('http').createServer((q,s)=>s.end('web')).listen(Number(process.env.WEB_PORT),'127.0.0.1')"],
+        "ports":{"WEB_PORT":{"protocol":"tcp"}},"ready":{"http":{"url":"http://127.0.0.1:${hub.ports.WEB_PORT}/"}}}}})
+}
+
+/// A runtime with its web service running, and that execution's ID.
+fn running() -> (Runtime, String) {
+    let runtime = Runtime::new(recipe());
+    let started = runtime.start();
+    assert_eq!(started["operation"]["phase"], "succeeded", "{started}");
+    let execution = started["execution"]["id"].as_str().unwrap().to_owned();
+    (runtime, execution)
+}
+
+#[test]
+fn bare_shells_are_owned_executions_and_self_stop_is_guarded() {
+    let (runtime, _) = running();
+    let workspace = runtime.status()["id"].as_str().unwrap().to_owned();
+    let mut terminal = Terminal::open(&runtime);
+    let executable = format!("{} --json", shell_hub(&runtime.manager.root));
+    terminal.send(&format!(
+        "echo \"I\"\"=$$|${{HUB_EXECUTION_ID-unset}}\"; printf 'C''TX='; {executable} status\n"
+    ));
+    let identity = terminal.expect("I=");
+    let (shell, execution) = identity.split_once('|').unwrap();
+    assert_eq!(execution.len(), 32);
+    let context_line = terminal.expect("CTX=");
+    let context: Value = serde_json::from_str(&context_line).unwrap_or_else(|error| {
+        panic!(
+            "{error}: {context_line:?}; remaining terminal output: {:?}",
+            terminal.seen
+        )
+    });
+    assert_eq!(
+        context["data"]["caller"]["hosting"][0]["execution_id"], execution,
+        "{context}"
+    );
+    assert_eq!(
+        context["data"]["caller"]["hints"]["workspace"], workspace,
+        "{context}"
+    );
+    assert_eq!(
+        context["data"]["caller"]["directory_workspaces"][0]["workspace_id"], workspace,
+        "{context}"
+    );
+    // While it runs, the workspace cannot be removed under it.
+    let removal = command(&runtime.manager.root)
+        .args(keep_all("acme"))
+        .output()
+        .unwrap();
+    let removal: Value = serde_json::from_slice(&removal.stdout).unwrap();
+    assert_eq!(removal["error"]["code"], "runtime_active", "{removal}");
+    // The shell belongs to workspace ownership and refuses its own stop.
+    terminal.send(&format!(
+        "printf 'S''TOP='; {executable} process stop -w acme\n"
+    ));
+    let stop_line = terminal.expect("STOP=");
+    let stopped: Value = serde_json::from_str(&stop_line).unwrap_or_else(|error| {
+        panic!(
+            "{error}: {stop_line:?}; remaining terminal output: {:?}",
+            terminal.seen
+        )
+    });
+    assert_eq!(stopped["error"]["code"], "self_stop", "{stopped}");
+    assert!(alive(shell), "workspace stop ended its hosting shell");
+    terminal.send("exit 4\n");
+    assert_eq!(terminal.wait(), Some(4));
+}
+
+#[test]
+fn a_command_on_its_controlling_terminal_reports_verified_cleanup() {
+    let mut runtime = Runtime::new(json!({"version":2}));
+    runtime.manager.stop();
+    // `script` gives Hub a controlling terminal. The nested PTY is guarded too.
+    let output = Command::new("/usr/bin/script")
+        .arg("-q")
+        .arg("/dev/null")
+        .arg(env!("CARGO_BIN_EXE_hub"))
+        .envs(scope_env(&runtime.manager.root))
+        .args(project_args(&runtime.manager.root))
+        .args([
+            "--json",
+            "shell",
+            "--workspace",
+            "acme",
+            "--",
+            "/usr/bin/true",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .lines()
+        .find(|line| line.contains("\"execution\""))
+        .unwrap_or_else(|| panic!("no execution result in {text:?}"));
+    // The terminal echoes control characters before the result.
+    let json = &line[line.find('{').unwrap_or_default()..];
+    let ran: Value =
+        serde_json::from_str(json.trim()).unwrap_or_else(|error| panic!("{error}: {line:?}"));
+    assert!(ran["data"]["execution"]["id"].is_string(), "{ran}");
+    assert_eq!(ran["data"]["command"]["cleanup_errors"], json!([]), "{ran}");
+}
+
+#[test]
+fn self_stop_ends_an_interactive_shell_and_closes_its_workspace() {
+    let mut runtime = Runtime::new(json!({"version":2}));
+    let workspace = runtime.status()["id"].as_str().unwrap().to_owned();
+    runtime.manager.stop();
+    // Interactive bash ignores SIGTERM, as a terminal's login shell does.
+    let mut terminal = Terminal::spawn(
+        &runtime,
+        &[
+            "shell",
+            "--workspace",
+            "acme",
+            "--",
+            "/bin/bash",
+            "--norc",
+            "--noprofile",
+            "-i",
+        ],
+        &runtime.manager.checkout,
+    );
+    terminal.send("echo \"S\"\"HELL=$$\"\n");
+    let shell = terminal.expect("SHELL=");
+    terminal.send(&format!(
+        "{} --json workspace remove -w acme --keep checkout --keep branches --keep data --allow-self-stop\n",
+        shell_hub(&runtime.manager.root)
+    ));
+    terminal.wait();
+    assert!(!alive(&shell), "the interactive shell kept running");
+    let removed = call(
+        &runtime.manager.root,
+        &["workspace", "show", "-w", &workspace],
+    );
+    assert!(removed["data"]["removal"].is_object(), "{removed}");
+}
+
+#[test]
+fn workspace_closure_on_a_pty_drains_multiple_mcp_servers_and_a_stubborn_detached_worker() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let workspace = runtime.status()["id"].as_str().unwrap().to_owned();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace-close.mjs");
+    let mut terminal = Terminal::spawn(
+        &runtime,
+        &[
+            "shell",
+            "--workspace",
+            "acme",
+            "--",
+            &node(),
+            fixture.to_str().unwrap(),
+            env!("CARGO_BIN_EXE_hub"),
+            runtime.manager.checkout.to_str().unwrap(),
+            "tree",
+            user_dir(&runtime.manager.root).to_str().unwrap(),
+        ],
+        &runtime.manager.checkout,
+    );
+    terminal.expect_bytes("Hub removed the workspace");
+    assert_eq!(terminal.wait(), Some(0));
+    let status = call(
+        &runtime.manager.root,
+        &["workspace", "show", "-w", &workspace],
+    );
+    assert_eq!(status["data"]["closure"]["state"], "succeeded", "{status}");
+    let pids: Vec<u32> = serde_json::from_slice(
+        &fs::read(runtime.manager.checkout.join("owned-pids.json")).unwrap(),
+    )
+    .unwrap();
+    for pid in pids {
+        assert!(
+            !alive(&pid.to_string()),
+            "owned child {pid} survived PTY closure"
+        );
+    }
+}
+
+#[test]
+fn shells_preserve_client_terminal_capabilities_color_preferences_and_styled_output() {
+    let runtime = Runtime::new(json!({"version":2}));
+    for color in ["0", "1"] {
+        let environment = [
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("TERM_PROGRAM", "acme-terminal"),
+            ("TERM_PROGRAM_VERSION", "1.0"),
+            ("NO_COLOR", color),
+            ("FORCE_COLOR", color),
+            ("CLICOLOR", color),
+            ("CLICOLOR_FORCE", color),
+            ("COLORFGBG", "15;0"),
+            ("ACME_TERMINAL_THEME", color),
+        ];
+        let mut terminal = Terminal::spawn_with_environment(
+            &runtime,
+            &[
+                "--",
+                "/bin/sh",
+                "-c",
+                "printf 'E=%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$TERM\" \"$COLORTERM\" \"$TERM_PROGRAM\" \"$TERM_PROGRAM_VERSION\" \"$NO_COLOR\" \"$FORCE_COLOR\" \"$CLICOLOR\" \"$CLICOLOR_FORCE\" \"$COLORFGBG\" \"$ACME_TERMINAL_THEME\"; printf 'O=\\033[1;38;2;12;34;56;48;2;65;43;21mstyled\\033[0m\\n'; printf 'S=\\033[3;4;44mstyled\\033[0m\\n' >&2",
+            ],
+            &runtime.manager.checkout,
+            &environment,
+        );
+        assert_eq!(
+            terminal.expect("E="),
+            format!(
+                "xterm-256color|truecolor|acme-terminal|1.0|{color}|{color}|{color}|{color}|15;0|{color}"
+            )
+        );
+        assert_eq!(
+            terminal.expect("O="),
+            "\x1b[1;38;2;12;34;56;48;2;65;43;21mstyled\x1b[0m"
+        );
+        assert_eq!(terminal.expect("S="), "\x1b[3;4;44mstyled\x1b[0m");
+        assert_eq!(terminal.wait(), Some(0));
+    }
+}
+
+#[test]
+fn shells_keep_recipe_overrides_and_do_not_inherit_parent_hub_identities_or_ports() {
+    let mut config = recipe();
+    config["env"] = json!({"ACME_THEME":"configured"});
+    let runtime = Runtime::new(config);
+    let workspace = runtime.status()["id"].as_str().unwrap().to_owned();
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &[
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'E=%s|%s|%s|%s|%s|%s|%s\\n' \"$ACME_THEME\" \"$ACME_SETTING\" \"$HUB_WORKSPACE_ID\" \"$HUB_PARENT_ONLY\" \"$WEB_PORT\" \"$XDG_CONFIG_HOME\" \"$HUB_CONFIG_DIR\"",
+        ],
+        &runtime.manager.checkout,
+        &[
+            ("ACME_THEME", "caller"),
+            ("ACME_SETTING", "literal $HOME"),
+            ("HUB_WORKSPACE_ID", "outer-workspace"),
+            ("HUB_PARENT_ONLY", "outer-value"),
+            ("WEB_PORT", "12345"),
+            ("XDG_CONFIG_HOME", "/acme/outer-config"),
+        ],
+    );
+    let output = terminal.expect("E=");
+    let fields: Vec<_> = output.split('|').collect();
+    // The caller's XDG folders, and the logins kept there, stay visible.
+    assert_eq!(
+        &fields[..6],
+        &[
+            "configured",
+            "literal $HOME",
+            &workspace,
+            "",
+            "",
+            "/acme/outer-config"
+        ]
+    );
+    assert!(Path::new(fields[6].trim_end()).starts_with(&runtime.manager.root));
+    assert_eq!(terminal.wait(), Some(0));
+}
+
+#[test]
+fn shell_startup_trace_records_each_process_without_reaching_the_application() {
+    let mut runtime = Runtime::new(json!({"version":2}));
+    let trace = runtime.manager.temp.path().join("shell-trace.jsonl");
+    runtime.manager.stop();
+    runtime.manager.start_with_trace(Some(&trace));
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &[
+            "shell",
+            "-w",
+            "acme",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'TRACE=%s\\n' \"${HUB_TRACE-unset}\"",
+        ],
+        &runtime.manager.checkout,
+        &[("HUB_TRACE", trace.to_str().unwrap())],
+    );
+    assert_eq!(terminal.expect("TRACE="), "unset");
+    assert_eq!(terminal.wait(), Some(0));
+    runtime.manager.stop();
+    assert_guard_birth_follows_admission(&runtime.manager.root);
+
+    let reports: Vec<Value> = fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for (command, names) in [
+        (
+            json!(["shell"]),
+            &[
+                "terminal.admission > terminal.owner_admission",
+                "terminal.admission > terminal.connect",
+            ][..],
+        ),
+        (
+            json!(["manager", "start"]),
+            &["guard.authorization > guard.waiting_report"][..],
+        ),
+        (
+            json!(["process-guard"]),
+            &[
+                "guard.startup",
+                "guard.wait_for_run",
+                "terminal.attach",
+                "terminal.spawn",
+                "guard.application_receipt",
+            ][..],
+        ),
+        (
+            json!(["terminal-child"]),
+            &["terminal.helper_setup > terminal.application_receipt"][..],
+        ),
+    ] {
+        let report = reports
+            .iter()
+            .find(|report| report["command"] == command)
+            .unwrap_or_else(|| panic!("missing trace for {command}"));
+        assert!(report["started_at_unix_us"].as_u64().unwrap() > 0);
+        for name in names {
+            let phase = report["phases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|phase| phase["phase"] == *name)
+                .unwrap_or_else(|| panic!("missing phase {name} in {report}"));
+            assert_eq!(phase["calls"], 1);
+            let start = phase["first_start_us"].as_u64().unwrap();
+            let end = phase["last_end_us"].as_u64().unwrap();
+            assert!(start <= end && end <= report["us"].as_u64().unwrap());
+        }
+    }
+}
+
+/// The fast first launch admits the shell's instance as starting and records
+/// its guard's birth in a later durable commit, never in the admission.
+fn assert_guard_birth_follows_admission(root: &Path) {
+    let journal = fs::read_to_string(root.join("journal.jsonl")).unwrap();
+    let entries: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let (admission, book) = entries
+        .iter()
+        .enumerate()
+        .find_map(|(index, entry)| {
+            entry["changes"].as_array()?.iter().find_map(|change| {
+                (change["path"] == json!(["executions"])).then_some((index, &change["value"]))
+            })
+        })
+        .expect("first execution admission");
+    let instance = book["instances"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let generation = instance["id"].as_str().unwrap();
+    assert_eq!(instance["phase"], "starting", "{book}");
+    assert!(
+        entries[admission + 1..].iter().any(|entry| {
+            entry["changes"].as_array().unwrap().iter().any(|change| {
+                change["path"] == json!(["runs", generation, "services", "command", "guard"])
+                    && change["value"].is_object()
+            })
+        }),
+        "guard birth must have a separate durable receipt"
+    );
+}
+
+#[test]
+fn a_trace_destination_without_a_reader_never_delays_the_shell() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let fifo = runtime.manager.temp.path().join("trace.fifo");
+    nix::unistd::mkfifo(
+        &fifo,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
+    let mut terminal = Terminal::spawn_with_environment(
+        &runtime,
+        &[
+            "shell",
+            "-w",
+            "acme",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo STARTED=yes",
+        ],
+        &runtime.manager.checkout,
+        &[("HUB_TRACE", fifo.to_str().unwrap())],
+    );
+    assert_eq!(terminal.expect("STARTED="), "yes");
+    assert_eq!(terminal.wait(), Some(0));
+}
+
+#[test]
+fn shells_relay_background_color_queries_and_terminal_replies() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut terminal = Terminal::spawn(
+        &runtime,
+        &[
+            "--",
+            &node(),
+            "-e",
+            "process.stdin.setRawMode(true); let reply = ''; process.stdin.on('data', bytes => { reply += bytes; if (reply.endsWith('\\x1b\\\\')) { process.stdout.write('B=' + JSON.stringify(reply) + '\\n'); process.stdin.pause(); } }); process.stdout.write('Q=\\x1b]11;?\\x1b\\\\\\n');",
+        ],
+        &runtime.manager.checkout,
+    );
+    assert_eq!(terminal.expect("Q="), "\x1b]11;?\x1b\\");
+    let reply = "\x1b]11;rgb:1212/3434/5656\x1b\\";
+    terminal.send(reply);
+    assert_eq!(terminal.expect("B="), serde_json::to_string(reply).unwrap());
+    assert_eq!(terminal.wait(), Some(0));
+}
+
+#[test]
+fn a_leading_double_dash_runs_the_command_in_the_workspace_containing_the_current_folder() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let workspace = runtime.status()["id"].as_str().unwrap().to_owned();
+    let nested = runtime.manager.checkout.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let mut terminal = Terminal::spawn(&runtime, &["--", "/bin/sh"], &nested);
+    terminal.send("echo T''=$HUB_WORKSPACE_ID; exit 3\n");
+    assert_eq!(terminal.expect("T="), workspace);
+    assert_eq!(terminal.wait(), Some(3));
+}
+
+#[test]
+fn a_sandboxed_shell_keeps_its_terminal_and_cannot_write_outside_the_workspace() {
+    let runtime = Runtime::new(json!({"version":2,"sandbox":{"mode":"write_guard"}}));
+    let outside = runtime.manager.checkout.parent().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let mut terminal = Terminal::open(&runtime);
+    terminal.send(&format!(
+        "touch inside && echo I''=ok; touch '{}/denied' 2>/dev/null; echo O''=$?; tty | sed 's/^/T''=/'\n",
+        outside.display()
+    ));
+    assert_eq!(terminal.expect("I="), "ok");
+    assert_eq!(terminal.expect("O="), "1");
+    assert!(terminal.expect("T=").starts_with("/dev/tty"));
+    terminal.send("exit 0\n");
+    assert_eq!(terminal.wait(), Some(0));
+    assert!(runtime.manager.checkout.join("inside").is_file());
+    assert!(!outside.join("denied").exists());
+}
+
+#[test]
+fn shells_bind_the_generation_resize_forward_ctrl_c_and_clean_up_on_exit() {
+    let runtime = Runtime::new(recipe());
+    let started = runtime.start();
+    assert_eq!(started["operation"]["phase"], "succeeded");
+    let port = runtime.status()["runtime"]["ports"]["WEB_PORT"]["port"].clone();
+    let mut terminal = Terminal::spawn(
+        &runtime,
+        &[
+            "shell",
+            "--workspace",
+            "acme",
+            "--execution",
+            started["execution"]["id"].as_str().unwrap(),
+            "--shell",
+            "/bin/sh",
+        ],
+        &runtime.manager.checkout,
+    );
+    terminal.send("echo \"P\"\"=$WEB_PORT\"; tty | sed 's/^/T''=/'; stty size | sed 's/^/S''=/'\n");
+    assert_eq!(terminal.expect("P="), port.to_string());
+    assert!(terminal.expect("T=").starts_with("/dev/tty"));
+    assert_eq!(terminal.expect("S="), "30 100");
+    // Keep one foreground command active across resize. macOS sh's Readline
+    // reads and writes the window size during prompt setup, so entering another
+    // prompt concurrently can restore its stale size after a successful relay.
+    terminal.send("printf 'W''=ready\\n'; while :; do size=$(stty size); if [ \"$size\" = '40 120' ]; then printf 'R''=%s\\n' \"$size\"; break; fi; done\n");
+    assert_eq!(terminal.expect("W="), "ready");
+    rustix::termios::tcsetwinsize(
+        &terminal.master,
+        rustix::termios::Winsize {
+            ws_row: 40,
+            ws_col: 120,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    kill(
+        Pid::from_raw(i32::try_from(terminal.child.0.id()).unwrap()),
+        Signal::SIGWINCH,
+    )
+    .unwrap();
+    assert_eq!(terminal.expect("R="), "40 120");
+    // Ctrl+C reaches the foreground job inside the shell, not the shell or Hub.
+    terminal.send("sleep 30; echo \"C\"\"=$?\"\n");
+    std::thread::sleep(Duration::from_millis(500));
+    terminal.send("\x03");
+    assert_eq!(terminal.expect("C="), "130");
+    terminal.send("sleep 300 & echo B''=$!\n");
+    let background = terminal.expect("B=");
+    assert!(alive(&background));
+    terminal.send("exit 7\n");
+    assert_eq!(terminal.wait(), Some(7));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while alive(&background) {
+        assert!(
+            Instant::now() < deadline,
+            "background job {background} outlived its shell; native process: {}; workspace: {}",
+            String::from_utf8_lossy(
+                &Command::new("/bin/ps")
+                    .args([
+                        "-p",
+                        background.trim(),
+                        "-o",
+                        "pid,ppid,pgid,sess,state,command"
+                    ])
+                    .output()
+                    .unwrap()
+                    .stdout
+            ),
+            runtime.status(),
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(runtime.status()["state"], "running");
+    assert_eq!(runtime.stop()["state"], "stopped");
+}
+
+#[test]
+fn a_lost_client_hangs_up_its_shell_and_stop_ends_bound_shells() {
+    let (runtime, execution) = running();
+    let mut lost = Terminal::bound(&runtime, &execution);
+    lost.send("echo \"I\"\"=$$\"\n");
+    let shell = lost.expect("I=");
+    assert!(alive(&shell));
+    lost.child.0.kill().unwrap();
+    lost.child.0.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while alive(&shell) {
+        assert!(Instant::now() < deadline, "detached shell kept running");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    runtime.wait(|s| s["state"] == "running");
+    let mut bound = Terminal::bound(&runtime, &execution);
+    bound.send("echo \"J\"\"=$$\"\n");
+    let shell = bound.expect("J=");
+    assert_eq!(runtime.stop()["state"], "stopped");
+    assert!(!alive(&shell));
+    assert_eq!(bound.wait(), Some(130));
+}
+
+#[test]
+fn a_shell_whose_guard_dies_is_hung_up_by_its_closed_terminal() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut terminal = Terminal::open(&runtime);
+    // The terminal helper execs the shell, so its parent is the guard.
+    terminal.send("echo \"G\"\"=$$ $PPID\"\n");
+    let ids = terminal.expect("G=");
+    let (shell, guard) = ids.split_once(' ').unwrap();
+    assert!(alive(shell));
+    // Only the guard holds the PTY master: once it dies, the kernel hangs up
+    // the session. A master inherited by the shell would keep it running.
+    kill(
+        Pid::from_raw(guard.trim().parse().unwrap()),
+        Signal::SIGKILL,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while alive(shell) {
+        assert!(
+            Instant::now() < deadline,
+            "shell {shell} outlived its guard {guard}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A lost guard leaves the client waiting for a session result; end it here.
+    terminal.child.0.kill().unwrap();
+    terminal.child.0.wait().unwrap();
+}
+
+#[test]
+fn caller_context_and_self_stop_follow_native_ownership_after_cwd_and_environment_changes() {
+    for exact in [false, true] {
+        let (runtime, execution) = running();
+        let mut terminal = Terminal::bound(&runtime, &execution);
+        let executable = format!("{} --json", shell_hub(&runtime.manager.root));
+        terminal.send(&format!("E=$HUB_EXECUTION_ID; unset HUB_WORKSPACE_ID HUB_EXECUTION_ID; cd /; printf 'C''TX='; {executable} status\n"));
+        let context: Value = serde_json::from_str(&terminal.expect("CTX=")).unwrap();
+        let caller = &context["data"]["caller"];
+        assert_eq!(caller["evidence"], "verified", "{context}");
+        assert_eq!(caller["directory_workspaces"], json!([]));
+        assert_eq!(caller["hosting"].as_array().unwrap().len(), 1);
+        let selected = if exact {
+            "--execution \"$E\""
+        } else {
+            "-w acme"
+        };
+        terminal.send(&format!(
+            "printf 'R''EFUSED='; {executable} process stop {selected}; echo S''URVIVED\n"
+        ));
+        let refused: Value = serde_json::from_str(&terminal.expect("REFUSED=")).unwrap();
+        assert_eq!(refused["error"]["code"], "self_stop", "{refused}");
+        terminal.expect_bytes("SURVIVED");
+        let status = runtime.status();
+        assert!(
+            status["executions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|execution| execution["phase"] == "running"),
+            "{status}"
+        );
+        terminal.send(&format!(
+            "{executable} process stop {selected} --allow-self-stop\n"
+        ));
+        assert_eq!(terminal.wait(), Some(130));
+        if exact {
+            // Stopping the shell's own execution leaves the service running.
+            runtime.stop();
+        }
+        runtime.wait(|status| status["state"] == "stopped");
+    }
+}
+
+#[test]
+fn focus_reporting_restores_the_prior_setting_after_exit_hangup_and_stop() {
+    for (enabled, ending) in [(false, "exit"), (true, "hangup"), (false, "stop")] {
+        let (runtime, execution) = running();
+        let mut terminal = Terminal::bound(&runtime, &execution);
+        terminal.expect_bytes("\x1b[?1004$p");
+        terminal.send(if enabled {
+            "\x1b[?1004;1$y"
+        } else {
+            "\x1b[?1004;2$y"
+        });
+        terminal.send("printf '\\033[?1004h'; echo F''OCUS\n");
+        terminal.expect_bytes("FOCUS\r\n");
+        match ending {
+            "exit" => terminal.send("exit 0\n"),
+            "hangup" => terminal.send("kill -HUP $$\n"),
+            _ => {
+                runtime.stop();
+            }
+        }
+        terminal.wait();
+        terminal.expect_bytes(if enabled {
+            "\x1b[?1004h"
+        } else {
+            "\x1b[?1004l"
+        });
+    }
+}
+
+#[test]
+fn a_late_focus_reply_never_reaches_the_shell_as_input() {
+    let (runtime, execution) = running();
+    let mut terminal = Terminal::bound(&runtime, &execution);
+    terminal.expect_bytes("\x1b[?1004$p");
+    // A slow terminal, such as one over SSH, answers after capture gives up.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    terminal.send("\x1b[?1004;2$y");
+    // A leaked reply would prefix this command and the marker would never print.
+    terminal.send("echo L''ATE\n");
+    terminal.expect_bytes("LATE\r\n");
+    terminal.send("exit 0\n");
+    assert_eq!(terminal.wait(), Some(0));
+}
+
+#[test]
+fn caller_context_preserves_enclosing_execution_ownership_across_nested_hub_shells() {
+    let (runtime, execution) = running();
+    let mut terminal = Terminal::bound(&runtime, &execution);
+    let executable = shell_hub(&runtime.manager.root);
+    terminal.send(&format!(
+        "{executable} shell --workspace acme --execution {execution} -- /bin/sh -c 'echo NESTED_READY; exec /bin/sh'; echo O''UTER_RETURNED\n"
+    ));
+    terminal.expect_bytes("NESTED_READY\r\n");
+    terminal.send(&format!(
+        "unset HUB_WORKSPACE_ID HUB_EXECUTION_ID; cd /; printf 'N''EST='; {executable} --json status\n"
+    ));
+    let context: Value = serde_json::from_str(&terminal.expect("NEST=")).unwrap();
+    assert_eq!(
+        context["data"]["caller"]["evidence"], "verified",
+        "{context}"
+    );
+    assert_eq!(
+        context["data"]["caller"]["hosting"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{context}"
+    );
+    // Both nested executions belong to one workspace, which status reports.
+    assert_eq!(
+        context["data"]["workspace"]["selected_by"], "hosting",
+        "{context}"
+    );
+    terminal.send(&format!(
+        "printf 'B''LOCK='; {executable} --json process stop -w acme\n"
+    ));
+    let line = terminal.expect("BLOCK=");
+    let refused: Value = serde_json::from_str(&line).unwrap_or_else(|error| {
+        panic!(
+            "{error}: {line:?}; remaining terminal output: {:?}",
+            terminal.seen
+        )
+    });
+    assert_eq!(refused["error"]["code"], "self_stop");
+    terminal.send("exit 0\n");
+    terminal.expect_bytes("OUTER_RETURNED\r\n");
+    terminal.send("exit 0\n");
+    assert_eq!(terminal.wait(), Some(0));
+}
+
+#[test]
+fn caller_stop_acknowledgement_survives_retry_and_rejects_changed_arguments() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let request = "0000000000000000000000000000ca11";
+    let stop = [
+        "process",
+        "stop",
+        "-w",
+        "acme",
+        "--request-id",
+        request,
+        "--allow-self-stop",
+    ];
+    let first = runtime.call(&stop);
+    let second = runtime.call(&stop);
+    assert_eq!(first["operation"]["id"], second["operation"]["id"]);
+    let output = command(&runtime.manager.root)
+        .args(["process", "stop", "-w", "acme", "--request-id", request])
+        .output()
+        .unwrap();
+    let refused: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(refused["error"]["code"], "request_conflict", "{refused}");
+}

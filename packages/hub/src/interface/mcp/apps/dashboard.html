@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hub workspace</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+  body { margin: 0; padding: 20px; color: var(--color-text-primary, CanvasText); background: var(--color-background-primary, Canvas); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  h1 { margin: 0; font-size: 20px; } h2 { font-size: 15px; margin: 0 0 8px; }
+  #notice { display: block; margin: 10px 0 18px; color: var(--color-text-secondary, GrayText); }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+  section { border: 1px solid var(--color-border-primary, GrayText); border-radius: 10px; padding: 16px; min-width: 0; }
+  p, ul { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  ul { padding-left: 20px; } li + li { margin-top: 8px; }
+  #description { margin-top: 8px; } button { font: inherit; padding: 6px 14px; cursor: pointer; }
+  button:focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
+</style>
+<header><h1 id="title">Hub workspace</h1><button id="refresh" type="button" disabled>Refresh</button></header>
+<output id="notice" aria-live="polite">Connecting to the host…</output>
+<main>
+  <section aria-labelledby="goal-heading"><h2 id="goal-heading">Goal</h2><p id="goal">Waiting for workspace data.</p><p id="description"></p></section>
+  <section aria-labelledby="steps-heading"><h2 id="steps-heading">Steps</h2><ul id="steps"></ul></section>
+  <section aria-labelledby="checks-heading"><h2 id="checks-heading">Checks</h2><ul id="checks"></ul></section>
+  <section aria-labelledby="services-heading"><h2 id="services-heading">Services</h2><ul id="services"></ul></section>
+  <section aria-labelledby="operations-heading"><h2 id="operations-heading">Operation outcomes</h2><ul id="operations"></ul></section>
+</main>
+<script>
+(() => {
+  const element = id => document.getElementById(id);
+  const refresh = element("refresh");
+  const pending = new Map();
+  let nextId = 1, origin = null, ready = false, tools = false, argumentsForStatus = null, busy = false;
+  const send = message => window.parent.postMessage({ jsonrpc: "2.0", ...message }, origin && origin !== "null" ? origin : "*");
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error("Host request timed out. You can retry Refresh.")); }, 15000);
+    pending.set(id, { resolve, reject, timer }); send({ id, method, params });
+  });
+  const buttons = () => { refresh.disabled = !ready || !tools || !argumentsForStatus || busy; };
+  const list = (id, lines, empty) => {
+    const nodes = (lines.length ? lines : [empty]).map(text => { const item = document.createElement("li"); item.textContent = text; return item; });
+    element(id).replaceChildren(...nodes);
+  };
+  const render = result => {
+    const envelope = result?.structuredContent;
+    if (result?.isError || envelope?.ok !== true || !envelope.data?.id) {
+      element("notice").textContent = `${envelope?.error?.context?.message || "Workspace read failed."} Any displayed data is from the previous read.`;
+      return;
+    }
+    const data = envelope.data, dashboard = data.dashboard;
+    element("title").textContent = data.name || "Hub workspace";
+    element("notice").textContent = `Work: ${data.work?.work_status || "unknown"} · Runtime: ${data.state || "unknown"}${data.live === false ? " · Saved observation" : ""}`;
+    argumentsForStatus = dashboard?.arguments || null;
+    const detailsAvailable = dashboard && !dashboard.error;
+    const unavailable = "Task details unavailable; use task_show.";
+    element("goal").textContent = detailsAvailable ? (dashboard.goal || "No goal recorded.") : unavailable;
+    element("description").textContent = dashboard?.description || "";
+    const steps = Array.isArray(dashboard?.steps) ? dashboard.steps : [];
+    const stepLines = steps.map(step => `${step.status || "unknown"}: ${step.title || step.id}`);
+    if (dashboard?.omitted_steps) stepLines.push(`${dashboard.omitted_steps} more; use task_step_list.`);
+    list("steps", stepLines, !detailsAvailable ? unavailable : "No steps recorded.");
+    const checks = Array.isArray(dashboard?.checks) ? dashboard.checks : [];
+    const checkLines = checks.map(check => `${check.state || "unknown"}: ${check.text || check.id}`);
+    if (dashboard?.omitted_checks) checkLines.push(`${dashboard.omitted_checks} more; use task_show, section checks.`);
+    list("checks", checkLines, !detailsAvailable ? unavailable : "No checks recorded.");
+    const instances = Array.isArray(data.instances) ? data.instances.filter(instance => instance.kind === "service") : [];
+    list("services", instances.map(instance => `${instance.target || instance.id}: ${instance.phase || "unknown"}${instance.failure ? ` — ${instance.failure}` : ""}`), "No service instances in this snapshot.");
+    const operation = dashboard?.operation?.data?.operation;
+    const outcomes = operation ? [`Workspace operation ${operation.id}: ${operation.phase || "unknown"}`] : [];
+    if (dashboard?.operation?.ok === false) outcomes.push("Workspace operation could not be read; use operation_show.");
+    for (const execution of Array.isArray(data.executions) ? data.executions : []) outcomes.push(`Execution ${execution.id}: ${execution.phase || "unknown"}`);
+    list("operations", outcomes, "No operation outcomes in this snapshot.");
+    buttons();
+  };
+  window.addEventListener("message", event => {
+    if (event.source !== window.parent || !event.data || event.data.jsonrpc !== "2.0" || (origin !== null && event.origin !== origin)) return;
+    const message = event.data;
+    if (Object.hasOwn(message, "method")) {
+      if (message.method === "ui/notifications/tool-result") render(message.params);
+      else if (message.method === "ui/notifications/tool-cancelled") element("notice").textContent = "Workspace read cancelled. Any displayed data is from the previous read.";
+      else if (message.method === "ping" && message.id !== undefined) send({ id: message.id, result: {} });
+      return;
+    }
+    if (Object.hasOwn(message, "result") === Object.hasOwn(message, "error") || !pending.has(message.id)) return;
+    if (Object.hasOwn(message, "error") && (!message.error || !Number.isInteger(message.error.code) || typeof message.error.message !== "string")) return;
+    const response = pending.get(message.id); pending.delete(message.id); clearTimeout(response.timer);
+    if (message.error) response.reject(new Error(message.error.message)); else response.resolve({ result: message.result, origin: event.origin });
+  });
+  window.addEventListener("pagehide", () => {
+    ready = false; buttons();
+    for (const response of pending.values()) { clearTimeout(response.timer); response.reject(new Error("Dashboard closed.")); }
+    pending.clear();
+  });
+  refresh.addEventListener("click", async () => {
+    if (refresh.disabled) return;
+    busy = true; buttons();
+    try { render((await request("tools/call", { name: "workspace_show", arguments: argumentsForStatus })).result); }
+    catch (error) { element("notice").textContent = `${error.message} Any displayed data is from the previous read.`; }
+    finally { busy = false; buttons(); }
+  });
+  request("ui/initialize", { appInfo: { name: "Hub workspace", version: "1" }, appCapabilities: { availableDisplayModes: ["inline"] }, protocolVersion: "2026-01-26" })
+    .then(response => {
+      if (response.result?.protocolVersion !== "2026-01-26") throw new Error("Unsupported host UI protocol.");
+      origin = response.origin; ready = true; tools = Boolean(response.result.hostCapabilities?.serverTools);
+      send({ method: "ui/notifications/initialized", params: {} }); buttons();
+      if (!argumentsForStatus) element("notice").textContent = "Waiting for workspace data…";
+    }).catch(error => { element("notice").textContent = error.message; });
+})();
+</script>
+</html>

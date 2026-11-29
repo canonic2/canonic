@@ -46,7 +46,7 @@ struct Meta {
     lane: usize,
     key: Option<String>,
     /// Active budget left at the last suspension, including queue time.
-    timeout: Duration,
+    timeout: Option<Duration>,
     /// The handler's wording for this request's deadline errors.
     deadline: Arc<DeadlineMessages>,
     read_only: bool,
@@ -351,7 +351,13 @@ impl Scheduler {
             );
             return out;
         }
-        let timeout = admission.timeout.unwrap_or(self.timeout);
+        let timeout = match self.budget_start {
+            BudgetStart::Never => None,
+            BudgetStart::Explicit => admission.timeout,
+            BudgetStart::Admission | BudgetStart::Dispatch => {
+                Some(admission.timeout.unwrap_or(self.timeout))
+            }
+        };
         let binding = match self.execution.reserve(&request) {
             Ok(binding) => binding,
             Err(message) => {
@@ -389,7 +395,7 @@ impl Scheduler {
                 progress_token,
             },
             work: Work::Call(request),
-            control: Arc::new(Control::new(timeout)),
+            control: request_control(timeout),
             holds_key: false,
         });
         out
@@ -560,7 +566,9 @@ impl Scheduler {
         }
         let grace = Instant::now() + self.disconnect_grace;
         for running in self.running.values_mut() {
-            if !running.meta.read_only && !running.answered {
+            if (!running.meta.read_only || running.control.deadline().is_none())
+                && !running.answered
+            {
                 running.grace = Some(grace);
             }
         }
@@ -576,20 +584,27 @@ impl Scheduler {
 
     /// How long the dispatcher may sleep before a deadline needs attention.
     pub(crate) fn next_wake(&self) -> Option<Duration> {
-        let queue_counts = self.budget_start == BudgetStart::Admission;
+        let queue_counts = matches!(
+            self.budget_start,
+            BudgetStart::Admission | BudgetStart::Explicit
+        );
         let queued = self
             .lanes
             .iter()
             .filter(|_| queue_counts)
-            .flat_map(|lane| lane.queue.iter().map(|job| job.control.remaining()));
+            .flat_map(|lane| lane.queue.iter().filter_map(|job| job.control.deadline()));
         let running = self.running.values().flat_map(|running| {
-            let deadline = (!running.answered).then(|| running.control.remaining());
-            let grace = running
-                .grace
-                .map(|grace| grace.saturating_duration_since(Instant::now()));
-            deadline.into_iter().chain(grace)
+            running
+                .control
+                .deadline()
+                .filter(|_| !running.answered)
+                .into_iter()
+                .chain(running.grace)
         });
-        queued.chain(running).min()
+        queued
+            .chain(running)
+            .min()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
     /// Cancels all work and joins the workers.
@@ -682,7 +697,7 @@ impl Scheduler {
         }
         // Store the remainder before parking. Human time never creates a deadline
         // or replenishes the execution budget when the answer arrives.
-        running.meta.timeout = running.control.remaining();
+        running.meta.timeout = running.meta.timeout.map(|_| running.control.remaining());
         let deliver = |session: &mut Session| {
             running
                 .meta
@@ -803,7 +818,7 @@ impl Scheduler {
     }
 
     fn queue_resume(&mut self, meta: Meta, work: Work, holds_key: bool) {
-        let control = Arc::new(Control::new(meta.timeout));
+        let control = request_control(meta.timeout);
         let holds_key = holds_key && meta.key.is_some();
         self.lanes[meta.lane].queue.push_front(Job {
             queued: meta.trace.span(Stage::Queue),
@@ -898,7 +913,10 @@ impl Scheduler {
 
     fn expire(&mut self, session: &mut Session, out: &mut Vec<Outgoing>, now: Instant) {
         // A dispatch-started budget has not begun while its request waits.
-        let queue_counts = self.budget_start == BudgetStart::Admission;
+        let queue_counts = matches!(
+            self.budget_start,
+            BudgetStart::Admission | BudgetStart::Explicit
+        );
         for lane in self.lanes.iter_mut().filter(|_| queue_counts) {
             let mut kept = VecDeque::new();
             for job in lane.queue.drain(..) {
@@ -958,7 +976,7 @@ impl Scheduler {
                 drop(job.queued);
                 if from_dispatch {
                     // The remaining budget starts now, after the queue wait.
-                    job.control = Arc::new(Control::new(job.meta.timeout));
+                    job.control = request_control(job.meta.timeout);
                 }
                 let Some(sequence) = self.sequence.checked_add(1) else {
                     if job.holds_key {
@@ -997,6 +1015,7 @@ impl Scheduler {
                         protocol: job.meta.request_context.clone(),
                         grant: job.meta.grant.clone(),
                         id: job.meta.id.clone(),
+                        observation_ids: job.meta.trace.ids(),
                         control: Arc::clone(&job.control),
                         progress,
                     },
@@ -1029,8 +1048,9 @@ impl Scheduler {
                 if let Some(key) = &job.meta.key {
                     lane.keys.insert(key.clone());
                 }
-                let grace =
-                    (self.disconnected && !job.meta.read_only).then(|| now + self.disconnect_grace);
+                let grace = (self.disconnected
+                    && (!job.meta.read_only || job.control.deadline().is_none()))
+                .then(|| now + self.disconnect_grace);
                 self.running.insert(
                     sequence,
                     Running {
@@ -1045,6 +1065,10 @@ impl Scheduler {
             }
         }
     }
+}
+
+fn request_control(timeout: Option<Duration>) -> Arc<Control> {
+    Arc::new(timeout.map_or_else(Control::without_deadline, Control::new))
 }
 
 impl Drop for Scheduler {

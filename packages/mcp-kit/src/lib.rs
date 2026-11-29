@@ -36,6 +36,8 @@
 //! ```
 
 pub mod apps;
+#[cfg(feature = "docs-build")]
+pub mod build;
 pub mod completion;
 pub mod content;
 pub mod control;

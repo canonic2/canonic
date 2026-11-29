@@ -482,11 +482,11 @@ impl Session {
         self.receive_inspected(frame, |_| {})
     }
 
-    /// Lets the driver bind diagnostic identity without reparsing or bypassing ingress.
-    pub(crate) fn receive_inspected(
+    /// Lets the driver bind identity and hold an observation guard through validation.
+    pub(crate) fn receive_inspected<T>(
         &mut self,
         frame: &[u8],
-        inspect: impl FnOnce(&Value),
+        inspect: impl FnOnce(&Value) -> T,
     ) -> Inbound {
         self.received += 1;
         if self
@@ -505,7 +505,7 @@ impl Session {
         let frame = frame.strip_suffix(b"\n").unwrap_or(frame);
         match json::parse(frame, self.options.max_message_bytes) {
             Ok(value) => {
-                inspect(&value);
+                let _validation = inspect(&value);
                 self.receive_value(value)
             }
             Err(ParseError::TooLarge { .. }) => Inbound::Fatal {

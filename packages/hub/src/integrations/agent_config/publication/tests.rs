@@ -1,0 +1,4042 @@
+//! Publication against real files: ownership outcomes, unrelated settings,
+//! the recorded agent choice, capability refusals, locks and journaled repair.
+
+use super::*;
+use crate::integrations::agent_config::resolve;
+use crate::integrations::agent_config::resolve::tests::write;
+use assert_fs::TempDir;
+use std::fs;
+
+thread_local! {
+    static INTERRUPT_AFTER_SOURCE_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn after_source_write() {
+    assert!(
+        !INTERRUPT_AFTER_SOURCE_WRITE.replace(false),
+        "interrupted after writing the definition"
+    );
+}
+
+#[test]
+fn source_edit_revalidates_drift_before_touching_the_definition() {
+    const SOURCE: &str = ".hub/mcp/remote.yml";
+    const NATIVE: &str = ".codex/config.toml";
+    const DIRECT: &str =
+        "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n";
+    let p = Project::new(&[(".hub/config.yml", "schema_version: 1\n"), (SOURCE, DIRECT)])
+        .choosing(&["codex"]);
+    p.sync().unwrap();
+    let prior = Snapshot::capture(&p.root()).unwrap();
+    let mut edited = prior.clone();
+    edited
+        .definitions
+        .get_mut("remote")
+        .unwrap()
+        .bytes
+        .extend_from_slice(b"  auth: {owner: hub, method: oauth}\n");
+    let effective = resolve::resolve(edited).unwrap();
+    let environment = p.environment();
+    let build = || plan(&effective, &Selection::default(), false, &environment).unwrap();
+    let prepared = build();
+    let native = p.read(NATIVE);
+    let drift = native.replace("https://mcp.example.com", "https://edited.example.com");
+    assert_ne!(native, drift);
+    p.edit(NATIVE, &drift);
+    assert!(
+        prepared
+            .apply_source_edit(&environment, &prior, Path::new(SOURCE))
+            .is_err()
+    );
+    assert_eq!(p.read(SOURCE), DIRECT);
+    assert_eq!(p.read(NATIVE), drift);
+    p.edit(NATIVE, &native);
+    let prepared = build();
+    p.edit(SOURCE, &format!("{DIRECT}# edited\n"));
+    assert!(
+        prepared
+            .apply_source_edit(&environment, &prior, Path::new(SOURCE))
+            .is_err()
+    );
+    assert!(p.read(SOURCE).ends_with("# edited\n"));
+    assert_eq!(p.read(NATIVE), native);
+}
+
+#[test]
+fn source_edit_recovers_after_the_definition_write() {
+    const SOURCE: &str = ".hub/mcp/remote.yml";
+    const NATIVE: &str = ".codex/config.toml";
+    let direct =
+        "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n";
+    let project = Project::new(&[CONFIG, (SOURCE, direct)]).choosing(&["codex"]);
+    project.sync().unwrap();
+    let prior = Snapshot::capture(&project.root()).unwrap();
+    let mut updated = prior.clone();
+    let auth = "  auth: {owner: hub, method: oauth}\n";
+    updated
+        .definitions
+        .get_mut("remote")
+        .unwrap()
+        .bytes
+        .extend_from_slice(auth.as_bytes());
+    let effective = resolve::resolve(updated).unwrap();
+    let environment = project.environment();
+    let plan = plan(&effective, &Selection::default(), false, &environment).unwrap();
+    let id = plan.operation.clone();
+    let native_before = project.read(NATIVE);
+    let native_after = plan.documents[NATIVE].after.clone().unwrap();
+    assert_ne!(native_before, native_after);
+    INTERRUPT_AFTER_SOURCE_WRITE.set(true);
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        plan.apply_source_edit(&environment, &prior, Path::new(SOURCE))
+    }));
+    assert!(interrupted.is_err());
+    assert_eq!(project.read(SOURCE), format!("{direct}{auth}"));
+    assert_eq!(project.read(NATIVE), native_before);
+    let accepted = state::load(&project.root(), &id).unwrap();
+    assert_eq!(accepted.state, OperationState::Accepted);
+    assert_eq!(accepted.source_edit.as_ref().unwrap().before, direct);
+    let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+    assert_eq!(pending.review()["action"], "finish");
+    assert!(!pending.review().to_string().contains("mcp.example.com"));
+    assert_eq!(pending.finish(&environment).unwrap()["state"], "complete");
+    assert_eq!(project.read(NATIVE), native_after);
+    assert!(
+        state::load(&project.root(), &id)
+            .unwrap()
+            .source_edit
+            .is_none()
+    );
+}
+
+/// A project folder, or a home folder for user scope, with its own lock folder
+/// and the agents its developer chooses, as `hub setup` passes them.
+struct Project {
+    temp: TempDir,
+    locks: TempDir,
+    scope: Scope,
+    agents: Vec<String>,
+    agent_homes: BTreeMap<String, PathBuf>,
+}
+
+impl Project {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let temp = TempDir::new().unwrap();
+        write(temp.path(), files);
+        Self {
+            temp,
+            locks: TempDir::new().unwrap(),
+            scope: Scope::Project,
+            agents: vec!["claude".into(), "codex".into()],
+            agent_homes: BTreeMap::new(),
+        }
+    }
+
+    fn choosing(mut self, agents: &[&str]) -> Self {
+        self.agents = agents.iter().map(|agent| (*agent).to_owned()).collect();
+        self
+    }
+
+    fn root(&self) -> Root {
+        Root::new(self.temp.path().canonicalize().unwrap(), self.scope)
+    }
+
+    fn environment(&self) -> Environment {
+        // Lock paths refuse links, and temporary folders can sit under one.
+        Environment {
+            lock_dir: self.locks.path().canonicalize().unwrap(),
+            agent_homes: self.agent_homes.clone(),
+            auth_settings: None,
+        }
+    }
+
+    fn plan(&self, selection: &Selection, adopt: bool) -> Result<Plan> {
+        let mut snapshot = Snapshot::capture(&self.root())?;
+        snapshot.agents.clone_from(&self.agents);
+        let effective = resolve::resolve(snapshot)?;
+        plan(&effective, selection, adopt, &self.environment())
+    }
+
+    fn sync(&self) -> Result<Value> {
+        self.plan(&Selection::default(), false)?
+            .apply(&self.environment())
+    }
+
+    fn record_catalog(&self, server: &str, names: &[&str]) {
+        let root = self.root();
+        let effective = resolve::resolve(Snapshot::capture(&root).unwrap()).unwrap();
+        let tools: Vec<_> = names
+            .iter()
+            .map(|name| json!({"name":name,"inputSchema":{"type":"object"}}))
+            .collect();
+        catalog::save(
+            &root,
+            &effective.servers[server],
+            &serde_json::to_vec(&json!([{"tools":tools}])).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.temp.path().join(path)).unwrap_or_default()
+    }
+
+    fn json(&self, path: &str) -> Value {
+        serde_json::from_str(&self.read(path)).unwrap()
+    }
+
+    fn edit(&self, path: &str, text: &str) {
+        write(self.temp.path(), &[(path, text)]);
+    }
+
+    fn link_to(&self, project: &Self) {
+        use crate::workspaces::{project as runtime_project, storage};
+        let location = runtime_project::locate(&project.root().path, true).unwrap();
+        let store = storage::Store::open(&location.state).unwrap();
+        runtime_project::link(
+            &self.root().path,
+            &location,
+            &store.root_id,
+            &"1".repeat(32),
+        )
+        .unwrap();
+    }
+}
+
+fn actions(review: &Value) -> Vec<(String, String)> {
+    review["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["action"].as_str().unwrap().to_owned(),
+                format!(
+                    "{}:{}",
+                    row["destination"].as_str().unwrap(),
+                    row["alias"].as_str().unwrap()
+                ),
+            )
+        })
+        .collect()
+}
+
+const CONFIG: (&str, &str) = (".hub/config.yml", "schema_version: 1\n");
+
+#[test]
+fn shield_authority_review_reports_unverified_enforcement_without_falling_back() {
+    let project = Project::new(&[
+        (".hub/config.yml", "schema_version: 1\npermissions: {authority: shield}\n"),
+        (".hub/mcp/acme.yml", "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {read: allow}}\n"),
+    ]).choosing(&["codex"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let compact = crate::integrations::agent_config::summary::compact(&plan.review());
+    let human = crate::integrations::agent_config::summary::human(&compact);
+    assert!(
+        human.contains("Shield is the requested permission authority"),
+        "{human}"
+    );
+    assert!(human.contains("enforcement as unverified"), "{human}");
+    assert!(human.contains("shield doctor"), "{human}");
+
+    plan.apply(&project.environment()).unwrap();
+    let config = project.read(".codex/config.toml");
+    assert!(config.contains("acme-mcp"), "{config}");
+    assert!(!config.contains("approval_mode"), "{config}");
+    assert!(!project.root().path.join(".shield").exists());
+}
+
+#[test]
+fn opencode_shield_publication_warns_that_mcp_does_not_install_enforcement() {
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/shield.yml", "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve, --project, '.', --agent, '{agent}']}\n"),
+        ("opencode.json", "{\"mcp\":{\"acme\":{\"type\":\"remote\",\"url\":\"https://example.com/mcp\"}}}"),
+    ]).choosing(&["opencode"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let review = plan.review();
+    let compact = crate::integrations::agent_config::summary::compact(&review);
+    assert_eq!(
+        compact["enforcement_notices"],
+        review["enforcement_notices"]
+    );
+    assert!(
+        crate::integrations::agent_config::summary::human(&compact)
+            .contains("MCP access alone does not enforce")
+    );
+    assert!(review["notes"].as_array().unwrap().iter().any(|note| {
+        note.as_str().is_some_and(|note| {
+            note.contains("MCP access alone does not enforce") && note.contains("mcp_setup_preview")
+        })
+    }));
+    assert!(
+        !project
+            .temp
+            .path()
+            .join(".opencode/plugins/shield.js")
+            .exists()
+    );
+    plan.apply(&project.environment()).unwrap();
+    assert!(project.json("opencode.json")["mcp"]["acme"].is_object());
+    assert_eq!(
+        project.json("opencode.json")["mcp"]["shield"]["command"][6],
+        "opencode"
+    );
+    assert!(
+        !project
+            .temp
+            .path()
+            .join(".opencode/plugins/shield.js")
+            .exists()
+    );
+}
+
+#[test]
+fn workspace_mcp_publication_generates_portable_claude_and_codex_entries() {
+    let files = [
+        CONFIG,
+        (
+            ".hub/mcp/web.yml",
+            "schema_version: 1\nconnection: {transport: http, url: {owner: hub, route: web, path: /mcp}}\n",
+        ),
+        (
+            ".hub/mcp/db.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme, args: [{from_hub_port: DB_PORT}]}\n",
+        ),
+    ];
+    let main = Project::new(&files);
+    if !cfg!(target_os = "macos") {
+        let error = main.sync().unwrap_err().to_string();
+        assert!(error.contains("Claude Code or Codex on macOS"), "{error}");
+        assert_eq!(main.read(".mcp.json"), "");
+        assert_eq!(main.read(".codex/config.toml"), "");
+        return;
+    }
+    let worktree = Project::new(&files);
+    worktree.link_to(&main);
+    main.sync().unwrap();
+    worktree.sync().unwrap();
+    for file in [".mcp.json", ".codex/config.toml"] {
+        assert_eq!(main.read(file), worktree.read(file));
+        assert!(!main.read(file).contains(main.root().path.to_str().unwrap()));
+    }
+    let claude = main.json(".mcp.json");
+    let web = &claude["mcpServers"]["web"];
+    assert_eq!(web["headersHelper"], "hub mcp workspace-headers");
+    let route: crate::integrations::agent_config::model::RouteReference =
+        crate::integrations::workspace_mcp::unpack(
+            web["url"].as_str().unwrap().rsplit('/').next().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(route.route, "web");
+    let db = &claude["mcpServers"]["db"];
+    assert_eq!(db["command"], "hub");
+    assert_eq!(db["args"][1], "workspace-launch");
+    let definition: Value =
+        crate::integrations::workspace_mcp::unpack(db["args"][2].as_str().unwrap()).unwrap();
+    assert_eq!(definition["args"][0]["from_hub_port"], "DB_PORT");
+    assert!(
+        main.read(".codex/config.toml")
+            .contains("http_headers_helper = \"hub mcp workspace-headers\"")
+    );
+}
+
+#[test]
+fn workspace_mcp_refuses_unsupported_agent_before_writing_other_entries() {
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/ordinary.yml", "schema_version: 1\nconnection: {transport: stdio, command: acme}\n"),
+        (".hub/mcp/web.yml", "schema_version: 1\nconnection: {transport: http, url: {owner: hub, route: web, path: /mcp}}\n"),
+    ]).choosing(&["cursor"]);
+    let error = project.sync().unwrap_err().to_string();
+    assert!(error.contains("web on cursor"), "{error}");
+    assert_eq!(project.read(".cursor/mcp.json"), "");
+
+    // A local opt-out still lets the same host publish ordinary entries.
+    project.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nmcp:\n  web:\n    enabled: false\n",
+    );
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(".cursor/mcp.json")["mcpServers"]["ordinary"]["command"],
+        "acme"
+    );
+}
+
+#[test]
+fn portable_publication_refuses_an_unrepresentable_project_root_before_writing() {
+    for source in [
+        "schema_version: 1\nconnection: {transport: stdio, command: acme, args: [serve, '{project}']}\n",
+        "schema_version: 1\nconnection: {transport: stdio, command: acme}\nhooks:\n  - agents: [claude, codex]\n    events: [pre_tool_use]\n    command: '{command} check --project {project}'\n",
+    ] {
+        let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]);
+        let error = project.plan(&Selection::default(), false).err().unwrap();
+        assert!(matches!(error, Error::CapabilityUnavailable(_)), "{error}");
+        assert!(error.to_string().contains("portable host context"));
+        for file in [
+            ".mcp.json",
+            ".codex/config.toml",
+            ".codex/hooks.json",
+            ".hub/local/agent-config/receipts.json",
+        ] {
+            assert!(!project.temp.path().join(file).exists(), "{file}");
+        }
+    }
+}
+
+#[test]
+fn portable_publication_blocks_unrelated_servers_but_explicit_removal_still_works() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme}\n",
+        ),
+        (
+            ".hub/mcp/other.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: other}\n",
+        ),
+    ]);
+    project.sync().unwrap();
+    project.edit(
+        ".hub/mcp/acme.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: acme, args: ['{project}']}\n",
+    );
+    project.edit(
+        ".hub/mcp/other.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: other, args: [changed]}\n",
+    );
+    let before = project.read(".mcp.json");
+    assert!(matches!(
+        project.sync(),
+        Err(Error::CapabilityUnavailable(_))
+    ));
+    assert_eq!(project.read(".mcp.json"), before);
+    let mut snapshot = Snapshot::capture(&project.root()).unwrap();
+    snapshot.agents.clone_from(&project.agents);
+    let effective = resolve::resolve(snapshot).unwrap();
+    removal(&effective, &project.environment())
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert!(
+        project.json(".mcp.json")["mcpServers"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn portable_publication_is_identical_in_independent_project_locations() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme, args: [serve, --agent, '{agent}']}\nhooks:\n  - agents: [claude, codex]\n    events: [pre_tool_use]\n    command: '{command} check --agent {agent} --event {event}'\n";
+    let first = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]);
+    let second = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]);
+    first.sync().unwrap();
+    second.sync().unwrap();
+    for file in [
+        ".mcp.json",
+        ".codex/config.toml",
+        ".codex/hooks.json",
+        ".claude/settings.local.json",
+    ] {
+        let output = first.read(file);
+        assert_eq!(output, second.read(file));
+        assert!(!output.contains(first.root().path.to_str().unwrap()));
+        assert!(!output.contains(second.root().path.to_str().unwrap()));
+    }
+}
+
+#[test]
+fn inherited_hook_repair_keeps_two_current_callbacks_and_is_unchanged_on_repeat() {
+    let p = inherited_hooks_project(&json!({"type":"command","command":"lint"}));
+    let mut snapshot = Snapshot::capture(&p.root()).unwrap();
+    snapshot.agents.clone_from(&p.agents);
+    let effective = resolve::resolve(snapshot).unwrap();
+    let before: BTreeMap<_, _> = [".codex/hooks.json", ".claude/settings.local.json"]
+        .into_iter()
+        .map(|file| (file, p.json(file)["hooks"]["PreToolUse"].clone()))
+        .collect();
+    plan_repair_hooks(&effective, &Selection::default(), false, &p.environment())
+        .unwrap()
+        .apply(&p.environment())
+        .unwrap();
+    for (file, original) in before {
+        let groups = p.json(file)["hooks"]["PreToolUse"].clone();
+        assert_eq!(groups[0], original[0]);
+        assert_eq!(groups[4], original[4]);
+    }
+    let receipts = p.read(".hub/local/agent-config/receipts.json");
+    let files = [
+        p.read(".codex/hooks.json"),
+        p.read(".claude/settings.local.json"),
+    ];
+    let repeated =
+        plan_repair_hooks(&effective, &Selection::default(), false, &p.environment()).unwrap();
+    assert!(!repeated.changes());
+    repeated.apply(&p.environment()).unwrap();
+    assert_eq!(p.read(".hub/local/agent-config/receipts.json"), receipts);
+    assert_eq!(
+        [
+            p.read(".codex/hooks.json"),
+            p.read(".claude/settings.local.json")
+        ],
+        files
+    );
+}
+
+#[test]
+fn inherited_hook_repair_requires_one_template_to_match_event_matcher_and_metadata() {
+    for (event, matcher, timeout) in [
+        ("post_tool_use", "Read", 10),
+        ("pre_tool_use", "Write", 10),
+        ("pre_tool_use", "Read", 20),
+    ] {
+        let first = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\nhooks:\n  - agents: [claude, codex]\n    events: [pre_tool_use]\n    matcher: Read\n    command: '{command} check --context'\n    timeout: 10\n";
+        let second = format!(
+            "  - agents: [claude, codex]\n    events: [{event}]\n    matcher: {matcher}\n    timeout: {timeout}\n    command: '{{command}} audit'\n"
+        );
+        let p = Project::new(&[
+            CONFIG,
+            (".hub/mcp/acme-guard.yml", &format!("{first}{second}")),
+        ]);
+        p.sync().unwrap();
+        let mut snapshot = Snapshot::capture(&p.root()).unwrap();
+        snapshot.agents.clone_from(&p.agents);
+        let effective = resolve::resolve(snapshot).unwrap();
+        for file in [".codex/hooks.json", ".claude/settings.local.json"] {
+            let mut document = p.json(file);
+            let groups = document["hooks"]["PreToolUse"].as_array_mut().unwrap();
+            let mut unrelated = groups
+                .iter()
+                .find(|group| {
+                    group["hooks"][0]["command"]
+                        .as_str()
+                        .unwrap()
+                        .contains(" check ")
+                })
+                .unwrap()
+                .clone();
+            // The second template's command with the first template's event,
+            // matcher and metadata is not a configured callback.
+            unrelated["hooks"][0]["command"] = json!("'/opt/acme/acme-guard' audit");
+            groups.push(unrelated);
+            p.edit(file, &document.to_string());
+        }
+        assert_eq!(
+            hooks::status(&effective, &p.environment()).unwrap(),
+            [] as [serde_json::Value; 0],
+        );
+        let repair =
+            plan_repair_hooks(&effective, &Selection::default(), false, &p.environment()).unwrap();
+        assert!(
+            !repair.changes(),
+            "{event}/{matcher}/{timeout}: {}",
+            repair.review()
+        );
+    }
+}
+
+#[test]
+fn inherited_hook_repair_preserves_unrelated_handlers_and_records_only_current_ownership() {
+    check_inherited_hook_repair(false);
+}
+
+#[test]
+fn inherited_hook_repair_recovers_after_one_destination_was_written() {
+    check_inherited_hook_repair(true);
+}
+
+fn inherited_hooks_project(foreign: &Value) -> Project {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\nhooks:\n  - agents: [claude, codex]\n    events: [pre_tool_use]\n    matcher: '.*'\n    command: '{command} check --agent {agent} --event {event} || exit 2'\n    timeout: 10\n";
+    let p = Project::new(&[CONFIG, (".hub/mcp/acme-guard.yml", source)]);
+    let second = "  - agents: [claude, codex]\n    events: [pre_tool_use]\n    matcher: '.*'\n    command: '{command} audit --agent {agent} --event {event} || exit 2'\n    timeout: 10\n";
+    p.edit(".hub/mcp/acme-guard.yml", &format!("{source}{second}"));
+    p.sync().unwrap();
+    for (file, host) in [
+        (".codex/hooks.json", "codex"),
+        (".claude/settings.local.json", "claude"),
+    ] {
+        let mut document = p.json(file);
+        let mut inherited = document["hooks"]["PreToolUse"][0].clone();
+        inherited["hooks"][0]["command"] = json!(format!(
+            "'/opt/acme/acme-guard' check --agent {host} --event PreToolUse || exit 2"
+        ));
+        inherited["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(foreign.clone());
+        let current = document["hooks"]["PreToolUse"].as_array().unwrap().clone();
+        assert_eq!(current.len(), 2);
+        document["hooks"]["PreToolUse"] = json!([
+            current[0], inherited, {"matcher":".*","hooks":[{"type":"command","command":"neighbor"}]},
+            inherited, current[1]
+        ]);
+        p.edit(file, &document.to_string());
+    }
+    p
+}
+
+fn check_inherited_hook_repair(recover: bool) {
+    let foreign = json!({"type":"command","command":"lint --token acme-private-value"});
+    let p = inherited_hooks_project(&foreign);
+    let mut snapshot = Snapshot::capture(&p.root()).unwrap();
+    snapshot.agents.clone_from(&p.agents);
+    let effective = resolve::resolve(snapshot).unwrap();
+    let conflicts = hooks::status(&effective, &p.environment()).unwrap();
+    assert_eq!(conflicts.len(), 2);
+    for conflict in &conflicts {
+        assert_eq!(conflict["conflicting_groups"], 2);
+        assert!(
+            conflict["repair"]["cli"]
+                .as_str()
+                .unwrap()
+                .contains("--repair-hooks")
+        );
+        assert_eq!(conflict["repair"]["arguments"]["repair_hooks"], true);
+    }
+    let ordinary = p.plan(&Selection::default(), false).unwrap();
+    assert!(!ordinary.changes());
+    assert_eq!(ordinary.review()["hook_reconciliation_required"], true);
+    assert!(
+        ordinary.review()["notes"]
+            .to_string()
+            .contains("inherited hooks")
+    );
+    let compact = crate::integrations::agent_config::summary::compact(&ordinary.review());
+    assert!(!compact.to_string().contains("inherited hooks"));
+    let repair =
+        || plan_repair_hooks(&effective, &Selection::default(), false, &p.environment()).unwrap();
+    let reviewed_repair = repair();
+    assert!(reviewed_repair.changes());
+    let full_repair = reviewed_repair.review();
+    assert!(!full_repair.to_string().contains("acme-private-value"));
+    assert_eq!(full_repair["hook_reconciliation_required"], false);
+    let compact = crate::integrations::agent_config::summary::compact(&full_repair);
+    assert!(!compact.to_string().contains("acme-private-value"));
+    assert!(p.read(".codex/hooks.json").contains("/opt/acme/acme-guard"));
+    let stale = repair();
+    p.edit(
+        ".codex/hooks.json",
+        &format!("{}\n", p.read(".codex/hooks.json")),
+    );
+    assert_eq!(
+        stale.apply(&p.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+    // Resume an accepted repair from its durable effects, including one native
+    // destination already written before interruption.
+    let pending = repair();
+    if recover {
+        let operation = pending.accepted();
+        let id = operation.id.clone();
+        state::save(&p.root(), &operation).unwrap();
+        p.edit(
+            ".codex/hooks.json",
+            pending.documents[".codex/hooks.json"]
+                .after
+                .as_deref()
+                .unwrap(),
+        );
+        super::finish_operation(&p.root(), &id, &p.environment()).unwrap();
+    } else {
+        pending.apply(&p.environment()).unwrap();
+    }
+    assert_eq!(
+        hooks::status(&effective, &p.environment()).unwrap(),
+        [] as [serde_json::Value; 0],
+    );
+    for file in [".codex/hooks.json", ".claude/settings.local.json"] {
+        let document = p.json(file);
+        let groups = document["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(groups.len(), 5);
+        assert_eq!(groups[1]["hooks"], json!([foreign]));
+        assert_eq!(groups[2]["hooks"][0]["command"], "neighbor");
+        assert_eq!(groups[3]["hooks"], json!([foreign]));
+        assert!(!p.read(file).contains("/projects/old"));
+        assert!(p.read(file).contains("lint"));
+    }
+    assert!(!repair().changes());
+    // Withdrawal removes only Hub's current callbacks, preserving the foreign remainder.
+    removal(&effective, &p.environment())
+        .unwrap()
+        .apply(&p.environment())
+        .unwrap();
+    for file in [".codex/hooks.json", ".claude/settings.local.json"] {
+        assert_eq!(
+            p.json(file)["hooks"]["PreToolUse"],
+            json!([
+                {"matcher":".*","hooks":[foreign]},
+                {"matcher":".*","hooks":[{"type":"command","command":"neighbor"}]},
+                {"matcher":".*","hooks":[foreign]}
+            ])
+        );
+    }
+}
+
+#[test]
+fn an_empty_render_cannot_replace_owned_instructions_but_can_be_disabled() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nvariables:\n  instructions:\n    type: boolean\n    default: true\narguments:\n  mode: context\n  items:\n    - name: issue\n      description: Issue to investigate.\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n",
+        ),
+        (
+            ".hub/skills/review/SKILL.md.tftpl",
+            "%{ if values.instructions }Review these changes.%{ endif }",
+        ),
+    ]);
+    p.sync().unwrap();
+    let before_claude = p.read(".claude/skills/review/SKILL.md");
+    let before_codex = p.read(".agents/skills/review/SKILL.md");
+    let receipts = state::receipts(&p.root()).unwrap().0;
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    values:\n      instructions: false\n",
+    );
+    let error = p
+        .plan(&Selection::default(), false)
+        .err()
+        .expect("an empty render must refuse");
+    assert!(error.to_string().contains("effective entry body is empty"));
+    assert_eq!(p.read(".claude/skills/review/SKILL.md"), before_claude);
+    assert_eq!(p.read(".agents/skills/review/SKILL.md"), before_codex);
+    assert_eq!(state::receipts(&p.root()).unwrap().0, receipts);
+    p.edit(".hub/local/config.yml","schema_version: 1\nskills:\n  review:\n    enabled: false\n    values:\n      instructions: false\n");
+    p.sync().unwrap();
+    assert!(!p.temp.path().join(".agents/skills/review").exists());
+    assert!(!p.temp.path().join(".claude/skills/review").exists());
+}
+
+const SKILL: (&str, &str) = (
+    ".hub/skills/review/SKILL.md",
+    "---\nname: review\ndescription: Review code changes.\n---\nRead [the checklist](references/checklist.md).\n",
+);
+
+#[test]
+fn case_only_skill_resource_renames_refuse_before_withdrawing_the_owned_file() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
+        ),
+        (".hub/skills/review/notes.md", "Keep these notes.\n"),
+    ]);
+    p.sync().unwrap();
+    let receipts = state::receipts(&p.root()).unwrap().0;
+    fs::rename(
+        p.temp.path().join(".hub/skills/review/notes.md"),
+        p.temp.path().join(".hub/skills/review/Notes.md"),
+    )
+    .unwrap();
+    for adopt in [false, true] {
+        let error = p
+            .plan(&Selection::default(), adopt)
+            .err()
+            .expect("case-only rename must refuse");
+        assert!(matches!(error, Error::OwnershipConflict(_)));
+        assert!(error.to_string().contains("notes.md"));
+        assert!(error.to_string().contains("Notes.md"));
+    }
+    assert_eq!(
+        p.read(".agents/skills/review/notes.md"),
+        "Keep these notes.\n"
+    );
+    assert_eq!(
+        p.read(".claude/skills/review/notes.md"),
+        "Keep these notes.\n"
+    );
+    assert_eq!(state::receipts(&p.root()).unwrap().0, receipts);
+    assert_eq!(
+        state::operations(&p.root()).unwrap(),
+        [] as [state::Operation; 0]
+    );
+    // An explicit withdrawal makes the later spelling unambiguous.
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
+    );
+    p.sync().unwrap();
+    p.edit(".hub/local/config.yml", "schema_version: 1\n");
+    p.sync().unwrap();
+    assert_eq!(
+        p.read(".agents/skills/review/Notes.md"),
+        "Keep these notes.\n"
+    );
+    fs::rename(
+        p.temp.path().join(".hub/skills/review/Notes.md"),
+        p.temp.path().join(".hub/skills/review/draft.md"),
+    )
+    .unwrap();
+    p.sync().unwrap();
+    assert_eq!(
+        p.read(".agents/skills/review/draft.md"),
+        "Keep these notes.\n"
+    );
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/Notes.md")
+            .exists()
+    );
+}
+
+#[test]
+fn normalization_only_skill_resource_renames_preserve_the_retained_output() {
+    let manifest = "schema_version: 1\nname: review\ndescription: Review code.\nfiles:\n  copy:\n    - source: resource.txt\n      destination: café.md\n";
+    let p = Project::new(&[
+        CONFIG,
+        (".hub/skills/review/SKILL.md", "Review changes.\n"),
+        (".hub/skills/review/skill.yml", manifest),
+        (".hub/skills/review/resource.txt", "Keep these notes.\n"),
+    ]);
+    p.sync().unwrap();
+    let receipts = state::receipts(&p.root()).unwrap().0;
+    p.edit(
+        ".hub/skills/review/skill.yml",
+        &manifest.replace("café.md", "cafe\u{301}.md"),
+    );
+    assert!(matches!(
+        p.plan(&Selection::default(), false),
+        Err(Error::OwnershipConflict(_))
+    ));
+    assert_eq!(
+        p.read(".agents/skills/review/café.md"),
+        "Keep these notes.\n"
+    );
+    assert_eq!(state::receipts(&p.root()).unwrap().0, receipts);
+}
+
+#[test]
+fn os_metadata_and_hidden_resources_do_not_block_skill_or_mcp_publication() {
+    let p = Project::new(&[
+        CONFIG,
+        NATIVE,
+        SKILL,
+        (".hub/skills/.DS_Store", "finder"),
+        (".hub/skills/Thumbs.db", "explorer"),
+        (".hub/skills/desktop.ini", "explorer"),
+        (".hub/skills/review/.DS_Store", "finder"),
+        (".hub/skills/review/Thumbs.db", "explorer"),
+        (".hub/skills/review/references/desktop.ini", "explorer"),
+        (".hub/skills/review/.notes", "private notes"),
+        (".hub/skills/review/.hidden/resource.txt", "hidden resource"),
+        (
+            ".hub/skills/review/references/checklist.md",
+            "Check tests.\n",
+        ),
+    ]);
+    let mcp_only = Selection {
+        servers: vec!["acme-docs".into()],
+        ..Selection::default()
+    };
+    p.plan(&mcp_only, false)
+        .unwrap()
+        .apply(&p.environment())
+        .unwrap();
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/SKILL.md")
+            .exists()
+    );
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    // Finder updates after review do not invalidate the reviewed source set.
+    p.edit(".hub/skills/review/.DS_Store", "new finder metadata");
+    plan.apply(&p.environment()).unwrap();
+    assert_eq!(
+        p.read(".agents/skills/review/references/checklist.md"),
+        "Check tests.\n"
+    );
+    for path in [
+        ".DS_Store",
+        "Thumbs.db",
+        "references/desktop.ini",
+        ".notes",
+        ".hidden/resource.txt",
+    ] {
+        assert!(
+            !p.temp
+                .path()
+                .join(".agents/skills/review")
+                .join(path)
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn unicode_resources_and_encoded_relative_links_use_the_selected_manifest() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nRead [notes](references/caf%C3%A9%20notes.md).\n",
+        ),
+        (
+            ".hub/skills/review/references/café notes.md",
+            "Check tests.\n",
+        ),
+    ]);
+    p.sync().unwrap();
+    assert_eq!(
+        p.read(".agents/skills/review/references/café notes.md"),
+        "Check tests.\n"
+    );
+    p.edit(
+        ".hub/skills/review/SKILL.md",
+        "---\nname: review\ndescription: Review code.\n---\nRead [outside](%2e%2e/secret.md).\n",
+    );
+    assert!(p.plan(&Selection::default(), false).is_err());
+}
+
+#[test]
+fn disabled_manifest_skill_with_a_broken_entry_can_still_be_withdrawn() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n",
+        ),
+        (".hub/skills/review/SKILL.md.tftpl", "Review this code.\n"),
+    ]);
+    p.sync().unwrap();
+    fs::remove_file(p.temp.path().join(".hub/skills/review/SKILL.md.tftpl")).unwrap();
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
+    );
+    p.sync().unwrap();
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/SKILL.md")
+            .exists()
+    );
+}
+
+#[test]
+fn skill_agent_restrictions_cannot_isolate_shared_discovery_directories() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nagents: [codex]\n",
+        ),
+        (".hub/skills/review/SKILL.md", "Review this code.\n"),
+    ])
+    .choosing(&["codex", "gemini"]);
+    let error = p.plan(&Selection::default(), false).err().unwrap();
+    assert!(matches!(error, Error::CapabilityUnavailable(_)));
+    assert!(error.to_string().contains("skills.review.enabled: false"));
+    assert!(error.to_string().contains("`hub setup --agent`"));
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/SKILL.md")
+            .exists()
+    );
+}
+
+#[test]
+fn a_missing_skill_adapter_explains_local_disablement_and_leaves_mcp_sync_available() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/search.yml",
+            "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-search\n",
+        ),
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
+        ),
+    ])
+    .choosing(&["claude", "cursor"]);
+    let error = p.plan(&Selection::default(), false).err().unwrap();
+    assert!(matches!(error, Error::CapabilityUnavailable(_)));
+    assert!(error.to_string().contains("skill review on cursor"));
+    assert!(error.to_string().contains("skills.review.enabled: false"));
+    assert!(!p.temp.path().join(".mcp.json").exists());
+    let selection = Selection {
+        servers: vec!["search".into()],
+        ..Selection::default()
+    };
+    p.plan(&selection, false)
+        .unwrap()
+        .apply(&p.environment())
+        .unwrap();
+    assert!(p.temp.path().join(".cursor/mcp.json").exists());
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
+    );
+    p.sync().unwrap();
+}
+
+#[test]
+fn skill_state_keeps_digest_receipts_and_refuses_oversized_recovery_before_review() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
+        ),
+    ]);
+    let resource = "x".repeat(10 * 1024 * 1024);
+    for name in ["a.bin", "b.bin"] {
+        p.edit(&format!(".hub/skills/review/{name}"), &resource);
+    }
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    let receipts = serde_json::to_vec(&plan.receipts_after).unwrap();
+    assert!(receipts.len() < 16 * 1024);
+    for receipt in plan.receipts_after.entries.values() {
+        assert!(receipt.value.get("bytes").is_none());
+        assert!(receipt.value.get("sha256").is_some());
+    }
+    assert!(
+        plan.effects
+            .iter()
+            .all(|effect| effect.desired.as_ref().unwrap().get("bytes").is_some())
+    );
+    drop(plan);
+    p.edit(".hub/skills/review/c.bin", &resource);
+    let error = p.sync().unwrap_err();
+    assert!(matches!(error, Error::Invalid { .. }), "{error}");
+    assert!(error.to_string().contains("recovery state"));
+    assert!(!p.temp.path().join(".agents/skills/review").exists());
+    assert!(!p.temp.path().join(".claude/skills/review").exists());
+    assert!(
+        !p.temp
+            .path()
+            .join(".hub/local/agent-config/receipts.json")
+            .exists()
+    );
+    assert_eq!(
+        state::operations(&p.root()).unwrap(),
+        [] as [state::Operation; 0]
+    );
+}
+
+#[test]
+fn skill_inspection_gives_each_target_its_own_render_budget() {
+    fn installed() -> Vec<String> {
+        vec!["claude".into(), "codex".into()]
+    }
+    let p = Project::new(&[CONFIG]);
+    p.edit(".hub/skills/review/skill.yml", "schema_version: 1\nname: review\ndescription: Review code.\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n");
+    p.edit(
+        ".hub/skills/review/SKILL.md.tftpl",
+        &"${\"x\"}".repeat(16_000),
+    );
+    // Nothing is recorded yet, so setup takes the installed agents.
+    let chosen =
+        crate::integrations::agent_config::commands::choose(&p.root(), None, None, installed)
+            .unwrap();
+    assert_eq!(
+        chosen.choice,
+        crate::integrations::agent_config::commands::Choice::Installed
+    );
+    let show = crate::integrations::agent_config::commands::effective_review(&chosen.effective);
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    assert_eq!(plan.receipts_after.agents, ["claude", "codex"]);
+    let applied = plan.apply(&p.environment()).unwrap();
+    assert_eq!(applied["applied"], true);
+    for path in [
+        ".claude/skills/review/SKILL.md",
+        ".agents/skills/review/SKILL.md",
+    ] {
+        assert!(p.read(path).contains(&"x".repeat(16_000)), "{path}");
+    }
+    for target in show["skill_outcomes"][0]["targets"].as_array().unwrap() {
+        assert_eq!(target["status"], "rendered", "{target}");
+        let selection = Selection {
+            agents: vec![target["host"].as_str().unwrap().into()],
+            servers: Vec::new(),
+        };
+        p.plan(&selection, false).unwrap();
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn skill_destination_parent_symlinks_refuse_at_review_and_after_confirmation() {
+    use std::os::unix::fs::symlink;
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
+        ),
+    ])
+    .choosing(&["claude"]);
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("sentinel"), "untouched").unwrap();
+    let parent = p.temp.path().join(".claude/skills");
+    fs::create_dir_all(parent.parent().unwrap()).unwrap();
+    symlink(outside.path(), &parent).unwrap();
+    let error = p.plan(&Selection::default(), false).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("Linked configuration path refused"),
+        "{error}"
+    );
+    fs::remove_file(&parent).unwrap();
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    symlink(outside.path(), &parent).unwrap();
+    let error = plan.apply(&p.environment()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Linked configuration path refused"),
+        "{error}"
+    );
+    assert!(!outside.path().join("review").exists());
+    assert_eq!(
+        fs::read_to_string(outside.path().join("sentinel")).unwrap(),
+        "untouched"
+    );
+    assert_eq!(
+        state::operations(&p.root()).unwrap(),
+        [] as [state::Operation; 0]
+    );
+    assert!(
+        !p.temp
+            .path()
+            .join(".hub/local/agent-config/receipts.json")
+            .exists()
+    );
+}
+
+#[test]
+fn skill_records_require_execute_masks_and_bundle_boundaries() {
+    for field in ["execute_bits", "bundle_root"] {
+        let p = Project::new(&[
+            CONFIG,
+            SKILL,
+            (
+                ".hub/skills/review/references/checklist.md",
+                "Check tests.\n",
+            ),
+        ]);
+        let plan = p.plan(&Selection::default(), false).unwrap();
+        let id = interrupt(&p, &plan);
+        let mut operation = state::load(&p.root(), &id).unwrap();
+        let effect = &mut operation.effects[0];
+        if field == "bundle_root" {
+            effect.bundle_root = None;
+        } else {
+            effect
+                .desired
+                .as_mut()
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+        }
+        state::save(&p.root(), &operation).unwrap();
+        assert!(matches!(
+            state::load(&p.root(), &id),
+            Err(Error::RecoveryRequired(_))
+        ));
+        let mut receipts = plan.receipts_after.clone();
+        let receipt = receipts.entries.values_mut().next().unwrap();
+        if field == "bundle_root" {
+            receipt.bundle_root = None;
+        } else {
+            receipt.value.as_object_mut().unwrap().remove(field);
+        }
+        state::save_receipts(&p.root(), &receipts).unwrap();
+        assert!(matches!(
+            state::receipts(&p.root()),
+            Err(Error::RecoveryRequired(_))
+        ));
+    }
+}
+
+#[test]
+fn skill_inspection_reports_render_admission_without_exposing_private_output() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
+        ),
+    ]);
+    p.sync().unwrap();
+    p.edit(".hub/skills/review/skill.yml","schema_version: 1\nname: review\ndescription: Review code.\nvariables:\n  command:\n    type: string\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n");
+    fs::remove_file(p.temp.path().join(".hub/skills/review/SKILL.md")).unwrap();
+    p.edit(
+        ".hub/skills/review/SKILL.md.tftpl",
+        "Run ${values.command}.\n",
+    );
+    let show = || {
+        let chosen =
+            crate::integrations::agent_config::commands::choose(&p.root(), None, None, Vec::new)
+                .unwrap();
+        crate::integrations::agent_config::commands::effective_review(&chosen.effective)
+    };
+    let shown = show();
+    assert_eq!(
+        shown["skill_outcomes"][0]["targets"][0]["status"],
+        "invalid"
+    );
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    values:\n      command: private-review-check\n",
+    );
+    let shown = show();
+    assert_eq!(
+        shown["skill_outcomes"][0]["targets"][0]["status"],
+        "rendered"
+    );
+    assert!(!shown.to_string().contains("private-review-check"));
+}
+
+#[test]
+fn skill_repair_replays_frozen_files_and_withdrawals_without_rendering() {
+    let p = Project::new(&[
+        CONFIG,
+        SKILL,
+        (
+            ".hub/skills/review/references/checklist.md",
+            "Check tests.\n",
+        ),
+    ]);
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    let first = plan.documents.values().next().unwrap();
+    files::write(
+        &first.path,
+        true,
+        first.after.as_deref(),
+        first.before.as_deref(),
+        false,
+    )
+    .unwrap();
+    let id = interrupt(&p, &plan);
+    p.edit(".hub/skills/review/SKILL.md", "Broken upstream source");
+    finish_operation(&p.root(), &id, &p.environment()).unwrap();
+    assert!(
+        p.read(".agents/skills/review/SKILL.md")
+            .contains("Review code changes.")
+    );
+    // With no sources left, the receipt set still owns every withdrawal.
+    fs::remove_dir_all(p.temp.path().join(".hub/skills")).unwrap();
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&p, &plan);
+    finish_operation(&p.root(), &id, &p.environment()).unwrap();
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/SKILL.md")
+            .exists()
+    );
+    assert!(state::receipts(&p.root()).unwrap().1.entries.is_empty());
+    assert!(!p.temp.path().join(".agents/skills/review").exists());
+    assert!(p.temp.path().join(".agents/skills").is_dir());
+}
+
+#[test]
+fn personal_skills_accept_private_replacements_without_modifying_shared_content() {
+    let mut p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Shared review.\n---\nShared body.\n",
+        ),
+        (
+            ".hub/local/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Private review.\n---\nPrivate body.\n",
+        ),
+    ]);
+    p.scope = Scope::User;
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    assert!(!plan.review().to_string().contains("Private body"));
+    plan.apply(&p.environment()).unwrap();
+    assert!(
+        p.read(".agents/skills/review/SKILL.md")
+            .contains("Private body")
+    );
+    assert!(
+        p.read(".hub/skills/review/SKILL.md")
+            .contains("Shared body")
+    );
+    fs::remove_dir_all(p.temp.path().join(".hub/local/skills/review")).unwrap();
+    p.sync().unwrap();
+    assert!(
+        p.read(".agents/skills/review/SKILL.md")
+            .contains("Shared body")
+    );
+}
+
+#[test]
+fn skill_package_instances_render_their_binding_and_native_sidecars() {
+    let p = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npackages:\n  - name: web\n    path: packages/web\n  - name: api\n    path: packages/api\n",
+        ),
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\npackages: [web, api]\ninvocation:\n  automatic: false\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\nextensions:\n  codex:\n    metadata:\n      interface:\n        display_name: Review changes\n",
+        ),
+        (
+            ".hub/skills/review/SKILL.md.tftpl",
+            "Review ${package.name} at ${package.path} for ${host.id}.\n",
+        ),
+    ]);
+    p.sync().unwrap();
+    assert!(
+        p.read("packages/web/.agents/skills/review/SKILL.md")
+            .contains("Review web at packages/web for codex.")
+    );
+    assert!(
+        p.read("packages/api/.claude/skills/review/SKILL.md")
+            .contains("Review api at packages/api for claude.")
+    );
+    let sidecar: Value =
+        serde_saphyr::from_str(&p.read("packages/web/.agents/skills/review/agents/openai.yaml"))
+            .unwrap();
+    assert_eq!(sidecar["policy"]["allow_implicit_invocation"], false);
+    assert_eq!(sidecar["interface"]["display_name"], "Review changes");
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/SKILL.md")
+            .exists()
+    );
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
+    );
+    p.sync().unwrap();
+    for package in ["web", "api"] {
+        for host in [".agents", ".claude"] {
+            let directory = p
+                .temp
+                .path()
+                .join(format!("packages/{package}/{host}/skills"));
+            assert!(directory.is_dir());
+            assert!(!directory.join("review").exists());
+        }
+    }
+}
+
+#[test]
+fn withdrawal_prunes_nested_skill_folders_but_preserves_unowned_files_and_other_skills() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
+        ),
+        (
+            ".hub/skills/review/references/skills/review/deep/check.txt",
+            "Check tests.",
+        ),
+    ]);
+    p.sync().unwrap();
+    p.edit(
+        ".agents/skills/review/private.txt",
+        "Developer-owned notes.",
+    );
+    p.edit(".agents/skills/other/SKILL.md", "Unmanaged skill.");
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
+    );
+    p.sync().unwrap();
+    assert_eq!(
+        p.read(".agents/skills/review/private.txt"),
+        "Developer-owned notes."
+    );
+    assert_eq!(p.read(".agents/skills/other/SKILL.md"), "Unmanaged skill.");
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/references")
+            .exists()
+    );
+    assert!(!p.temp.path().join(".claude/skills/review").exists());
+    assert!(p.temp.path().join(".claude/skills").is_dir());
+}
+
+#[test]
+fn native_tokens_cannot_assemble_across_fragments_or_argument_boundaries() {
+    let manifest = "schema_version: 1\nname: review\ndescription: Review code.\narguments:\n  items:\n    - name: issue\n      description: Issue number.\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n";
+    let p = Project::new(&[
+        CONFIG,
+        (".hub/skills/review/skill.yml", manifest),
+        (
+            ".hub/skills/review/SKILL.md.tftpl",
+            "${\"$\"}${include(\"custom/token.tftpl\")}",
+        ),
+        (".hub/skills/review/custom/token.tftpl", "ARGUMENTS"),
+    ])
+    .choosing(&["claude"]);
+    p.sync().unwrap();
+    assert!(
+        p.read(".claude/skills/review/SKILL.md")
+            .contains("\\$ARGUMENTS")
+    );
+    p.edit(
+        ".hub/skills/review/SKILL.md.tftpl",
+        "${arguments.issue}suffix",
+    );
+    assert!(p.plan(&Selection::default(), false).is_err());
+}
+
+#[test]
+fn skill_files_publish_update_conflict_and_withdraw_with_receipts() {
+    let p = Project::new(&[
+        CONFIG,
+        SKILL,
+        (
+            ".hub/skills/review/references/checklist.md",
+            "Check tests.\n",
+        ),
+    ]);
+    p.sync().unwrap();
+    for entry in [
+        ".claude/skills/review/SKILL.md",
+        ".agents/skills/review/SKILL.md",
+    ] {
+        assert!(p.read(entry).contains("Review code changes."));
+    }
+    assert_eq!(
+        p.read(".agents/skills/review/references/checklist.md"),
+        "Check tests.\n"
+    );
+    assert_eq!(owned_entries(&p.root()).unwrap(), [] as [String; 0]);
+    p.edit(
+        ".hub/skills/review/references/checklist.md",
+        "Check regression tests.\n",
+    );
+    p.sync().unwrap();
+    assert_eq!(
+        p.read(".agents/skills/review/references/checklist.md"),
+        "Check regression tests.\n"
+    );
+    p.edit(
+        ".agents/skills/review/references/checklist.md",
+        "Developer edit.\n",
+    );
+    assert!(matches!(p.sync(), Err(Error::OwnershipConflict(_))));
+    p.edit(
+        ".agents/skills/review/references/checklist.md",
+        "Check regression tests.\n",
+    );
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
+    );
+    p.sync().unwrap();
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/SKILL.md")
+            .exists()
+    );
+    assert!(
+        !p.temp
+            .path()
+            .join(".claude/skills/review/references/checklist.md")
+            .exists()
+    );
+    assert!(state::receipts(&p.root()).unwrap().1.entries.is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn private_skill_repair_keeps_frozen_output_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
+        ),
+        (".hub/skills/review/scripts/check", "Check tests.\n"),
+        (
+            ".hub/local/config.yml",
+            "schema_version: 1\nskills:\n  review:\n    description: Private review.\n",
+        ),
+    ]);
+    fs::set_permissions(
+        p.temp.path().join(".hub/skills/review/scripts/check"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    let first = plan.documents.values().next().unwrap();
+    files::write(
+        &first.path,
+        true,
+        first.after.as_deref(),
+        first.before.as_deref(),
+        false,
+    )
+    .unwrap();
+    fs::set_permissions(&first.path, fs::Permissions::from_mode(0o644)).unwrap();
+    let id = interrupt(&p, &plan);
+    finish_operation(&p.root(), &id, &p.environment()).unwrap();
+    for host in [".claude", ".agents"] {
+        let bundle = p.temp.path().join(host).join("skills/review");
+        assert_eq!(
+            fs::metadata(bundle.join("SKILL.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(bundle.join("scripts/check"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    p.sync().unwrap();
+}
+
+#[test]
+fn skill_review_redacts_private_values_and_detects_source_changes() {
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nvariables:\n  command:\n    type: string\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n",
+        ),
+        (
+            ".hub/skills/review/SKILL.md.tftpl",
+            "Run ${values.command}.\n",
+        ),
+        (
+            ".hub/local/config.yml",
+            "schema_version: 1\nskills:\n  review:\n    values:\n      command: private-check\n",
+        ),
+    ]);
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    assert!(!plan.review().to_string().contains("private-check"));
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    values:\n      command: changed-check\n",
+    );
+    assert!(matches!(plan.apply(&p.environment()), Err(Error::Stale(_))));
+    p.sync().unwrap();
+    assert!(
+        p.read(".agents/skills/review/SKILL.md")
+            .contains("changed-check")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for host in [".agents", ".claude"] {
+            let path = p.temp.path().join(host).join("skills/review/SKILL.md");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        p.sync().unwrap();
+        assert_eq!(
+            fs::metadata(p.temp.path().join(".agents/skills/review/SKILL.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(
+        status(&p.root()).unwrap()["owned_entries"][0]["drift"],
+        "in_sync"
+    );
+}
+
+#[test]
+fn skill_arguments_are_host_adapted_or_explicitly_refused() {
+    let manifest = "schema_version: 1\nname: review\ndescription: Review code.\narguments:\n  items:\n    - name: issue\n      description: Issue number.\n      required: true\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n";
+    let p = Project::new(&[
+        CONFIG,
+        (".hub/skills/review/skill.yml", manifest),
+        (
+            ".hub/skills/review/SKILL.md.tftpl",
+            "Investigate ${arguments.issue}.\n",
+        ),
+    ])
+    .choosing(&["claude"]);
+    p.sync().unwrap();
+    assert!(
+        p.read(".claude/skills/review/SKILL.md")
+            .contains("Investigate $issue.")
+    );
+    let p = p.choosing(&["codex"]);
+    assert!(matches!(
+        p.plan(&Selection::default(), false),
+        Err(Error::CapabilityUnavailable(_))
+    ));
+    p.edit(
+        ".hub/skills/review/skill.yml",
+        &manifest.replace("arguments:\n", "arguments:\n  mode: context\n"),
+    );
+    p.edit(
+        ".hub/skills/review/SKILL.md.tftpl",
+        "Investigate the supplied issue.\n",
+    );
+    p.sync().unwrap();
+    assert!(
+        p.read(".agents/skills/review/SKILL.md")
+            .contains("prompt-level handling")
+    );
+    assert!(
+        !p.temp
+            .path()
+            .join(".claude/skills/review/SKILL.md")
+            .exists()
+    );
+}
+
+#[test]
+fn skill_omitted_resources_and_literal_runtime_tokens_refuse_before_writes() {
+    let p = Project::new(&[
+        CONFIG,
+        SKILL,
+        (
+            ".hub/skills/review/references/checklist.md",
+            "Check tests.\n",
+        ),
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code changes.\nfiles:\n  copy:\n    - source: references/checklist.md\n      when: 'false'\n",
+        ),
+    ]);
+    assert!(p.plan(&Selection::default(), false).is_err());
+    assert!(
+        !p.temp
+            .path()
+            .join(".agents/skills/review/SKILL.md")
+            .exists()
+    );
+    p.edit(".hub/skills/review/SKILL.md","---\nname: review\ndescription: Review code changes.\n---\nLiteral $ARGUMENTS must remain literal.\n");
+    p.sync().unwrap();
+    assert!(
+        p.read(".claude/skills/review/SKILL.md")
+            .contains("\\$ARGUMENTS")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn binary_skill_resources_preserve_bytes_and_executable_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\n---\nRun scripts/check.\n",
+        ),
+        (".hub/skills/review/scripts/check", "script"),
+    ]);
+    let source = p.temp.path().join(".hub/skills/review/scripts/check");
+    fs::write(&source, [0, 255, 7, 10]).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+    p.sync().unwrap();
+    let native = p.temp.path().join(".agents/skills/review/scripts/check");
+    assert_eq!(fs::read(&native).unwrap(), [0, 255, 7, 10]);
+    assert_eq!(
+        fs::metadata(&native).unwrap().permissions().mode() & 0o111,
+        0o111
+    );
+    // Read/write permission edits are preserved, while execute-bit drift is
+    // tracked independently even if the file remains executable.
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).unwrap();
+    p.sync().unwrap();
+    assert_eq!(
+        fs::metadata(&native).unwrap().permissions().mode() & 0o777,
+        0o754
+    );
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o744)).unwrap();
+    assert!(matches!(p.sync(), Err(Error::OwnershipConflict(_))));
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o754)).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+    p.sync().unwrap();
+    assert_eq!(
+        fs::metadata(&native).unwrap().permissions().mode() & 0o111,
+        0
+    );
+}
+
+const NATIVE: (&str, &str) = (
+    ".hub/mcp/acme-docs.yml",
+    "schema_version: 1\nconnection:\n  transport: http\n  url: https://docs.example.com/mcp\n  auth:\n    owner: native\n    method: oauth\n    client_id: acme-public-client\n    callback_url: http://localhost:3118/callback\n    callback_port: 3118\n",
+);
+const BRIDGED: (&str, &str) = (
+    ".hub/mcp/acme-tracker.yml",
+    "schema_version: 1\nagents: [claude]\nconnection:\n  transport: http\n  url: https://tracker.example.com/mcp\n  auth:\n    owner: hub\n    method: oauth\n",
+);
+
+#[test]
+fn the_agent_choice_is_recorded_on_apply_and_reused_by_later_publications() {
+    let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude"]);
+    // A review records nothing.
+    project.plan(&Selection::default(), false).unwrap();
+    let none: [String; 0] = [];
+    assert_eq!(Snapshot::capture(&project.root()).unwrap().agents, none);
+    project.sync().unwrap();
+    assert_eq!(
+        Snapshot::capture(&project.root()).unwrap().agents,
+        ["claude"]
+    );
+    // Records that hold entries but no choice refuse rather than withdraw them.
+    let root = project.root();
+    let (_, mut receipts) = state::receipts(&root).unwrap();
+    assert!(!receipts.entries.is_empty());
+    receipts.agents.clear();
+    state::save_receipts(&root, &receipts).unwrap();
+    let older = project.choosing(&[]);
+    let error = older.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "selection_empty");
+    assert!(error.to_string().contains("hub setup"), "{error}");
+    // A checkout with no recorded choice says how to make one.
+    let fresh = Project::new(&[CONFIG, NATIVE]).choosing(&[]);
+    let error = fresh.plan(&Selection::default(), false).err().unwrap();
+    assert!(error.to_string().contains("hub setup"), "{error}");
+    // Choosing only agents a server excludes still records the choice, and the
+    // review says the server is not published here.
+    let limited = Project::new(&[CONFIG, BRIDGED]).choosing(&["codex"]);
+    let plan = limited.plan(&Selection::default(), false).unwrap();
+    assert!(plan.changes());
+    assert!(
+        plan.review()["notes"]
+            .to_string()
+            .contains("acme-tracker (claude)")
+    );
+}
+
+#[test]
+fn removal_withdraws_every_owned_entry_and_forgets_the_choice() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    project.sync().unwrap();
+    // Unrelated settings in a destination stay.
+    let mut claude = project.json(".mcp.json");
+    claude["mcpServers"]["acme-other"] = json!({"command": "acme-other"});
+    project.edit(".mcp.json", &claude.to_string());
+    // Removal also works where records hold entries but no choice.
+    let root = project.root();
+    let (_, mut receipts) = state::receipts(&root).unwrap();
+    receipts.agents.clear();
+    state::save_receipts(&root, &receipts).unwrap();
+    let remove_all = |project: &Project| {
+        let snapshot = Snapshot::capture(&project.root())?;
+        removal(&resolve::resolve(snapshot)?, &project.environment())
+    };
+    let plan = remove_all(&project).unwrap();
+    assert_eq!(
+        actions(&plan.review()),
+        [
+            (
+                "remove".to_owned(),
+                ".codex/config.toml:acme-docs".to_owned()
+            ),
+            ("remove".to_owned(), ".mcp.json:acme-docs".to_owned()),
+        ]
+    );
+    plan.apply(&project.environment()).unwrap();
+    let claude = project.json(".mcp.json");
+    assert!(claude["mcpServers"].get("acme-docs").is_none());
+    assert_eq!(claude["mcpServers"]["acme-other"]["command"], "acme-other");
+    assert!(!project.read(".codex/config.toml").contains("acme-docs"));
+    let (_, receipts) = state::receipts(&root).unwrap();
+    assert!(receipts.entries.is_empty() && receipts.agents.is_empty());
+    // With nothing left to withdraw, removal refuses.
+    let error = remove_all(&project).err().unwrap();
+    assert_eq!(error.code(), "selection_empty");
+}
+
+#[test]
+fn inherited_codex_permissions_do_not_silently_broaden_tool_access() {
+    let mut project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\n",
+        ),
+    ])
+    .choosing(&["codex"]);
+    let user = TempDir::new().unwrap();
+    project
+        .agent_homes
+        .insert("codex".into(), user.path().canonicalize().unwrap());
+    let config = user.path().join("config.toml");
+    fs::write(
+        &config,
+        "[mcp_servers.acme.tools.lookup]\napproval_mode = 'approve'\n",
+    )
+    .unwrap();
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("approve `lookup` despite the project Ask default"),
+        "{error}"
+    );
+
+    project.edit(".hub/mcp/acme.yml", "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {lookup: ask}}\n");
+    project.sync().unwrap();
+    fs::write(&config, "[mcp_servers.acme]\ndisabled_tools = ['delete']\n").unwrap();
+    project.edit(".hub/mcp/acme.yml", "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {drop: deny}}\n");
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("project deny list would replace a user denial"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fresh_setup_defers_third_party_grants_until_catalog_review() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  default: allow\n  tools: {search: allow, delete: deny}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]);
+    let review = project.sync().unwrap();
+    assert!(
+        review["permission_notices"]
+            .to_string()
+            .contains("acme: Allow not published; claude, codex still ask"),
+        "{review}"
+    );
+    // Stdio launches can be discovered directly, so setup names the probe.
+    let deferred = &review["deferred_allowances"][0];
+    assert_eq!(deferred["server"], "acme", "{review}");
+    assert_eq!(deferred["agents"], json!(["claude", "codex"]));
+    assert_eq!(deferred["requested"]["default"], "allow");
+    assert_eq!(deferred["requested"]["allowed_tools"], json!(["search"]));
+    assert_eq!(deferred["published"], "ask");
+    assert_eq!(deferred["reason"], "catalog_missing");
+    let root = project.root();
+    let quote = crate::interface::output::shell_quote;
+    assert_eq!(
+        deferred["next"]["command"],
+        format!(
+            "hub --project {} --agent-config {} mcp catalog probe acme",
+            quote(&root.path.to_string_lossy()),
+            quote(&root.path.join(root.config()).to_string_lossy())
+        )
+    );
+    assert_eq!(deferred["next"]["tool"], "mcp_catalog_probe");
+    let native = project.read(".codex/config.toml");
+    assert!(!native.contains("\"approve\""), "{native}");
+    assert!(
+        native.contains("disabled_tools") && native.contains("delete"),
+        "{native}"
+    );
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+    assert_eq!(project.read(".hub/mcp/acme.yml"), source);
+    project.record_catalog("acme", &["search", "delete"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    plan.apply(&project.environment()).unwrap();
+    assert!(project.read(".codex/config.toml").contains("\"approve\""));
+}
+
+#[test]
+fn deferred_catalog_recovery_selects_the_reviewed_source_for_probe_and_import() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {default: allow}\n";
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/probe.yml", source),
+        ("alternate config/config.yml", "schema_version: 1\n"),
+        ("alternate config/mcp/probe.yml", source),
+        (
+            "alternate config/mcp/import.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {default: allow}\n",
+        ),
+    ]);
+    let root = Root {
+        source: "alternate config".into(),
+        ..project.root()
+    };
+    let mut snapshot = Snapshot::capture(&root).unwrap();
+    snapshot.agents.clone_from(&project.agents);
+    let effective = resolve::resolve(snapshot).unwrap();
+    let review = plan(
+        &effective,
+        &Selection::default(),
+        false,
+        &project.environment(),
+    )
+    .unwrap()
+    .review();
+    let marker = root.path.join(root.config());
+    let quote = crate::interface::output::shell_quote;
+    let prefix = format!(
+        "hub --project {} --agent-config {} mcp catalog",
+        quote(&root.path.to_string_lossy()),
+        quote(&marker.to_string_lossy())
+    );
+    let entries = review["deferred_allowances"].as_array().unwrap();
+    for (server, command) in [
+        ("probe", "probe probe"),
+        ("import", "import import --from FILE"),
+    ] {
+        let next = &entries
+            .iter()
+            .find(|entry| entry["server"] == server)
+            .unwrap()["next"];
+        assert_eq!(next["command"], format!("{prefix} {command}"));
+        assert_eq!(
+            next["arguments"],
+            json!({"server":server,"project":root.path,"agent_config":marker})
+        );
+    }
+}
+
+#[test]
+fn inherited_permission_rules_preserve_ask_and_report_stronger_rules() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\npermissions:\n  tools:\n    search: allow\n    delete: ask\n";
+    let settings = ".claude/settings.json";
+    let broad = r#"{"permissions":{"allow":["mcp__acme-search__*"]}}"#;
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme-search.yml", source),
+        (settings, broad),
+    ]);
+    project.record_catalog("acme-search", &["search", "delete"]);
+    // A broad allow would silently approve other tools that should Ask.
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("mcp__acme-search__*"), "{error}");
+    assert_eq!(project.read(settings), broad);
+    assert!(!project.root().path.join(".mcp.json").exists());
+
+    // The exact Ask rule takes precedence over an inherited exact Allow.
+    // A user-owned Deny still takes precedence over Hub's Allow.
+    let inherited = r#"{"permissions":{"allow":["mcp__acme-search__delete"],"deny":["mcp__acme-search__search"]}}"#;
+    project.edit(settings, inherited);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(
+        plan.review()["permission_notices"]
+            .to_string()
+            .contains("takes precedence over Hub Allow")
+    );
+    project.edit(settings, "{}");
+    assert_eq!(
+        plan.apply(&project.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+    project.edit(settings, inherited);
+    project.sync().unwrap();
+    assert_eq!(project.read(settings), inherited);
+    assert_eq!(
+        project.json(".claude/settings.local.json")["permissions"]["ask"],
+        json!(["mcp__acme-search__delete"])
+    );
+}
+
+#[test]
+fn project_processes_publish_as_written_on_every_agent() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme-search.yml",
+            "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\n  args: [serve, --mode, project]\n",
+        ),
+    ]);
+    project.sync().unwrap();
+    let args = json!(["serve", "--mode", "project"]);
+    let claude = &project.json(".mcp.json")["mcpServers"]["acme-search"];
+    assert_eq!(claude["command"], "acme-mcp");
+    assert_eq!(claude["args"], args);
+    // No working folder is written: the agent starts the server in its own.
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    let codex = &codex["mcp_servers"]["acme-search"];
+    assert_eq!(codex["command"].as_str(), Some("acme-mcp"));
+    let written: Vec<&str> = codex["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    assert_eq!(json!(written), args);
+    assert!(codex.get("cwd").is_none());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Both native hosts are checked through the same grant and withdrawal"
+)]
+fn tool_approvals_reach_each_agent_and_are_withdrawn_with_their_decision() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\npermissions:\n  tools:\n    search: allow\n    delete: ask\n";
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme-search.yml", source),
+        (
+            ".claude/settings.local.json",
+            "{\n  \"permissions\": {\n    \"allow\": [\"Bash(ls)\"]\n  }\n}\n",
+        ),
+    ]);
+    project.record_catalog("acme-search", &["search", "delete"]);
+    let review = project.sync().unwrap();
+    assert!(
+        actions(&review).contains(&(
+            "add".into(),
+            ".claude/settings.local.json:mcp__acme-search__search".into()
+        )),
+        "{review}"
+    );
+    // Codex asks by default and lists each decided tool in its entry.
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    let codex = &codex["mcp_servers"]["acme-search"];
+    assert_eq!(
+        codex["default_tools_approval_mode"].as_str(),
+        Some("prompt")
+    );
+    assert_eq!(
+        codex["tools"]["search"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        codex["tools"]["delete"]["approval_mode"].as_str(),
+        Some("prompt")
+    );
+    // Claude Code allows only the approved tool, beside rules Hub did not write.
+    assert_eq!(
+        project.json(".claude/settings.local.json")["permissions"]["allow"],
+        json!(["Bash(ls)", "mcp__acme-search__search"])
+    );
+    assert!(!project.read(".mcp.json").contains("approval"));
+
+    // Dropping the decision withdraws Hub's rule and keeps the other one.
+    project.edit(
+        ".hub/mcp/acme-search.yml",
+        &source.replace("    search: allow\n", ""),
+    );
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(".claude/settings.local.json")["permissions"]["allow"],
+        json!(["Bash(ls)"])
+    );
+
+    // Deny writes exact native rules beside the independent Allow and Ask.
+    let denied = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme-search.yml",
+            &source.replace("delete: ask", "delete: deny"),
+        ),
+    ]);
+    denied.record_catalog("acme-search", &["search", "delete"]);
+    denied.sync().unwrap();
+    assert_eq!(
+        denied.json(".claude/settings.local.json")["permissions"]["deny"],
+        json!(["mcp__acme-search__delete"])
+    );
+    let codex: toml_edit::DocumentMut = denied.read(".codex/config.toml").parse().unwrap();
+    let disabled = codex["mcp_servers"]["acme-search"]["disabled_tools"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        disabled.get(0).and_then(toml_edit::Value::as_str),
+        Some("delete")
+    );
+    let unsupported = denied.choosing(&["cursor"]);
+    let error = unsupported
+        .plan(&Selection::default(), false)
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("delete"), "{error}");
+    let cursor =
+        Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", source)]).choosing(&["cursor"]);
+    let error = cursor.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    // A tool name Claude Code would read as a pattern is never approved there,
+    // so it cannot widen into every current and future tool.
+    for name in ["\"*\"", "\"search*\"", "\"search(x)\""] {
+        let pattern = Project::new(&[
+            CONFIG,
+            (
+                ".hub/mcp/acme-search.yml",
+                &source.replace("    search: allow", &format!("    {name}: allow")),
+            ),
+        ]);
+        let error = pattern.plan(&Selection::default(), false).err().unwrap();
+        assert_eq!(error.code(), "capability_unavailable", "{name}: {error}");
+        assert!(error.to_string().contains("on claude"), "{error}");
+    }
+
+    // Under Shield authority Hub writes no approvals.
+    let delegated = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions:\n  authority: shield\n",
+        ),
+        (".hub/mcp/acme-search.yml", source),
+    ]);
+    delegated.sync().unwrap();
+    assert!(!delegated.read(".codex/config.toml").contains("approval"));
+    assert!(
+        !delegated
+            .temp
+            .path()
+            .join(".claude/settings.local.json")
+            .exists()
+    );
+}
+
+#[test]
+fn dotted_tool_names_reach_codex_exactly_and_refuse_claude_rules() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\npermissions:\n  tools:\n    ios.act: allow\n    ios.observe: ask\n";
+    // Claude Code rewrites such names, so an exact rule could never match.
+    let both = Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", source)]);
+    let error = both.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(
+        error.to_string().contains("on claude: tool ios.act"),
+        "{error}"
+    );
+    // The implicit default leaves unlisted tools to normal Claude prompting.
+    let asked = source.replace(
+        "permissions:\n  tools:\n    ios.act: allow\n    ios.observe: ask\n",
+        "",
+    );
+    Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", asked.as_str())])
+        .sync()
+        .unwrap();
+    // Approving the whole server needs no tool name in Claude Code's rule.
+    let whole = source
+        .replace("ios.observe: ask", "ios.observe: allow")
+        .replace("permissions:\n", "permissions:\n  default: allow\n");
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", whole.as_str())]);
+    project.record_catalog("acme-search", &["ios.act", "ios.observe"]);
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(".claude/settings.local.json")["permissions"]["allow"],
+        json!(["mcp__acme-search"])
+    );
+
+    let project =
+        Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", source)]).choosing(&["codex"]);
+    project.record_catalog("acme-search", &["ios.act", "ios.observe"]);
+    project.sync().unwrap();
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    let tools = &codex["mcp_servers"]["acme-search"]["tools"];
+    assert_eq!(tools["ios.act"]["approval_mode"].as_str(), Some("approve"));
+    assert_eq!(
+        tools["ios.observe"]["approval_mode"].as_str(),
+        Some("prompt")
+    );
+    // A second run finds Hub's own entries unchanged.
+    let review = project.sync().unwrap();
+    assert!(
+        actions(&review)
+            .iter()
+            .all(|(action, _)| action == "unchanged"),
+        "{review}"
+    );
+}
+
+#[test]
+fn deny_default_and_exposure_limit_keep_only_the_named_codex_exceptions() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  default: deny\n  tools: {safe: ask, forbidden: deny, outside: allow}\nexposure: {tools: [safe, forbidden]}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    project.record_catalog("acme", &["safe", "forbidden", "outside"]);
+    project.sync().unwrap();
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    let server = &codex["mcp_servers"]["acme"];
+    let names = |key: &str| {
+        server[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("enabled_tools"), ["safe"]);
+    assert_eq!(names("disabled_tools"), ["forbidden"]);
+    assert_eq!(
+        server["tools"]["safe"]["approval_mode"].as_str(),
+        Some("prompt")
+    );
+    let project = project.choosing(&["claude"]);
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert!(error.to_string().contains("limit tool exposure"), "{error}");
+}
+
+#[test]
+fn catalog_drift_requires_review_even_when_native_rules_stay_the_same() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  tools: {read: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    let root = project.root();
+    let effective = resolve::resolve(Snapshot::capture(&root).unwrap()).unwrap();
+    let capture = |description: &str, extra: bool| {
+        let mut tools =
+            vec![json!({"name":"read","description":description,"inputSchema":{"type":"object"}})];
+        if extra {
+            tools.push(json!({"name":"write","inputSchema":{"type":"object"}}));
+        }
+        catalog::save(
+            &root,
+            &effective.servers["acme"],
+            &serde_json::to_vec(&json!([{"tools":tools}])).unwrap(),
+        )
+        .unwrap();
+    };
+    capture("Read a record", false);
+    project.sync().unwrap();
+    let original = project.read(".codex/config.toml");
+    capture("Read a record", true);
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .requires_confirmation()
+    );
+    capture("Read a different kind of record", true);
+    let changed = project.plan(&Selection::default(), false).unwrap();
+    assert!(changed.requires_confirmation());
+    assert!(
+        changed.review()["permission_notices"]
+            .to_string()
+            .contains("updated MCP catalog")
+    );
+    capture("Read data from a third source", true);
+    assert_eq!(
+        changed.apply(&project.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+    assert_eq!(project.read(".codex/config.toml"), original);
+    project.sync().unwrap();
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .requires_confirmation()
+    );
+}
+
+#[test]
+fn managed_catalog_drift_requires_fresh_evidence_and_retires_the_old_route() {
+    use crate::integrations::{
+        agent_config::managed_catalog::Route, mcp_auth::passthrough::Address,
+    };
+
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    let selection = Selection::default();
+    let address = || {
+        let doc: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+        Address::from_url(doc["mcp_servers"]["acme"]["url"].as_str().unwrap()).unwrap()
+    };
+    project.record_catalog("acme", &["echo"]);
+    project.sync().unwrap();
+    let old = address();
+    let route = Route::decode(old.managed.as_deref().unwrap()).unwrap();
+    assert!(route.accepted(&old.path()).is_ok());
+    assert!(!project.plan(&selection, false).unwrap().changes());
+
+    // Even the same advertised definitions require a fresh capture and a new
+    // review after the live generation was paused.
+    let stale = project.plan(&selection, false).unwrap();
+    route.revoke("acme").unwrap();
+    assert_eq!(stale.validate(None).unwrap_err().code(), "candidate_stale");
+    let paused = project.plan(&selection, false).unwrap();
+    assert!(!paused.changes());
+    assert!(
+        paused.review()["permission_notices"]
+            .to_string()
+            .contains("approvals are paused")
+    );
+    project.record_catalog("acme", &["echo"]);
+    let refreshed = project.plan(&selection, false).unwrap();
+    assert!(refreshed.requires_confirmation());
+    assert!(
+        !refreshed
+            .review()
+            .to_string()
+            .contains(old.managed.as_deref().unwrap())
+    );
+    refreshed.apply(&project.environment()).unwrap();
+    let new = address();
+    assert_eq!(
+        old.key(),
+        new.key(),
+        "catalog review preserves the OAuth login"
+    );
+    assert_ne!(old.managed, new.managed);
+    assert!(route.accepted(&old.path()).is_err());
+    let new_route = Route::decode(new.managed.as_deref().unwrap()).unwrap();
+    assert!(new_route.accepted(&new.path()).is_ok());
+    assert!(!new_route.revoked().unwrap());
+}
+
+#[test]
+fn a_reviewed_grant_refuses_republication_when_its_catalog_is_lost() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {lookup: allow}}\n",
+        ),
+    ]);
+    project.record_catalog("acme", &["lookup"]);
+    project.sync().unwrap();
+    let root = project.root();
+    let before = [
+        ".mcp.json",
+        ".claude/settings.local.json",
+        ".codex/config.toml",
+    ]
+    .map(|file| project.read(file));
+    fs::remove_file(root.path.join(catalog::path(&root, "acme"))).unwrap();
+
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "candidate_stale");
+    assert!(
+        error
+            .to_string()
+            .contains("the reviewed tool catalog is missing"),
+        "{error}"
+    );
+    assert_eq!(
+        [
+            ".mcp.json",
+            ".claude/settings.local.json",
+            ".codex/config.toml"
+        ]
+        .map(|file| project.read(file)),
+        before
+    );
+}
+
+#[test]
+fn local_permission_reset_distinguishes_inheritance_from_the_connection_default() {
+    let project = Project::new(&[CONFIG, (
+        ".hub/mcp/acme.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {delete: deny}}\n",
+    )]).choosing(&["codex"]);
+    let disabled = || {
+        project
+            .read(".codex/config.toml")
+            .contains("disabled_tools = [\"delete\"]")
+    };
+    project.sync().unwrap();
+    assert!(disabled());
+    let local = ".hub/local/config.yml";
+    project.edit(
+        local,
+        "schema_version: 1\nmcp: {acme: {permissions: {use_default_tools: [delete]}}}\n",
+    );
+    let reset = project.plan(&Selection::default(), false).unwrap();
+    assert!(reset.requires_confirmation());
+    reset.apply(&project.environment()).unwrap();
+    assert!(!disabled());
+    project.edit(local, "schema_version: 1\n");
+    project.sync().unwrap();
+    assert!(disabled());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The test compares both native hosts and preserves their independent permission rules"
+)]
+fn default_allow_approves_the_whole_server_on_each_agent() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\npermissions:\n  default: allow\n  tools:\n    search: allow\n";
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme-search.yml", source),
+        (
+            ".claude/settings.json",
+            "{\"permissions\": {\"allow\": [\"mcp__acme-search\"]}}\n",
+        ),
+    ]);
+    project.record_catalog("acme-search", &["search"]);
+    let review = project
+        .plan(&Selection::default(), false)
+        .unwrap()
+        .review()
+        .clone();
+    let notes = review["notes"].to_string();
+    assert!(
+        notes.contains("acme-search: claude, codex run every tool without asking"),
+        "{notes}"
+    );
+    // A user's own whole-server rule matches the default, so it is not flagged.
+    assert!(!notes.contains("will not ask"), "{notes}");
+    project.sync().unwrap();
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    let codex = &codex["mcp_servers"]["acme-search"];
+    assert_eq!(
+        codex["default_tools_approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        codex["tools"]["search"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    // Claude Code gets one server rule rather than a rule per tool.
+    assert_eq!(
+        project.json(".claude/settings.local.json")["permissions"]["allow"],
+        json!(["mcp__acme-search"])
+    );
+
+    // Back to the default ask, both agents ask again by default.
+    project.edit(
+        ".hub/mcp/acme-search.yml",
+        &source.replace("  default: allow\n", ""),
+    );
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert!(
+        error.to_string().contains("settings.json allows"),
+        "{error}"
+    );
+    project.edit(".claude/settings.json", "{}");
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(".claude/settings.local.json")["permissions"]["allow"],
+        json!(["mcp__acme-search__search"])
+    );
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    assert_eq!(
+        codex["mcp_servers"]["acme-search"]["default_tools_approval_mode"].as_str(),
+        Some("prompt")
+    );
+
+    // Under Shield authority Hub writes no approvals, so the review claims none.
+    let delegated = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions:\n  authority: shield\n",
+        ),
+        (".hub/mcp/acme-search.yml", source),
+    ]);
+    let review = delegated
+        .plan(&Selection::default(), false)
+        .unwrap()
+        .review()
+        .clone();
+    assert!(
+        !review["notes"].to_string().contains("without asking"),
+        "{review}"
+    );
+
+    // Both hosts can ask about one tool while defaulting to Allow.
+    let asked = source.replace("search: allow", "search: ask");
+    let mixed = Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", asked.as_str())]);
+    mixed.record_catalog("acme-search", &["search"]);
+    mixed.sync().unwrap();
+    assert_eq!(
+        mixed.json(".claude/settings.local.json")["permissions"]["ask"],
+        json!(["mcp__acme-search__search"])
+    );
+    let codex_only = mixed.choosing(&["codex"]);
+    codex_only.sync().unwrap();
+    let codex: toml_edit::DocumentMut = codex_only.read(".codex/config.toml").parse().unwrap();
+    let codex = &codex["mcp_servers"]["acme-search"];
+    assert_eq!(
+        codex["default_tools_approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        codex["tools"]["search"]["approval_mode"].as_str(),
+        Some("prompt")
+    );
+
+    // A Claude alias that a permission rule cannot match refuses, for the
+    // server rule and for per-tool rules alike.
+    for permissions in [source, &source.replace("  default: allow\n", "")] {
+        let aliased = format!("{permissions}targets:\n  claude:\n    alias: \"acme(search)\"\n");
+        let project = Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", aliased.as_str())]);
+        let error = project.plan(&Selection::default(), false).err().unwrap();
+        assert_eq!(error.code(), "capability_unavailable");
+        assert!(error.to_string().contains("alias acme(search)"), "{error}");
+    }
+
+    // A host without verified approvals refuses rather than asking.
+    let cursor =
+        Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", source)]).choosing(&["cursor"]);
+    let error = cursor.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+}
+
+#[test]
+fn google_hooks_preserve_native_shapes_ownership_and_permission_selection() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\n  args: [serve, --agent, \"{agent}\"]\npermissions:\n  agents: [claude, codex]\n  tools:\n    inspect: allow\nhooks:\n  - agents: [gemini]\n    name: acme-enforcement\n    description: Acme guard\n    events: [pre_tool_use, post_tool_use]\n    matcher: \".*\"\n    command: \"{command} check --agent {agent} --event {event}\"\n    timeout: 10\n  - agents: [agy]\n    name: acme-enforcement\n    events: [pre_tool_use, post_tool_use]\n    matcher: \"*\"\n    command: \"{command} check --agent {agent} --event {event}\"\n    timeout: 10\n";
+    let user_hook = json!({"matcher":"read_file","hooks":[{"command":"acme-lint"}]});
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme-guard.yml", source),
+        (
+            ".gemini/settings.json",
+            &json!({"ui":{"theme":"acme"},"hooks":{"BeforeTool":[user_hook]}}).to_string(),
+        ),
+        (".agents/hooks.json", "{\"acme-lint\":{\"enabled\":false}}"),
+    ])
+    .choosing(&["gemini", "agy"]);
+    project.sync().unwrap();
+    let gemini = project.json(".gemini/settings.json");
+    let group = &gemini["hooks"]["BeforeTool"][1];
+    assert_eq!(
+        group["hooks"][0],
+        json!({"name":"acme-enforcement","description":"Acme guard","type":"command",
+        "command":"'acme-guard' check --agent gemini --event BeforeTool","timeout":10000})
+    );
+    assert_eq!(
+        gemini["mcpServers"]["acme-guard"],
+        json!({"command":"acme-guard","args":["serve","--agent","gemini"]})
+    );
+    let agy = project.json(".agents/hooks.json");
+    assert_eq!(agy["acme-enforcement"]["enabled"], true);
+    assert_eq!(
+        agy["acme-enforcement"]["PostToolUse"][0]["hooks"][0],
+        json!({"type":"command","command":"'acme-guard' check --agent agy --event PostToolUse","timeout":10})
+    );
+    assert_eq!(agy["acme-lint"]["enabled"], false);
+    assert_eq!(
+        project.json(".agents/mcp_config.json")["mcpServers"]["acme-guard"]["args"],
+        json!(["serve", "--agent", "agy"])
+    );
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+    // An edit to owned output is a conflict, never overwritten or removed.
+    project.edit(
+        ".agents/hooks.json",
+        &agy.to_string().replace("timeout\":10", "timeout\":20"),
+    );
+    assert!(project.plan(&Selection::default(), false).is_err());
+    project.edit(".agents/hooks.json", &agy.to_string());
+    fs::remove_file(project.temp.path().join(".hub/mcp/acme-guard.yml")).unwrap();
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(".agents/hooks.json"),
+        json!({"acme-lint":{"enabled":false},"acme-enforcement":{}})
+    );
+    let gemini = project.json(".gemini/settings.json");
+    assert_eq!(gemini["hooks"]["BeforeTool"], json!([user_hook]));
+    assert_eq!(gemini["ui"]["theme"], "acme");
+    // Omitting the explicit host selection must still refuse unsupported approvals.
+    let unsupported = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme-guard.yml",
+            &source.replace("  agents: [claude, codex]\n", ""),
+        ),
+    ])
+    .choosing(&["gemini"]);
+    assert!(unsupported.plan(&Selection::default(), false).is_err());
+}
+
+#[test]
+fn hooks_reach_each_agent_and_are_withdrawn_with_their_server() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\n  args: [serve, --agent, \"{agent}\"]\nhooks:\n  - agents: [claude]\n    events: [pre_tool_use, post_tool_use_failure]\n    matcher: \".*\"\n    command: \"acme-guard check --agent {agent} --event {event} || exit 2\"\n    timeout: 10\n    status_message: Acme guard\n  - agents: [codex]\n    events: [permission_request]\n    command: \"acme-guard check --event {event} {literal}\"\n";
+    // A user's hook and settings in the same files are kept.
+    let user_hook = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "lint"}]});
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme-guard.yml", source),
+        (
+            ".claude/settings.local.json",
+            &json!({"model": "acme", "hooks": {"PreToolUse": [user_hook]}}).to_string(),
+        ),
+    ]);
+    project.sync().unwrap();
+    // Portable placeholders preserve the agent without embedding a root.
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-guard"]["args"],
+        json!(["serve", "--agent", "claude"])
+    );
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    assert_eq!(
+        codex["mcp_servers"]["acme-guard"]["args"][2].as_str(),
+        Some("codex")
+    );
+
+    // Claude Code gets one group per event, after the user's own.
+    let claude = project.json(".claude/settings.local.json");
+    assert_eq!(claude["model"], "acme");
+    let group = |event: &str| {
+        json!({"matcher": ".*", "hooks": [{
+            "type": "command",
+            "command": format!("acme-guard check --agent claude --event {event} || exit 2"),
+            "timeout": 10,
+            "statusMessage": "Acme guard",
+        }]})
+    };
+    assert_eq!(
+        claude["hooks"]["PreToolUse"],
+        json!([user_hook, group("PreToolUse")])
+    );
+    assert_eq!(
+        claude["hooks"]["PostToolUseFailure"],
+        json!([group("PostToolUseFailure")])
+    );
+    assert!(claude["hooks"].get("PermissionRequest").is_none());
+    // Codex gets only its hook, in hooks.json; unknown braces stay literal.
+    assert_eq!(
+        project.json(".codex/hooks.json"),
+        json!({"hooks": {"PermissionRequest": [{"hooks": [{
+            "type": "command",
+            "command": "acme-guard check --event PermissionRequest {literal}",
+        }]}]}})
+    );
+
+    // Republishing changes nothing.
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(!plan.changes(), "{}", plan.review());
+
+    // A changed hook replaces Hub's group; removing the server withdraws all
+    // of them and keeps the user's.
+    project.edit(
+        ".hub/mcp/acme-guard.yml",
+        &source.replace("timeout: 10", "timeout: 20"),
+    );
+    project.sync().unwrap();
+    let claude = project.json(".claude/settings.local.json");
+    assert_eq!(claude["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+    assert_eq!(claude["hooks"]["PreToolUse"][1]["hooks"][0]["timeout"], 20);
+    fs::remove_file(project.temp.path().join(".hub/mcp/acme-guard.yml")).unwrap();
+    project.sync().unwrap();
+    let claude = project.json(".claude/settings.local.json");
+    assert_eq!(claude["hooks"]["PreToolUse"], json!([user_hook]));
+    assert_eq!(claude["hooks"]["PostToolUseFailure"], json!([]));
+    assert_eq!(
+        project.json(".codex/hooks.json")["hooks"]["PermissionRequest"],
+        json!([])
+    );
+
+    // An event the agent lacks, or an agent without hooks, refuses.
+    let unsupported = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme-guard.yml",
+            &source.replace("agents: [claude]\n", "agents: [codex]\n"),
+        ),
+    ]);
+    let error = unsupported
+        .plan(&Selection::default(), false)
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("PostToolUseFailure"), "{error}");
+    let everywhere = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\nhooks:\n  - events: [pre_tool_use]\n    command: acme-guard check\n";
+    let cursor =
+        Project::new(&[CONFIG, (".hub/mcp/acme-guard.yml", everywhere)]).choosing(&["cursor"]);
+    let error = cursor.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+}
+
+#[test]
+fn hooks_run_the_command_a_local_connection_pins() {
+    let shared = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\n  args: [serve]\nhooks:\n  - agents: [codex]\n    events: [pre_tool_use]\n    command: \"{command} check --event {event}\"\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme-guard.yml", shared)]).choosing(&["codex"]);
+    project.sync().unwrap();
+    let command = |project: &Project| {
+        project.json(".codex/hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"].clone()
+    };
+    // The shared definition names the command for PATH lookup.
+    assert_eq!(command(&project), "'acme-guard' check --event PreToolUse");
+    // A private connection replacement pins the binary for the server and its hooks.
+    project.edit(
+        ".hub/local/mcp/acme-guard.yml",
+        "schema_version: 1\nconnection:\n  transport: stdio\n  command: /opt/acme/bin/acme-guard\n  args: [serve]\n",
+    );
+    project.sync().unwrap();
+    assert_eq!(
+        command(&project),
+        "'/opt/acme/bin/acme-guard' check --event PreToolUse"
+    );
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    assert_eq!(
+        codex["mcp_servers"]["acme-guard"]["command"].as_str(),
+        Some("/opt/acme/bin/acme-guard")
+    );
+    // A remote server has no command for its hooks to name.
+    let remote = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme-guard.yml",
+            "schema_version: 1\nconnection:\n  transport: http\n  url: https://guard.example.com/mcp\nhooks:\n  - events: [pre_tool_use]\n    command: \"{command} check\"\n",
+        ),
+    ])
+    .choosing(&["codex"]);
+    let error = remote.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+}
+
+#[test]
+fn lifecycle_hooks_publish_and_withdraw_without_dropping_unsupported_events() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\nhooks:\n  - agents: [claude, codex]\n    events: [session_end]\n    command: \"{command} check --event {event}\"\n  - agents: [codex]\n    events: [interrupt]\n    command: \"{command} check --event {event}\"\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme-guard.yml", source)]);
+    project.sync().unwrap();
+    for file in [".claude/settings.local.json", ".codex/hooks.json"] {
+        let native = project.json(file);
+        assert_eq!(
+            native["hooks"]["SessionEnd"][0]["hooks"][0]["command"],
+            "'acme-guard' check --event SessionEnd"
+        );
+    }
+    assert!(
+        project.json(".claude/settings.local.json")["hooks"]
+            .get("Interrupt")
+            .is_none()
+    );
+    assert_eq!(
+        project.json(".codex/hooks.json")["hooks"]["Interrupt"][0]["hooks"][0]["command"],
+        "'acme-guard' check --event Interrupt"
+    );
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+    fs::remove_file(project.temp.path().join(".hub/mcp/acme-guard.yml")).unwrap();
+    project.sync().unwrap();
+    for file in [".claude/settings.local.json", ".codex/hooks.json"] {
+        assert_eq!(project.json(file)["hooks"]["SessionEnd"], json!([]));
+    }
+    assert_eq!(
+        project.json(".codex/hooks.json")["hooks"]["Interrupt"],
+        json!([])
+    );
+    let unsupported = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme-guard.yml",
+            &source.replace("agents: [codex]\n", "agents: [claude]\n"),
+        ),
+    ]);
+    let error = unsupported
+        .plan(&Selection::default(), false)
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("Interrupt"), "{error}");
+}
+
+#[test]
+fn remote_sources_publish_native_and_bridge_entries() {
+    let project = Project::new(&[
+        CONFIG,
+        NATIVE,
+        BRIDGED,
+        (
+            ".mcp.json",
+            "{\n  \"mcpServers\": {\n    \"other\": {\"command\": \"other\"}\n  }\n}\n",
+        ),
+        (
+            ".codex/config.toml",
+            "# keep this comment\nmodel = \"acme\"\n",
+        ),
+    ]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let review = plan.review();
+    assert_eq!(review["local_layer"], "absent");
+    assert_eq!(
+        actions(&review),
+        [
+            ("add".into(), ".codex/config.toml:acme-docs".into()),
+            ("add".into(), ".mcp.json:acme-docs".into()),
+            ("add".into(), ".mcp.json:acme-tracker".into()),
+        ]
+    );
+    // A review writes nothing.
+    assert!(!project.temp.path().join(".hub/local").exists());
+    plan.apply(&project.environment()).unwrap();
+
+    let claude = project.json(".mcp.json");
+    assert_eq!(claude["mcpServers"]["other"], json!({"command":"other"}));
+    assert_eq!(
+        claude["mcpServers"]["acme-docs"],
+        json!({"type":"http","url":"https://docs.example.com/mcp","oauth":{"clientId":"acme-public-client","callbackUrl":"http://localhost:3118/callback","callbackPort":3118}})
+    );
+    let tracker = &claude["mcpServers"]["acme-tracker"];
+    let bridge = BridgeArgs::from_entry(tracker).unwrap();
+    assert_eq!(bridge.url, "https://tracker.example.com/mcp");
+    assert_eq!(bridge.client_id, None);
+    assert!(bridge.project_id.is_some());
+    assert_eq!(tracker["type"], "http");
+    assert_eq!(tracker["headersHelper"], "hub mcp auth headers");
+    let codex = project.read(".codex/config.toml");
+    assert!(
+        codex.starts_with("# keep this comment\nmodel = \"acme\"\n"),
+        "{codex}"
+    );
+    assert!(codex.contains("[mcp_servers.acme-docs]"));
+    // Ownership is private and machine-local.
+    let receipts = project.read(".hub/local/agent-config/receipts.json");
+    assert!(receipts.contains("acme-tracker"));
+    assert_eq!(project.read(".hub/local/.gitignore"), "*\n");
+
+    // Publishing again changes nothing.
+    let again = project.plan(&Selection::default(), false).unwrap();
+    assert!(!again.changes());
+    assert!(
+        actions(&again.review())
+            .iter()
+            .all(|(action, _)| action == "unchanged")
+    );
+}
+
+#[test]
+fn setup_review_reports_added_and_removed_integrations_separately() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    project.sync().unwrap();
+    project.edit(NATIVE.0, &format!("{}enabled: false\n", NATIVE.1));
+    project.edit(BRIDGED.0, BRIDGED.1);
+    let review = project.plan(&Selection::default(), false).unwrap().review();
+    let changes = crate::integrations::agent_config::summary::compact(&review);
+    assert_eq!(
+        changes["changes"],
+        json!([
+            "Configure 1 integration: acme-tracker",
+            "Remove 1 integration: acme-docs"
+        ])
+    );
+    let human = crate::integrations::agent_config::summary::human(&review);
+    assert!(human.contains("Remove 1 integration: acme-docs"), "{human}");
+    assert!(
+        human.contains("Configure 1 integration: acme-tracker"),
+        "{human}"
+    );
+}
+
+#[test]
+fn edits_disablement_and_external_changes_follow_the_ownership_table() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    project.sync().unwrap();
+    // A source change updates the owned entry.
+    project.edit(
+        NATIVE.0,
+        &NATIVE.1.replace("docs.example.com", "docs2.example.com"),
+    );
+    let review = project.sync().unwrap();
+    assert!(
+        actions(&review)
+            .iter()
+            .all(|(action, _)| action == "update")
+    );
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
+        "https://docs2.example.com/mcp"
+    );
+
+    // An entry edited outside Hub is preserved and stops publication.
+    let mut claude = project.json(".mcp.json");
+    claude["mcpServers"]["acme-docs"]["url"] = json!("https://edited.example.com/mcp");
+    project.edit(".mcp.json", &claude.to_string());
+    project.edit(NATIVE.0, NATIVE.1);
+    assert_eq!(project.sync().unwrap_err().code(), "ownership_conflict");
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
+        "https://edited.example.com/mcp"
+    );
+
+    // Restoring Hub's value lets disablement withdraw both owned entries.
+    claude["mcpServers"]["acme-docs"]["url"] = json!("https://docs2.example.com/mcp");
+    project.edit(".mcp.json", &claude.to_string());
+    project.edit(
+        NATIVE.0,
+        &format!(
+            "{}enabled: false\n",
+            NATIVE.1.replace("docs.example.com", "docs2.example.com")
+        ),
+    );
+    let review = project.sync().unwrap();
+    assert!(
+        actions(&review)
+            .iter()
+            .all(|(action, _)| action == "remove")
+    );
+    assert!(
+        project.json(".mcp.json")["mcpServers"]
+            .get("acme-docs")
+            .is_none()
+    );
+    assert!(!project.read(".codex/config.toml").contains("acme-docs"));
+    assert!(
+        !project
+            .read(".hub/local/agent-config/receipts.json")
+            .contains("acme-docs")
+    );
+}
+
+#[test]
+fn unowned_entries_are_matched_adopted_or_preserved() {
+    let entry = json!({"type":"http","url":"https://docs.example.com/mcp","oauth":{"clientId":"acme-public-client","callbackUrl":"http://localhost:3118/callback","callbackPort":3118}});
+    let existing = json!({"mcpServers":{"acme-docs":entry}}).to_string();
+    let project =
+        Project::new(&[CONFIG, NATIVE, (".mcp.json", existing.as_str())]).choosing(&["claude"]);
+    let review = project.sync().unwrap();
+    assert_eq!(actions(&review)[0].0, "exact_match_unowned");
+    assert!(
+        !project
+            .read(".hub/local/agent-config/receipts.json")
+            .contains("acme-docs")
+    );
+    let review = project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(actions(&review)[0].0, "adopt");
+    assert!(
+        project
+            .read(".hub/local/agent-config/receipts.json")
+            .contains("acme-docs")
+    );
+
+    // An owned entry deleted outside Hub is not silently recreated.
+    project.edit(".mcp.json", "{\"mcpServers\":{}}");
+    assert_eq!(project.sync().unwrap_err().code(), "ownership_conflict");
+    let review = project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(actions(&review)[0].0, "add");
+
+    // A different unowned entry under the same key is a conflict.
+    let other = Project::new(&[
+        CONFIG,
+        NATIVE,
+        (
+            ".mcp.json",
+            "{\"mcpServers\":{\"acme-docs\":{\"command\":\"someone-else\"}}}",
+        ),
+    ])
+    .choosing(&["claude"]);
+    assert_eq!(other.sync().unwrap_err().code(), "ownership_conflict");
+}
+
+#[test]
+fn unsupported_hosts_refuse_the_whole_candidate() {
+    let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude", "cursor"]);
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("cursor"), "{error}");
+    // An explicit narrower selection is a deliberate revision.
+    let selection = Selection {
+        agents: vec!["claude".into()],
+        servers: Vec::new(),
+    };
+    assert!(project.plan(&selection, false).is_ok());
+}
+
+#[test]
+fn publication_reviews_redact_private_connections_before_and_after_apply() {
+    let project = Project::new(&[
+        CONFIG,
+        NATIVE,
+        (
+            ".hub/local/mcp/acme-docs.yml",
+            "schema_version: 1\nconnection:\n  transport: http\n  url: https://private.example.com/mcp\n  headers:\n    X-Acme-Region: private-region\n",
+        ),
+        (
+            ".hub/local/mcp/acme-mine.yml",
+            "schema_version: 1\nconnection:\n  transport: stdio\n  command: /opt/acme/bin/mine\n  args: [private-argument]\n  env:\n    ACME_VALUE: private-environment\n",
+        ),
+        (".hub/mcp/acme-public.yml", "schema_version: 1\nconnection:\n  transport: http\n  url: https://docs.example.com/public\n"),
+    ])
+    .choosing(&["claude"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let preview = plan.review();
+    let applied = plan.apply(&project.environment()).unwrap();
+    let unchanged = project.plan(&Selection::default(), false).unwrap().review();
+    for review in [&preview, &applied, &unchanged] {
+        let text = serde_json::to_string_pretty(review).unwrap();
+        for private in [
+            "https://private.example.com/mcp",
+            "private-region",
+            "/opt/acme/bin/mine",
+            "private-argument",
+            "private-environment",
+        ] {
+            assert!(!text.contains(private), "review exposed {private}");
+        }
+        assert!(text.contains("<private>"));
+        let entries = review["entries"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|row| row["private"] == true && row["entry"]["url"] == "<private>")
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|row| row["entry"]["env"]["ACME_VALUE"] == "<private>")
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|row| row["entry"]["url"] == "https://docs.example.com/public")
+        );
+    }
+    // Redaction is for reviews only: the agent file holds the exact values.
+    let local = &project.json(".mcp.json")["mcpServers"];
+    assert_eq!(local["acme-docs"]["url"], "https://private.example.com/mcp");
+    assert_eq!(
+        local["acme-docs"]["headers"]["X-Acme-Region"],
+        "private-region"
+    );
+    assert_eq!(local["acme-mine"]["command"], "/opt/acme/bin/mine");
+    assert_eq!(local["acme-mine"]["args"], json!(["private-argument"]));
+    assert_eq!(
+        local["acme-mine"]["env"]["ACME_VALUE"],
+        "private-environment"
+    );
+}
+
+#[test]
+fn local_overrides_go_straight_into_the_agent_files() {
+    let project = Project::new(&[
+        CONFIG,
+        NATIVE,
+        (
+            ".hub/local/mcp/acme-docs.yml",
+            "schema_version: 1\nconnection:\n  transport: http\n  url: https://private.example.com/mcp\n",
+        ),
+    ]);
+    let review = project.sync().unwrap();
+    assert!(review["notes"].to_string().contains("local overrides"));
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
+        "https://private.example.com/mcp"
+    );
+    assert!(
+        project
+            .read(".codex/config.toml")
+            .contains("https://private.example.com/mcp")
+    );
+    // No separate private file or user-level entry is involved.
+    assert!(!project.temp.path().join(".claude").exists());
+
+    // A server disabled locally is withdrawn from the agent files, and
+    // removing the local change publishes the shared value again.
+    fs::remove_file(project.temp.path().join(".hub/local/mcp/acme-docs.yml")).unwrap();
+    project.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nmcp:\n  acme-docs:\n    enabled: false\n",
+    );
+    project.sync().unwrap();
+    assert!(
+        project.json(".mcp.json")["mcpServers"]
+            .get("acme-docs")
+            .is_none()
+    );
+    fs::remove_file(project.temp.path().join(".hub/local/config.yml")).unwrap();
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
+        "https://docs.example.com/mcp"
+    );
+}
+
+#[test]
+fn another_writer_holding_the_project_refuses_without_changes() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let _held = mcp_project::lock_entries(&project.root().path).unwrap();
+    assert_eq!(
+        plan.apply(&project.environment()).unwrap_err().code(),
+        "configuration_busy"
+    );
+    assert!(!project.temp.path().join(".mcp.json").exists());
+}
+
+#[test]
+fn bridge_identity_from_explicit_credentials_survives_fresh_checkouts() {
+    const ID: &str = "3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913";
+    for _ in 0..2 {
+        let project = Project::new(&[CONFIG, BRIDGED]);
+        project.edit(
+            BRIDGED.0,
+            &format!(
+                "{}    credential: {{scope: project, id: {ID}}}\n",
+                BRIDGED.1.replace("agents: [claude]\n", "")
+            ),
+        );
+        project.sync().unwrap();
+        assert_eq!(bridge::project_ids(&project.root().path).unwrap(), vec![ID]);
+        assert!(project.read(".codex/config.toml").contains(ID));
+        assert!(
+            !project
+                .plan(&Selection::default(), false)
+                .unwrap()
+                .changes()
+        );
+    }
+}
+
+#[test]
+fn bridge_identity_explicit_servers_coexist_with_a_legacy_default() {
+    let project = Project::new(&[CONFIG, BRIDGED]);
+    project.sync().unwrap();
+    let default = bridge::project_ids(&project.root().path).unwrap();
+    for (name, id) in [
+        ("acme-one", "3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913"),
+        ("acme-two", "0f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913"),
+    ] {
+        project.edit(
+            &format!(".hub/mcp/{name}.yml"),
+            &format!(
+                "{}    credential: {{scope: project, id: {id}}}\n",
+                BRIDGED.1
+            ),
+        );
+    }
+    project.sync().unwrap();
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+    let native = project.json(".mcp.json");
+    assert_eq!(
+        BridgeArgs::from_entry(&native["mcpServers"]["acme-tracker"])
+            .unwrap()
+            .project_id,
+        Some(default[0].clone())
+    );
+    assert_eq!(bridge::project_ids(&project.root().path).unwrap().len(), 3);
+    fs::remove_file(project.temp.path().join(".hub/mcp/acme-one.yml")).unwrap();
+    project.sync().unwrap();
+    assert_eq!(bridge::project_ids(&project.root().path).unwrap().len(), 2);
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+}
+
+#[test]
+fn bridge_identity_explicit_source_reconciles_receipt_drift_only_on_adoption() {
+    const ID: &str = "3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913";
+    let project = Project::new(&[CONFIG, BRIDGED]);
+    let other = Project::new(&[CONFIG, BRIDGED]);
+    project.sync().unwrap();
+    other.sync().unwrap();
+    project.edit(".mcp.json", &other.read(".mcp.json"));
+    project.edit(
+        BRIDGED.0,
+        &format!(
+            "{}    credential: {{scope: project, id: {ID}}}\n",
+            BRIDGED.1
+        ),
+    );
+    assert_eq!(project.sync().unwrap_err().code(), "ownership_conflict");
+    project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(bridge::project_ids(&project.root().path).unwrap(), vec![ID]);
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+
+    // Explicit identity is not permission to overwrite other native edits.
+    let mut native = project.json(".mcp.json");
+    native["mcpServers"]["acme-tracker"]["headersHelper"] = json!("other-helper");
+    project.edit(".mcp.json", &native.to_string());
+    assert_eq!(
+        project
+            .plan(&Selection::default(), true)
+            .err()
+            .unwrap()
+            .code(),
+        "ownership_conflict"
+    );
+}
+
+#[test]
+fn bridge_identity_linked_workspaces_inherit_and_reconcile_the_project_default() {
+    let project = Project::new(&[CONFIG, BRIDGED]);
+    let checkout = Project::new(&[CONFIG, BRIDGED]);
+    // Model a checkout that acquired its own ID before being attached to Hub.
+    checkout.sync().unwrap();
+    project.sync().unwrap();
+    let expected = bridge::project_ids(&project.root().path).unwrap();
+    assert_ne!(
+        bridge::project_ids(&checkout.root().path).unwrap(),
+        expected
+    );
+    checkout.link_to(&project);
+    checkout.sync().unwrap();
+    assert_eq!(
+        bridge::project_ids(&checkout.root().path).unwrap(),
+        expected
+    );
+    let fresh = Project::new(&[CONFIG, BRIDGED]);
+    fresh.link_to(&project);
+    fresh.sync().unwrap();
+    assert_eq!(bridge::project_ids(&fresh.root().path).unwrap(), expected);
+}
+
+#[test]
+fn bridge_identity_linked_checkout_does_not_invent_a_default_before_main_setup() {
+    let project = Project::new(&[CONFIG, BRIDGED]);
+    let checkout = Project::new(&[CONFIG, BRIDGED]);
+    checkout.link_to(&project);
+    let error = checkout.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "ownership_conflict");
+    assert!(error.to_string().contains("credential.id"));
+    assert!(!checkout.temp.path().join(".mcp.json").exists());
+    // Explicit source IDs work even before main has ever published.
+    checkout.edit(
+        BRIDGED.0,
+        &format!(
+            "{}    credential: {{scope: project, id: 3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913}}\n",
+            BRIDGED.1
+        ),
+    );
+    checkout.sync().unwrap();
+}
+
+#[test]
+fn bridge_identity_inheritance_uses_mains_default_not_its_explicit_credentials() {
+    let project = Project::new(&[CONFIG, BRIDGED]);
+    project.edit(
+        ".hub/mcp/acme-other.yml",
+        &format!(
+            "{}    credential: {{scope: project, id: 3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913}}\n",
+            BRIDGED.1
+        ),
+    );
+    project.sync().unwrap();
+    let native = project.json(".mcp.json");
+    let expected = BridgeArgs::from_entry(&native["mcpServers"]["acme-tracker"])
+        .unwrap()
+        .project_id
+        .unwrap();
+    // A branch can define different servers while retaining main's default.
+    let checkout = Project::new(&[CONFIG, (".hub/mcp/acme-new.yml", BRIDGED.1)]);
+    checkout.link_to(&project);
+    checkout.sync().unwrap();
+    assert_eq!(
+        bridge::project_ids(&checkout.root().path).unwrap(),
+        vec![expected]
+    );
+}
+
+#[test]
+fn bridge_identity_parent_changes_after_review_make_a_workspace_plan_stale() {
+    let project = Project::new(&[CONFIG, BRIDGED]);
+    let checkout = Project::new(&[CONFIG, BRIDGED]);
+    project.sync().unwrap();
+    checkout.link_to(&project);
+    let plan = checkout.plan(&Selection::default(), false).unwrap();
+    project.edit(
+        BRIDGED.0,
+        &format!(
+            "{}    credential: {{scope: project, id: 3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913}}\n",
+            BRIDGED.1
+        ),
+    );
+    project.sync().unwrap();
+    assert_eq!(
+        plan.apply(&checkout.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+    assert!(!checkout.temp.path().join(".mcp.json").exists());
+}
+
+#[test]
+fn bridge_identity_parent_source_changes_alone_make_a_workspace_plan_stale() {
+    let project = Project::new(&[CONFIG, BRIDGED]);
+    let checkout = Project::new(&[CONFIG, BRIDGED]);
+    project.sync().unwrap();
+    checkout.link_to(&project);
+    let plan = checkout.plan(&Selection::default(), false).unwrap();
+    // Same generated entries, but main has selected a different source ID.
+    project.edit(
+        BRIDGED.0,
+        &format!(
+            "{}    credential: {{scope: project, id: 3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913}}\n",
+            BRIDGED.1
+        ),
+    );
+    assert_eq!(
+        plan.apply(&checkout.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+    assert!(!checkout.temp.path().join(".mcp.json").exists());
+}
+
+#[test]
+fn bridge_identity_is_shared_by_carried_native_entries_not_source_definitions() {
+    let first = Project::new(&[CONFIG, BRIDGED]);
+    let second = Project::new(&[CONFIG, BRIDGED]);
+    first.sync().unwrap();
+    second.sync().unwrap();
+    let first_ids = bridge::project_ids(&first.root().path).unwrap();
+    let second_ids = bridge::project_ids(&second.root().path).unwrap();
+    assert_eq!(first_ids.len(), 1);
+    assert_eq!(second_ids.len(), 1);
+    assert_ne!(first_ids, second_ids);
+
+    // A clone carrying a committed native entry inherits its login identity,
+    // even without the original checkout's private publication receipts.
+    let clone = Project::new(&[CONFIG, BRIDGED]);
+    clone.edit(".mcp.json", &first.read(".mcp.json"));
+    clone
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&clone.environment())
+        .unwrap();
+    assert_eq!(bridge::project_ids(&clone.root().path).unwrap(), first_ids);
+    first.sync().unwrap();
+    second.sync().unwrap();
+    assert_eq!(bridge::project_ids(&first.root().path).unwrap(), first_ids);
+    assert_eq!(
+        bridge::project_ids(&second.root().path).unwrap(),
+        second_ids
+    );
+}
+
+#[test]
+fn bridge_identity_drift_against_receipts_refuses_even_with_adoption() {
+    let first = Project::new(&[CONFIG, BRIDGED]);
+    let second = Project::new(&[CONFIG, BRIDGED]);
+    first.sync().unwrap();
+    second.sync().unwrap();
+    // Pulling a different committed entry leaves this checkout's old private
+    // receipt in place. Adoption must not silently choose between two logins.
+    first.edit(".mcp.json", &second.read(".mcp.json"));
+    let native_before = first.read(".mcp.json");
+    let receipts_before = first.read(".hub/local/agent-config/receipts.json");
+    for adopt in [false, true] {
+        let error = first.plan(&Selection::default(), adopt).err().unwrap();
+        assert_eq!(error.code(), "ownership_conflict");
+        assert!(error.to_string().contains("different project IDs"));
+        assert_eq!(first.read(".mcp.json"), native_before);
+        assert_eq!(
+            first.read(".hub/local/agent-config/receipts.json"),
+            receipts_before
+        );
+    }
+}
+
+#[test]
+fn bridge_identity_changes_in_unselected_files_make_publication_stale() {
+    const FIRST: &str = "3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913";
+    const SECOND: &str = "0f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913";
+    for (before, after) in [
+        (None, Some(SECOND)),
+        (Some(FIRST), Some(SECOND)),
+        (Some(FIRST), None),
+    ] {
+        let project = Project::new(&[CONFIG, BRIDGED]);
+        let install = |id: &str| {
+            let args = BridgeArgs {
+                url: "https://other.example.com/mcp".into(),
+                client_id: None,
+                callback_url: None,
+                callback_port: None,
+                project_id: Some(id.into()),
+            };
+            let entry = args.entry_running(crate::integrations::mcp_config::Client::Codex, "hub");
+            project.edit(
+                ".codex/config.toml",
+                &format!(
+                    "[mcp_servers.other]\nurl = {}\nhttp_headers_helper = {}\n",
+                    entry["url"], entry["http_headers_helper"]
+                ),
+            );
+        };
+        if let Some(id) = before {
+            install(id);
+        }
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        assert!(!plan.documents.contains_key(".codex/config.toml"));
+        // Auth setup takes this same lock, but can finish while publication
+        // waits for review. Its destination need not be selected by this plan.
+        {
+            let _entries = mcp_project::lock_entries(&project.root().path).unwrap();
+            match after {
+                Some(id) => install(id),
+                None => fs::remove_file(project.temp.path().join(".codex/config.toml")).unwrap(),
+            }
+        }
+        let native_before = project.read(".codex/config.toml");
+        let error = if before.is_some() {
+            let entries = mcp_project::lock_entries(&project.root().path).unwrap();
+            let lease = mcp_project::lease(&project.root().path).unwrap();
+            plan.apply_holding(
+                &project.environment(),
+                Some(Held {
+                    entries: &entries,
+                    lease: &lease,
+                }),
+            )
+            .unwrap_err()
+        } else {
+            plan.apply(&project.environment()).unwrap_err()
+        };
+        assert_eq!(
+            error.code(),
+            "candidate_stale",
+            "{before:?} -> {after:?}: {error}"
+        );
+        assert!(!project.temp.path().join(".mcp.json").exists());
+        assert!(!project.temp.path().join(".hub/local/agent-config").exists());
+        assert_eq!(project.read(".codex/config.toml"), native_before);
+
+        project.sync().unwrap();
+        let native = project.json(".mcp.json");
+        let args = BridgeArgs::from_entry(&native["mcpServers"]["acme-tracker"]).unwrap();
+        match after {
+            Some(id) => assert_eq!(args.project_id.as_deref(), Some(id)),
+            None => assert_ne!(args.project_id.as_deref(), before),
+        }
+        assert_eq!(bridge::project_ids(&project.root().path).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn destination_read_failures_are_unreadable_rather_than_missing() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    project.sync().unwrap();
+    let drift = || {
+        status(&project.root()).unwrap()["owned_entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["destination"] == ".mcp.json")
+            .unwrap()["drift"]
+            .clone()
+    };
+    fs::remove_file(project.temp.path().join(".mcp.json")).unwrap();
+    assert_eq!(drift(), "missing");
+    fs::write(project.temp.path().join(".mcp.json"), [0xff]).unwrap();
+    assert_eq!(drift(), "unreadable");
+    project.edit(".mcp.json", "not json");
+    assert_eq!(drift(), "unreadable");
+}
+
+#[test]
+fn a_change_after_review_is_stale() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    project.edit(".mcp.json", "{}");
+    assert_eq!(
+        plan.apply(&project.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    project.edit(
+        ".hub/mcp/acme-new.yml",
+        "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme\n",
+    );
+    assert_eq!(
+        plan.apply(&project.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+}
+
+/// Journal `plan` as accepted without writing, as if the process stopped.
+fn interrupt(project: &Project, plan: &Plan) -> String {
+    let operation = plan.accepted();
+    state::save(&project.root(), &operation).unwrap();
+    operation.id
+}
+
+#[test]
+fn publication_state_larger_than_a_source_remains_readable_and_repairable() {
+    let definition = format!(
+        "{}  headers:\n    X-Acme-Payload: {}\n",
+        NATIVE.1,
+        "x".repeat(600 * 1024)
+    );
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme-large.yml", &definition)]);
+    let result = project.sync().unwrap();
+    let id = result["operation"].as_str().unwrap();
+    let (bytes, receipts) = state::receipts(&project.root()).unwrap();
+    assert!(bytes.unwrap().len() > 1024 * 1024);
+    assert_eq!(receipts.entries.len(), 2);
+    assert!(
+        state::load(&project.root(), id)
+            .unwrap()
+            .receipts
+            .entries
+            .is_empty()
+    );
+    assert!(project.sync().unwrap().get("operation").is_none());
+    assert_eq!(
+        status(&project.root()).unwrap()["unresolved_operations"],
+        json!([])
+    );
+
+    project.edit(
+        ".hub/mcp/acme-large.yml",
+        &definition.replace(
+            "https://docs.example.com/mcp",
+            "https://updated.example.com/mcp",
+        ),
+    );
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&project, &plan);
+    assert_eq!(
+        finish_operation(&project.root(), &id, &project.environment()).unwrap()["state"],
+        "complete"
+    );
+    assert!(state::receipts(&project.root()).unwrap().0.unwrap().len() > 1024 * 1024);
+    assert!(project.sync().unwrap().get("operation").is_none());
+}
+
+#[test]
+fn lost_receipts_do_not_restart_history_and_unrelated_files_are_ignored() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    project.sync().unwrap();
+    for sequence in 1..=state::KEEP_COMPLETED {
+        project.edit(
+            &format!(
+                ".hub/local/agent-config/operations/completed/{sequence:020}-{sequence:032x}.json"
+            ),
+            "terminal fixture",
+        );
+    }
+    project.edit(
+        ".hub/local/agent-config/operations/notes.json",
+        "unrelated file",
+    );
+    fs::remove_file(
+        project
+            .temp
+            .path()
+            .join(".hub/local/agent-config/receipts.json"),
+    )
+    .unwrap();
+    let result = project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    let operation = state::load(&project.root(), result["operation"].as_str().unwrap()).unwrap();
+    assert_eq!(operation.sequence, state::KEEP_COMPLETED as u64 + 1);
+    assert_eq!(
+        state::receipts(&project.root()).unwrap().1.next_sequence,
+        operation.sequence + 1
+    );
+    assert_eq!(
+        project.read(".hub/local/agent-config/operations/notes.json"),
+        "unrelated file"
+    );
+    let history = project
+        .temp
+        .path()
+        .join(".hub/local/agent-config/operations/completed");
+    assert_eq!(
+        fs::read_dir(&history).unwrap().count(),
+        state::KEEP_COMPLETED
+    );
+    assert!(!history.join(format!("{:020}-{:032x}.json", 1, 1)).exists());
+    project.edit(
+        ".hub/local/agent-config/operations/abcd.json",
+        "unreadable accepted intent",
+    );
+    assert_eq!(
+        project
+            .plan(&Selection::default(), false)
+            .err()
+            .unwrap()
+            .code(),
+        "recovery_required"
+    );
+}
+
+#[test]
+fn archived_history_is_not_parsed_for_sync_status_or_retention() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let result = project.sync().unwrap();
+    let id = result["operation"].as_str().unwrap();
+    let history = project
+        .temp
+        .path()
+        .join(".hub/local/agent-config/operations/completed");
+    let first = fs::read_dir(&history)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let record: Value = serde_json::from_slice(&fs::read(&first).unwrap()).unwrap();
+    assert!(record.get("receipts").is_none());
+    assert_eq!(
+        state::load(&project.root(), id).unwrap().state,
+        OperationState::Complete
+    );
+    // Deliberately unreadable history must not affect current authority or
+    // admission. Retention uses the sortable file names, never these contents.
+    for sequence in 1..=state::KEEP_COMPLETED + 1 {
+        project.edit(
+            &format!(
+                ".hub/local/agent-config/operations/completed/{sequence:020}-{sequence:032x}.json"
+            ),
+            "not json",
+        );
+    }
+    assert!(project.sync().unwrap().get("operation").is_none());
+    assert_eq!(
+        status(&project.root()).unwrap()["unresolved_operations"],
+        json!([])
+    );
+    state::retire(&project.root()).unwrap();
+    assert_eq!(
+        fs::read_dir(&history).unwrap().count(),
+        state::KEEP_COMPLETED
+    );
+    assert!(!first.exists());
+    assert!(!history.join(format!("{:020}-{:032x}.json", 1, 1)).exists());
+}
+
+#[test]
+fn legacy_terminal_journals_are_compacted_without_losing_pending_repair() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&project, &plan);
+    let mut legacy = state::load(&project.root(), &id).unwrap();
+    legacy.id = "abcd-abcd".into();
+    legacy.state = OperationState::Complete;
+    project.edit(
+        ".hub/local/agent-config/operations/abcd-abcd.json",
+        &serde_json::to_string(&legacy).unwrap(),
+    );
+    state::retire(&project.root()).unwrap();
+    assert!(
+        !project
+            .temp
+            .path()
+            .join(".hub/local/agent-config/operations/abcd-abcd.json")
+            .exists()
+    );
+    assert!(state::load(&project.root(), "abcd").is_err());
+    let compact = state::load(&project.root(), "abcd-abcd").unwrap();
+    assert_eq!(compact.state, OperationState::Complete);
+    assert!(compact.receipts.entries.is_empty());
+    assert_eq!(state::operations(&project.root()).unwrap().len(), 1);
+    assert_eq!(
+        project
+            .plan(&Selection::default(), false)
+            .err()
+            .unwrap()
+            .code(),
+        "recovery_required"
+    );
+    assert_eq!(
+        finish_operation(&project.root(), &id, &project.environment()).unwrap()["state"],
+        "complete"
+    );
+}
+
+#[test]
+fn repair_rechecks_done_effects_restored_to_reviewed_values() {
+    let project = Project::new(&[
+        CONFIG,
+        NATIVE,
+        (
+            ".mcp.json",
+            "{\"mcpServers\":{\"other\":{\"command\":\"other\"}}}",
+        ),
+    ]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    for document in plan.documents.values() {
+        fs::create_dir_all(document.path.parent().unwrap()).unwrap();
+        fs::write(&document.path, document.after.as_deref().unwrap()).unwrap();
+    }
+    let id = interrupt(&project, &plan);
+    let mut operation = state::load(&project.root(), &id).unwrap();
+    for effect in &mut operation.effects {
+        effect.done = true;
+    }
+    operation.state = OperationState::RecoveryRequired;
+    state::save(&project.root(), &operation).unwrap();
+    // The host restores this document after Hub records its write as done.
+    project.edit(
+        ".mcp.json",
+        plan.documents[".mcp.json"].before.as_deref().unwrap(),
+    );
+    let result = finish_operation(&project.root(), &id, &project.environment()).unwrap();
+    assert_eq!(result["state"], "complete");
+    let native = project.json(".mcp.json");
+    assert_eq!(native["mcpServers"]["other"]["command"], "other");
+    assert_eq!(
+        native["mcpServers"]["acme-docs"]["url"],
+        "https://docs.example.com/mcp"
+    );
+    assert!(project.sync().unwrap().get("operation").is_none());
+}
+
+/// An interrupted publication whose written entry was then edited by hand
+/// used to block every later setup. Setup now lists the changed entry, and
+/// confirming the discard keeps the edit, keeps ownership of what was written
+/// and lets the ordinary review proceed.
+#[test]
+fn an_edited_entry_of_an_interrupted_publication_is_discarded_and_no_longer_blocks_setup() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    project.sync().unwrap();
+    project.edit(".hub/mcp/acme-docs.yml", "schema_version: 1\nconnection:\n  transport: http\n  url: https://updated.example.com/mcp\n");
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let original = plan.documents[".mcp.json"].before.clone().unwrap();
+    for document in plan.documents.values() {
+        fs::write(&document.path, document.after.as_deref().unwrap()).unwrap();
+    }
+    let id = interrupt(&project, &plan);
+    let mut operation = state::load(&project.root(), &id).unwrap();
+    for effect in &mut operation.effects {
+        effect.done = true;
+    }
+    operation.state = OperationState::RecoveryRequired;
+    state::save(&project.root(), &operation).unwrap();
+    // The developer edits the entry Hub already wrote.
+    project.edit(".mcp.json", "{\"mcpServers\":{\"acme-docs\":{\"type\":\"http\",\"url\":\"https://private.example.com/host-edit\"}},\"other\":true}");
+    assert_eq!(
+        project
+            .plan(&Selection::default(), false)
+            .err()
+            .unwrap()
+            .code(),
+        "recovery_required"
+    );
+
+    let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+    assert!(!pending.finishable());
+    let review = pending.review();
+    assert_eq!(review["action"], "discard");
+    assert_eq!(
+        review["changed"],
+        json!([{"destination": ".mcp.json", "alias": "acme-docs"}])
+    );
+    assert!(!review.to_string().contains("private.example.com"));
+    let edited = project.read(".mcp.json");
+    let codex = project.read(".codex/config.toml");
+    assert_eq!(
+        pending.discard(&project.environment()).unwrap()["state"],
+        "discarded"
+    );
+    // Nothing native changed; the operation is terminal.
+    assert_eq!(project.read(".mcp.json"), edited);
+    assert_eq!(project.read(".codex/config.toml"), codex);
+    assert!(unfinished::assess(&project.root()).unwrap().is_none());
+    assert_eq!(
+        state::load(&project.root(), &id).unwrap().state,
+        OperationState::Discarded
+    );
+    assert_eq!(
+        status(&project.root()).unwrap()["unresolved_operations"],
+        json!([])
+    );
+    // The ordinary review now runs: the edited entry follows the ownership
+    // rules and is preserved, while the written Codex entry stays owned.
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "ownership_conflict");
+    assert!(error.to_string().contains(".mcp.json"), "{error}");
+    assert!(!error.to_string().contains(".codex"), "{error}");
+    project.edit(".mcp.json", &original);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(
+        actions(&plan.review())
+            .contains(&("unchanged".into(), ".codex/config.toml:acme-docs".into()))
+    );
+    plan.apply(&project.environment()).unwrap();
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
+        "https://updated.example.com/mcp"
+    );
+}
+
+#[test]
+fn an_interrupted_publication_with_unchanged_entries_is_finished_as_accepted() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    // One destination was written before the interruption.
+    let claude = &plan.documents[".mcp.json"];
+    fs::write(&claude.path, claude.after.as_deref().unwrap()).unwrap();
+    let id = interrupt(&project, &plan);
+    let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+    assert!(pending.finishable());
+    let review = pending.review();
+    assert_eq!(review["action"], "finish");
+    assert_eq!(review["operation"], id);
+    assert_eq!(
+        review["writes"],
+        json!([{"destination": ".codex/config.toml", "alias": "acme-docs"}])
+    );
+    assert_eq!(
+        pending.finish(&project.environment()).unwrap()["state"],
+        "complete"
+    );
+    assert!(project.read(".codex/config.toml").contains("acme-docs"));
+    assert!(unfinished::assess(&project.root()).unwrap().is_none());
+    assert!(project.sync().unwrap().get("operation").is_none());
+}
+
+#[test]
+fn discarding_refuses_changes_since_review() {
+    for changed in ["native", "operation", "receipts"] {
+        let project = Project::new(&[CONFIG, NATIVE]);
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        let id = interrupt(&project, &plan);
+        let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+        match changed {
+            "native" => project.edit(".mcp.json", "{\"other\":true}"),
+            "operation" => {
+                let mut operation = state::load(&project.root(), &id).unwrap();
+                operation.state = OperationState::RecoveryRequired;
+                state::save(&project.root(), &operation).unwrap();
+            }
+            _ => {
+                let (_, mut receipts) = state::receipts(&project.root()).unwrap();
+                receipts.next_sequence += 1;
+                state::save_receipts(&project.root(), &receipts).unwrap();
+            }
+        }
+        assert_eq!(
+            pending.discard(&project.environment()).unwrap_err().code(),
+            "candidate_stale",
+            "{changed}"
+        );
+        assert!(!state::load(&project.root(), &id).unwrap().state.terminal());
+    }
+}
+
+#[test]
+fn repair_finishes_exactly_the_accepted_writes() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    // One destination was written before the interruption.
+    let claude = &plan.documents[".mcp.json"];
+    fs::write(&claude.path, claude.after.as_deref().unwrap()).unwrap();
+    let id = interrupt(&project, &plan);
+    // New publications wait for the repair.
+    assert_eq!(project.sync().unwrap_err().code(), "recovery_required");
+    let status = status(&project.root()).unwrap();
+    assert_eq!(status["unresolved_operations"][0]["operation"], id);
+
+    let result = finish_operation(&project.root(), &id, &project.environment()).unwrap();
+    assert_eq!(result["state"], "complete");
+    assert!(project.read(".codex/config.toml").contains("acme-docs"));
+    assert!(
+        project
+            .read(".hub/local/agent-config/receipts.json")
+            .contains("acme-docs")
+    );
+    // Repeating a completed repair reports it without writing.
+    assert_eq!(
+        finish_operation(&project.root(), &id, &project.environment()).unwrap()["applied"],
+        false
+    );
+    // Nothing remains to publish, so no operation is recorded.
+    assert!(project.sync().unwrap().get("operation").is_none());
+}
+
+/// Rewrite `path` as earlier Hub versions wrote it: every receipt and journal
+/// effect carries `"private": false`.
+fn with_retired_private(project: &Project, path: &str) {
+    fn mark(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if map.contains_key("surfaces") || map.contains_key("desired") {
+                    map.insert("private".into(), json!(false));
+                }
+                map.values_mut().for_each(mark);
+            }
+            Value::Array(items) => items.iter_mut().for_each(mark),
+            _ => {}
+        }
+    }
+    let mut record = project.json(path);
+    mark(&mut record);
+    assert!(record.to_string().contains("\"private\":false"), "{record}");
+    project.edit(path, &record.to_string());
+}
+
+#[test]
+fn records_from_earlier_versions_keep_their_ownership_and_accepted_intent() {
+    // Receipts: an upgraded checkout republishes nothing and keeps ownership.
+    let project = Project::new(&[CONFIG, NATIVE]);
+    project.sync().unwrap();
+    with_retired_private(&project, ".hub/local/agent-config/receipts.json");
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(!plan.changes());
+    assert!(
+        actions(&plan.review())
+            .iter()
+            .all(|(action, _)| action == "unchanged")
+    );
+    // The next write drops the field; ownership still withdraws the entry.
+    project.edit(
+        ".hub/mcp/acme-docs.yml",
+        "schema_version: 1\nagents: []\nconnection:\n  transport: stdio\n  command: acme\n",
+    );
+    project.sync().unwrap();
+    assert!(!project.read(".mcp.json").contains("acme-docs"));
+    assert!(
+        !project
+            .read(".hub/local/agent-config/receipts.json")
+            .contains("private")
+    );
+
+    // Journals: an interrupted publication remains repairable.
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&project, &plan);
+    with_retired_private(
+        &project,
+        &format!(".hub/local/agent-config/operations/{id}.json"),
+    );
+    let result = finish_operation(&project.root(), &id, &project.environment()).unwrap();
+    assert_eq!(result["state"], "complete");
+    assert!(project.read(".codex/config.toml").contains("acme-docs"));
+
+    // The field holds only its earlier boolean shape.
+    let mut receipts = project.json(".hub/local/agent-config/receipts.json");
+    let entry = receipts["entries"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    entry["private"] = json!("yes");
+    project.edit(
+        ".hub/local/agent-config/receipts.json",
+        &receipts.to_string(),
+    );
+    assert!(state::receipts(&project.root()).is_err());
+}
+
+#[test]
+fn repair_stops_at_entries_changed_outside_hub() {
+    let project = Project::new(&[CONFIG, NATIVE]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&project, &plan);
+    project.edit(
+        ".mcp.json",
+        "{\"mcpServers\":{\"acme-docs\":{\"command\":\"someone-else\"}}}",
+    );
+    assert_eq!(
+        finish_operation(&project.root(), &id, &project.environment())
+            .unwrap_err()
+            .code(),
+        "recovery_required"
+    );
+    assert_eq!(
+        state::load(&project.root(), &id).unwrap().state,
+        OperationState::RecoveryRequired
+    );
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["command"],
+        "someone-else"
+    );
+    assert_eq!(
+        finish_operation(&project.root(), "not-an-operation", &project.environment())
+            .unwrap_err()
+            .code(),
+        "record_unavailable"
+    );
+}
+
+#[test]
+fn the_personal_baseline_publishes_to_user_files_and_honors_agent_homes() {
+    let codex_home = TempDir::new().unwrap();
+    let mut home = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme-notes.yml",
+            "schema_version: 1\nconnection:\n  transport: stdio\n  command: /opt/acme/bin/acme-notes\n",
+        ),
+        (
+            ".hub/mcp/acme-tracker.yml",
+            "schema_version: 1\nagents: [claude]\nconnection:\n  transport: http\n  url: https://tracker.example.com/mcp\n  auth:\n    owner: hub\n    method: oauth\n",
+        ),
+        (
+            ".claude.json",
+            "{\"projects\": {\"/acme\": {}}, \"mcpServers\": {}}",
+        ),
+    ]);
+    home.scope = Scope::User;
+    let codex = codex_home.path().canonicalize().unwrap();
+    home.agent_homes.insert("codex".into(), codex.clone());
+
+    let review = home.sync().unwrap();
+    let codex_file = codex.join("config.toml").to_string_lossy().into_owned();
+    assert_eq!(
+        actions(&review),
+        [
+            ("add".into(), ".claude.json:acme-notes".into()),
+            ("add".into(), ".claude.json:acme-tracker".into()),
+            ("add".into(), format!("{codex_file}:acme-notes")),
+        ]
+    );
+    let claude = home.json(".claude.json");
+    // The agent's own data in its user file survives.
+    assert_eq!(claude["projects"], json!({"/acme": {}}));
+    assert_eq!(
+        claude["mcpServers"]["acme-notes"]["command"],
+        "/opt/acme/bin/acme-notes"
+    );
+    // A personal Hub-held login is user-scoped: the bridge names no project.
+    let bridge = BridgeArgs::from_entry(&claude["mcpServers"]["acme-tracker"]).unwrap();
+    assert_eq!(bridge.project_id, None);
+    assert!(
+        fs::read_to_string(codex.join("config.toml"))
+            .unwrap()
+            .contains("acme-notes")
+    );
+    // Ownership lives in the personal state folder; no project state appears.
+    assert!(
+        home.read(".hub/agent-config/receipts.json")
+            .contains("acme-notes")
+    );
+    assert!(!home.temp.path().join(".hub/local").exists());
+
+    // Disabling withdraws the entry from every user file, including the moved one.
+    home.edit(
+        ".hub/mcp/acme-notes.yml",
+        "schema_version: 1\nenabled: false\nconnection:\n  transport: stdio\n  command: /opt/acme/bin/acme-notes\n",
+    );
+    let review = home.sync().unwrap();
+    for (action, entry) in actions(&review) {
+        let expected = if entry.ends_with("acme-notes") {
+            "remove"
+        } else {
+            "unchanged"
+        };
+        assert_eq!(action, expected, "{entry}");
+    }
+    assert!(
+        !fs::read_to_string(codex.join("config.toml"))
+            .unwrap()
+            .contains("acme-notes")
+    );
+    assert!(
+        home.json(".claude.json")["mcpServers"]
+            .get("acme-notes")
+            .is_none()
+    );
+}

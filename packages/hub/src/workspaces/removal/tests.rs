@@ -1,0 +1,2553 @@
+//! Retirement, exact reset and checkout deletion across injected manager-loss windows.
+
+use super::super::{engine::Engine, model::*, storage};
+use assert_fs::TempDir;
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+struct Fixture {
+    _directory: TempDir,
+    root: PathBuf,
+    project: PathBuf,
+    engine: Option<Arc<Engine>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path().join("state");
+        let project = directory.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let engine = Some(Arc::new(Engine::open(&root).unwrap()));
+        Self {
+            _directory: directory,
+            root,
+            project,
+            engine,
+        }
+    }
+    fn engine(&self) -> &Arc<Engine> {
+        self.engine.as_ref().unwrap()
+    }
+    fn checkout(&self, name: &str) -> PathBuf {
+        let path = self.root.parent().unwrap().join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("sentinel"), "user changes").unwrap();
+        path
+    }
+    fn attach(&self, name: &str, checkout: &Path) -> String {
+        let (op, _) = self
+            .engine()
+            .reserve(name.into(), &self.project, checkout, &id().unwrap())
+            .unwrap();
+        self.engine()
+            .work(&op.id, &op.generation_id, false)
+            .unwrap();
+        op.workspace_id
+    }
+    fn data(&self, workspace: &str) -> PathBuf {
+        self.root.join("workspaces").join(workspace)
+    }
+    fn call(&self, action: Action) -> Result<Value> {
+        self.engine().dispatch(action)
+    }
+    /// Simulates manager loss: the old owner's threads end and a new manager opens the root.
+    fn restart(&mut self) {
+        let engine = self.engine.take().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Arc::strong_count(&engine) > 1 {
+            assert!(Instant::now() < deadline, "cleanup worker did not stop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(engine);
+        self.engine = Some(Arc::new(Engine::open(&self.root).unwrap()));
+    }
+    fn crash_at(&self, point: &str) {
+        *self.engine().crash.lock().unwrap() = Some(point.into());
+    }
+    fn wait_crash(&self, point: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.engine().crash.lock().unwrap().as_deref() != Some(&format!("hit:{point}")) {
+            assert!(
+                Instant::now() < deadline,
+                "crash point {point} was not reached"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn settle(&self, operation: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let value = self
+                .call(Action::Operation {
+                    operation: operation.into(),
+                })
+                .unwrap();
+            if !matches!(
+                value["operation"]["phase"].as_str(),
+                Some("accepted" | "effect_pending")
+            ) {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "cleanup did not settle: {value}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn reset(&self, workspace: &str, confirm: Option<&str>) -> Result<Value> {
+        self.call(Action::DataReset {
+            workspace: workspace.into(),
+            confirm: confirm.map(str::to_owned),
+            request_id: id().unwrap(),
+        })
+    }
+    fn recover(&self, operation: &Value) -> Result<Value> {
+        self.call(Action::Recover {
+            operation: operation["operation"]["id"].as_str().unwrap().into(),
+            generation: operation["operation"]["generation_id"]
+                .as_str()
+                .unwrap()
+                .into(),
+            settle_compose_creation: false,
+        })
+    }
+}
+
+fn populate(data: &Path, label: &str) {
+    for root in ["data", "config", "cache"] {
+        fs::write(data.join(root).join("value"), label).unwrap();
+    }
+    fs::create_dir_all(data.join("data/nested/deeper")).unwrap();
+    fs::write(data.join("data/nested/deeper/file"), label).unwrap();
+}
+
+#[test]
+fn removal_accepts_names_addresses_and_ids_and_identifies_retired_records() {
+    let f = Fixture::new();
+    for selector in ["trial", "project#trial"] {
+        let workspace = f.attach("trial", &f.checkout(selector));
+        let removed = f
+            .call(Action::Remove {
+                workspace: selector.into(),
+                delete_checkout: false,
+                discard_changes: false,
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap();
+        assert_eq!(removed["workspace"]["id"], workspace);
+        for retired_selector in ["trial", "project#trial", workspace.as_str()] {
+            let error = f
+                .call(Action::Remove {
+                    workspace: retired_selector.into(),
+                    delete_checkout: false,
+                    discard_changes: false,
+                    confirm: None,
+                    request_id: id().unwrap(),
+                })
+                .unwrap_err();
+            assert_eq!(error.code, "workspace_removed");
+            assert!(
+                error
+                    .message
+                    .contains(&format!("hub workspace remove -w {workspace} --forget"))
+            );
+        }
+        let forgotten = f
+            .call(Action::Forget {
+                workspace: selector.into(),
+            })
+            .unwrap();
+        assert_eq!(forgotten["workspace_id"], workspace);
+    }
+}
+
+#[test]
+fn forgetting_reused_names_requires_an_exact_id() {
+    let f = Fixture::new();
+    let first = f.attach("trial", &f.checkout("first"));
+    f.call(Action::Remove {
+        workspace: first.clone(),
+        delete_checkout: false,
+        discard_changes: false,
+        confirm: None,
+        request_id: id().unwrap(),
+    })
+    .unwrap();
+    let second = f.attach("trial", &f.checkout("second"));
+    for selector in ["trial", "project#trial"] {
+        assert_eq!(
+            f.call(Action::Forget {
+                workspace: selector.into()
+            })
+            .unwrap_err()
+            .code,
+            "workspace_selection"
+        );
+    }
+    // Ordinary removal still chooses the live registration over the retired one.
+    let removed = f
+        .call(Action::Remove {
+            workspace: "project#trial".into(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+    assert_eq!(removed["workspace"]["id"], second);
+    for selector in ["trial", "project#trial"] {
+        assert_eq!(
+            f.call(Action::Remove {
+                workspace: selector.into(),
+                delete_checkout: false,
+                discard_changes: false,
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap_err()
+            .code,
+            "workspace_selection"
+        );
+        assert_eq!(
+            f.call(Action::Forget {
+                workspace: selector.into()
+            })
+            .unwrap_err()
+            .code,
+            "workspace_selection"
+        );
+    }
+    f.call(Action::Forget { workspace: first }).unwrap();
+    assert_eq!(
+        f.call(Action::Status { workspace: second }).unwrap()["state"],
+        "removed"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One lifecycle verifies retirement, retry identity, name reuse and resource preservation across a manager restart"
+)]
+fn retirement_frees_name_and_checkout_while_keeping_every_resource() {
+    let mut f = Fixture::new();
+    let a_checkout = f.checkout("a");
+    let b_checkout = f.checkout("b");
+    let a = f.attach("acme", &a_checkout);
+    let b = f.attach("beta", &b_checkout);
+    populate(&f.data(&a), "a");
+    let request = id().unwrap();
+    let remove = |request: &str, delete_checkout: bool| Action::Remove {
+        discard_changes: false,
+        workspace: "acme".into(),
+        delete_checkout,
+        confirm: None,
+        request_id: request.into(),
+    };
+    let removed = f.call(remove(&request, false)).unwrap();
+    assert_eq!(removed["operation"]["phase"], "succeeded");
+    assert_eq!(removed["workspace"]["state"], "removed");
+    assert_eq!(removed["workspace"]["removal"]["checkout"], "retained");
+    // A retry returns the recorded operation; other arguments conflict.
+    assert_eq!(
+        f.call(remove(&request, false)).unwrap()["operation"]["id"],
+        request.as_str()
+    );
+    assert_eq!(
+        f.call(remove(&request, true)).unwrap_err().code,
+        "request_conflict"
+    );
+    assert_eq!(
+        f.call(Action::Status {
+            workspace: "acme".into()
+        })
+        .unwrap_err()
+        .code,
+        "workspace_selection"
+    );
+    let tombstone = f
+        .call(Action::Status {
+            workspace: a.clone(),
+        })
+        .unwrap();
+    assert_eq!(tombstone["state"], "removed");
+    assert_eq!(
+        f.call(Action::TargetInputs {
+            workspace: a.clone(),
+            targets: vec!["worker".into()],
+            config: None,
+        })
+        .unwrap_err()
+        .code,
+        "workspace_removed"
+    );
+    assert_eq!(
+        f.call(Action::Remove {
+            workspace: a.clone(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap_err()
+        .code,
+        "workspace_removed"
+    );
+    let listed = f.call(Action::List { removed: true }).unwrap();
+    let active = listed["workspaces"].as_array().unwrap();
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().any(|workspace| workspace["name"] == "main"));
+    assert_eq!(listed["tombstones"][0]["id"], a.as_str());
+    // Removed-workspace records are built only when asked for.
+    let live = f.call(Action::List { removed: false }).unwrap();
+    assert_eq!(live["workspaces"], listed["workspaces"]);
+    assert_eq!(live["tombstones"], serde_json::json!([]));
+    // The name and checkout are free; the old data keeps its own identity.
+    let again = f.attach("acme", &a_checkout);
+    assert_ne!(again, a);
+    assert_eq!(
+        fs::read_to_string(f.data(&a).join("data/value")).unwrap(),
+        "a"
+    );
+    assert_eq!(
+        fs::read_to_string(a_checkout.join("sentinel")).unwrap(),
+        "user changes"
+    );
+    f.restart();
+    assert_eq!(
+        f.call(Action::Status {
+            workspace: b.clone()
+        })
+        .unwrap()["state"],
+        "stopped"
+    );
+    assert_eq!(
+        f.call(Action::Status { workspace: a }).unwrap()["state"],
+        "removed"
+    );
+    assert_eq!(
+        f.call(Action::Remove {
+            workspace: "beta".into(),
+            delete_checkout: true,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap_err()
+        .code,
+        "checkout_borrowed"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn data_reset_deletes_only_the_confirmed_inventory() {
+    let f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    let b = f.attach("beta", &f.checkout("b"));
+    populate(&f.data(&a), "a");
+    populate(&f.data(&b), "b");
+    // A symlink is deleted as an entry; its target in workspace B is untouched.
+    std::os::unix::fs::symlink(
+        f.data(&b).join("data/value"),
+        f.data(&a).join("data/neighbor"),
+    )
+    .unwrap();
+    let identities: Vec<_> = ["data", "config", "cache"]
+        .iter()
+        .map(|root| storage::identity(&f.data(&a).join(root)).unwrap())
+        .collect();
+    let plan = f.reset("acme", None).unwrap();
+    assert_eq!(plan["confirmation_required"], true);
+    assert_eq!(plan["targets"]["data"]["entries"], 3);
+    assert_eq!(plan["targets"]["temporary"]["generations"], 0);
+    let digest = plan["digest"].as_str().unwrap().to_owned();
+    // The confirmed digest no longer matches once the inventory changes.
+    fs::write(f.data(&a).join("cache/late"), "late").unwrap();
+    assert_eq!(
+        f.reset("acme", Some(&digest)).unwrap_err().code,
+        "inventory_changed"
+    );
+    let plan = f.reset("acme", None).unwrap();
+    let operation = f
+        .reset("acme", Some(plan["digest"].as_str().unwrap()))
+        .unwrap();
+    let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+    assert_eq!(
+        done["operation"]["cleanup"]["results"]["cache"]["deleted"],
+        2
+    );
+    for (root, identity) in ["data", "config", "cache"].iter().zip(identities) {
+        let path = f.data(&a).join(root);
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        assert_eq!(storage::identity(&path).unwrap(), identity);
+    }
+    assert_eq!(
+        fs::read_to_string(f.data(&b).join("data/value")).unwrap(),
+        "b"
+    );
+    assert_eq!(
+        fs::read_to_string(f.data(&b).join("data/nested/deeper/file")).unwrap(),
+        "b"
+    );
+    // A retired workspace's retained data stays resettable by its exact ID only.
+    populate(&f.data(&a), "a");
+    f.call(Action::Remove {
+        workspace: "acme".into(),
+        delete_checkout: false,
+        discard_changes: false,
+        confirm: None,
+        request_id: id().unwrap(),
+    })
+    .unwrap();
+    assert_eq!(
+        f.reset("acme", None).unwrap_err().code,
+        "workspace_selection"
+    );
+    let plan = f.reset(&a, None).unwrap();
+    let operation = f.reset(&a, Some(plan["digest"].as_str().unwrap())).unwrap();
+    let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "succeeded");
+    assert_eq!(done["workspace"]["state"], "removed");
+    assert_eq!(fs::read_dir(f.data(&a).join("data")).unwrap().count(), 0);
+}
+
+#[test]
+fn interrupted_reset_resumes_only_through_explicit_recovery() {
+    for point in ["reset_before_effects", "reset_after_files"] {
+        let mut f = Fixture::new();
+        let a = f.attach("acme", &f.checkout("a"));
+        let b = f.attach("beta", &f.checkout("b"));
+        populate(&f.data(&a), "a");
+        populate(&f.data(&b), "b");
+        let plan = f.reset("acme", None).unwrap();
+        f.crash_at(point);
+        let operation = f
+            .reset("acme", Some(plan["digest"].as_str().unwrap()))
+            .unwrap();
+        f.wait_crash(point);
+        f.restart();
+        let id = operation["operation"]["id"].as_str().unwrap();
+        let listed = f.call(Action::Recovery).unwrap();
+        assert_eq!(listed["operations"][0]["id"], id);
+        let interrupted = f
+            .call(Action::Operation {
+                operation: id.into(),
+            })
+            .unwrap();
+        assert_eq!(interrupted["operation"]["phase"], "recovery_required");
+        // The unfinished cleanup holds the workspace against other removals.
+        assert_eq!(
+            f.call(Action::Remove {
+                workspace: "acme".into(),
+                delete_checkout: false,
+                discard_changes: false,
+                confirm: None,
+                request_id: crate::workspaces::model::id().unwrap(),
+            })
+            .unwrap_err()
+            .code,
+            "cleanup_pending"
+        );
+        let mut stale = operation.clone();
+        stale["operation"]["generation_id"] = crate::workspaces::model::id().unwrap().into();
+        assert_eq!(f.recover(&stale).unwrap_err().code, "stale_generation");
+        f.recover(&operation).unwrap();
+        let done = f.settle(id);
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        let data = &done["operation"]["cleanup"]["results"]["data"];
+        if point == "reset_after_files" {
+            assert_eq!(data["deleted"], 0);
+            assert_eq!(data["absent"], 2);
+        } else {
+            assert_eq!(data["deleted"], 2);
+        }
+        assert_eq!(fs::read_dir(f.data(&a).join("data")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_to_string(f.data(&b).join("data/value")).unwrap(),
+            "b"
+        );
+    }
+}
+
+#[test]
+fn replaced_entries_and_cancellation_keep_partial_results_retryable() {
+    let mut f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    populate(&f.data(&a), "a");
+    let plan = f.reset("acme", None).unwrap();
+    f.crash_at("reset_before_effects");
+    let operation = f
+        .reset("acme", Some(plan["digest"].as_str().unwrap()))
+        .unwrap();
+    f.wait_crash("reset_before_effects");
+    f.restart();
+    // An inventoried file replaced after confirmation is not the confirmed entry.
+    let value = f.data(&a).join("config/value");
+    fs::remove_file(&value).unwrap();
+    fs::write(&value, "replacement").unwrap();
+    f.recover(&operation).unwrap();
+    let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "failed");
+    assert_eq!(done["operation"]["detail"], "reset_partial");
+    assert_eq!(
+        done["operation"]["cleanup"]["results"]["config"]["failed"][0],
+        "path_replaced"
+    );
+    assert_eq!(fs::read_to_string(&value).unwrap(), "replacement");
+    assert_eq!(fs::read_dir(f.data(&a).join("data")).unwrap().count(), 0);
+    // Cancellation before effects deletes nothing and is reported as such.
+    let plan = f.reset("acme", None).unwrap();
+    f.crash_at("reset_before_effects");
+    let operation = f
+        .reset("acme", Some(plan["digest"].as_str().unwrap()))
+        .unwrap();
+    f.wait_crash("reset_before_effects");
+    f.restart();
+    f.call(Action::cancel(
+        operation["operation"]["id"].as_str().unwrap(),
+        operation["operation"]["generation_id"]
+            .as_str()
+            .map(str::to_owned),
+    ))
+    .unwrap();
+    f.recover(&operation).unwrap();
+    let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "cancelled");
+    assert_eq!(fs::read_to_string(&value).unwrap(), "replacement");
+    // A fresh plan retries what remains.
+    let plan = f.reset("acme", None).unwrap();
+    assert_eq!(plan["targets"]["config"]["entries"], 1);
+    let operation = f
+        .reset("acme", Some(plan["digest"].as_str().unwrap()))
+        .unwrap();
+    let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "succeeded");
+    assert!(!value.exists());
+}
+
+mod git {
+    use super::*;
+    use crate::checkout::git::tests::{Fixture as Repository, git};
+
+    #[test]
+    fn forgetting_deleted_history_preserves_a_reused_checkout_path() {
+        for selected in [false, true] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            let old = create(&f, &repository, "alpha");
+            let preview = remove(&f, None).unwrap();
+            let started = remove(&f, preview["digest"].as_str()).unwrap();
+            let done = f.settle(started["operation"]["id"].as_str().unwrap());
+            assert_eq!(done["workspace"]["removal"]["checkout"], "deleted");
+            let path = repository.path("alpha");
+            let (replacement, _) = f
+                .engine()
+                .reserve_git(
+                    "alpha".into(),
+                    &repository.source,
+                    &path,
+                    "alpha",
+                    false,
+                    None,
+                    &id().unwrap(),
+                )
+                .unwrap();
+            f.engine()
+                .work(&replacement.id, &replacement.generation_id, false)
+                .unwrap();
+            fs::write(path.join("draft"), "replacement work").unwrap();
+            if selected {
+                let selection = CleanupSelection {
+                    history: true,
+                    ..Default::default()
+                };
+                let preview = clean(&f, &old, selection.clone(), None).unwrap();
+                let started = clean(&f, &old, selection, preview["digest"].as_str()).unwrap();
+                let done = f.settle(started["operation"]["id"].as_str().unwrap());
+                assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+            }
+            assert_eq!(
+                f.call(Action::Forget {
+                    workspace: old.clone()
+                })
+                .unwrap()["forgotten"],
+                true
+            );
+            let state = storage::Store::snapshot(&f.root).unwrap();
+            assert!(!state.workspaces.contains_key(&old));
+            assert!(state.workspaces.contains_key(&replacement.workspace_id));
+            assert_eq!(
+                fs::read_to_string(path.join("draft")).unwrap(),
+                "replacement work"
+            );
+            assert_eq!(git(&path, &["rev-parse", "HEAD"]), repository.commit);
+        }
+    }
+
+    #[test]
+    fn forgetting_history_recognizes_external_git_worktree_removal() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        f.call(Action::Remove {
+            workspace: workspace.clone(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+        git(
+            &repository.source,
+            &[
+                "worktree",
+                "remove",
+                repository.path("alpha").to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            f.call(Action::Forget {
+                workspace: workspace.clone()
+            })
+            .unwrap()["forgotten"],
+            true
+        );
+        assert!(
+            !storage::Store::snapshot(&f.root)
+                .unwrap()
+                .workspaces
+                .contains_key(&workspace)
+        );
+        assert_eq!(
+            git(&repository.source, &["rev-parse", "alpha"]),
+            repository.commit
+        );
+    }
+
+    #[test]
+    fn discard_refuses_a_nested_repository_added_after_preview() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let root = repository.path("alpha");
+        fs::write(root.join("tracked"), "uncommitted\n").unwrap();
+        let remove = |confirm: Option<&str>| {
+            f.call(Action::Remove {
+                workspace: workspace.clone(),
+                delete_checkout: true,
+                discard_changes: true,
+                confirm: confirm.map(str::to_owned),
+                request_id: id().unwrap(),
+            })
+        };
+        let plan = remove(None).unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        git(&nested, &["init", "-b", "main"]);
+        fs::write(nested.join("draft"), "unconfirmed work\n").unwrap();
+        assert_eq!(
+            remove(plan["digest"].as_str()).unwrap_err().code,
+            "checkout_inventory_type"
+        );
+        assert_eq!(remove(None).unwrap_err().code, "checkout_inventory_type");
+        assert_eq!(
+            fs::read_to_string(nested.join("draft")).unwrap(),
+            "unconfirmed work\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("tracked")).unwrap(),
+            "uncommitted\n"
+        );
+    }
+
+    #[test]
+    fn discard_requires_exact_confirmation_and_preserves_neighbors() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        create(&f, &repository, "beta");
+        let root = repository.path("alpha");
+        fs::write(root.join("tracked"), "staged\n").unwrap();
+        git(&root, &["add", "tracked"]);
+        fs::write(root.join("tracked"), "working\n").unwrap();
+        fs::write(root.join("new draft.txt"), "draft\n").unwrap();
+        let remove = |discard_changes, confirm: Option<&str>, request_id| {
+            f.call(Action::Remove {
+                workspace: workspace.clone(),
+                delete_checkout: true,
+                discard_changes,
+                confirm: confirm.map(str::to_owned),
+                request_id,
+            })
+        };
+        assert_eq!(
+            remove(false, None, id().unwrap()).unwrap_err().code,
+            "checkout_dirty"
+        );
+        let plan = remove(true, None, id().unwrap()).unwrap();
+        assert_eq!(plan["targets"]["checkout"]["discard_changes"], true);
+        assert_eq!(plan["targets"]["checkout"]["changes"]["count"], 2);
+        assert!(root.exists());
+        let digest = plan["digest"].as_str().unwrap();
+        fs::write(root.join("new draft.txt"), "edited draft\n").unwrap();
+        assert_eq!(
+            remove(true, Some(digest), id().unwrap()).unwrap_err().code,
+            "inventory_changed"
+        );
+        fs::write(root.join("new draft.txt"), "draft\n").unwrap();
+        git(&root, &["add", "tracked"]);
+        assert_eq!(
+            remove(true, Some(digest), id().unwrap()).unwrap_err().code,
+            "inventory_changed"
+        );
+        let plan = remove(true, None, id().unwrap()).unwrap();
+        let request = id().unwrap();
+        let operation = remove(true, plan["digest"].as_str(), request.clone()).unwrap();
+        let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_eq!(
+            remove(false, plan["digest"].as_str(), request)
+                .unwrap_err()
+                .code,
+            "request_conflict"
+        );
+        assert!(!root.exists());
+        assert!(repository.path("beta").join("tracked").exists());
+        assert_eq!(
+            fs::read_to_string(repository.source.join("tracked")).unwrap(),
+            "committed\n"
+        );
+        assert_ne!(
+            git(&repository.source, &["rev-parse", "refs/heads/alpha"]),
+            ""
+        );
+    }
+
+    #[test]
+    fn discard_selected_cleanup_recovers_without_widening_consent() {
+        for point in ["remove_before_checkout", "remove_after_checkout"] {
+            let mut f = Fixture::new();
+            let repository = Repository::new();
+            let workspace = create(&f, &repository, "alpha");
+            let selector = if point == "remove_after_checkout" {
+                let store = f.engine().store.lock().unwrap();
+                let address = store.state.address(&store.state.workspaces[&workspace]);
+                drop(store);
+                f.call(Action::Remove {
+                    workspace: workspace.clone(),
+                    delete_checkout: false,
+                    discard_changes: false,
+                    confirm: None,
+                    request_id: id().unwrap(),
+                })
+                .unwrap();
+                address
+            } else {
+                workspace.clone()
+            };
+            fs::write(
+                repository.path("alpha").join("draft"),
+                "keep until confirmed",
+            )
+            .unwrap();
+            let selection = CleanupSelection {
+                discard_changes: true,
+                worktree: true,
+                ..Default::default()
+            };
+            let plan = clean(&f, &selector, selection.clone(), None).unwrap();
+            f.crash_at(point);
+            let operation = clean(&f, &selector, selection, plan["digest"].as_str()).unwrap();
+            f.wait_crash(point);
+            f.restart();
+            f.recover(&operation).unwrap();
+            let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+            assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+            assert_eq!(done["operation"]["cleanup"]["discard_changes"], true);
+            assert!(!repository.path("alpha").exists());
+        }
+    }
+
+    #[test]
+    fn discard_abandons_only_a_receipted_preparation_directory() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let destination = repository.path("alpha");
+        let (op, _) = f
+            .engine()
+            .reserve_git(
+                "alpha".into(),
+                &repository.source,
+                &destination,
+                "alpha",
+                true,
+                None,
+                &id().unwrap(),
+            )
+            .unwrap();
+        fs::create_dir(&destination).unwrap();
+        let mut store = f.engine().store.lock().unwrap();
+        let mut state = store.state.clone();
+        state.operations.get_mut(&op.id).unwrap().phase = Phase::RecoveryRequired;
+        let workspace = state.workspaces.get_mut(&op.workspace_id).unwrap();
+        workspace.state = RuntimeState::RecoveryRequired;
+        let directory = storage::binding(&destination).unwrap();
+        workspace.checkout = directory.clone();
+        workspace.git_directory = Some(directory);
+        store.commit(state).unwrap();
+        drop(store);
+        fs::write(destination.join("draft"), "abandoned work").unwrap();
+        let remove = |discard_changes, confirm: Option<&str>| {
+            f.call(Action::Remove {
+                workspace: op.workspace_id.clone(),
+                delete_checkout: true,
+                discard_changes,
+                confirm: confirm.map(str::to_owned),
+                request_id: id().unwrap(),
+            })
+        };
+        assert_eq!(remove(false, None).unwrap_err().code, "checkout_dirty");
+        let preview = remove(true, None).unwrap();
+        assert_eq!(preview["targets"]["checkout"]["discard_changes"], true);
+        let operation = remove(true, preview["digest"].as_str()).unwrap();
+        let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(!destination.exists());
+        assert!(repository.source.join("tracked").exists());
+    }
+
+    fn create(f: &Fixture, repository: &Repository, name: &str) -> String {
+        let (op, _) = f
+            .engine()
+            .reserve_git(
+                name.into(),
+                &repository.source,
+                &repository.path(name),
+                name,
+                true,
+                None,
+                &id().unwrap(),
+            )
+            .unwrap();
+        f.engine().work(&op.id, &op.generation_id, false).unwrap();
+        op.workspace_id
+    }
+
+    fn clean(
+        f: &Fixture,
+        workspace: &str,
+        selection: CleanupSelection,
+        confirm: Option<&str>,
+    ) -> Result<Value> {
+        f.call(Action::Cleanup {
+            workspace: workspace.into(),
+            selection,
+            confirm: confirm.map(str::to_owned),
+            request_id: id().unwrap(),
+        })
+    }
+
+    fn all() -> CleanupSelection {
+        CleanupSelection {
+            discard_changes: false,
+            worktree: true,
+            branches: true,
+            data: true,
+            history: true,
+        }
+    }
+
+    #[test]
+    fn missing_git_checkout_cleanup_removes_only_its_stale_registration() {
+        for externally_deregistered in [false, true] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            let workspace = create(&f, &repository, "alpha");
+            create(&f, &repository, "beta");
+            let receipt = f.engine().store.lock().unwrap().state.workspaces[&workspace]
+                .git_receipt
+                .clone()
+                .unwrap();
+            fs::remove_dir_all(repository.path("alpha")).unwrap();
+            if externally_deregistered {
+                git(
+                    &repository.source,
+                    &[
+                        "worktree",
+                        "remove",
+                        "--force",
+                        repository.path("alpha").to_str().unwrap(),
+                    ],
+                );
+            }
+            let plan = remove(&f, None).unwrap();
+            assert_eq!(plan["targets"]["checkout"]["present"], false);
+            assert_eq!(
+                receipt.administration.path.exists(),
+                !externally_deregistered
+            );
+            let admitted = remove(&f, plan["digest"].as_str()).unwrap();
+            let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+            assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+            assert_eq!(done["workspace"]["removal"]["checkout"], "deleted");
+            assert!(!receipt.administration.path.exists());
+            assert!(repository.path("beta").join("tracked").exists());
+            assert_ne!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+        }
+    }
+
+    #[test]
+    fn a_moved_git_checkout_with_a_detached_commit_keeps_its_registration() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let receipt = f.engine().store.lock().unwrap().state.workspaces[&workspace]
+            .git_receipt
+            .clone()
+            .unwrap();
+        let checkout = repository.path("alpha");
+        git(&checkout, &["checkout", "--detach"]);
+        git(&checkout, &["commit", "--allow-empty", "-m", "only here"]);
+        let stranded = git(&checkout, &["rev-parse", "HEAD"]);
+        // Looks deleted to Hub, like a folder on an unmounted volume.
+        fs::rename(&checkout, checkout.with_file_name("moved")).unwrap();
+        assert_eq!(remove(&f, None).unwrap_err().code, "head_unreachable");
+        assert!(receipt.administration.path.exists());
+        assert_eq!(
+            git(&repository.source, &["cat-file", "-t", &stranded]),
+            "commit"
+        );
+    }
+
+    #[test]
+    fn missing_git_checkout_preview_never_authorizes_a_replacement_folder() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        create(&f, &repository, "alpha");
+        fs::remove_dir_all(repository.path("alpha")).unwrap();
+        let plan = remove(&f, None).unwrap();
+        fs::create_dir(repository.path("alpha")).unwrap();
+        fs::write(repository.path("alpha").join("replacement"), "preserve").unwrap();
+        assert!(remove(&f, plan["digest"].as_str()).is_err());
+        assert_eq!(
+            fs::read_to_string(repository.path("alpha").join("replacement")).unwrap(),
+            "preserve"
+        );
+    }
+
+    #[test]
+    fn selected_cleanup_binds_confirmation_and_retry_identity_to_the_selection() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        fs::write(f.data(&workspace).join("data/new"), "new data").unwrap();
+        assert_eq!(
+            clean(&f, &workspace, all(), plan["digest"].as_str())
+                .unwrap_err()
+                .code,
+            "inventory_changed"
+        );
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        let selection = CleanupSelection {
+            worktree: true,
+            ..CleanupSelection::default()
+        };
+        assert_eq!(
+            clean(&f, &workspace, selection, plan["digest"].as_str())
+                .unwrap_err()
+                .code,
+            "inventory_changed"
+        );
+        let request = id().unwrap();
+        let action = Action::Cleanup {
+            workspace: workspace.clone(),
+            selection: all(),
+            confirm: plan["digest"].as_str().map(str::to_owned),
+            request_id: request.clone(),
+        };
+        f.call(action.clone()).unwrap();
+        f.settle(&request);
+        assert_eq!(f.call(action).unwrap()["operation"]["id"], request);
+        let changed = Action::Cleanup {
+            workspace,
+            selection: CleanupSelection {
+                data: true,
+                ..CleanupSelection::default()
+            },
+            confirm: plan["digest"].as_str().map(str::to_owned),
+            request_id: request,
+        };
+        assert_eq!(f.call(changed).unwrap_err().code, "request_conflict");
+    }
+
+    #[test]
+    fn selected_cleanup_all_keeps_borrowed_directories() {
+        let f = Fixture::new();
+        let checkout = f.checkout("borrowed");
+        let workspace = f.attach("borrowed", &checkout);
+        populate(&f.data(&workspace), "owned");
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(plan["targets"]["checkout"].is_null());
+        assert_eq!(plan["targets"]["branches"], serde_json::json!([]));
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        f.call(Action::Forget { workspace }).unwrap();
+        assert_eq!(
+            fs::read_to_string(checkout.join("sentinel")).unwrap(),
+            "user changes"
+        );
+    }
+
+    #[test]
+    fn selected_cleanup_can_reset_old_data_after_the_checkout_is_reattached() {
+        let f = Fixture::new();
+        let checkout = f.checkout("borrowed");
+        let workspace = f.attach("old", &checkout);
+        populate(&f.data(&workspace), "old data");
+        f.call(Action::Remove {
+            workspace: workspace.clone(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+        let next = f.attach("next", &checkout);
+        let selection = CleanupSelection {
+            data: true,
+            history: true,
+            ..CleanupSelection::default()
+        };
+        let plan = clean(&f, &workspace, selection.clone(), None).unwrap();
+        let admitted = clean(&f, &workspace, selection, plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        f.call(Action::Forget { workspace }).unwrap();
+        assert_eq!(
+            fs::read_to_string(checkout.join("sentinel")).unwrap(),
+            "user changes"
+        );
+        assert_eq!(
+            f.call(Action::Status { workspace: next }).unwrap()["state"],
+            "stopped"
+        );
+    }
+
+    #[test]
+    fn selected_cleanup_previews_then_deletes_worktree_branches_and_data() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        populate(&f.data(&workspace), "owned");
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(repository.path("alpha").exists());
+        assert!(f.data(&workspace).join("data/value").exists());
+        assert_eq!(plan["targets"]["branches"][0]["branch"], "alpha");
+        assert_eq!(plan["targets"]["history"]["delete"], true);
+        assert_eq!(
+            clean(&f, &workspace, all(), Some("wrong"))
+                .unwrap_err()
+                .code,
+            "inventory_changed"
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        assert_eq!(done["workspace"]["removal"]["checkout"], "deleted");
+        assert!(!repository.path("alpha").exists());
+        assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+        assert!(!f.data(&workspace).join("data/value").exists());
+        f.call(Action::Forget { workspace }).unwrap();
+        assert_eq!(
+            fs::read_to_string(repository.source.join("tracked")).unwrap(),
+            "committed\n"
+        );
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_unselected_resources_and_cleans_retired_workspaces_later() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        populate(&f.data(&workspace), "owned");
+        let worktree = CleanupSelection {
+            worktree: true,
+            ..CleanupSelection::default()
+        };
+        let plan = clean(&f, &workspace, worktree.clone(), None).unwrap();
+        let admitted = clean(&f, &workspace, worktree, plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(
+            done["workspace"]["removal"]["checkout"], "deleted",
+            "{done}"
+        );
+        assert_eq!(
+            git(&repository.source, &["branch", "--list", "alpha"]),
+            "  alpha"
+        );
+        assert!(f.data(&workspace).join("data/value").exists());
+        let later = CleanupSelection {
+            branches: true,
+            data: true,
+            ..CleanupSelection::default()
+        };
+        let plan = clean(&f, &workspace, later.clone(), None).unwrap();
+        let admitted = clean(&f, &workspace, later, plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_eq!(done["workspace"]["removal"]["checkout"], "deleted");
+        assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+        assert!(!f.data(&workspace).join("data/value").exists());
+    }
+
+    #[test]
+    fn selected_cleanup_preserves_unmerged_branches_and_dirty_worktrees() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::write(checkout.join("draft"), "valuable").unwrap();
+        assert_eq!(
+            clean(&f, &workspace, all(), None).unwrap_err().code,
+            "checkout_dirty"
+        );
+        assert!(checkout.join("draft").exists());
+        git(&checkout, &["add", "draft"]);
+        git(&checkout, &["commit", "-m", "workspace work"]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"]
+                .as_str()
+                .unwrap()
+                .contains("branch_unmerged")
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        // Keeping an unmerged branch is the plan, not a partial removal.
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        let branch = &done["operation"]["cleanup"]["results"]["branch/0"];
+        assert!(
+            branch["kept"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("branch_unmerged")),
+            "{done}"
+        );
+        assert!(branch.get("failed").is_none(), "{done}");
+        assert!(!checkout.exists());
+        assert_ne!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+        assert_eq!(
+            git(&repository.source, &["show", "alpha:draft"]),
+            "valuable"
+        );
+        assert_eq!(done["workspace"]["removal"]["checkout"], "deleted");
+    }
+
+    #[test]
+    fn selected_cleanup_deletes_an_unmerged_branch_a_remote_tracking_branch_holds() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::write(checkout.join("feature"), "pushed").unwrap();
+        git(&checkout, &["add", "feature"]);
+        git(&checkout, &["commit", "-m", "workspace work"]);
+        git(
+            &repository.source,
+            &["update-ref", "refs/remotes/origin/alpha", "alpha"],
+        );
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"].is_null(),
+            "{plan}"
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+        assert_eq!(
+            git(&repository.source, &["show", "origin/alpha:feature"]),
+            "pushed",
+            "the remote-tracking branch is never deleted"
+        );
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_a_merged_branch_the_user_already_had() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        git(&repository.source, &["branch", "release"]);
+        let (op, _) = f
+            .engine()
+            .reserve_git(
+                "acme".into(),
+                &repository.source,
+                &repository.path("acme"),
+                "release",
+                false,
+                None,
+                &id().unwrap(),
+            )
+            .unwrap();
+        f.engine().work(&op.id, &op.generation_id, false).unwrap();
+        let plan = clean(&f, &op.workspace_id, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("branch_preexisting"),
+            "{plan}"
+        );
+        let admitted = clean(&f, &op.workspace_id, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_ne!(done["operation"]["detail"], "cleanup_partial", "{done}");
+        assert!(!repository.path("acme").exists());
+        assert_ne!(
+            git(&repository.source, &["branch", "--list", "release"]),
+            ""
+        );
+    }
+
+    /// Commits `feature` on the workspace branch and squash-merges it into the source.
+    fn squash_merged(f: &Fixture, repository: &Repository) -> String {
+        let workspace = create(f, repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::write(checkout.join("feature"), "first").unwrap();
+        git(&checkout, &["add", "feature"]);
+        git(&checkout, &["commit", "-m", "workspace work"]);
+        git(&repository.source, &["merge", "--squash", "alpha"]);
+        git(&repository.source, &["commit", "-m", "squashed work"]);
+        workspace
+    }
+
+    #[test]
+    fn selected_cleanup_deletes_a_squash_merged_branch() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = squash_merged(&f, &repository);
+        assert_eq!(
+            git(
+                &repository.source,
+                &["branch", "--merged", "HEAD", "--list", "alpha"]
+            ),
+            "",
+            "ancestry alone must not see the squash merge"
+        );
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"].is_null(),
+            "{plan}"
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+    }
+
+    #[test]
+    fn selected_cleanup_keeps_a_squash_merged_branch_the_target_changed_again() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = squash_merged(&f, &repository);
+        fs::write(repository.source.join("feature"), "revised").unwrap();
+        git(&repository.source, &["commit", "-am", "later change"]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("branch_unmerged")),
+            "{plan}"
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_ne!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+    }
+
+    #[test]
+    fn a_cleanup_preview_writes_no_objects_into_the_repository() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::write(checkout.join("feature"), "workspace").unwrap();
+        git(&checkout, &["add", "feature"]);
+        git(&checkout, &["commit", "-m", "workspace work"]);
+        // A different source change makes the trial merge's tree new.
+        fs::write(repository.source.join("other"), "source").unwrap();
+        git(&repository.source, &["add", "other"]);
+        git(&repository.source, &["commit", "-m", "source work"]);
+        let objects = git(&repository.source, &["count-objects", "-v"]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        assert!(
+            plan["targets"]["branches"][0]["retained_reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("branch_unmerged")),
+            "{plan}"
+        );
+        assert_eq!(
+            git(&repository.source, &["count-objects", "-v"]),
+            objects,
+            "the preview's trial merge writes nothing into the repository"
+        );
+    }
+
+    #[test]
+    fn selected_cleanup_reports_and_keeps_a_renamed_branch() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        git(&checkout, &["branch", "-m", "alpha", "ticket-7"]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        let branch = &plan["targets"]["branches"][0];
+        assert_eq!(branch["branch"], "ticket-7", "{plan}");
+        assert!(
+            branch["retained_reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("branch_renamed")),
+            "{plan}"
+        );
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        assert!(
+            done["operation"]["cleanup"]["results"]["branch/0"]["kept"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("branch_renamed")),
+            "{done}"
+        );
+        assert!(!checkout.exists());
+        assert_ne!(
+            git(&repository.source, &["branch", "--list", "ticket-7"]),
+            ""
+        );
+    }
+
+    #[test]
+    fn selected_cleanup_never_reports_a_branch_the_user_switched_to_as_renamed() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        git(&repository.source, &["branch", "develop"]);
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        git(&checkout, &["switch", "develop"]);
+        git(&checkout, &["branch", "-D", "alpha"]);
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        let branch = &plan["targets"]["branches"][0];
+        assert_eq!(branch["branch"], "alpha", "{plan}");
+        assert!(branch["retained_reason"].is_null(), "{plan}");
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_ne!(
+            git(&repository.source, &["branch", "--list", "develop"]),
+            ""
+        );
+    }
+
+    #[test]
+    fn branch_planning_ignores_a_checkout_folder_that_is_no_longer_a_worktree() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let checkout = repository.path("alpha");
+        fs::remove_file(checkout.join(".git")).unwrap();
+        git(
+            &repository.source,
+            &["update-ref", "-d", "refs/heads/alpha"],
+        );
+        let branches = CleanupSelection {
+            branches: true,
+            ..CleanupSelection::default()
+        };
+        let plan = clean(&f, &workspace, branches, None).unwrap();
+        let branch = &plan["targets"]["branches"][0];
+        assert_eq!(branch["branch"], "alpha", "{plan}");
+        assert!(branch["retained_reason"].is_null(), "{plan}");
+    }
+
+    #[test]
+    fn selected_cleanup_recovery_resumes_after_worktree_deletion_and_keeps_moved_branches() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        populate(&f.data(&workspace), "owned");
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        f.crash_at("cleanup_after_checkout");
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        f.wait_crash("cleanup_after_checkout");
+        assert!(!repository.path("alpha").exists());
+        git(
+            &repository.source,
+            &["commit", "--allow-empty", "-m", "new source commit"],
+        );
+        git(&repository.source, &["branch", "-f", "alpha", "HEAD"]);
+        f.restart();
+        f.recover(&admitted).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["detail"], "cleanup_partial", "{done}");
+        assert!(
+            done["operation"]["cleanup"]["results"]["branch/0"]["failed"][0]
+                .as_str()
+                .unwrap()
+                .contains("branch_changed")
+        );
+        assert!(!f.data(&workspace).join("data/value").exists());
+        assert_ne!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+    }
+
+    #[test]
+    fn other_options_never_join_an_interrupted_removal() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        populate(&f.data(&workspace), "owned");
+        let keep_data = CleanupSelection {
+            data: false,
+            history: false,
+            ..all()
+        };
+        let plan = clean(&f, &workspace, keep_data.clone(), None).unwrap();
+        let digest = plan["digest"].as_str().unwrap().to_owned();
+        f.crash_at("cleanup_after_checkout");
+        let admitted = clean(&f, &workspace, keep_data.clone(), Some(&digest)).unwrap();
+        f.wait_crash("cleanup_after_checkout");
+        f.restart();
+        let keep_branches = CleanupSelection {
+            branches: false,
+            history: false,
+            ..all()
+        };
+        // Neither a preview nor the saved digest applies the old selection to
+        // a request that chose differently; the refusal says how to resume it.
+        for confirm in [None, Some(digest.as_str())] {
+            let refused = clean(&f, &workspace, keep_branches.clone(), confirm).unwrap_err();
+            assert_eq!(refused.code, "cleanup_pending");
+            assert!(
+                refused
+                    .message
+                    .contains(admitted["operation"]["id"].as_str().unwrap()),
+                "{}",
+                refused.message
+            );
+            assert!(
+                refused
+                    .message
+                    .contains(&format!("hub workspace remove -w {workspace} --keep data")),
+                "{}",
+                refused.message
+            );
+        }
+        assert!(f.data(&workspace).join("data/value").exists());
+        // Repeating the original options continues the same removal.
+        let joined = clean(&f, &workspace, keep_data, Some(&digest)).unwrap();
+        assert_eq!(joined["operation"]["id"], admitted["operation"]["id"]);
+        let done = f.settle(joined["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(f.data(&workspace).join("data/value").exists());
+    }
+
+    #[test]
+    fn forgetting_never_joins_an_interrupted_removal_that_keeps_the_record() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let keep_record = CleanupSelection {
+            history: false,
+            ..all()
+        };
+        let plan = clean(&f, &workspace, keep_record.clone(), None).unwrap();
+        let digest = plan["digest"].as_str().unwrap().to_owned();
+        f.crash_at("cleanup_after_checkout");
+        let admitted = clean(&f, &workspace, keep_record.clone(), Some(&digest)).unwrap();
+        f.wait_crash("cleanup_after_checkout");
+        f.restart();
+        // The interrupted review kept the record, so a forget request can
+        // neither preview nor confirm it.
+        for confirm in [None, Some(digest.as_str())] {
+            assert_eq!(
+                clean(&f, &workspace, all(), confirm).unwrap_err().code,
+                "cleanup_pending"
+            );
+        }
+        // The same selection still joins and finishes it, keeping the record.
+        let preview = clean(&f, &workspace, keep_record.clone(), None).unwrap();
+        assert_eq!(preview["pending_operation"], admitted["operation"]["id"]);
+        let joined = clean(&f, &workspace, keep_record, Some(&digest)).unwrap();
+        assert_eq!(joined["operation"]["id"], admitted["operation"]["id"]);
+        let done = f.settle(joined["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        // Forgetting afterwards is its own reviewed removal.
+        let forget = clean(&f, &workspace, all(), None).unwrap();
+        assert!(forget.get("pending_operation").is_none(), "{forget}");
+        assert_ne!(forget["digest"], digest.as_str());
+    }
+
+    #[test]
+    fn selected_cleanup_cancellation_reconciles_deletion_before_its_checkpoint() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        populate(&f.data(&workspace), "owned");
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        f.crash_at("remove_after_checkout");
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        f.wait_crash("remove_after_checkout");
+        f.call(Action::cancel(
+            admitted["operation"]["id"].as_str().unwrap(),
+            admitted["operation"]["generation_id"]
+                .as_str()
+                .map(str::to_owned),
+        ))
+        .unwrap();
+        f.restart();
+        f.recover(&admitted).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["detail"], "cleanup_cancelled", "{done}");
+        assert_eq!(done["workspace"]["removal"]["checkout"], "deleted");
+        assert!(f.data(&workspace).join("data/value").exists());
+        assert_ne!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+    }
+
+    #[test]
+    fn selected_cleanup_cancelled_before_any_effect_does_not_retire_the_workspace() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        git(&repository.path("alpha"), &["checkout", "--detach"]);
+        populate(&f.data(&workspace), "owned");
+        let selection = CleanupSelection {
+            discard_changes: false,
+            worktree: false,
+            branches: true,
+            data: true,
+            history: false,
+        };
+        let plan = clean(&f, &workspace, selection.clone(), None).unwrap();
+        f.crash_at("reset_before_effects");
+        let admitted = clean(&f, &workspace, selection, plan["digest"].as_str()).unwrap();
+        f.wait_crash("reset_before_effects");
+        f.call(Action::cancel(
+            admitted["operation"]["id"].as_str().unwrap(),
+            admitted["operation"]["generation_id"]
+                .as_str()
+                .map(str::to_owned),
+        ))
+        .unwrap();
+        f.restart();
+        f.recover(&admitted).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "cancelled", "{done}");
+        assert!(done["workspace"]["removal"].is_null(), "{done}");
+        assert!(f.data(&workspace).join("data/value").exists());
+        assert_ne!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+    }
+
+    #[test]
+    fn selected_cleanup_recovers_after_data_effects_without_forgetting_ownership() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        populate(&f.data(&workspace), "owned");
+        let plan = clean(&f, &workspace, all(), None).unwrap();
+        f.crash_at("reset_after_files");
+        let admitted = clean(&f, &workspace, all(), plan["digest"].as_str()).unwrap();
+        f.wait_crash("reset_after_files");
+        f.restart();
+        assert!(!repository.path("alpha").exists());
+        assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+        f.recover(&admitted).unwrap();
+        let done = f.settle(admitted["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(done["operation"]["detail"].is_null(), "{done}");
+        f.call(Action::Forget { workspace }).unwrap();
+    }
+
+    fn remove(f: &Fixture, confirm: Option<&str>) -> Result<Value> {
+        f.call(Action::Remove {
+            workspace: "alpha".into(),
+            delete_checkout: true,
+            discard_changes: false,
+            confirm: confirm.map(str::to_owned),
+            request_id: id().unwrap(),
+        })
+    }
+
+    #[test]
+    fn retired_managed_checkout_remains_deletable_and_cannot_be_forgotten_first() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        create(&f, &repository, "beta");
+        f.call(Action::Remove {
+            workspace: workspace.clone(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+        assert_eq!(
+            f.call(Action::Forget {
+                workspace: workspace.clone()
+            })
+            .unwrap_err()
+            .code,
+            "checkout_retained"
+        );
+        let plan = f
+            .call(Action::Remove {
+                workspace: workspace.clone(),
+                delete_checkout: true,
+                discard_changes: false,
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap();
+        assert!(repository.path("alpha").exists());
+        f.crash_at("remove_before_checkout");
+        let operation = f
+            .call(Action::Remove {
+                workspace: workspace.clone(),
+                delete_checkout: true,
+                discard_changes: false,
+                confirm: Some(plan["digest"].as_str().unwrap().into()),
+                request_id: id().unwrap(),
+            })
+            .unwrap();
+        f.wait_crash("remove_before_checkout");
+        assert_eq!(
+            f.engine()
+                .reserve(
+                    "replacement".into(),
+                    &f.project,
+                    &repository.path("alpha"),
+                    &id().unwrap()
+                )
+                .unwrap_err()
+                .code,
+            "cleanup_pending"
+        );
+        f.restart();
+        f.recover(&operation).unwrap();
+        let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(!repository.path("alpha").exists());
+        assert!(repository.path("beta").join("tracked").exists());
+        assert_eq!(
+            git(&repository.source, &["rev-parse", "alpha"]),
+            repository.commit
+        );
+        f.call(Action::Forget { workspace }).unwrap();
+    }
+
+    #[test]
+    fn repeating_an_interrupted_removal_continues_it() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let plan = remove(&f, None).unwrap();
+        let digest = plan["digest"].as_str().unwrap().to_owned();
+        f.crash_at("remove_before_checkout");
+        let first = remove(&f, Some(&digest)).unwrap();
+        f.wait_crash("remove_before_checkout");
+        f.restart();
+        // The repeated preview shows the confirmed removal instead of refusing.
+        let preview = remove(&f, None).unwrap();
+        assert_eq!(preview["digest"], digest.as_str(), "{preview}");
+        assert_eq!(preview["pending_operation"], first["operation"]["id"]);
+        // A stale digest asks for a fresh review.
+        assert_eq!(
+            remove(&f, Some(&"0".repeat(64))).unwrap_err().code,
+            "inventory_changed"
+        );
+        // Confirming it again takes over and finishes the same operation.
+        let joined = remove(&f, Some(&digest)).unwrap();
+        assert_eq!(joined["operation"]["id"], first["operation"]["id"]);
+        let done = f.settle(joined["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(!repository.path("alpha").exists());
+        // Once removed, a repeat by its ID reports that removal.
+        let again = f
+            .call(Action::Remove {
+                workspace,
+                delete_checkout: true,
+                discard_changes: false,
+                confirm: Some(digest),
+                request_id: id().unwrap(),
+            })
+            .unwrap();
+        assert_eq!(again["operation"]["id"], first["operation"]["id"]);
+    }
+
+    #[test]
+    fn retired_checkout_cleanup_cannot_delete_a_new_live_attachment() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        f.call(Action::Remove {
+            workspace: workspace.clone(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+        let (attachment, _) = f
+            .engine()
+            .reserve(
+                "replacement".into(),
+                &repository.source,
+                &repository.path("alpha"),
+                &id().unwrap(),
+            )
+            .unwrap();
+        f.engine()
+            .work(&attachment.id, &attachment.generation_id, false)
+            .unwrap();
+        let attached = attachment.workspace_id;
+        assert_eq!(
+            f.call(Action::Remove {
+                workspace,
+                delete_checkout: true,
+                discard_changes: false,
+                confirm: None,
+                request_id: id().unwrap()
+            })
+            .unwrap_err()
+            .code,
+            "checkout_bound"
+        );
+        assert!(repository.path("alpha").exists());
+        assert_eq!(
+            f.call(Action::Status {
+                workspace: attached
+            })
+            .unwrap()["state"],
+            "stopped"
+        );
+    }
+
+    #[test]
+    fn pending_checkout_cleanup_reserves_its_path_against_new_creation() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        f.call(Action::Remove {
+            workspace: workspace.clone(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+        let plan = f
+            .call(Action::Remove {
+                workspace: workspace.clone(),
+                delete_checkout: true,
+                discard_changes: false,
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap();
+        f.crash_at("remove_after_checkout");
+        f.call(Action::Remove {
+            workspace,
+            delete_checkout: true,
+            discard_changes: false,
+            confirm: Some(plan["digest"].as_str().unwrap().into()),
+            request_id: id().unwrap(),
+        })
+        .unwrap();
+        f.wait_crash("remove_after_checkout");
+        assert!(!repository.path("alpha").exists());
+        let refused = f
+            .engine()
+            .reserve_git(
+                "replacement".into(),
+                &repository.source,
+                &repository.path("alpha"),
+                "replacement",
+                true,
+                None,
+                &id().unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "cleanup_pending");
+        assert!(!repository.path("alpha").exists());
+    }
+
+    #[test]
+    fn abandoned_git_preparation_deletes_only_proven_resources_without_finishing_creation() {
+        for allocated in [false, true] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            let destination = repository.path("alpha");
+            let (op, _) = f
+                .engine()
+                .reserve_git(
+                    "alpha".into(),
+                    &repository.source,
+                    &destination,
+                    "alpha",
+                    true,
+                    None,
+                    &id().unwrap(),
+                )
+                .unwrap();
+            let mut store = f.engine().store.lock().unwrap();
+            let mut state = store.state.clone();
+            state.operations.get_mut(&op.id).unwrap().phase = Phase::RecoveryRequired;
+            let workspace = state.workspaces.get_mut(&op.workspace_id).unwrap();
+            workspace.state = RuntimeState::RecoveryRequired;
+            if allocated {
+                fs::create_dir(&destination).unwrap();
+                let directory = storage::binding(&destination).unwrap();
+                workspace.checkout = directory.clone();
+                workspace.git_directory = Some(directory);
+            }
+            store.commit(state).unwrap();
+            drop(store);
+            let plan = remove(&f, None).unwrap();
+            assert_eq!(plan["targets"]["checkout"]["preparation"], true);
+            assert!(!f.data(&op.workspace_id).exists());
+            let cleanup = remove(&f, Some(plan["digest"].as_str().unwrap())).unwrap();
+            let done = f.settle(cleanup["operation"]["id"].as_str().unwrap());
+            assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+            assert!(!destination.exists());
+            assert_eq!(git(&repository.source, &["branch", "--list", "alpha"]), "");
+            f.call(Action::Forget {
+                workspace: op.workspace_id,
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_cancellation_after_cleanup_starts_keeps_the_abandoned_preparation() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let destination = repository.path("alpha");
+        let (op, _) = f
+            .engine()
+            .reserve_git(
+                "alpha".into(),
+                &repository.source,
+                &destination,
+                "alpha",
+                true,
+                None,
+                &id().unwrap(),
+            )
+            .unwrap();
+        {
+            let mut store = f.engine().store.lock().unwrap();
+            let mut state = store.state.clone();
+            state.operations.get_mut(&op.id).unwrap().phase = Phase::RecoveryRequired;
+            let workspace = state.workspaces.get_mut(&op.workspace_id).unwrap();
+            workspace.state = RuntimeState::RecoveryRequired;
+            fs::create_dir(&destination).unwrap();
+            let directory = storage::binding(&destination).unwrap();
+            workspace.checkout = directory.clone();
+            workspace.git_directory = Some(directory);
+            store.commit(state).unwrap();
+        }
+        let plan = remove(&f, None).unwrap();
+        // Stop after the cleanup's start-of-run cancellation check.
+        f.crash_at("reset_before_effects");
+        let cleanup = remove(&f, Some(plan["digest"].as_str().unwrap())).unwrap();
+        f.wait_crash("reset_before_effects");
+        let id = cleanup["operation"]["id"].as_str().unwrap();
+        let (cancelled, workspace) = {
+            let mut store = f.engine().store.lock().unwrap();
+            let mut state = store.state.clone();
+            state.operations.get_mut(id).unwrap().cancellation_requested = true;
+            store.commit(state).unwrap();
+            (
+                store.state.operations[id].clone(),
+                store.state.workspaces[&op.workspace_id].clone(),
+            )
+        };
+        let inventory =
+            super::super::read_inventory(cancelled.cleanup.as_ref().unwrap(), &workspace).unwrap();
+        f.engine()
+            .preparation_effects(&cancelled, &workspace, &inventory)
+            .unwrap();
+        let done = f.settle(id);
+        assert_eq!(done["operation"]["phase"], "cancelled", "{done}");
+        assert!(destination.exists());
+    }
+
+    #[test]
+    fn abandoned_git_preparation_adopts_reciprocal_receipts_but_preserves_foreign_files() {
+        let f = Fixture::new();
+        let repository = Repository::new();
+        let workspace = create(&f, &repository, "alpha");
+        let mut store = f.engine().store.lock().unwrap();
+        let mut state = store.state.clone();
+        let registration = state.workspaces[&workspace].operation_id.clone();
+        state.workspaces.get_mut(&workspace).unwrap().git_receipt = None;
+        state.workspaces.get_mut(&workspace).unwrap().state = RuntimeState::RecoveryRequired;
+        state.operations.get_mut(&registration).unwrap().phase = Phase::RecoveryRequired;
+        store.commit(state).unwrap();
+        drop(store);
+        fs::write(repository.path("alpha").join("untracked"), "valuable").unwrap();
+        assert_eq!(remove(&f, None).unwrap_err().code, "checkout_dirty");
+        fs::remove_file(repository.path("alpha").join("untracked")).unwrap();
+        let plan = remove(&f, None).unwrap();
+        let cleanup = remove(&f, Some(plan["digest"].as_str().unwrap())).unwrap();
+        let done = f.settle(cleanup["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert!(!repository.path("alpha").exists());
+    }
+
+    #[test]
+    fn checkout_deletion_survives_manager_loss_on_both_sides_of_the_effect() {
+        let mut f = Fixture::new();
+        let repository = Repository::new();
+        let alpha = create(&f, &repository, "alpha");
+        create(&f, &repository, "beta");
+        let checkout = repository.path("alpha");
+        fs::write(repository.source.join("tracked"), "source edit\n").unwrap();
+        // Ignored files never block deletion; untracked work does.
+        fs::write(checkout.join(".env"), "ignored secret").unwrap();
+        fs::write(checkout.join("draft"), "untracked work").unwrap();
+        assert_eq!(remove(&f, None).unwrap_err().code, "checkout_dirty");
+        fs::remove_file(checkout.join("draft")).unwrap();
+        let plan = remove(&f, None).unwrap();
+        assert_eq!(plan["targets"]["checkout"]["retained_branch"], "alpha");
+        // Interrupted before Git ran, then the user started new work: refuse.
+        f.crash_at("remove_before_checkout");
+        let operation = remove(&f, Some(plan["digest"].as_str().unwrap())).unwrap();
+        f.wait_crash("remove_before_checkout");
+        f.restart();
+        fs::write(checkout.join("draft"), "new work").unwrap();
+        f.recover(&operation).unwrap();
+        let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "failed");
+        assert_eq!(done["operation"]["detail"], "checkout_changed");
+        assert_eq!(
+            fs::read_to_string(checkout.join("draft")).unwrap(),
+            "new work"
+        );
+        fs::remove_file(checkout.join("draft")).unwrap();
+        // Interrupted after Git removed the worktree: recovery verifies absence.
+        let plan = remove(&f, None).unwrap();
+        f.crash_at("remove_after_checkout");
+        let operation = remove(&f, Some(plan["digest"].as_str().unwrap())).unwrap();
+        f.wait_crash("remove_after_checkout");
+        f.restart();
+        assert!(!checkout.exists());
+        f.recover(&operation).unwrap();
+        let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+        assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+        assert_eq!(done["workspace"]["removal"]["checkout"], "deleted");
+        assert_eq!(
+            done["operation"]["cleanup"]["results"]["checkout"]["absent"],
+            1
+        );
+        assert_eq!(
+            git(&repository.source, &["rev-parse", "alpha"]),
+            repository.commit
+        );
+        assert_eq!(
+            fs::read_to_string(repository.source.join("tracked")).unwrap(),
+            "source edit\n"
+        );
+        assert!(repository.path("beta").join("tracked").exists());
+        assert_eq!(
+            f.call(Action::Status {
+                workspace: "beta".into()
+            })
+            .unwrap()["checkout_observation"],
+            "verified"
+        );
+        // A locked worktree refuses before an inventory exists.
+        let beta = repository.path("beta");
+        git(&beta, &["worktree", "lock", beta.to_str().unwrap()]);
+        assert_eq!(
+            f.call(Action::Remove {
+                workspace: "beta".into(),
+                delete_checkout: true,
+                discard_changes: false,
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap_err()
+            .code,
+            "checkout_locked"
+        );
+        git(&beta, &["worktree", "unlock", beta.to_str().unwrap()]);
+        // The destination is free for a new registration.
+        let (op, _) = f
+            .engine()
+            .reserve_git(
+                "alpha".into(),
+                &repository.source,
+                &checkout,
+                "alpha-again",
+                true,
+                None,
+                &id().unwrap(),
+            )
+            .unwrap();
+        assert_ne!(op.workspace_id, alpha);
+        f.engine().work(&op.id, &op.generation_id, false).unwrap();
+        assert!(checkout.join("tracked").exists());
+    }
+}
+
+#[test]
+fn busy_tampered_and_misdirected_cleanups_refuse_without_effects() {
+    let mut f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    populate(&f.data(&a), "a");
+    assert_eq!(
+        f.call(Action::DataReset {
+            workspace: "acme".into(),
+            confirm: Some("0".repeat(64)),
+            request_id: "not-an-id".into(),
+        })
+        .unwrap_err()
+        .code,
+        "request_id"
+    );
+    assert_eq!(
+        f.call(Action::Remove {
+            workspace: "acme".into(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: "not-an-id".into(),
+        })
+        .unwrap_err()
+        .code,
+        "request_id"
+    );
+    let plan = f.reset("acme", None).unwrap();
+    f.crash_at("reset_before_effects");
+    let operation = f
+        .reset("acme", Some(plan["digest"].as_str().unwrap()))
+        .unwrap();
+    f.wait_crash("reset_before_effects");
+    // The owning manager is still responsible for its own pending cleanup.
+    assert_eq!(f.recover(&operation).unwrap_err().code, "cleanup_active");
+    // Reconciliation's Compose settlement applies only to runtime generations;
+    // it never turns a cleanup into an invocation error.
+    assert_eq!(
+        f.call(Action::Recover {
+            operation: operation["operation"]["id"].as_str().unwrap().into(),
+            generation: operation["operation"]["generation_id"]
+                .as_str()
+                .unwrap()
+                .into(),
+            settle_compose_creation: true,
+        })
+        .unwrap_err()
+        .code,
+        "cleanup_active"
+    );
+    f.restart();
+    // A changed inventory file is never executed; the operation stays unresolved.
+    let file = f.data(&a).join("cleanup").join(format!(
+        "{}.json",
+        operation["operation"]["id"].as_str().unwrap()
+    ));
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    inventory["items"] = serde_json::json!([]);
+    storage::atomic(&file, &serde_json::to_vec(&inventory).unwrap()).unwrap();
+    f.recover(&operation).unwrap();
+    let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "recovery_required");
+    assert_eq!(done["operation"]["detail"], "corrupt_state");
+    assert_eq!(
+        fs::read_to_string(f.data(&a).join("data/value")).unwrap(),
+        "a"
+    );
+    // A resolved operation is returned unchanged by a later recovery request.
+    let retired = f
+        .call(Action::Remove {
+            workspace: "acme".into(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap_err();
+    assert_eq!(retired.code, "cleanup_pending");
+    // Cancelling and recovering resolves it without reading the inventory again.
+    f.call(Action::cancel(
+        operation["operation"]["id"].as_str().unwrap(),
+        operation["operation"]["generation_id"]
+            .as_str()
+            .map(str::to_owned),
+    ))
+    .unwrap();
+    f.recover(&operation).unwrap();
+    let done = f.settle(operation["operation"]["id"].as_str().unwrap());
+    assert_eq!(done["operation"]["phase"], "cancelled");
+    assert_eq!(
+        fs::read_to_string(f.data(&a).join("data/value")).unwrap(),
+        "a"
+    );
+    assert_eq!(
+        f.call(Action::Remove {
+            workspace: "acme".into(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: id().unwrap(),
+        })
+        .unwrap()["workspace"]["state"],
+        "removed"
+    );
+}
+
+#[test]
+fn admission_refuses_unreconciled_states_and_exhausted_capacity() {
+    let f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    let state = f.engine().store.lock().unwrap().state.clone();
+    let code = |state: &Registry, kind: &str, destructive: bool| {
+        super::admissible(state, &f.engine().manager_id, &a, None, kind, destructive)
+            .unwrap_err()
+            .code
+    };
+    let mut removed = state.clone();
+    removed.workspaces.get_mut(&a).unwrap().removal = Some(Tombstone {
+        operation_id: id().unwrap(),
+        removed_at: 0,
+        checkout: "retained".into(),
+    });
+    assert_eq!(code(&removed, "remove", false), "workspace_removed");
+    let mut unreconciled = state.clone();
+    let registration = unreconciled.workspaces[&a].operation_id.clone();
+    unreconciled
+        .operations
+        .get_mut(&registration)
+        .unwrap()
+        .phase = Phase::RecoveryRequired;
+    assert_eq!(code(&unreconciled, "reset", true), "recovery_required");
+    let mut unresolved = state.clone();
+    unresolved.workspaces.get_mut(&a).unwrap().state = RuntimeState::RecoveryRequired;
+    assert_eq!(code(&unresolved, "reset", true), "recovery_required");
+    let mut active = state.clone();
+    active.workspaces.get_mut(&a).unwrap().state = RuntimeState::Running;
+    assert_eq!(code(&active, "reset", true), "runtime_active");
+    let mut unprovisioned = state.clone();
+    unprovisioned.workspaces.get_mut(&a).unwrap().data_receipt = None;
+    assert_eq!(code(&unprovisioned, "reset", true), "runtime_state");
+    super::admissible(
+        &unprovisioned,
+        &f.engine().manager_id,
+        &a,
+        None,
+        "remove",
+        false,
+    )
+    .unwrap();
+    let mut full = state.clone();
+    let template = full.operations[&registration].clone();
+    for _ in 0..4096 {
+        let key = id().unwrap();
+        full.operations.insert(
+            key.clone(),
+            Operation {
+                id: key,
+                ..template.clone()
+            },
+        );
+    }
+    let capacity_error = super::capacity(&full).unwrap_err();
+    assert_eq!(capacity_error.code, "operation_capacity");
+    // A cleanup that lost its generation or owner cannot publish results.
+    let mut op = template;
+    op.phase = Phase::EffectPending;
+    assert_eq!(
+        super::owned(&state, &op, &f.engine().manager_id)
+            .unwrap_err()
+            .code,
+        "stale_generation"
+    );
+    // Planning refuses a workspace whose pinned paths name other folders.
+    let mut workspace = state.workspaces[&a].clone();
+    let mut pinned =
+        crate::execution::process::plan::owned_paths(&f.data(&a).canonicalize().unwrap()).unwrap();
+    let data = pinned.get_mut("data").unwrap();
+    data.path = data.path.with_file_name("elsewhere");
+    workspace.paths = pinned;
+    assert_eq!(
+        f.engine().reset_inventory(&workspace).unwrap_err().code,
+        "path_replaced"
+    );
+    let empty = super::Inventory {
+        before_remove: None,
+        version: RECEIPT_VERSION,
+        workspace_id: a.clone(),
+        kind: "remove".into(),
+        roots: std::collections::BTreeMap::new(),
+        items: Vec::new(),
+    };
+    assert_eq!(
+        f.engine()
+            .checkout_effects(&op, &state.workspaces[&a], &empty)
+            .unwrap_err()
+            .code,
+        "corrupt_state"
+    );
+}
+
+#[test]
+fn workers_and_recovery_requests_respect_generations_owners_and_outcomes() {
+    let mut f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    populate(&f.data(&a), "a");
+    let attach_request = f.engine().store.lock().unwrap().state.workspaces[&a]
+        .operation_id
+        .clone();
+    assert_eq!(
+        f.call(Action::Remove {
+            workspace: "acme".into(),
+            delete_checkout: false,
+            discard_changes: false,
+            confirm: None,
+            request_id: attach_request,
+        })
+        .unwrap_err()
+        .code,
+        "request_conflict"
+    );
+    assert_eq!(
+        f.call(Action::Recover {
+            operation: id().unwrap(),
+            generation: id().unwrap(),
+            settle_compose_creation: false,
+        })
+        .unwrap_err()
+        .code,
+        "operation_missing"
+    );
+    let plan = f.reset("acme", None).unwrap();
+    let digest = plan["digest"].as_str().unwrap().to_owned();
+    f.crash_at("reset_before_effects");
+    let request = id().unwrap();
+    let confirm = |request: &str| Action::DataReset {
+        workspace: "acme".into(),
+        confirm: Some(digest.clone()),
+        request_id: request.into(),
+    };
+    let operation = f.call(confirm(&request)).unwrap();
+    let op_id = operation["operation"]["id"].as_str().unwrap().to_owned();
+    let generation = operation["operation"]["generation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.wait_crash("reset_before_effects");
+    // A retry with the same request and digest returns the recorded operation.
+    assert_eq!(
+        f.call(confirm(&request)).unwrap()["operation"]["id"],
+        op_id.as_str()
+    );
+    assert_eq!(
+        f.engine()
+            .run_cleanup(&op_id, &id().unwrap())
+            .unwrap_err()
+            .code,
+        "stale_generation"
+    );
+    f.restart();
+    assert_eq!(
+        f.engine()
+            .run_cleanup(&op_id, &generation)
+            .unwrap_err()
+            .code,
+        "recovery_required"
+    );
+    // A replaced root is reported and kept; the other roots are still reset.
+    let cache = f.data(&a).join("cache");
+    fs::rename(&cache, f.data(&a).join("moved-cache")).unwrap();
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("replacement"), "kept").unwrap();
+    f.recover(&operation).unwrap();
+    let done = f.settle(&op_id);
+    assert_eq!(done["operation"]["phase"], "failed");
+    assert_eq!(
+        done["operation"]["cleanup"]["results"]["cache"]["failed"][0],
+        "path_replaced"
+    );
+    assert_eq!(
+        fs::read_to_string(cache.join("replacement")).unwrap(),
+        "kept"
+    );
+    assert_eq!(fs::read_dir(f.data(&a).join("data")).unwrap().count(), 0);
+    // Finished operations are returned unchanged and never rerun.
+    assert_eq!(
+        f.recover(&operation).unwrap()["operation"]["phase"],
+        "failed"
+    );
+    f.engine().run_cleanup(&op_id, &generation).unwrap();
+}
+
+#[test]
+fn a_remove_before_stopping_refuses_only_what_stopping_cannot_fix() {
+    let f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    let state = storage::Store::snapshot(&f.root).unwrap();
+    let mut active = state.clone();
+    active.workspaces.get_mut(&a).unwrap().state = RuntimeState::Running;
+    // Running work is for the stop to end, and checked again afterwards.
+    super::removable_once_stopped(&active, &a, false).unwrap();
+    assert_eq!(
+        super::removable(&active, &a).unwrap_err().code,
+        "runtime_active"
+    );
+    let registration = active.workspaces[&a].operation_id.clone();
+    active.operations.get_mut(&registration).unwrap().phase = Phase::RecoveryRequired;
+    assert_eq!(
+        super::removable_once_stopped(&active, &a, false)
+            .unwrap_err()
+            .code,
+        "recovery_required"
+    );
+    let mut removed = state;
+    removed.workspaces.get_mut(&a).unwrap().removal = Some(Tombstone {
+        operation_id: id().unwrap(),
+        removed_at: 0,
+        checkout: "retained".into(),
+    });
+    assert_eq!(
+        super::removable_once_stopped(&removed, &a, false)
+            .unwrap_err()
+            .code,
+        "workspace_removed"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn forgetting_removes_legacy_recovery_controls_and_preserves_other_workspaces_on_replay() {
+    let mut f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    let b = f.attach("other", &f.checkout("b"));
+    let (a_run, a_control) = retained_runtime_recovery(&f, &a);
+    let (b_run, b_control) = retained_runtime_recovery(&f, &b);
+    storage::Store::snapshot(&f.root).unwrap();
+    f.call(Action::Remove {
+        workspace: a.clone(),
+        delete_checkout: false,
+        discard_changes: false,
+        confirm: None,
+        request_id: id().unwrap(),
+    })
+    .unwrap();
+    assert_eq!(f.engine().forget_workspace(&a).unwrap()["forgotten"], true);
+    // A commit alone does not validate references; replay must remain usable.
+    let state = storage::Store::snapshot(&f.root).unwrap();
+    assert!(!state.workspaces.contains_key(&a));
+    assert!(!state.runs.contains_key(&a_run));
+    assert!(!state.controls.contains_key(&a_control));
+    assert!(state.runs.contains_key(&b_run));
+    assert!(state.controls.contains_key(&b_control));
+    f.restart();
+    assert_eq!(
+        f.call(Action::Status { workspace: b }).unwrap()["state"],
+        "stopped"
+    );
+    assert!(
+        f.engine()
+            .store
+            .lock()
+            .unwrap()
+            .state
+            .controls
+            .contains_key(&b_control)
+    );
+}
+
+/// Reproduce a valid retained workspace-wide runtime outside the execution book,
+/// then record recovery through the real control API without launching work.
+#[cfg(unix)]
+fn retained_runtime_recovery(f: &Fixture, workspace: &str) -> (String, String) {
+    use crate::workspaces::manager::control;
+
+    let generation = id().unwrap();
+    let operation_id = id().unwrap();
+    {
+        let mut store = f.engine().store.lock().unwrap();
+        let mut state = store.state.clone();
+        let mut operation = state.operations[&state.workspaces[workspace].operation_id].clone();
+        operation.id.clone_from(&operation_id);
+        operation.generation_id.clone_from(&generation);
+        operation.runtime_id = Some(generation.clone());
+        operation.runtime_command = Some("start".into());
+        state.workspaces.get_mut(workspace).unwrap().runtime_id = Some(generation.clone());
+        state.operations.insert(operation_id.clone(), operation);
+        state
+            .requests
+            .insert(operation_id.clone(), operation_id.clone());
+        let run = serde_json::from_value(serde_json::json!({
+            "id":generation,"workspace_id":workspace,"operation_id":operation_id,
+            "manager_id":f.engine().manager_id,"plan_path":"/unused/acme/plan.json",
+            "plan_digest":"digest","inputs_digest":"digest","environment_digest":"digest",
+            "environment_keys":[],"state":"stopped","stop_requested":false,
+            "failure":null,"cleanup_errors":[],"storage":null,"services":{},"ports_released":true
+        }))
+        .unwrap();
+        state.runs.insert(generation.clone(), run);
+        store.commit(state).unwrap();
+    }
+    let request = id().unwrap();
+    f.engine()
+        .control(&control::Request {
+            control_version: control::VERSION,
+            request_id: request.clone(),
+            action: control::Action::RecoverGeneration {
+                generation: generation.clone(),
+                operation: operation_id,
+            },
+        })
+        .unwrap();
+    (generation, request)
+}
+
+#[test]
+fn forgetting_keeps_a_shared_project_and_drops_one_left_without_workspaces() {
+    let f = Fixture::new();
+    let root = f.attach("source", &f.project);
+    let a = f.attach("acme", &f.checkout("a"));
+    let b = f.attach("other", &f.checkout("b"));
+    let mut store = f.engine().store.lock().unwrap();
+    let project = store.state.workspaces[&a].project_id.clone();
+    let mut state = store.state.clone();
+    let registration = state.workspaces[&a].operation_id.clone();
+    let workspace = state.workspaces[&a].clone();
+    super::forget(&mut state, &workspace);
+    assert!(!state.workspaces.contains_key(&a));
+    assert!(!state.operations.contains_key(&registration));
+    assert!(!state.requests.values().any(|op| op == &registration));
+    assert!(
+        state.projects.contains_key(&project),
+        "b still belongs to it"
+    );
+    // The registry's own validation accepts each result.
+    store.commit(state.clone()).unwrap();
+    let workspace = state.workspaces[&b].clone();
+    super::forget(&mut state, &workspace);
+    assert!(
+        state.projects.contains_key(&project),
+        "root still belongs to it"
+    );
+    store.commit(state.clone()).unwrap();
+    let workspace = state.workspaces[&root].clone();
+    super::forget(&mut state, &workspace);
+    assert!(state.projects.is_empty());
+    store.commit(state).unwrap();
+}
+
+#[test]
+fn forgetting_finds_temporary_files_that_data_reset_leaves_out() {
+    let f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    let tmp = f.root.parent().unwrap().join("generation-tmp");
+    fs::create_dir(&tmp).unwrap();
+    let binding = storage::binding(&tmp).unwrap();
+    let run = |errors: &[&str]| -> crate::execution::process::model::Run {
+        let mut run: crate::execution::process::model::Run = serde_json::from_value(serde_json::json!({
+            "id":"generation","workspace_id":a,"operation_id":"operation","manager_id":"manager",
+            "plan_path":"/unused","plan_digest":"digest","inputs_digest":"digest","environment_digest":"digest","environment_keys":[],
+            "state":"stopped","stop_requested":false,"failure":"command_failed","cleanup_errors":errors,"storage":null,"services":{}
+        }))
+        .unwrap();
+        run.storage = Some(crate::execution::process::model::GenerationReceipt {
+            root_id: "root".into(),
+            workspace_id: a.clone(),
+            generation_id: "generation".into(),
+            plan_digest: "digest".into(),
+            root: binding.clone(),
+            data: binding.clone(),
+            directory: binding.clone(),
+            services: std::collections::BTreeMap::new(),
+            paths: std::collections::BTreeMap::from([("tmp".into(), binding.clone())]),
+        });
+        run
+    };
+    let workspace = f.engine().store.lock().unwrap().state.workspaces[&a].clone();
+    let unlisted = |run: crate::execution::process::model::Run| {
+        f.engine()
+            .store
+            .lock()
+            .unwrap()
+            .state
+            .runs
+            .insert(run.id.clone(), run);
+        f.engine().unlisted_temporary(&workspace).unwrap()
+    };
+    // An empty folder, or one that data reset covers, is not reported.
+    assert_eq!(unlisted(run(&["route_withdrawal"])), None);
+    fs::write(tmp.join("partial"), "unconfirmed").unwrap();
+    assert_eq!(unlisted(run(&[])), None);
+    // Files left by a generation whose cleanup reported errors are named.
+    assert_eq!(unlisted(run(&["route_withdrawal"])), Some(binding.path));
+}
+
+#[test]
+fn retained_volume_receipts_skip_released_objects_and_refuse_conflicts() {
+    let object = |created: &str| serde_json::json!({"id":"acme_data","name":"acme_data","created":created,"labels":{}});
+    let run = |id: &str, created: &str| -> crate::execution::process::model::Run {
+        serde_json::from_value(serde_json::json!({
+            "id":id,"workspace_id":"workspace","operation_id":"operation","manager_id":"manager",
+            "plan_path":"/unused","plan_digest":"digest","inputs_digest":"digest","environment_digest":"digest","environment_keys":[],
+            "state":"stopped","stop_requested":false,"failure":null,"cleanup_errors":[],"storage":null,
+            "services":{"infra":{"guard":null,"phase":"stopped","report":{
+                "compose":{"engine":"engine","containers":{},"networks":{},"volumes":{"acme_data":object(created)}},
+                "generation_id":id,"service":"infra","guard":{"pid":0,"birth_seconds":0,"birth_micros":0},
+                "phase":"cleaned","application":null,"members":[],"exit_code":null,"signal":null,"healthy":false,"cleaned":true,"issues":[]
+            }}}
+        }))
+        .unwrap()
+    };
+    let f = Fixture::new();
+    let a = f.attach("acme", &f.checkout("a"));
+    let mut workspace = f.engine().store.lock().unwrap().state.workspaces[&a].clone();
+    let runs = [run("old", "first"), run("new", "second")];
+    assert_eq!(
+        super::retained_volumes(&runs, &workspace).unwrap_err().code,
+        "compose_volume_changed"
+    );
+    workspace
+        .released_volumes
+        .push(crate::execution::compose::Released {
+            engine: "engine".into(),
+            object: serde_json::from_value(object("first")).unwrap(),
+        });
+    let retained = super::retained_volumes(&runs, &workspace).unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].0, "new");
+    // An inspection view reports an unreadable inventory instead of failing.
+    let mut state = f.engine().store.lock().unwrap().state.clone();
+    workspace.released_volumes.clear();
+    for run in runs {
+        state.runs.insert(
+            run.id.clone(),
+            crate::execution::process::model::Run {
+                workspace_id: a.clone(),
+                ..run
+            },
+        );
+    }
+    let view = super::tombstone_view(&f.root, &state, &workspace);
+    assert_eq!(view["retained_volumes"]["error"], "compose_volume_changed");
+}

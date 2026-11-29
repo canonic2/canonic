@@ -1,0 +1,90 @@
+# Dependency checks for `cargo deny check`.
+[graph]
+all-features = true
+
+[advisories]
+unmaintained = "workspace"
+
+[licenses]
+private = { ignore = true }
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+# JSON Schema validation uses fluent-uri's borrow-or-share helper.
+# Its MIT-0 license grants unrestricted use without attribution.
+[[licenses.exceptions]]
+name = "borrow-or-share"
+version = "0.2.4"
+allow = ["MIT-0"]
+
+# Native agent configuration discovery uses dirs-sys's option-ext helper.
+[[licenses.exceptions]]
+name = "option-ext"
+version = "0.2.0"
+allow = ["MPL-2.0"]
+
+# Registry record families share structure between versions through imbl's
+# persistent ordered maps, so a durable version is published without a copy.
+[[licenses.exceptions]]
+name = "imbl"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "imbl-sized-chunks"
+allow = ["MPL-2.0"]
+
+# The required local TUI uses Ratatui hash tables backed by foldhash.
+[[licenses.exceptions]]
+name = "foldhash"
+allow = ["Zlib"]
+
+# YAML decoding uses BSD-licensed character mapping data.
+[[licenses.exceptions]]
+name = "encoding_rs"
+allow = ["BSD-3-Clause"]
+
+# The in-process Hub Proxy test edge uses Axum's router.
+[[licenses.exceptions]]
+name = "matchit"
+version = "0.8.4"
+allow = ["BSD-3-Clause"]
+
+# libproc generates Darwin bindings with these permissive build tools;
+# the same scoped license exceptions are used by Hub and Shield.
+[[licenses.exceptions]]
+name = "bindgen"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "libloading"
+allow = ["ISC"]
+
+# Managed MCP login HTTPS uses Rustls/ring and the system trust-root bundle.
+[[licenses.exceptions]]
+name = "ring"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "rustls-webpki"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "subtle"
+allow = ["BSD-3-Clause"]
+
+[[licenses.exceptions]]
+name = "untrusted"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+name = "webpki-roots"
+allow = ["CDLA-Permissive-2.0"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

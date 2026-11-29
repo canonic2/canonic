@@ -1,0 +1,1790 @@
+//! The CLI side of manager IPC on the background runtime: connect, start,
+//! in-process owners, ordinary requests, controls and foreground ownership.
+
+mod server;
+mod upgrade;
+
+use super::admission::runtime_error;
+use crate::workspaces::engine::Engine;
+use crate::workspaces::model::{Action, Error, IPC_VERSION as VERSION, Result};
+use crate::workspaces::storage;
+use crate::workspaces::storage::STARTUP_LOG;
+use canonic_process_kit::{
+    Error as RuntimeError, client,
+    endpoint::Root,
+    launch::{Launcher, Spawn},
+    protocol::{Code, Control, Identity, Reply, Request},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant},
+};
+
+const IO_TIMEOUT: Duration = Duration::from_secs(3);
+/// Owner readers that wait for committed results across coordinator pauses.
+const OWNER_HANDOVER: &str = "hub-foreground-handover-v1";
+const WORKSPACE_RUNTIME: &str = "hub-workspace-runtime-v1";
+const COMPOSE_REPLACEMENT: &str = "hub-compose-replacement-v2";
+const SAVED_LOG_TAIL: &str = "hub-saved-log-tail-v1";
+const PROCESS_RESTART: &str = "hub-process-restart-v1";
+const PROCESS_LIST_RUNNING: &str = "hub-process-list-running-v1";
+/// Reply deadline for requests performing provider checks, above the tool bound.
+/// It also bounds manager startup, which replays project state before readiness.
+const PROVIDER_ADMISSION: Duration = Duration::from_secs(35);
+// Base admission can inspect Gate's public source/caller entries and spend one
+// shared 30-second transport budget before acceptance.
+const BASE_ADMISSION: Duration = Duration::from_secs(125);
+
+/// One ordinary request's payload inside the runtime's request envelope.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "decoded once per request and dropped after dispatch"
+)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Payload {
+    Action(Action),
+    Caller(crate::workspaces::closure::caller::Request),
+}
+
+/// The runtime root holding the manager lease and sockets of project state
+/// `root`. Hub's own path bound is stricter than the runtime's, so every
+/// project can host a manager.
+fn runtime_root(root: &Path) -> Result<Root> {
+    let endpoints = crate::workspaces::project::endpoints(root)?;
+    if endpoints
+        .join("manager.sock")
+        .as_os_str()
+        .as_encoded_bytes()
+        .len()
+        > 100
+    {
+        return Err(Error::new(
+            "socket_path",
+            "the account's Hub directory is too long for portable Unix IPC",
+        ));
+    }
+    let runtime = Root::explicit(&endpoints).map_err(|error| runtime_error(&error))?;
+    // A legacy manager holds the same lease but cannot understand this
+    // runtime's framing. Never send it an ordinary request or call it absent.
+    // Its control endpoint distinguishes it from a current manager starting
+    // before both of its endpoints have been bound.
+    if !runtime.socket(true).exists()
+        && runtime.socket(false).exists()
+        && runtime.path().join("ctl.sock").exists()
+        && runtime.leased().map_err(|error| runtime_error(&error))?
+    {
+        let mut error = Error::new(
+            "protocol_version",
+            "a manager from an older Hub holds this project; stop it with the Hub build that started it, then retry",
+        );
+        error.context.insert("request_sent".into(), json!(false));
+        return Err(error);
+    }
+    Ok(runtime)
+}
+
+fn options(io: Duration) -> client::Options {
+    client::Options {
+        readiness: PROVIDER_ADMISSION,
+        io,
+        ..client::Options::default()
+    }
+}
+
+/// No serving manager can belong to a project whose state is still absent.
+fn state_requirement(root: &Path) -> Result<String> {
+    Ok(storage::manager_binding(root)?.map_or_else(
+        || "hub-state-uninitialized".into(),
+        |binding| binding.capability(),
+    ))
+}
+
+/// After a refusal, whether the state's capability changed since `required`
+/// was read, which a manager started in between does; `required` then holds
+/// the current one. The refusal precedes the handler, so the caller resends
+/// once without repeating work.
+fn refreshed<T>(
+    reply: &std::result::Result<T, RuntimeError>,
+    root: &Path,
+    required: &mut String,
+) -> bool {
+    if !matches!(reply, Err(RuntimeError::Incompatible)) {
+        return false;
+    }
+    match state_requirement(root) {
+        Ok(current) if current != *required => {
+            *required = current;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn identity_mismatch() -> Error {
+    let mut error = Error::new(
+        "manager_identity_mismatch",
+        "the endpoint belongs to another project state; preserve the existing manager and use its recorded project location before retrying",
+    );
+    error.context.insert("request_sent".into(), json!(false));
+    error
+}
+
+/// A missing capability or another protocol is a definite runtime refusal,
+/// before the product handler runs. Probe only on refusal to tell an older or
+/// newer Hub build's manager from one bound to other state.
+fn bound_error(error: &RuntimeError, root: &Path, runtime: &Root, required: &str) -> Error {
+    if matches!(error, RuntimeError::Incompatible)
+        && let Some((identity, draining)) = identify(runtime)
+    {
+        if identity.protocol < VERSION {
+            return outdated(root, runtime, &identity, draining);
+        }
+        if identity.protocol > VERSION {
+            return newer_manager(&identity);
+        }
+        if !identity
+            .capabilities
+            .iter()
+            .any(|capability| capability == required)
+        {
+            return identity_mismatch();
+        }
+    }
+    exchange_error(error)
+}
+
+/// The answering manager's identity in any lifecycle, and whether it is
+/// draining or exiting, from the runtime's built-in identity control. Unlike
+/// [`client::connect`], it describes a draining manager, which answers
+/// read-only controls while its work settles.
+fn identify(runtime: &Root) -> Option<(Identity, bool)> {
+    let reply = client::control(
+        runtime,
+        &built_in_request("identity", None).ok()?,
+        &options(IO_TIMEOUT),
+    )
+    .ok()?;
+    if reply.code.is_some() {
+        return None;
+    }
+    let draining = matches!(
+        reply.data["lifecycle"].as_str(),
+        Some("draining" | "exiting")
+    );
+    Some((serde_json::from_value(reply.data).ok()?, draining))
+}
+
+/// An older Hub build's manager that still owns work. Its work is never
+/// stopped implicitly: the user drains it, and the next command starts this
+/// build's manager, which converts the project state. A draining manager is
+/// already leaving, so its refusal asks it nothing about handover.
+fn outdated(root: &Path, runtime: &Root, older: &Identity, draining: bool) -> Error {
+    let drain = crate::workspaces::project::command(root, "manager drain");
+    let build = &older.build;
+    let mut error = if draining {
+        let status = crate::workspaces::project::command(root, "manager status");
+        let mut error = Error::new(
+            "manager_outdated",
+            format!(
+                "a manager from an older Hub build ({build}) is draining its work in this project; no request was sent. Run {status} to see what it waits for, then retry"
+            ),
+        );
+        error.context.insert("draining".into(), json!(true));
+        error
+    } else {
+        let transfer = upgrade::transfer(runtime, older);
+        let reason = match &transfer {
+            upgrade::Transfer::Unsupported => format!(
+                "a manager from an older Hub build ({build}) still runs work and cannot negotiate this upgrade"
+            ),
+            upgrade::Transfer::Deferred(reason) => format!(
+                "a manager from an older Hub build ({build}) still runs work that cannot move to this build yet: {reason}"
+            ),
+            upgrade::Transfer::Untried => format!(
+                "a manager from an older Hub build ({build}) still runs work; this request cannot reach it, and a change such as starting or stopping a process moves its work to this build"
+            ),
+        };
+        let mut error = Error::new(
+            "manager_outdated",
+            format!(
+                "{reason}. No request was sent. Let its work finish naturally, or run {drain} to stop it intentionally, then retry"
+            ),
+        );
+        if let upgrade::Transfer::Deferred(reason) = transfer {
+            error
+                .context
+                .insert("handover_blocker".into(), json!(reason));
+        }
+        error
+    };
+    for (key, value) in [
+        ("request_sent", json!(false)),
+        ("manager_id", json!(older.manager_id)),
+        ("manager_build", json!(older.build)),
+        ("manager_protocol", json!(older.protocol)),
+        ("supported_protocol", json!(VERSION)),
+        ("recovery_command", json!(drain)),
+    ] {
+        error.context.insert(key.into(), value);
+    }
+    error
+}
+
+/// This build never retires or drains a newer build's manager.
+fn newer_manager(newer: &Identity) -> Error {
+    let mut error = Error::new(
+        "protocol_version",
+        format!(
+            "a manager from a newer Hub build ({}) runs this project; no request was sent. Use that Hub build, or retry after its manager exits",
+            newer.build
+        ),
+    );
+    error.context.insert("request_sent".into(), json!(false));
+    error
+        .context
+        .insert("manager_build".into(), json!(newer.build));
+    error
+}
+
+/// A runtime built-in control, addressed to incarnation `manager` where the
+/// action needs one. Built-ins require no Hub capability or protocol, so they
+/// reach a manager from any Hub build.
+fn built_in_request(action: &str, manager: Option<&str>) -> Result<Control> {
+    Ok(Control {
+        control_version: canonic_process_kit::protocol::CONTROL_VERSION,
+        request_id: crate::workspaces::model::id()?,
+        action: action.into(),
+        requires: Vec::new(),
+        manager_id: manager.map(str::to_owned),
+        arguments: Value::Null,
+    })
+}
+
+/// Sends the runtime's built-in control `action` (`status`, `retire_if_empty`
+/// or `drain`) without starting a manager. `hub manager` uses it for a manager
+/// from an older Hub build, which refuses Hub's own controls.
+pub(crate) fn built_in(root: &Path, action: &str, manager: Option<&str>) -> Result<Value> {
+    let runtime = runtime_root(&std::path::absolute(root)?)?;
+    if !runtime.socket(true).exists() {
+        return Err(Error::new(
+            "manager_unavailable",
+            "control endpoint is unavailable: no manager is running",
+        ));
+    }
+    let reply = client::control(
+        &runtime,
+        &built_in_request(action, manager)?,
+        &options(IO_TIMEOUT),
+    )
+    .map_err(|error| exchange_error(&error))?;
+    product_reply(reply)
+}
+
+/// Replaces a manager from an older Hub build: an idle one retires and this
+/// waits for it to exit, so the caller can start this build's manager. One
+/// that owns work keeps it, and the caller is refused with the drain command.
+fn hand_over(root: &Path, runtime: &Root, older: &Identity) -> Result<()> {
+    let retirement = client::control(
+        runtime,
+        &built_in_request("retire_if_empty", Some(&older.manager_id))?,
+        &options(IO_TIMEOUT),
+    );
+    match retirement {
+        // A stale-incarnation refusal means it was already replaced.
+        Ok(reply) if reply.code == Some(Code::StaleManager) => {}
+        Ok(reply) if reply.code.is_some() => return product_reply(reply).map(|_| ()),
+        Ok(reply) if reply.data["retired"] != true => {
+            return Err(outdated(root, runtime, older, false));
+        }
+        Ok(_) | Err(RuntimeError::Absent | RuntimeError::Starting | RuntimeError::Draining) => {}
+        Err(error) => return Err(exchange_error(&error)),
+    }
+    let deadline = Instant::now() + PROVIDER_ADMISSION;
+    let mut delay = Duration::from_millis(5);
+    // A manager finishing its exit can drop the probe; only absence or a
+    // successor proves it is gone.
+    while !exited(root, Some(&older.manager_id)).unwrap_or(false) {
+        if Instant::now() >= deadline {
+            return Err(start_failure(
+                root,
+                "the older Hub build's manager retired but did not exit",
+            ));
+        }
+        std::thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
+/// After a refusal before dispatch, whether an older Hub build's manager was
+/// answering here and is gone now, so the request can be resent once to this
+/// build's manager without repeating work.
+fn replaced_older<T>(
+    reply: &std::result::Result<T, RuntimeError>,
+    root: &Path,
+    runtime: &Root,
+) -> Result<bool> {
+    if !matches!(reply, Err(RuntimeError::Incompatible)) {
+        return Ok(false);
+    }
+    match running(runtime)? {
+        Some(identity) if identity.protocol < VERSION => {
+            hand_over(root, runtime, &identity)?;
+            Ok(true)
+        }
+        Some(_) => Ok(false),
+        // It exited after refusing.
+        None => Ok(true),
+    }
+}
+
+/// The running manager's identity, without starting one. `None` means no
+/// manager is serving: absent, draining or exiting, or an in-process owner
+/// holds project state. Inspection then reads committed records, and launches
+/// wait for the retiring manager to exit.
+fn running(root: &Root) -> Result<Option<canonic_process_kit::protocol::Identity>> {
+    // Without an endpoint no manager serves; a directory Hub never prepared
+    // (not owner-private) is then simply absent, not a refused endpoint.
+    if !root.socket(true).exists() {
+        return Ok(None);
+    }
+    match client::connect(root, None, &options(IO_TIMEOUT)) {
+        Ok(identity) => Ok(Some(identity)),
+        Err(RuntimeError::Absent | RuntimeError::Starting | RuntimeError::Draining) => Ok(None),
+        Err(error) => Err(runtime_error(&error)),
+    }
+}
+
+/// Whether the manager incarnation `manager_id` has exited, from the runtime's
+/// built-in identity, which reads no Hub state. A draining manager has not;
+/// absence, a starting successor or another incarnation proves it has. With
+/// no `manager_id`, any answering manager is a successor.
+pub(crate) fn exited(root: &Path, manager_id: Option<&str>) -> Result<bool> {
+    let runtime = runtime_root(&std::path::absolute(root)?)?;
+    if !runtime.socket(true).exists() {
+        return Ok(true);
+    }
+    match client::connect(&runtime, None, &options(IO_TIMEOUT)) {
+        Ok(identity) => Ok(manager_id.is_none_or(|id| identity.manager_id != id)),
+        Err(RuntimeError::Absent | RuntimeError::Starting) => Ok(true),
+        Err(RuntimeError::Draining) => Ok(false),
+        Err(error) => Err(runtime_error(&error)),
+    }
+}
+
+fn absolute_targets(action: &mut Action) -> Result<()> {
+    if let Action::Attach {
+        project, checkout, ..
+    }
+    | Action::Create {
+        project,
+        destination: checkout,
+        ..
+    } = action
+    {
+        *project = std::path::absolute(&*project)?;
+        *checkout = std::path::absolute(&*checkout)?;
+    }
+    Ok(())
+}
+
+/// How long a command waits for another command's in-process owner to release
+/// project state, or for a manager to appear, before refusing.
+const STATE_WAIT: Duration = Duration::from_mins(2);
+
+type LocalOwners = BTreeMap<std::path::PathBuf, Arc<Engine>>;
+
+thread_local! {
+    /// Commands and MCP handlers run synchronously on their worker thread.
+    /// Only the call that opened an owner waits for and releases its work.
+    static LOCAL: RefCell<LocalOwners> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Other calls may inspect an owner without inheriting its lifetime or write
+/// authority. Weak references neither retain the lease nor delay cleanup.
+static OBSERVERS: Mutex<BTreeMap<std::path::PathBuf, Weak<Engine>>> = Mutex::new(BTreeMap::new());
+
+/// Whether this call runs a lifecycle owner in-process: accepted
+/// operations then end with the command, not in a manager.
+pub(crate) fn local_active() -> bool {
+    LOCAL.with(|owners| !owners.borrow().is_empty())
+}
+
+/// Ends this call's in-process owners once their accepted operations and
+/// workers settle, releasing each project's writer lease. Dropping the guard
+/// that [`Local::enter`] returns calls it.
+fn finish_local() {
+    let owners = LOCAL.with(|owners| std::mem::take(&mut *owners.borrow_mut()));
+    for (root, engine) in owners {
+        while engine.pins.busy() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Finished workers release their handles; the lease goes with the last.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&engine) > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        OBSERVERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&root);
+    }
+}
+
+/// Scopes in-process owners to one command, for the CLI and for each MCP call.
+pub(crate) struct Local {
+    previous: LocalOwners,
+    // A scope must finish on the thread whose owners it contains.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Local {
+    pub(crate) fn enter() -> Self {
+        Self {
+            previous: LOCAL.with(|owners| std::mem::take(&mut *owners.borrow_mut())),
+            _thread: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        finish_local();
+        LOCAL.with(|owners| *owners.borrow_mut() = std::mem::take(&mut self.previous));
+    }
+}
+
+/// Requests that need no process after the command ends. Without a manager
+/// they run in-process; runs, execs, shells and the gateway need a manager.
+fn in_process(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Create { .. }
+            | Action::Prepare { .. }
+            | Action::Planning { .. }
+            | Action::Attach { .. }
+            | Action::Forget { .. }
+            | Action::Remove { .. }
+            | Action::Cleanup { .. }
+            | Action::DataReset { .. }
+            | Action::Cancel { .. }
+            | Action::Recover { .. }
+            | Action::StopWorkspace { .. }
+            | Action::StopExecution { .. }
+            | Action::ForgetExecution { .. }
+            | Action::GatewayDisable
+    )
+}
+
+enum Owner {
+    Local(Arc<Engine>),
+    Manager,
+}
+
+fn project_busy() -> Error {
+    let mut error = Error::new(
+        "project_busy",
+        format!(
+            "another hub command kept this project's state busy for {} seconds; no request was sent. Retry when it finishes",
+            STATE_WAIT.as_secs()
+        ),
+    );
+    error.context.insert("request_sent".into(), json!(false));
+    error
+}
+
+/// The writer found a committed transfer. Wait without either writer lock
+/// for that exact successor to serve, or retry writer admission after it exits.
+fn await_successor(error: Error, runtime: &Root, deadline: Instant) -> Result<bool> {
+    use crate::execution::process::native::{Observation, observe};
+    let process = serde_json::from_value(
+        error
+            .context
+            .get("successor_process")
+            .cloned()
+            .unwrap_or_default(),
+    );
+    let (Ok(process), Some(successor)) = (
+        process,
+        error.context.get("successor").and_then(Value::as_str),
+    ) else {
+        return Err(error);
+    };
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(error);
+        }
+        if runtime.socket(true).exists() {
+            let timeout = IO_TIMEOUT.min(remaining);
+            let options = client::Options {
+                readiness: timeout,
+                ..options(timeout)
+            };
+            if client::connect(runtime, None, &options)
+                .is_ok_and(|identity| identity.manager_id == successor)
+            {
+                return Ok(true);
+            }
+        }
+        if observe(&process)? == Observation::Gone {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50).min(remaining));
+    }
+}
+
+/// Opens project state in-process, or reaches a manager that started
+/// meanwhile. Another command's in-process owner is waited for, bounded.
+fn open_local(root: &Path, runtime: &Root, reconcile: bool) -> Result<Owner> {
+    let deadline = Instant::now() + STATE_WAIT;
+    loop {
+        match Engine::open(root) {
+            Ok(engine) => {
+                let engine = Arc::new(engine);
+                // The command's own request follows settled records.
+                if reconcile {
+                    engine.settle_interrupted_within(Duration::from_secs(20));
+                }
+                LOCAL.with(|owners| {
+                    owners
+                        .borrow_mut()
+                        .insert(root.to_owned(), Arc::clone(&engine));
+                });
+                OBSERVERS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(root.to_owned(), Arc::downgrade(&engine));
+                return Ok(Owner::Local(engine));
+            }
+            Err(error) if error.code == "manager_busy" => {
+                if running(runtime)?.is_some() {
+                    return Ok(Owner::Manager);
+                }
+                if Instant::now() >= deadline {
+                    return Err(project_busy());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) if error.code == "handover_pending" => {
+                if await_successor(error, runtime, deadline)? {
+                    return Ok(Owner::Manager);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn local_dispatch(engine: &Arc<Engine>, action: Action) -> Result<Value> {
+    let _work = mutation(&action)
+        .then(|| engine.pins.admission().enter(false))
+        .transpose()
+        .map_err(|error| runtime_error(&error))?;
+    engine.dispatch(action)
+}
+
+#[cfg(test)]
+fn request(root: &Path, action: Action, launch: bool) -> Result<Value> {
+    request_with(root, action, launch, true)
+}
+
+/// The command's own engine, or a concurrent engine available to readers only.
+fn local_owner(root: &Path, read_only: bool) -> Option<Arc<Engine>> {
+    let owner = LOCAL.with(|owners| owners.borrow().get(root).cloned());
+    if owner.is_some() || !read_only {
+        return owner;
+    }
+    OBSERVERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(root)
+        .and_then(Weak::upgrade)
+}
+
+/// Sends `action` to the project's manager. Without one, inspection reads
+/// committed records; `in_process` requests run in this process; others start
+/// a manager when `launch` allows. `local` false always uses a manager, for
+/// work that must continue after the command returns.
+pub(crate) fn request_with(
+    root: &Path,
+    action: Action,
+    launch: bool,
+    local: bool,
+) -> Result<Value> {
+    send_request(root, action, launch, local, true, None)
+}
+
+pub(crate) fn request_for_run(
+    root: &Path,
+    action: Action,
+    image: Option<crate::workspaces::ManagerImage<'_>>,
+) -> Result<Value> {
+    send_request(root, action, true, true, true, image)
+}
+
+/// [`request_with`]; `replace_older` allows one resend after an idle manager
+/// from an older Hub build hands the project over.
+#[expect(
+    clippy::too_many_lines,
+    reason = "One dispatch orders readiness, definite-refusal retries and uncertain-outcome reconciliation"
+)]
+fn send_request(
+    root: &Path,
+    mut action: Action,
+    launch: bool,
+    local: bool,
+    replace_older: bool,
+    image: Option<crate::workspaces::ManagerImage<'_>>,
+) -> Result<Value> {
+    if let Action::Create {
+        name, request_id, ..
+    }
+    | Action::Attach {
+        name, request_id, ..
+    } = &action
+    {
+        crate::workspaces::model::creation_arguments(name, request_id)?;
+    }
+    absolute_targets(&mut action)?;
+    // A continuation carries its own position and works with the original LogPage shape.
+    if let Action::LogPage {
+        cursor: Some(_),
+        tail,
+        ..
+    } = &mut action
+    {
+        *tail = None;
+    }
+    if let Action::Collection { name, page, .. } = &mut action
+        && matches!(name.as_str(), "process_list" | "process_list_running")
+    {
+        page.limit
+            .get_or_insert(crate::features::pagination::PROCESS_LIMITS.default);
+    }
+    let root = std::path::absolute(root)?;
+    validate_request_paths(&root, &action)?;
+    // An older serving manager may still treat a preview as a mutation.
+    if crate::workspaces::inspection::is_preview(&action) {
+        return crate::workspaces::inspection::inspect(&root, &action);
+    }
+    let runtime = match runtime_root(&root) {
+        Err(error)
+            if (error.code == "socket_path"
+                && crate::workspaces::inspection::supports(&action))
+                || (error.code == "protocol_version"
+                    && matches!(action, Action::WorkspaceRuntime { .. })) =>
+        {
+            return crate::workspaces::inspection::inspect(&root, &action);
+        }
+        other => other?,
+    };
+    if let Some(engine) = local_owner(&root, !mutation(&action)) {
+        if engine.state_binding.capability() != state_requirement(&root)? {
+            return Err(identity_mismatch());
+        }
+        return local_dispatch(&engine, action);
+    }
+    let upgrade_deadline = upgrade::deadline();
+    let admission = upgrade::SelectionMode::for_action(&action, image);
+    let select = upgrade::eligible(&action, launch);
+    if select && matches!(admission, upgrade::SelectionMode::ProcessRun(_)) {
+        return RunSelection {
+            root: &root,
+            runtime: &runtime,
+            deadline: upgrade_deadline,
+            admission,
+        }
+        .request(&action);
+    }
+    let offer = launch && mutation(&action);
+    let mut manager = if select {
+        upgrade::ensure(&root, &runtime, upgrade_deadline, admission)?
+    } else {
+        None
+    };
+    let deadline = reply_deadline(&action);
+    let request_id = request_identity(&action).map(str::to_owned);
+    let operation_id = match &action {
+        Action::Operation { operation } | Action::OperationProgress { operation } => {
+            Some(operation.clone())
+        }
+        _ => None,
+    };
+    let mut envelope = envelope(
+        request_id.clone(),
+        Payload::Action(action.clone()),
+        vec![state_requirement(&root)?],
+    )?;
+    let capability = match &action {
+        Action::WorkspaceRuntime { .. } => Some(WORKSPACE_RUNTIME),
+        Action::CheckReplacement { .. } => Some(COMPOSE_REPLACEMENT),
+        Action::LogPage { tail: Some(_), .. } => Some(SAVED_LOG_TAIL),
+        Action::RestartTarget { .. } => Some(PROCESS_RESTART),
+        Action::Collection { name, .. } if name == "process_list_running" => {
+            Some(PROCESS_LIST_RUNNING)
+        }
+        _ => None,
+    };
+    envelope.requires.extend(capability.map(str::to_owned));
+    let deliver = |envelope: &Request| {
+        let _traced = crate::interface::trace::span("ipc.request");
+        client::call(&runtime, envelope, &options(deadline))
+    };
+    // Send to a serving manager directly. Absent, starting and draining are
+    // definite refusals before admission, so falling back cannot repeat work.
+    // Without an endpoint no manager serves; a directory Hub never prepared
+    // (not owner-private) is then simply absent, not a refused endpoint.
+    let mut first = if runtime.socket(true).exists() {
+        deliver(&envelope)
+    } else {
+        Err(RuntimeError::Absent)
+    };
+    if matches!(&first, Err(RuntimeError::Draining)) && select {
+        // Refused before admission: a transfer that began after preflight can
+        // be joined without replaying an uncertain user mutation.
+        manager = upgrade::ensure(&root, &runtime, upgrade_deadline, admission)?;
+        envelope.requires[0] = state_requirement(&root)?;
+        first = deliver(&envelope);
+    }
+    let reply = match first {
+        Err(error @ (RuntimeError::Absent | RuntimeError::Starting | RuntimeError::Draining)) => {
+            if capability == Some(PROCESS_LIST_RUNNING)
+                && (!matches!(error, RuntimeError::Absent)
+                    || runtime.leased().map_err(|error| runtime_error(&error))?)
+            {
+                let mut error = Error::new(
+                    "manager_unavailable",
+                    "retry hub process list --running after the manager finishes starting or draining",
+                );
+                error.context.insert("request_sent".into(), json!(false));
+                return Err(error);
+            }
+            if crate::workspaces::inspection::supports(&action) {
+                return crate::workspaces::inspection::inspect(&root, &action);
+            }
+            if matches!(action, Action::Urls { .. } | Action::WorkspaceUrls { .. }) {
+                return Err(Error::new(
+                    "manager_unavailable",
+                    "live endpoints need an existing manager; explicitly run a target first",
+                ));
+            }
+            if !launch {
+                return Err(Error::new(
+                    "manager_unavailable",
+                    "manager is not reachable: no manager is serving",
+                ));
+            }
+            if local && in_process(&action) {
+                let reconcile = !matches!(action, Action::ForgetExecution { .. });
+                if let Owner::Local(engine) = open_local(&root, &runtime, reconcile)? {
+                    return local_dispatch(&engine, action);
+                }
+                // The successor that served meanwhile may be an older release.
+                if select {
+                    manager = upgrade::ensure(&root, &runtime, upgrade_deadline, admission)?;
+                }
+            } else {
+                manager = Some(launch_manager(
+                    &root,
+                    &runtime,
+                    upgrade_deadline,
+                    admission,
+                )?);
+            }
+            // A fresh manager creates format.json before it announces readiness.
+            envelope.requires[0] = state_requirement(&root)?;
+            deliver(&envelope)
+        }
+        other => other,
+    };
+    let reply = if refreshed(&reply, &root, &mut envelope.requires[0]) {
+        deliver(&envelope)
+    } else {
+        reply
+    };
+    if matches!(reply, Err(RuntimeError::Incompatible))
+        && let Some(capability) = capability
+        && let Some((identity, draining)) = identify(&runtime)
+        && (identity.protocol != VERSION
+            || (identity.capabilities.contains(&envelope.requires[0])
+                && !identity.capabilities.iter().any(|cap| cap == capability)))
+    {
+        if capability == PROCESS_RESTART {
+            if identity.protocol != VERSION {
+                return Err(bound_error(
+                    &RuntimeError::Incompatible,
+                    &root,
+                    &runtime,
+                    &envelope.requires[0],
+                ));
+            }
+            let mut error = Error::new(
+                "manager_upgrade_required",
+                "this manager cannot restart a process service in place; stop its execution from the current workspace and run the targets with the updated Hub",
+            );
+            error.context.insert("request_sent".into(), json!(false));
+            return Err(error);
+        }
+        if capability == SAVED_LOG_TAIL && identity.protocol == VERSION && !draining {
+            // The retained manager verified this state and still serves it.
+            // This reader uses the same committed run state and file cursor
+            // codec, so a live tail can continue through the older manager.
+            let observer = Arc::new(Engine::inspection(&root)?);
+            if observer.state_binding.capability() != envelope.requires[0] {
+                return Err(identity_mismatch());
+            }
+            return local_dispatch(&observer, action);
+        }
+        if capability != PROCESS_LIST_RUNNING {
+            return crate::workspaces::inspection::inspect(&root, &action);
+        }
+        if identity.protocol == VERSION {
+            let mut error = Error::new(
+                "manager_upgrade_required",
+                "this manager does not support the running-process filter. Run hub process list without --running, or let the manager's work finish and start your next target with the updated Hub",
+            );
+            error.context.insert("request_sent".into(), json!(false));
+            error
+                .context
+                .insert("manager_id".into(), json!(identity.manager_id));
+            error
+                .context
+                .insert("manager_build".into(), json!(identity.build));
+            return Err(error);
+        }
+    }
+    if replace_older
+        && capability != Some(PROCESS_LIST_RUNNING)
+        && let Some(result) = after_older(&reply, &root, &runtime, &action, launch, local)
+    {
+        return result;
+    }
+    match reply {
+        Ok(reply) => {
+            if offer {
+                upgrade::offer(&runtime, manager.as_ref(), &reply, &envelope.requires[0]);
+            }
+            product_reply(reply)
+        }
+        Err(error) => {
+            let failure = reply_failure(
+                bound_error(&error, &root, &runtime, &envelope.requires[0]),
+                operation_id.as_deref(),
+            );
+            Err(delivery_failure(
+                &root,
+                &error,
+                failure,
+                request_id.as_deref(),
+            ))
+        }
+    }
+}
+
+/// After a refusal before dispatch: resends `action` once when an idle older
+/// Hub build's manager handed over, or reads saved state for inspection while
+/// a busy one keeps its work. `None` leaves the refusal to the caller.
+fn after_older<T>(
+    reply: &std::result::Result<T, RuntimeError>,
+    root: &Path,
+    runtime: &Root,
+    action: &Action,
+    launch: bool,
+    local: bool,
+) -> Option<Result<Value>> {
+    match replaced_older(reply, root, runtime) {
+        Ok(true) => Some(send_request(
+            root,
+            action.clone(),
+            launch,
+            local,
+            false,
+            None,
+        )),
+        Ok(false) => None,
+        Err(error)
+            if error.code == "manager_outdated"
+                && crate::workspaces::inspection::supports(action) =>
+        {
+            Some(crate::workspaces::inspection::inspect(root, action))
+        }
+        Err(error) => Some(Err(error)),
+    }
+}
+
+type ManagerDelivery<T> = (Identity, std::result::Result<T, RuntimeError>);
+
+/// A process run selects the release and the project writer together. Retries
+/// keep the original request ID and never adopt a replacement's capability
+/// until that replacement passes the same release selection.
+struct RunSelection<'a> {
+    root: &'a Path,
+    runtime: &'a Root,
+    deadline: Instant,
+    admission: upgrade::SelectionMode<'a>,
+}
+
+impl RunSelection<'_> {
+    fn select(&self, launch: bool) -> Result<Option<(Identity, String)>> {
+        loop {
+            let manager =
+                match upgrade::ensure(self.root, self.runtime, self.deadline, self.admission)? {
+                    Some(manager) if manager.protocol == VERSION => Some(manager),
+                    Some(older) => {
+                        hand_over(self.root, self.runtime, &older)?;
+                        None
+                    }
+                    None => None,
+                };
+            let manager = match manager {
+                Some(manager) => manager,
+                None if launch => {
+                    launch_manager(self.root, self.runtime, self.deadline, self.admission)?
+                }
+                None => return Ok(None),
+            };
+            let required = state_requirement(self.root)?;
+            if manager.capabilities.contains(&required) {
+                return Ok(Some((manager, required)));
+            }
+            // A rotation between identity and the state read proves nothing
+            // about the successor's release. An unchanged manager is foreign.
+            if identify(self.runtime)
+                .is_some_and(|(current, _)| current.manager_id == manager.manager_id)
+            {
+                return Err(identity_mismatch());
+            }
+        }
+    }
+
+    fn deliver<T>(
+        &self,
+        request: &mut Request,
+        launch: bool,
+        owner: bool,
+        exchange: impl Fn(&Request) -> std::result::Result<T, RuntimeError>,
+    ) -> Result<Option<ManagerDelivery<T>>> {
+        let mut retried = false;
+        loop {
+            let Some((manager, required)) = self.select(launch)? else {
+                return Ok(None);
+            };
+            request.requires = vec![required];
+            if owner && manager.capabilities.iter().any(|c| c == OWNER_HANDOVER) {
+                request.requires.push(OWNER_HANDOVER.into());
+            }
+            let reply = exchange(request);
+            let refused = matches!(
+                &reply,
+                Err(RuntimeError::Absent | RuntimeError::Starting | RuntimeError::Draining)
+            ) || (matches!(&reply, Err(RuntimeError::Incompatible))
+                && state_requirement(self.root)
+                    .is_ok_and(|current| current != request.requires[0]));
+            if retried || !refused {
+                return Ok(Some((manager, reply)));
+            }
+            retried = true;
+        }
+    }
+
+    fn request(self, action: &Action) -> Result<Value> {
+        let inspect = crate::workspaces::inspection::supports(action);
+        let request_id = request_identity(action).map(str::to_owned);
+        let deadline = reply_deadline(action);
+        let mut request = envelope(request_id.clone(), Payload::Action(action.clone()), vec![])?;
+        let Some((_, reply)) = self.deliver(&mut request, !inspect, false, |request| {
+            let _traced = crate::interface::trace::span("ipc.request");
+            client::call(self.runtime, request, &options(deadline))
+        })?
+        else {
+            return crate::workspaces::inspection::inspect(self.root, action);
+        };
+        product_reply(reply.map_err(|error| {
+            let failure = bound_error(&error, self.root, self.runtime, &request.requires[0]);
+            delivery_failure(self.root, &error, failure, request_id.as_deref())
+        })?)
+    }
+}
+
+/// A refused or lost request, reconciled by its request ID when the outcome is unknown.
+fn delivery_failure(
+    root: &Path,
+    error: &RuntimeError,
+    failure: Error,
+    request_id: Option<&str>,
+) -> Error {
+    if let Some(id) = request_id
+        && matches!(
+            error,
+            RuntimeError::OutcomeUnknown(_) | RuntimeError::Envelope
+        )
+    {
+        upgrade::reconcile(root, failure, id)
+    } else {
+        failure
+    }
+}
+
+/// An ordinary request envelope, keyed by the action's stable request ID or
+/// a fresh correlation ID for actions without one.
+fn envelope(
+    request_id: Option<String>,
+    payload: Payload,
+    requires: Vec<String>,
+) -> Result<Request> {
+    Ok(Request {
+        protocol: VERSION,
+        request_id: request_id.map_or_else(crate::workspaces::model::id, Ok)?,
+        requires,
+        payload: serde_json::to_value(payload)?,
+    })
+}
+
+/// A product reply's result, or its structured Hub error.
+fn product_reply(reply: Reply) -> Result<Value> {
+    match reply.code {
+        None => Ok(reply.data),
+        Some(Code::Product) => Err(serde_json::from_value::<Error>(reply.data)
+            .unwrap_or_else(|_| Error::new("manager_protocol", "invalid manager error reply"))),
+        Some(Code::StaleManager) => Err(Error::new(
+            "stale_manager",
+            "the request targets another manager incarnation",
+        )),
+        Some(Code::FrameTooLarge) => Err(Error::new(
+            "protocol_limit",
+            "response exceeds 1 MiB; narrow the requested inventory",
+        )),
+        Some(code) => Err(Error::new(
+            "manager_protocol",
+            format!("manager refused the request: {code:?}"),
+        )),
+    }
+}
+
+fn control_reply(reply: Reply) -> Result<Value> {
+    if reply.code == Some(Code::UnknownAction) {
+        return Err(Error::new(
+            "manager_control_unsupported",
+            "the manager does not support this control",
+        ));
+    }
+    product_reply(reply)
+}
+
+/// Hub's error for a failed exchange. Only ambiguous delivery marks a request
+/// as sent. A foreground handoff can carry a complete product error reply.
+fn exchange_error(error: &RuntimeError) -> Error {
+    match error {
+        RuntimeError::OutcomeUnknown(_) => {
+            let mut error = Error::new(
+                "manager_timeout",
+                "timed out waiting for the manager's reply",
+            );
+            error.context.insert("request_sent".into(), json!(true));
+            error
+        }
+        // A malformed acknowledgement or result may follow admission.
+        RuntimeError::Envelope => {
+            let mut error = Error::new("manager_protocol", "the manager's reply was malformed");
+            error.context.insert("request_sent".into(), json!(true));
+            error
+        }
+        RuntimeError::HandoffRefused(reply) => product_reply((**reply).clone())
+            .err()
+            .unwrap_or_else(|| Error::new("manager_protocol", "manager refused ownership")),
+        other => runtime_error(other),
+    }
+}
+
+fn reply_deadline(action: &Action) -> Duration {
+    match action {
+        // Two bounded host identity probes can precede a provider inventory.
+        Action::Remove {
+            delete_checkout: true,
+            ..
+        }
+        | Action::Cleanup { .. } => Duration::from_secs(90),
+        Action::Agent { .. } => Duration::from_mins(1),
+        Action::ComposeRead { .. } | Action::CheckReplacement { .. } => PROVIDER_ADMISSION,
+        Action::Create { .. } | Action::Prepare { .. } => BASE_ADMISSION,
+        _ if provider_admission(action) => PROVIDER_ADMISSION,
+        _ => IO_TIMEOUT,
+    }
+}
+
+fn request_identity(action: &Action) -> Option<&str> {
+    match action {
+        Action::Create { request_id, .. }
+        | Action::Prepare { request_id, .. }
+        | Action::Attach { request_id, .. }
+        | Action::Remove { request_id, .. }
+        | Action::Cleanup { request_id, .. }
+        | Action::DataReset { request_id, .. }
+        | Action::RunTargets { request_id, .. }
+        | Action::RestartTarget { request_id, .. }
+        | Action::StopWorkspace { request_id, .. } => Some(request_id),
+        Action::AdHoc { input } => Some(&input.request_id),
+        _ => None,
+    }
+}
+
+fn reply_failure(mut error: Error, operation_id: Option<&str>) -> Error {
+    if let Some(id) = operation_id {
+        error.message = format!(
+            "{}; operation {id} may still be running; inspect hub operation show {id}",
+            error.message
+        );
+        error.context.insert("operation_id".into(), json!(id));
+    }
+    error
+}
+
+/// Provider admission, runtime and command admission (which re-check a Git or
+/// Gate checkout), explicit repository observations and cleanup inventories run
+/// bounded tools before replying; progress polls keep the short deadline.
+fn provider_admission(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Create { .. }
+            | Action::Prepare { .. }
+            | Action::Status { .. }
+            | Action::Operation { .. }
+            | Action::AdHoc { .. }
+            | Action::RunTargets { .. }
+            | Action::TargetInputs { .. }
+            | Action::Attach { gate: true, .. }
+            | Action::Recover { .. }
+            | Action::CommandInputs { .. }
+            | Action::Remove {
+                delete_checkout: true,
+                ..
+            }
+            // Forgetting observes retained volumes on their Docker engine.
+            | Action::Forget { .. }
+            | Action::DataReset { .. }
+            | Action::Cleanup { .. }
+    )
+}
+
+/// Starts `hub manager start` detached, with this command's environment, and
+/// reports a helper that exits during startup instead of waiting out readiness.
+struct Helper<'a> {
+    root: std::path::PathBuf,
+    runtime: Root,
+    admission: upgrade::SelectionMode<'a>,
+}
+
+impl Launcher for Helper<'_> {
+    /// A helper that loses the lease exits successfully. Wait for the winner's
+    /// endpoint; when the winner was an in-process owner that has since
+    /// released project state, start again instead of waiting out readiness.
+    fn start(&self) -> canonic_process_kit::Result<()> {
+        let _traced = crate::interface::trace::span("manager.start");
+        let deadline = Instant::now() + PROVIDER_ADMISSION;
+        while !self.launch(deadline)? {
+            while !self.runtime.socket(true).exists() && self.runtime.leased()? {
+                if Instant::now() >= deadline {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if self.runtime.socket(true).exists() || Instant::now() >= deadline {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Helper<'_> {
+    /// Starts one helper: `true` once its endpoint exists or the deadline
+    /// passes, `false` when it lost the lease to another owner. A refused
+    /// startup fails at once with the manager's own error.
+    fn launch(&self, deadline: Instant) -> canonic_process_kit::Result<bool> {
+        use std::os::unix::fs::OpenOptionsExt;
+        crate::interface::trace::spawned("hub".as_ref());
+        let log_path = self.root.join(STARTUP_LOG);
+        let log = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
+            .open(&log_path)?;
+        let spawn = Spawn {
+            args: vec![
+                "--json".into(),
+                "--project".into(),
+                crate::workspaces::project::root_of(&self.root).into(),
+                "manager".into(),
+                "start".into(),
+            ],
+            environment: std::env::vars_os()
+                .filter(|(key, _)| {
+                    #[cfg(target_os = "macos")]
+                    if key == crate::execution::process::ownership::VARIABLE {
+                        return crate::execution::process::ownership::inherited().is_some();
+                    }
+                    let _ = key;
+                    true
+                })
+                .collect(),
+            log,
+            directory: "/".into(),
+        };
+        let child = match self.admission.pinned_image() {
+            Some((_, image)) => spawn.start_reaped_from(image)?,
+            None => spawn.start_reaped()?,
+        };
+        while Instant::now() < deadline {
+            if child.is_finished() {
+                return match child.join() {
+                    Ok(Ok(status)) if status.success() => Ok(false),
+                    Ok(Ok(status)) => Err(std::io::Error::other(format!(
+                        "manager exited during startup ({status}){}",
+                        startup_error(&log_path)
+                    ))
+                    .into()),
+                    Ok(Err(error)) => Err(error.into()),
+                    Err(_) => Err(std::io::Error::other("manager reaper failed").into()),
+                };
+            }
+            if self.runtime.socket(true).exists() {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(true)
+    }
+}
+
+/// `: <message>` from the failed manager's JSON error, or its last output
+/// line; empty when it printed nothing. Reads a bounded tail of the log.
+fn startup_error(log: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 64 * 1024;
+    let mut text = Vec::new();
+    let read = std::fs::File::open(log).and_then(|mut file| {
+        let size = file.metadata()?.len();
+        file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
+        file.read_to_end(&mut text)
+    });
+    if read.is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&text);
+    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let reported = lines.clone().rev().find_map(|line| {
+        let value: Value = serde_json::from_str(line).ok()?;
+        value
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    match reported.or_else(|| lines.clone().next_back().map(str::to_owned)) {
+        Some(message) => format!(": {}", message.chars().take(500).collect::<String>()),
+        None => String::new(),
+    }
+}
+
+fn start_failure(root: &Path, detail: &str) -> Error {
+    let doctor = crate::workspaces::project::command(root, "doctor");
+    let mut error = Error::new(
+        "manager_start",
+        format!(
+            "{detail}; no workspace request was sent. Retry the same command; if this persists, run {doctor}"
+        ),
+    );
+    error.context.insert(
+        "project".into(),
+        json!(crate::workspaces::project::root_of(root)),
+    );
+    error.context.insert("request_sent".into(), json!(false));
+    error
+}
+
+/// Starts or reaches the project's manager. A manager on another IPC protocol
+/// is refused rather than replaced. While another command's in-process owner
+/// holds the lease, keep waiting until a manager serves, bounded.
+fn launch_manager(
+    root: &Path,
+    runtime: &Root,
+    upgrade_deadline: Instant,
+    admission: upgrade::SelectionMode<'_>,
+) -> Result<Identity> {
+    let root = storage::prepare(root)?;
+    storage::check_format(&root)?;
+    runtime.prepare().map_err(|error| runtime_error(&error))?;
+    let helper = Helper {
+        root: root.clone(),
+        runtime: runtime.clone(),
+        admission,
+    };
+    let deadline = Instant::now() + STATE_WAIT;
+    let mut replaced = false;
+    loop {
+        let observed = {
+            let _traced = crate::interface::trace::span("manager.readiness");
+            client::connect_observed(runtime, Some(&helper), &options(IO_TIMEOUT))
+        };
+        match observed {
+            Ok(observed) if observed.identity.protocol == VERSION => {
+                if let Some(identity) =
+                    upgrade::select(&root, runtime, upgrade_deadline, admission, Some(observed))?
+                    && identity.protocol == VERSION
+                {
+                    return Ok(identity);
+                }
+                // A retiring manager keeps answering until it exits.
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(observed) if observed.identity.protocol < VERSION && !replaced => {
+                hand_over(&root, runtime, &observed.identity)?;
+                replaced = true;
+            }
+            Ok(observed) if observed.identity.protocol < VERSION => {
+                return Err(outdated(&root, runtime, &observed.identity, false));
+            }
+            Ok(observed) => return Err(newer_manager(&observed.identity)),
+            Err(RuntimeError::Starting) if runtime.leased().unwrap_or(false) => {
+                if Instant::now() >= deadline {
+                    return Err(project_busy());
+                }
+            }
+            Err(RuntimeError::Starting) => {
+                return Err(start_failure(
+                    &root,
+                    &format!(
+                        "manager did not become ready within {} seconds",
+                        PROVIDER_ADMISSION.as_secs()
+                    ),
+                ));
+            }
+            Err(RuntimeError::Io(error)) => return Err(start_failure(&root, &error.to_string())),
+            Err(error) => return Err(runtime_error(&error)),
+        }
+    }
+}
+
+fn prospective_root(path: &Path) -> Result<std::path::PathBuf> {
+    if path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(Error::new(
+            "data_root",
+            "data root must not contain parent traversal",
+        ));
+    }
+    let mut ancestor = path;
+    let mut suffix = Vec::new();
+    while !ancestor.exists() {
+        suffix.push(
+            ancestor
+                .file_name()
+                .ok_or_else(|| Error::new("data_root", "root has no existing ancestor"))?,
+        );
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| Error::new("data_root", "root has no parent"))?;
+    }
+    let mut resolved = ancestor.canonicalize()?;
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+pub(crate) fn serve(root: &Path) -> Result<()> {
+    server::serve(root)
+}
+
+#[cfg(test)]
+mod tests;
+
+/// The runtime control for one of Hub's controls: built-in identity
+/// probes and retirement, or a Hub extension carrying the action's fields.
+fn control_request(
+    action: &super::control::Action,
+    request_id: String,
+    manager: Option<String>,
+    requirement: String,
+) -> Result<Control> {
+    let (name, arguments, manager_id) = match action {
+        super::control::Action::RetireIfEmpty { manager_id } => (
+            "retire_if_empty".to_owned(),
+            Value::Null,
+            Some(manager_id.clone()),
+        ),
+        super::control::Action::Identity => ("details".to_owned(), Value::Null, None),
+        other => {
+            let mut fields = serde_json::to_value(other)?;
+            let name = fields
+                .as_object_mut()
+                .and_then(|fields| fields.remove("command"))
+                .and_then(|name| name.as_str().map(str::to_owned))
+                .ok_or_else(|| Error::new("control_frame", "control action has no name"))?;
+            (name, fields, None)
+        }
+    };
+    Ok(Control {
+        control_version: canonic_process_kit::protocol::CONTROL_VERSION,
+        request_id,
+        action: name,
+        requires: vec![requirement],
+        manager_id: manager_id.or(manager),
+        arguments,
+    })
+}
+
+/// Sends a manager control over the reserved control endpoint; it never
+/// starts a manager. A refused retirement reports the manager's blockers.
+pub(crate) fn control(
+    root: &Path,
+    action: &super::control::Action,
+    request_id: Option<&str>,
+) -> Result<Value> {
+    let _traced = crate::interface::trace::span("ipc.control");
+    let runtime = runtime_root(&std::path::absolute(root)?)?;
+    let retire = matches!(action, super::control::Action::RetireIfEmpty { .. });
+    let mutation = matches!(
+        action,
+        super::control::Action::StopExecution { .. }
+            | super::control::Action::RecoverGeneration { .. }
+    );
+    if !runtime.socket(true).exists() {
+        return Err(Error::new(
+            "manager_unavailable",
+            "control endpoint is unavailable: no manager is running",
+        ));
+    }
+    let request_id =
+        request_id.map_or_else(crate::workspaces::model::id, |id| Ok(id.to_owned()))?;
+    let mut request = control_request(action, request_id.clone(), None, state_requirement(root)?)?;
+    let mut reply = client::control(&runtime, &request, &options(IO_TIMEOUT));
+    if refreshed(&reply, root, &mut request.requires[0]) {
+        reply = client::control(&runtime, &request, &options(IO_TIMEOUT));
+    }
+    let reply = reply.map_err(|error| {
+        let failure = match &error {
+            RuntimeError::Absent | RuntimeError::Starting => Error::new(
+                "manager_unavailable",
+                format!("control endpoint is unavailable: {error}"),
+            ),
+            other => bound_error(other, root, &runtime, &request.requires[0]),
+        };
+        delivery_failure(
+            root,
+            &error,
+            failure,
+            mutation.then_some(request_id.as_str()),
+        )
+    })?;
+    let data = control_reply(reply)?;
+    if retire {
+        if data["retired"] == true {
+            return Ok(json!({"shutdown":true}));
+        }
+        return Err(crate::workspaces::engine::busy_error(&data["blockers"]));
+    }
+    Ok(data)
+}
+
+/// Asks incarnation `manager` to drain: it refuses new work, stops the
+/// executions it owns and exits once admitted work and cleanup settle.
+/// The runtime admits a drain on the capability alone, which a copy of the
+/// state carries, so callers first confirm the incarnation with Hub's own
+/// `details` control, which refuses when the manager's state left this path.
+pub(crate) fn drain(root: &Path, manager: &str) -> Result<Value> {
+    let runtime = runtime_root(&std::path::absolute(root)?)?;
+    let mut request = Control {
+        control_version: canonic_process_kit::protocol::CONTROL_VERSION,
+        request_id: crate::workspaces::model::id()?,
+        action: "drain".into(),
+        requires: vec![state_requirement(root)?],
+        manager_id: Some(manager.into()),
+        arguments: Value::Null,
+    };
+    let mut reply = client::control(&runtime, &request, &options(IO_TIMEOUT));
+    if refreshed(&reply, root, &mut request.requires[0]) {
+        reply = client::control(&runtime, &request, &options(IO_TIMEOUT));
+    }
+    let reply = reply.map_err(|error| match error {
+        RuntimeError::Absent | RuntimeError::Starting => Error::new(
+            "manager_unavailable",
+            format!("control endpoint is unavailable: {error}"),
+        ),
+        other => bound_error(&other, root, &runtime, &request.requires[0]),
+    })?;
+    product_reply(reply)
+}
+
+/// Stops through a caller-context request: a workspace-wide stop on the ordinary
+/// endpoint, which may wait on workspace admission, or an exact execution stop on
+/// the reserved control endpoint, where the manager verifies this peer.
+pub(crate) fn caller_request(
+    root: &Path,
+    request: crate::workspaces::closure::caller::Request,
+) -> Result<Value> {
+    let _traced = crate::interface::trace::span("ipc.caller");
+    let runtime = runtime_root(&std::path::absolute(root)?)?;
+    let unanswered = |error: RuntimeError, requirement: &str, id: Option<&str>| {
+        let failure = match &error {
+            RuntimeError::Absent | RuntimeError::Starting => Error::new(
+                "manager_unavailable",
+                format!("manager is not reachable: {error}"),
+            ),
+            other => bound_error(other, root, &runtime, requirement),
+        };
+        delivery_failure(root, &error, failure, id)
+    };
+    match request.action {
+        crate::workspaces::closure::caller::Action::Execution { request: control } => {
+            let id = control.request_id.clone();
+            let mut wire =
+                control_request(&control.action, id.clone(), None, state_requirement(root)?)?;
+            wire.arguments["hints"] = serde_json::to_value(&request.hints)?;
+            wire.arguments["allow_self_stop"] = json!(request.allow_self_stop);
+            let mut reply = client::control(&runtime, &wire, &options(IO_TIMEOUT));
+            if refreshed(&reply, root, &mut wire.requires[0]) {
+                reply = client::control(&runtime, &wire, &options(IO_TIMEOUT));
+            }
+            let reply = reply.map_err(|error| unanswered(error, &wire.requires[0], Some(&id)))?;
+            product_reply(reply)
+        }
+        crate::workspaces::closure::caller::Action::Workspace { ref request_id, .. }
+        | crate::workspaces::closure::caller::Action::Close { ref request_id, .. } => {
+            let id = request_id.clone();
+            let deadline = caller_deadline(&request.action);
+            let mut wire = envelope(
+                Some(id.clone()),
+                Payload::Caller(request),
+                vec![state_requirement(root)?],
+            )?;
+            let mut reply = client::call(&runtime, &wire, &options(deadline));
+            if refreshed(&reply, root, &mut wire.requires[0]) {
+                reply = client::call(&runtime, &wire, &options(deadline));
+            }
+            let reply = reply.map_err(|error| unanswered(error, &wire.requires[0], Some(&id)))?;
+            product_reply(reply)
+        }
+        // Read-only: nothing can have been admitted.
+        crate::workspaces::closure::caller::Action::Context { .. } => {
+            let mut wire = envelope(
+                None,
+                Payload::Caller(request),
+                vec![state_requirement(root)?],
+            )?;
+            let mut reply = client::call(&runtime, &wire, &options(IO_TIMEOUT));
+            if refreshed(&reply, root, &mut wire.requires[0]) {
+                reply = client::call(&runtime, &wire, &options(IO_TIMEOUT));
+            }
+            let reply = reply.map_err(|error| unanswered(error, &wire.requires[0], None))?;
+            product_reply(reply)
+        }
+    }
+}
+
+fn caller_deadline(action: &crate::workspaces::closure::caller::Action) -> Duration {
+    // A close that deletes resources runs their inventory checks first.
+    if let crate::workspaces::closure::caller::Action::Close {
+        delete_checkout,
+        selection,
+        ..
+    } = action
+        && (*delete_checkout || selection.as_ref().is_some_and(|s| !s.is_empty()))
+    {
+        Duration::from_secs(90)
+    } else {
+        PROVIDER_ADMISSION
+    }
+}
+
+/// Admits a foreground execution and keeps its connection as the owner
+/// channel: closing the returned stream releases the execution.
+pub(crate) fn begin_execution(root: &Path, action: Action) -> Result<(Value, UnixStream)> {
+    begin_execution_with(root, action, None)
+}
+
+pub(crate) fn begin_execution_with(
+    root: &Path,
+    action: Action,
+    image: Option<crate::workspaces::ManagerImage<'_>>,
+) -> Result<(Value, UnixStream)> {
+    if !matches!(
+        action,
+        Action::RunTargets { detach: false, .. } | Action::AdHoc { .. }
+    ) {
+        return Err(Error::new(
+            "invocation",
+            "foreground execution request required",
+        ));
+    }
+    let root = std::path::absolute(root)?;
+    let runtime = runtime_root(&root)?;
+    let upgrade_deadline = upgrade::deadline();
+    let admission = upgrade::SelectionMode::for_action(&action, image);
+    let request_id = request_identity(&action).map(str::to_owned);
+    let mut envelope = envelope(request_id.clone(), Payload::Action(action), vec![])?;
+    let deliver = |request: &Request| client::open(&runtime, request, &options(PROVIDER_ADMISSION));
+    let (manager, opened) = if matches!(admission, upgrade::SelectionMode::ProcessRun(_)) {
+        RunSelection {
+            root: &root,
+            runtime: &runtime,
+            deadline: upgrade_deadline,
+            admission,
+        }
+        .deliver(&mut envelope, true, true, deliver)?
+        .ok_or_else(|| start_failure(&root, "no manager passed release selection"))?
+    } else {
+        begin_compatible_execution(&root, &runtime, upgrade_deadline, &mut envelope, deliver)?
+    };
+    let (reply, stream) = opened.map_err(|error| {
+        let failure = bound_error(&error, &root, &runtime, &envelope.requires[0]);
+        delivery_failure(&root, &error, failure, request_id.as_deref())
+    })?;
+    upgrade::offer(&runtime, Some(&manager), &reply, &envelope.requires[0]);
+    Ok((product_reply(reply)?, stream))
+}
+
+fn begin_compatible_execution(
+    root: &Path,
+    runtime: &Root,
+    upgrade_deadline: Instant,
+    envelope: &mut Request,
+    deliver: impl Fn(&Request) -> std::result::Result<(Reply, UnixStream), RuntimeError>,
+) -> Result<ManagerDelivery<(Reply, UnixStream)>> {
+    let admission = upgrade::SelectionMode::Compatible;
+    let requirements = || {
+        let identity = match upgrade::ensure(root, runtime, upgrade_deadline, admission)? {
+            Some(identity) if identity.protocol == VERSION => identity,
+            Some(older) => {
+                hand_over(root, runtime, &older)?;
+                launch_manager(root, runtime, upgrade_deadline, admission)?
+            }
+            None => launch_manager(root, runtime, upgrade_deadline, admission)?,
+        };
+        let mut requires = vec![state_requirement(root)?];
+        if identity.capabilities.iter().any(|c| c == OWNER_HANDOVER) {
+            requires.push(OWNER_HANDOVER.into());
+        }
+        Ok::<_, Error>((identity, requires))
+    };
+    let (mut manager, requires) = requirements()?;
+    envelope.requires = requires;
+    let mut opened = deliver(envelope);
+    if matches!(
+        &opened,
+        Err(RuntimeError::Absent | RuntimeError::Starting | RuntimeError::Draining)
+    ) {
+        // A manager can leave after the identity reply. These refusals precede
+        // admission, so selection can be repeated with the same request ID.
+        (manager, envelope.requires) = requirements()?;
+        opened = deliver(envelope);
+    }
+    if refreshed(&opened, root, &mut envelope.requires[0]) {
+        opened = deliver(envelope);
+    }
+    Ok((manager, opened))
+}
+
+pub(crate) fn mutation(action: &Action) -> bool {
+    !crate::workspaces::inspection::is_preview(action)
+        && !matches!(
+            action,
+            Action::Ping
+                | Action::List { .. }
+                | Action::Collection { .. }
+                | Action::SelectWorkspace { .. }
+                | Action::WorkflowContext { .. }
+                | Action::Status { .. }
+                | Action::WorkspaceRuntime { .. }
+                | Action::Operation { .. }
+                | Action::OperationProgress { .. }
+                | Action::CommandInputs { .. }
+                | Action::TargetInputs { .. }
+                | Action::Execution { .. }
+                | Action::CheckReplacement { .. }
+                | Action::ForgetExecution { confirm: None, .. }
+                | Action::Read { .. }
+                | Action::ReadTail { .. }
+                | Action::Logs { .. }
+                | Action::LogPage { .. }
+                | Action::ComposeRead { .. }
+                | Action::Urls { .. }
+                | Action::WorkspaceUrls { .. }
+                | Action::Recovery
+                | Action::GatewayStatus
+        )
+}
+
+fn validate_request_paths(root: &Path, action: &Action) -> Result<()> {
+    if let Action::Create {
+        project,
+        destination,
+        gate: true,
+        ..
+    } = action
+    {
+        // A Hub workspace root has no single Git repository; Hub checks its own sources.
+        let resolved = prospective_root(root)?;
+        let source = storage::binding(project)?;
+        let destination = crate::checkout::gate::destination(&source.path, destination)?.path;
+        for path in [&source.path, &destination] {
+            if crate::workspaces::project::overlaps_state(&resolved, path) {
+                return Err(Error::new(
+                    "path_overlap",
+                    "source and destination must be outside the project's .hub/local",
+                ));
+            }
+        }
+    } else if let Action::Create {
+        project,
+        destination,
+        ..
+    } = action
+    {
+        let resolved = prospective_root(root)?;
+        let [source, common] = crate::checkout::git::source_boundaries(project)?;
+        let (destination, _) = crate::checkout::git::destination(destination)?;
+        for path in [&source.path, &common.path, &destination] {
+            if crate::workspaces::project::overlaps_state(&resolved, path) {
+                return Err(Error::new(
+                    "path_overlap",
+                    "source and destination must be outside the project's .hub/local",
+                ));
+            }
+        }
+    }
+    if let Action::Attach {
+        project, checkout, ..
+    } = action
+    {
+        // Validate source boundaries before even initializing the private root.
+        let resolved = prospective_root(root)?;
+        for directory in [project, checkout] {
+            let directory = storage::binding(directory)?;
+            if crate::workspaces::project::overlaps_state(&resolved, &directory.path) {
+                return Err(Error::new(
+                    "path_overlap",
+                    "project and checkout must be outside the project's .hub/local",
+                ));
+            }
+        }
+        let project = storage::binding(project)?.path;
+        crate::workspaces::project::ensure_unlinked_elsewhere(
+            &storage::binding(checkout)?.path,
+            &project,
+        )?;
+    }
+
+    Ok(())
+}

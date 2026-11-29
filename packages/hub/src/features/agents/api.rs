@@ -1,0 +1,282 @@
+//! `hub agent` commands and their MCP tools; prompts never become shell arguments.
+
+use super::model::Input;
+use crate::workspaces::Result;
+use clap::{Args, Subcommand};
+use serde_json::Value;
+use std::path::PathBuf;
+
+pub(crate) const TERMINAL_PAGE_LIMITS: canonic_mcp_kit::page::Limits =
+    canonic_mcp_kit::page::Limits {
+        default: 8192,
+        max: 8192,
+        ..canonic_mcp_kit::page::Limits::STANDARD
+    };
+pub(crate) const TERMINAL_PAGE_MIN: u64 = 4;
+
+/// The workspace an agent command acts in.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Selection {
+    /// Workspace ID or name; defaults to the workspace whose checkout contains the current directory.
+    #[arg(short = 'w', long, value_name = "WORKSPACE")]
+    pub(crate) workspace: Option<String>,
+}
+
+/// An optional first prompt for `agent start`.
+#[derive(Debug, Clone, Default, Args)]
+#[group(multiple = false)]
+pub struct FirstPrompt {
+    /// Start a turn with this exact prompt; it is never passed through a shell.
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) prompt: Option<String>,
+    /// Start a turn with the UTF-8 prompt in this file.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) prompt_file: Option<PathBuf>,
+}
+
+/// The required prompt of `agent message`.
+#[derive(Debug, Clone, Default, Args)]
+#[group(required = true, multiple = false)]
+pub struct MessagePrompt {
+    /// The exact prompt to send; it is never passed through a shell.
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) prompt: Option<String>,
+    /// Send the UTF-8 prompt in this file.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) prompt_file: Option<PathBuf>,
+}
+
+/// The agents working in a workspace.
+#[derive(Debug, Clone, Subcommand)]
+pub enum Command {
+    /// Start an agent of a kind in the workspace's checkout; it starts no turn without a prompt, and a kind Hub cannot start returns a terminal launch command.
+    Start {
+        /// Agent kind: codex, claude or another agent ID Hub supports.
+        kind: String,
+        #[command(flatten)]
+        selection: Selection,
+        #[command(flatten)]
+        prompt: FirstPrompt,
+        /// Model for the host to use; the host's default when omitted.
+        #[arg(long)]
+        model: Option<String>,
+        /// Explicit non-secret locator of a running host, such as `unix:///path/to/control.sock`.
+        #[arg(long)]
+        host: Option<String>,
+        /// 32 lowercase hexadecimal digits; a retry with the same input returns the same request.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// List the agents working in the workspace with their state and capabilities.
+    List {
+        #[command(flatten)]
+        page: crate::features::pagination::Arguments,
+        #[command(flatten)]
+        selection: Selection,
+        /// Ask the agents' hosts for current status.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Show one agent with its capabilities.
+    Show {
+        /// Agent ID.
+        agent: String,
+        #[command(flatten)]
+        selection: Selection,
+        /// Ask the agent's host for current status.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Send an agent the exact explicit prompt, starting a turn or reaching its active one.
+    Message {
+        /// Agent ID.
+        agent: String,
+        #[command(flatten)]
+        selection: Selection,
+        #[command(flatten)]
+        prompt: MessagePrompt,
+        /// Refuse unless the agent's operation sequence still has this value from agent show or list.
+        #[arg(long, value_name = "N")]
+        if_operation_sequence: Option<u64>,
+        /// 32 lowercase hexadecimal digits; a retry with the same input returns the same request.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// End an agent, archiving its host thread where the adapter supports it; workspace processes and other agents keep running.
+    Stop {
+        /// Agent ID.
+        agent: String,
+        #[command(flatten)]
+        selection: Selection,
+        /// Refuse unless the agent's operation sequence still has this value from agent show or list.
+        #[arg(long, value_name = "N")]
+        if_operation_sequence: Option<u64>,
+        /// 32 lowercase hexadecimal digits; a retry with the same input returns the same request.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Interact with a live agent terminal opened by the Hub MCP connection.
+    Attach {
+        /// Execution ID from `agent_start`.
+        execution: String,
+        /// Resume MCP capture of new output after a private attachment.
+        #[arg(long)]
+        resume_capture: bool,
+    },
+}
+
+fn prompt(text: Option<&String>, file: Option<&PathBuf>) -> Result<Option<String>> {
+    match (text, file) {
+        (Some(text), _) => Ok(Some(text.clone())),
+        (None, Some(path)) => crate::features::task::api::file_text(path).map(Some),
+        (None, None) => Ok(None),
+    }
+}
+
+impl Command {
+    /// The tool name and request this command stands for.
+    pub(crate) fn input(&self) -> Result<(&'static str, Input)> {
+        let workspace = |selection: &Selection| selection.workspace.clone().unwrap_or_default();
+        Ok(match self {
+            Self::Start {
+                kind,
+                selection,
+                prompt: first,
+                model,
+                host,
+                request_id,
+            } => (
+                "agent_start",
+                Input {
+                    workspace: workspace(selection),
+                    kind: Some(kind.clone()),
+                    host: host.clone(),
+                    prompt: prompt(first.prompt.as_ref(), first.prompt_file.as_ref())?,
+                    model: model.clone(),
+                    request_id: request_id.clone(),
+                    ..Input::default()
+                },
+            ),
+            Self::List {
+                selection,
+                refresh,
+                page,
+            } => (
+                "agent_list",
+                Input {
+                    workspace: workspace(selection),
+                    refresh: *refresh,
+                    page: page.clone(),
+                    ..Input::default()
+                },
+            ),
+            Self::Show {
+                agent,
+                selection,
+                refresh,
+            } => (
+                "agent_show",
+                Input {
+                    workspace: workspace(selection),
+                    id: Some(agent.clone()),
+                    refresh: *refresh,
+                    ..Input::default()
+                },
+            ),
+            Self::Message {
+                agent,
+                selection,
+                prompt: message,
+                if_operation_sequence,
+                request_id,
+            } => (
+                "agent_message",
+                Input {
+                    workspace: workspace(selection),
+                    id: Some(agent.clone()),
+                    prompt: prompt(message.prompt.as_ref(), message.prompt_file.as_ref())?,
+                    if_operation_sequence: *if_operation_sequence,
+                    request_id: request_id.clone(),
+                    ..Input::default()
+                },
+            ),
+            Self::Stop {
+                agent,
+                selection,
+                if_operation_sequence,
+                request_id,
+            } => (
+                "agent_stop",
+                Input {
+                    workspace: workspace(selection),
+                    id: Some(agent.clone()),
+                    if_operation_sequence: *if_operation_sequence,
+                    request_id: request_id.clone(),
+                    ..Input::default()
+                },
+            ),
+            Self::Attach { .. } => {
+                return Err(crate::workspaces::Error::new(
+                    "terminal_required",
+                    "agent attach requires an interactive terminal",
+                ));
+            }
+        })
+    }
+}
+
+/// Whether `name` is a read-only agent tool.
+pub(crate) fn read_only(name: &str) -> bool {
+    matches!(name, "agent_list" | "agent_show")
+}
+
+/// Maps an `agent_*` MCP tool to the CLI command it mirrors.
+pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::Command> {
+    let text = |field: &str| value[field].as_str().map(str::to_owned);
+    let selection = Selection {
+        workspace: text("workspace"),
+    };
+    let agent = text("agent").unwrap_or_default();
+    let sequence = value["if_operation_sequence"].as_u64();
+    let command = match name {
+        "agent_start" => Command::Start {
+            kind: text("kind").unwrap_or_default(),
+            selection,
+            prompt: FirstPrompt {
+                prompt: text("prompt"),
+                prompt_file: None,
+            },
+            model: text("model"),
+            host: text("host"),
+            request_id: text("request_id"),
+        },
+        "agent_list" => Command::List {
+            page: crate::features::pagination::Arguments::from_json(value),
+            selection,
+            refresh: value["refresh"] == true,
+        },
+        "agent_show" => Command::Show {
+            agent,
+            selection,
+            refresh: value["refresh"] == true,
+        },
+        "agent_message" => Command::Message {
+            agent,
+            selection,
+            prompt: MessagePrompt {
+                prompt: text("prompt"),
+                prompt_file: None,
+            },
+            if_operation_sequence: sequence,
+            request_id: text("request_id"),
+        },
+        "agent_stop" => Command::Stop {
+            agent,
+            selection,
+            if_operation_sequence: sequence,
+            request_id: text("request_id"),
+        },
+        _ => return None,
+    };
+    Some(crate::interface::cli::Command::Agent { command })
+}

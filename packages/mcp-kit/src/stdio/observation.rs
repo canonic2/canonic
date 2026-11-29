@@ -33,7 +33,7 @@ pub enum Stage {
     Worker,
     /// Consumer handler or continuation execution, including unwinding.
     Handler,
-    /// Library result checks outside encoding.
+    /// Parsed ingress validation or library result checks outside encoding.
     Validation,
     /// Result construction and bounded encoding; may include schema validation.
     Encode,
@@ -280,6 +280,12 @@ impl Trace {
 
     pub(super) fn enabled(&self) -> bool {
         self.live.is_some()
+    }
+
+    pub(super) fn ids(&self) -> Option<(u64, u64)> {
+        self.live
+            .as_ref()
+            .map(|live| (live.connection, live.request))
     }
 
     pub(super) fn bind(&self, value: &Value) {

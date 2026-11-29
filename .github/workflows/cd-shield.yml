@@ -1,0 +1,70 @@
+name: Shield Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Shield version in Cargo.toml and CHANGELOG.md
+        required: true
+        type: string
+      commit:
+        description: Full SHA of the prepared public main commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shield-release-${{ inputs.commit }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin }
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Check release packaging
+        working-directory: packages/shield/scripts
+        run: python -B -m unittest test_shield_release_build
+      - name: Build and verify Unix archive
+        if: runner.os != 'Windows'
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_TARGET: ${{ matrix.target }}
+        run: python3 -B packages/shield/scripts/release_build.py "$RELEASE_VERSION" "$RELEASE_TARGET" --output release-output
+      - name: Build and verify Windows archive
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_TARGET: ${{ matrix.target }}
+          RELEASE_ARCH: ${{ matrix.arch }}
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products * -property installationPath
+          if (!$install) { throw 'Visual Studio is missing on the release runner.' }
+          $devShell = Join-Path $install 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devShell -Arch $env:RELEASE_ARCH -HostArch $env:RELEASE_ARCH -SkipAutomaticLocation
+          python -B packages/shield/scripts/release_build.py $env:RELEASE_VERSION $env:RELEASE_TARGET --output release-output
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shield-${{ matrix.target }}
+          path: release-output/*
+          if-no-files-found: error
+          compression-level: 0

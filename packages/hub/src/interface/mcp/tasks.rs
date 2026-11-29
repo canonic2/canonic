@@ -1,0 +1,969 @@
+//! Durable protocol tracking for manager-owned workspace preparation operations.
+//! The manager remains the only executor; reopening never replays admission.
+use super::{catalog, commands, envelopes};
+use crate::integrations::mcp_project;
+use crate::interface::cli::Cli;
+use crate::workspaces;
+use canonic_mcp_kit::{
+    RpcError,
+    task::{
+        self, Metadata, Snapshot, State, TaskId, TaskOptions, TaskRequest, TaskResult, Timestamp,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const FILE: &str = ".hub/local/mcp-tasks.json";
+const BYTES: u64 = 4 * 1024 * 1024;
+const RECORD_BYTES: usize = 64 * 1024;
+const TTL: u64 = 3_600_000;
+
+fn lease(root: &Path) -> Result<mcp_project::Lease, RpcError> {
+    mcp_project::try_lease(root, Path::new(".hub/local/mcp-tasks.lock"))
+        .map_err(|_| internal())?
+        .ok_or_else(|| {
+            RpcError::new(-32000, "Task tracking is busy; retry this request shortly")
+                .with_data(json!({"retryable":true,"retryAfterMs":100}))
+        })
+}
+
+pub(super) fn policy() -> TaskOptions {
+    TaskOptions {
+        max_records: 32,
+        max_bytes: usize::try_from(BYTES).expect("task byte limit fits usize"),
+        max_running: 32,
+        max_input_rounds: 1,
+        execution_timeout: Some(Duration::from_millis(TTL)),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    tool: String,
+    version: u8,
+    request: String,
+    operation: Option<String>,
+    generation: Option<String>,
+    cancel_requested: bool,
+    snapshot: Value,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ledger {
+    records: BTreeMap<String, Record>,
+}
+
+fn internal() -> RpcError {
+    RpcError::new(
+        -32603,
+        "Task tracking state is unavailable; inspect operation_show or status before retrying work",
+    )
+}
+fn now() -> Result<Timestamp, RpcError> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| internal())?
+        .as_millis();
+    Timestamp::from_unix_millis(u64::try_from(millis).map_err(|_| internal())?)
+        .map_err(|_| internal())
+}
+fn root(cli: &Cli) -> Result<PathBuf, RpcError> {
+    let location =
+        workspaces::project::locate(&cli.root, cli.root_explicit).map_err(|_| internal())?;
+    workspaces::project::root_of(&location.state)
+        .canonicalize()
+        .map_err(|_| internal())
+}
+fn load(root: &Path) -> Result<Ledger, RpcError> {
+    let bytes = mcp_project::read_bounded(root, Path::new(FILE), BYTES).map_err(|_| internal())?;
+    let ledger: Ledger = bytes
+        .map_or_else(
+            || Ok(Ledger::default()),
+            |bytes| serde_json::from_slice(&bytes),
+        )
+        .map_err(|_| internal())?;
+    if ledger.records.len() > policy().max_records {
+        return Err(internal());
+    }
+    for (id, record) in &ledger.records {
+        let snapshot = restore(record)?;
+        if snapshot.metadata().id().as_str() != id
+            || !workspaces::model::valid_id(&record.request)
+            || serde_json::to_vec(record).map_err(|_| internal())?.len() > RECORD_BYTES
+        {
+            return Err(internal());
+        }
+    }
+    Ok(ledger)
+}
+
+fn save(root: &Path, ledger: &Ledger) -> Result<(), RpcError> {
+    let bytes = serde_json::to_vec(ledger).map_err(|_| internal())?;
+    mcp_project::publish_bounded(root, Path::new(FILE), &bytes, true, BYTES)
+        .map_err(|_| internal())?;
+    let parent = root.join(".hub/local");
+    mcp_project::sync(&std::fs::File::open(parent).map_err(|_| internal())?).map_err(|_| internal())
+}
+fn restore(record: &Record) -> Result<Snapshot, RpcError> {
+    static CONTRACTS: std::sync::OnceLock<
+        Result<canonic_mcp_kit::Catalog, canonic_mcp_kit::CatalogError>,
+    > = std::sync::OnceLock::new();
+    if !eligible(&record.tool) || record.version != 2 {
+        return Err(internal());
+    }
+    let snapshot = Snapshot::restore(&record.snapshot).map_err(|_| internal())?;
+    if let Some(schema) = CONTRACTS
+        .get_or_init(catalog::catalog)
+        .as_ref()
+        .map_err(|_| internal())?
+        .result_schema(&record.tool)
+    {
+        schema
+            .validate_snapshot(&snapshot)
+            .map_err(|_| internal())?;
+    }
+    Ok(snapshot)
+}
+pub(super) fn eligible(name: &str) -> bool {
+    matches!(
+        name,
+        "workspace_create" | "workspace_attach" | "workspace_prepare"
+    )
+}
+
+/// The lease covers reservation and no-wait admission, so another connection
+/// cannot mistake admission in flight for a crashed admission. No user wait.
+pub(super) fn create(
+    base: &Cli,
+    cli: &Cli,
+    name: &str,
+    arguments: &Value,
+) -> Result<TaskResult, RpcError> {
+    create_with(base, cli, name, arguments, crate::envelope)
+}
+
+fn create_with(
+    base: &Cli,
+    cli: &Cli,
+    name: &str,
+    arguments: &Value,
+    mut invoke: impl FnMut(&Cli) -> Value,
+) -> Result<TaskResult, RpcError> {
+    if let Some(request) = arguments["request_id"].as_str()
+        && !workspaces::model::valid_id(request)
+    {
+        return Err(RpcError::new(
+            -32602,
+            "request_id must be 32 lowercase hex digits; omit it to generate one automatically",
+        ));
+    }
+    let root = root(cli)?;
+    if root != self::root(base)? {
+        return Err(RpcError::new(
+            -32602,
+            "Deferred work must use this server's project; connect a server in the requested project",
+        ));
+    }
+    let _lease = lease(&root)?;
+    let clock = now()?;
+    let mut ledger = load(&root)?;
+    ledger.records.retain(|_, record| {
+        Snapshot::restore(&record.snapshot)
+            .is_ok_and(|snapshot| snapshot.metadata().ensure_live(&clock).is_ok())
+    });
+    let running = ledger
+        .records
+        .values()
+        .filter(|record| {
+            Snapshot::restore(&record.snapshot).is_ok_and(|snapshot| !snapshot.terminal())
+        })
+        .count();
+    policy()
+        .admit(
+            ledger.records.len() + 1,
+            (ledger.records.len() + 1) * RECORD_BYTES,
+            running + 1,
+        )
+        .map_err(|_| {
+            RpcError::new(
+                -32000,
+                "Task capacity is full; poll existing tasks or wait for expiry",
+            )
+        })?;
+    if serde_json::to_vec(arguments).map_err(|_| internal())?.len() > RECORD_BYTES / 2 {
+        return Err(RpcError::new(
+            -32602,
+            "Deferred arguments exceed the tracking budget; use the ordinary call",
+        ));
+    }
+    let id = workspaces::model::id().map_err(|_| internal())?;
+    let request = arguments["request_id"].as_str().unwrap_or(&id).to_owned();
+    let snapshot = Snapshot::new(
+        Metadata::new(TaskId::new(&id).map_err(|_| internal())?, clock, TTL)
+            .map_err(|_| internal())?
+            .with_poll_interval(1000)
+            .map_err(|_| internal())?,
+        State::Working,
+    )
+    .map_err(|_| internal())?;
+    let record = Record {
+        tool: name.into(),
+        version: 2,
+        request: request.clone(),
+        operation: None,
+        generation: None,
+        cancel_requested: false,
+        snapshot: json!(snapshot),
+    };
+    ledger.records.insert(id.clone(), record);
+    save(&root, &ledger)?; // Discoverable intent precedes operation admission.
+    let mut arguments = arguments.clone();
+    arguments["request_id"] = json!(request);
+    arguments["no_wait"] = json!(true);
+    let command = commands::command(name, &arguments).ok_or_else(internal)?;
+    let outcome = invoke(&Cli {
+        command,
+        ..cli.clone()
+    });
+    let record = ledger.records.get_mut(&id).expect("reserved task");
+    if outcome["ok"] == true {
+        record.operation = outcome["data"]["operation"]["id"]
+            .as_str()
+            .map(str::to_owned);
+        record.generation = outcome["data"]["operation"]["generation_id"]
+            .as_str()
+            .map(str::to_owned);
+    } else {
+        settle(record, State::Completed(envelopes::result(outcome)))?;
+    }
+    save(&root, &ledger)?;
+    Ok(TaskResult::Created(restore(record_ref(&ledger, &id)?)?))
+}
+
+fn record_ref<'a>(ledger: &'a Ledger, id: &str) -> Result<&'a Record, RpcError> {
+    ledger.records.get(id).ok_or_else(task::not_found)
+}
+
+fn settle(record: &mut Record, state: State) -> Result<(), RpcError> {
+    let previous = restore(record)?;
+    if previous.terminal() {
+        return Ok(());
+    }
+    let metadata = previous
+        .metadata()
+        .clone()
+        .updated(now()?, TTL)
+        .map_err(|_| internal())?
+        .without_message();
+    let mut snapshot = Snapshot::new(metadata.clone(), state).unwrap_or_else(|_| {
+        Snapshot::new(metadata.clone(), State::Failed(RpcError::new(-32603,"Operation result cannot fit a Task snapshot; inspect operation_show for its retained outcome"))).expect("bounded failure snapshot")
+    });
+    if serde_json::to_vec(&snapshot).map_err(|_| internal())?.len() > RECORD_BYTES / 2 {
+        snapshot = Snapshot::new(metadata, State::Failed(RpcError::new(-32603,"Operation result exceeds the Task budget; inspect operation_show for the retained outcome"))).map_err(|_| internal())?;
+    }
+    previous
+        .validate_successor(&snapshot, &now()?)
+        .map_err(|_| internal())?;
+    record.snapshot = json!(snapshot);
+    restore(record)?;
+    Ok(())
+}
+
+fn observe(
+    cli: &Cli,
+    record: &mut Record,
+    invoke: &mut impl FnMut(&Cli) -> Value,
+) -> Result<(), RpcError> {
+    if restore(record)?.terminal() {
+        return Ok(());
+    }
+    let arguments = json!({"id":record.operation.as_deref().unwrap_or(&record.request)});
+    let command = commands::command("operation_show", &arguments).ok_or_else(internal)?;
+    let outcome = invoke(&Cli {
+        command,
+        ..cli.clone()
+    });
+    if outcome["ok"] != true {
+        if outcome["error"]["code"] == "operation_missing" {
+            return settle(
+                record,
+                State::Failed(RpcError::new(
+                    -32603,
+                    "Admission outcome is unknown or the operation was retired. Inspect status before retrying; this task never replays work",
+                )),
+            );
+        }
+        return Err(internal());
+    }
+    let operation = &outcome["data"]["operation"];
+    record.operation = operation["id"]
+        .as_str()
+        .map(str::to_owned)
+        .or(record.operation.take());
+    record.generation = operation["generation_id"]
+        .as_str()
+        .map(str::to_owned)
+        .or(record.generation.take());
+    match operation["phase"].as_str() {
+        Some("cancelled") => settle(record, State::Cancelled),
+        Some("succeeded" | "failed" | "recovery_required") => {
+            settle(record, State::Completed(envelopes::result(outcome)))
+        }
+        _ => describe(record, super::creation::copy_message(&outcome["data"])),
+    }
+}
+
+/// Shows a working task's current copy in its status message, or clears it.
+fn describe(record: &mut Record, message: Option<String>) -> Result<(), RpcError> {
+    let previous = restore(record)?;
+    if previous.metadata().status_message() == message.as_deref() {
+        return Ok(());
+    }
+    let mut metadata = previous
+        .metadata()
+        .clone()
+        .updated(now()?, TTL)
+        .map_err(|_| internal())?
+        .without_message();
+    if let Some(message) = message {
+        // A path too long for the message bound leaves the message empty.
+        metadata = metadata.clone().with_message(message).unwrap_or(metadata);
+    }
+    let snapshot = Snapshot::new(metadata, State::Working).map_err(|_| internal())?;
+    previous
+        .validate_successor(&snapshot, &now()?)
+        .map_err(|_| internal())?;
+    record.snapshot = json!(snapshot);
+    Ok(())
+}
+
+pub(super) fn manage(cli: &Cli, request: &TaskRequest) -> Result<TaskResult, RpcError> {
+    manage_with(cli, request, crate::envelope)
+}
+
+fn manage_with(
+    cli: &Cli,
+    request: &TaskRequest,
+    mut invoke: impl FnMut(&Cli) -> Value,
+) -> Result<TaskResult, RpcError> {
+    let root = root(cli)?;
+    if mcp_project::read_bounded(&root, Path::new(FILE), BYTES)
+        .map_err(|_| internal())?
+        .is_none()
+    {
+        return Err(task::not_found());
+    }
+    let _lease = lease(&root)?;
+    let mut ledger = load(&root)?;
+    let id = request.id().as_str();
+    let record = ledger.records.get_mut(id).ok_or_else(task::not_found)?;
+    restore(record)?
+        .metadata()
+        .ensure_live(&now()?)
+        .map_err(|_| task::not_found())?;
+    if matches!(request, TaskRequest::Update { .. }) {
+        return Err(RpcError::new(
+            -32602,
+            "These tasks accept no input; poll tasks/get or cancel tasks/cancel",
+        ));
+    }
+    observe(cli, record, &mut invoke)?;
+    if matches!(request, TaskRequest::Cancel { .. }) {
+        record.cancel_requested = true;
+    }
+    if record.cancel_requested && !restore(record)?.terminal() {
+        record.cancel_requested = true;
+        // Persist cancellation intent before requesting cooperative cancellation.
+        save(&root, &ledger)?;
+        let record = ledger.records.get_mut(id).expect("retained task");
+        let (Some(operation), Some(generation)) = (&record.operation, &record.generation) else {
+            return Err(internal());
+        };
+        let command = commands::command(
+            "operation_cancel",
+            &json!({"id":operation,"generation":generation}),
+        )
+        .ok_or_else(internal)?;
+        let outcome = invoke(&Cli {
+            command,
+            ..cli.clone()
+        });
+        if outcome["ok"] != true {
+            return Err(internal());
+        }
+    }
+    let snapshot = restore(record_ref(&ledger, id)?)?;
+    save(&root, &ledger)?;
+    Ok(match request {
+        TaskRequest::Get { .. } => TaskResult::Snapshot(snapshot),
+        TaskRequest::Cancel { .. } => TaskResult::Cancelled,
+        TaskRequest::Update { .. } => unreachable!(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> Record {
+        let id = "a".repeat(32);
+        let snapshot = Snapshot::new(
+            Metadata::new(TaskId::new(&id).unwrap(), now().unwrap(), TTL).unwrap(),
+            State::Working,
+        )
+        .unwrap();
+        Record {
+            tool: "workspace_create".into(),
+            version: 2,
+            request: id,
+            operation: None,
+            generation: None,
+            cancel_requested: false,
+            snapshot: json!(snapshot),
+        }
+    }
+
+    #[test]
+    fn tasks_require_per_call_capability_and_preserve_ordinary_tool_discovery() {
+        use canonic_mcp_kit::{Inbound, Session};
+        for supported in [false, true] {
+            let mut session = Session::try_new(
+                std::sync::Arc::new(catalog::catalog().unwrap()),
+                super::super::options("", crate::features::agents::ProjectSelection::Explicit)
+                    .unwrap()
+                    .session,
+            )
+            .unwrap();
+            let capabilities = if supported {
+                json!({"extensions":{"io.modelcontextprotocol/tasks":{}}})
+            } else {
+                json!({})
+            };
+            let params = json!({"name":"workspace_create","arguments":{"name":"feature","deferred":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":capabilities}});
+            assert!(matches!(
+                session.receive_value(
+                    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params})
+                ),
+                Inbound::Tool { .. }
+            ));
+            assert_eq!(
+                session
+                    .request_context(&json!(1))
+                    .unwrap()
+                    .require_tasks()
+                    .is_ok(),
+                supported
+            );
+        }
+        for tool in catalog::catalog().unwrap().tools() {
+            assert_eq!(
+                tool.input_schema["properties"].get("deferred").is_some(),
+                eligible(&tool.name)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_request_ids_leave_existing_tasks_pollable_and_cancellable() {
+        use crate::interface::cli::{Command, OperationCommand};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let task_id = TaskId::new("a".repeat(32)).unwrap();
+        let operation = "b".repeat(32);
+        let generation = "c".repeat(32);
+        let mut existing = record();
+        existing.operation = Some(operation.clone());
+        existing.generation = Some(generation.clone());
+        let mut ledger = Ledger::default();
+        ledger.records.insert(task_id.as_str().into(), existing);
+        {
+            let _lease = mcp_project::lease(&root).unwrap();
+            save(&root, &ledger).unwrap();
+        }
+        let before = std::fs::read(root.join(FILE)).unwrap();
+        let catalog = catalog::catalog().unwrap();
+        for name in ["workspace_create", "workspace_attach"] {
+            for request in ["g".repeat(32), "A".repeat(32)] {
+                let arguments = json!({"name":"feature","path":"/fixture","deferred":true,"request_id":request});
+                // The published schema and the persistence boundary both refuse.
+                assert!(
+                    canonic_mcp_kit::schema::validate(
+                        &catalog.get(name).unwrap().input_schema,
+                        &arguments,
+                    )
+                    .is_err()
+                );
+                let error = create_with(&cli, &cli, name, &arguments, |_| {
+                    panic!("invalid request must refuse before operation admission")
+                })
+                .expect_err("invalid request ID");
+                assert_eq!(error.code, -32602);
+                assert_eq!(std::fs::read(root.join(FILE)).unwrap(), before);
+            }
+        }
+        let view = envelopes::success(
+            2,
+            json!({"operation":{"id":operation,"generation_id":generation,"phase":"effect_pending"}}),
+        );
+        let TaskResult::Snapshot(snapshot) = manage_with(
+            &cli,
+            &TaskRequest::Get {
+                task_id: task_id.clone(),
+            },
+            |_| view.clone(),
+        )
+        .unwrap() else {
+            panic!("existing task remains pollable")
+        };
+        assert_eq!(snapshot.status(), "working");
+        let mut cancelled = false;
+        manage_with(
+            &cli,
+            &TaskRequest::Cancel { task_id },
+            |invocation| match &invocation.command {
+                Command::Operation {
+                    command: OperationCommand::Show { .. },
+                } => view.clone(),
+                Command::Operation {
+                    command:
+                        OperationCommand::Cancel {
+                            id,
+                            generation: actual,
+                            ..
+                        },
+                } => {
+                    assert_eq!(id, &operation);
+                    assert_eq!(actual.as_ref(), Some(&generation));
+                    cancelled = true;
+                    envelopes::success(2, json!({}))
+                }
+                _ => panic!("unexpected command"),
+            },
+        )
+        .unwrap();
+        assert!(cancelled, "existing task remains cancellable");
+        assert!(matches!(
+            create_with(
+                &cli,
+                &cli,
+                "workspace_create",
+                &json!({"name":"next"}),
+                |_| view.clone()
+            )
+            .unwrap(),
+            TaskResult::Created(_)
+        ));
+        assert_eq!(load(&root).unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn task_lock_is_independent_of_config_and_contention_is_retryable() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let _config = mcp_project::lease(&root).unwrap();
+        let result = create_with(
+            &cli,
+            &cli,
+            "workspace_create",
+            &json!({"name":"feature"}),
+            |_| envelopes::failure(2, "fixture", "finished"),
+        );
+        let TaskResult::Created(snapshot) = result.unwrap() else {
+            panic!("config lease cannot block tasks")
+        };
+        let task_id = snapshot.metadata().id().clone();
+        let held = lease(&root).unwrap();
+        let error = manage_with(
+            &cli,
+            &TaskRequest::Get {
+                task_id: task_id.clone(),
+            },
+            |_| panic!("busy ledger does not inspect operations"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, -32000);
+        assert_eq!(error.data.unwrap()["retryable"], true);
+        drop(held);
+        assert!(
+            manage_with(&cli, &TaskRequest::Get { task_id }, |_| panic!(
+                "terminal result"
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn terminal_cancellation_acknowledges_without_rewriting_or_restarting() {
+        for state in [
+            State::Completed(envelopes::result(envelopes::success(2, json!({})))),
+            State::Failed(internal()),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().canonicalize().unwrap();
+            let cli = Cli {
+                root: root.clone(),
+                root_explicit: true,
+                ..super::super::tests::cli()
+            };
+            let mut record = record();
+            settle(&mut record, state).unwrap();
+            let original = record.snapshot.clone();
+            let task_id = TaskId::new("a".repeat(32)).unwrap();
+            let mut ledger = Ledger::default();
+            ledger.records.insert(task_id.as_str().into(), record);
+            {
+                let _lease = lease(&root).unwrap();
+                save(&root, &ledger).unwrap();
+            }
+            assert!(matches!(
+                manage_with(
+                    &cli,
+                    &TaskRequest::Cancel {
+                        task_id: task_id.clone()
+                    },
+                    |_| panic!("terminal cancellation never restarts execution")
+                )
+                .unwrap(),
+                TaskResult::Cancelled
+            ));
+            assert_eq!(
+                load(&root).unwrap().records[task_id.as_str()].snapshot,
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn task_capacity_refuses_before_operation_admission() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let mut ledger = Ledger::default();
+        for _ in 0..32 {
+            let mut record = record();
+            let id = workspaces::model::id().unwrap();
+            record.snapshot = json!(
+                Snapshot::new(
+                    Metadata::new(TaskId::new(&id).unwrap(), now().unwrap(), TTL).unwrap(),
+                    State::Working
+                )
+                .unwrap()
+            );
+            ledger.records.insert(id, record);
+        }
+        {
+            let _lease = mcp_project::lease(&root).unwrap();
+            save(&root, &ledger).unwrap();
+        }
+        assert!(
+            create_with(
+                &cli,
+                &cli,
+                "workspace_create",
+                &json!({"name":"feature"}),
+                |_| panic!("capacity must refuse before effects")
+            )
+            .is_err()
+        );
+        assert_eq!(load(&root).unwrap().records.len(), 32);
+    }
+
+    #[test]
+    fn admission_is_journaled_first_and_cancel_uses_the_recorded_generation() {
+        use crate::interface::cli::{Command, OperationCommand, WorkspaceCommand};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let operation = "b".repeat(32);
+        let generation = "c".repeat(32);
+        let view = |phase: &str| {
+            envelopes::success(
+                2,
+                json!({"operation":{"id":operation,"generation_id":generation,"phase":phase}}),
+            )
+        };
+        let created = create_with(
+            &cli,
+            &cli,
+            "workspace_attach",
+            &json!({"name":"feature","path":"/fixture"}),
+            |invocation| {
+                let ledger = load(&root).unwrap();
+                assert_eq!(ledger.records.len(), 1, "intent exists before admission");
+                let record = ledger.records.values().next().unwrap();
+                assert!(!restore(record).unwrap().terminal());
+                let Command::Workspace {
+                    command:
+                        WorkspaceCommand::Attach {
+                            no_wait,
+                            request_id,
+                            ..
+                        },
+                } = &invocation.command
+                else {
+                    panic!("attach admission")
+                };
+                assert!(*no_wait);
+                assert_eq!(request_id.as_deref(), Some(record.request.as_str()));
+                view("effect_pending")
+            },
+        )
+        .unwrap();
+        let TaskResult::Created(snapshot) = created else {
+            panic!("created task")
+        };
+        let task_id = snapshot.metadata().id().clone();
+        let mut cancelled = false;
+        manage_with(
+            &cli,
+            &TaskRequest::Cancel {
+                task_id: task_id.clone(),
+            },
+            |invocation| match &invocation.command {
+                Command::Operation {
+                    command: OperationCommand::Show { id },
+                } => {
+                    assert_eq!(id, &operation);
+                    view("effect_pending")
+                }
+                Command::Operation {
+                    command:
+                        OperationCommand::Cancel {
+                            id,
+                            generation: actual,
+                            ..
+                        },
+                } => {
+                    assert!(load(&root).unwrap().records[task_id.as_str()].cancel_requested);
+                    assert_eq!(id, &operation);
+                    assert_eq!(actual.as_ref(), Some(&generation));
+                    cancelled = true;
+                    envelopes::success(2, json!({}))
+                }
+                _ => panic!("unexpected command"),
+            },
+        )
+        .unwrap();
+        assert!(cancelled);
+        let TaskResult::Snapshot(snapshot) = manage_with(
+            &cli,
+            &TaskRequest::Get {
+                task_id: task_id.clone(),
+            },
+            |_| view("cancelled"),
+        )
+        .unwrap() else {
+            panic!("snapshot")
+        };
+        assert_eq!(snapshot.status(), "cancelled");
+        let TaskResult::Snapshot(reopened) =
+            manage_with(&cli, &TaskRequest::Get { task_id }, |_| {
+                panic!("terminal results never re-query or replay")
+            })
+            .unwrap()
+        else {
+            panic!("reopened snapshot")
+        };
+        assert_eq!(json!(reopened), json!(snapshot));
+    }
+
+    #[test]
+    fn working_tasks_show_the_current_copy_until_they_settle() {
+        let cli = super::super::tests::cli();
+        let mut record = record();
+        record.operation = Some("b".repeat(32));
+        let observe_view = |record: &mut Record, data: Value| {
+            observe(&cli, record, &mut |_| envelopes::success(2, data.clone())).unwrap();
+            restore(record)
+                .unwrap()
+                .metadata()
+                .status_message()
+                .map(str::to_owned)
+        };
+        let copying = json!({"operation":{"phase":"effect_pending"},
+            "copying":{"done":1,"total":3,"path":"apps/web/node_modules"}});
+        assert_eq!(
+            observe_view(&mut record, copying).as_deref(),
+            Some("Copying 2 of 3: apps/web/node_modules")
+        );
+        assert_eq!(
+            observe_view(&mut record, json!({"operation":{"phase":"effect_pending"}})),
+            None
+        );
+        observe_view(
+            &mut record,
+            json!({"operation":{"phase":"effect_pending"},
+                "copying":{"done":2,"total":3,"path":"vendor"}}),
+        );
+        assert_eq!(
+            observe_view(&mut record, json!({"operation":{"phase":"succeeded"}})),
+            None,
+            "a settled task drops the last copy message"
+        );
+        assert!(restore(&record).unwrap().terminal());
+    }
+
+    #[test]
+    fn task_records_reopen_with_stable_identity_and_immutable_results() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let _lease = mcp_project::lease(root).unwrap();
+        let mut ledger = Ledger::default();
+        let mut record = record();
+        settle(
+            &mut record,
+            State::Completed(envelopes::result(envelopes::success(
+                2,
+                json!({"operation":{"id":"op","phase":"succeeded"}}),
+            ))),
+        )
+        .unwrap();
+        let terminal = record.snapshot.clone();
+        settle(&mut record, State::Cancelled).unwrap();
+        assert_eq!(record.snapshot, terminal);
+        ledger.records.insert("a".repeat(32), record);
+        save(root, &ledger).unwrap();
+        assert_eq!(
+            load(root).unwrap().records[&"a".repeat(32)].snapshot,
+            terminal
+        );
+        assert!(
+            load(root).unwrap().records[&"a".repeat(32)]
+                .operation
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn crashed_admission_never_replays_work_and_unrelated_ids_are_not_found() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let mut ledger = Ledger::default();
+        ledger.records.insert("a".repeat(32), record());
+        {
+            let _lease = mcp_project::lease(&root).unwrap();
+            save(&root, &ledger).unwrap();
+        }
+        let result = manage(
+            &cli,
+            &TaskRequest::Get {
+                task_id: TaskId::new("a".repeat(32)).unwrap(),
+            },
+        )
+        .unwrap();
+        let TaskResult::Snapshot(snapshot) = result else {
+            panic!("snapshot")
+        };
+        assert_eq!(snapshot.status(), "failed");
+        assert!(!root.join(".hub/local/state/format.json").exists());
+        assert!(
+            manage(
+                &cli,
+                &TaskRequest::Get {
+                    task_id: TaskId::new("b".repeat(32)).unwrap()
+                }
+            )
+            .is_err()
+        );
+        let other = tempfile::tempdir().unwrap();
+        let other_cli = Cli {
+            root: other.path().into(),
+            ..cli
+        };
+        assert!(
+            manage(
+                &other_cli,
+                &TaskRequest::Get {
+                    task_id: TaskId::new("a".repeat(32)).unwrap()
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn expired_handles_cannot_resume_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let cli = Cli {
+            root: root.clone(),
+            root_explicit: true,
+            ..super::super::tests::cli()
+        };
+        let mut record = record();
+        record.snapshot = json!(
+            Snapshot::new(
+                Metadata::new(
+                    TaskId::new("a".repeat(32)).unwrap(),
+                    Timestamp::from_unix_millis(1).unwrap(),
+                    TTL
+                )
+                .unwrap(),
+                State::Working
+            )
+            .unwrap()
+        );
+        let mut ledger = Ledger::default();
+        ledger.records.insert("a".repeat(32), record);
+        {
+            let _lease = mcp_project::lease(&root).unwrap();
+            save(&root, &ledger).unwrap();
+        }
+        assert!(
+            manage(
+                &cli,
+                &TaskRequest::Cancel {
+                    task_id: TaskId::new("a".repeat(32)).unwrap()
+                }
+            )
+            .is_err()
+        );
+        assert!(!load(&root).unwrap().records[&"a".repeat(32)].cancel_requested);
+    }
+
+    #[test]
+    fn oversized_results_settle_as_bounded_failures() {
+        let mut record = record();
+        settle(
+            &mut record,
+            State::Completed(envelopes::result(envelopes::success(
+                2,
+                json!({"large":"x".repeat(1_100_000)}),
+            ))),
+        )
+        .unwrap();
+        assert_eq!(restore(&record).unwrap().status(), "failed");
+        assert!(serde_json::to_vec(&record).unwrap().len() < RECORD_BYTES);
+    }
+}

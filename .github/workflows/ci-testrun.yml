@@ -1,0 +1,41 @@
+name: Testrun CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-testrun.yml'
+      - '.github/workflows/ci-rust.yml'
+      - 'LICENSE'
+      - 'packages/testrun/**'
+      - 'packages/agent-kit/**'
+      - 'packages/mcp-kit/**'
+      - 'packages/process-kit/**'
+      - 'packages/tui-kit/**'
+      - 'packages/shield/scripts/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-testrun.yml'
+      - '.github/workflows/ci-rust.yml'
+      - 'LICENSE'
+      - 'packages/testrun/**'
+      - 'packages/agent-kit/**'
+      - 'packages/mcp-kit/**'
+      - 'packages/process-kit/**'
+      - 'packages/tui-kit/**'
+      - 'packages/shield/scripts/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-testrun-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: testrun

@@ -66,7 +66,8 @@ pub struct TaskOptions {
     /// Maximum input rounds over one task's lifetime.
     pub max_input_rounds: u64,
     /// Consumer-owned active execution budget, excluding human waits and RPC deadlines.
-    pub execution_timeout: Duration,
+    /// With `None`, the consumer owns a working task until settlement or loss of its owner.
+    pub execution_timeout: Option<Duration>,
 }
 
 impl TaskOptions {
@@ -80,8 +81,9 @@ impl TaskOptions {
             || self.max_running == 0
             || self.max_input_rounds == 0
             || self.max_input_rounds > MAX_MILLIS
-            || self.execution_timeout.as_millis() == 0
-            || self.execution_timeout.as_millis() > u128::from(MAX_MILLIS)
+            || self.execution_timeout.is_some_and(|timeout| {
+                timeout.as_millis() == 0 || timeout.as_millis() > u128::from(MAX_MILLIS)
+            })
         {
             return Err(TaskError::Invalid("policy"));
         }

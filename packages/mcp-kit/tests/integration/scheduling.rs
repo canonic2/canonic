@@ -91,6 +91,34 @@ fn a_queued_request_expires_without_running() {
 }
 
 #[test]
+fn an_explicit_budget_counts_queue_time_without_a_default_for_other_calls() {
+    let events = Events::new();
+    let latch = Latch::default();
+    let options = Options {
+        timeout: Duration::from_millis(10),
+        budget_start: BudgetStart::Explicit,
+        ..lanes(1, 8)
+    };
+    let host = Host::ready(recording(&events, &latch), options, json!({}));
+    host.call(1, "acme_change", json!({"message":"slow"}));
+    assert_eq!(events.next(), "start slow");
+    host.call(2, "acme_echo", json!({"message":"no default"}));
+    host.call(3, "acme_echo", json!({"message":"late","timeoutMs":30}));
+    let expired = host.recv();
+    assert_eq!(expired["id"], 3);
+    assert_eq!(expired["error"]["code"], -32001);
+    assert_eq!(
+        expired["error"]["message"],
+        "Request deadline exceeded before dispatch"
+    );
+    latch.release();
+    assert_eq!(events.next(), "end slow");
+    assert_eq!(events.next(), "start no default");
+    assert_eq!(result_text(&host.recv()), "slow");
+    assert_eq!(result_text(&host.recv()), "no default");
+}
+
+#[test]
 fn dispatch_started_budgets_let_queued_requests_wait_in_order_and_still_bound_running_work() {
     let events = Events::new();
     let latch = Latch::default();

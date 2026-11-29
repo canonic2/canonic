@@ -1,0 +1,14 @@
+# Test runner settings for `cargo nextest run`.
+[profile.default]
+fail-fast = false
+test-threads = 4
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'test(=workspaces::runtime::compose::compose_startup_timeout_allows_slow_health_dependencies)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# This opt-in fixture crosses the former five-minute prompt expiry.
+[[profile.default.overrides]]
+filter = 'test(=workspaces::mcp::human_input::human_input_lifetime_hub_answers_after_the_former_five_minute_limit)'
+slow-timeout = { period = "60s", terminate-after = 7 }

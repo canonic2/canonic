@@ -1,0 +1,204 @@
+//! Preparation outcomes and exact next calls, shared by live and saved inspection.
+use crate::workspaces::{
+    model::{Error, Operation, Phase, Workspace},
+    project,
+};
+use serde_json::{Value, json};
+use std::{fmt::Write, path::Path};
+
+fn action(
+    root: &Path,
+    tool: &str,
+    arguments: Value,
+    command: &str,
+    actor: &str,
+    prerequisites: &str,
+    confirmation: bool,
+) -> Value {
+    let mut arguments = arguments;
+    arguments["project"] = json!(project::root_of(root));
+    json!({"tool":tool,"arguments":arguments,"command":project::command(root, command),
+        "actor":actor,"prerequisites":prerequisites,"confirmation_required":confirmation})
+}
+
+fn outcome(
+    value: &Value,
+    workspace: &Workspace,
+    operation: &Operation,
+    live: bool,
+    fresh: bool,
+) -> &'static str {
+    let current = workspace.operation_id == operation.id;
+    match operation.phase {
+        Phase::Failed | Phase::Cancelled | Phase::RecoveryRequired => "blocked",
+        Phase::Accepted | Phase::EffectPending if live && current => "pending",
+        Phase::Succeeded
+            if live
+                && fresh
+                && current
+                && workspace.removal.is_none()
+                && value["checkout_observation"] == "verified"
+                && value["data_observation"] == "verified"
+                && value.get("checkout_problem").is_none() =>
+        {
+            "ready"
+        }
+        _ => "unknown",
+    }
+}
+
+pub(crate) fn decorate(
+    value: &mut Value,
+    root: &Path,
+    workspace: &Workspace,
+    operation: &Operation,
+    live: bool,
+    fresh: bool,
+) {
+    if operation.cleanup.is_some()
+        || operation.runtime_command.is_some()
+        || !super::managed(operation)
+    {
+        return;
+    }
+    let arguments = operation.attach();
+    let current = workspace.operation_id == operation.id;
+    let outcome = outcome(value, workspace, operation, live, fresh);
+    let mut next = vec![action(
+        root,
+        "operation_show",
+        json!({"id":operation.id}),
+        &format!("operation show {}", operation.id),
+        "agent",
+        "Read-only inspection of this exact attempt.",
+        false,
+    )];
+    let mut blocker = if outcome == "blocked" {
+        json!({"code":operation.detail.as_deref().unwrap_or("cancelled"),"message":operation.message.as_deref().unwrap_or("Preparation was cancelled; its effects must be inspected."),"context":operation.failure_context})
+    } else if outcome == "unknown" && value.get("checkout_problem").is_some() {
+        value["checkout_problem"].clone()
+    } else {
+        Value::Null
+    };
+    if outcome == "blocked" && current {
+        let category = operation
+            .failure_context
+            .get("category")
+            .and_then(Value::as_str);
+        if category == Some("worktree_repository_set_mismatch") {
+            blocker["required_choice"] = json!(
+                "Identify compatible committed revisions explicitly from the reported source repository set, base_oids and policy_candidates; repository IDs cannot be remapped automatically."
+            );
+        }
+        if category == Some("remote_branch_unselected")
+            && operation
+                .failure_context
+                .get("preparation")
+                .is_some_and(|p| p["state"] == "none")
+        {
+            if let (Some(gate), Some(repo), Some(remotes)) = (
+                arguments.gate.as_ref(),
+                operation
+                    .failure_context
+                    .get("repository")
+                    .and_then(Value::as_str),
+                operation
+                    .failure_context
+                    .get("remote_branches")
+                    .and_then(Value::as_array),
+            ) {
+                for revision in remotes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(8)
+                    .chain(std::iter::once("HEAD"))
+                {
+                    let mut selectors = gate.repo_from.clone();
+                    selectors.insert(repo.to_owned(), revision.to_owned());
+                    let digest = crate::execution::process::digest(&json!({"operation":operation.id,"generation":operation.generation_id,"selectors":selectors})).expect("JSON proposal digest");
+                    let request = &digest[..32];
+                    let input = json!({"workspace":workspace.id,"operation":operation.id,"generation":operation.generation_id,"request_id":request,"repo_from":selectors});
+                    let mut command = format!(
+                        "workspace prepare -w {} --operation {} --generation {} --request-id {}",
+                        workspace.id, operation.id, operation.generation_id, request
+                    );
+                    for (id, revision) in &selectors {
+                        write!(
+                            command,
+                            " --repo-from {}",
+                            crate::interface::output::shell_quote(&format!("{id}={revision}"))
+                        )
+                        .expect("writing to a string");
+                    }
+                    next.push(action(root, "workspace_prepare", input, &command, "user_choice", "Select one branch-source alternative; preparation rechecks provider authority and absence before accepting it.", false));
+                }
+            }
+        } else if super::retryable(workspace, operation) {
+            let command = format!(
+                "workspace prepare -w {} --operation {} --generation {}",
+                workspace.id, operation.id, operation.generation_id
+            );
+            next.push(action(root, "workspace_prepare", json!({"workspace":workspace.id,"operation":operation.id,"generation":operation.generation_id}), &command, "agent", "Resolve the reported prerequisite first; this retries the same recorded selection.", false));
+        }
+        next.push(action(root, "workspace_remove", json!({"workspace":workspace.id}), &format!("workspace remove -w {}", workspace.id), "user", "Only when explicitly abandoning this preparation; preview and exact host confirmation still apply.", true));
+    }
+    value["preparation"] = json!({"outcome":outcome,"workspace_id":workspace.id,"operation_id":operation.id,"generation_id":operation.generation_id,
+        "current_operation_id":workspace.operation_id,"blocker":blocker,"next_actions":next});
+}
+
+/// A copyable command bound to the project that retries a blocked creation
+/// with its recorded selection.
+pub(crate) fn retry_command(root: &Path, workspace: &str) -> String {
+    project::command(root, &format!("workspace prepare -w {workspace}"))
+}
+
+pub(super) fn selection_refusal(
+    root: &Path,
+    workspace: &Workspace,
+    operation: &Operation,
+) -> Error {
+    let option = if operation.attach().git.is_some() {
+        "--from REV"
+    } else {
+        "--repo-from REPOSITORY=REVISION"
+    };
+    let mut error = Error::new(
+        "preparation_selection_required",
+        format!(
+            "Choose a compatible source revision with {option}; inspect the blocker and its available choices"
+        ),
+    );
+    let mut view = json!({});
+    decorate(&mut view, root, workspace, operation, false, false);
+    let preparation = &mut view["preparation"];
+    error
+        .context
+        .insert("blocker".into(), preparation["blocker"].take());
+    error
+        .context
+        .insert("next_actions".into(), preparation["next_actions"].take());
+    error
+}
+
+pub(crate) fn summary(value: &Value) -> Option<String> {
+    if value["operation"]["cleanup"].is_object()
+        || (value["advisory"] == true && value.get("cleanup").is_some())
+    {
+        return None;
+    }
+    let preparation = value.get("preparation").or_else(|| {
+        value
+            .get("workspace")
+            .and_then(|workspace| workspace.get("preparation"))
+    })?;
+    let mut text = format!(
+        "Workspace {} preparation: {}.",
+        preparation["workspace_id"].as_str()?,
+        preparation["outcome"].as_str()?
+    );
+    if let Some(message) = preparation["blocker"]["message"].as_str() {
+        text.push(' ');
+        text.push_str(message);
+    }
+    Some(text)
+}

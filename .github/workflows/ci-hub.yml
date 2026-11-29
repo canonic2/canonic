@@ -1,0 +1,84 @@
+name: Hub CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cd-hub.yml'
+      - '.github/workflows/ci-hub.yml'
+      - 'LICENSE'
+      - 'packages/agent-kit/**'
+      - 'packages/hub/**'
+      - 'packages/mcp-kit/**'
+      - 'packages/process-kit/**'
+      - 'packages/tui-kit/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cd-hub.yml'
+      - '.github/workflows/ci-hub.yml'
+      - 'LICENSE'
+      - 'packages/agent-kit/**'
+      - 'packages/hub/**'
+      - 'packages/mcp-kit/**'
+      - 'packages/process-kit/**'
+      - 'packages/tui-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-hub-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Hub checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/hub
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Lint and type-check
+        run: cargo clippy --locked --workspace --all-targets
+      - name: Run tests
+        run: cargo nextest run --locked
+      - name: Test documentation examples
+        run: cargo test --doc --locked
+      - name: Test release packaging
+        working-directory: packages/hub/scripts
+        run: python3 -B -m unittest test_release_build
+
+  recovery-macos:
+    name: Hub runtime on macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/hub
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - name: Test retained cleanup and confirmed release
+        run: >-
+          cargo nextest run --locked --lib --no-tests=fail
+          -E 'test(/^execution::coordination::tests::(retained_compose_cleanup_|confirmed_forget_|corrupt_frozen_plan_recovery_)/)'
+      - name: Test runtime and scaling integration
+        run: >-
+          cargo nextest run --locked --test integration --no-tests=fail
+          -E 'test(workspaces::runtime::) | test(workspaces::scaling::)'

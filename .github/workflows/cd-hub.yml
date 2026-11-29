@@ -1,0 +1,88 @@
+name: Hub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Hub version in Cargo.toml and CHANGELOG.md
+        required: true
+        type: string
+      commit:
+        description: Full SHA of the prepared public main commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hub-release-${{ inputs.commit }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, arch: x64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, arch: arm64 }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin }
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify packaging
+        working-directory: packages/hub/scripts
+        run: python -B -m unittest test_release_build
+      - name: Build and verify Linux archive
+        if: runner.os == 'Linux'
+        env:
+          RELEASE_ARCH: ${{ matrix.arch }}
+        run: |
+          output="$RUNNER_TEMP/hub-release"
+          mkdir "$output"
+          python3 -B packages/shield/scripts/linux_release.py setup builder "$RELEASE_ARCH"
+          python3 -B packages/shield/scripts/linux_release.py setup verifier "$RELEASE_ARCH"
+          python3 -B packages/shield/scripts/linux_release.py run \
+            --source "$GITHUB_WORKSPACE" --architecture "$RELEASE_ARCH" \
+            --output "$output" --cache "$RUNNER_TEMP/hub-linux-cache" --timeout-seconds 4200 \
+            -- env "GITHUB_SHA=$GITHUB_SHA" python3 -B packages/hub/scripts/release_build.py \
+            "$RELEASE_VERSION" "$RELEASE_TARGET" --output /out/release-output
+          mv "$output/release-output" release-output
+          archive="release-output/hub-$RELEASE_VERSION-$RELEASE_TARGET.tar.gz"
+          builder=$(python3 -B packages/shield/scripts/linux_release.py doctor builder "$RELEASE_ARCH")
+          python3 -B packages/shield/scripts/linux_release.py verify hub "$RELEASE_ARCH" "$archive" "$builder" > "$archive.linux.json"
+      - name: Build and verify macOS archive
+        if: runner.os == 'macOS'
+        run: python3 -B packages/hub/scripts/release_build.py "$RELEASE_VERSION" "$RELEASE_TARGET" --output release-output
+      - name: Build and verify Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RELEASE_ARCH: ${{ matrix.arch }}
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products * -property installationPath
+          if (!$install) { throw 'Visual Studio is missing on the release runner.' }
+          $devShell = Join-Path $install 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devShell -Arch $env:RELEASE_ARCH -HostArch $env:RELEASE_ARCH -SkipAutomaticLocation
+          python -B packages/hub/scripts/release_build.py $env:RELEASE_VERSION $env:RELEASE_TARGET --output release-output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hub-${{ matrix.target }}
+          path: release-output/*
+          if-no-files-found: error
+          compression-level: 0

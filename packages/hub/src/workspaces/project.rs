@@ -1,0 +1,654 @@
+//! Project discovery: which project owns the Hub state a command uses.
+//!
+//! A project keeps its state in `.hub/local/state/`, the way a Git repository
+//! keeps `.git`. A workspace checkout other than the project folder holds a
+//! link, `.hub/local/workspace.json`, naming its project; discovery walks up
+//! from the working directory and stops at the first link or project marker.
+//! Manager endpoints live under `~/.hub/projects/`, named by a digest of the
+//! canonical state path, because Unix socket paths are short.
+
+use super::{Error, Result, storage};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+
+/// Project state, relative to the project root.
+pub(crate) const STATE: &str = ".hub/local/state";
+/// A workspace link, relative to its checkout.
+const LINK: &str = ".hub/local/workspace.json";
+const LINK_VERSION: u32 = 1;
+/// Characters of the project ID in its endpoint directory name.
+const ENDPOINT_ID: usize = 16;
+
+/// The project a command uses and where its state lives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Location {
+    pub(crate) root: PathBuf,
+    pub(crate) state: PathBuf,
+    pub(crate) linked_checkout: Option<LinkedCheckout>,
+}
+
+/// The checkout and workspace ID from the link that selected the project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkedCheckout {
+    pub(crate) path: PathBuf,
+    pub(crate) workspace_id: String,
+}
+
+impl Location {
+    fn at(root: PathBuf) -> Self {
+        let state = root.join(STATE);
+        Self {
+            root,
+            state,
+            linked_checkout: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    version: u32,
+    /// The project root relative to the checkout. Earlier links and a Windows
+    /// checkout on another drive than its project hold an absolute path.
+    project: PathBuf,
+    project_id: String,
+    workspace_id: String,
+}
+
+/// The project for `start`. An explicit `--project` names the project root,
+/// or a linked checkout whose link is followed. Otherwise the nearest ancestor
+/// below the account home with a link, `hub.yml` or `.hub/` is used.
+pub(crate) fn locate(start: &Path, explicit: bool) -> Result<Location> {
+    let start = std::path::absolute(start)?;
+    let start = start.canonicalize().map_err(|_| {
+        Error::new(
+            "project_selection",
+            format!("project directory {} does not exist", start.display()),
+        )
+    })?;
+    locate_canonical(start, explicit)
+}
+
+/// Discover from a canonical start without resolving the same path again.
+pub(crate) fn locate_canonical(start: PathBuf, explicit: bool) -> Result<Location> {
+    if explicit {
+        return if start.join(LINK).exists() {
+            follow(&start)
+        } else {
+            Ok(Location::at(start))
+        };
+    }
+    let home = crate::integrations::mcp_auth::account_home()
+        .ok()
+        .and_then(|home| home.canonicalize().ok());
+    for directory in start.ancestors() {
+        if home.as_deref() == Some(directory) {
+            break;
+        }
+        if directory.join(LINK).exists() {
+            return follow(directory);
+        }
+        if crate::features::configuration::location::present(directory)
+            || directory.join(".hub").is_dir()
+            || directory
+                .join(crate::integrations::agent_config::layout::GROUPED_CONFIG)
+                .exists()
+        {
+            return Ok(Location::at(directory.to_owned()));
+        }
+    }
+    Err(Error::new(
+        "project_required",
+        "no Hub project contains this directory; run hub init in the project or pass --project PATH",
+    ))
+}
+
+/// Follows the link in `checkout` to its project, refusing a link whose
+/// project is missing or holds other state.
+fn follow(checkout: &Path) -> Result<Location> {
+    let link: Link = storage::decode(&storage::read(&checkout.join(LINK))?)?;
+    if link.version != LINK_VERSION
+        || !super::model::valid_id(&link.project_id)
+        || !super::model::valid_id(&link.workspace_id)
+    {
+        return Err(Error::new(
+            "corrupt_state",
+            "unsupported workspace link; preserve .hub/local/workspace.json for inspection",
+        ));
+    }
+    let recorded = checkout.join(&link.project);
+    let missing = || {
+        let mut error = Error::new(
+            "project_missing",
+            format!(
+                "this checkout's Hub project was not found at {} ({}); move the checkout back beside its project, move the project to that path, or remove this checkout with Git or Gate",
+                link.project.display(),
+                recorded.display()
+            ),
+        );
+        error
+            .context
+            .insert("project".into(), serde_json::json!(recorded));
+        error
+            .context
+            .insert("link".into(), serde_json::json!(link.project));
+        error
+            .context
+            .insert("workspace_id".into(), serde_json::json!(link.workspace_id));
+        error
+    };
+    let root = recorded.canonicalize().map_err(|_| missing())?;
+    let mut location = Location::at(root);
+    if !storage::root_id(&location.state).is_ok_and(|id| id == link.project_id) {
+        return Err(missing());
+    }
+    location.linked_checkout = Some(LinkedCheckout {
+        path: checkout.to_owned(),
+        workspace_id: link.workspace_id,
+    });
+    Ok(location)
+}
+
+/// The project root `checkout`'s link names, or `None` when it has no link,
+/// as in the project itself. A link whose project is missing refuses.
+pub(crate) fn linked(checkout: &Path) -> Result<Option<PathBuf>> {
+    if !checkout.join(LINK).exists() {
+        return Ok(None);
+    }
+    follow(checkout).map(|location| Some(location.root))
+}
+
+/// Claims `checkout` for `workspace_id` of `project` by writing its link,
+/// unless the checkout is the project. The link file is the claim every
+/// project sees: a new one is published without replacing a racing writer's,
+/// and an existing one is rewritten only for the workspace it already names.
+/// Another owner refuses with `checkout_bound`.
+pub(crate) fn link(
+    checkout: &Path,
+    project: &Location,
+    project_id: &str,
+    workspace_id: &str,
+) -> Result<()> {
+    if checkout == project.root {
+        return Ok(());
+    }
+    // The link follows the registry's rule: relative inside or beside the
+    // project, the project's own path from a far checkout.
+    let target = storage::portable(&project.root, checkout)
+        .is_relative()
+        .then(|| relative(checkout, &project.root))
+        .flatten()
+        .unwrap_or_else(|| project.root.clone());
+    crate::integrations::mcp_project::prepare_local(checkout)
+        .map_err(|error| Error::new("workspace_link", error.to_string()))?;
+    let bytes = storage::encode(&Link {
+        version: LINK_VERSION,
+        project: target,
+        project_id: project_id.into(),
+        workspace_id: workspace_id.into(),
+    })?;
+    let path = checkout.join(LINK);
+    let owned = |owner: Option<(String, String)>| match owner {
+        Some((project, workspace)) if project != project_id || workspace != workspace_id => {
+            Err(claimed(checkout))
+        }
+        owner => Ok(owner.is_some()),
+    };
+    if owned(link_owner(checkout)?)? {
+        return storage::atomic(&path, &bytes);
+    }
+    let pending = path.with_extension(format!("{}.pending", super::model::id()?));
+    let mut file = storage::options()
+        .write(true)
+        .create_new(true)
+        .open(&pending)?;
+    std::io::Write::write_all(&mut file, &bytes)?;
+    storage::sync(&file)?;
+    drop(file);
+    // A hard link publishes the complete file only where none exists yet.
+    let published = std::fs::hard_link(&pending, &path);
+    std::fs::remove_file(&pending)?;
+    match published {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            owned(link_owner(checkout)?)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    storage::sync(&std::fs::File::open(checkout.join(".hub/local"))?)?;
+    Ok(())
+}
+
+fn claimed(checkout: &Path) -> Error {
+    let mut error = Error::new(
+        "checkout_bound",
+        "this checkout is already linked to another Hub workspace or project; remove it there before attaching it here",
+    );
+    error
+        .context
+        .insert("checkout".into(), serde_json::json!(checkout));
+    error
+}
+
+/// The project ID and workspace ID that `checkout`'s link names, if it has one.
+pub(crate) fn link_owner(checkout: &Path) -> Result<Option<(String, String)>> {
+    let path = checkout.join(LINK);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+        Ok(_) => {
+            let link: Link = storage::decode(&storage::read(&path)?)?;
+            Ok(Some((link.project_id, link.workspace_id)))
+        }
+    }
+}
+
+/// Refuses a checkout whose link names a project other than `project_root`.
+pub(crate) fn ensure_unlinked_elsewhere(checkout: &Path, project_root: &Path) -> Result<()> {
+    let Ok(bytes) = storage::read(&checkout.join(LINK)) else {
+        return Ok(());
+    };
+    let link: Link = storage::decode(&bytes)?;
+    let linked = checkout.join(&link.project);
+    let linked = linked.canonicalize().unwrap_or(linked);
+    if linked == project_root {
+        return Ok(());
+    }
+    let mut error = Error::new(
+        "checkout_bound",
+        format!(
+            "this checkout belongs to the Hub project at {}; remove it there before attaching it here",
+            linked.display()
+        ),
+    );
+    error
+        .context
+        .insert("project".into(), serde_json::json!(linked));
+    Err(error)
+}
+
+/// Deletes `checkout`'s link when it names `workspace_id`; a missing link or
+/// one naming another workspace is left as it is.
+pub(crate) fn unlink(checkout: &Path, workspace_id: &str) -> Result<()> {
+    let path = checkout.join(LINK);
+    let Ok(bytes) = storage::read(&path) else {
+        return Ok(());
+    };
+    match storage::decode::<Link>(&bytes) {
+        Ok(link) if link.workspace_id == workspace_id => {
+            std::fs::remove_file(&path)?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The directory holding the manager lease and sockets of the project state at
+/// `state`, named by a digest of its canonical path. It exists before the
+/// state does, so the first writer and the manager agree on it, and a moved or
+/// copied project never shares another folder's manager.
+pub(crate) fn endpoints(state: &Path) -> Result<PathBuf> {
+    // A fixture state folder outside any project keeps its endpoints inside it.
+    if !state.ends_with(STATE) {
+        return Ok(state.to_owned());
+    }
+    let parent = state
+        .parent()
+        .ok_or_else(|| Error::new("project_state", "project state has no parent"))?;
+    let canonical = parent
+        .canonicalize()
+        .unwrap_or_else(|_| parent.to_owned())
+        .join(state.file_name().unwrap_or_default());
+    let digest = crate::interface::hash::digest(canonical.as_os_str().as_encoded_bytes());
+    let home = crate::integrations::mcp_auth::Home::locate(
+        &crate::integrations::mcp_auth::Overrides::from_environment(),
+    )
+    .map_err(|error| Error::new("endpoint_root", error.to_string()))?;
+    Ok(home.dir().join("projects").join(&digest[..ENDPOINT_ID]))
+}
+
+/// The project root that holds project state `state`.
+pub(crate) fn root_of(state: &Path) -> &Path {
+    if state.ends_with(STATE) {
+        state.ancestors().nth(3).unwrap_or(state)
+    } else {
+        state
+    }
+}
+
+/// A terminal command that runs `arguments` against the project holding `state`.
+pub(crate) fn command(state: &Path, arguments: &str) -> String {
+    format!(
+        "hub --project {} {arguments}",
+        crate::interface::output::shell_quote(&root_of(state).to_string_lossy())
+    )
+}
+
+/// Refuses an attachment whose project or checkout overlaps project state
+/// `state`, or whose project is not the one holding that state.
+pub(crate) fn ensure_registrable(
+    state: &Path,
+    project: &super::model::Binding,
+    checkout: &super::model::Binding,
+) -> Result<()> {
+    if [project, checkout]
+        .iter()
+        .any(|binding| overlaps_state(state, &binding.path))
+    {
+        return Err(Error::new(
+            "path_overlap",
+            "project and checkout must be outside the project's .hub/local",
+        ));
+    }
+    if state.ends_with(STATE) && project.path != root_of(state) {
+        return Err(Error::new(
+            "project_selection",
+            "workspaces register in the project that holds this state",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a source, checkout or destination at `path` would overlap the
+/// project state at `state`: inside the project's private `.hub/local/`, or a
+/// folder that contains the state other than the project itself.
+pub(crate) fn overlaps_state(state: &Path, path: &Path) -> bool {
+    let project = root_of(state);
+    path.starts_with(project.join(".hub/local"))
+        || path.starts_with(state)
+        || (state.starts_with(path) && path != project)
+}
+
+/// `target` relative to `from`. Every pair of absolute Unix paths has one; on
+/// Windows, paths on different drives have none.
+pub(crate) fn relative(from: &Path, target: &Path) -> Option<PathBuf> {
+    if !from.is_absolute() || !target.is_absolute() {
+        return None;
+    }
+    let from: Vec<_> = from.components().collect();
+    let target: Vec<_> = target.components().collect();
+    let common = from.iter().zip(&target).take_while(|(a, b)| a == b).count();
+    if common == 0
+        || from[common..]
+            .iter()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for _ in common..from.len() {
+        path.push(Component::ParentDir);
+    }
+    for part in &target[common..] {
+        path.push(part.as_os_str());
+    }
+    if path.as_os_str().is_empty() {
+        path.push(".");
+    }
+    Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_checkouts_record_the_project_relative_to_themselves() {
+        assert_eq!(
+            relative(Path::new("/acme/.gate/worktrees/a"), Path::new("/acme")),
+            Some(PathBuf::from("../../.."))
+        );
+        assert_eq!(
+            relative(Path::new("/acme-a"), Path::new("/acme")),
+            Some(PathBuf::from("../acme"))
+        );
+        assert_eq!(
+            relative(
+                Path::new("/Volumes/work/feature"),
+                Path::new("/Users/acme/project")
+            ),
+            Some(PathBuf::from("../../../Users/acme/project"))
+        );
+    }
+
+    #[test]
+    fn moving_only_the_checkout_names_the_relative_link_it_cannot_resolve() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = base.join("acme");
+        let checkout = base.join("acme-feature");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&checkout).unwrap();
+        let store = storage::Store::open(&project.join(STATE)).unwrap();
+        link(
+            &checkout,
+            &Location::at(project.clone()),
+            &store.root_id,
+            &"1".repeat(32),
+        )
+        .unwrap();
+        drop(store);
+        let recorded: Link =
+            storage::decode(&storage::read(&checkout.join(LINK)).unwrap()).unwrap();
+        assert_eq!(recorded.project, Path::new("../acme"));
+        let moved = base.join("elsewhere/acme-feature");
+        std::fs::create_dir(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&checkout, &moved).unwrap();
+        let error = locate(&moved, false).unwrap_err();
+        assert_eq!(error.code, "project_missing");
+        assert_eq!(error.context["link"], "../acme");
+        assert!(error.message.contains("not found at ../acme"));
+    }
+
+    #[test]
+    fn sibling_and_nested_links_follow_a_group_move_without_rewriting() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let group = base.join("original");
+        let project = group.join("acme");
+        let sibling = group.join("acme-feature");
+        let nested = project.join(".gate/worktrees/feature");
+        for directory in [&project, &sibling, &nested] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let location = Location::at(project.clone());
+        let store = storage::Store::open(&location.state).unwrap();
+        for checkout in [&sibling, &nested] {
+            link(checkout, &location, &store.root_id, &"1".repeat(32)).unwrap();
+        }
+        drop(store);
+        let bytes = [&sibling, &nested].map(|checkout| std::fs::read(checkout.join(LINK)).unwrap());
+        let moved = base.join("moved");
+        std::fs::rename(&group, &moved).unwrap();
+        for (checkout, before) in [
+            moved.join("acme-feature"),
+            moved.join("acme/.gate/worktrees/feature"),
+        ]
+        .into_iter()
+        .zip(bytes)
+        {
+            assert_eq!(locate(&checkout, false).unwrap().root, moved.join("acme"));
+            assert_eq!(std::fs::read(checkout.join(LINK)).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_far_checkout_links_its_project_by_path_as_the_registry_records_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = base.join("work/acme");
+        let checkout = base.join("scratch/acme");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&checkout).unwrap();
+        assert!(storage::portable(&project, &checkout).is_absolute());
+        let store = storage::Store::open(&project.join(STATE)).unwrap();
+        link(
+            &checkout,
+            &Location::at(project.clone()),
+            &store.root_id,
+            &"1".repeat(32),
+        )
+        .unwrap();
+        drop(store);
+        let recorded: Link =
+            storage::decode(&storage::read(&checkout.join(LINK)).unwrap()).unwrap();
+        assert_eq!(recorded.project, project);
+        // Moving only the checkout keeps it linked to the project.
+        let moved = base.join("elsewhere");
+        std::fs::rename(&checkout, &moved).unwrap();
+        assert_eq!(locate(&moved, false).unwrap().root, project);
+    }
+
+    #[test]
+    fn discovery_prefers_the_nearest_link_or_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().canonicalize().unwrap().join("acme");
+        std::fs::create_dir_all(project.join("src/deep")).unwrap();
+        std::fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+        let found = locate(&project.join("src/deep"), false).unwrap();
+        assert_eq!(found.root, project);
+        assert_eq!(found.state, project.join(STATE));
+        let missing = locate(temp.path(), false).unwrap_err();
+        assert_eq!(missing.code, "project_required");
+    }
+
+    #[test]
+    fn a_checkout_linked_to_another_project_cannot_be_linked_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (acme, other, checkout) = (base.join("acme"), base.join("other"), base.join("acme-a"));
+        for directory in [&acme, &other, &checkout] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let location = Location::at(acme.clone());
+        link(&checkout, &location, &"0".repeat(32), &"1".repeat(32)).unwrap();
+        ensure_unlinked_elsewhere(&checkout, &acme).unwrap();
+        let error = ensure_unlinked_elsewhere(&checkout, &other).unwrap_err();
+        assert_eq!(error.code, "checkout_bound");
+        unlink(&checkout, &"2".repeat(32)).unwrap();
+        assert!(
+            checkout.join(LINK).exists(),
+            "another workspace's link stays"
+        );
+        unlink(&checkout, &"1".repeat(32)).unwrap();
+        assert!(!checkout.join(LINK).exists());
+    }
+
+    #[test]
+    fn racing_claims_on_one_checkout_leave_exactly_one_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let checkout = base.join("acme-shared");
+        std::fs::create_dir(&checkout).unwrap();
+        let claims: Vec<_> = (0..8u8)
+            .map(|index| {
+                let checkout = checkout.clone();
+                let project = base.join(format!("project-{index}"));
+                std::thread::spawn(move || {
+                    let id = format!("{index:x}").repeat(32);
+                    let outcome = link(&checkout, &Location::at(project), &id, &id);
+                    (id, outcome)
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = claims
+            .into_iter()
+            .map(|claim| claim.join().unwrap())
+            .collect();
+        let winners: Vec<_> = outcomes
+            .iter()
+            .filter(|(_, outcome)| outcome.is_ok())
+            .map(|(id, _)| id.clone())
+            .collect();
+        assert_eq!(winners.len(), 1, "{outcomes:?}");
+        for (_, outcome) in outcomes.iter().filter(|(_, outcome)| outcome.is_err()) {
+            assert_eq!(outcome.as_ref().unwrap_err().code, "checkout_bound");
+        }
+        let (project, workspace) = link_owner(&checkout).unwrap().unwrap();
+        assert_eq!(
+            (project, workspace),
+            (winners[0].clone(), winners[0].clone())
+        );
+        let leftovers = std::fs::read_dir(checkout.join(".hub/local"))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".pending")
+            })
+            .count();
+        assert_eq!(leftovers, 0, "no pending claim files remain");
+    }
+
+    #[test]
+    fn concurrent_attachments_from_two_projects_register_the_checkout_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let checkout = base.join("acme-shared");
+        std::fs::create_dir(&checkout).unwrap();
+        let attach = |name: &'static str| {
+            let project = base.join(name);
+            std::fs::create_dir(&project).unwrap();
+            let checkout = checkout.clone();
+            std::thread::spawn(move || {
+                let state = project.join(STATE);
+                let engine = super::super::engine::Engine::open(&state).unwrap();
+                let (operation, _) = engine
+                    .reserve(
+                        "feature".into(),
+                        &project,
+                        &checkout,
+                        &super::super::model::id().unwrap(),
+                    )
+                    .unwrap();
+                let outcome = engine.work(&operation.id, &operation.generation_id, false);
+                (
+                    storage::root_id(&state).unwrap(),
+                    operation.workspace_id,
+                    outcome,
+                )
+            })
+        };
+        let racers = [attach("acme"), attach("other")];
+        let outcomes: Vec<_> = racers
+            .into_iter()
+            .map(|racer| racer.join().unwrap())
+            .collect();
+        let winners: Vec<_> = outcomes
+            .iter()
+            .filter(|(_, _, outcome)| outcome.is_ok())
+            .collect();
+        assert_eq!(winners.len(), 1, "{outcomes:?}");
+        let loser = outcomes
+            .iter()
+            .find(|(_, _, outcome)| outcome.is_err())
+            .unwrap();
+        assert_eq!(loser.2.as_ref().unwrap_err().code, "checkout_bound");
+        let (project, workspace) = link_owner(&checkout).unwrap().unwrap();
+        assert_eq!(
+            (project, workspace),
+            (winners[0].0.clone(), winners[0].1.clone())
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_missing_project_refuses_without_falling_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().canonicalize().unwrap().join("acme-a");
+        std::fs::create_dir_all(checkout.join(".hub/local")).unwrap();
+        std::fs::write(checkout.join("hub.yml"), "version: 2\n").unwrap();
+        let link = Link {
+            version: LINK_VERSION,
+            project: temp.path().join("gone"),
+            project_id: "0".repeat(32),
+            workspace_id: "1".repeat(32),
+        };
+        storage::atomic(&checkout.join(LINK), &storage::encode(&link).unwrap()).unwrap();
+        let error = locate(&checkout, false).unwrap_err();
+        assert_eq!(error.code, "project_missing");
+    }
+}

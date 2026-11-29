@@ -1,0 +1,552 @@
+//! CLI side of command and exec: admission, lossless output streaming, Ctrl+C and exit status.
+
+#[cfg(target_os = "macos")]
+pub(crate) mod agent_terminal;
+pub(super) mod controls;
+mod focus;
+pub(crate) mod owned;
+mod relay;
+pub(super) mod targets;
+#[cfg(unix)]
+pub(crate) use targets::wait_for_restart;
+
+use super::{Action, Error, Result, base64::decode as decode_output, model, request};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+/// Collects the inherited environment for the keys the manager allows.
+pub(crate) fn inherited(keys: &Value) -> Result<BTreeMap<String, String>> {
+    let mut environment = BTreeMap::new();
+    for key in keys
+        .as_array()
+        .ok_or_else(|| Error::new("protocol_frame", "environment keys missing"))?
+    {
+        let key = key
+            .as_str()
+            .ok_or_else(|| Error::new("protocol_frame", "invalid environment key"))?;
+        if key == "*" {
+            environment.extend(
+                shell_environment()?
+                    .into_iter()
+                    .filter(|(key, _)| crate::execution::process::plan::inheritable(key)),
+            );
+            continue;
+        }
+        if let Some(value) = std::env::var_os(key) {
+            environment.insert(
+                key.to_owned(),
+                value.into_string().map_err(|_| {
+                    Error::new("runtime_environment", "inherited environment is not UTF-8")
+                })?,
+            );
+        }
+    }
+    Ok(environment)
+}
+
+/// Captures the shell caller's environment, independently of the manager's.
+fn shell_environment() -> Result<BTreeMap<String, String>> {
+    std::env::vars_os()
+        .map(|(key, value)| {
+            key.into_string()
+                .and_then(|key| value.into_string().map(|value| (key, value)))
+                .map_err(|_| {
+                    Error::new("runtime_environment", "inherited environment is not UTF-8")
+                })
+        })
+        .collect()
+}
+
+/// Maps a finished command to the CLI's exit status.
+pub(crate) fn exit_status(result: &Value) -> u8 {
+    let command = &result["command"];
+    match result["operation"]["phase"].as_str() {
+        Some("cancelled") if result["execution"]["reason"] != "workspace_closing" => 130,
+        Some("recovery_required") => 1,
+        _ if command["failure"] == "timeout" => 124,
+        _ => {
+            if let Some(code) = command["exit_code"].as_i64() {
+                u8::try_from(code.clamp(0, 255)).unwrap_or(1)
+            } else if let Some(signal) = command["signal"].as_i64() {
+                u8::try_from((128 + signal).clamp(0, 255)).unwrap_or(1)
+            } else {
+                1
+            }
+        }
+    }
+}
+
+/// Restores the local terminal's mode when the shell client ends.
+struct RawMode(Option<nix::sys::termios::Termios>);
+
+impl RawMode {
+    fn enter() -> Self {
+        use nix::sys::termios::{SetArg, cfmakeraw, tcgetattr, tcsetattr};
+        let stdin = std::io::stdin();
+        let Ok(saved) = tcgetattr(&stdin) else {
+            return Self(None);
+        };
+        let mut raw = saved.clone();
+        cfmakeraw(&mut raw);
+        if tcsetattr(&stdin, SetArg::TCSANOW, &raw).is_err() {
+            return Self(None);
+        }
+        Self(Some(saved))
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        if let Some(saved) = &self.0 {
+            let _ = nix::sys::termios::tcsetattr(
+                std::io::stdin(),
+                nix::sys::termios::SetArg::TCSANOW,
+                saved,
+            );
+        }
+    }
+}
+
+fn window() -> crate::execution::process::model::Terminal {
+    rustix::termios::tcgetwinsize(std::io::stdin())
+        .ok()
+        .filter(|size| size.ws_row > 0 && size.ws_col > 0)
+        .map_or(
+            crate::execution::process::model::Terminal {
+                rows: 24,
+                cols: 80,
+                pipe: false,
+            },
+            |size| crate::execution::process::model::Terminal {
+                rows: size.ws_row,
+                cols: size.ws_col,
+                pipe: false,
+            },
+        )
+}
+
+/// Admits a shell command and attaches to its terminal socket with the token.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent terminal admission option"
+)]
+fn admit_shell(
+    root: &Path,
+    workspace: &str,
+    argv: &[String],
+    timeout_ms: Option<u64>,
+    binding: Option<&str>,
+    config: Option<&Path>,
+    pipe: bool,
+    inherit_all: bool,
+    secret_profile: Option<&str>,
+    request_id: Option<&str>,
+) -> Result<(
+    String,
+    std::os::unix::net::UnixStream,
+    std::os::unix::net::UnixStream,
+)> {
+    use crate::execution::process::terminal::{TOKEN, write_frame};
+    use crate::interface::trace;
+    use std::os::unix::net::UnixStream;
+    let _admission = trace::span("terminal.admission");
+    let from_mcp = request_id.is_some();
+    let request_id = request_id.map_or_else(model::id, |id| Ok(id.into()))?;
+    let owner_admit = trace::span("terminal.owner_admission");
+    let mut environment = if inherit_all {
+        shell_environment()?
+    } else {
+        let inputs = request(
+            root,
+            Action::CommandInputs {
+                workspace: workspace.into(),
+                named_command: None,
+                config: config.map(Path::to_path_buf),
+            },
+            true,
+        )?;
+        inherited(&inputs["keys"])?
+    };
+    // An MCP server has no physical terminal from which to inherit TERM.
+    if from_mcp {
+        environment
+            .entry("TERM".into())
+            .or_insert_with(|| "xterm-256color".into());
+    }
+    let (admitted, owner) = super::manager::transport::begin_execution(
+        root,
+        Action::AdHoc {
+            input: model::AdHoc {
+                compose: None,
+                workspace: workspace.into(),
+                request_id: request_id.clone(),
+                kind: if inherit_all { "shell" } else { "exec" }.into(),
+                execution: binding.map(str::to_owned),
+                argv: argv.to_vec(),
+                timeout_ms,
+                environment,
+                terminal: Some(crate::execution::process::model::Terminal { pipe, ..window() }),
+                secret_profile: secret_profile.map(str::to_owned),
+                config: config.map(Path::to_path_buf),
+            },
+        },
+    )?;
+    drop(owner_admit);
+    let socket = admitted["terminal_socket"]
+        .as_str()
+        .ok_or_else(|| Error::new("protocol_frame", "terminal socket missing"))?;
+    let token = admitted["terminal_token"]
+        .as_str()
+        .ok_or_else(|| Error::new("protocol_frame", "terminal token missing"))?;
+    let _connect = trace::span("terminal.connect");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        match UnixStream::connect(socket) {
+            Ok(stream) => break stream,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Err(error) => return Err(error.into()),
+        }
+    };
+    write_frame(&stream, TOKEN, token.as_bytes())?;
+    Ok((request_id, stream, owner))
+}
+
+/// Opens an owned command and relays this process's terminal to it.
+///
+/// Closing this client hangs up the command. In a PTY session, Ctrl+C reaches
+/// the remote foreground job: as a byte in raw mode, or forwarded as one when
+/// stdin is not a terminal. With `pipe`, an exec session keeps its literal
+/// three streams while using the same guard.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent terminal session option"
+)]
+pub(crate) fn attached(
+    root: &Path,
+    workspace: &str,
+    argv: &[String],
+    timeout_ms: Option<u64>,
+    binding: Option<&str>,
+    config: Option<&Path>,
+    inherit_all: bool,
+    pipe: bool,
+    secret_profile: Option<&str>,
+) -> Result<(Value, u8)> {
+    let raw = if pipe {
+        RawMode(None)
+    } else {
+        RawMode::enter()
+    };
+    // Query the local terminal while admission proceeds. No child output is
+    // relayed until capture finishes, so the reply still describes the parent.
+    let admitting = crate::interface::trace::span("client.admission");
+    let ((focus, pending_input, late), (request_id, stream, owner)) =
+        std::thread::scope(|scope| -> Result<_> {
+            let admission = scope.spawn(|| {
+                admit_shell(
+                    root,
+                    workspace,
+                    argv,
+                    timeout_ms,
+                    binding,
+                    config,
+                    pipe,
+                    inherit_all,
+                    secret_profile,
+                    None,
+                )
+            });
+            let captured = focus::Mode::capture(raw.0.is_some());
+            let admitted = admission
+                .join()
+                .map_err(|_| Error::new("shell_admission", "terminal admission worker failed"))??;
+            Ok((captured?, admitted))
+        })?;
+    drop(admitting);
+    let signals = relay::Signals::register()?;
+    let signal_status = {
+        let _relaying = crate::interface::trace::span("client.relay");
+        relay::run(
+            stream,
+            &pending_input,
+            (late, pipe),
+            &signals,
+            None,
+            |reason| {
+                request(
+                    root,
+                    Action::StopExecution {
+                        execution: request_id.clone(),
+                        reason: Some(reason.into()),
+                    },
+                    false,
+                )
+                .map(|_| ())
+            },
+        )?
+    };
+    drop(focus);
+    drop(raw);
+    let outcome = {
+        let _waiting = crate::interface::trace::span("client.outcome");
+        wait_session_result(root, &request_id, &signals, &owner)
+    };
+    let signal_status = signals.status().or(signal_status);
+    match outcome {
+        Ok(result) => {
+            let status = signal_status.unwrap_or_else(|| exit_status(&result));
+            Ok(completed(root, workspace, &result, status, Some(&signals)))
+        }
+        Err(_) if signal_status.is_some() => {
+            let status = signal_status.expect("observed signal");
+            Ok((
+                json!({"operation":{"id":request_id},"exit_status":status}),
+                status,
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn wait_session_result(
+    root: &Path,
+    request_id: &str,
+    signals: &relay::Signals,
+    owner: &std::os::unix::net::UnixStream,
+) -> Result<Value> {
+    // One bounded preparation + activation window, then ordinary cleanup.
+    let deadline = Instant::now() + Duration::from_secs(100);
+    let mut owner_readable = false;
+    loop {
+        if signals.status().is_some() {
+            return Err(Error::new(
+                "command_interrupted",
+                "client interrupted; manager owns cleanup",
+            ));
+        }
+        match owned::observe(root, request_id, owner) {
+            Ok(result) if terminal(&result) => return Ok(result),
+            Ok(_) => {}
+            Err(error) if error.code == "manager_handover" => {}
+            Err(error) => return Err(error),
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new(
+                "cleanup_pending",
+                format!(
+                    "terminal ended; cleanup is still pending; inspect hub operation show {request_id}"
+                ),
+            ));
+        }
+        owned::wait_for_outcome(owner, Duration::from_millis(50), &mut owner_readable);
+    }
+}
+fn completed(
+    root: &Path,
+    workspace: &str,
+    result: &Value,
+    status: u8,
+    signals: Option<&relay::Signals>,
+) -> (Value, u8) {
+    if let Err(error) = finish_closure(root, result, &|| {
+        signals.and_then(relay::Signals::status).is_some()
+    }) {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Hub closure wait failed: {error}; inspect hub workspace show -w {workspace}."
+        );
+    }
+    let status = signals.and_then(relay::Signals::status).unwrap_or(status);
+    (
+        json!({"execution":result["execution"],"instances":result["instances"],"operation":result["operation"],"command":result["command"],"exit_status":status}),
+        status,
+    )
+}
+
+/// Waiting here is a convenience: the manager owns completion if this client dies.
+fn finish_closure(root: &Path, execution: &Value, interrupted: &impl Fn() -> bool) -> Result<()> {
+    let Some(workspace) = execution["execution"]["workspace_id"].as_str() else {
+        return Ok(());
+    };
+    let mut close = execution["closure"].clone();
+    if close["session_execution"] != execution["execution"]["id"]
+        || !close["request_id"].is_string()
+    {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !terminal(&close) && Instant::now() < deadline {
+        if interrupted() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        close = request(
+            root,
+            Action::Operation {
+                operation: close["request_id"]
+                    .as_str()
+                    .expect("closure identity")
+                    .into(),
+            },
+            false,
+        )?;
+    }
+    if close["state"] == "succeeded" {
+        let deleted: Vec<_> = ["checkout", "branches", "data"]
+            .into_iter()
+            .filter(|resource| {
+                close["resources"][*resource] == "delete"
+                    || (*resource == "checkout" && close["delete_checkout"] == true)
+            })
+            .collect();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Hub removed the workspace; {}.",
+            if deleted.is_empty() {
+                "kept its checkout, branches and data".to_owned()
+            } else {
+                format!("deleted its {}", deleted.join(", "))
+            }
+        );
+    } else {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "Hub closure {}: {}; inspect hub workspace show -w {workspace}.",
+            close["state"],
+            close["message"]
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod closure_wait_tests;
+
+/// Follows one private output stream until its generation or command ends, or Ctrl+C.
+///
+/// Human mode writes the raw bytes. JSON mode writes one NDJSON object per chunk,
+/// with base64 bytes, a per-stream sequence and offsets, then an `end` object.
+/// The manager never pushes: each chunk is one bounded request, so a slow reader
+/// only delays itself.
+pub(crate) fn follow(
+    root: &Path,
+    workspace: &str,
+    service: Option<&str>,
+    operation: Option<&str>,
+    stream: &str,
+    json: bool,
+    page: (Option<&str>, Option<u64>, Option<u64>),
+) -> Result<(Value, u8)> {
+    follow_pages(
+        workspace,
+        json,
+        page.0,
+        Duration::from_millis(100),
+        |cursor| {
+            request(
+                root,
+                Action::LogPage {
+                    workspace: workspace.into(),
+                    operation: operation.map(Into::into),
+                    service: service.map(Into::into),
+                    stream: stream.into(),
+                    cursor: cursor.map(str::to_owned),
+                    limit: page.1,
+                    tail: page.2,
+                },
+                false,
+            )
+        },
+    )
+}
+
+/// Shared signal, NDJSON and output lifetime for retained and container log pages.
+pub(crate) fn follow_pages(
+    workspace: &str,
+    json: bool,
+    initial_cursor: Option<&str>,
+    idle: Duration,
+    mut read: impl FnMut(Option<&str>) -> Result<Value>,
+) -> Result<(Value, u8)> {
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let _signal = LogInterrupt(signal_hook::flag::register(
+        signal_hook::consts::SIGINT,
+        Arc::clone(&interrupted),
+    )?);
+    let mut cursor = initial_cursor.map(str::to_owned);
+    let mut sequence = 0u64;
+    let mut out = std::io::stdout();
+    let reason = loop {
+        if interrupted.load(Ordering::SeqCst) {
+            break "interrupted";
+        }
+        let chunk = read(cursor.as_deref())?;
+        let encoded = chunk["bytes"].as_str().unwrap_or_default();
+        let written = if json {
+            if encoded.is_empty() && chunk["running"] == true {
+                Ok(())
+            } else {
+                sequence += 1;
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"version":1,"sequence":sequence,"workspace":workspace,"data":chunk})
+                )
+            }
+        } else {
+            out.write_all(&decode_output(encoded)?)
+        };
+        if written.and_then(|()| out.flush()).is_err() {
+            break "closed";
+        }
+        let next = chunk["next_cursor"].as_str().map(str::to_owned);
+        if next.is_none() {
+            break "finished";
+        }
+        if encoded.is_empty() {
+            std::thread::sleep(idle);
+        }
+        cursor = next;
+    };
+    if json && reason != "closed" {
+        sequence += 1;
+        let _ = writeln!(
+            out,
+            "{}",
+            json!({"version":1,"sequence":sequence,"workspace":workspace,"event":"end","reason":reason})
+        );
+    }
+    Ok((json!({"streamed":true}), 0))
+}
+
+struct LogInterrupt(signal_hook::SigId);
+impl Drop for LogInterrupt {
+    fn drop(&mut self) {
+        signal_hook::low_level::unregister(self.0);
+    }
+}
+
+fn terminal(result: &Value) -> bool {
+    let key = if result["execution"].is_object() {
+        "execution"
+    } else {
+        "operation"
+    };
+    terminal_phase(&result[key])
+}
+
+fn terminal_phase(record: &Value) -> bool {
+    matches!(
+        record["phase"].as_str(),
+        Some("succeeded" | "failed" | "cancelled" | "recovery_required")
+    )
+}

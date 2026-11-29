@@ -1,4 +1,4 @@
-name: Testrun release builds
+name: Testrun Release
 
 on:
   workflow_dispatch:

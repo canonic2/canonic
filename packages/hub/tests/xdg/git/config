@@ -1,0 +1,13 @@
+# User-level Git configuration for Hub's tests, selected by .cargo/config.toml
+# and Hub's test Git launcher. Git's automatic maintenance runs detached after
+# commits and fetches and holds objects/maintenance.lock; fixtures must not
+# race it, so it is off for every Git a test starts, including the Git that
+# installed Hub runs. Hub's own Git calls read no user-level configuration.
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+# Fixture commits use a test-owned identity.
+[user]
+	name = Acme
+	email = acme@example.com

@@ -1,0 +1,544 @@
+//! Explicit ad hoc commands/PTYs borrow live execution references or run portless.
+
+use super::{
+    Arc, BTreeMap, Engine, Error, Plan, Result, RuntimeState, Value, configuration, graph, id,
+    json, lock, process, storage, valid_id,
+};
+use crate::execution::coordination::command_recipe;
+use crate::workspaces::model::AdHoc;
+use crate::workspaces::removal::retention;
+
+impl Engine {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Ad hoc admission freezes the node, execution and operation in one ownership transaction"
+    )]
+    pub(crate) fn start_ad_hoc(self: &Arc<Self>, input: &AdHoc) -> Result<Value> {
+        let timeout_ms = command_timeout(input)?;
+        let workspace = self.runtime_workspace(&input.workspace)?;
+        #[cfg(test)]
+        self.pause_runtime_admission()?;
+        let admission = self.workspace_lock(&workspace.id)?;
+        let _admission = lock(&admission)?;
+        let workspace = self.runtime_workspace_by_id(&workspace.id)?;
+        let digest = command_request_digest(&workspace, input, timeout_ms)?;
+        self.runtime_checkout(&workspace)?;
+        let recipe = command_recipe(&workspace, input.config.as_deref())?;
+        if input.compose.is_some() && recipe.sandbox.is_some() {
+            return Err(Error::new(
+                "compose_operation",
+                "container operations cannot use a host write guard",
+            ));
+        }
+        if let Some(retry) = self.retried_run(&input.request_id, &digest)? {
+            return Ok(retry);
+        }
+        let generation = id()?;
+        let operation_id = id()?;
+        let admission = graph::CommandAdmission {
+            id: &input.request_id,
+            operation_id: &operation_id,
+            workspace: &workspace.id,
+            manager: &self.manager_id,
+            request_digest: &digest,
+            generation: &generation,
+            kind: &input.kind,
+            timeout_ms,
+            binding: input.execution.as_deref(),
+        };
+        let Some(resources) = self.command_resources(input, &workspace, &admission)? else {
+            return self.execution_view(&input.request_id);
+        };
+        if !lock(&self.execution_owners)?.contains_key(&input.request_id) {
+            return Err(Error::new(
+                "execution_owner_missing",
+                "foreground ownership must be established before admission",
+            ));
+        }
+        let PreparedCommand {
+            plan,
+            directory,
+            paths,
+            terminal,
+            mut secret_inputs,
+        } = prepare_command(
+            &workspace,
+            &recipe,
+            input,
+            &generation,
+            resources,
+            timeout_ms,
+        )?;
+        // A single ready shell may claim its launch with admission. The claim,
+        // its commit and the launch share one succession pass, entered before
+        // the store, so a handover never adopts a claimed launch that did not
+        // happen; without a pass the shell waits for the ordinary scheduler.
+        let fast_shell = input.kind == "shell"
+            && input.execution.is_none()
+            && terminal.as_ref().is_some_and(|(plan, _)| !plan.size.pipe);
+        let shell_pass = if fast_shell {
+            self.succession.enter()
+        } else {
+            None
+        };
+        let mut store = lock(&self.store)?;
+        if self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+            || !lock(&self.execution_owners)?.contains_key(&input.request_id)
+        {
+            return Err(Error::new(
+                "execution_owner_lost",
+                "foreground owner disconnected or manager is draining",
+            ));
+        }
+        let environment_digest = process::digest(&input.environment)?;
+        let mut reserved = false;
+        let root = store.root.clone();
+        // Admission changes the committed registry in place: only the new
+        // records and the ones they update are copied, compared and encoded.
+        let admitted = store.update_pending(|state| {
+            state.executions.admit_command_into(&admission)?;
+            super::register_node(
+                state,
+                super::NodeRegistration {
+                    workspace: &workspace,
+                    manager: &self.manager_id,
+                    directory: &directory,
+                    environment_digest: &environment_digest,
+                    environment_keys: &input.environment.keys().cloned().collect::<Vec<_>>(),
+                    inputs_digest: &digest,
+                    owns_ports: false,
+                },
+                plan,
+            )?;
+            crate::workspaces::closure::caller::record_hosts(self, state, &input.request_id)?;
+            let registered = state.workspaces.get_mut(&workspace.id).expect("workspace");
+            registered.paths = paths;
+            state.operations.insert(
+                operation_id.clone(),
+                super::accepted_invocation(
+                    &operation_id,
+                    &workspace.id,
+                    &input.request_id,
+                    &self.manager_id,
+                ),
+            );
+            state.requests.extend([
+                (input.request_id.clone(), operation_id.clone()),
+                (operation_id.clone(), operation_id.clone()),
+            ]);
+            // The idle scheduler is reserved with the claim; the launch follows
+            // the durable commit.
+            let first = if shell_pass.is_some()
+                && let Some(mut pass) = super::schedule::initial_shell(
+                    state,
+                    &workspace.id,
+                    &input.request_id,
+                    &generation,
+                )?
+                && self.reserve_execution_worker(&workspace.id)?
+            {
+                reserved = true;
+                pass.apply(state);
+                Some(Arc::clone(&state.node_plans[&generation]))
+            } else {
+                None
+            };
+            Ok((first, retention::retire(state, &root, &workspace.id)))
+        });
+        let release = |error: &Error| {
+            if reserved {
+                let _ = self.release_execution_worker(&workspace.id);
+            }
+            error.clone()
+        };
+        let ((first, retired), pending) = admitted.map_err(|error| release(&error))?;
+        drop(store);
+        // The launch, its worker and retired folders follow durable
+        // admission; commits made meanwhile share its flush.
+        pending.wait().map_err(|error| release(&error))?;
+        secret_inputs.keep();
+        retention::delete_folders(&retired);
+        if let Some(first) = first {
+            let launched = self.launch_nodes(vec![first]);
+            self.check_initial_launch(&workspace.id, launched)?;
+            drop(shell_pass);
+            // The reserved scheduler continues from the launched node.
+            self.spawn_execution_worker(&workspace.id);
+        } else {
+            drop(shell_pass);
+            self.start_execution_worker(&workspace.id)?;
+        }
+        if let Some((terminal, token)) = terminal {
+            return Ok(json!({"terminal_socket":terminal.socket,"terminal_token":token}));
+        }
+        self.execution_view(&input.request_id)
+    }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Compose and native command admission share the same frozen resource and generation checks"
+    )]
+    fn command_resources(
+        &self,
+        input: &AdHoc,
+        workspace: &crate::workspaces::model::Workspace,
+        admission: &graph::CommandAdmission<'_>,
+    ) -> Result<Option<CommandResources>> {
+        let full = |state: &crate::workspaces::model::Registry| retention::full(state, 1);
+        let mut store = lock(&self.store)?;
+        // At capacity, retire finished commands first and delete their
+        // folders outside the store lock; the checks below see the result.
+        if full(&store.state) {
+            let retired = crate::workspaces::removal::retention::sweep(&mut store, full)?;
+            if !retired.is_empty() {
+                drop(store);
+                crate::workspaces::removal::retention::delete_folders(&retired);
+                store = lock(&self.store)?;
+            }
+        }
+        if store
+            .state
+            .executions
+            .executions
+            .contains_key(&input.request_id)
+        {
+            store.state.executions.check_command(admission)?;
+            drop(store);
+            return Ok(None);
+        }
+        if store.state.request_known(&input.request_id) {
+            return Err(Error::new(
+                "request_conflict",
+                "request ID names another operation",
+            ));
+        }
+        if workspace.state != RuntimeState::Stopped
+            || workspace.data_receipt.is_none()
+            || crate::workspaces::removal::pending_cleanup(&store.state, &workspace.id, None)
+        {
+            return Err(Error::new(
+                "workspace_unavailable",
+                "finish registration or cleanup before executing commands",
+            ));
+        }
+        if full(&store.state) {
+            return Err(Error::new(
+                "runtime_capacity",
+                "retained outcome capacity reached",
+            ));
+        }
+        let Some(services) = store.state.executions.check_command(admission)? else {
+            return Ok(None);
+        };
+        let mut ports = BTreeMap::new();
+        for generation in &services {
+            let run = &store.state.runs[generation];
+            if run.manager_id != self.manager_id
+                || run.stop_requested
+                || !(run.state == RuntimeState::Running
+                    || (input.compose.is_some()
+                        && matches!(run.state, RuntimeState::Starting | RuntimeState::Degraded)))
+            {
+                return Err(Error::new(
+                    "execution_not_ready",
+                    "borrowed service is not ready under this manager",
+                ));
+            }
+            ports.extend(run.ports.clone());
+        }
+        let maintenance = if let Some(compose) = &input.compose {
+            let generation = services
+                .iter()
+                .find(|generation| {
+                    store.state.executions.instances[*generation].target == compose.target
+                })
+                .ok_or_else(|| {
+                    Error::new(
+                        "compose_target",
+                        "execution does not own the selected target",
+                    )
+                })?;
+            let plan = &store.state.node_plans[generation];
+            if plan
+                .services
+                .get(&compose.target)
+                .is_none_or(|service| service.compose.is_none())
+            {
+                return Err(Error::new(
+                    "compose_target",
+                    "selected target is not Compose",
+                ));
+            }
+            Some(crate::execution::compose::Maintenance {
+                generation: generation.clone(),
+                target: compose.target.clone(),
+                service: compose.service.clone(),
+                steps: compose
+                    .steps
+                    .iter()
+                    .map(|step| match step {
+                        crate::execution::compose::MemberStep::Exec(argv) => {
+                            crate::execution::compose::MemberStep::ExecAuto(argv.clone())
+                        }
+                        step => step.clone(),
+                    })
+                    .collect(),
+            })
+        } else {
+            None
+        };
+        Ok(Some(CommandResources {
+            maintenance,
+            root: store.root.clone(),
+            root_id: store.root_id.clone(),
+            borrowed: ports,
+        }))
+    }
+}
+
+struct CommandResources {
+    maintenance: Option<crate::execution::compose::Maintenance>,
+    root: std::path::PathBuf,
+    root_id: String,
+    borrowed: BTreeMap<String, process::model::PortLease>,
+}
+struct PreparedCommand {
+    secret_inputs: crate::execution::secrets::Pending,
+    plan: Plan,
+    directory: std::path::PathBuf,
+    paths: BTreeMap<String, crate::workspaces::model::Binding>,
+    terminal: Option<(process::model::TerminalPlan, String)>,
+}
+fn prepare_command(
+    workspace: &crate::workspaces::model::Workspace,
+    recipe: &configuration::model::Recipe,
+    input: &AdHoc,
+    generation: &str,
+    resources: CommandResources,
+    timeout_ms: u64,
+) -> Result<PreparedCommand> {
+    let CommandResources {
+        maintenance,
+        root,
+        root_id,
+        borrowed,
+    } = resources;
+    let directory = root.join("workspaces").join(&workspace.data_id);
+    if !storage::matches_identity(&directory, workspace.data_receipt.as_ref())? {
+        return Err(Error::new(
+            "path_replaced",
+            "private workspace data was replaced",
+        ));
+    }
+    let paths = process::plan::owned_paths(&directory)?;
+    if !workspace.paths.is_empty()
+        && !crate::workspaces::model::Binding::same_map(&workspace.paths, &paths)
+    {
+        return Err(Error::new("path_replaced", "managed paths were replaced"));
+    }
+    let terminal = input
+        .terminal
+        .map(|size| -> Result<_> {
+            let token = id()?;
+            let plan = process::model::TerminalPlan {
+                size,
+                socket: super::super::driver::commands::terminal_socket(&root, generation)?,
+                token_digest: process::digest(&token)?,
+            };
+            Ok((plan, token))
+        })
+        .transpose()?;
+    let borrowed_plan = Plan {
+        version: 2,
+        root_id: root_id.clone(),
+        workspace_id: workspace.id.clone(),
+        generation_id: generation.to_owned(),
+        checkout: workspace.checkout.clone(),
+        services: BTreeMap::new(),
+        secrets: None,
+        ports: borrowed,
+        inputs: None,
+    };
+    let mut plan = process::plan::command_plan(
+        process::plan::Context {
+            root_id,
+            project_id: workspace.project_id.clone(),
+            workspace_id: workspace.id.clone(),
+            generation_id: generation.to_owned(),
+            checkout: workspace.checkout.clone(),
+            git_entries: crate::execution::coordination::sandbox_git_entries(
+                workspace.gate_receipt.as_ref(),
+                recipe.sandbox.is_some(),
+            )?,
+            data: directory.clone(),
+        },
+        recipe,
+        &input.environment,
+        input.execution.as_ref().map(|_| &borrowed_plan),
+        process::plan::CommandSpec {
+            command: if maintenance.is_some() {
+                vec!["docker".into()]
+            } else {
+                input.argv.clone()
+            },
+            cwd: ".".into(),
+            env: BTreeMap::new(),
+            inherit_env: Vec::new(),
+            expand_arguments: false,
+            timeout_ms,
+            terminal: terminal.as_ref().map(|(plan, _)| plan.clone()),
+            sandbox: recipe.sandbox.clone(),
+        },
+    )?;
+    command_environment(&mut plan, &input.request_id)?;
+    let secret_inputs = stage_shell_secrets(
+        &mut plan,
+        recipe,
+        input,
+        (
+            crate::workspaces::project::root_of(&root),
+            &workspace.project_id,
+        ),
+        maintenance.is_some(),
+    )?;
+    if let Some(maintenance) = maintenance {
+        plan.services
+            .get_mut("command")
+            .expect("command")
+            .maintenance = Some(maintenance);
+    }
+
+    Ok(PreparedCommand {
+        secret_inputs,
+        plan,
+        directory,
+        paths,
+        terminal,
+    })
+}
+
+fn stage_shell_secrets(
+    plan: &mut Plan,
+    recipe: &configuration::model::Recipe,
+    input: &AdHoc,
+    project: crate::execution::secrets::ProjectScope<'_>,
+    maintenance: bool,
+) -> Result<crate::execution::secrets::Pending> {
+    let mut secret_inputs = crate::execution::secrets::Pending::default();
+    if let Some(profile) = &input.secret_profile {
+        if input.kind != "shell" || maintenance {
+            return Err(Error::new(
+                "secret_profile",
+                "secret profiles require a shell",
+            ));
+        }
+        let env = recipe.secret_shells.get(profile).ok_or_else(|| {
+            Error::new("secret_profile", "unknown development secret shell profile")
+        })?;
+        let declaration = configuration::secrets::Target {
+            env: env.clone(),
+            ..Default::default()
+        };
+        let checkout = &plan.checkout.path;
+        let target = format!("shell:{profile}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let service = &plan.services["command"];
+        crate::execution::secrets::check_destinations(service, &target, &declaration)?;
+        let prepared = crate::execution::secrets::Resolver::new(
+            project,
+            checkout,
+            configuration::secrets::DEVELOPMENT,
+            None,
+            &recipe.secret_grants,
+        )
+        .resolve(
+            &target,
+            &declaration,
+            &|| crate::execution::secrets::check_deadline(deadline),
+            deadline,
+        )?;
+        crate::execution::secrets::check_environment_size(service, &prepared.values)?;
+        plan.secrets = Some(secret_inputs.stage(project.0, checkout, prepared)?);
+    }
+    Ok(secret_inputs)
+}
+
+fn command_environment(plan: &mut Plan, execution: &str) -> Result<()> {
+    plan.services
+        .get_mut("command")
+        .expect("ad hoc node")
+        .command
+        .environment
+        .insert("HUB_EXECUTION_ID".into(), execution.into());
+    if plan.services["command"]
+        .command
+        .environment
+        .iter()
+        .map(|(key, value)| key.len() + value.len() + 2)
+        .sum::<usize>()
+        > 128 * 1024
+    {
+        return Err(Error::new(
+            "runtime_environment",
+            "expanded environment exceeds 128 KiB",
+        ));
+    }
+    Ok(())
+}
+
+fn command_timeout(input: &AdHoc) -> Result<u64> {
+    if !valid_id(&input.request_id)
+        || !matches!(input.kind.as_str(), "exec" | "shell" | "compose")
+        || (input.kind == "shell" && input.terminal.is_none())
+    {
+        return Err(Error::new("invocation", "invalid ad hoc execution request"));
+    }
+    if let Some(compose) = &input.compose {
+        if input.kind != "compose" || input.execution.is_none() || input.terminal.is_some() {
+            return Err(Error::new(
+                "invocation",
+                "container operations require a bound execution",
+            ));
+        }
+        compose.validate()?;
+    } else if input.kind == "compose" {
+        return Err(Error::new("invocation", "container operation missing"));
+    }
+    if input.timeout_ms.is_none() && input.terminal.is_some() {
+        return Ok(u64::MAX);
+    }
+    let timeout_ms = input.timeout_ms.unwrap_or(86_400_000);
+    if timeout_ms == 0 || timeout_ms > 86_400_000 {
+        return Err(Error::new(
+            "command_timeout",
+            "timeouts must be 1 ms to 24 hours",
+        ));
+    }
+
+    Ok(timeout_ms)
+}
+
+fn command_request_digest(
+    workspace: &crate::workspaces::model::Workspace,
+    input: &AdHoc,
+    timeout_ms: u64,
+) -> Result<String> {
+    let request = (
+        &workspace.id,
+        &input.kind,
+        &input.argv,
+        timeout_ms,
+        &input.execution,
+        &input.environment,
+        &input.terminal,
+    );
+    if let Some(compose) = &input.compose {
+        return process::digest(&(request, compose, &input.config));
+    }
+    if let Some(profile) = &input.secret_profile {
+        return process::digest(&(request, &input.config, profile));
+    }
+    match &input.config {
+        None => process::digest(&request),
+        Some(file) => process::digest(&(request, file)),
+    }
+}

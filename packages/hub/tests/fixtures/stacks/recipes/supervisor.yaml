@@ -1,0 +1,18 @@
+# One umbrella supervisor that builds and runs both processes.
+version: 2
+services:
+  stack:
+    kind: process
+    command: [/bin/sh, supervisor.sh]
+    env:
+      XDG_DATA_HOME: "${hub.paths.data}"
+    ports:
+      API_PORT: {protocol: tcp}
+      WEB_PORT: {protocol: tcp}
+    ready:
+      http: {url: "http://127.0.0.1:${hub.ports.WEB_PORT}/health"}
+      timeout_ms: 60000
+    route: {port: WEB_PORT}
+commands:
+  visits:
+    command: [/bin/cat, "${hub.paths.data}/api-visits"]

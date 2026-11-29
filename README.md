@@ -1,23 +1,70 @@
-# Canonic
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/canonic-lockup-white.svg">
+    <img src="./.github/canonic-lockup.svg" alt="Canonic" width="240">
+  </picture>
+</h1>
 
-Canonic builds tools for visual interface review, mobile and browser testing,
-and coding-agent permissions, alongside Rust and JavaScript libraries for
-application developers.
+<p align="center">Tools for building with coding agents.</p>
 
-This public repository contains Shield, Testrun, the Rust kits and Lattice, plus
-Workbench's documentation and releases. Workbench's implementation is private.
+<p align="center">
+  <a href="https://canonic.sh/">Website</a> ·
+  <a href="https://github.com/canonic2/canonic/releases">Releases</a> ·
+  <a href="https://github.com/canonic2/canonic/issues">Issues</a>
+</p>
 
-[Review interfaces](#workbench) ·
-[Set agent permissions](#shield) ·
-[Test mobile apps and browsers](#testrun) ·
-[Build with the libraries](#libraries) ·
-[Website](https://canonic.sh/)
+[Review interfaces](#workbench) · [Test apps](#testrun) ·
+[Set agent permissions](#shield) · [Manage coding workspaces](#hub) ·
+[Build with the libraries](#libraries)
+
+## Workbench
+
+Review pages, component states, Storybook stories, and running apps side by side
+on a VS Code canvas. Compare them at different viewport sizes, then turn your
+annotations and a screenshot into a prompt for a coding agent.
+
+[Install the extension](https://canonic.sh/workbench/install/) ·
+[Preview your first page](packages/workbench/docs/getting-started.md) ·
+[Workbench docs](packages/workbench/docs/README.md)
+
+## Testrun
+
+Test iOS, Android, and web apps from the CLI or through MCP. Inspect UI elements,
+send input, and capture screenshots, recordings, and diagnostics to investigate
+failures.
+
+[Install Testrun](https://canonic.sh/testrun/#install) ·
+[Inspect your first target](packages/testrun/docs/getting-started.md) ·
+[Testrun docs](packages/testrun/docs/README.md) ·
+[Build from source](packages/testrun/docs/distribution.md#build-from-source)
+
+## Shield
+
+Set project permissions for Claude Code and Codex. Shield checks commands, file
+reads, and web requests against rules stored with your project and explains each
+**Allow**, **Ask**, or **Deny** decision.
+
+[Install Shield](https://canonic.sh/shield/#install) ·
+[Set up a project](packages/shield/docs/getting-started.md) ·
+[Shield docs](packages/shield/docs/README.md) ·
+[Permission packs](https://github.com/canonic2/shield-registry) ·
+[Build from source](packages/shield/README.md#installation)
+
+## Hub
+
+Create isolated Git worktrees for coding tasks. Keep each workspace's goal,
+plan, agent configuration and persistent data together, and run its commands
+and services on demand.
+
+[Build and install Hub](packages/hub/README.md#install) ·
+[Create your first workspace](packages/hub/docs/getting-started.md) ·
+[Hub docs](packages/hub/docs/README.md)
 
 ## Libraries
 
-These libraries are available from source and are not yet published to package
-registries. The Rust kits use local Cargo path dependencies; Lattice runs as
-native JavaScript. Each package's README explains setup and requirements.
+The libraries are available from source. Use the Rust kits as local Cargo path
+dependencies. Lattice runs as native JavaScript. Each package's README covers
+its requirements and setup.
 
 | Package | Use it to | Start here |
 | --- | --- | --- |
@@ -28,45 +75,15 @@ native JavaScript. Each package's README explains setup and requirements.
 | [TUI Kit](packages/tui-kit/README.md) | Build terminal interfaces and guided setup flows from reusable components | [Usage and gallery](packages/tui-kit/docs/usage.md) |
 | [Lattice](packages/lattice/README.md) | Manage JavaScript state, keyed collections and Web Component bindings | [Guide and examples](packages/lattice/docs/README.md) |
 
-## Workbench
-
-Review HTML pages, component previews, Storybook stories and running apps on a
-canvas in VS Code. Compare designs with implementations at different device
-widths, then turn annotations and screenshots into a prompt for a coding agent.
-
-[Install from the Marketplace](https://marketplace.visualstudio.com/items?itemName=canonic.canonic-workbench) ·
-[Download a VSIX](https://github.com/canonic2/canonic/releases) ·
-[Get started](packages/workbench/docs/getting-started.md) ·
-[Documentation](https://canonic.sh/workbench/docs/)
-
-## Shield
-
-Set project permissions for coding agents. Shield checks commands, file reads
-and web requests against rules stored with your project. Each request gets
-**Allow**, **Ask** or **Deny**, with the rules behind the decision.
-
-Install signed permission packs for common tools and choose a protection
-profile. Agents can propose changes; you review and confirm them.
-
-[Build and install](packages/shield/README.md#installation) ·
-[Set up a project](packages/shield/docs/getting-started.md) ·
-[Documentation](packages/shield/docs/README.md) ·
-[Permission packs](https://github.com/canonic2/shield-registry)
-
-## Testrun
-
-Inspect and control iOS, Android and browser targets from a CLI or coding agent.
-Read screens and UI elements, send input, capture evidence and investigate failures.
-
-[Downloads](https://canonic.sh/testrun/#install) ·
-[Build and install](packages/testrun/README.md#install) ·
-[Get started](packages/testrun/docs/getting-started.md) ·
-[Changelog](packages/testrun/CHANGELOG.md)
-
 ## Development
 
-Each package owns its dependencies and checks. Start with its README. Rust
-packages use Cargo from their own folder, for example:
+This repository contains the source for Shield, Testrun, Hub, and the libraries, plus
+Workbench's guides and releases. Workbench's implementation lives in a private
+repository.
+
+Start with the package's README for setup and checks. Run Cargo commands from
+the Rust package's own directory. For example, to run Agent Kit's tests,
+use these commands from the repository root.
 
 ```sh
 cd packages/agent-kit

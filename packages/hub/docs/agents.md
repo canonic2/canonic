@@ -1,0 +1,229 @@
+# Agents in workspaces
+
+An agent is a coding agent working in one of your Hub workspaces: Claude Code,
+Codex or another CLI agent. `hub agent` starts agents in a workspace's checkout,
+lists them, sends them explicit prompts and stops them. A workspace can have
+several agents, of the same or different kinds.
+
+Hub owns the workspace, its checkout and its [task](task.md). The agent's
+host owns its threads, model turns, permissions and user interface. Creating a
+workspace never starts an agent, and starting an agent never changes the
+workspace's task.
+
+- [Start an agent](#start-an-agent) or use the terminal handoff.
+- [Inspect](#see-the-agents-in-a-workspace), [message](#message-an-agent),
+  or [stop](#stop-an-agent) an agent already working there.
+- [Connect an agent to Hub's tools](agent-configuration.md) if you need MCP setup.
+
+## What Hub can do today
+
+Each kind of agent is served by an adapter, which advertises what it can do as
+capabilities, each `available`, `unavailable`, `unsupported` or `unverified`
+with a reason. Hub acts only through `available` capabilities; it never
+presents an `unverified` one as available.
+
+| Kind | Available | Unverified | Everything else |
+| --- | --- | --- | --- |
+| `codex` | `terminal_launch`, `terminal_resume`; `inspect` and `reconcile` with a connected control socket | `start`, `turn_start`, `turn_message`, `archive` | `inspect` and `reconcile` are `unavailable` without a socket |
+| `claude` | `terminal_launch` | | `unsupported`: Hub receives no Claude Code thread identity |
+| Another agent ID, such as `gemini` | `terminal_launch`: a Hub shell in the checkout | | `unsupported` |
+
+The CLI's `hub agent start` gives you a terminal command when the host adapter
+needs a manual launch. On macOS, the MCP tool can start identified local CLI
+agents in a Hub-owned terminal. On Linux, `agent_start` returns the manual
+handoff for local CLI agents.
+
+## Start an agent
+
+### From an MCP client
+
+Send `agent_start` with the kind, workspace, and an optional first prompt.
+Supply `host` to use the managed adapter. It creates an agent record when that
+adapter can start the agent.
+On macOS, omit `host` to start an identified local CLI. Hub returns
+`outcome: "terminal_started"`, an `execution` ID and an `attach_command`.
+Poll `agent_terminal_read` with that ID and reuse its opaque `next_cursor`.
+`limit` counts source bytes and accepts 4 through 8192, with a default of
+8192. A live terminal retains a cursor at the current end. A closed terminal
+returns null after its final page. Output may contain ANSI control sequences
+from the CLI. Use the interactive attachment for full-screen prompts.
+End the execution with `process_stop` or close the originating MCP
+connection.
+
+Agent terminals inherit Hub's reviewed workspace inputs. When a CLI needs
+additional environment variables, declare them in the workspace settings.
+
+| First prompt | Local CLI kinds |
+| --- | --- |
+| Passed at launch | `agy`, `claude`, `cline-cli`, `codex`, `droid`, `gemini`, `kiro`, `qwen` |
+| Returned as `pending_prompt` if supplied | `amp`, `augment-cli`, `kimi`, `opencode` |
+
+Hub also returns `pending_prompt` when the prompt and its launcher flag exceed
+the 32 KiB limit for one argument. Attach and enter the prompt in the agent.
+A requested model must have a supported interactive flag. If Hub rejects the
+model option, omit it and select the model in the terminal.
+
+If the agent needs login, workspace trust or approval, run the returned
+`hub agent attach EXECUTION` command in an interactive terminal. While you
+are attached, new output goes to your terminal. Press Ctrl+] to detach and leave
+the agent running with MCP capture paused. Once the private interaction finishes,
+run `hub agent attach EXECUTION --resume-capture` in an interactive terminal to
+share new output. Output received while capture was paused stays private. The
+agent's own permissions and prompts apply throughout.
+
+The CLI's `hub agent start` uses the manual handoff when a managed host
+connection is unavailable. Editor integrations and ambiguous command names
+also use that handoff.
+
+### From the command line
+
+Name the kind. `-w` selects the workspace; without it, Hub uses the workspace
+whose checkout contains the current directory.
+
+```sh
+hub agent start claude -w 'acme#api' --prompt 'Fix the failing API tests'
+```
+
+When Hub cannot start that kind itself, the command succeeds with
+`outcome: "requires_terminal"` and records nothing:
+
+```text
+Hub cannot start this kind of agent itself; run the terminal command and give it the prompt.
+Run in a terminal:
+  hub --project '/work/acme' -w 'acme#api' -- claude
+Then give the agent this prompt:
+Fix the failing API tests
+```
+
+Run the command in a terminal and paste the prompt into the agent. The prompt is
+never placed in the command, so text from an issue or a chat cannot run in your
+shell. With `--json`, the result carries `terminal_command`, `prompt` and
+`context`, a compact summary of the workspace's task for the agent.
+
+- `--prompt TEXT` or `--prompt-file FILE` (UTF-8) supplies the first prompt.
+  Without one, an agent that Hub can start begins with no turn.
+- `--model MODEL` is passed to the host, which otherwise uses its default. A
+  kind that cannot apply a model, such as the generic shell, refuses with
+  `agent_capability`.
+- `--host HOST` names a running host for adapters that connect to one, such as
+  Codex's `unix:///absolute/path/control.sock`. Hub never guesses a socket.
+- `--request-id ID` (32 lowercase hexadecimal digits) makes a retry with the
+  same input return the same request instead of starting a second agent.
+
+Starting refuses while the workspace is preparing, closing or removed, and
+when its task is complete or cancelled.
+
+## See the agents in a workspace
+
+```sh
+hub agent list -w 'acme#api'
+hub agent show AGENT -w 'acme#api'
+```
+
+Each agent shows its ID, kind, Hub state (`starting`, `active` or `stopped`),
+host status, operation sequence, capabilities and the terminal command that
+continues it: for a verified Codex agent, `codex resume` with its exact thread.
+Host statuses are `idle`, `working`, `waiting_user`, `waiting_approval`,
+`interrupted`, `failed`, `archived`, `missing` and `unknown`.
+
+`--refresh` asks the agents' hosts for their current status and saves what they
+report, with its time, for later reads; `list` asks at most two hosts. Without
+it, the status is the last observation, which is not proof the agent is still
+running. Reads never return transcripts.
+
+Stopped agents, and the agents of removed workspaces, stay listed.
+
+## Message an agent
+
+```sh
+hub agent message AGENT -w 'acme#api' --prompt 'Also update the changelog' --if-operation-sequence 2
+```
+
+Hub first checks the agent's thread and checkout with its host. An idle agent
+starts a turn with the prompt (`outcome: "started"`); an agent in an active
+turn receives it in that turn (`"steered"`) or queued for later (`"queued"`),
+as the host decides. Hub never restarts a failed or interrupted agent to deliver
+a message.
+
+- `--if-operation-sequence N` refuses with `agent_conflict` unless the agent's
+  sequence, from `agent show` or `agent list`, is still `N`. Each request
+  raises the sequence, so a stale request cannot become new work.
+- Prompts are at most 128 KiB, never truncated or split.
+- A stopped agent refuses with `agent_stopped`; an agent with a request in
+  progress refuses with `agent_busy` and that request's operation ID.
+
+## Stop an agent
+
+```sh
+hub agent stop AGENT -w 'acme#api'
+```
+
+Stopping marks the agent `stopped`. Where its adapter can archive host threads,
+Hub archives the agent's thread first, after checking that the archive affects
+no other thread. No adapter archives today, so the result says the host thread
+remains; close it in the host. Stopping an agent never stops the workspace's
+processes or other agents, and removing a workspace never archives threads.
+
+## Requests and their outcomes
+
+Starting, messaging and archiving are durable requests with operation IDs.
+Hub saves the request before contacting the host and records the exact thread
+and turn IDs the host returns. Prompt text is kept only in a private outbox
+until the request settles; it is never stored in the task or its history.
+
+A request ends `succeeded`, `failed`, `cancelled` or `outcome_unknown`. Unknown
+means the host may have acted but Hub cannot prove it, for example when its
+reply was lost. Hub never resends an unknown request, and a later request on that
+agent refuses with `agent_outcome_unknown` until you resolve it:
+
+```sh
+hub operation show OPERATION
+hub operation cancel OPERATION --reason 'Checked in Codex: the thread exists'
+```
+
+`operation show` reports the phase, the receipts Hub has, the missing evidence
+and the next step. With a running manager and an adapter that can reconcile, it
+also checks the saved thread and turn with the host and records what it can
+prove; it sends nothing. `operation cancel` stops phases that have not been
+sent. On an unknown outcome it needs `--reason`, records your acknowledgement
+and frees the agent for new work; it does not undo anything the host did.
+
+Hub keeps the newest 32 settled requests per workspace and every unresolved
+one. A retry with a request ID older than that refuses with
+`agent_request_expired`. At most eight agent requests run at once in a project
+(`agent_capacity`), and one per agent.
+
+## Errors
+
+| Code | Meaning |
+| --- | --- |
+| `agent_capability` | The adapter or host cannot do this; use the terminal command |
+| `agent_unavailable` | The host cannot be reached or replied in a way Hub cannot use |
+| `agent_not_found` | The workspace has no agent with that ID |
+| `agent_workspace` | The host thread is not in this workspace's checkout |
+| `agent_unverified` | The agent's thread or host could not be verified |
+| `agent_bound` | The host thread already belongs to an agent of another workspace |
+| `agent_refused` | The host refused the request |
+| `agent_busy` | Another request on this agent is in progress |
+| `agent_conflict` | `--if-operation-sequence` is stale |
+| `agent_capacity` | The project's active-request limit is reached |
+| `agent_cancelled` | The request was cancelled before its next send |
+| `agent_stopped` | The agent is stopped |
+| `agent_outcome_unknown` | A request's outcome is unknown; inspect and acknowledge it |
+| `agent_request_expired` | The request ID's receipt is no longer retained |
+| `agent_active` | Checkout deletion found an agent using the checkout |
+
+Errors about a request include its `operation_id`, and where one exists, the
+`terminal_command` that still works.
+
+## Agents and workspace cleanup
+
+Deleting a checkout first asks at most two of the workspace's agents' hosts
+whether they use it. An agent verified as working refuses the deletion with
+`agent_active`; stop it, then preview the removal again. Unreachable hosts are
+reported as uncertain in the removal preview, which you confirm as usual. A
+request in progress also blocks cleanup until it settles or is cancelled.
+
+MCP clients use `agent_start`, `agent_list`, `agent_show`, `agent_message` and
+`agent_stop` for host-thread operations, and `agent_terminal_read` for local
+terminal output. See [AI agents (MCP)](mcp.md).

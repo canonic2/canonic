@@ -93,16 +93,26 @@ fn observation_covers_immediate_decode_callbacks_and_worker_output_without_paylo
         Stage::Queue,
         Stage::Worker,
         Stage::Handler,
-        Stage::Validation,
         Stage::Encode,
         Stage::Publication,
     ] {
         assert!(position(&call, &Kind::Start(stage)) < position(&call, &Kind::End(stage)));
     }
-    assert!(
-        position(&call, &Kind::End(Stage::Handler))
-            < position(&call, &Kind::Start(Stage::Validation))
-    );
+    let validation = |kind, parent| {
+        call.iter()
+            .position(|record| record.kind == kind && record.parent == Some(parent))
+            .unwrap()
+    };
+    let input_start = validation(Kind::Start(Stage::Validation), Stage::Decode);
+    let input_end = validation(Kind::End(Stage::Validation), Stage::Decode);
+    assert!(position(&call, &Kind::Start(Stage::Decode)) < input_start);
+    assert!(input_start < input_end);
+    assert!(input_end < position(&call, &Kind::End(Stage::Decode)));
+    let result_start = validation(Kind::Start(Stage::Validation), Stage::Worker);
+    let result_end = validation(Kind::End(Stage::Validation), Stage::Worker);
+    assert!(position(&call, &Kind::End(Stage::Handler)) < result_start);
+    assert!(result_start < result_end);
+    assert!(result_end < position(&call, &Kind::Start(Stage::Encode)));
     assert!(
         position(&call, &Kind::Settled(Settlement::Reply))
             < position(&call, &Kind::Start(Stage::Publication))
@@ -720,7 +730,7 @@ fn observation_oversized_task_payload_records_encoding_failure_but_validation_do
         max_bytes: 65536,
         max_running: 1,
         max_input_rounds: 1,
-        execution_timeout: Duration::from_mins(1),
+        execution_timeout: Some(Duration::from_mins(1)),
     });
     let snapshot = Snapshot::new(
         Metadata::new(

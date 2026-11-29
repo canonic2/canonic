@@ -1,0 +1,1319 @@
+//! Finite commands on exact owned containers, serialized with group cleanup.
+
+use super::{Command, Error, Object, Plan, Receipt, Report, Result, process, resources, storage};
+use crate::features::configuration::model::ComposeStep as ConfiguredStep;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::Receiver,
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Maintenance {
+    pub(crate) generation: String,
+    pub(crate) target: String,
+    pub(crate) service: Option<String>,
+    pub(crate) steps: Vec<Step>,
+}
+
+/// Private execution request. Group controls need no member selector; commands do.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Request {
+    pub(crate) target: String,
+    pub(crate) service: Option<String>,
+    pub(crate) steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Step {
+    Exec(Vec<String>),
+    ExecAuto(Vec<String>),
+    ExecDirect(Vec<String>),
+    Restart { wait_ready: bool },
+    Pause,
+    Resume { wait_ready: bool },
+}
+
+impl From<&ConfiguredStep> for Step {
+    fn from(step: &ConfiguredStep) -> Self {
+        match step {
+            ConfiguredStep::Exec(argv) => Self::Exec(argv.clone()),
+            ConfiguredStep::ExecDirect(argv) => Self::ExecDirect(argv.clone()),
+            ConfiguredStep::Restart { wait_ready } => Self::Restart {
+                wait_ready: *wait_ready,
+            },
+        }
+    }
+}
+
+impl Request {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.target.is_empty() || self.steps.is_empty() || self.steps.len() > 32 {
+            return Err(Error::new(
+                "compose_operation",
+                "select a target and 1–32 steps",
+            ));
+        }
+        if let Some(service) = &self.service {
+            crate::features::configuration::validate_compose_service(service, "/service")
+                .map_err(|(_, message)| Error::new("compose_service", message))?;
+        }
+        for step in &self.steps {
+            if matches!(
+                step,
+                Step::Exec(_) | Step::ExecAuto(_) | Step::ExecDirect(_) | Step::Restart { .. }
+            ) && self.service.is_none()
+            {
+                return Err(Error::new(
+                    "compose_service",
+                    "exec and restart require a member",
+                ));
+            }
+            if let Step::Exec(argv) | Step::ExecAuto(argv) | Step::ExecDirect(argv) = step {
+                crate::features::configuration::validate_compose_argv(argv, "/exec")
+                    .map_err(|(_, message)| Error::new("compose_operation", message))?;
+            }
+        }
+        if self
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::Pause | Step::Resume { .. }))
+            && self.steps.len() != 1
+        {
+            return Err(Error::new(
+                "compose_operation",
+                "pause/resume must be a single control step",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Written before remote launch. Retained until remote process-group absence is
+/// verified, including after a lost Docker response or a killed Hub guard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Remote {
+    container: Object,
+    directory: String,
+}
+
+/// Engine identity for a direct exec, written before sending its start request.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Direct {
+    container: Object,
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ContainerOperation {
+    Guarded(Remote),
+    Direct(Direct),
+}
+
+const CONTAINER_OPERATION: &str = "container-operation.json";
+pub(crate) const DIRECT_EXEC_FALLBACK: &str = "compose_direct_exec_fallback";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restart {
+    container: Object,
+    started_at: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseIntent {
+    container: Object,
+    paused: bool,
+}
+
+struct Group {
+    plan: Plan,
+    command: Command,
+    directory: PathBuf,
+    receipt: Receipt,
+    probe: Option<crate::execution::process::model::Probe>,
+}
+
+impl Maintenance {
+    /// Whether a group control affects `service`: the selected member, or every
+    /// long-running member when none is selected.
+    fn selects(&self, service: &str, completed: &std::collections::BTreeSet<String>) -> bool {
+        !completed.contains(service) && self.service.as_deref().is_none_or(|s| s == service)
+    }
+
+    fn group(&self, directory: &Path) -> Result<Group> {
+        if !crate::workspaces::model::valid_id(&self.generation) {
+            return Err(Error::new("compose_operation", "invalid source generation"));
+        }
+        let own = super::super::process::plan::verify_storage(
+            &directory.parent().expect("generation").join("plan.json"),
+        )?;
+        let path = directory
+            .parent()
+            .and_then(Path::parent)
+            .expect("generations")
+            .join(&self.generation)
+            .join("plan.json");
+        let receipt = super::super::process::plan::verify_storage(&path)?;
+        if receipt.workspace_id != own.workspace_id
+            || receipt.root_id != own.root_id
+            || receipt.generation_id != self.generation
+        {
+            return Err(Error::new(
+                "compose_operation",
+                "source belongs to another workspace",
+            ));
+        }
+        let mut source: super::super::process::model::Plan =
+            super::super::process::plan::load(&path, &receipt.plan_digest)?;
+        let service = source
+            .services
+            .remove(&self.target)
+            .ok_or_else(|| Error::new("compose_operation", "source target missing"))?;
+        let plan = service
+            .compose
+            .ok_or_else(|| Error::new("compose_operation", "source is not Compose"))?;
+        if self.service.as_ref().is_some_and(|service| {
+            plan.model["services"].get(service).is_none()
+                || super::resolve::completed_services(&plan.model).contains(service)
+        }) {
+            return Err(Error::new(
+                "compose_service",
+                "select a long-running member of this Compose target",
+            ));
+        }
+        let directory = path.parent().expect("source generation").join(&self.target);
+        let report: Report = storage::decode(&storage::read(&directory.join("report.json"))?)?;
+        let receipt = report
+            .compose
+            .ok_or_else(|| Error::new("compose_not_running", "source has no container receipts"))?;
+        if !receipt.sealed || !receipt.creation_settled {
+            return Err(Error::new(
+                "compose_not_running",
+                "source is not a settled live group",
+            ));
+        }
+        Ok(Group {
+            plan,
+            command: service.command,
+            directory,
+            receipt,
+            probe: service.probe,
+        })
+    }
+}
+
+pub(super) fn lock_group(directory: &Path, cancelled: &impl Fn() -> bool) -> Result<File> {
+    let path = directory.join("maintenance.lock");
+    let file = storage::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    storage::regular(&path)?;
+    loop {
+        if cancelled() {
+            return Err(Error::new(
+                "compose_cancelled",
+                "container operation cancelled while waiting for the group",
+            ));
+        }
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+}
+
+pub(super) fn pending(directory: &Path) -> Result<()> {
+    if std::fs::read_dir(directory)?.any(|entry| {
+        entry.map_or(true, |entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("maintenance-owner-")
+        })
+    }) {
+        return Err(Error::new(
+            "compose_maintenance_pending",
+            "container operation still owns remote completion; recover its operation before stopping the group",
+        ));
+    }
+    Ok(())
+}
+
+fn blocker(group: &Group, directory: &Path) -> PathBuf {
+    group.directory.join(format!(
+        "maintenance-owner-{}",
+        directory
+            .parent()
+            .and_then(Path::file_name)
+            .expect("generation")
+            .to_string_lossy()
+    ))
+}
+
+fn retire_local(group: &Group, directory: &Path, receipt: &Path) -> Result<()> {
+    for path in [blocker(group, directory), receipt.to_path_buf()] {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+impl Group {
+    fn stopping(&self) -> bool {
+        storage::read(&self.directory.join("report.json"))
+            .and_then(|b| storage::decode::<Report>(&b))
+            .map_or(true, |r| {
+                r.cleaned
+                    || matches!(
+                        r.phase.as_str(),
+                        "stopping" | "cleaned" | "failed" | "recovery_required"
+                    )
+            })
+    }
+
+    fn container(&self, service: &str) -> Result<Object> {
+        let (live, _) = resources::inspect(&self.plan, &self.command)?;
+        resources::consistent(&self.receipt, &live)?;
+        live.containers
+            .values()
+            .find(|c| {
+                c.labels
+                    .get("com.docker.compose.service")
+                    .map(String::as_str)
+                    == Some(service)
+            })
+            .cloned()
+            .ok_or_else(|| {
+                Error::new(
+                    "compose_container_missing",
+                    "owned service container is absent",
+                )
+            })
+    }
+
+    fn state(&self, container: &Object, deadline: Instant) -> Result<serde_json::Value> {
+        self.plan
+            .engine_with_timeout(&self.command, call(deadline)?)?;
+        Ok(resources::diagnostic_containers(
+            &self.plan,
+            &self.command,
+            &[container],
+            call(deadline)?,
+        )?
+        .remove(0))
+    }
+
+    fn exec(
+        &self,
+        container: &Object,
+        args: &[&str],
+        deadline: Instant,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        self.state(container, deadline)?;
+        let mut command = vec!["container", "exec", container.id.as_str()];
+        command.extend_from_slice(args);
+        process::run(
+            &self.command,
+            &self.plan.endpoint,
+            &command,
+            call(deadline)?,
+            cancelled,
+        )
+    }
+}
+
+/// One Docker call's timeout: what remains of `deadline`, at most ten seconds.
+fn call(deadline: Instant) -> Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(Error::new(
+            "compose_timeout",
+            "container operation deadline exceeded",
+        ));
+    }
+    Ok(remaining.min(Duration::from_secs(10)))
+}
+
+/// Settling a known completion and recovering an unknown one may run past the
+/// operation's deadline, with a fresh bounded budget per Docker call and no
+/// cancellation, so remote effects are always reconciled.
+fn recovery() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+pub(crate) fn run_maintenance(
+    operation: &Maintenance,
+    directory: &Path,
+    report: &mut Report,
+    receiver: &Receiver<String>,
+    signals: &AtomicBool,
+    timeout_ms: u64,
+) -> Result<()> {
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(timeout_ms);
+    for stream in ["stdout", "stderr"] {
+        let path = directory.join(format!("{stream}.log"));
+        if !path.exists() {
+            storage::atomic(&path, b"")?;
+        }
+    }
+    let stopped = std::cell::Cell::new(false);
+    let cancelled = || {
+        if signals.load(Ordering::SeqCst) || receiver.try_iter().any(|s| s == "STOP") {
+            stopped.set(true);
+        }
+        stopped.get() || Instant::now() >= deadline
+    };
+    let group = operation.group(directory);
+    let held = group
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|g| lock_group(&g.directory, &cancelled));
+    let result = (|| {
+        let group = group.as_ref().map_err(Clone::clone)?;
+        let _held = held.as_ref().map_err(Clone::clone)?;
+        pending(&group.directory)?;
+        let cancelled = || cancelled() || group.stopping();
+        if cancelled() {
+            return Err(Error::new(
+                "compose_cancelled",
+                "source is stopping or operation was cancelled",
+            ));
+        }
+        report.phase = "running".into();
+        save(directory, report)?;
+        if operation
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::Pause | Step::Resume { .. }))
+        {
+            let code = control(group, operation, directory, deadline, &cancelled)?;
+            await_observation(group, operation, deadline, &cancelled);
+            return Ok(code);
+        }
+        let container = group.container(
+            operation
+                .service
+                .as_deref()
+                .ok_or_else(|| Error::new("compose_service", "member required"))?,
+        )?;
+        perform_steps(
+            group,
+            &container,
+            directory,
+            &operation.steps,
+            deadline,
+            &cancelled,
+            || {
+                if !report
+                    .issues
+                    .iter()
+                    .any(|issue| issue == DIRECT_EXEC_FALLBACK)
+                {
+                    report.issues.push(DIRECT_EXEC_FALLBACK.into());
+                    save(directory, report)?;
+                }
+                Ok(())
+            },
+        )
+    })();
+    // A lost launch/stop reply leaves a remote receipt. Never release the
+    // borrowing execution until a fresh container-side observation settles it.
+    let cleanup = recover_maintenance(operation, directory);
+    drop(held);
+    report.cleaned = cleanup.is_ok();
+    if let Err(error) = cleanup {
+        report.issues.push(error.to_string());
+    }
+    match result {
+        Ok(code) => report.exit_code = Some(code),
+        Err(error) => {
+            report.exit_code = (error.code != "compose_direct_exec_unverified").then_some(1);
+            report.issues.push(error.code.clone());
+            report.issues.push(error.to_string());
+        }
+    }
+    if Instant::now() >= deadline {
+        report.issues.push("job_timeout".into());
+    }
+    report.phase = if report.cleaned {
+        "exited"
+    } else {
+        "recovery_required"
+    }
+    .into();
+    save(directory, report)
+}
+
+fn perform_steps(
+    group: &Group,
+    container: &Object,
+    directory: &Path,
+    steps: &[Step],
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+    mut record_fallback: impl FnMut() -> Result<()>,
+) -> Result<i32> {
+    #[cfg(not(unix))]
+    let _ = &mut record_fallback;
+    for (index, step) in steps.iter().enumerate() {
+        interrupted(deadline, cancelled, "container sequence")?;
+        let code = match step {
+            Step::Exec(argv) => execute(
+                group, container, directory, index, argv, deadline, cancelled,
+            )?,
+            Step::ExecAuto(argv) => {
+                match execute(
+                    group, container, directory, index, argv, deadline, cancelled,
+                ) {
+                    #[cfg(unix)]
+                    Err(error) if error.code == "exec_prerequisite_missing" => {
+                        save_output(
+                            directory,
+                            "stderr",
+                            format!(
+                                "Hub: {}. Using direct Docker exec. Cancelling Hub may leave the container command running.\n",
+                                error.message
+                            ).as_bytes(),
+                        )?;
+                        record_fallback()?;
+                        execute_direct(group, container, directory, argv, deadline, cancelled)?
+                    }
+                    result => result?,
+                }
+            }
+            #[cfg(unix)]
+            Step::ExecDirect(argv) => {
+                execute_direct(group, container, directory, argv, deadline, cancelled)?
+            }
+            #[cfg(not(unix))]
+            Step::ExecDirect(_) => {
+                return Err(Error::new(
+                    "runtime_platform",
+                    "direct Docker exec requires a Unix socket",
+                ));
+            }
+            Step::Restart { wait_ready } => {
+                restart(
+                    group,
+                    container,
+                    directory,
+                    *wait_ready,
+                    deadline,
+                    cancelled,
+                )?;
+                continue;
+            }
+            Step::Pause | Step::Resume { .. } => {
+                return Err(Error::new(
+                    "compose_operation",
+                    "controls cannot be mixed with member commands",
+                ));
+            }
+        };
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(unix)]
+fn execute_direct(
+    group: &Group,
+    container: &Object,
+    directory: &Path,
+    argv: &[String],
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<i32> {
+    use super::direct_exec;
+
+    group.state(container, deadline)?;
+    let endpoint = &group.plan.endpoint;
+    let id = direct_exec::create(endpoint, &container.id, argv, deadline, cancelled)?;
+    interrupted(deadline, cancelled, "direct exec before start")?;
+    let receipt = directory.join(CONTAINER_OPERATION);
+    let direct = Direct {
+        id,
+        container: container.clone(),
+    };
+    storage::atomic(&receipt, &storage::encode(&direct)?)?;
+    storage::atomic(
+        &blocker(group, directory),
+        b"direct exec completion pending",
+    )?;
+
+    let (stdout, stderr) = direct_exec::attach(endpoint, &direct.id, deadline, cancelled)
+        .map_err(|error| direct_unverified(&error))?;
+    let code = direct_exec::exit_code(endpoint, &container.id, &direct.id, deadline, cancelled)
+        .map_err(|error| direct_unverified(&error))?;
+    save_output(directory, "stdout", &stdout)?;
+    save_output(directory, "stderr", &stderr)?;
+    retire_local(group, directory, &receipt)?;
+    Ok(code)
+}
+
+#[cfg(unix)]
+fn direct_unverified(error: &Error) -> Error {
+    Error::new(
+        "compose_direct_exec_unverified",
+        format!(
+            "Direct exec completion could not be verified; the container command may still be running ({error})"
+        ),
+    )
+}
+
+/// Checks the deadline before cancellation, because the operation's
+/// cancellation also reports an expired deadline.
+fn interrupted(deadline: Instant, cancelled: &impl Fn() -> bool, operation: &str) -> Result<()> {
+    if Instant::now() >= deadline {
+        return Err(Error::new(
+            "compose_timeout",
+            format!("{operation} deadline exceeded"),
+        ));
+    }
+    if cancelled() {
+        return Err(Error::new(
+            "compose_cancelled",
+            format!("{operation} cancelled"),
+        ));
+    }
+    Ok(())
+}
+
+/// Polls start at 250 ms and double up to 5 s while the observation is unchanged.
+fn backoff(interval: Duration, changed: bool) -> Duration {
+    if changed {
+        Duration::from_millis(250)
+    } else {
+        (interval * 2).min(Duration::from_secs(5))
+    }
+}
+
+/// Waits `interval`, returning early at the deadline or on cancellation, which
+/// is checked every 250 ms.
+fn pause(interval: Duration, deadline: Instant, cancelled: &impl Fn() -> bool) {
+    let until = (Instant::now() + interval).min(deadline);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || cancelled() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(250)));
+    }
+}
+
+fn save(directory: &Path, report: &Report) -> Result<()> {
+    super::verify_directory(directory)?;
+    storage::atomic(&directory.join("report.json"), &storage::encode(report)?)
+}
+
+/// Journal each state change separately. Unknown delivery pins the source until
+/// a fresh exact-object observation proves that change completed; never replay it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "One group control preflights the entire selection before journaling and settling each exact-container effect"
+)]
+fn control(
+    group: &Group,
+    operation: &Maintenance,
+    directory: &Path,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<i32> {
+    let (paused, wait_ready) = match operation.steps.as_slice() {
+        [Step::Pause] => (true, false),
+        [Step::Resume { wait_ready }] => (false, *wait_ready),
+        _ => return Err(Error::new("compose_operation", "invalid control steps")),
+    };
+    let (live, _) = resources::inspect_until(&group.plan, &group.command, deadline)?;
+    resources::consistent(&group.receipt, &live)?;
+    let completed = super::resolve::completed_services(&group.plan.model);
+    let selected: Vec<_> = live
+        .containers
+        .values()
+        .filter(|object| {
+            object
+                .labels
+                .get("com.docker.compose.service")
+                .is_some_and(|service| operation.selects(service, &completed))
+        })
+        .collect();
+    let expected = operation.service.as_ref().map_or_else(
+        || {
+            group.plan.model["services"]
+                .as_object()
+                .map_or(0, serde_json::Map::len)
+                .saturating_sub(completed.len())
+        },
+        |_| 1,
+    );
+    if selected.is_empty() || selected.len() != expected {
+        return Err(Error::new(
+            "compose_container_missing",
+            "selected group members are absent",
+        ));
+    }
+    // Preflight the complete selection before changing any member.
+    if wait_ready
+        && operation.service.is_none()
+        && matches!(
+            group.probe,
+            Some(crate::execution::process::model::Probe::Exec { .. })
+        )
+    {
+        return Err(Error::new(
+            "compose_probe",
+            "group resume wait does not support exec readiness",
+        ));
+    }
+    for container in &selected {
+        let state = group.state(container, deadline)?;
+        if state["Running"] != true {
+            return Err(Error::new(
+                "compose_not_running",
+                "pause/resume requires running containers",
+            ));
+        }
+        if wait_ready && operation.service.is_some() && state["Health"]["Status"].as_str().is_none()
+        {
+            return Err(Error::new(
+                "compose_healthcheck",
+                "member --wait-ready requires an enabled health check",
+            ));
+        }
+    }
+    for container in &selected {
+        interrupted(deadline, cancelled, "container control")?;
+        if group.state(container, deadline)?["Paused"] == paused {
+            continue;
+        }
+        let intent = directory.join("pause-operation.json");
+        storage::atomic(
+            &intent,
+            &storage::encode(&PauseIntent {
+                container: (*container).clone(),
+                paused,
+            })?,
+        )?;
+        storage::atomic(
+            &blocker(group, directory),
+            b"pause/resume completion pending",
+        )?;
+        match process::launched(
+            &group.command,
+            &group.plan.endpoint,
+            &[
+                "container",
+                if paused { "pause" } else { "unpause" },
+                &container.id,
+            ],
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(10)),
+            cancelled,
+        ) {
+            Err(error) => {
+                retire_local(group, directory, &intent)?;
+                return Err(error);
+            }
+            Ok(result) => {
+                if result.is_err()
+                    && group
+                        .state(container, deadline)
+                        .is_ok_and(|state| state["Running"] == false)
+                {
+                    // A non-zero Docker exit can be a lost reply. Only retire
+                    // here when exact observation proves pause cannot persist.
+                    retire_local(group, directory, &intent)?;
+                }
+                result?;
+            }
+        }
+        loop {
+            interrupted(deadline, cancelled, "container control")?;
+            if group.state(container, deadline)?["Paused"] == paused {
+                retire_local(group, directory, &intent)?;
+                break;
+            }
+            pause(Duration::from_millis(250), deadline, cancelled);
+        }
+    }
+    if wait_ready {
+        let mut interval = Duration::from_millis(250);
+        loop {
+            interrupted(deadline, cancelled, "container resume readiness")?;
+            let ready = if operation.service.is_some() {
+                // Member selection was already checked to contain exactly one container.
+                let state = group.state(selected[0], deadline)?;
+                state["Running"] == true
+                    && state["Paused"] == false
+                    && state["Health"]["Status"] == "healthy"
+            } else {
+                // Combine the guard's verified Docker readiness with a fresh
+                // authored HTTP/TCP probe, without loading workspace history.
+                source_ready(group, deadline)?
+            };
+            if ready {
+                break;
+            }
+            pause(interval, deadline, cancelled);
+            interval = backoff(interval, false);
+        }
+    }
+    Ok(0)
+}
+
+/// How long a settled pause/resume waits for the group's monitor to save it.
+/// The monitor answers a request within one Docker observation; this bound only
+/// covers a monitor that stopped answering, whose own failure path reports it.
+const OBSERVATION_WAIT: Duration = Duration::from_secs(10);
+
+/// Asks the group's monitor for a fresh observation and waits until its saved
+/// receipt shows every selected member in the requested paused state, so the
+/// operation's result reports the state Docker confirmed. The containers have
+/// already changed: a monitor that stops, cannot be asked, or does not answer in
+/// time, and a saved report that cannot be read, leave the result to the
+/// monitor's next observation instead of failing the operation.
+fn await_observation(
+    group: &Group,
+    operation: &Maintenance,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) {
+    let paused = matches!(operation.steps.as_slice(), [Step::Pause]);
+    let completed = super::resolve::completed_services(&group.plan.model);
+    let deadline = deadline.min(Instant::now() + OBSERVATION_WAIT);
+    if storage::atomic(&group.directory.join(super::OBSERVE_REQUEST), b"").is_err() {
+        return;
+    }
+    loop {
+        let saved = storage::read(&group.directory.join("report.json"))
+            .and_then(|bytes| storage::decode::<Report>(&bytes));
+        let observed = saved
+            .ok()
+            .and_then(|report| report.compose)
+            .is_some_and(|receipt| {
+                let mut selected = receipt
+                    .statuses
+                    .iter()
+                    .filter(|(service, _)| operation.selects(service, &completed))
+                    .peekable();
+                selected.peek().is_some() && selected.all(|(_, status)| status.paused == paused)
+            });
+        if observed || cancelled() || Instant::now() >= deadline {
+            return;
+        }
+        pause(Duration::from_millis(50), deadline, cancelled);
+    }
+}
+
+fn source_ready(group: &Group, deadline: Instant) -> Result<bool> {
+    use crate::execution::process::{model::Probe, probes};
+    let (receipt, healthy) = resources::inspect_until(&group.plan, &group.command, deadline)?;
+    resources::consistent(&group.receipt, &receipt)?;
+    if !healthy || receipt.paused() {
+        return Ok(false);
+    }
+    Ok(match &group.probe {
+        Some(Probe::Http { port, path }) => probes::answer_until(
+            *port,
+            Some(path),
+            deadline.min(Instant::now() + Duration::from_secs(2)),
+        )
+        .is_ok(),
+        Some(Probe::Tcp { port }) => probes::answer_until(
+            *port,
+            None,
+            deadline.min(Instant::now() + Duration::from_secs(2)),
+        )
+        .is_ok(),
+        Some(Probe::Exec { .. }) => {
+            return Err(Error::new(
+                "compose_probe",
+                "group resume wait does not support exec readiness",
+            ));
+        }
+        Some(Probe::Compose) | None => true,
+    })
+}
+
+fn restart(
+    group: &Group,
+    container: &Object,
+    directory: &Path,
+    wait: bool,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<()> {
+    let before = group.state(container, deadline)?;
+    if wait && before["Health"]["Status"].as_str().is_none() {
+        return Err(Error::new(
+            "compose_healthcheck",
+            "--wait-ready requires an enabled container health check",
+        ));
+    }
+    if before["StartedAt"].as_str().is_none() {
+        return Err(Error::new(
+            "compose_output",
+            "container start identity missing",
+        ));
+    }
+    let intent = directory.join("restart-operation.json");
+    storage::atomic(
+        &intent,
+        &storage::encode(&Restart {
+            container: container.clone(),
+            started_at: before["StartedAt"].clone(),
+        })?,
+    )?;
+    storage::atomic(&blocker(group, directory), b"restart completion pending")?;
+    // A refusal before Docker was spawned proves no restart was requested, so
+    // recovery must not wait for a `StartedAt` change that cannot happen.
+    match process::launched(
+        &group.command,
+        &group.plan.endpoint,
+        &["container", "restart", "--time", "5", &container.id],
+        deadline.saturating_duration_since(Instant::now()),
+        cancelled,
+    ) {
+        Err(refused) => {
+            retire_local(group, directory, &intent)?;
+            return Err(refused);
+        }
+        Ok(result) => {
+            result?;
+        }
+    }
+    let mut interval = Duration::ZERO;
+    let mut last = None;
+    loop {
+        interrupted(deadline, cancelled, "container restart")?;
+        let state = group.state(container, deadline)?;
+        if state["Running"] == true
+            && state["StartedAt"] != before["StartedAt"]
+            && (!wait || state["Health"]["Status"] == "healthy")
+        {
+            retire_local(group, directory, &intent)?;
+            return Ok(());
+        }
+        let observed = (
+            state["Running"].clone(),
+            state["StartedAt"].clone(),
+            state["Health"]["Status"].clone(),
+        );
+        interval = backoff(interval, last.as_ref() != Some(&observed));
+        last = Some(observed);
+        pause(interval, deadline, cancelled);
+    }
+}
+
+const PREREQUISITES: &str = r#"for tool in setsid timeout cat head mkfifo mkdir mv date touch rm sleep; do command -v "$tool" >/dev/null || { printf '%s' "$tool"; exit 0; }; done
+case "$(timeout --version 2>/dev/null)" in *'GNU coreutils'*) ;; *) printf '%s' 'GNU timeout'; exit 0;; esac
+test -r /proc/self/stat || printf '%s' '/proc/self/stat'"#;
+
+fn check_prerequisites(
+    group: &Group,
+    container: &Object,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<()> {
+    group.state(container, deadline)?;
+    let args = [
+        "container",
+        "exec",
+        container.id.as_str(),
+        "/bin/sh",
+        "-c",
+        PREREQUISITES,
+    ];
+    let started = Instant::now();
+    let timeout = call(deadline)?;
+    let (missing, stderr, status) = process::exited(
+        &group.command,
+        &group.plan.endpoint,
+        &args,
+        timeout,
+        cancelled,
+    )?;
+    if !status.success() {
+        if missing_shell(&stderr) {
+            return Err(missing_prerequisite("/bin/sh"));
+        }
+        return Err(process::failed(
+            &args,
+            started.elapsed(),
+            timeout,
+            status,
+            &stderr,
+        ));
+    }
+    if !missing.is_empty() {
+        let name = std::str::from_utf8(&missing)
+            .ok()
+            .filter(|name| {
+                [
+                    "setsid",
+                    "timeout",
+                    "cat",
+                    "head",
+                    "mkfifo",
+                    "mkdir",
+                    "mv",
+                    "date",
+                    "touch",
+                    "rm",
+                    "sleep",
+                    "GNU timeout",
+                    "/proc/self/stat",
+                ]
+                .contains(name)
+            })
+            .ok_or_else(|| Error::new("compose_output", "invalid exec prerequisite response"))?;
+        return Err(missing_prerequisite(name));
+    }
+    Ok(())
+}
+
+fn missing_prerequisite(name: &str) -> Error {
+    Error::new(
+        "exec_prerequisite_missing",
+        format!("Container is missing {name} for supervised exec"),
+    )
+}
+
+fn missing_shell(stderr: &[u8]) -> bool {
+    let stderr = String::from_utf8_lossy(stderr);
+    (stderr.contains("exec: \"/bin/sh\"") || stderr.contains("exec /bin/sh:"))
+        && (stderr.contains("no such file or directory")
+            || stderr.contains("executable file not found"))
+}
+
+fn execute(
+    group: &Group,
+    container: &Object,
+    directory: &Path,
+    index: usize,
+    argv: &[String],
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<i32> {
+    let generation = directory
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| Error::new("compose_operation", "operation identity missing"))?;
+    let remote = Remote {
+        container: container.clone(),
+        directory: format!("/tmp/.hub-exec-{generation}-{index}"),
+    };
+    // Prerequisites fail before remote authority is journaled or a user command
+    // is submitted. GNU timeout owns a finite process group on the daemon host.
+    check_prerequisites(group, container, deadline, cancelled)?;
+    storage::atomic(
+        &directory.join(CONTAINER_OPERATION),
+        &storage::encode(&remote)?,
+    )?;
+    storage::atomic(
+        &blocker(group, directory),
+        b"remote command completion pending",
+    )?;
+    group.exec(
+        container,
+        &[
+            "/bin/sh",
+            "-c",
+            "umask 077; mkdir -- \"$1\"",
+            "hub",
+            &remote.directory,
+        ],
+        deadline,
+        cancelled,
+    )?;
+    let budget = deadline.saturating_duration_since(Instant::now());
+    let seconds = format!("{}s", budget.as_secs_f64().max(0.001));
+    let mut invocation = vec![
+        "container",
+        "exec",
+        "--detach",
+        &container.id,
+        "setsid",
+        "/bin/sh",
+        "-c",
+        include_str!("maintenance-launch.sh"),
+        "hub",
+        &remote.directory,
+        &seconds,
+    ];
+    invocation.extend(argv.iter().map(String::as_str));
+    process::run(
+        &group.command,
+        &group.plan.endpoint,
+        &invocation,
+        call(deadline)?,
+        cancelled,
+    )?;
+    let mut interval = Duration::ZERO;
+    let mut last = String::new();
+    let code = loop {
+        interrupted(deadline, cancelled, "container command")?;
+        let status = remote_status(group, &remote, false, deadline, cancelled)?;
+        if let Some(code) = status.strip_prefix("done ") {
+            break code
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| Error::new("compose_output", "invalid container exit status"))?;
+        }
+        if status.trim() == "unknown" {
+            return Err(Error::new(
+                "compose_exec_cleanup",
+                "container command left an unverified process group",
+            ));
+        }
+        interval = backoff(interval, status != last);
+        last = status;
+        pause(interval, deadline, cancelled);
+    };
+    // Completion is known: settling it is recovery work, which keeps the exit
+    // status of a command that finished at the deadline.
+    capture(group, &remote, directory)?;
+    retire(group, &remote, directory)?;
+    Ok(code)
+}
+
+fn remote_status(
+    group: &Group,
+    remote: &Remote,
+    cancel: bool,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<String> {
+    let bytes = group.exec(
+        &remote.container,
+        &[
+            "/bin/sh",
+            "-c",
+            include_str!("maintenance-status.sh"),
+            "hub",
+            &remote.directory,
+            if cancel { "cancel" } else { "observe" },
+        ],
+        deadline,
+        cancelled,
+    )?;
+    String::from_utf8(bytes)
+        .map_err(|_| Error::new("compose_output", "invalid container operation status"))
+}
+
+fn capture(group: &Group, remote: &Remote, directory: &Path) -> Result<()> {
+    for stream in ["stdout", "stderr"] {
+        let bytes = group.exec(
+            &remote.container,
+            &["cat", "--", &format!("{}/{stream}", remote.directory)],
+            recovery(),
+            &|| false,
+        )?;
+        save_output(directory, stream, &bytes)?;
+    }
+    Ok(())
+}
+
+fn save_output(directory: &Path, stream: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let path = directory.join(format!("{stream}.log"));
+    if path.exists() {
+        storage::regular(&path)?;
+    }
+    let mut file = storage::options().create(true).append(true).open(path)?;
+    let remaining = (4 * 1024 * 1024_u64).saturating_sub(file.metadata()?.len());
+    file.write_all(&bytes[..bytes.len().min(usize::try_from(remaining).unwrap_or(0))])?;
+    Ok(())
+}
+
+fn retire(group: &Group, remote: &Remote, directory: &Path) -> Result<()> {
+    // Keep the remote cancellation tombstone: an unacknowledged detached exec
+    // can arrive late. Its wrapper must still see cancellation before launch.
+    group.exec(
+        &remote.container,
+        &[
+            "/bin/sh",
+            "-c",
+            "touch \"$1/cancel\"; rm -f -- \"$1/stdout\" \"$1/stderr\" \"$1/out\" \"$1/err\"",
+            "hub",
+            &remote.directory,
+        ],
+        recovery(),
+        &|| false,
+    )?;
+    retire_local(group, directory, &directory.join(CONTAINER_OPERATION))
+}
+
+fn recover_pause(group: &Group, directory: &Path) -> Result<()> {
+    let pause = directory.join("pause-operation.json");
+    if pause.exists() {
+        let intent: PauseIntent = storage::decode(&storage::read(&pause)?)?;
+        let (live, _) = resources::inspect(&group.plan, &group.command)?;
+        resources::consistent(&group.receipt, &live)?;
+        match live.containers.get(&intent.container.id) {
+            None => retire_local(group, directory, &pause)?,
+            Some(container) if *container == intent.container => {
+                let state = group.state(container, recovery())?;
+                if state["Paused"] == intent.paused || state["Running"] == false {
+                    retire_local(group, directory, &pause)?;
+                } else {
+                    return Err(Error::new(
+                        "compose_control_unknown",
+                        "pause/resume completion is unknown; source retained",
+                    ));
+                }
+            }
+            _ => {
+                return Err(Error::new(
+                    "compose_control_unknown",
+                    "pause/resume completion is unknown; source retained",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn recover_maintenance(operation: &Maintenance, directory: &Path) -> Result<()> {
+    if directory.join("pause-operation.json").exists() {
+        recover_pause(&operation.group(directory)?, directory)?;
+    }
+    let restart = directory.join("restart-operation.json");
+    if restart.exists() {
+        let intent: Restart = storage::decode(&storage::read(&restart)?)?;
+        let group = operation.group(directory)?;
+        let (live, _) = resources::inspect(&group.plan, &group.command)?;
+        resources::consistent(&group.receipt, &live)?;
+        let Some(container) = live.containers.get(&intent.container.id) else {
+            retire_local(&group, directory, &restart)?;
+            return Ok(());
+        };
+        if *container != intent.container {
+            return Err(Error::new(
+                "compose_receipt_mismatch",
+                "restart container changed",
+            ));
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let state = group.state(container, recovery())?;
+            if state["StartedAt"] != intent.started_at && state["Restarting"] != true {
+                retire_local(&group, directory, &restart)?;
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(
+                    "compose_restart_unknown",
+                    "restart completion is unknown; source group retained",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let path = directory.join(CONTAINER_OPERATION);
+    if !path.exists() {
+        return Ok(());
+    }
+    let saved: ContainerOperation = storage::decode(&storage::read(&path)?)?;
+    let group = operation.group(directory)?;
+    let remote = match saved {
+        ContainerOperation::Guarded(remote) => remote,
+        ContainerOperation::Direct(direct) => {
+            return recover_direct(&group, directory, &path, &direct);
+        }
+    };
+    let (live, _) = resources::inspect(&group.plan, &group.command)?;
+    resources::consistent(&group.receipt, &live)?;
+    let Some(live) = live.containers.get(&remote.container.id) else {
+        retire_local(&group, directory, &path)?;
+        return Ok(());
+    };
+    if *live != remote.container {
+        return Err(Error::new(
+            "compose_receipt_mismatch",
+            "remote command container changed",
+        ));
+    }
+    if group.state(live, recovery())?["Running"] == false {
+        retire_local(&group, directory, &path)?;
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = remote_status(&group, &remote, true, recovery(), &|| false)?;
+        if status.starts_with("done ") {
+            capture(&group, &remote, directory)?;
+            return retire(&group, &remote, directory);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::new(
+                "compose_exec_cleanup",
+                "remote command completion is unknown; source group retained",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(unix)]
+fn recover_direct(group: &Group, directory: &Path, path: &Path, direct: &Direct) -> Result<()> {
+    let (live, _) = resources::inspect(&group.plan, &group.command)?;
+    resources::consistent(&group.receipt, &live)?;
+    if let Some(container) = live.containers.get(&direct.container.id) {
+        if *container != direct.container {
+            return Err(Error::new(
+                "compose_receipt_mismatch",
+                "direct exec container changed",
+            ));
+        }
+        let state = group.state(container, recovery())?;
+        if state["Running"] != false {
+            super::direct_exec::exit_code(
+                &group.plan.endpoint,
+                &container.id,
+                &direct.id,
+                recovery(),
+                &|| false,
+            )
+            .map_err(|error| direct_unverified(&error))?;
+        }
+    }
+    retire_local(group, directory, path)
+}
+
+#[cfg(not(unix))]
+fn recover_direct(_: &Group, _: &Path, _: &Path, _: &Direct) -> Result<()> {
+    Err(Error::new(
+        "runtime_platform",
+        "direct Docker exec recovery requires a Unix socket",
+    ))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

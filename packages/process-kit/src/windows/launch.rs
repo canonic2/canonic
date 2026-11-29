@@ -9,7 +9,7 @@ use std::{
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
-        process::ExitStatusExt,
+        process::{CommandExt, ExitStatusExt, ProcThreadAttributeList},
     },
     process::{Command, ExitStatus},
     ptr,
@@ -37,6 +37,25 @@ use windows_sys::Win32::{
         },
     },
 };
+
+/// Kill-on-close ownership of a command and its descendants.
+pub struct OwnedJob {
+    _job: OwnedHandle,
+}
+
+/// Start a standard command in a private job assigned at creation. Standard
+/// executable lookup, environment and stream configuration still apply.
+/// # Errors
+/// Returns native job, attribute or command creation errors.
+pub fn spawn_owned_command(command: &mut Command) -> io::Result<(std::process::Child, OwnedJob)> {
+    let job = job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+    let handles = [job.as_raw_handle()];
+    let attributes = ProcThreadAttributeList::build()
+        .attribute(PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, &handles)
+        .finish()?;
+    let child = command.spawn_with_attributes(&attributes)?;
+    Ok((child, OwnedJob { _job: job }))
+}
 
 pub(crate) struct Child(OwnedHandle);
 

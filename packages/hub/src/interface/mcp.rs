@@ -1,0 +1,948 @@
+//! Hub's MCP server: one stdio connection for Hub commands and bundled guides.
+//!
+//! Protocol mechanics, including keeping the standard streams to the
+//! protocol, come from `canonic-mcp-kit`. This module owns the catalog, the
+//! mapping from tools to commands, foreground execution ownership and
+//! confirmation of destructive work.
+
+mod approvals;
+pub(crate) mod apps;
+pub(crate) mod catalog;
+mod commands;
+mod configuration;
+mod confirmation;
+mod creation;
+pub(crate) mod documentation;
+mod envelopes;
+mod executions;
+mod input;
+pub(crate) mod resources;
+mod selections;
+mod startup;
+mod tasks;
+mod update;
+#[cfg(unix)]
+pub(crate) use update::{HANDOVER_IMAGE_OUTSIDE_INSTALLATION, verify_handover_image};
+pub(crate) use update::{hold_installation_image, publish_installation, worker_main};
+#[cfg(test)]
+mod tests;
+
+use crate::interface::cli::Cli;
+use crate::interface::mcp::commands::Arguments;
+use crate::interface::mcp::confirmation::Step;
+use crate::workspaces;
+use canonic_mcp_kit::{
+    Client, Decision, RpcError, ServerInfo, ToolResult,
+    schema::ArgumentError,
+    stdio::{Admission, BudgetStart, Confirm, Context, Handler, Lane, Options, Outcome, Request},
+    tool::{ToolCall, preview},
+};
+use serde_json::{Value, json};
+use std::{io::BufReader, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+
+const READS: usize = 0;
+const CHANGES: usize = 1;
+const EXECUTIONS: usize = 2;
+/// Reserve room for the reply when a caller supplies a bounded control.
+const WAIT_MARGIN: Duration = Duration::from_secs(10);
+
+/// Serves `hub mcp serve`, or prints the catalog for `hub mcp serve --check`.
+pub(crate) fn serve(cli: &Cli, check: bool) -> ExitCode {
+    let catalog = match catalog::catalog() {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            eprintln!("hub: invalid MCP catalog: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Protect inherited descriptors before reading startup context or dispatching commands.
+    // The catalog check is a CLI response and keeps ordinary stdout.
+    let protocol = if check {
+        None
+    } else {
+        match canonic_mcp_kit::stdio::protect() {
+            Ok(protocol) => Some(protocol),
+            Err(error) => {
+                eprintln!("hub mcp serve: cannot take over standard input and output: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+    let startup = if check {
+        String::new()
+    } else {
+        startup::read(cli)
+    };
+    let selection = crate::features::agents::ProjectSelection::of(cli);
+    let mut options = match options(&startup, selection) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("hub: invalid MCP skills: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if check {
+        let names: Vec<&str> = catalog
+            .tools()
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        println!(
+            "{}",
+            json!({"ok":true,"server":{"name":"hub","version":env!("CARGO_PKG_VERSION")},"tools":names})
+        );
+        return ExitCode::SUCCESS;
+    }
+    let protocol = protocol.expect("serving protects protocol descriptors");
+    let mut server = Server::new(cli);
+    server.startup = startup;
+    server.selection = selection;
+    if let Some(scope) = &server.resources {
+        scope.configure(&mut options);
+    }
+    let server = Arc::new(server);
+    let runtime = match update::Runtime::start(server.clone(), &catalog, &options) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!(
+                "hub mcp serve: implementation worker unavailable; serving this executable in-process: {error}"
+            );
+            None
+        }
+    };
+    if let Some(runtime) = &runtime {
+        options.worker = Some(runtime.frontend.clone());
+    }
+    let result = canonic_mcp_kit::stdio::serve(
+        server,
+        Arc::new(catalog),
+        BufReader::new(protocol.input),
+        protocol.output,
+        &options,
+    );
+    drop(runtime);
+    // Returning drops the server and with it every owner this connection held.
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("hub mcp serve: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The tools `mcp setup` offers on its permissions page, with their defaults.
+pub(crate) fn setup_tools()
+-> Result<Vec<crate::integrations::agent_setup::Tool>, canonic_mcp_kit::CatalogError> {
+    Ok(catalog::catalog()?
+        .tools()
+        .iter()
+        .map(|tool| {
+            crate::integrations::agent_setup::Tool::new(
+                &tool.name,
+                &tool.description,
+                catalog::approved_by_default(&tool.name),
+            )
+        })
+        .collect())
+}
+
+pub(crate) fn options(
+    startup: &str,
+    selection: crate::features::agents::ProjectSelection,
+) -> Result<Options, canonic_mcp_kit::SkillError> {
+    let info = server_info(None, startup, selection);
+    Ok(Options {
+        session: canonic_mcp_kit::SessionOptions {
+            modern: Some(canonic_mcp_kit::ModernOptions::new(info)),
+            skills: Some(Arc::new(
+                crate::integrations::agent_config::skills::bundled::catalog()?,
+            )),
+            tasks: Some(tasks::policy()),
+            apps: Some(Arc::new(apps::catalog())),
+            ..Default::default()
+        },
+        lanes: vec![
+            Lane::new("reads", 4, 16),
+            Lane::new("changes", 4, 16),
+            Lane::new("executions", 4, 8),
+        ],
+        budget_start: BudgetStart::Never,
+        release_key_while_waiting: true,
+        ..Options::default()
+    })
+}
+
+fn server_info(
+    agent: Option<&str>,
+    startup: &str,
+    selection: crate::features::agents::ProjectSelection,
+) -> ServerInfo {
+    let adapter = crate::features::agents::resolve(agent.unwrap_or(""));
+    ServerInfo::new("hub", env!("CARGO_PKG_VERSION"))
+        .with_title("Hub")
+        .with_instructions(format!(
+            "{}\n{}\n{}",
+            catalog::INSTRUCTIONS,
+            startup,
+            adapter.workspace_handoff_instructions(selection)
+        ))
+}
+
+/// One connection's handler.
+#[derive(Clone)]
+struct Server {
+    worker: Option<Arc<update::Native>>,
+    installed_update: Arc<update::InstalledUpdate>,
+    resources: Option<resources::Scope>,
+    resource_watcher: Arc<std::sync::Mutex<Option<resources::Watcher>>>,
+    /// One bounded saved-task snapshot shared by legacy and modern discovery.
+    startup: String,
+    /// Whether handoff commands need `--project`.
+    selection: crate::features::agents::ProjectSelection,
+    approvals: Arc<approvals::Approvals>,
+    selections: Arc<selections::Selections>,
+    /// Global options for every command: the default project.
+    base: Cli,
+    /// Shared with a pending self-stop confirmation, which releases owners
+    /// after the user accepts.
+    owners: std::sync::Arc<executions::Owners>,
+    #[cfg(unix)]
+    proxy_connections: Arc<crate::integrations::proxy::connections::Connections>,
+    #[cfg(target_os = "macos")]
+    agent_terminals: Arc<workspaces::client::agent_terminal::Sessions>,
+}
+
+impl Server {
+    fn new(cli: &Cli) -> Self {
+        Self {
+            worker: None,
+            installed_update: Arc::default(),
+            resources: resources::Scope::discover(cli),
+            resource_watcher: Arc::default(),
+            startup: String::new(),
+            selection: crate::features::agents::ProjectSelection::Explicit,
+            approvals: Arc::default(),
+            selections: Arc::default(),
+            base: Cli {
+                json: true,
+                ..cli.clone()
+            },
+            owners: std::sync::Arc::default(),
+            #[cfg(unix)]
+            proxy_connections: Arc::default(),
+            #[cfg(target_os = "macos")]
+            agent_terminals: Arc::default(),
+        }
+    }
+
+    /// The global options for a call, with its `project` when given.
+    fn cli(&self, arguments: &Value) -> Cli {
+        let mut cli = self.base.clone();
+        let get = Arguments(arguments);
+        if let Some(root) = get.path("project") {
+            cli.root = root;
+            cli.root_explicit = true;
+        }
+        cli.config = get.path("config");
+        cli.agent_config = get.path("agent_config");
+        cli
+    }
+
+    /// The project state of the call's `project`, or of the server's directory.
+    fn state_root(cli: &Cli) -> Result<PathBuf, Value> {
+        workspaces::state_root(cli).map_err(|error| envelopes::workspace_error(&error))
+    }
+
+    fn tool(&self, public: &ToolCall, context: &Context) -> Outcome {
+        let normalized = preview::source(catalog::PREVIEWS, &public.name)
+            .map(|_| preview::normalize(catalog::PREVIEWS, public.clone()));
+        let call = normalized.as_ref().unwrap_or(public);
+        let original = &public.arguments;
+        if let Some(protocol) = context.request_context() {
+            if protocol.request_state.is_some() && context.check().is_err() {
+                return cancelled();
+            }
+            if protocol
+                .request_state
+                .as_deref()
+                .is_some_and(|state| state.starts_with("selection:"))
+            {
+                return match self.selections.retry(protocol, &public.name, original) {
+                    Ok(arguments) => self.resume_selection(&call.name, &arguments, context, public),
+                    Err(outcome) => *outcome,
+                };
+            }
+            match self.approvals.retry(protocol, &public.name, original) {
+                Ok(Some(approved)) => return self.resume(approved, context),
+                Ok(None) => {}
+                Err(error) => return Outcome::Method(Err(error)),
+            }
+        }
+        match selections::prepare(&self.cli(&call.arguments), &call.name, &call.arguments) {
+            Err(envelope) => Outcome::Tool(envelopes::result(envelope)),
+            Ok(None) => {
+                let outcome = self.dispatch(&call.name, &call.arguments, context, public, false);
+                if matches!(&outcome, Outcome::Tool(result) if result.structured_content.as_ref().is_some_and(|envelope| envelope["error"]["code"] == "workspace_selection"))
+                {
+                    match selections::workspace(
+                        &self.cli(&call.arguments),
+                        &call.name,
+                        &call.arguments,
+                    ) {
+                        Ok(Some(selection)) => self.choose(&call.name, public, selection, context),
+                        Ok(None) => outcome,
+                        Err(envelope) => Outcome::Tool(envelopes::result(envelope)),
+                    }
+                } else {
+                    outcome
+                }
+            }
+            Ok(Some(selection)) => self.choose(&call.name, public, selection, context),
+        }
+    }
+
+    fn choose(
+        &self,
+        name: &str,
+        public: &ToolCall,
+        selection: selections::Selection,
+        context: &Context,
+    ) -> Outcome {
+        if let Some(protocol) = context.request_context() {
+            if context.check().is_err() {
+                return cancelled();
+            }
+            return self
+                .selections
+                .ask(protocol, &public.name, &public.arguments, selection);
+        }
+        let server = self.clone();
+        let name = name.to_owned();
+        let public = public.clone();
+        Outcome::Elicit(canonic_mcp_kit::stdio::Elicit::new(
+            selection.question.clone(),
+            move |answer, context| match selection.answer(answer) {
+                Ok(arguments) => server.resume_selection(&name, &arguments, context, &public),
+                Err(envelope) => Outcome::Tool(envelopes::result(envelope)),
+            },
+        ))
+    }
+
+    fn resume_selection(
+        &self,
+        name: &str,
+        arguments: &Value,
+        context: &Context,
+        public: &ToolCall,
+    ) -> Outcome {
+        if context.check().is_err() {
+            return cancelled();
+        }
+        if let Err(envelope) =
+            selections::revalidate(&self.cli(arguments), name, &public.arguments, arguments)
+        {
+            return Outcome::Tool(envelopes::result(envelope));
+        }
+        self.dispatch(name, arguments, context, public, true)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One dispatch preserves command ownership and confirmations"
+    )]
+    fn dispatch(
+        &self,
+        name: &str,
+        arguments: &Value,
+        context: &Context,
+        public: &ToolCall,
+        selected: bool,
+    ) -> Outcome {
+        let base = self.cli(arguments);
+        if name == "workspace_create"
+            && let Some(error) = arguments["repo_from"]
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.keys())
+                .find_map(|id| crate::checkout::gate::validate_repository_id(id).err())
+        {
+            let provider = Arguments(arguments).text("provider");
+            let error =
+                match workspaces::gate(&base.root, base.config.as_deref(), provider.as_deref()) {
+                    Ok(true) => Some(error),
+                    Ok(false) => None,
+                    Err(error) => Some(error),
+                };
+            if let Some(error) = error {
+                return Outcome::Tool(envelopes::result(envelopes::workspace_error(&error)));
+            }
+        }
+        if let Some(message) = commands::conflict(name, arguments) {
+            return Outcome::Tool(envelopes::result(envelopes::failure(
+                envelopes::version(name),
+                "invocation",
+                &message,
+            )));
+        }
+        if tasks::eligible(name) && arguments["deferred"] == true {
+            let Some(protocol) = context.request_context() else {
+                return Outcome::Tool(envelopes::result(envelopes::failure(
+                    2,
+                    "tasks_unavailable",
+                    "Deferred calls require modern Tasks support; omit deferred for the ordinary call",
+                )));
+            };
+            if let Err(error) = protocol.require_tasks() {
+                return Outcome::Method(Err(error));
+            }
+            return Outcome::Task(tasks::create(&self.base, &base, name, arguments));
+        }
+        let mut envelope = match name {
+            "setup" => match configuration::setup(&base, arguments, selected) {
+                configuration::Step::Done(envelope) => envelope,
+                configuration::Step::Ask { message, setup } => {
+                    if context.request_context().is_some() {
+                        return self.confirm(
+                            name,
+                            arguments,
+                            public,
+                            message,
+                            approvals::Action::Setup(setup),
+                            context,
+                        );
+                    }
+                    let Ok(question) = canonic_mcp_kit::elicitation::Request::form(
+                        &message,
+                        canonic_mcp_kit::elicitation::Form::new(
+                            json!({"type":"object","properties":{}}),
+                        )
+                        .expect("empty confirmation"),
+                    ) else {
+                        return Outcome::Tool(envelopes::result(setup.review_too_large()));
+                    };
+                    return Outcome::Elicit(canonic_mcp_kit::stdio::Elicit::new(
+                        question,
+                        move |answer, context| {
+                            let decision = match answer {
+                                canonic_mcp_kit::elicitation::Answer::Response(response) => {
+                                    match response.action {
+                                        canonic_mcp_kit::elicitation::Action::Accept => {
+                                            canonic_mcp_kit::Decision::Accepted
+                                        }
+                                        canonic_mcp_kit::elicitation::Action::Decline => {
+                                            canonic_mcp_kit::Decision::Declined
+                                        }
+                                        canonic_mcp_kit::elicitation::Action::Cancel => {
+                                            canonic_mcp_kit::Decision::Cancelled
+                                        }
+                                    }
+                                }
+                                _ => canonic_mcp_kit::Decision::Unavailable,
+                            };
+                            if context.check().is_err() {
+                                return cancelled();
+                            }
+                            Outcome::Tool(envelopes::result(setup.decide(decision)))
+                        },
+                    ));
+                }
+            },
+            "mcp_catalog_show" => configuration::catalog_show(&base, arguments),
+            "mcp_catalog_probe" => match configuration::CatalogProbe::prepare(&base, arguments) {
+                Ok(probe) => {
+                    return self.confirm(
+                        name,
+                        arguments,
+                        public,
+                        probe.probe.message(),
+                        approvals::Action::CatalogProbe(Box::new(probe)),
+                        context,
+                    );
+                }
+                Err(envelope) => envelope,
+            },
+            "mcp_app_create_preview" => configuration::app_preview(&base, arguments),
+            "docs_list" | "docs_search" | "docs_read" => {
+                documentation::call(name, arguments, context)
+            }
+            "operation_show" if arguments["wait_ms"].as_u64().is_some_and(|ms| ms > 0) => {
+                match Self::state_root(&base) {
+                    Ok(root) => executions::wait_for_operation(&root, arguments, context),
+                    Err(envelope) => envelope,
+                }
+            }
+            #[cfg(target_os = "macos")]
+            "agent_start" | "agent_terminal_read"
+                if name == "agent_terminal_read"
+                    || (arguments["host"].is_null()
+                        && arguments["kind"].as_str().is_some_and(|kind| {
+                            crate::features::agents::capabilities::terminal_program(kind).is_some()
+                        })) =>
+            {
+                match Self::state_root(&base) {
+                    Ok(root) => self.agent_terminal(name, &root, arguments, context),
+                    Err(envelope) => envelope,
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            "agent_terminal_read" => envelopes::failure(
+                2,
+                "unsupported_platform",
+                "live agent terminals require macOS",
+            ),
+            #[cfg(unix)]
+            "proxy_connect" => match self.proxy_connections.connect(&base, arguments) {
+                Ok(value) => {
+                    if context.check().is_err() {
+                        if let Some(id) = value["connection_id"].as_str() {
+                            let _ = self.proxy_connections.disconnect(id);
+                        }
+                        envelopes::failure(
+                            2,
+                            "cancelled",
+                            "Connector start was cancelled and its worker stopped",
+                        )
+                    } else {
+                        envelopes::success(2, value)
+                    }
+                }
+                Err(error) => envelopes::workspace_error(&error),
+            },
+            #[cfg(unix)]
+            "proxy_disconnect" => {
+                match self
+                    .proxy_connections
+                    .disconnect(arguments["connection_id"].as_str().unwrap_or_default())
+                {
+                    Ok(value) => envelopes::success(2, value),
+                    Err(error) => envelopes::workspace_error(&error),
+                }
+            }
+            "proxy_login" => {
+                let origin = arguments["controller"]
+                    .as_str()
+                    .unwrap_or("https://app.canonic.sh");
+                let mut command = format!(
+                    "hub proxy login --controller {}",
+                    crate::interface::output::shell_quote(origin)
+                );
+                if arguments["device"] == true {
+                    command.push_str(" --device");
+                }
+                if let Some(ca) = arguments["controller_ca"].as_str() {
+                    command.push_str(" --controller-ca ");
+                    command.push_str(&crate::interface::output::shell_quote(ca));
+                }
+                envelopes::success(
+                    2,
+                    json!({ "terminal_command": command, "requires_user": true }),
+                )
+            }
+            "process_run" | "process_exec" | "process_restart" | "process_pause"
+            | "process_resume" | "process_stop" => match Self::state_root(&base) {
+                Err(envelope) => envelope,
+                Ok(root) if name == "process_run" => executions::run(
+                    &self.owners,
+                    &root,
+                    arguments,
+                    context,
+                    self.worker.as_deref().map(update::Native::manager_image),
+                ),
+                Ok(root) if name == "process_exec" => executions::exec(&root, arguments, context),
+                Ok(root) if name == "process_restart" => {
+                    executions::restart(&root, arguments, context)
+                }
+                Ok(root) if matches!(name, "process_pause" | "process_resume") => {
+                    executions::control(&root, arguments, context, name == "process_resume")
+                }
+                Ok(root) => return self.stop(base, root, arguments, public, context),
+            },
+            _ => {
+                let Some(command) = commands::command(name, arguments) else {
+                    return Outcome::Tool(envelopes::result(unknown(name)));
+                };
+                match confirmation::step(Cli { command, ..base }) {
+                    Step::Run(cli) => {
+                        if let Some(worker) = &self.worker {
+                            match worker.execute(&cli, name, arguments, public, context) {
+                                Ok(envelope) => envelope,
+                                Err(error) => return Outcome::Method(Err(error)),
+                            }
+                        } else {
+                            command_result(&cli, context)
+                        }
+                    }
+                    Step::Done(envelope) => envelope,
+                    Step::Ask { message, confirmed } => {
+                        return self.confirm(
+                            name,
+                            arguments,
+                            public,
+                            message,
+                            approvals::Action::Command(Box::new(confirmed)),
+                            context,
+                        );
+                    }
+                }
+            }
+        };
+        if name == "workspace_show" && context.supports_apps() {
+            apps::augment(&self.cli(arguments), &mut envelope);
+        }
+        let result = if name == "process_logs" {
+            envelopes::logs(envelope)
+        } else {
+            envelopes::result(envelope)
+        };
+        Outcome::Tool(result)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn agent_terminal(
+        &self,
+        name: &str,
+        root: &std::path::Path,
+        arguments: &Value,
+        context: &Context,
+    ) -> Value {
+        use crate::workspaces::client::agent_terminal::Launch;
+        let get = Arguments(arguments);
+        let result = match name {
+            "agent_start" => (|| {
+                let workspace = workspaces::select_id(root, arguments["workspace"].as_str())?;
+                let kind = arguments["kind"].as_str().expect("validated kind");
+                let invocation = crate::features::agents::capabilities::terminal_invocation(
+                    kind,
+                    arguments["model"].as_str(),
+                    arguments["prompt"].as_str(),
+                )?;
+                self.agent_terminals.start(
+                    &Launch {
+                        root,
+                        workspace: &workspace,
+                        kind,
+                        argv: &invocation.argv,
+                        pending_prompt: invocation.pending_prompt,
+                        request_id: arguments["request_id"].as_str(),
+                    },
+                    || context.check().is_err(),
+                )
+            })(),
+            "agent_terminal_read" => {
+                self.agent_terminals
+                    .read(root, &get.required("execution"), arguments)
+            }
+            _ => unreachable!("only agent terminal tools reach this handler"),
+        };
+        match result {
+            Ok(data) => envelopes::success(2, data),
+            Err(error) => envelopes::workspace_error(&error),
+        }
+    }
+
+    /// Keep self-stop's execution-owner release on both confirmation paths.
+    fn stop(
+        &self,
+        base: Cli,
+        root: PathBuf,
+        arguments: &Value,
+        public: &ToolCall,
+        context: &Context,
+    ) -> Outcome {
+        let Some(command) = commands::command("process_stop", arguments) else {
+            return Outcome::Tool(envelopes::result(unknown("process_stop")));
+        };
+        let cli = Cli { command, ..base };
+        if arguments["allow_self_stop"] != true {
+            return Outcome::Tool(envelopes::result(executions::stop(
+                &self.owners,
+                &root,
+                &cli,
+                arguments,
+            )));
+        }
+        self.confirm(
+            "process_stop",
+            arguments,
+            public,
+            confirmation::SELF_STOP.into(),
+            approvals::Action::Stop {
+                cli: Box::new(cli),
+                root,
+            },
+            context,
+        )
+    }
+
+    fn confirm(
+        &self,
+        name: &str,
+        arguments: &Value,
+        public: &ToolCall,
+        message: String,
+        mut action: approvals::Action,
+        context: &Context,
+    ) -> Outcome {
+        let protocol = context.request_context();
+        if protocol.is_some() && context.check().is_err() {
+            return cancelled();
+        }
+        if let Some(cli) = action.cli_mut()
+            && let Err(envelope) = pin_workspace(cli)
+        {
+            return Outcome::Tool(envelopes::result(envelope));
+        }
+        if let Some(protocol) = protocol {
+            return self.approvals.ask(protocol, name, public, &message, action);
+        }
+        let owners = Arc::clone(&self.owners);
+        let name = name.to_owned();
+        let arguments = arguments.clone();
+        Outcome::Confirm(Confirm::new(message, move |decision, context| {
+            complete_confirmation(&owners, &name, &arguments, action, decision, context)
+        }))
+    }
+
+    fn resume(&self, approved: approvals::Approved, context: &Context) -> Outcome {
+        if context.check().is_err() {
+            return cancelled();
+        }
+        complete_confirmation(
+            &self.owners,
+            &approved.name,
+            &approved.arguments,
+            approved.action,
+            approved.decision,
+            context,
+        )
+    }
+}
+
+fn complete_confirmation(
+    owners: &executions::Owners,
+    name: &str,
+    arguments: &Value,
+    action: approvals::Action,
+    decision: Decision,
+    context: &Context,
+) -> Outcome {
+    let result = match action {
+        approvals::Action::Command(cli) if decision == Decision::Accepted => {
+            command_result(&cli, context)
+        }
+        approvals::Action::Stop { cli, root } if decision == Decision::Accepted => {
+            executions::stop(owners, &root, &cli, arguments)
+        }
+        action => action.decide(name, arguments, decision),
+    };
+    Outcome::Tool(envelopes::result(result))
+}
+
+/// Binds a self-stop's workspace selector to its registered ID before the user is
+/// asked, so a workspace that reuses the name while the question is open is never
+/// stopped or removed. Digest flows keep their own inventory validation.
+fn pin_workspace(cli: &mut Cli) -> Result<(), Value> {
+    if matches!(
+        &cli.command,
+        crate::interface::cli::Command::Process {
+            command: crate::interface::cli::ProcessCommand::Stop { .. }
+        } | crate::interface::cli::Command::Workspace {
+            command: crate::interface::cli::WorkspaceCommand::Remove { .. }
+        }
+    ) {
+        confirmation::pin_project(cli)?;
+    }
+    let selector = match &cli.command {
+        crate::interface::cli::Command::Process {
+            command:
+                crate::interface::cli::ProcessCommand::Stop {
+                    workspace,
+                    execution: None,
+                    ..
+                },
+        } => workspace.clone(),
+        crate::interface::cli::Command::Workspace {
+            command:
+                crate::interface::cli::WorkspaceCommand::Remove {
+                    workspace, removal, ..
+                },
+        } if removal.selection().is_empty() => workspace.clone(),
+        _ => return Ok(()),
+    };
+    let workspace_id = workspaces::state_root(cli)
+        .and_then(|root| workspaces::select_id(&root, selector.as_deref()))
+        .map_err(|error| envelopes::workspace_error(&error))?;
+    match &mut cli.command {
+        crate::interface::cli::Command::Process {
+            command: crate::interface::cli::ProcessCommand::Stop { workspace, .. },
+        }
+        | crate::interface::cli::Command::Workspace {
+            command: crate::interface::cli::WorkspaceCommand::Remove { workspace, .. },
+        } => *workspace = Some(workspace_id),
+        _ => unreachable!("selected workspace command"),
+    }
+    Ok(())
+}
+
+impl Handler for Server {
+    fn connected(&self, sender: canonic_mcp_kit::stdio::ChangeSender) {
+        if let Some(scope) = &self.resources {
+            match scope.watch(sender) {
+                Ok(watcher) => {
+                    *self
+                        .resource_watcher
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(watcher);
+                }
+                Err(error) => {
+                    eprintln!("hub: workspace resource observer could not start: {error}");
+                }
+            }
+        }
+    }
+    fn disconnected(&self) {
+        self.approvals.disconnect();
+        self.selections.disconnect();
+    }
+
+    fn initialize(&self, client: &Client) -> Result<ServerInfo, RpcError> {
+        Ok(server_info(
+            Some(&client.name),
+            &self.startup,
+            self.selection,
+        ))
+    }
+
+    fn admit(&self, request: &Request) -> Admission {
+        if let Request::Task(task) = request {
+            return Admission {
+                lane: if matches!(task, canonic_mcp_kit::task::TaskRequest::Get { .. }) {
+                    READS
+                } else {
+                    CHANGES
+                },
+                key: None,
+                timeout: None,
+            };
+        }
+        if matches!(request, Request::Resource(_))
+            || matches!(request, Request::Method {method, ..} if method == "resources/read")
+        {
+            return Admission {
+                lane: READS,
+                key: None,
+                timeout: None,
+            };
+        }
+        let Request::Tool(call) = request else {
+            return Admission::default();
+        };
+        admission(&call.name, &call.arguments)
+    }
+
+    fn call(&self, request: Request, context: &Context) -> Outcome {
+        match request {
+            Request::Task(request) => Outcome::Task(tasks::manage(&self.base, &request)),
+            Request::Tool(call) => match self.tool(&call, context) {
+                Outcome::Tool(result) => Outcome::Tool(self.installed_update.recover(result)),
+                outcome => outcome,
+            },
+            Request::Method { method, params } if method == "resources/read" => {
+                if let Some(scope) = &self.resources {
+                    return scope.read(params["uri"].as_str().expect("validated resource URI"));
+                }
+                Outcome::ResourceNotFound(
+                    params["uri"]
+                        .as_str()
+                        .expect("resource URI validated by the session")
+                        .to_owned(),
+                )
+            }
+            Request::Resource(_) | Request::Method { .. } | Request::Notification { .. } => {
+                Outcome::Done
+            }
+            _ => Outcome::Method(Err(canonic_mcp_kit::RpcError::new(
+                -32601,
+                "This MCP request is not enabled for this server",
+            ))),
+        }
+    }
+
+    fn invalid_arguments(&self, call: &ToolCall, error: &ArgumentError) -> ToolResult {
+        envelopes::result(envelopes::failure(
+            envelopes::version(&call.name),
+            "invalid_arguments",
+            &error.message,
+        ))
+    }
+}
+
+/// The lane and key for one tool call.
+fn admission(name: &str, arguments: &Value) -> Admission {
+    let get = Arguments(arguments);
+    let (lane, keyed) = match name {
+        "operation_show" if get.integer("wait_ms").is_some_and(|ms| ms > 0) => (EXECUTIONS, false),
+        "process_run"
+        | "process_exec"
+        | "process_restart"
+        | "process_pause"
+        | "process_resume"
+        | "plugin_check"
+        | "plugin_workflow_run"
+        | "plugin_workflow_resume"
+        | "plugin_workflow_reconcile" => (EXECUTIONS, false),
+        // Waiting creations hold a worker for minutes, so they leave the
+        // change lane free for short calls such as operation_cancel.
+        "workspace_create" | "workspace_attach" | "workspace_prepare"
+            if arguments["no_wait"] != true && arguments["deferred"] != true =>
+        {
+            (EXECUTIONS, true)
+        }
+        _ if catalog::read_only(name) => (READS, false),
+        _ => (CHANGES, true),
+    };
+    Admission {
+        lane,
+        key: get
+            .text("workspace")
+            .filter(|_| keyed)
+            .map(|workspace| format!("workspace:{workspace}")),
+        timeout: None,
+    }
+}
+
+fn cancelled() -> Outcome {
+    Outcome::Method(Err(RpcError::new(
+        canonic_mcp_kit::rpc::REQUEST_CANCELLED,
+        "Request cancelled",
+    )))
+}
+
+fn unknown(name: &str) -> Value {
+    envelopes::failure(
+        envelopes::version(name),
+        "invocation",
+        &format!("{name} has no Hub command"),
+    )
+}
+
+fn command_result(cli: &Cli, context: &Context) -> Value {
+    if let crate::interface::cli::Command::Plugin {
+        command:
+            command @ (crate::features::plugins::api::Command::Workflow { .. }
+            | crate::features::plugins::api::Command::Check { .. }),
+    } = &cli.command
+    {
+        return match crate::features::plugins::execute_with(cli, command, &|| {
+            context.check().is_err()
+        }) {
+            Ok(data) => envelopes::success(2, data),
+            Err(error) => envelopes::workspace_error(&error),
+        };
+    }
+    if creation::waits(cli) {
+        return creation::call(cli, context, WAIT_MARGIN);
+    }
+    crate::envelope(cli)
+}

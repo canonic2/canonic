@@ -75,10 +75,11 @@ creating a record.
 
 Enable `SessionOptions::tasks` together with `SessionOptions::modern`. Supply
 an explicit `task::TaskOptions` value: retained-record and byte quotas,
-execution capacity, input-round limit and active execution timeout.
-All limits must be positive and finite; there are no library policy defaults.
-Your storage/execution service enforces them. `TaskOptions::admit` checks a
-proposed reservation, but does not reserve storage or synchronize writers.
+execution capacity, input-round limit and an optional execution timeout.
+Use `None` when the worker owns the task until it settles or the owner exits.
+Your storage and execution service enforce the configured limits.
+`TaskOptions::admit` checks a proposed reservation before your service
+reserves storage and synchronizes writers.
 
 Publish the extension only after integrating all three management methods.
 Do not register them as product extension methods. MCP Kit reserves and routes

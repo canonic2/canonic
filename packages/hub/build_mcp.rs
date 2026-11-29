@@ -1,0 +1,27 @@
+//! Bind resident policy and immutable bundles to the actual build inputs.
+pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
+    let fingerprint = canonic_mcp_kit::build::resident_fingerprint(&[
+        "src/interface",
+        "src/interface.rs",
+        "src/lib.rs",
+        "src/integrations",
+        "src/integrations.rs",
+        "src/features/agents.rs",
+        "src/features/agents",
+        "docs",
+        "skills",
+        "../mcp-kit/src",
+        "../process-kit/src",
+        "src/workspaces/model.rs",
+        "src/workspaces/client.rs",
+        "src/workspaces/client/agent_terminal.rs",
+        "src/workspaces/client/relay.rs",
+        "src/workspaces/storage.rs",
+        "src/workspaces/storage",
+        "src/workspaces/manager/transport/upgrade.rs",
+        "src/workspaces/manager/transport.rs",
+        "build_mcp.rs",
+    ])?;
+    println!("cargo:rustc-env=HUB_MCP_RESIDENT={fingerprint}");
+    Ok(())
+}

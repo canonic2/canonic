@@ -6,9 +6,14 @@ use crate::{
     rpc::RpcError,
     stdio::{Context, Outcome, Request},
 };
+use canonic_process_kit::frame::Channel;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 mod context;
 pub use context::Decoder;
@@ -20,7 +25,7 @@ mod work;
 pub type ProgressSink = Arc<dyn Fn(f64, Option<f64>, Option<&str>) -> bool + Send + Sync>;
 
 /// Private wire version, independent from MCP revisions.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A channel-authenticated identity independent of the host's reusable RPC ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +52,9 @@ pub struct Call {
     pub version: u32,
     pub assignment: Assignment,
     pub work: Work,
-    pub remaining_ms: u64,
+    /// The remaining active budget, or null for work owned by the connection.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub remaining_ms: Option<u64>,
     pub metadata: Value,
 }
 
@@ -82,6 +89,44 @@ pub fn encode(value: &impl Serialize, limit: usize) -> Result<Vec<u8>, json::Enc
 pub fn decode<T: DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T, RpcError> {
     let value = json::parse(bytes, limit).map_err(|_| invalid())?;
     serde_json::from_value(value).map_err(|_| invalid())
+}
+
+/// Send a complete typed private frame under an absolute deadline.
+/// # Errors
+/// Returns bounded encoding or channel I/O errors. If a write starts, its
+/// error does not establish whether the peer received the frame.
+pub fn send(
+    channel: &mut Channel,
+    value: &impl Serialize,
+    limit: usize,
+    deadline: Instant,
+) -> io::Result<()> {
+    let bytes = encode(value, limit).map_err(io::Error::other)?;
+    channel.send(&bytes, deadline).map_err(io::Error::other)
+}
+
+/// Read a complete typed private frame under an absolute deadline.
+/// # Errors
+/// Returns deadline, channel I/O or strict envelope decoding errors.
+pub fn receive<T: DeserializeOwned>(
+    channel: &mut Channel,
+    limit: usize,
+    deadline: Instant,
+) -> io::Result<T> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "worker exchange deadline",
+            ));
+        }
+        if let Some(bytes) = channel.receive().map_err(io::Error::other)? {
+            return decode(&bytes, limit)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.message));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
 }
 
 impl Work {
@@ -184,7 +229,7 @@ impl Call {
     /// Opaque grant extensions require a consumer codec; this helper refuses
     /// them instead of silently discarding authority-relevant state.
     /// # Errors
-    /// Refuses invalid identities or an input that belongs to the frontend.
+    /// Refuses invalid identities or input that belongs to the frontend.
     pub fn new(
         assignment: Assignment,
         request: &Request,
@@ -221,8 +266,10 @@ impl Call {
             version: VERSION,
             assignment,
             work: Work::new(request)?,
-            remaining_ms: u64::try_from(context.remaining().as_nanos().div_ceil(1_000_000))
-                .unwrap_or(u64::MAX),
+            remaining_ms: context.control().deadline().map(|_| {
+                u64::try_from(context.remaining().as_nanos().div_ceil(1_000_000))
+                    .unwrap_or(u64::MAX)
+            }),
             metadata: json!({"protocol":protocol,"grant":grant,"apps":context.supports_apps(),
                 "id":context.request_id()}),
         })
@@ -235,8 +282,9 @@ impl Call {
             || self.assignment.sequence == 0
             || self.assignment.frontend != frontend
             || self.assignment.worker != worker
-            || self.remaining_ms == 0
-            || Duration::from_millis(self.remaining_ms) > crate::control::MAX_TIMEOUT
+            || self.remaining_ms.is_some_and(|ms| {
+                ms == 0 || Duration::from_millis(ms) > crate::control::MAX_TIMEOUT
+            })
             || !valid_id(frontend)
             || !valid_id(worker)
             || !self.metadata.is_object()

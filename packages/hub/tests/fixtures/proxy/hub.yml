@@ -1,0 +1,13 @@
+version: 2
+services:
+  receivers:
+    kind: compose
+    docker_context: desktop-linux
+    files: [compose.yaml]
+    ports:
+      CALLBACK_PORT: {protocol: tcp}
+      WEBHOOK_PORT: {protocol: tcp}
+    ready: {compose: healthy}
+    routes:
+      callback: {port: CALLBACK_PORT, service: callback}
+      webhook: {port: WEBHOOK_PORT, service: webhook}

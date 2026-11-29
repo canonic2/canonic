@@ -186,7 +186,7 @@ impl Protocol {
 
 impl Call {
     /// Rebuild typed work and its handler context on an authenticated worker.
-    /// `control` must retain the adapter's original monotonic deadline and be
+    /// `control` must retain the adapter's optional monotonic deadline and be
     /// cancelled by its source-assignment pump. This function never starts or
     /// renews a timeout. Account for transport/queue time before constructing it.
     /// The frontend still owns reply encoding and the original result contract.
@@ -206,9 +206,12 @@ impl Call {
         let catalog = &decoder.catalog;
         let options = &decoder.options;
         self.check(&assignment.frontend, &assignment.worker)?;
-        if self.assignment != *assignment
-            || control.remaining() > Duration::from_millis(self.remaining_ms)
-        {
+        let budget_matches = match (self.remaining_ms, control.deadline()) {
+            (None, None) => true,
+            (Some(ms), Some(_)) => control.remaining() <= Duration::from_millis(ms),
+            _ => false,
+        };
+        if self.assignment != *assignment || !budget_matches {
             return Err(invalid());
         }
         let request = self.work.restore(catalog, options)?;
