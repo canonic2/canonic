@@ -1,10 +1,23 @@
 # Shield changelog
 
-## 0.64.0
+## 0.65.0
 
 - Download portable Shield binaries for macOS, Windows and GNU/Linux on x64 and
   ARM64. Each archive has a SHA-256 checksum, and the Linux archives include
   Canonic signatures.
+- Recognize curl fetches with inline headers that select, cache or
+  conditionally read a response: `Accept`, `Accept-Charset`, `Accept-Encoding`,
+  `Accept-Language`, `Cache-Control`, `Pragma`, `Range`, `If-Range`, `If-Match`,
+  `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`. Header names
+  are case-insensitive. Local request rules for loopback endpoints still apply,
+  including when a header repeats.
+- Recognize Baseline 0.21.3. Its checked `cat`, `head`, `tail` and `wc` readers
+  keep project globs and `find -exec wc -l {} +` batches allowed. A trusted
+  Docker context allows a program that no Baseline rule classifies; explicit
+  Ask and Deny rules still apply inside the container.
+
+## 0.64.0
+
 - Recognize Docker pack 0.2.1 for checked container reads and trusted Docker
   exec. The pack offers opt-in Codex host access for Docker version queries.
 - Show the closed `except_options` grammars in policy confirmations. Packs can
