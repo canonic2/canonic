@@ -6,6 +6,10 @@ on:
     paths:
       - '.github/workflows/ci-tui-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-tui-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
+      - '.github/scripts/release_version.py'
       - 'LICENSE'
       - 'packages/tui-kit/**'
   push:
@@ -13,6 +17,10 @@ on:
     paths:
       - '.github/workflows/ci-tui-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-tui-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
+      - '.github/scripts/release_version.py'
       - 'LICENSE'
       - 'packages/tui-kit/**'
   workflow_dispatch:
