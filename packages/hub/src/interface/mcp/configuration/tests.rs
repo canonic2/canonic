@@ -781,7 +781,7 @@ fn a_checkout_without_records_sets_up_installed_agents_and_records_them() {
 }
 
 #[test]
-fn setup_records_an_existing_agent_choice_without_another_decision() {
+fn setup_reviews_future_workspace_publication_when_recording_an_existing_agent_choice() {
     let c = Fresh::new();
     c.setup(codex_only).unwrap().apply(&c.environment).unwrap();
     fs::remove_dir_all(c.root.path.join(".hub/local/agent-config")).unwrap();
@@ -804,15 +804,17 @@ fn setup_records_an_existing_agent_choice_without_another_decision() {
         setup.decide(Decision::Declined)["data"]["cancelled_by_user"],
         true
     );
-    let Step::Done(result) = setup_with(
+    let Step::Ask { setup, message } = setup_with(
         &c.cli,
         &SetupArgs::default(),
         c.environment.clone(),
         codex_only,
         false,
     ) else {
-        panic!("recording existing entries needs no new decision");
+        panic!("first approval for future managed workspaces needs a decision");
     };
+    assert!(message.contains("future managed workspaces"), "{message}");
+    let result = setup.decide(Decision::Accepted);
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(
         publication::state::receipts(&c.root).unwrap().1.agents,

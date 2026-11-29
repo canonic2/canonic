@@ -17,6 +17,19 @@ pub(crate) fn report(review: Value, details: bool) -> Value {
     if details { review } else { compact(&review) }
 }
 
+/// One change line for creating the project configuration and registering this directory.
+fn onboarding_change(onboarding: &Value) -> Option<&'static str> {
+    match (
+        onboarding["configuration"] == "create",
+        onboarding["workspace"] == "register",
+    ) {
+        (true, true) => Some("Create hub.yml and register this directory as a workspace"),
+        (true, false) => Some("Create hub.yml"),
+        (false, true) => Some("Register this directory as a workspace"),
+        (false, false) => None,
+    }
+}
+
 pub(crate) fn compact(review: &Value) -> Value {
     let mut integrations: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for entry in review["entries"].as_array().into_iter().flatten() {
@@ -44,12 +57,7 @@ pub(crate) fn compact(review: &Value) -> Value {
     if review.get("creates").is_some() {
         changes.push("Create Hub's agent configuration".to_owned());
     }
-    if review["onboarding"]["configuration"] == "create" {
-        changes.push("Create hub.yml".into());
-    }
-    if review["onboarding"]["workspace"] == "register" {
-        changes.push("Register this directory as a workspace".into());
-    }
+    changes.extend(onboarding_change(&review["onboarding"]).map(str::to_owned));
     for (verb, servers) in &integrations {
         let names = servers
             .iter()
@@ -72,6 +80,10 @@ pub(crate) fn compact(review: &Value) -> Value {
                 format!(" and {more} more")
             }
         ));
+    }
+    // The scope follows the configuration it applies to.
+    if review["approve_managed_workspaces"] == true {
+        changes.push("Use this agent configuration in future managed workspaces".into());
     }
     if review["hooks_changed"] == true || review["approvals_changed"] == true {
         changes.push("Update integration hooks or host approval settings".into());

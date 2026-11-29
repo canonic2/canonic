@@ -365,7 +365,9 @@ fn cancellation_before_and_after_effect_retains_exact_owned_data() {
             .unwrap();
         if let Some((operation, workspace, root, root_id)) = pending {
             let receipt = provision(&root, &root_id, &workspace, &operation, false).unwrap();
-            engine.finish(&op.id, &op.generation_id, receipt).unwrap();
+            engine
+                .finish_registration(&op.id, &op.generation_id, Some(receipt), None)
+                .unwrap();
         } else {
             engine.work(&op.id, &op.generation_id, false).unwrap();
         }
@@ -457,14 +459,15 @@ fn stale_observations_and_invalid_transitions_do_not_publish() {
     );
     assert_eq!(
         engine
-            .finish(
+            .finish_registration(
                 &op.id,
                 &id().unwrap(),
-                Identity {
+                Some(Identity {
                     device: 0,
                     inode: 0,
                     volume: None,
-                }
+                }),
+                None,
             )
             .unwrap_err()
             .code,

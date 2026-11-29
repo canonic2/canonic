@@ -20,6 +20,7 @@ fn operation(id: &str, phase: Phase) -> Operation {
         message: None,
         failure_context: BTreeMap::new(),
         checkout_hooks: None,
+        checkout_agent_setup: None,
         runtime_id: None,
         runtime_command: Some("exec".into()),
         root_workspace: None,

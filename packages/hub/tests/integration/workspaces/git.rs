@@ -992,6 +992,105 @@ fn a_created_checkout_starts_with_the_projects_private_agent_configuration() {
 }
 
 #[test]
+fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
+    let mut manager = Manager::new();
+    let home = manager.project.with_file_name("home");
+    fs::create_dir(&home).unwrap();
+    manager.stop();
+    manager.home = Some(home.clone());
+    manager.start();
+    let project = &manager.project;
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    let server = project.join(".hub/mcp/acme.yml");
+    fs::write(
+        &server,
+        "schema_version: 1\nconnection: {transport: stdio, command: acme-guard}\nhooks:\n  - agents: [codex]\n    events: [pre_tool_use]\n    matcher: '.*'\n    command: '{command} check --context'\n",
+    )
+    .unwrap();
+    fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+    initialize(&manager);
+    let setup = |mode: &str| {
+        let result = command(&manager.root)
+            .env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .args(["setup", "--agent", "codex", "--agent", "claude", mode])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    assert!(
+        setup("--dry-run")["data"]["changes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(
+                "Use this agent configuration in future managed workspaces"
+            ))
+    );
+    assert!(!project.join(".codex/config.toml").exists());
+    let unreviewed = invoke(&manager, &args(&manager, "unreviewed", &fresh_id()));
+    assert_eq!(
+        unreviewed["data"]["workspace"]["agent_setup"]["status"], "project_review_required",
+        "{unreviewed}"
+    );
+    assert!(
+        !project
+            .with_file_name("unreviewed")
+            .join(".codex/config.toml")
+            .exists()
+    );
+    assert_eq!(setup("--yes")["data"]["applied"], true);
+    assert_eq!(setup("--yes")["data"]["changed"], false);
+
+    let created = invoke(&manager, &args(&manager, "configured", &fresh_id()));
+    let workspace = &created["data"]["workspace"];
+    assert_eq!(
+        created["data"]["preparation"]["outcome"], "ready",
+        "{created}"
+    );
+    assert_eq!(
+        workspace["agent_setup"]["status"], "configured",
+        "{created}"
+    );
+    let checkout = project.with_file_name("configured");
+    let codex = fs::read_to_string(checkout.join(".codex/config.toml")).unwrap();
+    let claude: Value =
+        serde_json::from_slice(&fs::read(checkout.join(".mcp.json")).unwrap()).unwrap();
+    assert!(codex.contains("[mcp_servers.acme]"), "{codex}");
+    assert_eq!(claude["mcpServers"]["acme"]["command"], "acme-guard");
+    assert!(checkout.join(".codex/hooks.json").is_file());
+    assert!(
+        checkout
+            .join(".hub/local/agent-config/receipts.json")
+            .is_file()
+    );
+
+    fs::write(
+        &server,
+        "schema_version: 1\nconnection: {transport: stdio, command: different-guard}\n",
+    )
+    .unwrap();
+    git(project, &["add", ".hub/mcp/acme.yml"]);
+    git(project, &["commit", "-m", "Change agent configuration"]);
+    let changed = invoke(&manager, &args(&manager, "changed", &fresh_id()));
+    let checkout = project.with_file_name("changed");
+    let setup = &changed["data"]["workspace"]["agent_setup"];
+    assert_eq!(setup["status"], "checkout_review_required", "{changed}");
+    assert_eq!(
+        setup["next_action"]["arguments"]["project"],
+        json!(checkout)
+    );
+    assert!(!checkout.join(".codex/config.toml").exists());
+}
+
+#[test]
 fn checkout_deletion_confirmed_from_inside_waits_for_the_session_and_keeps_later_work() {
     let mut manager = Manager::new();
     initialize(&manager);

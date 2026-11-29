@@ -253,18 +253,13 @@ pub(crate) fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathB
 /// it. Nothing is copied when either has no marker; the shadowed tree is
 /// never read.
 pub(crate) fn seed_checkout(project: &Path, checkout: &Path) -> Result<Vec<PathBuf>> {
-    use super::discovery::{State, classify};
-    let (State::Configured(from), State::Configured(to)) =
-        (classify(project)?, classify(checkout)?)
-    else {
+    use super::discovery::classify;
+    let project = classify(project)?.project_root(project);
+    let checkout = classify(checkout)?.project_root(checkout);
+    let (Some(project), Some(checkout)) = (project, checkout) else {
         return Ok(Vec::new());
     };
-    let root = |path: &Path, source| Root {
-        path: path.to_path_buf(),
-        scope: layout::Scope::Project,
-        source,
-    };
-    seed_local(&root(project, from), &root(checkout, to))
+    seed_local(&project, &checkout)
 }
 
 fn set_digest<'a>(files: impl Iterator<Item = &'a Source>) -> String {

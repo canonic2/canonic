@@ -643,6 +643,7 @@ pub(crate) fn prepare(
     if args.remove {
         plan.set("setup_action", json!("remove"));
     } else {
+        approve_workspaces(&mut plan, onboarding.as_ref())?;
         annotate(&mut plan, &chosen, environment)?;
         if scoped {
             plan.set("selected_servers", json!(selection.servers));
@@ -664,6 +665,18 @@ pub(crate) fn prepare(
         runtime_config: cli.config.clone(),
         onboarding,
     })))
+}
+
+/// A full setup at the project root also reviews publication in future
+/// managed workspaces.
+fn approve_workspaces(
+    plan: &mut publication::Plan,
+    onboarding: Option<&onboarding::Plan>,
+) -> Result<()> {
+    if onboarding.is_some_and(onboarding::Plan::is_project_root) {
+        plan.approve_workspaces()?;
+    }
+    Ok(())
 }
 
 /// The review fields of a publication: the effective configuration, where
