@@ -1,6 +1,6 @@
 # Startup, rendering and UI performance
 
-Use `testrun diagnostics capabilities` and its `performance` catalog to choose
+Use `testrun diagnostics capabilities --include-details` and its `performance` catalog to choose
 an available source. The shared `performance` view reads retained evidence;
 it does not launch an app, reset caches, enable framework instrumentation or
 start a GPU capture. Keep the selected device, app/build, build mode, process

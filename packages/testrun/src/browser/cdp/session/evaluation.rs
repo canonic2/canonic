@@ -565,14 +565,7 @@ impl Worker {
         } else if retain {
             self.call_with_settlement(id, Some(&session), "Runtime.callFunctionOn", params, deadline, None).await
         } else {
-            (self.call(
-                id,
-                Some(&session),
-                "Runtime.callFunctionOn",
-                params,
-                deadline,
-            )
-            .await, true)
+            (self.call_value_evaluation(id, &session, params, deadline).await, true)
         };
         if let Some(allocation) = allocation.and_then(|key| self.evaluation.allocations.get_mut(&key)) { allocation.settled = settled; }
         if let Some(key) = &adoption {

@@ -1,6 +1,6 @@
 # Network requests and data inspection
 
-Start with `diagnostics capabilities` and its `networkData` catalog. Select the
+Read `testrun diagnostics capabilities --include-details` for its `networkData` catalog. Select the
 actual source: browser requests, an authenticated HTTP client, RN inspector,
 Dart service, proxy HAR, packet capture or app/service data export. Each observes
 a different part of the operation. Keep request epochs, account/project scope,

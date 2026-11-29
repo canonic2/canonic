@@ -8,7 +8,7 @@ impl Caller {
     pub(super) fn last_media(&self, directory: &Path) -> Result<Value> {
         Ok(
             storage::read::<Receipt>(&directory.join("last-media.json"))?
-                .map(|r| self.receipt_status(&r))
+                .map(|r| self.receipt_summary(&r))
                 .unwrap_or(Value::Null),
         )
     }

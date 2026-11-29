@@ -223,7 +223,13 @@ async fn a_failed_helper_release_retries_only_the_unfinished_stage_and_retains_e
             .to_string()
             .contains("Android media helper cleanup is unverified")
     );
-    let history = failed["lastAction"].clone();
+    let summary = &failed["lastAction"];
+    assert_eq!(summary["status"], "completed");
+    assert!(summary.get("steps").is_none());
+    let action_id = summary["actionId"].as_str().unwrap();
+    let receipt_args = ["status", "--target", &f.target, "--action-id", action_id];
+    let archived = f.call(&receipt_args).await;
+    assert_eq!(archived["action"]["steps"].as_array().unwrap().len(), 1);
     assert!(
         !f.raw(&["act", r#"{"action":"tap","point":{"x":0.5,"y":0.5}}"#])
             .await
@@ -244,15 +250,7 @@ async fn a_failed_helper_release_retries_only_the_unfinished_stage_and_retains_e
             .to_string()
             .contains("Android media helper cleanup is unverified")
     );
-    assert_eq!(
-        f.call(&[
-            "status",
-            "--action-id",
-            history["actionId"].as_str().unwrap()
-        ])
-        .await["action"],
-        history
-    );
+    assert_eq!(f.call(&receipt_args).await, archived);
     assert_eq!(
         std::fs::read_to_string(foreign).unwrap(),
         "Acme neighboring owner"
@@ -640,12 +638,17 @@ async fn malformed_probe_clips_never_enter_errors_or_break_archived_status() {
             assert!(!error.contains("private-payload"));
             assert!(error.len() < 16384);
             let status = f.target_status().await;
-            assert_eq!(status["lastMediaOperation"]["state"], "failed");
-            assert_eq!(
-                status["lastMediaOperation"]["error"]["code"],
-                "AUDIO_PROBE_FAILED"
-            );
-            let archived = status["lastMediaOperation"].to_string();
+            let summary = &status["lastMediaOperation"];
+            assert_eq!(summary["state"], "failed");
+            assert_eq!(summary["code"], "AUDIO_PROBE_FAILED");
+            assert!(summary.get("error").is_none());
+            let action_id = summary["actionId"].as_str().unwrap();
+            let exact = f
+                .call(&["status", "--target", &f.target, "--action-id", action_id])
+                .await;
+            assert_eq!(exact["action"]["actionId"], action_id);
+            assert_eq!(exact["action"]["error"]["code"], "AUDIO_PROBE_FAILED");
+            let archived = exact["action"].to_string();
             assert!(!archived.contains("pcmBase64"));
             assert!(!archived.contains("private-payload"));
             assert!(archived.len() < 16384);

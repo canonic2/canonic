@@ -13,6 +13,9 @@ pub(crate) const MAX_REPLY_FRAME: usize = LEGACY_MAX_FRAME;
 /// Managers advertising this capability also accept the larger request frames.
 pub(crate) const LARGE_FIXTURES: &str = "browser_large_fixtures_v1";
 pub(crate) const BROWSER_STATUS_V2: &str = "browser_status_v2";
+pub(crate) const BROWSER_STATUS_HISTORY: &str = "browser_status_history_v1";
+pub(crate) const DEVICE_STATUS_HISTORY: &str = "device_status_history_v1";
+pub(crate) const BROWSER_STATUS_ACTIVE_FILTER: &str = "browser_status_active_filter_v1";
 pub(crate) const NATIVE_TRACE_ENVELOPE: &str = "diagnostic_native_trace_envelope_v1";
 
 /// What this manager protocol provides; a client refuses before admission
@@ -30,6 +33,9 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "browser_native_chrome_v1",
     "browser_preparation_v1",
     BROWSER_STATUS_V2,
+    BROWSER_STATUS_HISTORY,
+    DEVICE_STATUS_HISTORY,
+    BROWSER_STATUS_ACTIVE_FILTER,
     "browser_media_fixtures_v1",
     LARGE_FIXTURES,
     "browser_installed_channels_v1",

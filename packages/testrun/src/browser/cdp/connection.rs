@@ -30,16 +30,20 @@ const QUEUED: u8 = 0;
 const DISPATCHED: u8 = 1;
 const CANCELLED: u8 = 2;
 const WRITE_BUDGET: Duration = Duration::from_secs(5);
+// Leave ordinary capacity for other work even when value-only replies never arrive.
+const MAX_VALUE_EVALUATIONS: usize = MAX_PENDING - 2 * CONTROL_RESERVE;
 pub(super) mod pipe;
 mod retirement;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dispatch {
     NotDispatched,
     PossiblyDispatched,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Loss {
     Closed,
     Eof,
@@ -92,6 +96,13 @@ pub enum Lane {
     Control,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallOptions {
+    Standard,
+    FixturePayload,
+    ValueEvaluation,
+}
+
 #[derive(Clone, Debug)]
 pub struct Status {
     pub open: bool,
@@ -112,19 +123,25 @@ pub struct SettledReply {
 }
 
 type Reply = Result<Value, Error>;
+struct Admission {
+    _lane: OwnedSemaphorePermit,
+    _evaluation: Option<OwnedSemaphorePermit>,
+}
+
 struct Pending {
     session: Option<String>,
     method: String,
     state: Arc<AtomicU8>,
     reply: oneshot::Sender<Result<(), Error>>,
     waiting: Arc<AtomicBool>,
-    permit: OwnedSemaphorePermit,
+    permit: Admission,
+    discard_abandoned_reply: bool,
 }
 struct Retained {
     reply: SettledReply,
     bytes: usize,
     waiting: Arc<AtomicBool>,
-    _permit: OwnedSemaphorePermit,
+    _permit: Admission,
 }
 struct State {
     next_id: u64,
@@ -136,6 +153,16 @@ struct State {
     retirement_reserved: usize,
     loss: Option<Loss>,
 }
+
+impl State {
+    fn take_retained(&mut self, matches: impl FnMut(&Retained) -> bool) -> Option<SettledReply> {
+        let index = self.retained.iter().position(matches)?;
+        let retained = self.retained.remove(index)?;
+        self.retained_bytes -= retained.bytes;
+        Some(retained.reply)
+    }
+}
+
 struct Shared {
     react_native: bool,
     edge_target_metadata: AtomicBool,
@@ -153,8 +180,31 @@ struct Client {
     control: mpsc::Sender<Outbound>,
     ordinary_slots: Arc<Semaphore>,
     control_slots: Arc<Semaphore>,
+    evaluation_slots: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     shared: Arc<Shared>,
+}
+
+impl Client {
+    fn admit(
+        &self,
+        lane: Lane,
+        value_evaluation: bool,
+    ) -> Result<(Admission, &mpsc::Sender<Outbound>), Error> {
+        let (slots, queue) = match lane {
+            Lane::Ordinary => (&self.ordinary_slots, &self.ordinary),
+            Lane::Control => (&self.control_slots, &self.control),
+        };
+        let evaluation = value_evaluation
+            .then(|| self.evaluation_slots.clone().try_acquire_owned())
+            .transpose()
+            .map_err(|_| Error::Busy)?;
+        let permit = Admission {
+            _lane: slots.clone().try_acquire_owned().map_err(|_| Error::Busy)?,
+            _evaluation: evaluation,
+        };
+        Ok((permit, queue))
+    }
 }
 
 #[derive(Clone)]
@@ -167,13 +217,21 @@ struct Outbound {
     state: Arc<AtomicU8>,
 }
 
-struct CancelQueued(Arc<AtomicU8>, Arc<AtomicBool>);
+struct CancelQueued {
+    state: Arc<AtomicU8>,
+    waiting: Arc<AtomicBool>,
+    discard_reply: Option<(Arc<Shared>, u64)>,
+}
 impl Drop for CancelQueued {
     fn drop(&mut self) {
         let _ = self
-            .0
+            .state
             .compare_exchange(QUEUED, CANCELLED, Ordering::SeqCst, Ordering::SeqCst);
-        self.1.store(false, Ordering::SeqCst);
+        self.waiting.store(false, Ordering::SeqCst);
+        if let Some((shared, id)) = &self.discard_reply {
+            let mut owner = shared.state.lock().expect("CDP pending owner");
+            owner.take_retained(|entry| entry.reply.id == *id);
+        }
     }
 }
 
@@ -450,6 +508,7 @@ impl Connection {
             control,
             ordinary_slots: Arc::new(Semaphore::new(MAX_PENDING - CONTROL_RESERVE)),
             control_slots: Arc::new(Semaphore::new(CONTROL_RESERVE)),
+            evaluation_slots: Arc::new(Semaphore::new(MAX_VALUE_EVALUATIONS)),
             shutdown,
             shared: shared.clone(),
         }));
@@ -505,8 +564,15 @@ impl Connection {
         lane: Lane,
         deadline: Instant,
     ) -> Reply {
-        self.call_sized(session, method, params, lane, deadline, false)
-            .await
+        self.call_sized(
+            session,
+            method,
+            params,
+            lane,
+            deadline,
+            CallOptions::Standard,
+        )
+        .await
     }
 
     pub(super) async fn call_sized(
@@ -516,17 +582,18 @@ impl Connection {
         params: Value,
         lane: Lane,
         deadline: Instant,
-        fixture_payload: bool,
+        options: CallOptions,
     ) -> Reply {
         self.validate_call(session, method, &params, lane, deadline)?;
-        let (slots, queue) = match lane {
-            Lane::Ordinary => (&self.0.ordinary_slots, &self.0.ordinary),
-            Lane::Control => (&self.0.control_slots, &self.0.control),
-        };
-        let permit = slots.clone().try_acquire_owned().map_err(|_| Error::Busy)?;
+        let discard_abandoned_reply = options == CallOptions::ValueEvaluation;
+        let (permit, queue) = self.0.admit(lane, discard_abandoned_reply)?;
         let state = Arc::new(AtomicU8::new(QUEUED));
         let waiting = Arc::new(AtomicBool::new(true));
-        let guard = CancelQueued(state.clone(), waiting.clone());
+        let mut guard = CancelQueued {
+            state: state.clone(),
+            waiting: waiting.clone(),
+            discard_reply: None,
+        };
         let (reply, receive) = oneshot::channel();
         let id = {
             let mut owner = self.0.shared.state.lock().expect("CDP pending owner");
@@ -544,7 +611,13 @@ impl Connection {
                 return Err(Error::Exhausted);
             }
             let id = owner.next_id;
-            let text = wire::command(id, session, method, params, fixture_payload)?;
+            let text = wire::command(
+                id,
+                session,
+                method,
+                params,
+                options == CallOptions::FixturePayload,
+            )?;
             owner.next_id += 1;
             owner.pending.insert(
                 id,
@@ -555,6 +628,7 @@ impl Connection {
                     reply,
                     permit,
                     waiting,
+                    discard_abandoned_reply,
                 },
             );
             if queue
@@ -571,6 +645,9 @@ impl Connection {
             }
             id
         };
+        if discard_abandoned_reply {
+            guard.discard_reply = Some((self.0.shared.clone(), id));
+        }
         match timeout_at(deadline, receive).await {
             Ok(Ok(Ok(()))) => {
                 let mut owner = self.0.shared.state.lock().expect("CDP pending owner");
@@ -580,14 +657,11 @@ impl Connection {
                         dispatch: Dispatch::PossiblyDispatched,
                     });
                 }
-                let index = owner
-                    .retained
-                    .iter()
-                    .position(|reply| reply.reply.id == id)
+                let reply = owner
+                    .take_retained(|entry| entry.reply.id == id)
                     .expect("Reply remains owned until its caller acknowledges it");
-                let retained = owner.retained.remove(index).expect("Known reply");
-                owner.retained_bytes -= retained.bytes;
-                retained.reply.result.map_err(Error::Remote)
+                guard.discard_reply = None;
+                reply.result.map_err(Error::Remote)
             }
             Ok(Ok(Err(error))) => Err(error),
             Ok(Err(_)) => Err(Error::Lost {
@@ -660,13 +734,7 @@ impl Connection {
     /// Transfer late-reply ownership to the workflow owner, releasing its slot.
     pub fn take_late_reply(&self) -> Option<SettledReply> {
         let mut state = self.0.shared.state.lock().expect("CDP pending owner");
-        let index = state
-            .retained
-            .iter()
-            .position(|reply| !reply.waiting.load(Ordering::SeqCst))?;
-        let retained = state.retained.remove(index)?;
-        state.retained_bytes -= retained.bytes;
-        Some(retained.reply)
+        state.take_retained(|reply| !reply.waiting.load(Ordering::SeqCst))
     }
 
     /// Stop and drop both transport halves before classifying pending outcomes.
@@ -781,11 +849,18 @@ impl Shared {
                 {
                     return Err(Loss::Protocol);
                 }
-                if text.len() > MAX_RETAINED_BYTES - state.retained_bytes {
-                    return Err(Loss::ReplyCapacity);
-                }
                 if let Ok(result) = &mut result {
                     self.validate_result(&pending.method, result)?;
+                }
+                // A value-only evaluation can return late but has no public
+                // handle or allocation to publish. Validate its reply and release
+                // its slot without retaining a payload nobody will collect.
+                if pending.discard_abandoned_reply && !pending.waiting.load(Ordering::SeqCst) {
+                    state.pending.remove(&id);
+                    return Ok(());
+                }
+                if text.len() > MAX_RETAINED_BYTES - state.retained_bytes {
+                    return Err(Loss::ReplyCapacity);
                 }
                 let pending = state.pending.remove(&id).expect("Validated pending reply");
                 state.retained_bytes += text.len();

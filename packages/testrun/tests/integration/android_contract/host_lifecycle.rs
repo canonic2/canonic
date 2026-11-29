@@ -97,7 +97,11 @@ async fn a_failed_release_keeps_only_its_device_and_is_retried_automatically() {
         )
         .await;
     assert_eq!(acted["ok"], true, "{acted}");
-    let history = mcp.target_status().await["data"]["lastAction"].clone();
+    let summary = mcp.target_status().await["data"]["lastAction"].clone();
+    assert_eq!(summary["status"], "completed");
+    assert!(summary.get("steps").is_none());
+    let archived = mcp.archived_action(&summary).await;
+    assert_eq!(archived["steps"].as_array().unwrap().len(), 1);
     assert_eq!(
         mcp.tool("network_set", json!({"mode":"offline"})).await["ok"],
         true
@@ -124,7 +128,7 @@ async fn a_failed_release_keeps_only_its_device_and_is_retried_automatically() {
     let cleanup = mcp.closed_cleanup().await;
     assert!(cleanup["attempts"].as_u64().unwrap() >= 2, "{cleanup}");
     assert_eq!(cleanup["errors"][0]["attempt"], 1);
-    assert_eq!(mcp.archived_action(&history).await, history);
+    assert_eq!(mcp.archived_action(&summary).await, archived);
     assert_eq!(mcp.switches()["airplane"], "1");
     assert_eq!(
         mcp.commands(),

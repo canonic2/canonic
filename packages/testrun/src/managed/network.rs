@@ -2,14 +2,18 @@
 //! network operation.
 use super::{Caller, Receipt, hash, storage};
 use crate::error::{Error, Result};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
 impl Caller {
     pub(super) fn last_network(&self, directory: &Path) -> Result<Value> {
         Ok(
             storage::read::<Receipt>(&directory.join("last-network.json"))?
-                .map(|r| self.receipt_status(&r))
+                .map(|receipt| {
+                    let mut status = self.receipt_command_status(&receipt);
+                    compact_network_status(&mut status);
+                    status
+                })
                 .unwrap_or(Value::Null),
         )
     }
@@ -139,4 +143,46 @@ impl Caller {
             )),
         }
     }
+}
+
+/// Keep the evidence needed to decide how to recover. The full receipt is
+/// available by action ID, including messages and detailed switch readbacks.
+pub(super) fn compact_network_status(status: &mut Value) {
+    let result = recovery_result(&status["result"]);
+    let source = &status["error"];
+    let mut error = Map::new();
+    if let Some(code) = source["code"].as_str() {
+        error.insert("code".into(), json!(code));
+    }
+    if let Some(dispatched) = source["dispatched"].as_bool() {
+        error.insert("dispatched".into(), json!(dispatched));
+    }
+    if let Some(code) = source["cause"]["code"].as_str() {
+        error.insert("cause".into(), json!({"code":code}));
+    }
+    if let Some(result) = recovery_result(&source["result"]) {
+        error.insert("result".into(), result);
+    }
+    super::history::action_summary(status);
+    if let Some(result) = result {
+        status["result"] = result;
+    }
+    if !error.is_empty() {
+        status["error"] = Value::Object(error);
+    }
+}
+
+fn recovery_result(result: &Value) -> Option<Value> {
+    let mut summary = Map::new();
+    for key in ["changed", "agreed"] {
+        if let Some(value) = result[key].as_bool() {
+            summary.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(connectivity @ ("online" | "offline" | "unknown")) =
+        result["after"]["connectivity"].as_str()
+    {
+        summary.insert("after".into(), json!({"connectivity":connectivity}));
+    }
+    (!summary.is_empty()).then_some(Value::Object(summary))
 }

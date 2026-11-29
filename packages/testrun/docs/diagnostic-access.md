@@ -3,12 +3,14 @@
 Inspect a diagnostic operation's effects before selecting a source:
 
 ```sh
-testrun diagnostics capabilities
+testrun diagnostics capabilities --include-details
 ```
 
-This reads built-in metadata without starting a manager, worker, device session
-or provider connection. It lists registered operations, their effects, source
-scope, cost classes, retention and dependencies. MCP tools also carry the same
+The default reply lists registered sources. The detail flag adds their
+contracts. Both forms read built-in metadata without starting a manager,
+worker, device session or provider connection. The detailed reply lists
+registered operations, effects, source scope, cost classes, retention and
+dependencies. MCP tools also carry the same
 contract in `_meta["testrun/access"]`. Missing source selection remains `unknown`;
 registered support does not establish that a particular file, operation or app
 is accessible. Android, Apple, React Native and Dart collection are registered with unknown

@@ -432,9 +432,11 @@ testrun network set online --method radios --timeout-ms 20000
 testrun disconnect
 ```
 
-Each request reports the switches read in `before` and `after`; `status` keeps
-the last network operation. A request the readback already satisfies sends no
-switch commands and reports `changed: false`.
+Each request reports the switches read in `before` and `after`. In `status`,
+`lastNetworkOperation` summarizes the outcome, including dispatch and current
+connectivity when recorded. Pass its `actionId` to `status` for the full receipt.
+A request the readback already satisfies sends no switch commands and reports
+`changed: false`.
 
 Settings stay as requested across disconnect, reconnect, server exit and task
 end. To return online, explicitly call `network_set({mode: "online"})` while

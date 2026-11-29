@@ -3,9 +3,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EngineInput {
     pub engine: super::contract::Engine,
+    #[serde(default)]
+    pub include_details: bool,
 }
 
 pub(crate) fn handles(name: &str) -> bool {
@@ -60,10 +62,10 @@ fn build() -> Vec<Value> {
     request.as_object_mut().unwrap().remove("$defs");
     let target = json!({"type":"string","minLength":1,"description":"Browser to use, as browser_connect returned it; may be omitted while one browser is connected or a reference or operation names it"});
     [
-        ("browser_list","List Chrome, Firefox and WebKit availability and missing private dependencies without downloading or launching",object(json!({}),&[]),true),
-        ("browser_doctor","Check one browser's host support and private dependency inventory without downloading or launching",object(json!({"engine":{"enum":["chrome","firefox","webkit"]}}),&["engine"]),true),
+        ("browser_list","List browser readiness and missing dependencies. Use includeDetails for the complete engine capabilities.",object(json!({"includeDetails":{"type":"boolean","default":false}}),&[]),true),
+        ("browser_doctor","Check one browser's host readiness and private dependencies. Use includeDetails for its complete capabilities.",object(json!({"engine":{"enum":["chrome","firefox","webkit"]},"includeDetails":{"type":"boolean","default":false}}),&["engine"]),true),
         ("browser_connect","Launch a browser with an isolated or selected profile, or attach to an explicit running browser endpoint",schema["launch"].clone(),false),
-        ("browser_status","Get compact browser status. Use includeDetails for resources or operationId for one full result. waitMs waits for that operation, or preparation and the oldest pending operation on one browser.",object(json!({"targetId":target,"operationId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false}}),&[]),true),
+        ("browser_status","Get compact browser status. Use activeOnly to omit lost, closing and failed preparations from the connection list. Use operationId for one full result, history with targetId to page retained operations, or includeDetails for resources. waitMs waits for the selected operation, or for preparation and the oldest pending operation on one browser.",object(json!({"targetId":target,"operationId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false},"activeOnly":{"type":"boolean","default":false,"description":"Filter a connection list to browsers still preparing, starting or usable."}}),&[]),true),
         ("browser_send","Submit browser lifecycle, page control, environment settings, evaluation, diagnostics, previews, recordings, screenshots or registered transfers; return an operation ID",object(json!({"targetId":target,"request":request,"operationId":{"type":"string","format":"uuid"},"timeoutMs":{"type":"integer","minimum":1,"maximum":900000,"default":30000}}),&["request"]),false),
         ("browser_cancel","Request cancellation of a browser operation without replaying or undoing dispatched work",object(json!({"targetId":target,"operationId":{"type":"string","format":"uuid"}}),&["operationId"]),false),
         ("browser_disconnect","Close one browser for every client, keeping the other browsers and devices",object(json!({"targetId":target}),&[]),false),
@@ -71,11 +73,6 @@ fn build() -> Vec<Value> {
         if name=="browser_send" {input["$defs"]=schema["request"]["$defs"].clone();}
         let mut tool=json!({"name":name,"description":description,"inputSchema":input,"annotations":{"readOnlyHint":read,"destructiveHint":!read,"idempotentHint":read,"openWorldHint":true}});
         if matches!(name,"browser_list"|"browser_status") {crate::pagination::declare(&mut tool,canonic_mcp_kit::page::Limits::STANDARD);}
-        if name == "browser_status" {
-            tool["inputSchema"]["properties"]["limit"]["description"] = json!(
-                "Maximum browsers per page. For one selected browser, compact status uses this as the operation summary limit (default 3, maximum 16)."
-            );
-        }
         tool
     }).collect()
 }

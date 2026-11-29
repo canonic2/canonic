@@ -7,86 +7,9 @@ pub(super) async fn execute(input: &Mobile) -> Option<Result<Value>> {
     let Action::Browser(command) = &input.command else {
         return None;
     };
-    let (name, args) = match command {
-        BrowserCommand::List(page) => ("browser_list", page.arguments()),
-        BrowserCommand::Doctor { engine } => ("browser_doctor", json!({"engine":engine})),
-        BrowserCommand::Connect {
-            engine,
-            mode,
-            browser_connection,
-            proxy,
-            downloads,
-            touch,
-            media_fixtures,
-        } => {
-            let mut args = json!({"engine":engine,"mode":mode});
-            media_fixtures.add_to(&mut args);
-            browser_connection.add_to(&mut args);
-            if let Some(proxy) = proxy {
-                match serde_json::from_str::<Value>(proxy) {
-                    Ok(proxy) => args["proxy"] = proxy,
-                    Err(_) => return Some(Err(Error::invalid("--proxy must be JSON"))),
-                }
-            }
-            if *downloads || *touch {
-                args["context"] = json!({"viewport":{"width":1280,"height":720},"deviceScaleFactor":1,"acceptDownloads":downloads,"hasTouch":touch});
-            }
-            ("browser_connect", args)
-        }
-        BrowserCommand::FixtureRegister {
-            path,
-            mime_type,
-            provenance,
-            cleared_by,
-            clearance_method,
-        } => {
-            use base64::Engine as _;
-            // Refused before the file is read.
-            if let Err(error) = browser_target(input) {
-                return Some(Err(error));
-            }
-            let bytes = match load_fixture(path).await {
-                Ok(bytes) => bytes,
-                Err(error) => return Some(Err(error)),
-            };
-            (
-                "browser_send",
-                json!({"request":{"operation":"fixture_register","fixture":{"name":path.file_name().and_then(|s|s.to_str()).unwrap_or("fixture.bin"),"mimeType":mime_type,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes),"provenance":provenance,"cleared":{"by":cleared_by,"method":clearance_method}}}}),
-            )
-        }
-        BrowserCommand::Status {
-            operation_id,
-            wait_ms,
-            include_details,
-            page,
-        } => {
-            let mut args = json!({"waitMs":wait_ms});
-            page.add_to(&mut args);
-            if let Some(id) = operation_id {
-                args["operationId"] = json!(id);
-            }
-            if *include_details {
-                args["includeDetails"] = json!(true);
-            }
-            ("browser_status", args)
-        }
-        BrowserCommand::Send {
-            request,
-            operation_id,
-            timeout_ms,
-            page,
-        } => match send_arguments(request, operation_id, *timeout_ms, page) {
-            Ok(args) => ("browser_send", args),
-            Err(error) => return Some(Err(error)),
-        },
-        BrowserCommand::Cancel { operation_id } => {
-            ("browser_cancel", json!({"operationId":operation_id}))
-        }
-        BrowserCommand::Disconnect => ("browser_disconnect", json!({})),
-    };
-    let mut args = args;
     Some(
         async {
+            let (name, mut args) = arguments(input, command).await?;
             if let Some(target) = browser_target(input)?
                 && !matches!(name, "browser_list" | "browser_doctor" | "browser_connect")
             {
@@ -102,6 +25,102 @@ pub(super) async fn execute(input: &Mobile) -> Option<Result<Value>> {
         }
         .await,
     )
+}
+
+async fn arguments(input: &Mobile, command: &BrowserCommand) -> Result<(&'static str, Value)> {
+    Ok(match command {
+        BrowserCommand::List {
+            page,
+            include_details,
+        } => {
+            let mut args = page.arguments();
+            if *include_details {
+                args["includeDetails"] = json!(true);
+            }
+            ("browser_list", args)
+        }
+        BrowserCommand::Doctor {
+            engine,
+            include_details,
+        } => (
+            "browser_doctor",
+            json!({"engine":engine,"includeDetails":include_details}),
+        ),
+        BrowserCommand::Connect {
+            engine,
+            mode,
+            browser_connection,
+            proxy,
+            downloads,
+            touch,
+            media_fixtures,
+        } => {
+            let mut args = json!({"engine":engine,"mode":mode});
+            media_fixtures.add_to(&mut args);
+            browser_connection.add_to(&mut args);
+            if let Some(proxy) = proxy {
+                args["proxy"] = serde_json::from_str(proxy)
+                    .map_err(|_| Error::invalid("--proxy must be JSON"))?;
+            }
+            if *downloads || *touch {
+                args["context"] = json!({"viewport":{"width":1280,"height":720},"deviceScaleFactor":1,"acceptDownloads":downloads,"hasTouch":touch});
+            }
+            ("browser_connect", args)
+        }
+        BrowserCommand::FixtureRegister {
+            path,
+            mime_type,
+            provenance,
+            cleared_by,
+            clearance_method,
+        } => {
+            use base64::Engine as _;
+            // Refused before the file is read.
+            browser_target(input)?;
+            let bytes = load_fixture(path).await?;
+            (
+                "browser_send",
+                json!({"request":{"operation":"fixture_register","fixture":{"name":path.file_name().and_then(|s|s.to_str()).unwrap_or("fixture.bin"),"mimeType":mime_type,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes),"provenance":provenance,"cleared":{"by":cleared_by,"method":clearance_method}}}}),
+            )
+        }
+        BrowserCommand::Status {
+            operation_id,
+            wait_ms,
+            include_details,
+            history,
+            active_only,
+            page,
+        } => {
+            let mut args = json!({"waitMs":wait_ms});
+            page.add_to(&mut args);
+            if let Some(id) = operation_id {
+                args["operationId"] = json!(id);
+            }
+            if *include_details {
+                args["includeDetails"] = json!(true);
+            }
+            if *history {
+                args["history"] = json!(true);
+            }
+            if *active_only {
+                args["activeOnly"] = json!(true);
+            }
+            ("browser_status", args)
+        }
+        BrowserCommand::Send {
+            request,
+            operation_id,
+            timeout_ms,
+            page,
+        } => (
+            "browser_send",
+            send_arguments(request, operation_id, *timeout_ms, page)?,
+        ),
+        BrowserCommand::Cancel { operation_id } => {
+            ("browser_cancel", json!({"operationId":operation_id}))
+        }
+        BrowserCommand::Disconnect => ("browser_disconnect", json!({})),
+    })
 }
 
 fn send_arguments(

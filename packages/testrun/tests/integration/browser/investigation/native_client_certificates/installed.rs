@@ -275,7 +275,7 @@ async fn run(use_proxy: bool, use_files: bool) {
                     remove_files(&fixture, &material[initial_format]);
                 }
                 let result=std::panic::AssertUnwindSafe(async {
-                let doctor=mcp.tool("browser_doctor",json!({"engine":engine})).await;
+                let doctor=mcp.tool("browser_doctor",json!({"engine":engine,"includeDetails":true})).await;
                 assert_eq!(doctor["capabilities"]["httpContexts"]["clientCertificates"]["browserInheritance"],true,"{doctor}");
                 if engine=="chrome" {
                     assert_eq!(doctor["capabilities"]["clientCertificateTunnels"]["available"],true,"{doctor}");

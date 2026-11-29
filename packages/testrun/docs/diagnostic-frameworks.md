@@ -3,7 +3,7 @@
 Combine a framework's exported runtime observations with native diagnostics in
 one investigation. Choose an actual transport or supported export; a framework
 name or target category does not establish that a debugger, profiler or input
-driver is available. Use `diagnostics capabilities` before acquisition.
+driver is available. Before acquisition, check source prerequisites with `testrun diagnostics capabilities --include-details`.
 
 ## Observe an embedded CDP page
 

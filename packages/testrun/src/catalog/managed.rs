@@ -69,8 +69,11 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         tool(
             "status",
-            "Return each connected device's state and the outcome of the last action without repeating it",
-            schema(json!({"actionId":{"type":"string","minLength":1}}), vec![]),
+            "Get compact device status. Use actionId for one full result or history with targetId to page retained action summaries.",
+            schema(
+                json!({"actionId":{"type":"string","minLength":1},"history":{"type":"boolean","default":false}}),
+                vec![],
+            ),
             true,
         ),
         tool(

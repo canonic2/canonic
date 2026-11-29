@@ -1,6 +1,6 @@
 # Memory, allocation and retention investigations
 
-Start with `diagnostics capabilities`. Its `memory` catalog identifies the
+Read `testrun diagnostics capabilities --include-details`. Its `memory` catalog identifies the
 runtime routes, effects, limits and unsupported operations. Heap ownership,
 allocation sampling, process RSS/PSS and native resources are different models;
 Testrun preserves those differences rather than reporting one memory number.

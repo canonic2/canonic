@@ -1,6 +1,6 @@
 # Background, media, energy and device context
 
-Use `diagnostics capabilities` and its `scenarioContext` catalog to choose a
+Use `testrun diagnostics capabilities --include-details` and its `scenarioContext` catalog to choose a
 source. Keep app/process generation, device/hardware, action, clock, source
 coverage and probe effects with every observation. A device measurement is not
 an app measurement; player state, advancing position, decoded samples and audible

@@ -387,6 +387,9 @@ impl Service {
     pub(crate) fn pool_summary(&self) -> Option<Value> {
         self.registry().pool().map(registry::Pool::summary)
     }
+    pub(super) fn pool_status_summary(&self) -> Option<Value> {
+        self.registry().pool().map(registry::Pool::status_summary)
+    }
     /// A viewer took or gave back `target`'s input.
     pub(crate) fn viewer(&self, target: &str, holding: bool) {
         self.registry().viewer(target, holding);

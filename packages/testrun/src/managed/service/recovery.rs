@@ -26,8 +26,36 @@ impl Service {
             "blockers" => Ok(self.blockers()),
             "retry" => Ok(self.retry(request, hold).await),
             "operation" => self.operation(request),
+            "held_capabilities" => self.held_capabilities(request).await,
             _ => Err(Error::invalid("Unsupported control request")),
         }
+    }
+
+    async fn held_capabilities(self: &Arc<Self>, request: &Value) -> Result<Value> {
+        use futures_util::StreamExt as _;
+        let targets = request["targetIds"]
+            .as_array()
+            .filter(|targets| targets.len() <= 100 && targets.iter().all(Value::is_string))
+            .ok_or_else(|| Error::invalid("Expected up to 100 target IDs"))?;
+        let Some(caller) = self.caller(Kind::Cli) else {
+            return Ok(json!({"targets":[]}));
+        };
+        let held_targets = targets.iter().filter_map(|target| {
+            let target = target.as_str()?;
+            let held = self.held_target(target)?;
+            self.connected_target(&held)
+                .then(|| (target, caller.with_target(&held)))
+        });
+        let targets: Vec<_> = futures_util::stream::iter(held_targets)
+            .map(|(target, caller)| async move {
+                let capabilities = caller.target_capabilities().await?;
+                Some(json!({"targetId":target,"capabilities":capabilities}))
+            })
+            .buffer_unordered(4)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        Ok(json!({"targets":targets}))
     }
 
     fn pool(&self) -> Value {

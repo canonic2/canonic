@@ -170,8 +170,9 @@ References remain unresolved; Testrun does not run `flutter symbolize`, parse
 binary AOT snapshots, infer symbol matches from filenames or use the current
 checkout's symbols. Obfuscated/native frames remain raw where identity is absent.
 
-`diagnostics_capabilities.dartProbe.source` ships an optional app-owned Dart
-template. Integrate and test it explicitly with the app SDK. Its bounded
+With `includeDetails: true`, `diagnostics_capabilities` includes an optional
+app-owned Dart template at `dartProbe.source`. Integrate and test it explicitly
+with the app SDK. Its bounded
 `mark` and `measure` emit `Testrun.Diagnostics` extension events with action IDs
 and declared app/build metadata. For example, wrap an owned channel call in
 `probe.measure('channel operation', () => channel.invokeMethod('load'), actionId: 'action:acme')`.

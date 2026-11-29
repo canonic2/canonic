@@ -183,7 +183,7 @@ impl Worker {
                 json!({"manifestId":manifest.as_str()}),
                 Lane::Ordinary,
                 deadline,
-                false,
+                CallOptions::Standard,
             )
             .await?;
         match response {

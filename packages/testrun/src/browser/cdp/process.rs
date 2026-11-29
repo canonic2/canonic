@@ -180,7 +180,8 @@ impl Process {
     ) -> Result<()> {
         if !self.reaped {
             let _ = self.observe().await;
-            if let Some(connection) = connection {
+            let live = connection.filter(|connection| connection.status().open);
+            if let Some(connection) = live {
                 let graceful = deadline.min(Instant::now() + std::time::Duration::from_secs(2));
                 let _ = connection
                     .call(
@@ -193,20 +194,25 @@ impl Process {
                     .await;
                 let _ = connection.close(graceful).await;
             }
-            let graceful = deadline.min(Instant::now() + std::time::Duration::from_secs(2));
-            match tokio::time::timeout_at(graceful, self.owned.child.wait()).await {
-                Ok(result) => {
-                    result.map_err(|_| "CLEANUP_PENDING")?;
-                }
-                Err(_) => {
-                    if Instant::now() >= deadline {
-                        return Err("CLEANUP_PENDING");
-                    }
-                    self.owned.signal().map_err(|_| "CLEANUP_PENDING")?;
-                    tokio::time::timeout_at(deadline, self.owned.child.wait())
-                        .await
-                        .map_err(|_| "CLEANUP_PENDING")?
-                        .map_err(|_| "CLEANUP_PENDING")?;
+            // With a lost transport there is no graceful close to wait for.
+            // Signal before wait can reap the leader and give up group identity.
+            let exited = if live.is_some() {
+                let graceful = deadline.min(Instant::now() + std::time::Duration::from_secs(2));
+                matches!(
+                    tokio::time::timeout_at(graceful, self.owned.child.wait()).await,
+                    Ok(Ok(_))
+                )
+            } else {
+                false
+            };
+            if !exited {
+                // macOS can refuse a signal to a group whose leader is an
+                // unreaped zombie and whose other members have already exited.
+                let signal_failed = self.owned.signal().is_err();
+                match tokio::time::timeout_at(deadline, self.owned.child.wait()).await {
+                    Ok(Ok(_)) => {}
+                    _ if signal_failed => return Err("process_signal"),
+                    _ => return Err("process_exit"),
                 }
             }
             self.reaped = true;
@@ -216,27 +222,33 @@ impl Process {
             .scope
             .release(deadline)
             .await
-            .map_err(|_| "CLEANUP_PENDING")?;
+            .map_err(|_| "process_scope")?;
         if let Some(reader) = self.stderr.as_mut() {
-            tokio::time::timeout_at(deadline, reader)
+            let _ = tokio::time::timeout_at(deadline, reader)
                 .await
-                .map_err(|_| "CLEANUP_PENDING")?
-                .map_err(|_| "CLEANUP_PENDING")?;
+                .map_err(|_| "process_streams")?;
             self.stderr = None;
         }
         if self.inspection_failed && !scope_released {
-            return Err("CLEANUP_PENDING");
+            return Err("process_inspection");
         }
-        while !scope_released && !self.witnesses.released().map_err(|_| "CLEANUP_PENDING")? {
+        while !scope_released
+            && !self
+                .witnesses
+                .released()
+                .map_err(|_| "process_inspection")?
+        {
             if Instant::now() >= deadline {
-                return Err("CLEANUP_PENDING");
+                return Err("process_descendants");
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         if self.preserve_profile {
             Ok(())
         } else {
-            Self::remove_profile(&self.profile, deadline).await
+            Self::remove_profile(&self.profile, deadline)
+                .await
+                .map_err(|_| "temporary_profile")
         }
     }
 
@@ -246,11 +258,16 @@ impl Process {
         connection: Option<&Connection>,
         deadline: Instant,
     ) -> Result<()> {
-        self.owned.shutdown(connection, deadline).await?;
+        self.owned
+            .shutdown(connection, deadline)
+            .await
+            .map_err(|_| "process_tree")?;
         if self.preserve_profile {
             Ok(())
         } else {
-            Self::remove_profile(&self.profile, deadline).await
+            Self::remove_profile(&self.profile, deadline)
+                .await
+                .map_err(|_| "temporary_profile")
         }
     }
 }
@@ -348,6 +365,77 @@ fn launch_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disconnect_reaps_process_group_after_backend_loss() {
+        assert_reaped_after_backend_loss(true).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disconnect_reaps_an_already_exited_browser_after_backend_loss() {
+        assert_reaped_after_backend_loss(false).await;
+    }
+
+    #[cfg(unix)]
+    async fn assert_reaped_after_backend_loss(descendant_survives: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Process::profile_path(root.path());
+        std::fs::create_dir(&profile).unwrap();
+        let mut command = Command::new("/bin/sh");
+        // The descendant holds stderr open after the process group leader exits.
+        let script = if descendant_survives {
+            "read line; sleep 5 >/dev/null & exit 0"
+        } else {
+            "read line; exit 0"
+        };
+        command.args(["-c", script]);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut owned = OwnedChild::spawn(&mut command).unwrap();
+        let mut stdout = owned.child.stdout.take().unwrap();
+        let mut stderr = owned.child.stderr.take().unwrap();
+        let mut process = Process {
+            owned,
+            profile: profile.clone(),
+            preserve_profile: false,
+            stderr: Some(tokio::spawn(async move {
+                tokio::io::copy(&mut stderr, &mut tokio::io::sink())
+                    .await
+                    .unwrap();
+            })),
+            witnesses: Tracker::default(),
+            reaped: false,
+            inspection_failed: false,
+            pipe: None,
+        };
+        process.observe().await.unwrap();
+        drop(process.owned.child.stdin.take());
+        assert_eq!(stdout.read(&mut [0]).await.unwrap(), 0);
+        if !descendant_survives {
+            // Observe exit without waiting on the Child, which would reap it.
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !process.witnesses.released().unwrap() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(process.owned.child.id().is_some());
+        }
+        let (local, remote) = tokio::io::duplex(64);
+        let (reader, writer) = tokio::io::split(local);
+        let (connection, mut events) = super::super::connection::pipe::open(reader, writer);
+        drop(remote);
+        assert!(events.next().await.is_none());
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        process.shutdown(Some(&connection), deadline).await.unwrap();
+        assert!(!profile.exists());
+        process.shutdown(Some(&connection), deadline).await.unwrap();
+    }
     #[test]
     fn browser_socks_native_launch_owns_the_pinned_dns_rule_without_credentials() {
         for scheme in ["socks4", "socks5"] {

@@ -437,7 +437,8 @@ fn result(reply: &Reply) -> Result<Value> {
         Some(Code::UnknownAction) => Err(Error::new(
             "OWNER_PROTOCOL",
             "The running manager does not provide this control",
-        )),
+        )
+        .details(json!({"reason":"unknown_action"}))),
         Some(Code::FrameTooLarge) => Err(Error::new(
             "OUTPUT_LIMIT",
             "The manager's reply exceeded the frame limit",

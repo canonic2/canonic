@@ -140,9 +140,14 @@ async fn installed_step_four_frame_element_checkpoint() {
     for engine in ["chrome", "firefox", "webkit"] {
         for mode in ["headless", "headed"] {
             let cli = fixture
-                .cli(&["browser", "doctor", "--engine", engine])
+                .cli(&["browser", "doctor", "--engine", engine, "--include-details"])
                 .await;
-            let remote = mcp.tool("browser_doctor", json!({"engine":engine})).await;
+            let remote = mcp
+                .tool(
+                    "browser_doctor",
+                    json!({"engine":engine,"includeDetails":true}),
+                )
+                .await;
             assert_eq!(
                 cli["capabilities"], remote["capabilities"],
                 "CLI and MCP must expose the same admission contract"

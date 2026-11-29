@@ -45,12 +45,18 @@ pub(crate) fn root() -> Result<PathBuf> {
         .ok_or_else(|| Error::new("HOST_IO", "Cannot locate the private browser cache"))
 }
 
-pub(super) fn host_capabilities(engine: Engine) -> (bool, Value) {
+fn host_support(engine: Engine) -> (bool, bool) {
     let macos = super::processes::initial_host();
     let engine_bundled = engine.revision().is_some() || engine == Engine::Chrome;
-    let windows_supported = super::processes::windows_bundle_host() && engine_bundled;
-    let supported = (macos && engine_bundled) || windows_supported;
-    let mut capabilities = super::contract::capabilities(engine, macos && engine_bundled);
+    (
+        macos && engine_bundled,
+        super::processes::windows_bundle_host() && engine_bundled,
+    )
+}
+
+pub(super) fn host_capabilities(engine: Engine) -> Value {
+    let (macos_supported, windows_supported) = host_support(engine);
+    let mut capabilities = super::contract::capabilities(engine, macos_supported);
     if windows_supported {
         capabilities["host"] = json!(Host::WindowsX64.label());
         let mut modes = vec!["headless"];
@@ -83,11 +89,12 @@ pub(super) fn host_capabilities(engine: Engine) -> (bool, Value) {
             capabilities["navigation"]["available"] = json!(true);
         }
     }
-    (supported, capabilities)
+    capabilities
 }
 
-pub(crate) fn doctor(engine: Engine) -> Result<Value> {
-    let (supported, capabilities) = host_capabilities(engine);
+pub(crate) fn doctor(engine: Engine, include_details: bool) -> Result<Value> {
+    let (macos, windows) = host_support(engine);
+    let supported = macos || windows;
     let root = root()?;
     let artifacts = manifest::selected(Host::current().unwrap_or(Host::Macos15X64), engine)?;
     let missing: Vec<_> = artifacts
@@ -102,11 +109,12 @@ pub(crate) fn doctor(engine: Engine) -> Result<Value> {
     let mut result = json!({"engine":engine,"backend":engine.backend(),"hostSupported":supported,
         "state":if !supported{"unsupported_host"} else if missing.is_empty(){"prepared_unchecked"}else{"not_prepared"},
         "missing":missing.iter().map(|a|json!({"id":a.id,"bytes":a.bytes,"url":a.url})).collect::<Vec<_>>(),
-        "downloadBytes":missing.iter().map(|a|a.bytes).sum::<u64>(),
-        "capabilities":capabilities});
+        "downloadBytes":missing.iter().map(|a|a.bytes).sum::<u64>()});
+    if include_details {
+        result["capabilities"] = host_capabilities(engine);
+    }
     if engine == Engine::Chrome {
-        let installed = super::processes::initial_host() || super::processes::windows_bundle_host();
-        result["installedChannels"] = json!(Channel::ALL.map(|channel| channel.status(installed)));
+        result["installedChannels"] = json!(Channel::ALL.map(|channel| channel.status(supported)));
     }
     Ok(result)
 }

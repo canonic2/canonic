@@ -39,6 +39,36 @@ async fn exchange<T: Send + 'static>(
         .map_err(|_| Error::new("INTERNAL", "The manager exchange stopped unexpectedly"))?
 }
 
+fn prepare_requirements(name: &str, args: &Value, message: &mut Value) {
+    prepare_browser_call(name, args, message);
+    if name == "status" && args["history"] == true {
+        message["requires"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(wire::DEVICE_STATUS_HISTORY));
+    }
+    diagnostic_requirements(name, args, message);
+    if crate::builds::handles(name) || args.get("artifactRef").is_some() {
+        message["requires"] = json!(["device_queues", "test_builds_v1"]);
+    }
+    if name.starts_with("project_") || name == "build_log" || args.get("prepare").is_some() {
+        message["requires"] = json!(["device_queues", "test_builds_v1", "project_workflows_v1"]);
+    }
+    if args.get("root").is_some() && (name.starts_with("project_") || name == "build_start") {
+        message["requires"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("named_projects_v2"));
+    }
+    // An older manager would reject or ignore the selected file; refuse before admission.
+    if args.get("config").is_some() && message["requires"].is_array() {
+        message["requires"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("configuration_location_v1"));
+    }
+}
+
 fn prepare_browser_call(name: &str, args: &Value, message: &mut Value) {
     if !crate::browser::surface::handles(name) {
         return;
@@ -58,6 +88,12 @@ fn prepare_browser_call(name: &str, args: &Value, message: &mut Value) {
                     || (args["targetId"].is_string() && args.get("limit").is_some()))))
     {
         requirements.push(json!(wire::BROWSER_STATUS_V2));
+    }
+    if name == "browser_status" && args.get("history").is_some() {
+        requirements.push(json!(wire::BROWSER_STATUS_HISTORY));
+    }
+    if name == "browser_status" && args.get("activeOnly").is_some() {
+        requirements.push(json!(wire::BROWSER_STATUS_ACTIVE_FILTER));
     }
     if crate::browser::api::requires_workflows(args) {
         requirements.push(json!("browser_workflows_v2"));
@@ -276,28 +312,7 @@ impl Client {
             "client":{"kind":self.kind,"connection":self.connection_id},
             "name":name,"args":args,
         });
-        prepare_browser_call(name, &args, &mut message);
-        diagnostic_requirements(name, &args, &mut message);
-        if crate::builds::handles(name) || args.get("artifactRef").is_some() {
-            message["requires"] = json!(["device_queues", "test_builds_v1"]);
-        }
-        if name.starts_with("project_") || name == "build_log" || args.get("prepare").is_some() {
-            message["requires"] =
-                json!(["device_queues", "test_builds_v1", "project_workflows_v1"]);
-        }
-        if args.get("root").is_some() && (name.starts_with("project_") || name == "build_start") {
-            message["requires"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("named_projects_v2"));
-        }
-        // An older manager would reject or ignore the selected file; refuse before admission.
-        if args.get("config").is_some() && message["requires"].is_array() {
-            message["requires"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("configuration_location_v1"));
-        }
+        prepare_requirements(name, &args, &mut message);
         if let Some(deadline) = deadline {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -382,6 +397,10 @@ impl Client {
                 }
                 self.offline(name, args).await
             }
+            Ok(status) if name == "browser_status" => {
+                crate::browser::runtime::compact_manager_status(&args, status)
+            }
+            Ok(status) if name == "status" => Ok(super::history::compact_status(&args, status)),
             result => result,
         }
     }
@@ -404,7 +423,9 @@ impl Client {
         }
         let mut caller = Caller::new(None, self.root.clone(), self.kind);
         if let Some(target) = args["targetId"].as_str() {
-            if !caller.recorded(target) {
+            if super::history::selects_retained_status(&args) {
+                crate::applications::validate(target)?;
+            } else if !caller.recorded(target) {
                 return Err(super::service::not_connected(Some(target)));
             }
             caller.target = Some(target.to_owned());
@@ -775,7 +796,10 @@ mod tests {
                 .filter(|name| {
                     !matches!(
                         name.as_str(),
-                        wire::BROWSER_STATUS_V2 | wire::NATIVE_TRACE_ENVELOPE
+                        wire::BROWSER_STATUS_V2
+                            | wire::BROWSER_STATUS_HISTORY
+                            | wire::BROWSER_STATUS_ACTIVE_FILTER
+                            | wire::NATIVE_TRACE_ENVELOPE
                     )
                 })
                 .collect(),
@@ -798,6 +822,8 @@ mod tests {
             ),
             ("browser_status", json!({"waitMs":30000}), false),
             ("browser_status", json!({"includeDetails":false}), false),
+            ("browser_status", json!({"history":true}), false),
+            ("browser_status", json!({"activeOnly":true}), false),
             ("browser_status", json!({"limit":1}), true),
             (
                 "browser_status",
@@ -1056,6 +1082,112 @@ mod tests {
         {
             assert_eq!(reply.unwrap(), json!({"engine":"chrome","mode":mode}));
         }
+    }
+
+    #[tokio::test]
+    async fn older_manager_preserves_live_capabilities_and_uppercase_browser_selectors() {
+        use canonic_process_kit::{
+            core::{Admission, IdleGrace},
+            endpoint::Lease,
+            protocol::{Control, Identity, ProductError, Request},
+            server::{self, Context, Handler},
+        };
+
+        struct OlderManager;
+
+        impl Handler for OlderManager {
+            fn call(
+                &self,
+                _: &Request,
+                _: &Context<'_>,
+            ) -> std::result::Result<Value, ProductError> {
+                panic!("Discovery and browser status use the inspection lane")
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["inspect"]
+            }
+
+            fn control(
+                &self,
+                request: &Control,
+                _: &Context<'_>,
+            ) -> std::result::Result<Value, ProductError> {
+                assert_eq!(request.action, "inspect");
+                match request.arguments["name"].as_str() {
+                    Some("status") => Ok(json!({
+                        "state":"ready", "targetId":"device:Acme-1", "nextAction":"observe",
+                        "capabilities":{"key":{"state":"supported"}}
+                    })),
+                    Some("browser_status") => {
+                        let operation = request.arguments["args"]["operationId"]
+                            .as_str()
+                            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                            .unwrap();
+                        Ok(json!({"operation":{"id":operation,"settled":true,"result":42}}))
+                    }
+                    _ => panic!("Unexpected inspection: {request:?}"),
+                }
+            }
+        }
+
+        let root = tests::root();
+        let state = root.path().join("state");
+        let lease = Lease::acquire(&host::root(&state).unwrap(), Duration::ZERO).unwrap();
+        let identity = Identity::new(
+            "previous-build".into(),
+            PROTOCOL,
+            vec!["device_queues".into()],
+        )
+        .unwrap();
+        let gate = Admission::new();
+        let hold = gate.hold().unwrap();
+        let serving = gate.clone();
+        let running = tokio::task::spawn_blocking(move || {
+            server::serve(
+                lease,
+                identity,
+                serving,
+                Arc::new(OlderManager),
+                &IdleGrace(Duration::from_secs(1)),
+                server::Options::default(),
+            )
+        });
+        host::wait_for_fixture_socket(&state, &running).await;
+
+        let mut client = Client::in_root(&state, tests::identity("acme", root.path()));
+        let listed = client
+            .with_held_capabilities(json!({"targets":[
+                {"targetId":"device:Acme-1","capabilities":{"key":{"state":"unknown"}}},
+                {"targetId":"device:Acme-2","capabilities":{"key":{"state":"unknown"}}}
+            ]}))
+            .await;
+        let operation = uuid::Uuid::from_u128(0xabcdef);
+        let browser = client
+            .call(
+                "browser_status",
+                json!({"operationId":operation.to_string().to_ascii_uppercase()}),
+            )
+            .await;
+        let _ = gate.drain();
+        drop(hold);
+        running.await.unwrap().unwrap();
+
+        assert_eq!(
+            listed["targets"][0]["capabilities"]["key"]["state"],
+            "supported"
+        );
+        assert_eq!(
+            listed["targets"][0]["capabilitiesSource"],
+            "connected_session"
+        );
+        assert_eq!(
+            listed["targets"][1]["capabilities"]["key"]["state"],
+            "unknown"
+        );
+        let browser = browser.unwrap();
+        assert_eq!(browser["operation"]["id"], json!(operation));
+        assert_eq!(browser["operation"]["result"], 42);
     }
 
     #[tokio::test]

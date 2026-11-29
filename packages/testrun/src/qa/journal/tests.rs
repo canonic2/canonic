@@ -124,6 +124,7 @@ async fn killed_owner_leaves_queryable_outcomes_without_restoring_control() {
                 action_id: None,
                 wait_ms: None,
                 include_details: false,
+                history: false,
                 endpoint: Some(directory.join("control.sock")),
                 command_id: Some("route".into()),
             },

@@ -114,6 +114,15 @@ impl Session {
             Self::Chrome(s) => s.pending_operation(),
         }
     }
+    pub(crate) fn operation_page(
+        &self,
+        args: &Value,
+    ) -> crate::error::Result<canonic_mcp_kit::page::Page> {
+        match self {
+            Self::Playwright(s) => s.operation_page(args),
+            Self::Chrome(s) => s.operation_page(args),
+        }
+    }
     pub(crate) fn operation(&self, id: Uuid) -> Option<Operation> {
         match self {
             Self::Playwright(s) => s.operation(id),

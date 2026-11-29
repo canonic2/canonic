@@ -308,7 +308,15 @@ pub(crate) async fn call(name: &str, args: &Value) -> Result<Value> {
         super::definition(name).ok_or_else(|| Error::invalid("Unknown diagnostic operation"))?;
     crate::schema::validate(&definition["inputSchema"], args)?;
     if name == "diagnostics_capabilities" {
-        return Ok(capabilities());
+        if args["includeDetails"] == true {
+            return Ok(capabilities());
+        }
+        return Ok(
+            json!({"version":1,"host":{"os":std::env::consts::OS,"architecture":std::env::consts::ARCH},
+            "sources":super::surface::source_kinds().map(|kind| json!({"kind":kind})).collect::<Vec<_>>(),
+            "nextOperations":["diagnostics_plan","diagnostics_open"],
+            "detailsRequest":{"tool":"diagnostics_capabilities","arguments":{"includeDetails":true}}}),
+        );
     }
     if name == "diagnostics_plan" {
         return super::reproduction::plan(args);
@@ -352,9 +360,32 @@ pub(crate) async fn call(name: &str, args: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn compact_discovery_diagnostics_lists_sources_and_defers_full_contract() {
+        let summary = call("diagnostics_capabilities", &json!({})).await.unwrap();
+        assert!(summary.to_string().len() < 2048);
+        assert!(summary.get("browser").is_none());
+        assert!(
+            summary["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["kind"] == "browser_operation")
+        );
+        let details = call(
+            "diagnostics_capabilities",
+            &summary["detailsRequest"]["arguments"],
+        )
+        .await
+        .unwrap();
+        assert!(details["browser"].is_object());
+        assert!(details["verification"]["cells"].is_array());
+    }
+    #[tokio::test]
     async fn diagnostic_access_discovery_preserves_unknown_source_readiness_and_refuses_unregistered_preparation()
      {
-        let result = call("diagnostics_capabilities", &json!({})).await.unwrap();
+        let result = call("diagnostics_capabilities", &json!({"includeDetails":true}))
+            .await
+            .unwrap();
         assert_eq!(result["sources"][0]["availability"], "unknown");
         assert_eq!(result["disabled"]["collectorProcessesStarted"], 0);
         for operation in result["operations"].as_array().unwrap() {

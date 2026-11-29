@@ -4,8 +4,9 @@ use crate::{
     managed::storage,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::path::Path;
+use uuid::Uuid;
 
 const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -74,7 +75,16 @@ pub(super) fn read(path: &Path) -> Result<Vec<Value>> {
 }
 
 pub(super) fn compact(row: &mut Value, limit: usize) {
-    if let Some(browser) = row["browser"].as_object_mut() {
+    if let Some(browser) = row.get_mut("browser").and_then(Value::as_object_mut) {
+        if browser
+            .get("detailsOmitted")
+            .is_some_and(|omitted| omitted == true)
+        {
+            if let Some(operations) = browser.get_mut("operations").and_then(Value::as_array_mut) {
+                operations.truncate(limit);
+            }
+            return;
+        }
         browser.retain(|key, _| {
             matches!(
                 key.as_str(),
@@ -88,6 +98,7 @@ pub(super) fn compact(row: &mut Value, limit: usize) {
                     | "selectedContext"
                     | "selectedPage"
                     | "failure"
+                    | "transportLoss"
                     | "operations"
             )
         });
@@ -96,8 +107,49 @@ pub(super) fn compact(row: &mut Value, limit: usize) {
             // Older snapshots lack submission order. Preserve their order within each group.
             operations.sort_by_key(|operation| operation["settled"] != false);
             operations.truncate(limit);
+            for operation in operations {
+                operation["result"] = Value::Null;
+            }
             browser.insert("operationsTotal".into(), Value::from(count));
         }
         browser.insert("detailsOmitted".into(), Value::Bool(true));
     }
+}
+
+pub(super) fn find_operation<'a>(
+    rows: impl IntoIterator<Item = &'a Value>,
+    target: Option<&str>,
+    id: Uuid,
+) -> Option<(&'a Value, &'a Value)> {
+    rows.into_iter()
+        .filter(|row| target.is_none_or(|target| row["targetId"] == target))
+        .find_map(|row| operation(row, id).map(|operation| (row, operation)))
+}
+
+pub(super) fn operation_id(operation: &Value) -> Option<Uuid> {
+    Uuid::parse_str(operation["id"].as_str()?).ok()
+}
+
+fn operation(row: &Value, id: Uuid) -> Option<&Value> {
+    let preparation = &row["preparationOperation"];
+    if operation_id(preparation) == Some(id) {
+        return Some(preparation);
+    }
+    row["browser"]["operations"]
+        .as_array()?
+        .iter()
+        .find(|operation| operation_id(operation) == Some(id))
+}
+
+pub(super) fn selection(browser: &Value) -> Value {
+    if browser.is_null() {
+        return Value::Null;
+    }
+    let mut selection = json!({"connectionId":browser["connectionId"],"phase":browser["phase"],"selectedPage":browser["selectedPage"]});
+    for key in ["failure", "transportLoss"] {
+        if !browser[key].is_null() {
+            selection[key] = browser[key].clone();
+        }
+    }
+    selection
 }

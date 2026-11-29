@@ -353,6 +353,7 @@ impl Caller {
     ) -> Result<Value> {
         let directory = directory.to_path_buf();
         let status = name == "status";
+        let include_pool = status && args["actionId"].is_null() && args["history"] != true;
         let independent = independent_read(name, &args);
         let _admitted = if status {
             None
@@ -433,7 +434,7 @@ impl Caller {
         result
             .map(presentation::clean)
             .map(|mut value| {
-                if status {
+                if include_pool {
                     self.pool_status(&mut value);
                 }
                 value

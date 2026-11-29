@@ -24,6 +24,7 @@ pub(crate) const EXTENSIONS: &[&str] = &[
     "retry",
     "operation",
     "inspect",
+    "held_capabilities",
     "task_end",
 ];
 

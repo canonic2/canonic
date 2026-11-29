@@ -414,6 +414,13 @@ impl Service {
         caller.request_id.clone_from(&request.request_id);
         if !crate::browser::surface::handles(&request.name) {
             caller.target = match take_target(&mut request.args) {
+                Some(target)
+                    if request.name == "status"
+                        && super::super::history::selects_retained_status(&request.args) =>
+                {
+                    crate::applications::validate(&target)?;
+                    Some(self.held_target(&target).unwrap_or(target))
+                }
                 Some(target) => Some(self.inspected_target(&caller, &target)?),
                 None if request.name == "control_status" => Some(self.implicit(&request)?),
                 None => None,

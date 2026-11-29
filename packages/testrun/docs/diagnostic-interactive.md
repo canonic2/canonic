@@ -1,6 +1,6 @@
 # Interactive debugging and instrumented builds
 
-Use `diagnostics capabilities` to inspect `interactiveDebugging` before attaching
+Use `testrun diagnostics capabilities --include-details` to inspect `interactiveDebugging` before attaching
 or changing execution. Chrome JavaScript debugging is available through the
 existing owned browser session. Native LLDB, JDWP and DAP transports, interactive
 Hermes/Dart attachment and native temporary probe insertion are unavailable.

@@ -1,6 +1,6 @@
 # Verify a diagnostic workflow
 
-Use `diagnostics capabilities` before collecting. Its `verification` inventory
+Use `testrun diagnostics capabilities --include-details` before collecting. Its `verification` inventory
 separates shared host fixtures, browser-owned acceptance and unverified native,
 framework and provider cells. A parser or inspector peer passing does not certify
 actual app capture, release builds, native permissions or a device/SDK version.

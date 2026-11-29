@@ -67,7 +67,7 @@ to find it before retrying.
 
 ## Diagnostic evidence is missing or incomplete
 
-Start with `testrun diagnostics capabilities` and check the selected source's
+Use `testrun diagnostics capabilities --include-details` to check the selected source's
 host, tools and target binding. A partial result can contain usable evidence
 and gaps. Compare `phase`, `settled`, and `reason` with the
 [capture result example](debugging.md#read-a-capture-result) before collecting again.

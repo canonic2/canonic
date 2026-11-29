@@ -359,9 +359,14 @@ async fn installed_step_four_socket_close_contracts_checkpoint() {
         for engine in ["chrome", "firefox", "webkit"] {
             let baseline = reference(&fixture, engine, mode).await;
             let cli = fixture
-                .cli(&["browser", "doctor", "--engine", engine])
+                .cli(&["browser", "doctor", "--engine", engine, "--include-details"])
                 .await;
-            let remote = mcp.tool("browser_doctor", json!({"engine":engine})).await;
+            let remote = mcp
+                .tool(
+                    "browser_doctor",
+                    json!({"engine":engine,"includeDetails":true}),
+                )
+                .await;
             assert_eq!(
                 cli["capabilities"], remote["capabilities"],
                 "CLI/MCP discovery must agree"

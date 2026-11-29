@@ -5,7 +5,11 @@ use serde_json::{Value, json};
 #[derive(Subcommand)]
 pub(super) enum DiagnosticCommand {
     /// Inspect effects, scope, costs and dependencies without starting anything.
-    Capabilities,
+    Capabilities {
+        /// Include source contracts, effects, verification and bundled probes.
+        #[arg(long)]
+        include_details: bool,
+    },
     /// Plan a bounded reproduction; JSON options never dispatch actions.
     Plan {
         preset: String,
@@ -128,7 +132,10 @@ pub(super) async fn run(command: DiagnosticCommand, machine: bool) -> Result<()>
 
 fn command_arguments(command: DiagnosticCommand) -> Result<(&'static str, Value)> {
     Ok(match command {
-        DiagnosticCommand::Capabilities => ("diagnostics_capabilities", json!({})),
+        DiagnosticCommand::Capabilities { include_details } => (
+            "diagnostics_capabilities",
+            json!({"includeDetails":include_details}),
+        ),
         DiagnosticCommand::Plan {
             preset,
             platform,

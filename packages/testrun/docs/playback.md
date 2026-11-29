@@ -147,9 +147,11 @@ player a longer `observeForMs`.
 
 Admitted mutations return an `actionId`. Inspect an interrupted call with
 `status({actionId: "media-REFERENCE"})` on either platform, or CLI
-`testrun status --action-id media-REFERENCE`. Normal status includes
-`lastMediaOperation`. A session `id` from a stopped/restarted Android helper is
-stale; read state again before choosing a session.
+`testrun status --action-id media-REFERENCE`. Normal status includes a
+`lastMediaOperation` summary with the `actionId`, state and, on failure, a
+top-level `code`. Read the full receipt by `actionId` for the nested `error`
+or the operation result. A session `id` from a restarted Android helper is
+stale. Read state again before choosing a session.
 
 Testrun does not automatically repeat a dispatched media command. If an outcome
 or iOS release is uncertain, inspect status and current evidence. Disconnect and

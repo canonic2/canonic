@@ -23,6 +23,16 @@ fn definitions() -> &'static Vec<Value> {
     static DEFINITIONS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     DEFINITIONS.get_or_init(build)
 }
+pub(super) fn source_kinds() -> impl Iterator<Item = &'static str> {
+    definitions()
+        .iter()
+        .find(|tool| tool["name"] == "diagnostics_start")
+        .expect("Diagnostic source schema")["inputSchema"]["properties"]["source"]["oneOf"]
+        .as_array()
+        .expect("Diagnostic source variants")
+        .iter()
+        .filter_map(|source| source["properties"]["kind"]["const"].as_str())
+}
 pub(crate) fn tools() -> Vec<Value> {
     definitions()
         .iter()
@@ -169,7 +179,7 @@ fn build() -> Vec<Value> {
         ("diagnostics_analysis_cancel","Cancel an owned parser and preserve raw evidence; inspect analysis status until settled",analysis.clone(),false),
         ("diagnostics_query","Read bounded private native or composed evidence and witnessed reports from explicitly selected retained analyses",object(json!({"investigationId":reference,"analysisId":reference,"kind":{"enum":["event","failure","metric","stack","thread","allocation","retention","span","frame","action","marker","process","screenshot","video","audio"]},"clockDomain":label,"from":{"type":"number"},"to":{"type":"number"},"correlationId":label,"offset":{"type":"integer","minimum":0,"maximum":20000},"limit":{"type":"integer","minimum":1,"maximum":200}}),&["investigationId","analysisId"]),true),
         ("diagnostics_compare","Compare compatible retained observations or explain unknown/mismatched identities, clocks and measurement definitions",object(json!({"investigationId":reference,"analysisId":reference,"otherInvestigationId":reference,"otherAnalysisId":reference}),&["investigationId","analysisId","otherInvestigationId","otherAnalysisId"]),true),
-        ("diagnostics_capabilities","Inspect registered diagnostic effects, scope, cost and bundled dependencies without reading projects, spawning helpers or downloading",object(json!({}),&[]),true),
+        ("diagnostics_capabilities","List registered diagnostic sources and planning tools. Use includeDetails for effects, costs, engine capabilities and bundled templates.",object(json!({"includeDetails":{"type":"boolean","default":false}}),&[]),true),
         ("diagnostics_plan","Plan bounded reproduction collectors and existing fault-control owners without executing actions or probing readiness",object(json!({"preset":{"enum":["crash","hang","memory_growth","slow_interaction","startup","network","background_media","soak"]},"platform":{"enum":["android","ios","browser","import"]},"targetId":label,"appId":label,"userId":{"type":"integer","minimum":0,"maximum":99999},"durationMs":{"type":"integer","minimum":1000,"maximum":300000,"default":30000},"intervalMs":{"type":"integer","minimum":500,"maximum":60000,"default":1000},"fault":{"enum":["none","offline","delay","response","lifecycle","permission","pressure"],"default":"none"}}),&["preset","platform"]),true),
         ("diagnostics_prepare","Verify the bundled parser through a bounded same-executable round trip without installing dependencies or changing app/device state",object(json!({"component":label,"version":label}),&["component"]),false),
         ("diagnostics_project","Read a bounded numeric projection that omits free text and unselected app scope; numeric/timing data can remain sensitive",projection,true),

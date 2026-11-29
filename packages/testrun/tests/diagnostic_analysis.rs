@@ -26,7 +26,7 @@ fn worker(format: &str, raw: &[u8]) -> Value {
 async fn diagnostic_observability_public_trace_correction_survives_export_deletion() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["observability"]["queryView"], "observability");
     assert!(!f.0.path().join("state/owner.log").exists());
     let opened = f
@@ -94,7 +94,7 @@ async fn diagnostic_observability_public_trace_correction_survives_export_deleti
 async fn diagnostic_services_public_runtime_failure_correction_survives_source_deletion() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["services"]["registration"], "implemented_bounded");
     assert!(!f.0.path().join("state/owner.log").exists());
     let opened = f
@@ -319,7 +319,7 @@ async fn diagnostic_services_public_host_snapshot_borrows_only_selected_child_an
 async fn diagnostic_frameworks_public_composition_retains_failed_corrected_and_native_witnesses() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["frameworks"]["registration"], "implemented_bounded");
     assert!(!f.0.path().join("state/owner.log").exists());
     let opened = f
@@ -391,7 +391,7 @@ async fn diagnostic_frameworks_public_composition_retains_failed_corrected_and_n
 async fn diagnostic_testing_public_failed_corrected_and_runner_outcomes_keep_evidence_witnesses() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["testing"]["registration"], "implemented_bounded");
     assert!(!f.0.path().join("state/owner.log").exists());
     let opened = f
@@ -604,7 +604,7 @@ async fn verify_reproduction_marker(f: &InvestigationFixture, id: &str) {
 async fn diagnostic_runtime_checks_public_import_analysis_and_private_failure_query() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(
         caps["interactiveDebugging"]["registration"],
         "implemented_bounded"
@@ -668,7 +668,7 @@ async fn diagnostic_runtime_checks_public_import_analysis_and_private_failure_qu
 async fn diagnostic_scenario_context_public_media_energy_restore_and_replay() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["scenarioContext"]["registration"], "implemented");
     assert!(!f.0.path().join("state/owner.log").exists());
     let raw = json!({"schemaVersion":1,"targetId":"android:Acme","appId":"com.example.acme","processGeneration":"boot:42:birth","hardware":"physical","coverage":"fixture markers","clocks":[{"id":"app","unit":"milliseconds"}],"records":[
@@ -759,7 +759,7 @@ async fn diagnostic_scenario_context_public_media_energy_restore_and_replay() {
 async fn diagnostic_network_data_public_queries_indexes_and_source_deletion_replay() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["networkData"]["registration"], "implemented");
     assert!(!f.0.path().join("state/owner.log").exists());
     let opened = f
@@ -848,7 +848,7 @@ async fn diagnostic_network_data_public_queries_indexes_and_source_deletion_repl
 async fn diagnostic_performance_public_milestones_frames_and_replay() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["performance"]["registration"], "implemented");
     assert!(!f.0.path().join("state/owner.log").exists());
     let raw = json!({"schemaVersion":1,"runtime":"android","buildMode":"profile","instrumentation":"Acme app markers","clocks":[{"id":"app","unit":"milliseconds"}],"records":[
@@ -925,7 +925,7 @@ async fn diagnostic_performance_public_milestones_frames_and_replay() {
 async fn diagnostic_memory_public_hprof_queries_series_probe_validation_and_replay() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["memory"]["registration"], "implemented");
     assert!(!f.0.path().join("state/owner.log").exists());
     let raw = minimal_hprof();
@@ -1397,7 +1397,7 @@ fn diagnostic_dart_real_worker_keeps_cpu_frames_retention_network_and_size_seman
 async fn diagnostic_dart_public_import_query_snapshot_comparison_and_templates_are_retained() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(
         caps["dartProbe"]["source"],
         include_str!("../probes/dart.dart")
@@ -1634,7 +1634,7 @@ fn diagnostic_react_native_worker_keeps_hermes_react_and_native_boundary_evidenc
 async fn diagnostic_react_native_capabilities_ship_the_optional_probe_without_installation_or_owner_start()
  {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(
         caps["reactNativeProbe"]["source"],
         include_str!("../probes/react-native.js")
@@ -2957,7 +2957,7 @@ async fn generate_node_corpus(node: std::ffi::OsString, corpus: &std::path::Path
 async fn diagnostic_reports_public_cli_mcp_compose_witnesses_and_keep_exports_after_removal() {
     let f = InvestigationFixture(tempfile::tempdir().unwrap());
     std::fs::hard_link(env!("CARGO_BIN_EXE_testrun"), f.0.path().join("testrun")).unwrap();
-    let caps = f.call(&["diagnostics", "capabilities"]).await;
+    let caps = f.capabilities().await;
     assert_eq!(caps["workflows"]["limits"]["selectedAnalyses"], 4);
     assert!(!f.0.path().join("state/owner.log").exists());
     let opened = f
@@ -3233,6 +3233,10 @@ impl InvestigationFixture {
             String::from_utf8_lossy(&output.stderr)
         );
         serde_json::from_slice(&output.stdout).unwrap()
+    }
+    async fn capabilities(&self) -> Value {
+        self.call(&["diagnostics", "capabilities", "--include-details"])
+            .await
     }
     async fn settled(&self, investigation: &str, analysis: Option<&str>) -> Value {
         let mut last = Value::Null;
@@ -3644,7 +3648,7 @@ async fn diagnostic_analysis_public_cli_runs_isolated_parser_and_reads_index_off
 #[tokio::test]
 async fn diagnostic_access_discovery_preparation_and_exports_preserve_boundaries() {
     let fixture = InvestigationFixture(tempfile::tempdir().unwrap());
-    let caps = fixture.call(&["diagnostics", "capabilities"]).await;
+    let caps = fixture.capabilities().await;
     assert_eq!(caps["dependencies"][0]["availability"], "bundled_unprobed");
     assert!(!fixture.0.path().join("state").exists());
     let prepared = fixture

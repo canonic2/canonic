@@ -9,7 +9,7 @@ For resource measurements without crash-log collection, use the separate
 [`android_state` source](diagnostic-android-state.md).
 
 ```sh
-testrun diagnostics capabilities
+testrun diagnostics capabilities --include-details
 testrun diagnostics open --submission-id acme-crash --question "Why did Acme disappear?" --binding '{"targetId":"android:SELECTED-SERIAL","appId":"com.example.acme"}'
 testrun diagnostics start diag-RETURNED_REFERENCE --submission-id android-window --source '{"kind":"android","targetId":"android:SELECTED-SERIAL","appId":"com.example.acme","userId":0,"mode":"snapshot"}'
 testrun diagnostics status diag-RETURNED_REFERENCE

@@ -36,11 +36,18 @@ missing or stale. Unsupported requests are refused before input is sent. See the
 [CLI guide](cli.md) for target selection and shared command behavior, and the
 [browser guide](browser.md) for engine-specific support.
 
+For a mobile action, use `status` with its `actionId` for the full outcome.
+Use `status` with `targetId` and `history: true` to page through retained action
+summaries. Use the same `targetId` and a returned `actionId` to read the full
+outcome after disconnecting. The default status reply shows current device state
+and the latest operation summaries.
+
 For a browser operation, keep the returned `operationId` from `browser_send`,
 or `actionId` from a shared browser action. Poll `browser_status` with that
 `operationId`, or shared `status` with that `actionId`, until the operation
-settles. For a full browser snapshot with resources, call `browser_status` with
-the browser's `targetId` and `includeDetails: true`. See
+settles. Use `targetId` and `history: true` to page through retained operation
+summaries. Use `targetId` and `includeDetails: true` for a browser snapshot with
+resources. See
 [browser status and cleanup](browser.md#mcp-and-cleanup) for the result fields.
 
 ## Bundled documentation

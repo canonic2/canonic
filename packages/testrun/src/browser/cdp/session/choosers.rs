@@ -109,7 +109,7 @@ impl Worker {
             let function="function(payloads){const injected=globalThis[Symbol.for('canonic.testrun.selector.v3')];if(this.webkitdirectory&&payloads.length)return {error:'DIRECTORY_INPUT_REQUIRED'};const result=injected.setInputFiles(this,payloads);return result?{error:'FILE_ATTACH_FAILED'}:{attached:true};}";
             let mut params = json!({"objectId":object["object"]["objectId"],"functionDeclaration":function,"arguments":[{}],"returnByValue":true,"awaitPromise":true});
             params["arguments"][0]["value"] = Value::Array(payloads);
-            let result=self.responsive_call_raw(Some(&session),"Runtime.callFunctionOn",params,Lane::Ordinary,deadline,true).await?.map_err(protocol_error)?;
+            let result=self.responsive_call_raw(Some(&session),"Runtime.callFunctionOn",params,Lane::Ordinary,deadline,CallOptions::FixturePayload).await?.map_err(protocol_error)?;
             if result.get("exceptionDetails").is_some(){return Err(page::execution_error(&result));}
             page::query_result(result["result"]["value"].clone())?;
             Ok(json!({"chooser":reference,"fixtures":summaries,"attached":true,"serverUploadVerified":false}))

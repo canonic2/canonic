@@ -1,7 +1,7 @@
 # Remote observability and deployed incidents
 
 Use the existing investigation, collector, analysis and query tools for remote
-logs, metrics, traces and field reports. Start with `diagnostics capabilities`:
+logs, metrics, traces and field reports. Read `testrun diagnostics capabilities --include-details`.
 `observability` describes supported exports and `observability_http` describes
 configured live readers. Discovery reads no provider files or credentials.
 

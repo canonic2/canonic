@@ -62,7 +62,7 @@ envelopes, cancellation and replies while a mutation is running, and startup
 fixtures exercise docs with absent host tools and unusable runtime storage.
 
 The optional RN app probe lives in `probes/react-native.js`; its exact CommonJS
-template is embedded in `diagnostics_capabilities.reactNativeProbe.source` and
+template is included at `reactNativeProbe.source` in detailed `diagnostics_capabilities` replies and
 included in the build identity. `node --test tools/react-native-probe.test.mjs`
 verifies the helper without React or a device. The `diagnostic_react_native`
 filter runs owned inspector/transport/settlement fixtures; use

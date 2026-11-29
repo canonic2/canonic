@@ -306,7 +306,12 @@ async fn installed_step_four_service_worker_defaults_checkpoint() {
             )
             .await;
             let site = DefaultsSite::start().await;
-            let doctor = mcp.tool("browser_doctor", json!({"engine":engine})).await;
+            let doctor = mcp
+                .tool(
+                    "browser_doctor",
+                    json!({"engine":engine,"includeDetails":true}),
+                )
+                .await;
             assert_eq!(
                 doctor["capabilities"]["routing"]["serviceWorkers"],
                 engine == "chrome"

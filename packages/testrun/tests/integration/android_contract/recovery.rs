@@ -61,7 +61,11 @@ async fn owner_death_after_input_dispatch_preserves_unknown_outcome_without_repl
         super::host_lifecycle::selected(&mcp).1["epoch"],
         original["epoch"]
     );
-    let history = status["data"]["lastAction"].clone();
+    let summary = &status["data"]["lastAction"];
+    assert!(summary.get("steps").is_none());
+    let archived = mcp.archived_action(summary).await;
+    assert_eq!(archived["actionId"], summary["actionId"]);
+    assert_eq!(archived["status"], "outcome_unknown");
     mcp.send(request.clone()).await;
     let repeated = reply(&mut mcp, "Acme-interrupted").await;
     assert_eq!(repeated["code"], "BATCH_OUTCOME_UNKNOWN", "{repeated}");
@@ -73,7 +77,7 @@ async fn owner_death_after_input_dispatch_preserves_unknown_outcome_without_repl
         "COMMAND_ID_CONFLICT"
     );
     let observed = mcp.tool("observe", json!({})).await;
-    assert_eq!(observed["data"]["lastAction"], history, "{observed}");
+    assert_eq!(observed["data"]["lastAction"], archived, "{observed}");
     assert_eq!(mcp.commands(), ["'input' 'tap' '50' '100'"]);
     assert_eq!(foreign.target_status().await["data"]["state"], "ready");
     assert_eq!(

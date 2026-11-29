@@ -440,7 +440,12 @@ async fn installed_step_four_service_worker_routes_checkpoint() {
         for engine in ["chrome", "firefox", "webkit"] {
             let baseline = reference(&fixture, engine, mode).await;
             let site = WorkerSite::start().await;
-            let doctor = mcp.tool("browser_doctor", json!({"engine":engine})).await;
+            let doctor = mcp
+                .tool(
+                    "browser_doctor",
+                    json!({"engine":engine,"includeDetails":true}),
+                )
+                .await;
             assert_eq!(
                 doctor["capabilities"]["routing"]["serviceWorkers"],
                 engine == "chrome"

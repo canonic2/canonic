@@ -23,7 +23,7 @@ Host architecture/version and available tool versions are retained as observatio
 ## Collect a selected target
 
 ```sh
-testrun diagnostics capabilities
+testrun diagnostics capabilities --include-details
 testrun diagnostics open --submission-id acme-ios --question "Why did Acme disappear?" --binding '{"targetId":"device:SELECTED-UDID","appId":"com.example.acme","actionIds":["action:EXISTING_REFERENCE"]}'
 testrun diagnostics start diag-RETURNED_REFERENCE --submission-id phone-sample --source '{"kind":"ios","targetId":"device:SELECTED-UDID","appId":"com.example.acme","transport":"usb","logSeconds":3}'
 testrun diagnostics status diag-RETURNED_REFERENCE

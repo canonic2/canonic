@@ -454,10 +454,10 @@ pub(crate) fn extend(tools: &mut Vec<Value>) {
         (
             "status",
             object(
-                json!({"targetId":target,"actionId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false},"limit":crate::pagination::properties(super::runtime::STATUS_OPERATION_LIMITS)["limit"]}),
+                json!({"targetId":target,"actionId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false}}),
                 &["targetId"],
             ),
-            "Inspect device or compact browser state. For a browser, use includeDetails for resources or actionId for one full result.",
+            "Inspect device or compact browser state. For a browser, use actionId for one full result, history to page retained operations, or includeDetails for resources.",
         ),
     ];
     for (name, mut browser, description) in variants {

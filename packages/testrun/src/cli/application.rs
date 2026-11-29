@@ -66,11 +66,10 @@ async fn execute_owned(server: &mut Server, input: &Mobile) -> Result<Value> {
                 args["kind"] = json!(kind);
             }
             let listed = server.call("target_list", args).await?;
-            let value = server.managed.with_held_capabilities(listed).await;
             return Ok(if *compact {
-                compact_targets(value)
+                compact_targets(listed)
             } else {
-                value
+                server.managed.with_held_capabilities(listed).await
             });
         }
         Action::Doctor => "doctor",
@@ -401,7 +400,7 @@ fn operation_name(action: &Action) -> &'static str {
         Action::Recording(RecordingCommand::Start { .. }) => "Start recording",
         Action::Recording(RecordingCommand::Status { .. }) => "Recording",
         Action::Recording(RecordingCommand::Stop { .. }) => "Stop recording",
-        Action::Browser(BrowserCommand::List(_)) => "Browsers",
+        Action::Browser(BrowserCommand::List { .. }) => "Browsers",
         Action::Browser(BrowserCommand::Doctor { .. }) => "Browser readiness",
         Action::Browser(BrowserCommand::Connect { .. }) => "Prepare and connect browser",
         Action::Browser(BrowserCommand::FixtureRegister { .. }) => "Register browser fixture",

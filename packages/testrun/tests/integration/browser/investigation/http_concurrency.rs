@@ -347,7 +347,7 @@ async fn installed_step_four_http_concurrency_checkpoint() {
             let ready = fixture.ready_target(target).await;
             let context = &ready["browser"]["selectedContext"];
             let result=std::panic::AssertUnwindSafe(async {
-                let doctor=mcp.tool("browser_doctor",json!({"engine":engine})).await;
+                let doctor=mcp.tool("browser_doctor",json!({"engine":engine,"includeDetails":true})).await;
                 assert_eq!(doctor["capabilities"]["httpContexts"]["requestOwnership"]["sameContextConcurrency"],true);
                 let mut reports=json!({});
                 for associated in [false,true] {

@@ -240,6 +240,7 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             action_id,
             wait_ms,
             include_details,
+            history,
             endpoint: None,
             command_id: None,
         } => {
@@ -252,6 +253,9 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             }
             if *include_details {
                 args["includeDetails"] = json!(true);
+            }
+            if *history {
+                args["history"] = json!(true);
             }
             ("status", args)
         }

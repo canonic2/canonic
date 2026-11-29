@@ -87,7 +87,7 @@ async fn fixture_reply(
         }
         Some("status") => {
             let uncertain = session.join("unhealthy").exists();
-            json!({"state":"ready","inputHealth":{"uncertain":uncertain,"videoFresh":true}})
+            json!({"state":"ready","target":{"capabilities":{"key":{"state":"supported"}}},"inputHealth":{"uncertain":uncertain,"videoFresh":true}})
         }
         Some("observe") => {
             let mut observation = image.clone();

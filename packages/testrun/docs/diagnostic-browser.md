@@ -1,6 +1,6 @@
 # Browser evidence in investigations
 
-Use `testrun diagnostics capabilities` to discover browser investigation routes
+Use `testrun diagnostics capabilities --include-details` to read browser investigation routes
 alongside mobile and imported evidence. Its `browser.engines` entries reuse the
 Chrome, Firefox and WebKit contracts. Host support is separate from dependency
 and selected-session readiness; use `browser_doctor` for a readiness check.

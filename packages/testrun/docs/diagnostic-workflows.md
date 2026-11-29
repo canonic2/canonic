@@ -1,9 +1,10 @@
 # Choose an investigation by symptom
 
 Start with `testrun diagnostics capabilities` (MCP `diagnostics_capabilities`).
-Its `workflows` groups supported operations by outcome; `sources` declares actual
-prerequisites, scope, effects and limits. Static registration is not target
-readiness. Collection never grants additional access or silently changes tools.
+It lists the registered sources. Add `--include-details` (MCP
+`includeDetails: true`) for source prerequisites, scope, effects, limits and
+workflow guidance. Check the selected target against those prerequisites
+before collecting.
 Use `docs_search` with your symptom, then `docs_read` on the returned guide path.
 These guides ship inside Testrun; no project-specific skill is required.
 

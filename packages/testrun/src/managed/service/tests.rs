@@ -13,6 +13,186 @@ struct Fixture {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn compact_status_and_target_capabilities_ignore_aged_device_history() {
+    use crate::managed::{Connection, Receipt, hash};
+
+    let fixture = Fixture::new();
+    let agent = fixture.agent("compact-status");
+    let target = format!("simulator:{}", uuid::Uuid::new_v4());
+    let target_args = json!({"targetId":target});
+    fixture
+        .mcp(&agent, "connect", target_args.clone())
+        .await
+        .unwrap();
+    let latest = "acme-latest-action";
+    fixture
+        .request(&agent, "mcp", "act", on(&target, tap()), latest)
+        .await
+        .unwrap();
+    let before = fixture
+        .mcp(&agent, "status", target_args.clone())
+        .await
+        .unwrap();
+    assert_eq!(before["lastAction"]["actionId"], latest);
+    assert!(before["lastAction"].get("steps").is_none());
+
+    let directory = fixture.target_directory(&target);
+    let connection: Connection = storage::read(&directory.join("selected.json"))
+        .unwrap()
+        .unwrap();
+    let archive = crate::qa::journal::Archive::at(&connection.directory.join("s"));
+    let receipts = directory.join("receipts");
+    let evidence = "x".repeat(32 * 1024);
+    for index in 0..40 {
+        let command = format!("acme-retained-{index}");
+        archive
+            .record(
+                &command,
+                &json!({"status":"completed","steps":[{"result":evidence}]}),
+            )
+            .unwrap();
+        storage::write(
+            &receipts.join(format!("{}.json", hash(&command))),
+            &Receipt {
+                connection: connection.clone(),
+                command,
+                created: index * 1_000_000,
+                signature: "fixture".into(),
+            },
+        )
+        .unwrap();
+    }
+    let after = fixture
+        .mcp(&agent, "status", target_args.clone())
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    assert!(after.get("history").is_none());
+    let exact = fixture
+        .mcp(
+            &agent,
+            "status",
+            json!({"targetId":target,"actionId":"acme-retained-1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(exact["action"]["steps"][0]["result"], evidence);
+    assert!(exact.get("manager").is_none());
+
+    assert_device_history_pages(&fixture, &agent, &target).await;
+
+    std::fs::write(receipts.join(format!("{}.json", hash("acme-broken"))), b"{").unwrap();
+    let caps = fixture
+        .service
+        .control(
+            "held_capabilities",
+            &json!({"targetIds":[target,"simulator:other"]}),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        caps["targets"],
+        json!([{"targetId":target,"capabilities":{"key":{"state":"supported"}}}])
+    );
+    fixture
+        .mcp(&agent, "disconnect", target_args)
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+async fn assert_device_history_pages(fixture: &Fixture, agent: &Identity, target: &str) {
+    let first = fixture
+        .mcp(
+            agent,
+            "status",
+            json!({"targetId":target,"history":true,"limit":1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["history"].as_array().unwrap().len(), 1);
+    let error = fixture
+        .mcp(
+            agent,
+            "status",
+            json!({"targetId":"simulator:other","history":true,"cursor":first["nextCursor"]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_cursor");
+    let next = fixture
+        .mcp(
+            agent,
+            "status",
+            json!({"targetId":target,"history":true,"cursor":first["nextCursor"]}),
+        )
+        .await
+        .unwrap();
+    let remaining = next["history"].as_array().unwrap();
+    assert_eq!(remaining.len(), 40);
+    assert!(remaining.iter().all(
+        |row| row.get("steps").is_none() && row["actionId"] != first["history"][0]["actionId"]
+    ));
+    for row in remaining.iter().chain(first["history"].as_array().unwrap()) {
+        if let Some(index) = row["actionId"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("acme-retained-"))
+        {
+            assert_eq!(row["createdAtMs"], index.parse::<u64>().unwrap());
+        }
+    }
+    assert!(next["nextCursor"].is_null());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn targeted_status_reads_retained_receipts_after_disconnect_live_and_offline() {
+    let fixture = Fixture::new();
+    let agent = fixture.agent("retained-receipts");
+    let target = target();
+    let target_args = json!({"targetId":target});
+    fixture
+        .mcp(&agent, "connect", target_args.clone())
+        .await
+        .unwrap();
+    let id = "acme-retained-action";
+    fixture
+        .request(&agent, "mcp", "act", on(&target, tap()), id)
+        .await
+        .unwrap();
+    let exact = json!({"targetId":target,"actionId":id});
+    let expected = fixture.mcp(&agent, "status", exact.clone()).await.unwrap();
+    assert_eq!(expected["action"]["status"], "completed");
+    fixture
+        .mcp(&agent, "disconnect", target_args)
+        .await
+        .unwrap();
+    assert!(!fixture.pooled(&target));
+
+    // The fixture can dispatch to the service directly. A client against the
+    // same private store has no manager socket and reads the durable records.
+    let mut offline = crate::managed::remote::Client::in_root(&fixture.service.root, agent.clone());
+    let history = json!({"targetId":target,"history":true});
+    for reply in [
+        fixture.mcp(&agent, "status", history.clone()).await,
+        offline.call("status", history).await,
+    ] {
+        let page = reply.unwrap();
+        assert_eq!(page["history"].as_array().unwrap().len(), 1);
+        assert_eq!(page["history"][0]["actionId"], id);
+        assert!(page["history"][0].get("steps").is_none());
+    }
+    for reply in [
+        fixture.mcp(&agent, "status", exact.clone()).await,
+        offline.call("status", exact).await,
+    ] {
+        assert_eq!(reply.unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn project_workflow_routes_retained_tasks_logs_and_replay_without_device_claims() {
     let fixture = Fixture::new();
     let agent = fixture.agent("project-agent");
@@ -854,7 +1034,7 @@ async fn assert_compact_browser_status(
 #[tokio::test]
 async fn browser_status_returns_one_result_even_when_history_exceeds_the_reply_limit() {
     use crate::browser::{
-        contract::{Engine, LaunchOptions, Mode},
+        contract::{Engine, LaunchOptions, Mode, Reference},
         lifecycle::{Outcome, Phase, State},
     };
     use canonic_process_kit::frame::encode_json;
@@ -878,6 +1058,11 @@ async fn browser_status_returns_one_result_even_when_history_exceeds_the_reply_l
         },
     );
     state.phase = Phase::Ready;
+    state.selected_page = Some(Reference {
+        connection_id: state.connection,
+        id: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+    });
     let budget = super::super::wire::MAX_REPLY_FRAME;
     let events: Vec<_> = (1..=100)
         .map(|sequence| json!({"kind":"console","sequence":sequence,"data":{"text":"x".repeat(2048)}}))
@@ -922,6 +1107,14 @@ async fn browser_status_returns_one_result_even_when_history_exceeds_the_reply_l
         full_pages + 3,
     )
     .await;
+    assert_browser_history_pages(
+        &fixture,
+        &agent,
+        &target,
+        [pending, next_pending, latest],
+        full_pages + 3,
+    )
+    .await;
     assert_browser_status_replies(
         &fixture,
         &agent,
@@ -932,6 +1125,58 @@ async fn browser_status_returns_one_result_even_when_history_exceeds_the_reply_l
         full_pages + 3,
     )
     .await;
+}
+
+async fn assert_browser_history_pages(
+    fixture: &Fixture,
+    agent: &Identity,
+    target: &str,
+    [pending, next_pending, latest]: [uuid::Uuid; 3],
+    total: usize,
+) {
+    let first = fixture
+        .mcp(
+            agent,
+            "browser_status",
+            json!({"targetId":target,"history":true,"limit":1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["operations"].as_array().unwrap().len(), 1);
+    assert_eq!(first["operations"][0]["id"], json!(next_pending));
+    assert!(first.get("browser").is_none());
+    let continuation = json!({"targetId":target,"history":true,"cursor":first["nextCursor"]});
+    let (name, args) = crate::browser::api::translate("status", continuation.clone()).unwrap();
+    let rest = fixture.mcp(agent, &name, args).await.unwrap();
+    let operations = rest["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), total - 1);
+    assert_eq!(operations.last().unwrap()["id"], json!(pending));
+    assert!(operations.iter().all(|row| row["result"].is_null()));
+    assert!(rest["nextCursor"].is_null());
+    assert_eq!(
+        fixture
+            .mcp(
+                agent,
+                "browser_status",
+                json!({"targetId":target,"history":true,"cursor":"bad"})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_cursor"
+    );
+    assert_eq!(
+        fixture
+            .mcp(
+                agent,
+                "browser_status",
+                json!({"targetId":target,"history":true,"operationId":latest})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "INVALID_ARGUMENT"
+    );
 }
 
 async fn assert_browser_status_replies(
@@ -957,7 +1202,8 @@ async fn assert_browser_status_replies(
             json!({"targetId":target,"includeDetails":true}),
             Value::Null,
         ),
-        (poll.as_str(), poll_args, latest_page),
+        (poll.as_str(), poll_args, latest_page.clone()),
+        ("browser_status", json!({"operationId":latest}), latest_page),
     ] {
         let data = fixture.mcp(agent, name, args).await.unwrap();
         assert_eq!(data["targetId"], target);
@@ -971,7 +1217,10 @@ async fn assert_browser_status_replies(
                     && summary["settled"] == true
             }));
         } else {
-            assert!(data.get("browser").is_none());
+            let browser = &data["browser"];
+            assert_eq!(browser["phase"], "ready");
+            assert!(browser["selectedPage"]["id"].is_string());
+            assert_eq!(browser.as_object().unwrap().len(), 3);
             assert_eq!(data["operation"]["id"], json!(latest));
             assert!(data.to_string().len() < 1024);
         }
@@ -1019,6 +1268,11 @@ async fn abandoned_disconnect_retires_a_lost_browser_and_its_fixture() {
         .unwrap();
     assert_eq!(status["browser"]["phase"], "lost");
     assert_eq!(status["nextAction"], "browser_disconnect");
+    let active = fixture
+        .mcp(&agent, "browser_status", json!({"activeOnly":true}))
+        .await
+        .unwrap();
+    assert_eq!(active["browsers"], json!([]));
     assert_eq!(
         status["browser"]["transfers"]["fixtures"]
             .as_array()
@@ -1089,6 +1343,14 @@ async fn failed_browser_close_retries_automatically_and_shares_the_receipt() {
         .unwrap_err();
     assert_eq!(failure.code, "CLEANUP_PENDING");
     assert!(failure.retryable);
+    let details = failure.details.unwrap();
+    assert_eq!(details["unfinishedStage"], "download_directory");
+    assert!(
+        details["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("write access")
+    );
     assert_eq!(
         fixture.service.pending_release(&target).unwrap().attempts,
         1
@@ -1100,6 +1362,11 @@ async fn failed_browser_close_retries_automatically_and_shares_the_receipt() {
     assert_eq!(status["browser"]["phase"], "cleanup_pending");
     assert_eq!(status["closing"], true);
     assert!(fixture.pooled(&target));
+    let active = fixture
+        .mcp(&agent, "browser_status", json!({"activeOnly":true}))
+        .await
+        .unwrap();
+    assert_eq!(active["browsers"], json!([]));
 
     let service = fixture.service.clone();
     let lifetime = tokio::spawn(async move { service.keep_alive().await });

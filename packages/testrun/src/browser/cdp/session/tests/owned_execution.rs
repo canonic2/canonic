@@ -122,11 +122,11 @@ async fn owned_execution_actor_preserves_exact_unknown_owners_but_fences_an_unow
                 }
                 assert!(!state.operations.contains_key(&original));
             }
-            // An older owner cannot excuse a new call with no allocation/group.
+            // An older owner cannot account for an unacknowledged native disposal.
             let id = session
                 .submit(
                     if reuse { original } else { Uuid::new_v4() },
-                    evaluate(page, false),
+                    Request::ContextClose { context },
                     500,
                 )
                 .unwrap();
@@ -135,9 +135,11 @@ async fn owned_execution_actor_preserves_exact_unknown_owners_but_fences_an_unow
                 worker.perform(queued).await;
                 worker
             });
-            command(&mut peer, "Runtime.callFunctionOn").await;
+            command(&mut peer, "Target.disposeBrowserContext").await;
             let worker = task.await.unwrap();
-            assert_eq!(session.operation(id).unwrap().outcome, Outcome::Unknown);
+            let operation = session.operation(id).unwrap();
+            assert_eq!(operation.outcome, Outcome::Unknown);
+            assert_eq!(operation.code.as_deref(), Some("OUTCOME_UNKNOWN"));
             assert_eq!(worker.shared.state.lock().unwrap().phase, Phase::Lost);
             assert_eq!(
                 session

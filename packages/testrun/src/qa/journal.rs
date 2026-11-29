@@ -101,11 +101,15 @@ impl Archive {
         }
         Ok(value)
     }
-    pub(crate) fn status(&self, command: &str) -> Result<Value> {
-        let mut status = recovered(match self.read(command, false) {
+    pub(crate) fn command_status(&self, command: &str) -> Result<Value> {
+        Ok(recovered(match self.read(command, false) {
             Err(error) if error.code == "NOT_FOUND" => self.read(command, true)?,
             result => result?,
-        });
+        }))
+    }
+
+    pub(crate) fn status(&self, command: &str) -> Result<Value> {
+        let mut status = self.command_status(command)?;
         if status.get("steps").is_some() {
             let mut outcomes = Vec::new();
             for index in 0..8 {

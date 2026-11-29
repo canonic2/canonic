@@ -225,7 +225,12 @@ async fn installed_step_four_http_request_fallback_checkpoint() {
             let ready = fixture.ready_target(target).await;
             let browser = &ready["browser"]["selectedContext"];
             let result = std::panic::AssertUnwindSafe(async {
-                let doctor = mcp.tool("browser_doctor", json!({"engine":engine})).await;
+                let doctor = mcp
+                    .tool(
+                        "browser_doctor",
+                        json!({"engine":engine,"includeDetails":true}),
+                    )
+                    .await;
                 let inputs = &doctor["capabilities"]["httpContexts"]["requestInputs"];
                 assert_eq!(inputs["fallbackOverrides"], true, "{doctor}");
                 assert_eq!(inputs["continueOverrides"], true, "{doctor}");

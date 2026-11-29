@@ -193,14 +193,28 @@ fn declare_pages(tools: &mut [Value]) {
             | "app_list"
             | "project_list"
             | "browser_list"
-            | "status"
-            | "browser_status"
             | "ui_find"
             | "build_status"
             | "project_discover"
             | "diagnostics_query"
             | "diagnostics_project" => {
                 crate::pagination::declare(tool, canonic_mcp_kit::page::Limits::STANDARD)
+            }
+            "status" | "browser_status" => {
+                let shared = tool["name"] == "status";
+                crate::pagination::declare(tool, canonic_mcp_kit::page::Limits::STANDARD);
+                let browser_schema = if shared {
+                    &mut tool["inputSchema"]["anyOf"][1]
+                } else {
+                    &mut tool["inputSchema"]
+                };
+                let limit = browser_schema["properties"]["limit"]
+                    .as_object_mut()
+                    .unwrap();
+                limit.remove("default");
+                limit.insert("description".into(), json!(
+                    "Maximum items per browser list or history page (default 50, maximum 100). A compact snapshot of one browser uses a summary limit (default 3, maximum 16)."
+                ));
             }
             "ui_snapshot" | "diagnostics_read" | "build_log" => {
                 crate::pagination::declare(tool, crate::pagination::BYTES)

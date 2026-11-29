@@ -87,7 +87,7 @@ async fn installed_step_four_http_json_string_request_checkpoint() {
             let ready = fixture.ready_target(target).await;
             let initial = &ready["browser"]["selectedContext"];
             let result=std::panic::AssertUnwindSafe(async {
-            let doctor=mcp.tool("browser_doctor",json!({"engine":engine})).await;
+            let doctor=mcp.tool("browser_doctor",json!({"engine":engine,"includeDetails":true})).await;
             let capabilities=&doctor["capabilities"]["httpContexts"]["requestStringBodies"];
             assert_eq!(capabilities["jsonSelection"],"first-caller-content-type-exact-application/json","{doctor}");
             assert_eq!(capabilities["contextDefaultsSelectJson"],false);assert_eq!(capabilities["fullSdkParity"],false);

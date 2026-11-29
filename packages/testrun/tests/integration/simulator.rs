@@ -196,10 +196,10 @@ impl Client {
     /// This client's owner process, from its record.
     #[cfg(feature = "acceptance-ios-simulator")]
     pub(super) fn owner_pid(&self) -> Option<i32> {
-        self.workspace
-            .as_ref()
-            .map_or_else(crate::acceptance_workspace, |workspace| workspace)
-            .owner_pid()
+        self.workspace.as_ref().map_or_else(
+            || crate::acceptance_workspace().owner_pid(),
+            crate::Workspace::owner_pid,
+        )
     }
     /// The manager's pool records in this client's data root.
     #[cfg(any(
@@ -207,10 +207,10 @@ impl Client {
         feature = "acceptance-ios-device"
     ))]
     pub(super) fn pool_directory(&self) -> std::path::PathBuf {
-        self.workspace
-            .as_ref()
-            .map_or_else(crate::acceptance_workspace, |workspace| workspace)
-            .pool_directory()
+        self.workspace.as_ref().map_or_else(
+            || crate::acceptance_workspace().pool_directory(),
+            crate::Workspace::pool_directory,
+        )
     }
     pub(super) async fn call(&mut self, name: &str, arguments: Value) -> Value {
         self.request("tools/call", json!({"name":name,"arguments":arguments}))

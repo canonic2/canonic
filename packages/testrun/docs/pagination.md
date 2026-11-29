@@ -19,7 +19,9 @@ immutable observation. Cursors are temporary and should not be saved.
 
 Targets, apps and connected targets sort by the first 64 identity bytes, then
 the full identity digest as a unique tie-breaker. Projects and build history
-use ascending identity order. Discovery traverses directories in component-digest
+use ascending identity order. Device action history uses receipt digest order.
+Each row includes `createdAtMs`, the receipt creation time in Unix milliseconds.
+Discovery traverses directories in component-digest
 preorder (parents before descendants); explicit path selections use full path
 digest order. These bounded sort keys permit long IDs and paths in a cursor.
 UI matches and shallow snapshot nodes use document order.

@@ -491,20 +491,30 @@ async fn managed_cli_and_mcp_share_retained_control_and_exact_observations() {
     assert_eq!(observation["width"], 441);
     assert_eq!(observation["height"], 960);
     verify_eight_action_results(&mut fixture, &mut caller, &point).await;
-    assert!(!cli(&fixture, &caller, &context, &["status"])["lastAction"].is_null());
+    let status = cli(
+        &fixture,
+        &caller,
+        &context,
+        &["status", "--target", &target],
+    );
+    let summary = &status["lastAction"];
+    assert_eq!(summary["status"], "completed");
+    assert!(summary.get("steps").is_none());
+    let action_id = summary["actionId"].as_str().unwrap();
     assert_eq!(caller.call("status", json!({})).await["ok"], true);
     assert_eq!(caller.call("disconnect", json!({})).await["ok"], true);
     cli(&fixture, &caller, &context, &["disconnect"]);
-    let archived = cli(&fixture, &caller, &context, &["status"]);
-    assert_eq!(archived["lastAction"]["status"], "completed");
-    assert_eq!(archived["lastAction"]["steps"].as_array().unwrap().len(), 8);
-    assert_eq!(
-        archived["lastAction"]["actionOutcomes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        8
+    let archived = cli(
+        &fixture,
+        &caller,
+        &context,
+        &["status", "--target", &target, "--action-id", action_id],
     );
+    let archived = &archived["action"];
+    assert_eq!(archived["actionId"], action_id);
+    assert_eq!(archived["status"], "completed");
+    assert_eq!(archived["steps"].as_array().unwrap().len(), 8);
+    assert_eq!(archived["actionOutcomes"].as_array().unwrap().len(), 8);
     cleanup.armed = false;
     let record = caller.pool_directory();
     assert!(
@@ -622,6 +632,7 @@ async fn connect_reports_input_capabilities_without_input_and_disconnect_release
 }
 
 async fn verify_eight_action_results(fixture: &mut Fixture, caller: &mut Client, point: &Value) {
+    let target = format!("simulator:{}", fixture.uuid);
     for each in [true, false] {
         let actions = vec![json!({"action":"tap","point":point}); 8];
         let reply = caller
@@ -647,8 +658,16 @@ async fn verify_eight_action_results(fixture: &mut Fixture, caller: &mut Client,
         if each {
             assert_eq!(result["observation"], result["steps"][7]["observation"]);
         }
-        let status = caller.call("status", json!({})).await;
-        let retained = &status["data"]["lastAction"];
+        let status = caller.call("status", json!({"targetId":target})).await;
+        let summary = &status["data"]["lastAction"];
+        assert_eq!(summary["status"], "completed");
+        assert!(summary.get("steps").is_none());
+        let action_id = summary["actionId"].as_str().unwrap();
+        let exact = caller
+            .call("status", json!({"targetId":target,"actionId":action_id}))
+            .await;
+        let retained = &exact["data"]["action"];
+        assert_eq!(retained["actionId"], action_id);
         assert_eq!(retained["status"], "completed");
         assert_eq!(retained["steps"], result["steps"]);
         assert_eq!(retained["observation"], result["observation"]);

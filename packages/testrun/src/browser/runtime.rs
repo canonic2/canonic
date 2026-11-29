@@ -294,20 +294,24 @@ impl Owners {
             .map(|entries| entries.keys().copied().collect())
             .unwrap_or_default()
     }
-    /// Run a browser request other than connect on the connection it names:
-    /// `target`, a reference or operation in its arguments, or the only
-    /// connected browser. List status pages the browsers in the requesting pool.
+    /// Page the status of the browsers in the requesting pool.
     fn status_page(&self, id: &str, args: &Value) -> Result<Value> {
         let limit = compact_limit(args, false)?;
+        let active = args["activeOnly"] == true;
         let entries = self.entries.lock().expect("Browser owners");
         let page = crate::pagination::collect(
-            "browser_status",
-            &id,
+            if active {
+                "browser_status.active"
+            } else {
+                "browser_status"
+            },
+            &(id, limit.is_some()),
             args,
             entries
                 .get(id)
                 .into_iter()
                 .flat_map(|entries| entries.iter())
+                .filter(|(_, entry)| !active || entry.active())
                 .map(|(id, entry)| (id.as_bytes().to_vec(), entry)),
             |entry| Ok(entry.status_snapshot(limit)),
             "browser_status with targetId",
@@ -316,6 +320,9 @@ impl Owners {
             json!({"browsers":page.items,"nextCursor":page.next_cursor,"testrunVersion":env!("CARGO_PKG_VERSION")}),
         )
     }
+    /// Run a browser request other than connect on the connection it names:
+    /// `target`, a reference or operation in its arguments, or the only
+    /// connected browser. A status naming nothing lists the requesting pool.
     pub(crate) async fn call(
         &self,
         id: &str,
@@ -324,7 +331,29 @@ impl Owners {
         target: Option<Uuid>,
     ) -> Result<Value> {
         let is_status = name == "browser_status";
-        let waiting = is_status && args["waitMs"].as_u64().unwrap_or(0) > 0;
+        if is_status && status_history(&args, target.is_some())? {
+            let connection =
+                target.ok_or_else(|| Error::invalid("Browser history requires targetId"))?;
+            let entry = self.resolve(id, &args, Some(connection))?.unwrap();
+            let session = entry
+                .state
+                .lock()
+                .expect("Browser startup")
+                .session
+                .clone()
+                .ok_or_else(|| {
+                    Error::new(
+                        "BROWSER_PREPARING",
+                        "Inspect browser status for preparation",
+                    )
+                })?;
+            let page = session.operation_page(&args)?;
+            return Ok(
+                json!({"targetId":self::target(connection),"operations":page.items,
+                "nextCursor":page.next_cursor,"testrunVersion":env!("CARGO_PKG_VERSION")}),
+            );
+        }
+        let waiting = is_status && waits(&args);
         if is_status && target.is_none() && args["operationId"].is_null() && !waiting {
             return self.status_page(id, &args);
         }
@@ -579,13 +608,29 @@ impl Owners {
         let Some(entry) = entry else {
             return Ok(json!({"closed":true}));
         };
-        entry.state.lock().expect("Browser startup").closing = true;
+        entry
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closing = true;
         let mut task = entry.task.lock().await;
         if let Some(worker) = task.as_mut() {
-            tokio::time::timeout(Duration::from_secs(300), worker)
+            let finished = tokio::time::timeout(Duration::from_secs(300), worker)
                 .await
-                .map_err(|_| cleanup_pending("Browser preparation is still finishing"))?
-                .map_err(|_| Error::new("CLEANUP_PENDING", "Browser preparation worker stopped"))?;
+                .map_err(|_| cleanup_pending("Browser preparation is still finishing").details(json!({
+                    "unfinishedStage":"preparation",
+                    "recovery":"Wait for browser preparation to stop, then retry browser_disconnect."
+                })))?;
+            if finished.is_err() {
+                let mut state = entry
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.settled = true;
+                state.failure = Some("BROWSER_PREPARATION_STOPPED".into());
+                entry.state.clear_poison();
+                entry.changed.notify_waiters();
+            }
         }
         *task = None;
         let session = entry.state.lock().expect("Browser startup").session.clone();
@@ -597,15 +642,23 @@ impl Owners {
                 .await
                 .map_err(lifecycle)?;
             if !outcome.settled || outcome.outcome != super::lifecycle::Outcome::Succeeded {
-                let error = cleanup_pending(
-                    "Browser cleanup is unfinished. The manager will retry, or run browser_disconnect to retry now.",
-                );
                 let mut details = outcome
                     .result
                     .filter(Value::is_object)
                     .unwrap_or_else(|| json!({}));
                 details["operationId"] = json!(operation);
                 details["operationCode"] = json!(outcome.code);
+                if !outcome.settled {
+                    details["unfinishedStage"] = json!("browser_worker");
+                    details["recovery"] = json!(
+                        "Wait for the browser worker to finish the current cleanup attempt, then check browser_status or retry browser_disconnect."
+                    );
+                }
+                let message = details["unfinishedStage"].as_str().map_or_else(
+                    || "Browser cleanup is unfinished. The manager will retry, or run browser_disconnect to retry now.".to_owned(),
+                    |stage| format!("Browser cleanup is unfinished at {stage}. {}", details["recovery"].as_str().unwrap_or("The manager will retry, or run browser_disconnect to retry now.")),
+                );
+                let error = cleanup_pending(&message);
                 return Err(error.details(details));
             }
             receipt = outcome.result.unwrap_or(receipt);
@@ -630,12 +683,40 @@ fn cleanup_pending(message: &str) -> Error {
     error
 }
 
-pub(super) const STATUS_OPERATION_LIMITS: canonic_mcp_kit::page::Limits =
-    canonic_mcp_kit::page::Limits {
-        default: 3,
-        max: 16,
-        ..canonic_mcp_kit::page::Limits::STANDARD
-    };
+const STATUS_OPERATION_LIMITS: canonic_mcp_kit::page::Limits = canonic_mcp_kit::page::Limits {
+    default: 3,
+    max: 16,
+    ..canonic_mcp_kit::page::Limits::STANDARD
+};
+
+fn waits(args: &Value) -> bool {
+    args["waitMs"].as_u64().unwrap_or(0) > 0
+}
+
+/// Whether a browser status asks for operation history, after refusing
+/// `history` and `activeOnly` combinations that select something else.
+fn status_history(args: &Value, targeted: bool) -> Result<bool> {
+    let history = args["history"] == true;
+    let selects = !args["operationId"].is_null() || waits(args);
+    if args["activeOnly"] == true && (targeted || history || selects) {
+        return Err(Error::invalid(
+            "activeOnly requires a browser status list without targetId, operationId, history or a positive waitMs",
+        ));
+    }
+    if history && (selects || args["includeDetails"] == true) {
+        return Err(Error::invalid(
+            "Browser history cannot be combined with operationId, includeDetails or a positive waitMs",
+        ));
+    }
+    Ok(history)
+}
+
+fn active_phase(phase: &Value) -> bool {
+    !matches!(
+        phase.as_str(),
+        Some("lost" | "closing" | "cleanup_pending" | "closed")
+    )
+}
 
 fn compact_limit(args: &Value, single_browser: bool) -> Result<Option<usize>> {
     use canonic_mcp_kit::page::{Limits, Request};
@@ -663,6 +744,8 @@ impl Entry {
         let properties = args.as_object_mut().expect("arguments");
         properties.remove("limit");
         properties.remove("includeDetails");
+        properties.remove("history");
+        properties.remove("activeOnly");
         let status: Status = parse(args)?;
         if status.wait_ms > 30000 {
             return Err(Error::invalid("waitMs must be at most 30000"));
@@ -690,6 +773,7 @@ impl Entry {
                     .map_err(lifecycle)?;
                 json!(operation)
             };
+            result["browser"] = status_record::selection(&self.status_snapshot(Some(0))["browser"]);
             return Ok(result);
         }
         let preparation = self.wait_preparation(deadline).await;
@@ -835,6 +919,15 @@ impl Entry {
         self.status_snapshot(None)
     }
 
+    fn active(&self) -> bool {
+        let state = self.state.lock().expect("Browser startup");
+        !state.closing
+            && state.session.as_ref().map_or_else(
+                || state.failure.is_none(),
+                |session| active_phase(&session.compact_status(0)["phase"]),
+            )
+    }
+
     fn status_snapshot(&self, limit: Option<usize>) -> Value {
         let state = self.state.lock().expect("Browser startup");
         let browser = state.session.as_ref().map(|session| match limit {
@@ -896,6 +989,7 @@ fn referenced(request: &Value) -> Option<Uuid> {
 pub(crate) fn inspect(name: &str, args: Value) -> Result<Value> {
     match name {
         "browser_list" => {
+            let include_details = args["includeDetails"] == true;
             let engines = [
                 ("chrome", super::contract::Engine::Chrome),
                 ("firefox", super::contract::Engine::Firefox),
@@ -903,19 +997,19 @@ pub(crate) fn inspect(name: &str, args: Value) -> Result<Value> {
             ];
             let page = crate::pagination::collect(
                 "browser_list",
-                &(),
+                &include_details,
                 &args,
                 engines
                     .into_iter()
                     .map(|(id, engine)| (id.as_bytes().to_vec(), engine)),
-                super::preparation::doctor,
+                |engine| super::preparation::doctor(engine, include_details),
                 "browser_doctor",
             )?;
             Ok(json!({"browsers":page.items,"nextCursor":page.next_cursor}))
         }
         "browser_doctor" => {
             let input: super::surface::EngineInput = parse(args)?;
-            super::preparation::doctor(input.engine)
+            super::preparation::doctor(input.engine, input.include_details)
         }
         _ => Err(Error::invalid("Unknown browser inspection")),
     }
@@ -925,7 +1019,7 @@ pub(crate) fn inspect(name: &str, args: Value) -> Result<Value> {
 pub(crate) fn diagnostic_capabilities() -> Value {
     let host = super::processes::initial_host() || super::processes::windows_bundle_host();
     let engines = [super::contract::Engine::Chrome,super::contract::Engine::Firefox,super::contract::Engine::Webkit].map(|engine|
-        json!({"engine":engine,"nativeContract":super::preparation::host_capabilities(engine).1}));
+        json!({"engine":engine,"nativeContract":super::preparation::host_capabilities(engine)}));
     json!({"registration":"implemented","availability":"unknown","hostSupported":host,
         "readiness":"Use browser_doctor for dependency readiness; no browser is started by this catalog",
         "engines":engines,
@@ -942,39 +1036,65 @@ pub(crate) async fn offline(
     args: &Value,
 ) -> Result<Value> {
     let target = args["targetId"].as_str();
-    let limit = compact_limit(args, target.is_some())?;
+    let history = status_history(args, target.is_some())?;
+    let limit = if history {
+        None
+    } else {
+        compact_limit(args, target.is_some())?
+    };
     let mut rows = status_record::read(&directory.join("browser status.json"))?;
+    if history {
+        let target = target.ok_or_else(|| Error::invalid("Browser history requires targetId"))?;
+        let row = rows
+            .iter()
+            .find(|row| row["targetId"] == target)
+            .ok_or_else(|| Error::new("NOT_CONNECTED", "No retained status for that browser"))?;
+        let mut operations = row["browser"]["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|operation| {
+                let id = status_record::operation_id(operation)?;
+                Some((id.as_bytes().to_vec(), operation))
+            })
+            .collect::<Vec<_>>();
+        operations.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        let page = crate::pagination::collect(
+            "browser_status.history.offline",
+            &(directory, target),
+            args,
+            operations,
+            |operation| Ok(operation.clone()),
+            "browser_status with operationId",
+        )?;
+        return Ok(
+            json!({"targetId":target,"live":false,"state":"not_connected",
+            "operations":page.items,"nextCursor":page.next_cursor}),
+        );
+    }
     if let Some(operation_id) = args["operationId"].as_str() {
         if args.get("cursor").is_some() {
             return Err(canonic_mcp_kit::page::Error::InvalidCursor.into());
         }
-        for row in rows
-            .iter()
-            .filter(|row| target.is_none_or(|target| row["targetId"] == target))
-        {
-            let operation = if row["preparationOperation"]["id"] == operation_id {
-                Some(&row["preparationOperation"])
-            } else {
-                row["browser"]["operations"]
-                    .as_array()
-                    .and_then(|operations| {
-                        operations
-                            .iter()
-                            .find(|operation| operation["id"] == operation_id)
-                    })
-            };
-            if let Some(operation) = operation {
-                return Ok(
-                    json!({"targetId":row["targetId"],"operation":operation,"live":false,
-                    "state":"not_connected","message":"Last known operation summary; no live session and no proof of cleanup"}),
-                );
-            }
-        }
-        return Err(lifecycle("UNKNOWN_OPERATION".into()));
+        let (row, operation) = Uuid::parse_str(operation_id)
+            .ok()
+            .and_then(|id| status_record::find_operation(&rows, target, id))
+            .ok_or_else(|| lifecycle("UNKNOWN_OPERATION".into()))?;
+        return Ok(
+            json!({"targetId":row["targetId"],"operation":operation,"browser":status_record::selection(&row["browser"]),"live":false,
+            "state":"not_connected","message":"Last known operation summary; no live session and no proof of cleanup"}),
+        );
     }
     let revision =
         canonic_mcp_kit::page::digest(serde_json::to_string(&rows).expect("JSON rows").as_bytes());
     rows.retain(|row| target.is_none_or(|target| row["targetId"] == target));
+    if args["activeOnly"] == true {
+        rows.retain(|row| {
+            row["closing"] != true
+                && active_phase(&row["browser"]["phase"])
+                && (row["browser"].is_object() || row["failure"].is_null())
+        });
+    }
     rows.sort_by(|a, b| a["targetId"].as_str().cmp(&b["targetId"].as_str()));
     let page = crate::pagination::collect(
         "browser_status.offline",
@@ -1003,9 +1123,147 @@ pub(crate) async fn offline(
     )
 }
 
+/// Older managers may return full snapshots even for a default status poll.
+/// Project the reply at the client boundary as well as at the live owner.
+pub(crate) fn compact_manager_status(args: &Value, mut result: Value) -> Result<Value> {
+    if args["history"] == true {
+        return Ok(result);
+    }
+    if let Some(id) = args["operationId"].as_str() {
+        let id = Uuid::parse_str(id).map_err(|_| lifecycle("UNKNOWN_OPERATION".into()))?;
+        if status_record::operation_id(&result["operation"]) != Some(id) {
+            let rows = result["browsers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&result));
+            let (row, operation) =
+                status_record::find_operation(rows, args["targetId"].as_str(), id)
+                    .ok_or_else(|| lifecycle("UNKNOWN_OPERATION".into()))?;
+            return Ok(
+                json!({"targetId":row["targetId"],"testrunVersion":result["testrunVersion"],
+                "operation":operation,"browser":status_record::selection(&row["browser"])}),
+            );
+        }
+        result["browser"] = status_record::selection(&result["browser"]);
+        if let Some(fields) = result.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "targetId"
+                        | "testrunVersion"
+                        | "operation"
+                        | "browser"
+                        | "live"
+                        | "state"
+                        | "message"
+                )
+            });
+        }
+    } else {
+        let single = args["targetId"].is_string() || waits(args);
+        if let Some(limit) = compact_limit(args, single)? {
+            if let Some(rows) = result["browsers"].as_array_mut() {
+                for row in rows {
+                    status_record::compact(row, limit);
+                }
+            } else {
+                status_record::compact(&mut result, limit);
+            }
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_discovery_browser_catalog_preserves_readiness_and_pages_the_selected_view() {
+        let reply = inspect("browser_list", json!({})).unwrap();
+        assert_eq!(reply["browsers"].as_array().unwrap().len(), 3);
+        assert!(reply.to_string().len() < 8192);
+        for row in reply["browsers"].as_array().unwrap() {
+            assert!(row.get("capabilities").is_none());
+            let details = inspect(
+                "browser_doctor",
+                json!({"engine":row["engine"],"includeDetails":true}),
+            )
+            .unwrap();
+            assert!(details["capabilities"].is_object());
+            let default = inspect("browser_doctor", json!({"engine":row["engine"]})).unwrap();
+            assert_eq!(&default, row);
+            for field in ["hostSupported", "state", "missing", "downloadBytes"] {
+                assert_eq!(default[field], details[field]);
+            }
+        }
+        let first = inspect("browser_list", json!({"limit":1})).unwrap();
+        let error = inspect(
+            "browser_list",
+            json!({"includeDetails":true,"cursor":first["nextCursor"]}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_cursor");
+    }
+
+    #[test]
+    fn browser_status_compacts_legacy_manager_replies() {
+        let connection = Uuid::new_v4();
+        let target = target(connection);
+        let selected = Uuid::from_u128(0xabcdef);
+        let uppercase = selected.to_string().to_ascii_uppercase();
+        let selected_page =
+            json!({"connectionId":connection,"id":Uuid::new_v4(),"generation":Uuid::new_v4()});
+        let operation = json!({"id":selected,"settled":true,"result":{"value":"requested"}});
+        let mut operations = vec![operation.clone()];
+        operations.extend((0..40).map(
+            |_| json!({"id":Uuid::new_v4(),"settled":true,"result":"unrelated".repeat(1024)}),
+        ));
+        let legacy = json!({
+            "targetId":target,"testrunVersion":"0.19.0",
+            "browser":{"connectionId":connection,"phase":"ready","selectedPage":selected_page,
+                "operations":operations,"resources":[{"kind":"page"}]}
+        });
+        let poll =
+            compact_manager_status(&json!({"operationId":selected}), legacy.clone()).unwrap();
+        let mut exact = legacy.clone();
+        exact["operation"] = operation.clone();
+        assert_eq!(
+            compact_manager_status(&json!({"operationId":selected}), exact).unwrap(),
+            poll
+        );
+        let fresh = json!({"targetId":target,"testrunVersion":"0.19.0","operation":operation,
+            "browser":{"connectionId":connection,"phase":"ready","selectedPage":selected_page}});
+        assert_eq!(
+            compact_manager_status(&json!({"operationId":uppercase}), fresh).unwrap(),
+            poll
+        );
+        let other_target = self::target(Uuid::new_v4());
+        let other = json!({"targetId":other_target,"browser":{"operations":[{"id":selected,"result":"other browser"}]}});
+        let list = json!({"testrunVersion":"0.19.0","browsers":[other,legacy]});
+        assert_eq!(
+            compact_manager_status(&json!({"targetId":target,"operationId":uppercase}), list)
+                .unwrap(),
+            poll
+        );
+        assert_eq!(poll["operation"], operation);
+        assert_eq!(
+            poll["browser"],
+            json!({
+                "connectionId":connection,"phase":"ready","selectedPage":selected_page
+            })
+        );
+        let summary = compact_manager_status(&json!({"targetId":target}), legacy).unwrap();
+        assert_eq!(summary["browser"]["operationsTotal"], 41);
+        assert_eq!(
+            summary["browser"]["operations"].as_array().unwrap().len(),
+            3
+        );
+        assert!(summary["browser"].get("resources").is_none());
+        assert!(!summary.to_string().contains("unrelated"));
+        assert!(summary.to_string().len() < 2048);
+    }
 
     #[tokio::test]
     async fn browser_status_pages_live_and_offline_records_and_binds_the_snapshot() {
@@ -1065,12 +1323,36 @@ mod tests {
             targeted["browsers"][0]["browser"]["operations"],
             json!([operations[0]])
         );
-        let selected = offline(path.clone(), false, &json!({"operationId":operation}))
-            .await
-            .unwrap();
+        let selected = offline(
+            path.clone(),
+            false,
+            &json!({"operationId":operation.to_string().to_ascii_uppercase()}),
+        )
+        .await
+        .unwrap();
         assert_eq!(selected["live"], false);
         assert_eq!(selected["operation"]["id"], json!(operation));
         assert!(selected.get("browsers").is_none());
+        let history = offline(
+            path.clone(),
+            false,
+            &json!({"targetId":target,"history":true,"limit":1}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(history["live"], false);
+        assert_eq!(history["operations"].as_array().unwrap().len(), 1);
+        let rest = offline(
+            path.clone(),
+            false,
+            &json!({
+                "targetId":target,"history":true,"cursor":history["nextCursor"],"limit":100
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rest["operations"].as_array().unwrap().len(), 3);
+        assert!(rest["nextCursor"].is_null());
         let args = json!({"cursor":first["nextCursor"]});
         let last = offline(path.clone(), false, &args).await.unwrap();
         assert_eq!(last["browsers"].as_array().unwrap().len(), 2);
@@ -1082,6 +1364,81 @@ mod tests {
             offline(path, false, &args).await.unwrap_err().code,
             "invalid_cursor"
         );
+    }
+
+    #[tokio::test]
+    async fn browser_disconnect_retires_a_stopped_preparation() {
+        let owners = Owners::default();
+        let id = Uuid::new_v4().to_string();
+        let connection = owners.fixture_preparing(&id);
+        let entry = owners
+            .resolve(&id, &json!({}), Some(connection))
+            .unwrap()
+            .unwrap();
+        let worker = tokio::spawn(std::future::pending::<()>());
+        worker.abort();
+        *entry.task.lock().await = Some(worker);
+        for _ in 0..2 {
+            assert_eq!(
+                owners.close_connection(&id, connection).await.unwrap()["closed"],
+                true
+            );
+        }
+        assert!(owners.connections(&id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_status_filters_inactive_rows_before_paging_live_and_offline() {
+        let owners = Owners::default();
+        let id = Uuid::new_v4().to_string();
+        let closing = owners.fixture_preparing(&id);
+        let preparing = owners.fixture_preparing(&id);
+        let second = owners.fixture_preparing(&id);
+        for connection in [preparing, second] {
+            let entry = owners
+                .resolve(&id, &json!({}), Some(connection))
+                .unwrap()
+                .unwrap();
+            let mut state = entry.state.lock().unwrap();
+            state.closing = false;
+            state.failure = None;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state");
+        crate::managed::storage::directory(&path).unwrap();
+        crate::managed::storage::write(
+            &path.join("browser status.json"),
+            &json!({"browsers":owners.snapshots(&id)}),
+        )
+        .unwrap();
+        for live in [true, false] {
+            let query = |args| async {
+                if live {
+                    owners.call(&id, "browser_status", args, None).await
+                } else {
+                    offline(path.clone(), false, &args).await
+                }
+            };
+            let page = query(json!({"activeOnly":true,"limit":1})).await.unwrap();
+            let cursor = page["nextCursor"].clone();
+            assert!(cursor.is_string());
+            let rest = query(json!({"activeOnly":true,"cursor":cursor}))
+                .await
+                .unwrap();
+            let rows = [page, rest].map(|page| {
+                let rows = page["browsers"].as_array().unwrap();
+                assert_eq!(rows.len(), 1);
+                rows[0]["targetId"].as_str().unwrap().to_owned()
+            });
+            assert!(rows.contains(&target(preparing)));
+            assert!(!rows.contains(&target(closing)));
+            assert_eq!(
+                query(json!({"cursor":cursor})).await.unwrap_err().code,
+                "invalid_cursor"
+            );
+            let all = query(json!({})).await.unwrap();
+            assert_eq!(all["browsers"].as_array().unwrap().len(), 3);
+        }
     }
 
     #[tokio::test]

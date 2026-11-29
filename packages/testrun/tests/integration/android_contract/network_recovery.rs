@@ -380,12 +380,16 @@ async fn failed_disconnect_resumes_evidence_publication_without_replaying_input(
     let status = mcp.target_status().await;
     assert_eq!(status["data"]["state"], "releasing", "{status}");
     assert_eq!(mcp.switches()["airplane"], "1");
-    let history = status["data"]["lastAction"].clone();
+    let summary = &status["data"]["lastAction"];
+    assert_eq!(summary["status"], "completed");
+    assert!(summary.get("steps").is_none());
+    let archived = mcp.archived_action(summary).await;
+    assert_eq!(archived["steps"].as_array().unwrap().len(), 1);
     std::fs::remove_dir(blocker).unwrap();
     let closed = mcp.tool("disconnect", json!({})).await;
     assert_eq!(closed["data"]["closed"], true, "{closed}");
     mcp.closed_cleanup().await;
-    assert_eq!(mcp.archived_action(&history).await, history);
+    assert_eq!(mcp.archived_action(summary).await, archived);
     let aggregate = mcp.tool("status", json!({})).await;
     assert_eq!(aggregate["data"]["targets"], json!([]));
     assert_eq!(mcp.switches()["airplane"], "1");
@@ -544,10 +548,24 @@ async fn initial_readback_failure_sends_no_switches_and_does_not_block_disconnec
     let failed = mcp.tool("network_set", json!({"mode":"offline"})).await;
     assert_eq!(failed["code"], "NETWORK_READBACK_FAILED", "{failed}");
     let status = mcp.target_status().await;
-    assert_eq!(status["data"]["lastNetworkOperation"]["state"], "failed");
+    let network = &status["data"]["lastNetworkOperation"];
+    assert_eq!(network["state"], "failed");
+    assert_eq!(network["error"]["code"], "NETWORK_READBACK_FAILED");
+    assert_eq!(network["error"]["dispatched"], false);
+    assert!(network["error"].get("message").is_none());
+    let exact = mcp
+        .tool(
+            "status",
+            json!({"targetId":status["data"]["targetId"],"actionId":network["actionId"]}),
+        )
+        .await;
     assert_eq!(
-        status["data"]["lastNetworkOperation"]["error"]["dispatched"],
-        false
+        exact["data"]["action"]["error"]["cause"]["code"],
+        network["error"]["cause"]["code"]
+    );
+    assert!(
+        exact["data"]["action"]["error"]["message"].is_string(),
+        "{exact}"
     );
     assert!(status["data"]["network"].is_null(), "{status}");
     assert!(mcp.commands().is_empty());
@@ -570,6 +588,7 @@ async fn online_without_switch_commands_still_requires_connectivity_readback() {
     assert_eq!(failed["code"], "NETWORK_UNSETTLED", "{failed}");
     let status = mcp.target_status().await;
     let error = &status["data"]["lastNetworkOperation"]["error"];
+    assert_eq!(error["code"], "NETWORK_UNSETTLED");
     assert_eq!(error["dispatched"], false, "{status}");
     assert_eq!(error["result"]["changed"], false);
     assert_eq!(error["result"]["agreed"], false);

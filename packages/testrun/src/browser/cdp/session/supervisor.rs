@@ -29,6 +29,7 @@ pub(super) async fn run(
     loop {
         worker.http_poll().await;
         worker.poll_trace().await;
+        worker.observe_transport_loss();
         if let Some(queue) = worker.control_commands.as_mut()
             && let Ok(command) = queue.try_recv()
         {
@@ -72,7 +73,7 @@ pub(super) async fn run(
                             if worker.reconcile(startup, Instant::now() + Duration::from_secs(5)).await.is_err() { worker.lose("TARGET_SETUP_FAILED"); }
                         }
                     },
-                    None => { worker.events = None; worker.lose("BACKEND_LOST"); }
+                    None => { worker.events = None; if !worker.observe_transport_loss() { worker.lose("BACKEND_LOST"); } }
                 }
             },
             command = ordinary.recv() => match command {

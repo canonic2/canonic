@@ -347,7 +347,7 @@ was measured. Baselines are discarded when the call finishes. Fast HID replies
 return the video frame checked by the wait; evidence screenshots use the runner
 after the video wait. Sampling and capture overhead can extend the nominal
 limits. Replies to `observe`, `connect` and `act` summarize the previous action
-under `lastAction` without its images; `status` keeps them for recovery.
+under `lastAction` without its images. Use `status` with the action ID to inspect the full archived outcome.
 
 Fast observations use a JPEG bounded to 960 pixels on the longest edge. HID uses
 host-decoded continuous HEVC frames; XCTest fast screenshots resize and encode

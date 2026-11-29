@@ -370,6 +370,12 @@ impl Session {
     pub(crate) fn pending_operation(&self) -> Option<Uuid> {
         recovered(&self.0.host.state).pending_operation()
     }
+    pub(crate) fn operation_page(
+        &self,
+        args: &Value,
+    ) -> crate::error::Result<canonic_mcp_kit::page::Page> {
+        recovered(&self.0.host.state).operation_page(args)
+    }
     pub fn operation(&self, id: Uuid) -> Option<Operation> {
         recovered(&self.0.host.state).operations.get(&id).cloned()
     }

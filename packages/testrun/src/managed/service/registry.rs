@@ -172,6 +172,11 @@ impl Pool {
             "created":self.created,
         })
     }
+
+    pub(crate) fn status_summary(&self) -> Value {
+        json!({"poolId":self.id,"generation":self.generation,"created":self.created,
+            "targetsTotal":self.targets.len(),"operationsTotal":self.operations.len()})
+    }
 }
 
 /// Inputs that create the pool when the manager first needs it.

@@ -176,6 +176,9 @@ pub enum Action {
         /// Include browser resources and the full operation-summary list.
         #[arg(long)]
         include_details: bool,
+        /// Page retained device actions or browser operations for the selected target.
+        #[arg(long, conflicts_with_all = ["action_id", "include_details", "endpoint"])]
+        history: bool,
         #[arg(long, hide = true)]
         endpoint: Option<PathBuf>,
         #[arg(long, hide = true, requires = "endpoint")]
@@ -546,11 +549,20 @@ pub enum RecordingCommand {
 #[derive(Subcommand)]
 pub enum BrowserCommand {
     /// List private Chrome, Firefox and WebKit availability without launching.
-    List(PageArgs),
+    List {
+        #[command(flatten)]
+        page: PageArgs,
+        /// Include the full capability contract for each engine.
+        #[arg(long)]
+        include_details: bool,
+    },
     /// Check browser host support and private dependencies.
     Doctor {
         #[arg(long,value_parser=["chrome","firefox","webkit"])]
         engine: String,
+        /// Include the engine's full capability contract.
+        #[arg(long)]
+        include_details: bool,
     },
     /// Launch a browser or attach to an explicit browser endpoint.
     Connect {
@@ -596,6 +608,12 @@ pub enum BrowserCommand {
         /// Include browser resources and the full operation-summary list.
         #[arg(long)]
         include_details: bool,
+        /// Page retained browser operations for the selected target.
+        #[arg(long, conflicts_with_all = ["operation_id", "include_details"])]
+        history: bool,
+        /// Omit lost and closing browsers and failed preparations from the list.
+        #[arg(long, conflicts_with_all = ["operation_id", "history"])]
+        active_only: bool,
     },
     /// Send one JSON resource, page, environment or diagnostic request and print its operation ID.
     Send {

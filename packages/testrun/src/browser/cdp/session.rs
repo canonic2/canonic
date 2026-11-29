@@ -2,6 +2,7 @@
 
 use super::{
     Connection, Event, EventItem, Events, Index, Kind, Lane,
+    connection::CallOptions,
     process::{Process, media_fixtures},
 };
 use crate::browser::{
@@ -372,6 +373,17 @@ impl Session {
             .lock()
             .expect("Chrome lifecycle")
             .pending_operation()
+    }
+    pub(crate) fn operation_page(
+        &self,
+        args: &Value,
+    ) -> crate::error::Result<canonic_mcp_kit::page::Page> {
+        self.0
+            .shared
+            .state
+            .lock()
+            .expect("Chrome lifecycle")
+            .operation_page(args)
     }
     pub(crate) fn operation(&self, id: Uuid) -> Option<Operation> {
         self.0
@@ -1305,27 +1317,46 @@ fn protocol_error(error: super::Error) -> Error {
         error.partial = Some(partial);
         return error;
     }
-    match error {
-        E::Timeout {
-            dispatch: Dispatch::NotDispatched,
+    let (kind, dispatch) = match &error {
+        E::Timeout { dispatch } => ("deadline", dispatch),
+        E::ScopeClosed { dispatch } => ("scope-closed", dispatch),
+        E::Lost { dispatch, .. } => ("connection-lost", dispatch),
+        _ => {
+            return match error {
+                E::Busy => "BACKEND_BUSY",
+                E::ScopeClosing => "RESOURCE_CLOSING",
+                E::RetirementCapacity => "NATIVE_RETIREMENT_CAPACITY",
+                E::Remote(_) => "BROWSER_METHOD_FAILED",
+                _ => "BACKEND_PROTOCOL",
+            }
+            .into();
         }
-        | E::ScopeClosed {
-            dispatch: Dispatch::NotDispatched,
-        } => "NOT_DISPATCHED",
-        E::Timeout { .. }
-        | E::ScopeClosed { .. }
-        | E::Lost {
-            dispatch: Dispatch::PossiblyDispatched,
-            ..
-        } => "OUTCOME_UNKNOWN",
-        E::Lost { .. } => "BACKEND_LOST",
-        E::Busy => "BACKEND_BUSY",
-        E::ScopeClosing => "RESOURCE_CLOSING",
-        E::RetirementCapacity => "NATIVE_RETIREMENT_CAPACITY",
-        E::Remote(_) => "BROWSER_METHOD_FAILED",
-        _ => "BACKEND_PROTOCOL",
+    };
+    let code = match (dispatch, &error) {
+        (Dispatch::PossiblyDispatched, _) => "OUTCOME_UNKNOWN",
+        (Dispatch::NotDispatched, E::Lost { .. }) => "BACKEND_LOST",
+        (Dispatch::NotDispatched, _) => "NOT_DISPATCHED",
+    };
+    let mut failure = json!({"source":"cdp-transport","kind":kind,"dispatch":dispatch});
+    if let E::Lost { reason, .. } = &error {
+        failure["reason"] = json!(reason);
     }
-    .into()
+    let mut error = Error::caused(code, error);
+    error.partial = Some(json!({"backendFailure":failure,"replayed":false}));
+    error
+}
+
+fn protocol_call_error(method: &str, native: super::Error) -> Error {
+    let mut error = protocol_error(native);
+    if let Some(failure) = error
+        .partial
+        .as_mut()
+        .and_then(|partial| partial.get_mut("backendFailure"))
+        && failure["source"] == "cdp-transport"
+    {
+        failure["method"] = json!(method);
+    }
+    error
 }
 
 #[cfg(test)]

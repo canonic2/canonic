@@ -383,7 +383,32 @@ impl Worker {
         state.failure = Some(code.into());
         self.shared.changed.notify_waiters();
     }
+    /// Returns true if the loss is accounted for or teardown owns the transport.
+    pub(super) fn observe_transport_loss(&mut self) -> bool {
+        let reason = self
+            .connection
+            .as_ref()
+            .and_then(|connection| connection.status().loss);
+        let mut state = self.shared.state.lock().expect("Chrome lifecycle");
+        if matches!(
+            state.phase,
+            Phase::Closing | Phase::CleanupPending | Phase::Closed
+        ) {
+            return true;
+        }
+        let Some(reason) = reason else {
+            return false;
+        };
+        if state.transport_loss.is_none() {
+            state.transport_loss = Some(reason);
+            drop(state);
+            self.lose("BACKEND_LOST");
+            self.publish();
+        }
+        true
+    }
     pub(super) async fn finish(&mut self, id: Uuid, result: Result<Value, Error>) {
+        self.observe_transport_loss();
         self.condition_probes.remove(&id);
         self.shared.control.finish(id);
         let outcome = match &result {
@@ -392,7 +417,10 @@ impl Worker {
             Err(error)
                 if matches!(
                     error.code,
-                    "OUTCOME_UNKNOWN" | "HTTP_REQUEST_OUTCOME_UNKNOWN" | "CLEANUP_PENDING"
+                    "OUTCOME_UNKNOWN"
+                        | "EVALUATION_TIMEOUT"
+                        | "HTTP_REQUEST_OUTCOME_UNKNOWN"
+                        | "CLEANUP_PENDING"
                 ) || error
                     .partial
                     .as_ref()
@@ -436,7 +464,35 @@ impl Worker {
         deadline: Instant,
     ) -> Result<Value, Error> {
         self.call_kind(
-            id, session, method, params, deadline, false, None, None, false,
+            id,
+            session,
+            method,
+            params,
+            deadline,
+            false,
+            None,
+            None,
+            CallOptions::Standard,
+        )
+        .await
+    }
+    pub(super) async fn call_value_evaluation(
+        &mut self,
+        id: Uuid,
+        session: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, Error> {
+        self.call_kind(
+            id,
+            Some(session),
+            "Runtime.callFunctionOn",
+            params,
+            deadline,
+            false,
+            None,
+            None,
+            CallOptions::ValueEvaluation,
         )
         .await
     }
@@ -460,7 +516,7 @@ impl Worker {
                 false,
                 Some(&mut settled),
                 group,
-                false,
+                CallOptions::Standard,
             )
             .await;
         (result, settled)
@@ -474,7 +530,15 @@ impl Worker {
         deadline: Instant,
     ) -> Result<Value, Error> {
         self.call_kind(
-            id, session, method, params, deadline, true, None, None, false,
+            id,
+            session,
+            method,
+            params,
+            deadline,
+            true,
+            None,
+            None,
+            CallOptions::Standard,
         )
         .await
     }
@@ -494,7 +558,7 @@ impl Worker {
             false,
             None,
             None,
-            true,
+            CallOptions::FixturePayload,
         )
         .await
     }
@@ -519,7 +583,14 @@ impl Worker {
         deadline: Instant,
     ) -> Result<Value, Error> {
         match self
-            .responsive_call_raw(session, method, params, Lane::Control, deadline, false)
+            .responsive_call_raw(
+                session,
+                method,
+                params,
+                Lane::Control,
+                deadline,
+                CallOptions::Standard,
+            )
             .await?
         {
             Ok(value) => Ok(value),
@@ -542,9 +613,16 @@ impl Worker {
         lane: Lane,
         deadline: Instant,
     ) -> Result<Value, Error> {
-        self.responsive_call_raw(session, method, params, lane, deadline, false)
-            .await?
-            .map_err(protocol_error)
+        self.responsive_call_raw(
+            session,
+            method,
+            params,
+            lane,
+            deadline,
+            CallOptions::Standard,
+        )
+        .await?
+        .map_err(|error| protocol_call_error(method, error))
     }
     /// The call's raw CDP outcome; the outer error covers local session failures.
     pub(super) async fn responsive_call_raw(
@@ -554,10 +632,10 @@ impl Worker {
         params: Value,
         lane: Lane,
         deadline: Instant,
-        fixture_payload: bool,
+        options: CallOptions,
     ) -> Result<Result<Value, super::super::Error>, Error> {
         let connection = self.connection.clone().ok_or("BACKEND_LOST")?;
-        let call = connection.call_sized(session, method, params, lane, deadline, fixture_payload);
+        let call = connection.call_sized(session, method, params, lane, deadline, options);
         tokio::pin!(call);
         loop {
             self.http_poll().await;
@@ -637,13 +715,16 @@ impl Worker {
         read_only: bool,
         mut settlement: Option<&mut bool>,
         group: Option<&execution_groups::Key>,
-        fixture_payload: bool,
+        options: CallOptions,
     ) -> Result<Value, Error> {
         if let Some(settlement) = settlement.as_deref_mut() {
             *settlement = true;
         }
         self.controller_current(id, true)?;
-        self.record_call_dispatch(id, method).await?;
+        self.record_call_dispatch(id, method).await.map_err(|mut error| {
+            error.partial = Some(json!({"stage":"dispatch_admission","method":method,"dispatch":"not_dispatched","replayed":false}));
+            error
+        })?;
         // Creating the isolated probe world cannot change application state.
         let read_only = read_only
             || (method == "Page.createIsolatedWorld" && self.condition_probes.contains_key(&id));
@@ -656,14 +737,8 @@ impl Worker {
         if let Some(settlement) = settlement.as_deref_mut() {
             *settlement = false;
         }
-        let call = connection.call_sized(
-            session,
-            method,
-            params,
-            Lane::Ordinary,
-            deadline,
-            fixture_payload,
-        );
+        let call =
+            connection.call_sized(session, method, params, Lane::Ordinary, deadline, options);
         tokio::pin!(call);
         let result = loop {
             self.http_poll().await;
@@ -718,10 +793,17 @@ impl Worker {
                         use super::super::{Error as NativeError,Dispatch};
                         *settlement=matches!(&result,Ok(_)|Err(NativeError::Remote(_)|NativeError::Busy|NativeError::ScopeClosing|NativeError::RetirementCapacity|NativeError::ScopeClosed {dispatch:Dispatch::NotDispatched}|NativeError::Timeout {dispatch:Dispatch::NotDispatched}|NativeError::Lost {dispatch:Dispatch::NotDispatched,..}));
                     }
-                    break result.map_err(|error| {
-                    if read_only && matches!(error, super::super::Error::Timeout { .. }) {
-                        Error::from("CONDITION_TIMEOUT")
-                    } else { protocol_error(error) }
+                    break result.map_err(|native| {
+                        use super::super::{Dispatch, Error as NativeError};
+                        let code = match &native {
+                            NativeError::Timeout { .. } if read_only => Some("CONDITION_TIMEOUT"),
+                            NativeError::Timeout { dispatch: Dispatch::PossiblyDispatched }
+                                if options == CallOptions::ValueEvaluation => Some("EVALUATION_TIMEOUT"),
+                            _ => None,
+                        };
+                        let mut error = protocol_call_error(method, native);
+                        if let Some(code) = code { error.code = code; }
+                        error
                     });
                 },
                 event = next_event(&mut self.events) => match event {
@@ -1235,19 +1317,21 @@ impl Worker {
             self.release_evaluation().await;
             self.release_webmcp_objects().await;
         }
-        if result.as_ref().err().is_some_and(|error| {
-            (error.code == "OUTCOME_UNKNOWN"
-                && !self.owns_uncertain_execution(id)
-                && !self.pwas.owns_pending(id)
-                && !self.webmcp_debug.owns_pending(id))
-                || matches!(
-                    error.code,
-                    "BACKEND_PROTOCOL"
-                        | "BACKEND_LOST"
-                        | "CAPTURE_CLEANUP_PENDING"
-                        | "AUDIT_CLEANUP_PENDING"
-                )
-        }) {
+        if !self.observe_transport_loss()
+            && result.as_ref().err().is_some_and(|error| {
+                (error.code == "OUTCOME_UNKNOWN"
+                    && !self.owns_uncertain_execution(id)
+                    && !self.pwas.owns_pending(id)
+                    && !self.webmcp_debug.owns_pending(id))
+                    || matches!(
+                        error.code,
+                        "BACKEND_PROTOCOL"
+                            | "BACKEND_LOST"
+                            | "CAPTURE_CLEANUP_PENDING"
+                            | "AUDIT_CLEANUP_PENDING"
+                    )
+            })
+        {
             self.lose("BACKEND_UNCERTAIN");
         }
         self.publish();
@@ -1396,7 +1480,7 @@ impl Worker {
                 .is_err()
             {
                 self.shared.state.lock().expect("Chrome lifecycle").phase = Phase::CleanupPending;
-                return Err("CLEANUP_PENDING".into());
+                return Err(cleanup_error("fixture_staging"));
             }
             self.fixture_stage = None;
         }
@@ -1415,13 +1499,23 @@ impl Worker {
         // Stop the private browser as a whole: every pending/late allocation
         // belongs to this exclusive process. Never replay creation for cleanup.
         let result = if let Some(process) = self.process.as_mut() {
-            process.shutdown(self.connection.as_ref(), deadline).await
-        } else {
-            if let Some(connection) = &self.connection {
-                connection.close(deadline).await.map_err(protocol_error)?;
-            }
-            Process::remove_profile(&Process::profile_path(self.journal.directory()), deadline)
+            process
+                .shutdown(self.connection.as_ref(), deadline)
                 .await
+                .map_err(cleanup_error)
+        } else {
+            async {
+                if let Some(connection) = &self.connection {
+                    connection
+                        .close(deadline)
+                        .await
+                        .map_err(|_| cleanup_error("transport"))?;
+                }
+                Process::remove_profile(&Process::profile_path(self.journal.directory()), deadline)
+                    .await
+                    .map_err(|_| cleanup_error("temporary_profile"))
+            }
+            .await
         };
         if result.is_ok() {
             // An empty Windows tree no longer needs its process/job handles.
@@ -1442,7 +1536,7 @@ impl Worker {
                 match tokio::fs::remove_dir_all(path).await {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => cleanup = Err("CLEANUP_PENDING"),
+                    Err(_) => cleanup = Err(cleanup_error("download_directory")),
                 }
             }
             cleanup
@@ -1460,7 +1554,12 @@ impl Worker {
                 .and_then(|()| self.close_http())
                 .and_then(|()| self.har_archives.finalize_all(self.journal.directory()))
                 .and_then(|()| self.seal_heap().map(|_| ()))
-                .map_err(|_| "CLEANUP_PENDING")
+                .map_err(|error| {
+                    let mut pending = cleanup_error("finalize_artifacts");
+                    pending.partial.as_mut().expect("Cleanup details")["causeCode"] =
+                        json!(error.code);
+                    pending
+                })
         } else {
             result
         };
@@ -1474,11 +1573,9 @@ impl Worker {
             self.performance = Default::default();
             self.clear_debuggers();
         }
-        let result = if result.is_ok() && (media_cleanup.is_err() || certificate_cleanup.is_err()) {
-            Err("CLEANUP_PENDING")
-        } else {
-            result
-        };
+        let result = result
+            .and_then(|()| media_cleanup.map_err(|_| cleanup_error("media")))
+            .and_then(|()| certificate_cleanup.map_err(|_| cleanup_error("certificate_tunnels")));
         if result.is_ok() {
             self.connection = None;
             self.context_layout.clear();
@@ -1515,6 +1612,35 @@ impl Worker {
         if result.is_ok() {
             self.index = Index::new(state.connection);
         }
-        result.map_err(Error::from)
+        result
     }
+}
+
+fn cleanup_error(stage: &'static str) -> Error {
+    let recovery = match stage {
+        "process_inspection" => {
+            "Check host process inspection permissions, then retry browser_disconnect."
+        }
+        "process_scope"
+        | "process_streams"
+        | "process_descendants"
+        | "process_tree"
+        | "process_signal"
+        | "process_exit" => {
+            "Check for a remaining process owned by this browser. Once it has exited, retry browser_disconnect."
+        }
+        "temporary_profile" => {
+            "Release open files and restore write access in this browser's temporary directories, then retry browser_disconnect."
+        }
+        "download_directory" => {
+            "Restore write access to the browser's temporary download directory and clear any file blocking that directory, then retry browser_disconnect."
+        }
+        "finalize_artifacts" => {
+            "Restore write access and free space in Testrun's data directory, then retry browser_disconnect."
+        }
+        _ => "Wait for the unfinished work to stop, then retry browser_disconnect.",
+    };
+    let mut error = Error::from("CLEANUP_PENDING");
+    error.partial = Some(json!({"unfinishedStage":stage,"recovery":recovery}));
+    error
 }

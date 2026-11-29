@@ -1,6 +1,6 @@
 # React Native and Expo investigations
 
-Use `diagnostics_capabilities` to inspect the `react_native` source before
+Use `diagnostics_capabilities` with `includeDetails: true` to inspect the `react_native` source before
 collecting. It uses an explicitly selected Metro inspector HTTP endpoint and
 the shared investigation lifecycle. It does not open DevTools or start Metro.
 Bare RN, Expo development clients and Expo Go use the same protocol route when
@@ -84,8 +84,8 @@ not establish an uncaught exception, native crash or cause.
 
 ## Optional app-owned markers and React commits
 
-Retrieve the CommonJS helper from `reactNativeProbe.source` in the
-`diagnostics_capabilities` MCP response. Save it as `react-native.js` in the app's
+Call `diagnostics_capabilities` with `includeDetails: true` and retrieve the
+CommonJS helper from `reactNativeProbe.source`. Save it as `react-native.js` in the app's
 diagnostic build when you intend to instrument that app, then initialize it
 for the intended window.
 

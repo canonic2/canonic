@@ -1,5 +1,18 @@
 # Testrun changelog
 
+## 0.21.0
+
+### Status and discovery
+
+- Browser and device status return compact summaries by default. Use `--history` on a selected target to page through retained operations. Use `--action-id` or the browser's `--operation-id` to retrieve one full outcome. Mobile receipts remain available after disconnect.
+- Lists of browser connections can omit inactive entries with `testrun browser status --active-only` or MCP `browser_status` with `activeOnly: true`.
+- Browser readiness and diagnostics capability commands return summaries. Use `--include-details` in the CLI or `includeDetails: true` in MCP to read the full capabilities.
+
+### Recovery
+
+- Chrome value-only evaluation timeouts leave room for other commands and context cleanup. Disconnect can reap an already-exited Chrome process on macOS and reports the cleanup stage if a retry is required.
+- Compact Android network status retains dispatch and connectivity evidence. Detailed device discovery preserves verified session capabilities when an older manager is running.
+
 ## 0.20.0
 
 ### Mobile QA

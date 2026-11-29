@@ -86,6 +86,13 @@ failures appear on stderr and exit nonzero.
 
 ## Browser targets
 
+For mobile targets, `testrun status --target <TARGET>` reports device state
+and the latest operation summaries. Use `--action-id <ID>` for a complete
+outcome or `--history --limit 20` to page through retained action summaries.
+Pass the returned cursor with `--cursor` and the same target and history flag.
+Use the same `--target` with `--action-id <ID>` to read a retained outcome after
+disconnecting.
+
 `connect`, `act`, `observe`, `status` and `disconnect` support Chrome, Firefox
 and WebKit. Use the returned `browser:` target ID and complete page references
 for page reads, input and screenshots. Use `testrun cancel --action-id ID` for
@@ -99,8 +106,12 @@ Use `status --action-id ID --wait-ms MS` or
 Both accept 0 to 30,000 milliseconds and return immediately by default.
 If the polling window expires, the operation continues and you can poll the same
 ID again. A browser snapshot is compact by default. Add `--include-details` to
-`browser status` or shared `status` for resources and the full list of operation
-summaries. See [browser lifecycle and cleanup](browser.md#mcp-and-cleanup).
+`browser status` or shared `status` for resources and operation summaries. To
+page through retained operations, select a browser with `--target`, add
+`--history --limit 20`, and continue with `--cursor`.
+Use `testrun browser status --active-only` to list connections that are still
+preparing, starting or usable.
+See [browser lifecycle and cleanup](browser.md#mcp-and-cleanup).
 
 ## The background manager
 

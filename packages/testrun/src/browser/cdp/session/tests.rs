@@ -28,6 +28,7 @@ mod http_user_agent;
 mod input_focus;
 mod interactive_debugging;
 mod investigation;
+mod native_reliability;
 mod native_tracing;
 mod navigation;
 mod owned_execution;
@@ -110,6 +111,49 @@ async fn lose_to_journal_failure(
         Some("STATE_IO")
     );
     assert_eq!(session.status()["phase"], "lost");
+}
+
+#[tokio::test]
+async fn cleanup_failure_after_intentional_transport_close_keeps_its_diagnosis() {
+    let (mut worker, _peer, root) = fixture().await;
+    let (mut session, _ordinary, _executions, _responses, _controls) =
+        execution_concurrency::client(&worker);
+    let (sender, mut cleanup) = mpsc::channel(1);
+    Arc::get_mut(&mut session.0).unwrap().cleanup = sender;
+    let transport = worker.connection.clone().unwrap();
+    let blocked = root.path().join("blocked-download-cleanup");
+    std::fs::write(&blocked, []).unwrap();
+    worker.transfers.download_contexts.insert(
+        Reference {
+            connection_id: worker.shared.state.lock().unwrap().connection,
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+        },
+        blocked.clone(),
+    );
+
+    let id = session.disconnect(5000).unwrap();
+    worker.perform(cleanup.try_recv().unwrap()).await;
+    assert_eq!(transport.status().loss, Some(super::super::Loss::Closed));
+    let operation = session.operation(id).unwrap();
+    assert_eq!(operation.code.as_deref(), Some("CLEANUP_PENDING"));
+    assert_eq!(
+        operation.result.unwrap()["unfinishedStage"],
+        "download_directory"
+    );
+    let status = session.status();
+    assert_eq!(status["phase"], "cleanup_pending");
+    assert!(status["failure"].is_null());
+    assert!(status.get("transportLoss").is_none());
+
+    std::fs::remove_file(blocked).unwrap();
+    let retry = session.disconnect(5000).unwrap();
+    worker.perform(cleanup.try_recv().unwrap()).await;
+    assert_eq!(
+        session.operation(retry).unwrap().outcome,
+        Outcome::Succeeded
+    );
+    assert_eq!(session.status()["phase"], "closed");
 }
 
 #[test]

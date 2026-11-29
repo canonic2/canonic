@@ -5,7 +5,7 @@ On **Windows x64**, the installed CLI and stdio MCP can launch managed Chrome
 for Testing, Firefox and WebKit. Linux browser launch is currently unavailable.
 For a headed launch, start the Testrun manager in the active Windows console
 session. From an SSH service session, use a headless managed launch. Use
-`testrun browser doctor --engine webkit` to check the available modes and
+`testrun browser doctor --engine webkit --include-details` to check the available modes and
 preparation state for WebKit. For the first launch and a page check, follow
 [Getting started](getting-started.md#try-a-browser).
 It prepares private pinned browser builds automatically, with Node and Playwright
@@ -277,7 +277,9 @@ testrun browser doctor --engine firefox
 testrun connect --engine firefox --mode headless
 ```
 
-List and doctor never download or launch. Connect immediately returns `targetId`
+List and doctor show readiness and missing dependencies without downloading
+or launching. Add `--include-details` for the engine capability contract
+(`includeDetails: true` in MCP). Connect immediately returns `targetId`
 and `preparationOperationId`. Run `testrun browser status --target BROWSER_TARGET`
 with that target ID to follow preparation and startup. Wait for `browser.phase`
 to be `ready` before submitting page operations. Use `--mode headed` for a
@@ -880,7 +882,7 @@ Preview source options are reused; conflicting preview options are refused.
 Testrun transcodes the JPEG feed into H.264 MP4 without audio. macOS uses
 AVAssetWriter. Windows uses Media Foundation and requires
 the Windows media platform and H.264 components. Check recording availability
-with `testrun browser doctor --engine chrome`, or pass the engine you use. The
+with `testrun browser doctor --engine chrome --include-details`, or pass the engine you use. The
 initial even-sized canvas stays fixed and fits resized content with black
 letterboxing. Timing uses host frame
 arrival from recording admission, and a declared final duplicate frame extends
@@ -4124,9 +4126,10 @@ A session keeps the latest 256 operations for status and repeated
 operation is forgotten first. Only 256 unfinished operations make a new one fail
 with `OPERATION_CAPACITY`. The `browser.operations` entries are summaries with
 `result: null`. Get the full result at `operation.result` by passing
-`operationId` to `browser_status` or `actionId` to shared `status`. This returns
-the requested operation and its target ID. Omit the operation ID to inspect
-browser state. The default snapshot includes up to three operation summaries.
+`operationId` to `browser_status` or `actionId` to shared `status`. The reply
+includes the requested operation, its target ID, and the browser's phase and
+selected page when available. Omit the operation ID to inspect browser state.
+The default snapshot includes up to three operation summaries.
 Pending operations appear first in submission order, followed by settled
 operations from newest to oldest by submission. With a target ID, use `limit`
 from 1 to 16 to change the number of summaries, or use `includeDetails: true`
@@ -4141,6 +4144,15 @@ the operation is still queued or running. Poll the same ID to check it again.
 The CLI uses `browser status --include-details` or `status --include-details`
 for browser details, and `browser status --operation-id` or `status --action-id`
 for an operation result.
+
+For retained operation history, call `browser_status` or shared `status` with
+`targetId` and `history: true`. The `operations` array contains summaries in
+operation ID order. `limit` defaults to 50 and accepts 1 to 100. To continue,
+pass `nextCursor` as `cursor` with the same target and `history: true`. Poll an
+individual operation ID to read its result. From the CLI, use
+`testrun browser status --target <TARGET> --history --limit 20` and continue
+with `--cursor`. Offline history reflects the last saved status record.
+
 Connect takes
 `{engine: 'chrome' | 'firefox' | 'webkit', mode?: 'headless' | 'headed', context?: OPTIONS}`.
 
@@ -4162,7 +4174,10 @@ context reference or an `operationId` in the request belongs to one.
 `browser_status` without a target or operation ID returns a page of
 connections under `browsers`, with `nextCursor` for more results. `limit`
 bounds the number of browsers per page. Each compact row has up to three
-operation summaries.
+operation summaries. Pass `activeOnly: true` or use `testrun browser status
+--active-only` to omit lost and closing connections and failed preparations.
+Keep the filter when using `nextCursor`. `browser_list` reports engine
+availability.
 With no manager running, it returns
 `live: false` with a last-known record that does not prove resource cleanup.
 
@@ -4177,8 +4192,17 @@ reports the loss and affected evidence may be incomplete; target attachment and
 startup continue because their events are retained separately from eviction.
 Critical-event overflow still loses the connection. A failed Chrome method
 includes `backendFailure` with its numeric CDP `code`, `source: "cdp-reply"`
-and `dispatch: "replied"` in the operation result. For a batch, inspect the
-failed step's `partial`. Remote messages, stacks and data stay private.
+and `dispatch: "replied"` in the operation result. A connection loss reports
+`browser.transportLoss` and any in-flight CDP command reports the method,
+transport reason and `dispatch` as `not_dispatched` or `possibly_dispatched` in
+`backendFailure`. For a batch, inspect the completed steps and the failed
+step's `partial`. Remote stacks and data stay private.
+
+`WAIT_EXPIRED` from a status poll leaves the operation running. If a dispatched
+Chrome evaluation that returns a value reaches its own deadline, it settles
+with `EVALUATION_TIMEOUT` and an unknown outcome. Its JavaScript may already
+have changed the page. The connection and its contexts remain available if
+the transport is healthy.
 
 ```sh
 testrun browser disconnect --target browser:CONNECTION-ID
@@ -4191,9 +4215,11 @@ the client exits. If cleanup is unfinished, `browser_disconnect` returns
 The error is marked `retryable`, and you can run the same disconnect to retry
 immediately. If cleanup reached the
 browser session, the error includes `details.operationId` and
-`details.operationCode`. For Firefox and WebKit,
-`details` can name the unfinished stage (`unfinishedStage`, with per-stage `cleanupStages` timings in
-milliseconds). `browserCloseOutcome` reports `ACKNOWLEDGED` or the close
+`details.operationCode`. Chrome releases the owned process group or tree and
+temporary profile even after losing the backend. If a cleanup stage remains
+unfinished, `details.unfinishedStage` names it and `details.recovery` can give
+the next step. Firefox and WebKit also report per-stage `cleanupStages`
+timings in milliseconds. `browserCloseOutcome` reports `ACKNOWLEDGED` or the close
 attempt's error code, without remote messages or stacks; null means that stage
 was not reached. `driverShutdown.lifecycle` contains up to 64 observed driver
 lifecycle markers, including browser-process closure and temporary-directory

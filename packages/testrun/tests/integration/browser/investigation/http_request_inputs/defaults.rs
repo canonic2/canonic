@@ -126,7 +126,7 @@ async fn installed_step_four_http_request_capture_defaults_checkpoint() {
             let ready = fixture.ready_target(target).await;
             let initial = &ready["browser"]["selectedContext"];
             let result=std::panic::AssertUnwindSafe(async {
-                let doctor=mcp.tool("browser_doctor",json!({"engine":engine})).await;
+                let doctor=mcp.tool("browser_doctor",json!({"engine":engine,"includeDetails":true})).await;
                 let inputs=&doctor["capabilities"]["httpContexts"]["requestInputs"];
                 assert_eq!(inputs["defaultEnabled"],true,"{doctor}");
                 assert_eq!(inputs["fallbackOverrides"],true);

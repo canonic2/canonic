@@ -111,6 +111,7 @@ impl Retirement {
                 reply,
                 permit,
                 waiting,
+                ..
             } = owner.pending.remove(&id).expect("Selected pending owner");
             let dispatch =
                 match state.compare_exchange(QUEUED, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)

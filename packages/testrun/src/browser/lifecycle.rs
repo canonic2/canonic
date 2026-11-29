@@ -126,6 +126,7 @@ pub(crate) struct State {
     pub operations: BTreeMap<Uuid, Operation>,
     submitted: u64,
     pub failure: Option<String>,
+    pub transport_loss: Option<super::cdp::Loss>,
     pub identity: Option<Value>,
     pub context_options: BTreeMap<Reference, ContextOptions>,
     /// Contexts whose virtual WebAuthn authenticator is installed; the driver
@@ -162,6 +163,7 @@ impl State {
             operations: BTreeMap::new(),
             submitted: 0,
             failure: None,
+            transport_loss: None,
             identity: None,
             context_options: BTreeMap::new(),
             authenticators: BTreeSet::new(),
@@ -419,6 +421,9 @@ impl State {
     }
 
     fn operation_summaries(&self, limit: usize) -> Vec<Value> {
+        if limit == 0 {
+            return Vec::new();
+        }
         let mut operations: Vec<_> = self.operations.values().collect();
         operations.sort_unstable_by_key(|operation| {
             let sequence = if operation.settled {
@@ -435,6 +440,22 @@ impl State {
             .collect()
     }
 
+    pub(crate) fn operation_page(
+        &self,
+        args: &Value,
+    ) -> crate::error::Result<canonic_mcp_kit::page::Page> {
+        crate::pagination::collect(
+            "browser_status.history",
+            &self.connection,
+            args,
+            self.operations
+                .iter()
+                .map(|(id, operation)| (id.as_bytes().to_vec(), operation)),
+            |operation| Ok(operation.summary()),
+            "browser_status with operationId",
+        )
+    }
+
     pub(crate) fn pending_operation(&self) -> Option<Uuid> {
         self.operations
             .values()
@@ -444,10 +465,14 @@ impl State {
     }
 
     fn status_fields(&self) -> Value {
-        json!({"connectionId":self.connection,"sessionId":self.owner,"sessionGeneration":self.owner_generation,
+        let mut status = json!({"connectionId":self.connection,"sessionId":self.owner,"sessionGeneration":self.owner_generation,
             "backend":self.engine.backend(),"engine":self.engine,"phase":self.phase,"identity":self.identity,
             "selectedContext":self.selected_context,"selectedPage":self.selected_page,
-            "failure":self.failure})
+            "failure":self.failure});
+        if let Some(reason) = self.transport_loss {
+            status["transportLoss"] = json!(reason);
+        }
+        status
     }
 }
 
@@ -494,6 +519,35 @@ mod tests {
         assert!(state.operations.contains_key(&ids[0]));
         assert_eq!(state.operations.len(), MAX_OPERATIONS);
     }
+    #[test]
+    fn browser_status_history_cursor_keeps_its_position_after_an_insert() {
+        let mut browser = state();
+        for id in [2, 4] {
+            browser
+                .begin(Uuid::from_u128(id), "page_action".into())
+                .unwrap();
+        }
+        let first = browser.operation_page(&json!({"limit":1})).unwrap();
+        assert_eq!(first.items[0]["id"], json!(Uuid::from_u128(2)));
+        for id in [1, 3] {
+            browser
+                .begin(Uuid::from_u128(id), "page_action".into())
+                .unwrap();
+        }
+        let args = json!({"cursor":first.next_cursor});
+        let rest = browser.operation_page(&args).unwrap();
+        let ids: Vec<_> = rest.items.iter().map(|row| row["id"].clone()).collect();
+        assert_eq!(
+            ids,
+            vec![json!(Uuid::from_u128(3)), json!(Uuid::from_u128(4))]
+        );
+        assert!(rest.next_cursor.is_none());
+        assert_eq!(
+            state().operation_page(&args).err().unwrap().code,
+            "invalid_cursor"
+        );
+    }
+
     #[test]
     fn worker_close_witness_blocks_reissue_until_native_disposal_without_retaining_history() {
         let mut state = state();
