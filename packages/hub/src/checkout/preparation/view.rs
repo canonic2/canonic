@@ -200,5 +200,21 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
         text.push(' ');
         text.push_str(message);
     }
+    let setup = value
+        .get("agent_setup")
+        .unwrap_or(&value["workspace"]["agent_setup"]);
+    if let (Some(message), Some(command)) = (
+        setup["message"].as_str(),
+        setup["next_action"]["command"].as_str(),
+    ) {
+        write!(text, "\n{message} with `{command}`").expect("writing to a string");
+    }
+    if let Some(command) = setup["project_review"]["command"].as_str() {
+        write!(
+            text,
+            "\nReview setup for future workspaces with `{command}`"
+        )
+        .expect("writing to a string");
+    }
     Some(text)
 }

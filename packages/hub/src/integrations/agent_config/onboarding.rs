@@ -20,6 +20,7 @@ pub(crate) struct Plan {
     inputs: Vec<(String, String)>,
     workspace: Option<String>,
     provider: &'static str,
+    project_root: bool,
 }
 
 fn failure(error: impl std::fmt::Display) -> Error {
@@ -37,8 +38,7 @@ fn inputs(cli: &Cli, root: &Root) -> Result<Vec<(String, String)>> {
     )
 }
 
-fn workspace(root: &Root) -> Result<Option<String>> {
-    let project = workspaces::project::locate(&root.path, true).map_err(failure)?;
+fn registered(root: &Root, project: &workspaces::project::Location) -> Result<Option<String>> {
     match workspaces::select_directory(&project.state, root.path.clone()) {
         Ok(id) => Ok(Some(id)),
         Err(error) if error.code == "workspace_selection" && project.linked_checkout.is_none() => {
@@ -68,14 +68,30 @@ impl Plan {
         } else {
             "directory"
         };
+        let project = workspaces::project::locate(&root.path, true).map_err(failure)?;
         Ok(Some(Self {
             cli: cli.clone(),
             root: root.clone(),
             create,
             inputs,
-            workspace: workspace(root)?,
+            workspace: registered(root, &project)?,
             provider,
+            project_root: project.linked_checkout.is_none(),
         }))
+    }
+
+    pub(super) fn is_project_root(&self) -> bool {
+        self.project_root
+    }
+
+    fn workspace(&self) -> Result<Option<String>> {
+        let project = workspaces::project::locate(&self.root.path, true).map_err(failure)?;
+        if self.project_root != project.linked_checkout.is_none() {
+            return Err(Error::Stale(
+                "Run setup again because the directory's project changed during review".into(),
+            ));
+        }
+        registered(&self.root, &project)
     }
 
     pub(crate) fn changes(&self) -> bool {
@@ -100,7 +116,7 @@ impl Plan {
                 "Project configuration changed during setup; run setup again".into(),
             ));
         }
-        if self.workspace.is_some() && workspace(&self.root)? != self.workspace {
+        if self.workspace.is_some() && self.workspace()? != self.workspace {
             return Err(Error::Stale(
                 "Workspace registration changed during setup; run setup again".into(),
             ));
@@ -121,7 +137,7 @@ impl Plan {
             // A pre-existing local overlay also participates in readiness.
             inputs(&self.cli, &self.root)?;
         }
-        let mut selected = workspace(&self.root)?;
+        let mut selected = self.workspace()?;
         if self.workspace.is_some() && selected != self.workspace {
             return Err(Error::Stale(
                 "Workspace registration changed during setup; run setup again".into(),
@@ -149,7 +165,7 @@ impl Plan {
                     outcome["operation"]["id"]
                 )));
             }
-            selected = workspace(&self.root)?;
+            selected = self.workspace()?;
         }
         Ok(json!({"configuration":"present", "workspace":"registered", "workspace_id": selected}))
     }

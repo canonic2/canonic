@@ -20,6 +20,19 @@ pub(crate) enum State {
     Absent,
 }
 
+impl State {
+    pub(super) fn project_root(self, dir: &Path) -> Option<Root> {
+        let Self::Configured(source) = self else {
+            return None;
+        };
+        Some(Root {
+            path: dir.to_path_buf(),
+            scope: Scope::Project,
+            source,
+        })
+    }
+}
+
 fn exists(path: &Path) -> Result<Option<std::fs::Metadata>> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -183,21 +196,16 @@ fn classify_user(home: &Path) -> Result<State> {
 }
 
 fn outcome(state: State, dir: &Path) -> Result<Option<Root>> {
-    match state {
-        State::Configured(source) => Ok(Some(Root {
-            path: dir.to_path_buf(),
-            scope: Scope::Project,
-            source,
-        })),
-        State::Incomplete => Err(Error::Incomplete {
+    if state == State::Incomplete {
+        return Err(Error::Incomplete {
             root: dir.to_path_buf(),
             message: format!(
                 "A .hub or .config/hub folder with agent configuration sources but no config.yml; `hub setup` creates {} there",
                 layout::CONFIG
             ),
-        }),
-        State::Absent => Ok(None),
+        });
     }
+    Ok(state.project_root(dir))
 }
 
 pub(crate) fn discover_below(start: &Path, explicit: bool, home: &Path) -> Result<Root> {

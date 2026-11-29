@@ -41,6 +41,14 @@ rules. Long generated sibling folder names receive a stable shortened suffix.
 Request IDs are generated automatically; supply one only to retry a specific
 request. Repeating the same ready Hub creation returns the registered workspace.
 
+After you approve [project setup](agent-configuration.md), Hub publishes the
+same agent configuration into each Git or Gate checkout it creates. If the
+checkout requires a different connection, hook, tool permission or other native
+setting, creation reports where to run `hub setup` for review. The checkout and
+its task remain available while agent setup is pending. In JSON, see
+`workspace.agent_setup` in the create result or `agent_setup` in workspace
+inspection. This is the outcome at creation time.
+
 Hub registers existing Git checkouts or non-Git directories and retains private
 workspace data across CLI exit and manager restart. Attachment does not read the
 project configuration, run tools or change tracked files. [Managed Git worktrees](checkouts.md)

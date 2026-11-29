@@ -1349,6 +1349,7 @@ impl Engine {
             return Ok(());
         };
         let mut workspace = workspace;
+        let managed = op.attach().git.is_some() || creates_gate_workspace(op.attach());
         if let Some(intent) = &op.attach().git {
             self.prepare_git(&op, &mut workspace, intent, recover)?;
         }
@@ -1358,9 +1359,12 @@ impl Engine {
         self.copy_paths(&op, &mut workspace)?;
         // A checkout other than the project folder names its project, so Hub
         // run inside it finds this state.
-        if root.ends_with(super::project::STATE) {
+        let project_root = root
+            .ends_with(super::project::STATE)
+            .then(|| super::project::root_of(&root));
+        if let Some(project_root) = project_root {
             let project = super::project::Location {
-                root: super::project::root_of(&root).to_owned(),
+                root: project_root.to_owned(),
                 state: root.clone(),
                 linked_checkout: None,
             };
@@ -1368,7 +1372,7 @@ impl Engine {
             // A checkout Hub created starts with the project's private agent
             // configuration, as a copied folder would; attached folders are
             // the user's own and are left as they are.
-            if op.attach().git.is_some() || creates_gate_workspace(op.attach()) {
+            if managed {
                 crate::integrations::agent_config::sources::seed_checkout(
                     &project.root,
                     &workspace.checkout.path,
@@ -1376,44 +1380,42 @@ impl Engine {
                 .map_err(|error| Error::new("local_configuration", error.to_string()))?;
             }
         }
-        if (op.attach().git.is_some() || creates_gate_workspace(op.attach()))
+        if managed
             && !self.run_checkout_hooks(
                 &op,
                 &workspace,
                 &root.join("workspaces").join(&workspace.data_id),
             )?
         {
-            return self.finish_registration(operation, generation, None);
+            return self.finish_registration(operation, generation, None, None);
         }
+        let agent_setup = project_root.filter(|_| managed).and_then(|project| {
+            crate::integrations::agent_config::publication::checkout::configure(
+                project,
+                &workspace.checkout.path,
+            )
+        });
         let receipt = provision(
             &root,
             &root_id,
             &workspace,
             &op,
             recover
-                && if op.attach().git.is_some() || creates_gate_workspace(op.attach()) {
+                && if managed {
                     root.join("workspaces").join(&workspace.data_id).exists()
                 } else {
                     op.phase != Phase::Accepted
                 },
         )?;
-        self.finish(operation, generation, receipt)
+        self.finish_registration(operation, generation, Some(receipt), agent_setup)
     }
 
-    pub(crate) fn finish(
-        &self,
-        operation: &str,
-        generation: &str,
-        receipt: Identity,
-    ) -> Result<()> {
-        self.finish_registration(operation, generation, Some(receipt))
-    }
-
-    fn finish_registration(
+    pub(super) fn finish_registration(
         &self,
         operation: &str,
         generation: &str,
         receipt: Option<Identity>,
+        agent_setup: Option<crate::integrations::agent_config::publication::checkout::Outcome>,
     ) -> Result<()> {
         Store::commit_released(lock(&self.store)?, |state| {
             let op = state
@@ -1450,6 +1452,7 @@ impl Engine {
             op.detail = None;
             op.message = None;
             op.failure_context.clear();
+            op.checkout_agent_setup = agent_setup;
             workspace.state = RuntimeState::Stopped;
             workspace.data_receipt = receipt;
             Ok(())
@@ -2456,6 +2459,7 @@ pub(crate) fn insert_registration(
         message: None,
         failure_context: BTreeMap::new(),
         checkout_hooks: None,
+        checkout_agent_setup: None,
         runtime_id: None,
         runtime_command: None,
         root_workspace: None,

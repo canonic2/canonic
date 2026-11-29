@@ -354,6 +354,8 @@ struct Manager {
     /// Executable search path for the manager, when a fixture substitutes tools.
     path: Option<std::ffi::OsString>,
     git: Option<PathBuf>,
+    /// Home for the manager's agent configuration, when a fixture isolates it.
+    home: Option<PathBuf>,
 }
 
 impl Manager {
@@ -382,6 +384,7 @@ impl Manager {
             fixture_owner: Some(fixture_owner),
             path: None,
             git: None,
+            home: None,
         };
         manager.start();
         manager
@@ -399,6 +402,12 @@ impl Manager {
         }
         if let Some(trace) = trace {
             manager.env("HUB_TRACE", trace);
+        }
+        if let Some(home) = &self.home {
+            manager
+                .env("HOME", home)
+                .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+                .env("CODEX_HOME", home.join(".codex"));
         }
         let child = manager
             .args(["manager", "start"])

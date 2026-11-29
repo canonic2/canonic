@@ -75,8 +75,41 @@ pub(crate) struct Receipts {
     /// The agents this checkout is set up for, chosen by the last `hub setup`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) agents: Vec<String>,
+    /// The exact project setup the operator approved for future checkouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace_approval: Option<String>,
     /// Keyed by the physical entry ID.
     pub(crate) entries: BTreeMap<String, Receipt>,
+}
+
+impl Receipts {
+    pub(super) fn workspace_digest(&self) -> Result<String> {
+        let bytes = serde_json::to_vec(&(&self.agents, &self.entries))
+            .map_err(|error| other(error.into()))?;
+        Ok(crate::interface::hash::digest(&bytes))
+    }
+
+    pub(super) fn approves_workspaces(&self) -> Result<bool> {
+        let Some(approved) = &self.workspace_approval else {
+            return Ok(false);
+        };
+        Ok(*approved == self.workspace_digest()?)
+    }
+
+    /// The publisher must derive the same entries in the destination. Journal
+    /// IDs and revisions of the host adapter catalog are bookkeeping.
+    pub(super) fn matches_checkout(&self, checkout: &Self) -> bool {
+        self.agents == checkout.agents
+            && self.entries.len() == checkout.entries.len()
+            && self.entries.iter().all(|(key, received)| {
+                checkout.entries.get(key).is_some_and(|entry| {
+                    let mut entry = entry.clone();
+                    entry.operation.clone_from(&received.operation);
+                    entry.catalog.clone_from(&received.catalog);
+                    &entry == received
+                })
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

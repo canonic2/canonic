@@ -229,7 +229,7 @@ fn overlapping_local_commands_observe_pending_preparation_without_recovery() {
         crate::workspaces::engine::provision(&data, &root_id, &workspace, &operation, false)
             .unwrap();
     engine
-        .finish(&operation.id, &operation.generation_id, receipt)
+        .finish_registration(&operation.id, &operation.generation_id, Some(receipt), None)
         .unwrap();
     drop(engine);
     observer.join().unwrap();

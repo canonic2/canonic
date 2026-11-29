@@ -4,6 +4,7 @@
 //! own-server setup, a journal written before the first effect, and
 //! finishing or discarding an interrupted publication in the next setup.
 
+pub(crate) mod checkout;
 mod credentials;
 pub(crate) mod files;
 pub(crate) mod hooks;
@@ -195,6 +196,7 @@ pub(crate) struct Plan {
     /// A linked checkout's project identity evidence, rechecked before writes.
     bridge_project_before: Option<credentials::ProjectEvidence>,
     confirmation: Confirmation,
+    workspace_approved_before: bool,
     receipts_after: Receipts,
     receipts_changed: bool,
     documents: BTreeMap<String, Document>,
@@ -1303,6 +1305,7 @@ fn prepare(
     // publication is applied.
     if remove {
         receipts_after.agents.clear();
+        receipts_after.workspace_approval = None;
     } else {
         receipts_after.agents.clone_from(&effective.snapshot.agents);
     }
@@ -1504,6 +1507,7 @@ fn prepare(
             hooks: hooks_changed,
             approvals: approvals_changed,
         },
+        workspace_approved_before: receipts.approves_workspaces()?,
         receipts_after,
         receipts_changed,
         documents,
@@ -1534,6 +1538,22 @@ fn prepare(
 }
 
 impl Plan {
+    /// Include future managed checkouts in the normal project setup review.
+    pub(super) fn approve_workspaces(&mut self) -> Result<()> {
+        if self.workspace_approved_before && !self.receipts_changed {
+            return Ok(());
+        }
+        if !self.workspace_approved_before {
+            self.confirmation.required = true;
+        }
+        if self.confirmation.required {
+            self.set("approve_managed_workspaces", json!(true));
+        }
+        self.receipts_after.workspace_approval = Some(self.receipts_after.workspace_digest()?);
+        self.receipts_changed = true;
+        state::admit(&self.accepted())
+    }
+
     /// Recheck the prepared inputs before onboarding effects, and again under
     /// publication locks immediately before native writes.
     pub(crate) fn validate(&self, marker: Option<&str>) -> Result<()> {

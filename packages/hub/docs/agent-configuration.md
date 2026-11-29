@@ -25,6 +25,13 @@ routine updates to Hub-owned entries directly. New integrations, changed
 connections, hooks, approval changes and removal need a decision. Unchanged
 setup reports “Already configured.”
 
+A full `hub setup` at the project root includes future managed workspaces in
+its review. Run it once in an existing project to approve that scope. When Hub
+creates a Git or Gate checkout, it uses the approved agent selection and
+publishes new native files and ownership records in the checkout. If the
+checkout's configuration differs or its native files conflict, Hub reports the
+`hub setup` command for that checkout so you can review it there.
+
 - [Choose agents](#choose-agents) or [preview what Hub will write](#inspect-details-when-needed).
 - [Define an MCP server](#define-a-server), including
   [servers that follow the current workspace](#connect-servers-to-the-current-workspace).

@@ -677,6 +677,29 @@ pub(crate) fn registration_failure(
             operation.phase == Phase::Cancelled
         )});
     }
+    if let Some(status) = operation.checkout_agent_setup {
+        use crate::integrations::agent_config::publication::checkout::Outcome;
+        value["agent_setup"] = json!({"status":status});
+        let action = |path: &Path| {
+            let quoted = crate::interface::output::shell_quote(&path.to_string_lossy());
+            json!({"tool":"setup", "arguments":{"project":path},
+                "command":format!("hub --project {quoted} setup")})
+        };
+        let message = match status {
+            Outcome::Configured => None,
+            Outcome::ProjectReviewRequired | Outcome::CheckoutReviewRequired => {
+                Some("Review agent configuration for this checkout")
+            }
+            Outcome::PublicationFailed => Some("Inspect and finish agent setup for this checkout"),
+        };
+        if let Some(message) = message {
+            value["agent_setup"]["message"] = json!(message);
+            value["agent_setup"]["next_action"] = action(&workspace.checkout.path);
+        }
+        if status == Outcome::ProjectReviewRequired {
+            value["agent_setup"]["project_review"] = action(super::project::root_of(root));
+        }
+    }
     if matches!(operation.phase, Phase::RecoveryRequired | Phase::Failed)
         && let Some(code) = &operation.detail
     {

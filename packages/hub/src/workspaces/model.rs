@@ -492,6 +492,9 @@ pub(crate) struct Operation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) checkout_hooks: Option<crate::checkout::hooks::Progress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) checkout_agent_setup:
+        Option<crate::integrations::agent_config::publication::checkout::Outcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) runtime_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) runtime_command: Option<String>,

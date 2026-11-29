@@ -2206,6 +2206,7 @@ fn cleanup_operation(
         message: None,
         failure_context: BTreeMap::new(),
         checkout_hooks: None,
+        checkout_agent_setup: None,
         runtime_id: None,
         runtime_command: None,
         root_workspace: None,
