@@ -21,7 +21,7 @@ name = "hub-proxy-connector"
 path = "src/bin/hub-proxy-connector.rs"
 
 [dependencies]
-canonic-agent-kit = { path = "../agent-kit", version = "0.7.0" }
+canonic-agent-kit = { path = "../agent-kit", version = "0.8.0" }
 canonic-hub-proxy-protocol = { path = "proxy-protocol", version = "0.1.0" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 hcl = { package = "hcl-rs", version = "0.19.10" }

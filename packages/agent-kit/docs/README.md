@@ -85,10 +85,13 @@ Writing a hook does not establish host approval or invocation.
 
 `run(context, options, machine)` handles selection, review and confirmation.
 Project scope is the default; user scope is explicit. `Options` supports
-repeated agent IDs, removal, dry run and explicit `yes`. `--reset-tool-permissions`
+repeated agent IDs, removal, dry run and explicit `yes`. `--tool-permissions`
+opens the permissions picker before applying. Ordinary setup reuses each
+agent's saved approvals or the product defaults. `--reset-tool-permissions`
 starts from the consumer's current tool defaults instead of configured approvals.
 It supports dry-run review, conflicts with removal and retains the normal
-publication authorization. The permissions page labels saved selections.
+publication authorization. Combine it with `--tool-permissions` to edit the
+defaults in the picker. The permissions page labels saved selections.
 Without explicit agents, reset skips the action picker and starts agent selection.
 Explicit `Options.approved`, including an empty vector, can revise reset defaults.
 `prepare` returns a `Plan` with `review` and `apply` when the product owns the
@@ -98,8 +101,10 @@ Use `Context::local_at_root` when the consumer already selected an explicit root
 it canonicalizes that root without replacing it with an enclosing checkout.
 `run_with_policy` and `prepare_with_policy` accept `SetupPolicy` for terminal-only
 authorization, optional project cwd on supported adapters, and exclusive install routes
-(Hub alone, Box alone, or native agents alone). `Authorization::TerminalOnly` rejects `yes` and requires terminal
-acceptance for every applying action; the default `run` policy remains unchanged.
+(Hub alone, Box alone, or native agents alone). `Authorization::TerminalOnly`
+rejects `yes` on every request and requires confirmation for material changes
+and removal. A repeat verifies existing registrations or repairs an exact value
+from its owned record without a new prompt.
 The optional catalog observer receives only the executable path and returns a
 guard held through the shared bounded check, for tracing. It cannot replace
 execution or turn an invalid catalog result into success.

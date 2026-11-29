@@ -1,5 +1,8 @@
 //! Reviewed native prompt-hook edits, sharing setup's publication and ownership.
-use super::{Change, Context, Error, Inputs, Kind, Options, Result, ledger, ownership, storage};
+use super::{
+    Change, Context, Error, Inputs, Kind, Options, Result, ledger, next_record, owned_sides,
+    ownership, storage,
+};
 use crate::Format;
 use crate::document::Prepared;
 use serde_json::Value;
@@ -30,13 +33,9 @@ pub(super) fn claude(
     record: Option<&storage::Record>,
     desired: Option<&Value>,
 ) -> Result<HookEdit> {
-    let previous = settings_hook(record.and_then(|r| r.desired.as_ref()));
-    let pending = settings_hook(
-        record
-            .filter(|r| r.pending)
-            .and_then(|r| r.previous.as_ref()),
-    );
-    let previous: Vec<_> = [previous, pending].into_iter().flatten().collect();
+    let previous: Vec<_> = owned_sides(record)
+        .filter_map(|side| settings_hook(Some(side)))
+        .collect();
     if desired.is_none() && previous.is_empty() {
         return Ok(HookEdit::default());
     }
@@ -134,12 +133,7 @@ pub(super) fn codex(
         return Ok(None);
     }
     let before = inputs.read(&path)?;
-    let previous = owned.as_ref().and_then(|r| r.desired.as_ref());
-    let pending = owned
-        .as_ref()
-        .filter(|r| r.pending)
-        .and_then(|r| r.previous.as_ref());
-    let previous_groups: Vec<_> = [previous, pending].into_iter().flatten().collect();
+    let previous_groups: Vec<_> = owned_sides(owned.as_ref()).collect();
     let document = inputs.document(&path, Format::Json)?;
     let update = edit(&document, &previous_groups, requested)?;
     let edited = document.edit_settings(None, update.groups_for_edit())?;
@@ -147,9 +141,7 @@ pub(super) fn codex(
         return Ok(None);
     }
     let desired = update.owned.filter(|_| !options.remove);
-    let ownership_unchanged = owned
-        .as_ref()
-        .is_some_and(|r| !r.pending && r.desired == desired && r.previous == desired);
+    let (record, ownership) = next_record(context, &path, owned.as_ref(), update.observed, desired);
     let after = if before.is_none() && options.remove {
         None
     } else {
@@ -158,20 +150,13 @@ pub(super) fn codex(
     Ok(Some(Change {
         kind: Kind::PromptHook,
         agents: vec!["codex".into()],
-        record: storage::Record {
-            version: 1,
-            path: path.clone(),
-            product: context.product.clone(),
-            previous: update.observed,
-            desired,
-            pending: owned.is_some_and(|r| r.pending),
-        },
+        record,
         path,
         before,
         after,
         ledger,
         ledger_before,
-        ownership_unchanged,
+        ownership,
         launch: None,
     }))
 }

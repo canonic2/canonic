@@ -860,12 +860,14 @@ fn prompt_hook_host_definition(agent: &str) {
     fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
     let mut options = options(&[agent]);
     let plan = prepare(&context, &options).unwrap();
+    let review = plan.review();
     assert!(
-        plan.review()["registrations"][0]["definition"]
+        review["registrations"][0]["definition"]
             .as_str()
             .unwrap()
             .contains("user_prompt_submit")
     );
+    assert!(crate::summary(&review).contains("UserPromptSubmit: \"acme hook user-prompt\""));
     plan.apply().unwrap();
     let path = folder.join("mcp/acme.yml");
     let value: Value = serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -893,6 +895,13 @@ fn prompt_hook_recovers_either_side_of_an_interrupted_update() {
             context.prompt_hook = Some(old.clone());
             let options = options(&[agent]);
             prepare(&context, &options).unwrap().apply().unwrap();
+            context.prompt_hook = Some(new.clone());
+            let changed = prepare(&context, &options).unwrap();
+            assert!(changed.requires_confirmation());
+            assert!(
+                crate::summary(&changed.review())
+                    .contains("UserPromptSubmit: \"acme hook user-prompt\"")
+            );
             let path = if agent == "claude" {
                 agents::claude_settings(&context, Scope::Project)
             } else {
@@ -918,8 +927,9 @@ fn prompt_hook_recovers_either_side_of_an_interrupted_update() {
                 value["hooks"]["UserPromptSubmit"] = json!([new]);
                 fs::write(&path, value.to_string()).unwrap();
             }
-            context.prompt_hook = Some(new.clone());
-            prepare(&context, &options).unwrap().apply().unwrap();
+            let repair = prepare(&context, &options).unwrap();
+            assert!(!repair.requires_confirmation());
+            repair.apply().unwrap();
             let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(value["hooks"]["UserPromptSubmit"], json!([new]));
         }
@@ -1175,10 +1185,9 @@ fn ownership_conflicts_and_concurrent_review_changes_are_refused() {
     fs::write(&path, "{\"concurrent\":true}").unwrap();
     assert!(matches!(plan.apply(), Err(Error::Conflict(_))));
     assert_eq!(fs::read_to_string(&path).unwrap(), "{\"concurrent\":true}");
-    prepare(&context, &options(&["claude"]))
-        .unwrap()
-        .apply()
-        .unwrap();
+    let retry = prepare(&context, &options(&["claude"])).unwrap();
+    assert!(retry.requires_confirmation());
+    retry.apply().unwrap();
     let source = fs::read_to_string(&path)
         .unwrap()
         .replace("serve", "changed");
@@ -1226,7 +1235,9 @@ fn missing_owned_entry_is_repaired_and_shared_surfaces_are_deduplicated() {
     assert_eq!(plan.review()["registrations"].as_array().unwrap().len(), 1);
     plan.apply().unwrap();
     fs::write(context.root.join(".mcp.json"), "{\"user\":true}").unwrap();
-    prepare(&context, &options).unwrap().apply().unwrap();
+    let repair = prepare(&context, &options).unwrap();
+    assert!(!repair.requires_confirmation());
+    repair.apply().unwrap();
     let text = fs::read_to_string(context.root.join(".mcp.json")).unwrap();
     assert!(text.contains("\"user\":true"));
     assert!(text.contains("acme"));
@@ -1264,6 +1275,90 @@ fn partial_write_repair_preserves_the_reviewed_entry() {
         serde_json::from_str(&fs::read_to_string(ledger).unwrap()).unwrap();
     assert!(!record.pending);
     assert_eq!(record.desired, record.previous);
+}
+
+#[test]
+fn ordinary_setup_keeps_distinct_saved_permissions_and_skips_no_op_checks() {
+    let (_temp, mut context) = fixture();
+    context.tools = vec![
+        Tool::new("observe", "Inspect", true),
+        Tool::new("act", "Change", true),
+    ];
+    for (agent, approved) in [("codex", vec!["observe".into()]), ("claude", vec![])] {
+        let selected = Options {
+            approved: Some(approved),
+            ..options(&[agent])
+        };
+        let plan = prepare(&context, &selected).unwrap();
+        assert!(plan.requires_confirmation());
+        plan.apply().unwrap();
+    }
+    let both = options(&["codex", "claude"]);
+    let plan = prepare(&context, &both).unwrap();
+    assert!(!plan.requires_confirmation());
+    let report = plan.review();
+    let agents = report["tool_approvals"]["per_agent"].as_array().unwrap();
+    assert_eq!(agents[0]["agents"], json!(["claude"]));
+    assert_eq!(agents[0]["approved"], json!([]));
+    assert_eq!(agents[1]["agents"], json!(["codex"]));
+    assert_eq!(agents[1]["approved"], json!(["observe"]));
+    let short = crate::summary(&report);
+    assert!(short.contains("Tools for claude: 0 approved by setup, 2 ask each time"));
+    assert!(short.contains("Tools for codex: 1 approved by setup, 1 ask each time"));
+    context.program = context.root.join("missing-check-executable");
+    let outcome = run(&context, both.clone(), true).unwrap();
+    assert_eq!(outcome["status"], "unchanged");
+    assert_eq!(outcome["configuration_written"], false);
+    let reset = Options {
+        reset_tool_permissions: true,
+        ..both
+    };
+    assert!(prepare(&context, &reset).unwrap().requires_confirmation());
+    assert!(matches!(
+        run(&context, reset, true),
+        Err(Error::ConfirmationRequired(_))
+    ));
+}
+
+#[test]
+fn confirmation_summary_distinguishes_an_approval_swap() {
+    let (_temp, context) = fixture();
+    let context = context.with_tools(vec![
+        Tool::new("observe", "Inspect", true),
+        Tool::new("act", "Change", false),
+    ]);
+    let options = options(&["codex"]);
+    let initial = prepare(&context, &options).unwrap();
+    let before = crate::summary(&initial.review());
+    initial.apply().unwrap();
+    let replacement = Options {
+        approved: Some(vec!["act".into()]),
+        ..options
+    };
+    let changed = prepare(&context, &replacement).unwrap();
+    assert!(changed.requires_confirmation());
+    let after = crate::summary(&changed.review());
+    for summary in [&before, &after] {
+        assert!(summary.contains("Tools for codex: 1 approved by setup, 1 ask each time"));
+    }
+    assert!(before.contains("Approved by setup: \"observe\""));
+    assert!(after.contains("Approved by setup: \"act\""));
+}
+
+#[test]
+fn unchanged_setup_checks_inputs_under_the_destination_lock() {
+    let (_temp, context) = fixture();
+    let options = options(&["claude"]);
+    prepare(&context, &options).unwrap().apply().unwrap();
+    let plan = prepare(&context, &options).unwrap();
+    let path = context.root.join(".mcp.json");
+    let lock = storage::lock(&context.state, &storage::identity(&path)).unwrap();
+    assert!(matches!(plan.apply(), Err(Error::Conflict(_))));
+    drop(lock);
+    let result = prepare(&context, &options).unwrap().apply().unwrap();
+    assert_eq!(result["status"], "unchanged");
+    assert_eq!(result["registration_verified"], true);
+    assert_eq!(result["configuration_written"], false);
 }
 
 #[test]
@@ -1788,6 +1883,101 @@ fn products_without_tools_write_no_permission_settings() {
     assert!(!context.root.join(".claude").exists());
     let codex = fs::read_to_string(context.root.join(".codex/config.toml")).unwrap();
     assert!(!codex.contains("approval"));
+}
+
+#[test]
+fn copilot_project_registration_does_not_supply_claude_permissions() {
+    let (_temp, context) = fixture();
+    let context = context.with_tools(vec![Tool::new("observe", "Inspect", true)]);
+    prepare(&context, &options(&["copilot-cli"]))
+        .unwrap()
+        .apply()
+        .unwrap();
+    let shared = context.root.join(".mcp.json");
+    let before = fs::read(&shared).unwrap();
+    let settings = agents::claude_settings(&context, Scope::Project);
+    assert!(!settings.exists());
+    assert_eq!(
+        crate::setup_defaults(&context, &Options::default()),
+        ["copilot-cli"]
+    );
+
+    let selected = options(&["claude"]);
+    let plan = prepare(&context, &selected).unwrap();
+    assert!(plan.requires_confirmation());
+    assert_eq!(
+        plan.review()["tool_approvals"]["approved"],
+        json!(["observe"])
+    );
+    assert!(matches!(
+        run(&context, selected.clone(), true),
+        Err(Error::ConfirmationRequired(_))
+    ));
+    assert!(!settings.exists());
+    plan.apply().unwrap();
+
+    assert_eq!(fs::read(&shared).unwrap(), before);
+    let native: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+    assert_eq!(
+        native["permissions"]["allow"],
+        json!(["mcp__acme__observe"])
+    );
+    assert_eq!(
+        crate::setup_defaults(&context, &Options::default()),
+        ["claude"]
+    );
+    assert!(
+        !prepare(&context, &selected)
+            .unwrap()
+            .requires_confirmation()
+    );
+}
+
+#[test]
+fn tool_less_claude_install_proposes_defaults_for_its_first_catalog() {
+    for hook in [None, Some(prompt_hook("acme hook user-prompt"))] {
+        let (_temp, mut context) = fixture();
+        context.prompt_hook = hook;
+        let options = options(&["claude", "codex"]);
+        prepare(&context, &options).unwrap().apply().unwrap();
+
+        context.tools = vec![Tool::new("observe", "Inspect", true)];
+        let upgrade = prepare(&context, &options).unwrap();
+        assert!(upgrade.requires_confirmation());
+        let approvals = &upgrade.review()["tool_approvals"];
+        assert_eq!(approvals["agents"], json!(["claude", "codex"]));
+        assert_eq!(approvals["approved"], json!(["observe"]));
+        let claude = Options {
+            agents: vec!["claude".into()],
+            ..options
+        };
+        assert!(matches!(
+            run(&context, claude, true),
+            Err(Error::ConfirmationRequired(_))
+        ));
+    }
+}
+
+#[test]
+fn claude_remembers_an_explicit_empty_tool_selection() {
+    let (_temp, mut context) = fixture();
+    context.tools = vec![Tool::new("observe", "Inspect", true)];
+    let options = options(&["claude"]);
+    let empty = Options {
+        approved: Some(Vec::new()),
+        ..options.clone()
+    };
+    prepare(&context, &empty).unwrap().apply().unwrap();
+    let settings = agents::claude_settings(&context, Scope::Project);
+    assert!(!settings.exists());
+
+    context.tools.push(Tool::new("act", "Change", true));
+    let repeat = prepare(&context, &options).unwrap();
+    assert!(!repeat.requires_confirmation());
+    assert_eq!(repeat.review()["tool_approvals"]["approved"], json!([]));
+    let result = repeat.apply().unwrap();
+    assert_eq!(result["status"], "unchanged");
+    assert!(!settings.exists());
 }
 
 #[test]

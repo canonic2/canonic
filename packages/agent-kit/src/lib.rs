@@ -19,7 +19,7 @@ pub use detection::defaults_on_path as discovery_defaults;
 pub use preflight::check as check_catalog;
 pub use workflow::{
     AgentStatus, Plan, PreparationSession, human, prepare, prepare_with_policy, relocate_project,
-    run, run_with_policy,
+    run, run_with_policy, setup_defaults, summary,
 };
 
 /// Authorization boundary selected by the embedding product.
@@ -77,6 +77,9 @@ pub struct Options {
     /// Start from current tool permission defaults instead of the saved selection.
     #[arg(long, conflicts_with = "remove")]
     pub reset_tool_permissions: bool,
+    /// Open the tool permissions picker before applying setup.
+    #[arg(long, conflicts_with = "remove")]
+    pub tool_permissions: bool,
     /// Inspect the selected changes without writes or confirmation (also with --json).
     #[arg(long)]
     pub dry_run: bool,

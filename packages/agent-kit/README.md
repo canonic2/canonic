@@ -11,9 +11,9 @@ same reviewed setup, directly or through a Hub or Box server definition.
 
 ## Add the library
 
-Agent Kit is unpublished and used from source. Consumers require Rust 1.102 or
-newer; this checkout pins its own development toolchain. From a sibling Rust
-package, add this to `Cargo.toml`:
+Consumers require Rust 1.102 or newer. This checkout pins its own development
+toolchain. To use Agent Kit from a sibling Rust package, add this to
+`Cargo.toml`:
 
 ```toml
 [dependencies]

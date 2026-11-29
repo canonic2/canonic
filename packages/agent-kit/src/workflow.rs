@@ -4,8 +4,9 @@ use super::{
     storage,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, IsTerminal, Write},
     path::PathBuf,
 };
@@ -26,6 +27,13 @@ enum Kind {
     Definition,
 }
 
+#[derive(PartialEq, Eq)]
+enum OwnershipChange {
+    Unchanged,
+    Repair,
+    Material,
+}
+
 struct Change {
     kind: Kind,
     agents: Vec<String>,
@@ -35,7 +43,7 @@ struct Change {
     ledger: PathBuf,
     ledger_before: Option<String>,
     record: storage::Record,
-    ownership_unchanged: bool,
+    ownership: OwnershipChange,
     launch: Option<Value>,
 }
 
@@ -46,9 +54,8 @@ pub struct Plan {
     remove: bool,
     changes: Vec<Change>,
     other_scopes: Vec<Value>,
-    /// Tools approved without asking, and the selected agents that receive them.
-    approved: Vec<String>,
-    approval_agents: Vec<String>,
+    /// Explicit edits can align agents, while ordinary setup preserves each saved list.
+    approvals: BTreeMap<String, Vec<String>>,
     /// Unmarked tools that Claude Code still approves through permission rules
     /// setup did not write, with those rules.
     kept_by_other_rules: Vec<String>,
@@ -99,18 +106,116 @@ impl<'a> PreparationSession<'a> {
         }
         prepare_inputs(self.context, options, &self.inputs, self.policy)
     }
+
+    /// Resolve the selected agents and any requested permission edits.
+    /// Returns `None` when the person cancels a picker.
+    ///
+    /// # Errors
+    /// Returns selection, unavailable-prompt and terminal I/O errors.
+    pub fn select(&self, mut options: Options, interactive: bool) -> Result<Option<Options>> {
+        let context = self.context;
+        if options.yes && options.agents.is_empty() {
+            return Err(Error::selection(
+                "--yes requires explicit --agent selections",
+            ));
+        }
+        if options.agents.is_empty() {
+            if !interactive {
+                return Err(Error::ConfirmationRequired(
+                    "Agent selection requires a terminal; pass --agent and --dry-run to inspect without prompts".into(),
+                ));
+            }
+            if !options.remove && !options.reset_tool_permissions && !options.tool_permissions {
+                use canonic_tui_kit::runtime::prompts::setup::{Action, action};
+                match action()? {
+                    Some(Action::Install) => {}
+                    Some(Action::Remove) => options.remove = true,
+                    None => return Ok(None),
+                }
+            }
+            let Some(agents) = select_agents(context, &options, &self.inputs)? else {
+                return Ok(None);
+            };
+            options.agents = agents;
+        }
+        validate_policy(&options, self.policy)?;
+        if options.tool_permissions && !options.dry_run && options.approved.is_none() {
+            if !interactive {
+                return Err(Error::ConfirmationRequired(
+                    "--tool-permissions requires a terminal".into(),
+                ));
+            }
+            if !context.tools.is_empty()
+                && options
+                    .agents
+                    .iter()
+                    .any(|id| agents::APPROVALS.contains(&id.as_str()))
+            {
+                let Some(selected) = permissions(context, &options, &self.inputs)? else {
+                    return Ok(None);
+                };
+                options.approved = Some(selected);
+            }
+        }
+        Ok(Some(options))
+    }
 }
 impl Plan {
+    /// Only previously approved owned values can be repaired without a new review.
+    #[must_use]
+    pub fn requires_confirmation(&self) -> bool {
+        self.remove
+            || self
+                .changes
+                .iter()
+                .any(|change| change.ownership == OwnershipChange::Material)
+    }
+
+    /// Binds a remote confirmation to the exact current and proposed file bytes.
+    ///
+    /// # Errors
+    /// Returns an error if an ownership record cannot be encoded.
+    pub fn fingerprint(&self) -> Result<String> {
+        let mut hash = Sha256::new();
+        for change in &self.changes {
+            let record =
+                serde_json::to_string(&change.record).map_err(|e| Error::invalid(e.to_string()))?;
+            for part in [
+                change.path.to_str(),
+                change.before.as_deref(),
+                change.after.as_deref(),
+                change.ledger_before.as_deref(),
+                Some(record.as_str()),
+            ] {
+                if let Some(part) = part {
+                    hash.update(part.len().to_le_bytes());
+                    hash.update(part);
+                } else {
+                    hash.update(usize::MAX.to_le_bytes());
+                }
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
+    /// Whether publishing this change would write neither file.
+    fn settled(&self, change: &Change) -> bool {
+        change.before == change.after
+            && change.ownership == OwnershipChange::Unchanged
+            && !self.remove
+    }
+
+    fn unchanged(&self) -> bool {
+        self.changes.iter().all(|change| self.settled(change))
+    }
+
     /// Review metadata excludes unrelated configuration and credentials.
     #[must_use]
     pub fn review(&self) -> Value {
-        let tool_approvals = (!self.remove && !self.approval_agents.is_empty()).then(|| {
-            json!({"agents":self.approval_agents,"approved":self.approved,
-                "ask":self.context.tools.iter().filter(|t| !self.approved.contains(&t.name) && !self.kept_by_other_rules.contains(&t.name)).map(|t| &t.name).collect::<Vec<_>>(),
-                "approved_by_other_rules":self.kept_by_other_rules,"other_rules":self.other_rules})
-        });
+        let tool_approvals = self.approval_report();
         json!({"product":self.context.product,"scope":self.scope,"root":self.context.root,
             "operation":if self.remove {"remove"} else {"install or repair"},
+            "confirmation_required":self.requires_confirmation(),
             "other_scopes":self.other_scopes,
             "tool_approvals":tool_approvals,
             "registrations":self.changes.iter().map(|c| {
@@ -128,6 +233,9 @@ impl Plan {
                     Kind::Definition => {
                         row["definition"] = json!(c.after);
                         row["entry"] = json!(c.launch);
+                        if c.after.is_some() {
+                            row["prompt_hook"] = json!(self.context.prompt_hook);
+                        }
                     }
                 }
                 row
@@ -136,6 +244,36 @@ impl Plan {
                 "Project files name {} for PATH lookup so they can be shared; agents must find it on PATH (installed at {})",
                 self.context.product, self.context.program.display())),
             "host_action":"Trust/reload the agent and inspect its MCP server list; a file write does not establish a live connection"})
+    }
+
+    fn approval_report(&self) -> Option<Value> {
+        if self.remove {
+            return None;
+        }
+        let approved = self.approvals.values().next()?;
+        let same = self.approvals.values().all(|value| value == approved);
+        // Other permission rules only exist for Claude Code.
+        let report = |agents: Vec<&String>, approved: &[String]| {
+            let (kept, rules): (&[String], &[String]) = if agents.iter().any(|id| *id == "claude") {
+                (&self.kept_by_other_rules, &self.other_rules)
+            } else {
+                (&[], &[])
+            };
+            json!({"agents":agents,"approved":approved,
+                "ask":self.context.tools.iter().filter(|t| !approved.contains(&t.name) && !kept.contains(&t.name)).map(|t| &t.name).collect::<Vec<_>>(),
+                "approved_by_other_rules":kept,"other_rules":rules})
+        };
+        if same && (self.approvals.len() == 1 || self.kept_by_other_rules.is_empty()) {
+            return Some(report(self.approvals.keys().collect(), approved));
+        }
+        let per_agent: Vec<_> = self
+            .approvals
+            .iter()
+            .map(|(id, approved)| report(vec![id], approved))
+            .collect();
+        let mut value = per_agent.first()?.clone();
+        value["per_agent"] = Value::Array(per_agent);
+        Some(value)
     }
     /// Apply only after caller confirmation; refuses concurrent file changes.
     ///
@@ -153,8 +291,9 @@ impl Plan {
                 &storage::identity(&path),
             )?);
         }
-        for change in &self.changes {
-            Self::validate(change)?;
+        self.check_inputs()?;
+        if self.unchanged() {
+            return Ok(self.result("unchanged"));
         }
         let mut completed = Vec::new();
         for (index, change) in self.changes.iter().enumerate() {
@@ -170,11 +309,43 @@ impl Plan {
             }
             completed.extend(change.agents.clone());
         }
+        Ok(self.result("applied"))
+    }
+
+    /// Recheck a retained plan before the consumer begins another setup phase.
+    /// Publication checks these inputs again under the destination locks.
+    ///
+    /// # Errors
+    /// Returns an error if reviewed configuration or ownership bytes changed.
+    pub fn check_inputs(&self) -> Result<()> {
+        for change in &self.changes {
+            Self::validate(change)?;
+        }
+        Ok(())
+    }
+
+    fn result(&self, status: &str) -> Value {
         let mut result = self.review();
+        result["status"] = json!(status);
         result["applied"] = json!(true);
+        result["configuration_written"] = json!(self.changes.iter().any(|c| c.before != c.after));
         result["registration_verified"] = json!(true);
         result["connected"] = Value::Null;
-        Ok(result)
+        result
+    }
+
+    /// Run the trusted catalog check before publishing a changed install plan.
+    ///
+    /// # Errors
+    /// Returns a catalog check error without changing any registrations.
+    pub fn preflight(&self, policy: SetupPolicy) -> Result<()> {
+        if !self.remove && !self.unchanged() {
+            let _observed = policy
+                .catalog_observer
+                .map(|observe| observe(&self.context.program));
+            super::check_catalog(&self.context)?;
+        }
+        Ok(())
     }
     fn validate(change: &Change) -> Result<()> {
         if storage::read(&change.path)? != change.before
@@ -190,7 +361,7 @@ impl Plan {
     fn publish(&self, change: &Change) -> Result<()> {
         // Apply already checked fresh bytes under the lock; a change that
         // writes nothing needs no second identical read.
-        if change.before == change.after && change.ownership_unchanged && !self.remove {
+        if self.settled(change) {
             return Ok(());
         }
         Self::validate(change)?;
@@ -289,23 +460,22 @@ pub(crate) fn prepare_inputs(
         ));
     }
     validate_policy(options, policy)?;
-    let (approved, _) = approved(context, options, inputs);
+    let approvals: BTreeMap<_, _> = agents::APPROVALS
+        .iter()
+        .filter(|_| !context.tools.is_empty())
+        .filter_map(|id| options.agents.iter().find(|agent| agent.as_str() == *id))
+        .map(|agent| {
+            let (tools, _) = approved(context, options, std::slice::from_ref(agent), inputs);
+            (agent.clone(), tools)
+        })
+        .collect();
     let mut plan = Plan {
         context: context.clone(),
         scope: options.scope,
         remove: options.remove,
         changes: Vec::new(),
         other_scopes: Vec::new(),
-        approval_agents: if context.tools.is_empty() {
-            Vec::new()
-        } else {
-            agents::APPROVALS
-                .iter()
-                .filter(|id| options.agents.iter().any(|a| a == *id))
-                .map(|id| (*id).to_owned())
-                .collect()
-        },
-        approved,
+        approvals,
         kept_by_other_rules: Vec::new(),
         other_rules: Vec::new(),
     };
@@ -319,7 +489,7 @@ pub(crate) fn prepare_inputs(
                 host,
                 context,
                 options,
-                &plan.approved,
+                plan.approvals.get(id).map_or(&[], Vec::as_slice),
                 inputs,
             )?);
             continue;
@@ -329,7 +499,11 @@ pub(crate) fn prepare_inputs(
             agents::project_directory(&mut destination.entry, id, context);
         }
         if id == "codex" && !context.tools.is_empty() {
-            agents::codex_approvals(&mut destination.entry, &context.tools, &plan.approved);
+            agents::codex_approvals(
+                &mut destination.entry,
+                &context.tools,
+                plan.approvals[id].as_slice(),
+            );
         }
         plan.other_scopes
             .extend(other_scope(context, id, options.scope, inputs));
@@ -350,12 +524,13 @@ pub(crate) fn prepare_inputs(
     // Hooks need the settings change even without tools; other-rule coverage
     // only matters for tools, so a product without them never parses the file
     // unless it owns something there.
-    if plan.approval_agents.iter().any(|id| id == "claude") {
+    let claude: &[String] = plan.approvals.get("claude").map_or(&[], Vec::as_slice);
+    if plan.approvals.contains_key("claude") {
         (plan.kept_by_other_rules, plan.other_rules) =
-            claude_other_rules(context, options, &plan.approved, inputs)?;
+            claude_other_rules(context, options, claude, inputs)?;
     }
     if options.agents.iter().any(|id| id == "claude")
-        && let Some(change) = claude_approvals(context, options, &plan.approved, inputs)?
+        && let Some(change) = claude_approvals(context, options, claude, inputs)?
     {
         plan.changes.push(change);
     }
@@ -363,10 +538,13 @@ pub(crate) fn prepare_inputs(
 }
 
 fn validate_policy(options: &Options, policy: SetupPolicy) -> Result<()> {
-    if options.reset_tool_permissions && options.remove {
-        return Err(Error::selection(
-            "--reset-tool-permissions conflicts with --remove",
-        ));
+    for (selected, flag) in [
+        (options.tool_permissions, "--tool-permissions"),
+        (options.reset_tool_permissions, "--reset-tool-permissions"),
+    ] {
+        if selected && options.remove {
+            return Err(Error::selection(format!("{flag} conflicts with --remove")));
+        }
     }
     if options.yes && policy.authorization == Authorization::TerminalOnly {
         return Err(Error::selection(
@@ -453,7 +631,7 @@ fn server_change(
     } else {
         Some(after)
     };
-    let (record, ownership_unchanged) =
+    let (record, ownership) =
         next_record(context, &destination.path, owned.as_ref(), current, desired);
     Ok(Some(Change {
         kind: Kind::Server,
@@ -464,7 +642,7 @@ fn server_change(
         ledger,
         ledger_before,
         record,
-        ownership_unchanged,
+        ownership,
         launch: None,
     }))
 }
@@ -509,8 +687,7 @@ fn definition_change(
     if options.remove && current.is_none() && owned.is_none() {
         return Ok(None);
     }
-    let (record, ownership_unchanged) =
-        next_record(context, &path, owned.as_ref(), current, desired);
+    let (record, ownership) = next_record(context, &path, owned.as_ref(), current, desired);
     Ok(Some(Change {
         kind: Kind::Definition,
         launch: if options.remove {
@@ -527,7 +704,7 @@ fn definition_change(
         after,
         ledger,
         ledger_before,
-        ownership_unchanged,
+        ownership,
     }))
 }
 
@@ -601,17 +778,20 @@ fn owned_sides(record: Option<&storage::Record>) -> impl Iterator<Item = &Value>
         .flatten()
 }
 
-/// The ownership record a change publishes, keeping an interrupted
-/// publication pending, and whether the stored record already matches it.
+/// The record a change publishes, keeping an interrupted publication pending,
+/// and how its desired value compares with the existing ownership record.
 fn next_record(
     context: &Context,
     path: &std::path::Path,
     owned: Option<&storage::Record>,
     previous: Option<Value>,
     desired: Option<Value>,
-) -> (storage::Record, bool) {
-    let unchanged =
-        owned.is_some_and(|r| !r.pending && r.desired == desired && r.previous == desired);
+) -> (storage::Record, OwnershipChange) {
+    let ownership_change = match owned.filter(|record| record.desired == desired) {
+        Some(record) if !record.pending && record.previous == desired => OwnershipChange::Unchanged,
+        Some(_) => OwnershipChange::Repair,
+        None => OwnershipChange::Material,
+    };
     let record = storage::Record {
         version: 1,
         path: path.to_owned(),
@@ -620,7 +800,7 @@ fn next_record(
         desired,
         pending: owned.is_some_and(|r| r.pending),
     };
-    (record, unchanged)
+    (record, ownership_change)
 }
 
 fn ledger(context: &Context, path: &std::path::Path) -> PathBuf {
@@ -650,35 +830,39 @@ fn ownership(
 /// Return approved tool names in catalog order and whether an explicit or saved
 /// selection was found, including an empty selection. Explicit choices win;
 /// otherwise reuse saved approvals unless resetting, then use catalog defaults.
-fn approved(context: &Context, options: &Options, inputs: &Inputs) -> (Vec<String>, bool) {
-    let selected = options.approved.clone().or_else(|| {
-        if options.reset_tool_permissions {
-            None
-        } else {
-            current_approvals(context, options, inputs)
-        }
-    });
+fn approved(
+    context: &Context,
+    options: &Options,
+    selected_agents: &[String],
+    inputs: &Inputs,
+) -> (Vec<String>, bool) {
+    let saved = if options.approved.is_none() && !options.reset_tool_permissions {
+        current_approvals(context, options, selected_agents, inputs)
+    } else {
+        None
+    };
+    let selected = options.approved.as_ref().or(saved.as_ref());
     // Catalog order, so the review reads the same however the set was found.
     let approved = context
         .tools
         .iter()
-        .filter(|t| {
-            selected
-                .as_ref()
-                .map_or(t.approved, |s| s.contains(&t.name))
-        })
+        .filter(|t| selected.map_or(t.approved, |s| s.contains(&t.name)))
         .map(|t| t.name.clone())
         .collect();
     (approved, selected.is_some())
 }
 
-/// Approvals an earlier setup left for the selected agents: Codex's owned
-/// entry, or Claude Code's rules once setup owns any of them.
-fn current_approvals(context: &Context, options: &Options, inputs: &Inputs) -> Option<Vec<String>> {
-    if let Some(host) = options.agents.iter().find_map(|a| agents::config_host(a))
+/// Approvals an earlier setup left in a publisher definition, Codex entry or Claude settings.
+fn current_approvals(
+    context: &Context,
+    options: &Options,
+    selected_agents: &[String],
+    inputs: &Inputs,
+) -> Option<Vec<String>> {
+    if let Some(host) = selected_agents.iter().find_map(|a| agents::config_host(a))
         && let Ok(path) = agents::definition_path(host, context, options.scope, options.remove)
-        && inputs.exists(&ledger(context, &path)).unwrap_or(false)
-        && let Ok(Some(source)) = inputs.read(&path)
+        && let Some(source) = saved_entry(context, &path, inputs)
+        && let Some(source) = source.as_str()
     {
         // Setup's own format: one `    "tool": allow` line per approved tool.
         return Some(
@@ -689,12 +873,9 @@ fn current_approvals(context: &Context, options: &Options, inputs: &Inputs) -> O
                 .collect(),
         );
     }
-    if options.agents.iter().any(|a| a == "codex")
+    if selected_agents.iter().any(|a| a == "codex")
         && let Ok(destination) = agents::destination(context, "codex", options.scope)
-        && inputs.exists(&destination.path).unwrap_or(false)
-        && let Ok(Some(entry)) = inputs
-            .document(&destination.path, destination.format)
-            .and_then(|doc| doc.entry(destination.key, &context.product))
+        && let Some(entry) = saved_entry(context, &destination.path, inputs)
         && let Some(tools) = entry["tools"].as_object()
     {
         return Some(
@@ -705,16 +886,27 @@ fn current_approvals(context: &Context, options: &Options, inputs: &Inputs) -> O
                 .collect(),
         );
     }
-    if options.agents.iter().any(|a| a == "claude") {
+    if selected_agents.iter().any(|a| a == "claude") {
         let path = agents::claude_settings(context, options.scope);
-        if !inputs.exists(&ledger(context, &path)).ok()? || !inputs.exists(&path).ok()? {
+        let record = saved_record(context, &path, inputs)?;
+        if record
+            .desired
+            .as_ref()
+            .is_some_and(|value| value.is_object() && !records_permission_selection(value))
+        {
             return None;
         }
-        let rules = inputs
-            .document(&path, agents::Format::Json)
-            .ok()?
-            .allowed()
-            .ok()?;
+        // Read the stable settings so a user can revoke a rule. Recover a
+        // missing file or an approved pending write from the recorded value.
+        let rules = if !record.pending && inputs.exists(&path).ok()? {
+            inputs
+                .document(&path, agents::Format::Json)
+                .ok()?
+                .allowed()
+                .ok()?
+        } else {
+            setting_rules(record.desired.as_ref())
+        };
         return Some(
             context
                 .tools
@@ -725,6 +917,59 @@ fn current_approvals(context: &Context, options: &Options, inputs: &Inputs) -> O
         );
     }
     None
+}
+
+fn saved_entry(context: &Context, path: &std::path::Path, inputs: &Inputs) -> Option<Value> {
+    saved_record(context, path, inputs)?.desired
+}
+
+fn saved_record(
+    context: &Context,
+    path: &std::path::Path,
+    inputs: &Inputs,
+) -> Option<storage::Record> {
+    let saved = inputs.read(&ledger(context, path)).ok()?;
+    ownership(context, path, saved.as_deref()).ok()?
+}
+
+/// Explicit choices win, then an existing publisher, then owned or detected native agents.
+#[must_use]
+pub fn setup_defaults(context: &Context, options: &Options) -> Vec<String> {
+    let detected = super::detection::defaults(context, options);
+    if options.remove
+        || !options.agents.is_empty()
+        || detected.iter().any(|id| agents::config_host(id).is_some())
+    {
+        return detected;
+    }
+    let inputs = Inputs::default();
+    let owned: Vec<_> = agents::CATALOG
+        .iter()
+        .filter(|(id, _)| agents::config_host(id).is_none())
+        .filter_map(|(id, _)| {
+            let destination = agents::destination(context, id, options.scope).ok()?;
+            if destination.surfaces.first()?.as_str() != *id {
+                return None;
+            }
+            saved_entry(context, &destination.path, &inputs)?;
+            // The shared entry alone provides no evidence of Claude-specific setup.
+            let id = if *id == "claude"
+                && options.scope == Scope::Project
+                && saved_entry(
+                    context,
+                    &agents::claude_settings(context, options.scope),
+                    &inputs,
+                )
+                .is_none()
+            {
+                "copilot-cli"
+            } else {
+                id
+            };
+            Some(id.to_owned())
+        })
+        .collect();
+    if owned.is_empty() { detected } else { owned }
 }
 
 /// Claude Code permission rules for the approved tools. Setup owns only the
@@ -759,7 +1004,8 @@ fn claude_approvals(
             .map(|tool| agents::claude_rule(&context.product, tool))
             .collect()
     };
-    if record.is_none() && (options.remove || (desired.is_empty() && context.prompt_hook.is_none()))
+    if record.is_none()
+        && (options.remove || (context.tools.is_empty() && context.prompt_hook.is_none()))
     {
         return Ok(None);
     }
@@ -790,37 +1036,42 @@ fn claude_approvals(
     } else {
         Some(edited)
     };
-    // Each side carries the hook shape only when it holds a hook: `previous`
-    // keeps an observed owned hook until publication completes, even across
-    // repeated interruptions, and dropping a hook records the rule list at once.
-    let settings = |rules: &[String], hook: Option<Value>| match hook {
-        Some(hook) => json!({"permission_rules":rules,"prompt_hook":hook}),
-        None => json!(rules),
+    // Preserve an empty selection for a known catalog. Settings that only
+    // managed a hook leave the first future catalog free to propose defaults.
+    let recorded_selection = owned_sides(record.as_ref()).any(records_permission_selection);
+    let settings = |rules: &[String], hook: Option<Value>, selection| match hook {
+        Some(hook) if selection => json!({"permission_rules":rules,"prompt_hook":hook}),
+        Some(hook) => json!({"prompt_hook":hook}),
+        None if selection => json!(rules),
+        None => json!({}),
     };
-    let desired = (!options.remove).then(|| settings(&now_owned, hook.owned));
-    let previous = record.as_ref().map(|_| settings(&owned, hook.observed));
-    let ownership_unchanged = record
+    let desired = (!options.remove).then(|| {
+        settings(
+            &now_owned,
+            hook.owned,
+            recorded_selection || !context.tools.is_empty(),
+        )
+    });
+    let previous = record
         .as_ref()
-        .is_some_and(|r| !r.pending && r.desired == desired && r.previous == desired);
+        .map(|_| settings(&owned, hook.observed, recorded_selection));
+    let (record, ownership) = next_record(context, &path, record.as_ref(), previous, desired);
     Ok(Some(Change {
         kind: Kind::Approvals,
         agents: vec!["claude".into()],
-        record: storage::Record {
-            version: 1,
-            path: path.clone(),
-            product: context.product.clone(),
-            previous,
-            desired,
-            pending: record.is_some_and(|r| r.pending),
-        },
+        record,
         path,
         before,
         after,
         ledger,
         ledger_before,
-        ownership_unchanged,
+        ownership,
         launch: None,
     }))
+}
+
+fn records_permission_selection(value: &Value) -> bool {
+    value.is_array() || value.get("permission_rules").is_some()
 }
 
 fn setting_rules(value: Option<&Value>) -> Vec<String> {
@@ -888,6 +1139,96 @@ pub fn human(value: &Value) -> String {
         .collect()
 }
 
+/// A short review for a confirmation form or terminal. `human` carries detail.
+#[must_use]
+pub fn summary(value: &Value) -> String {
+    use std::fmt::Write as _;
+    let label = |value: &Value| -> String {
+        value
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(256)
+            .map(|ch| if ch.is_control() { '�' } else { ch })
+            .collect()
+    };
+    let names = |value: &Value| {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = format!(
+        "{} MCP setup · {} · {} scope at {}.\n",
+        label(&value["product"]),
+        label(&value["operation"]),
+        label(&value["scope"]),
+        label(&value["root"])
+    );
+    for row in value["registrations"].as_array().into_iter().flatten() {
+        let agents = names(&row["agents"]);
+        let change = if row["pending_recovery"] == true {
+            "resume".into()
+        } else {
+            label(&row["change"])
+        };
+        let _ = writeln!(out, "  {agents}: {change} {}", label(&row["path"]));
+        if row["change"] == "write" || row["pending_recovery"] == true {
+            if let Some(launch) = launch_line(&row["entry"]) {
+                let _ = writeln!(out, "    {launch}");
+            }
+            for command in prompt_hook_commands(row) {
+                let _ = writeln!(out, "    UserPromptSubmit: {command:?}");
+            }
+        }
+        if row["format_note"].is_string() && row["change"] == "write" {
+            let _ = writeln!(out, "    {}", label(&row["format_note"]));
+        }
+    }
+    let approvals = &value["tool_approvals"];
+    let groups = approvals["per_agent"]
+        .as_array()
+        .map_or(std::slice::from_ref(approvals), Vec::as_slice);
+    for group in groups.iter().filter(|group| group.is_object()) {
+        let count = |key: &str| group[key].as_array().map_or(0, Vec::len);
+        let agents = names(&group["agents"]);
+        let _ = writeln!(
+            out,
+            "Tools for {agents}: {} approved by setup, {} ask each time, {} allowed by other rules.",
+            count("approved"),
+            count("ask"),
+            count("approved_by_other_rules")
+        );
+        for (key, label) in [
+            ("approved", "Approved by setup"),
+            ("approved_by_other_rules", "Allowed by other rules"),
+        ] {
+            if let Some(tools) = group[key].as_array().filter(|tools| !tools.is_empty()) {
+                let tools = tools
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|tool| format!("{tool:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(out, "  {label}: {tools}");
+            }
+        }
+    }
+    let others = value["other_scopes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["status"] != "no registration")
+        .count();
+    if others > 0 {
+        let _ = writeln!(out, "Other scope diagnostics: {others}.");
+    }
+    out
+}
+
 /// One registration's path, change, launch command and notes.
 fn registration_lines(row: &Value, scope: Scope, lines: &mut Vec<String>) {
     lines.push(format!(
@@ -902,38 +1243,15 @@ fn registration_lines(row: &Value, scope: Scope, lines: &mut Vec<String>) {
         row["change"].as_str().unwrap_or(""),
         row["path"].as_str().unwrap_or("")
     ));
-    for hook in row["prompt_hook"]["hooks"].as_array().into_iter().flatten() {
-        if let Some(command) = hook["command"].as_str() {
-            lines.push(format!("    UserPromptSubmit: {command:?}"));
-        }
+    for command in prompt_hook_commands(row) {
+        lines.push(format!("    UserPromptSubmit: {command:?}"));
     }
-    if let Some(entry) = row.get("entry").filter(|v| !v.is_null()) {
-        let argv: Vec<_> = if let Some(command) = entry["command"].as_array() {
-            command.iter().filter_map(Value::as_str).collect()
-        } else {
-            entry["command"]
-                .as_str()
-                .or_else(|| entry["cmd"].as_str())
-                .into_iter()
-                .chain(
-                    entry["args"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str),
-                )
-                .collect()
-        };
-        lines.push(format!(
-            "    Launch: {}",
-            argv.iter()
-                .map(|arg| format!("{arg:?}"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        ));
-        if let Some(directory) = entry["cwd"].as_str() {
-            lines.push(format!("    Folder: {directory}"));
-        }
+    let entry = &row["entry"];
+    if let Some(launch) = launch_line(entry) {
+        lines.push(format!("    {launch}"));
+    }
+    if let Some(directory) = entry["cwd"].as_str() {
+        lines.push(format!("    Folder: {directory}"));
     }
     if row["definition"].is_string()
         && let Some(host) = row["agents"][0].as_str().and_then(agents::config_host)
@@ -951,8 +1269,50 @@ fn registration_lines(row: &Value, scope: Scope, lines: &mut Vec<String>) {
     }
 }
 
+fn prompt_hook_commands(row: &Value) -> impl Iterator<Item = &str> {
+    row["prompt_hook"]["hooks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|hook| hook["command"].as_str())
+}
+
+fn launch_line(entry: &Value) -> Option<String> {
+    let argv: Vec<_> = if let Some(command) = entry["command"].as_array() {
+        command.iter().filter_map(Value::as_str).collect()
+    } else {
+        let program = entry["command"]
+            .as_str()
+            .or_else(|| entry["cmd"].as_str())?;
+        std::iter::once(program)
+            .chain(
+                entry["args"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .collect()
+    };
+    (!argv.is_empty()).then(|| {
+        format!(
+            "Launch: {}",
+            argv.iter()
+                .map(|arg| format!("{arg:?}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    })
+}
+
 /// Which tools run without asking, for the agents setup writes approvals to.
 fn approval_lines(approvals: &Value, lines: &mut Vec<String>) {
+    if let Some(per_agent) = approvals["per_agent"].as_array() {
+        for approval in per_agent {
+            approval_lines(approval, lines);
+        }
+        return;
+    }
     if approvals["agents"]
         .as_array()
         .is_some_and(|a| !a.is_empty())
@@ -998,7 +1358,7 @@ fn permissions(
     options: &Options,
     inputs: &Inputs,
 ) -> Result<Option<Vec<String>>> {
-    let (marked, saved) = approved(context, options, inputs);
+    let (marked, saved) = approved(context, options, &options.agents, inputs);
     let source = if saved {
         "Saved selection. Use --reset-tool-permissions to restore current defaults."
     } else {
@@ -1127,59 +1487,22 @@ pub fn run(context: &Context, options: Options, machine: bool) -> Result<Value> 
 /// Returns setup, confirmation, catalog and publication failures as [`run`] does.
 pub fn run_with_policy(
     context: &Context,
-    mut options: Options,
+    options: Options,
     machine: bool,
     policy: SetupPolicy,
 ) -> Result<Value> {
     let session = PreparationSession::new(context, options.scope, policy);
-    if options.yes && options.agents.is_empty() {
-        return Err(Error::selection(
-            "--yes requires explicit --agent selections",
-        ));
-    }
     let interactive = !machine && io::stdin().is_terminal() && io::stdout().is_terminal();
-    if options.agents.is_empty() {
-        if !interactive {
-            return Err(Error::ConfirmationRequired(
-                "Agent selection requires a terminal; pass --agent and --dry-run to inspect without prompts".into(),
-            ));
-        }
-        if !options.remove && !options.reset_tool_permissions {
-            match canonic_tui_kit::runtime::prompts::setup::action()? {
-                Some(canonic_tui_kit::runtime::prompts::setup::Action::Install) => {}
-                Some(canonic_tui_kit::runtime::prompts::setup::Action::Remove) => {
-                    options.remove = true;
-                }
-                None => return Ok(json!({"cancelled_by_user":true})),
-            }
-        }
-        match select_agents(context, &options, &session.inputs)? {
-            Some(agents) => options.agents = agents,
-            None => return Ok(json!({"cancelled_by_user":true})),
-        }
-    }
-    validate_policy(&options, policy)?;
-    if interactive
-        && !options.remove
-        && !options.dry_run
-        && options.approved.is_none()
-        && !context.tools.is_empty()
-        && agents::APPROVALS
-            .iter()
-            .any(|id| options.agents.iter().any(|a| a == id))
-    {
-        match permissions(context, &options, &session.inputs)? {
-            Some(selected) => options.approved = Some(selected),
-            None => return Ok(json!({"cancelled_by_user":true})),
-        }
-    }
+    let Some(options) = session.select(options, interactive)? else {
+        return Ok(json!({"cancelled_by_user":true}));
+    };
     let plan = session.prepare(&options)?;
     drop(session);
-    let review = plan.review();
     if options.dry_run {
-        return Ok(review);
+        return Ok(plan.review());
     }
-    if !interactive && !options.yes {
+    let ask = plan.requires_confirmation() && !options.yes;
+    if ask && !interactive {
         return Err(Error::ConfirmationRequired(
             if policy.authorization == Authorization::TerminalOnly {
                 "Setup needs terminal confirmation to authorize registrations and tool approvals; --dry-run --json inspects selected changes without writes".into()
@@ -1188,24 +1511,14 @@ pub fn run_with_policy(
             },
         ));
     }
-    // Only a product's known check entry point is run; host settings cannot
-    // select the executable used by this probe.
-    if !options.remove {
-        let _observed = policy
-            .catalog_observer
-            .map(|observe| observe(&context.program));
-        super::check_catalog(context)?;
+    if ask {
+        writeln!(io::stdout().lock(), "{}", summary(&plan.review()))?;
+        if !canonic_tui_kit::runtime::prompts::setup::confirm(
+            "Apply this setup? Cancel keeps your configuration.",
+        )? {
+            return Ok(json!({"cancelled_by_user":true}));
+        }
     }
-    if options.yes {
-        return plan.apply();
-    }
-    // Keep the complete review in terminal scrollback; a many-agent plan must
-    // not be truncated to the picker's small inline region.
-    writeln!(io::stdout().lock(), "{}", human(&review))?;
-    if !canonic_tui_kit::runtime::prompts::setup::confirm(
-        "The review above lists every configuration path and launch command. Cancel keeps your configuration.",
-    )? {
-        return Ok(json!({"cancelled_by_user":true}));
-    }
+    plan.preflight(policy)?;
     plan.apply()
 }

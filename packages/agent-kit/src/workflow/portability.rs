@@ -1,8 +1,8 @@
 //! Opt-in removal of a copied project cwd from exactly owned registrations.
-use super::{Change, Kind, Plan, agents, ledger, ownership};
+use super::{Change, Kind, OwnershipChange, Plan, agents, ledger, ownership};
 use crate::{Context, Result, Scope, document, storage};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -50,8 +50,7 @@ pub fn relocate_project(context: &Context, previous_root: &Path) -> Result<Vec<P
         remove: false,
         changes: Vec::new(),
         other_scopes: Vec::new(),
-        approved: Vec::new(),
-        approval_agents: Vec::new(),
+        approvals: BTreeMap::new(),
         kept_by_other_rules: Vec::new(),
         other_rules: Vec::new(),
     };
@@ -143,7 +142,7 @@ fn registration(
             desired: Some(desired),
             pending: record.pending,
         },
-        ownership_unchanged: false,
+        ownership: OwnershipChange::Material,
         launch: None,
     }))
 }
