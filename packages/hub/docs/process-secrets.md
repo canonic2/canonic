@@ -4,8 +4,21 @@ Hub resolves declared secret inputs during `hub process run`. It supplies each
 value to the named native process or Compose service. The same declarations
 apply when an agent uses `process_run` through MCP.
 
-- [Read an ignored dotenv file](#read-an-ignored-env) for local development.
-- [Deliver a file](#deliver-a-file-to-an-application) when a program expects a path.
+Choose the input based on where you keep the value and how the application
+expects to receive it.
+
+| What you need | Use |
+| --- | --- |
+| One development value shared across worktrees | [`dotenv`](#read-an-ignored-env) reads the named key from the owning project's ignored `.env`. |
+| A different development value in each worktree | [`workspace-dotenv`](#read-an-ignored-env) reads the named key from the selected checkout's ignored `.env`. |
+| A provider-backed value | [`grant:NAME`](#set-up-a-provider-grant) resolves an input through a host grant scoped to its destination. |
+| A file for a Hub-launched program | [`secrets.<target>.files`](#deliver-a-file-to-an-application) renders a file for that run. |
+| A persistent file for an IDE or a command outside Hub | [`hub config secrets-sync`](#sync-a-file-for-tools-outside-hub) writes or refreshes the file in the checkout. |
+
+For ordinary settings, see [environment configuration](configuration.md#choose-where-environment-values-come-from).
+A service's `env_file` reads all assignments from the selected checkout.
+Declaring `secrets.<target>.env` selects individual inputs.
+
 - [Grant access to a provider](#set-up-a-provider-grant) or
   [review a project-suggested grant](#review-a-project-suggested-grant).
 - [Inspect a declared input](#inspect-and-refresh-an-input) when a run refuses.
@@ -31,9 +44,9 @@ at that project root with a `STRIPE_SECRET_KEY` assignment. Run
 `hub process run billing-check` from the workspace. The application reads
 `STRIPE_SECRET_KEY` through its ordinary environment.
 
-Hub reads that one project file across worktrees. To replace this input in one
-workspace, put an ignored `.env` in that workspace and add the following to its
-ignored `hub.local.yml`.
+Hub reads that one project file across worktrees. To use a separate value in
+one workspace, put an ignored `.env` in that checkout and add the following
+to its ignored `hub.local.yml`, beside the selected `hub.yml`.
 
 ```yaml
 version: 2
@@ -95,9 +108,11 @@ hub config secrets-sync billing-check APP_ENV_FILE
 
 The file stays in the checkout. Repeat the command to refresh the same
 unmodified output. An existing developer-owned or edited file causes the
-command to refuse. A run-scoped file declaration for the same path requires
-that path to be vacant. Choose sync for external tools or run-scoped delivery
-for that path.
+command to refuse. A later `hub process run billing-check` would also try to
+create this declaration's file for the run and refuse while the synced file
+occupies the path. Give sync and run-scoped delivery separate paths if you
+need both. A Hub-launched application can also use the private run-scoped
+file by reading the path in `APP_ENV_FILE`.
 
 ### Sync a file when a workspace is created
 
@@ -123,9 +138,11 @@ hooks:
       file: APP_ENV_FILE
 ```
 
-Git must ignore `.env.local` in the new checkout. Hub syncs the file before
-`hub workspace create` reports the workspace ready. See
-[Workspace hooks](hooks.md) for local opt-out and retrying a blocked sync.
+Commit the ignore rule so Git ignores `.env.local` in the new checkout.
+Hub syncs the file before `hub workspace create` reports the workspace
+ready. The same [fixed-path launch rule](#sync-a-file-for-tools-outside-hub)
+applies to the synced file. See [Workspace hooks](hooks.md) for local opt-out
+and retrying a blocked sync.
 
 ## Open a shell with named inputs
 

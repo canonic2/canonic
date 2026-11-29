@@ -89,15 +89,22 @@ retry rules. Use an inline command or a script for a hook that needs its own
 setup. Commands with dependencies, target-specific inputs or Hub tokens are
 ineligible as hook references.
 
-Opt into command hooks in the project's ignored, untracked `hub.local.yml`.
-Enable this option for projects whose scripts you trust. Hub skips command
-actions until you opt in.
+To enable command hooks, add the following to the ignored, untracked
+`hub.local.yml` beside the relevant project configuration. Enable this
+option for configurations whose scripts you trust.
 
 ```yaml
 version: 2
 hooks:
   allow_commands: true
 ```
+
+- For `after_checkout` and `before_remove`, Hub reads approval from the
+  owning project's default configuration and its local override.
+- For target hooks, Hub checks the selected execution configuration. A
+  linked checkout can also use approval from the owning project's default
+  configuration. To disable a target event in one checkout, override that
+  event's action list with `[]` in the checkout's local file.
 
 | Event | When it runs |
 | --- | --- |
@@ -113,9 +120,10 @@ accepts up to eight actions, in order, and each action has a unique ID.
 A failed action ends the event's remaining actions. Readiness, completion
 and stop hook failures are available in the execution's JSON inspection.
 
-Hub plans the target and resolves its declared secrets before
-`before_launch`. Use `after_checkout` to make files available to planning
-itself, such as an ignored dotenv input.
+When preparing a run, Hub reads inputs such as `env_file` and resolves
+declared secrets before `before_launch`. Use `after_checkout` to
+prepare those files for a new managed checkout. For an existing checkout,
+prepare them before invoking the run.
 
 Command hooks run on the Hub host with exact argv. Inline commands run from
 the checkout root. Named commands run from the referenced command's

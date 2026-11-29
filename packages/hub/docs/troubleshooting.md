@@ -23,9 +23,12 @@ with that ID.
 | A project or agent still appears to use an older release | [Check which build is in use](installation.md#check-which-build-is-in-use). |
 | Wrong project, workspace, or configuration | Check [working directory and workspace selection](cli.md#select-the-project-and-workspace) and [configuration precedence](configuration.md#choose-where-the-configuration-lives). |
 | A workspace creation refused or got stuck | Read its operation and [continue blocked creation](checkouts.md#continue-a-blocked-creation). |
+| An ignored file is missing from a new checkout | Check the [copy results](checkouts.md#copy-dependencies-and-local-files-into-new-workspaces) or the [checkout hook](hooks.md#retry-a-blocked-hook) that should have produced it. |
 | A project or checkout folder has moved | Follow [missing folders and ownership warnings](workspaces.md#missing-folders-and-ownership-warnings). |
 | Workspace removal is refused or completed only in part | Check the [removal assessment](workspaces.md#assess-before-removing) or [read the applied outcome](workspaces.md#results-and-interrupted-removals). |
 | A target failed before becoming ready | Follow [A target fails to start](#a-target-fails-to-start). |
+| A setting is missing or different under Hub | Check [environment precedence](configuration.md#choose-where-environment-values-come-from) and which client requested the run. |
+| A dotenv input or generated file blocks a run | Follow [A dotenv input or output is blocked](#a-dotenv-input-or-output-is-blocked). |
 | A browser URL disappeared | Check whether the target is still ready and look up the [route state](routing.md#route-states-and-errors). |
 | A run refuses with `process_cleanup_pending` or `recovery_required` | Follow [A previous execution is blocking startup](#a-previous-execution-is-blocking-startup). |
 | An agent cannot see Hub’s tools or updated integrations | Check [MCP troubleshooting](mcp.md#troubleshooting) and [publication recovery](agent-configuration.md#inspect-and-recover). |
@@ -45,6 +48,21 @@ because one of its dependencies never became ready.
 For an HTTP probe, check the URL the application serves. Hub expects a 2xx
 response. A redirect to a login page or a different hostname fails the check.
 See [Readiness and ports](processes.md#readiness-and-ports) for the probe rules.
+
+## A dotenv input or output is blocked
+
+Check the declaration before editing a file. `dotenv` reads from the
+owning project, while `workspace-dotenv` reads from the selected checkout.
+A service's `env_file` also reads from that checkout. In the directory
+that owns the input, check that the path exists as a regular file, is
+ignored and untracked, and contains the expected key. Use
+[the input guide](process-secrets.md#read-an-ignored-env) for dotenv syntax.
+
+For `secret_file_conflict`, inspect the destination path. An existing file
+can be a developer edit, a previously synced file, or a file from another
+run. Keep the existing file and choose a distinct destination if both files
+are needed. For refresh rules, see
+[Sync a file for tools outside Hub](process-secrets.md#sync-a-file-for-tools-outside-hub).
 
 ## A previous execution is blocking startup
 

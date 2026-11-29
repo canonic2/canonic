@@ -8,6 +8,7 @@ ignored `hub.local.yml` beside it. Use
 - [File location and precedence](#choose-where-the-configuration-lives)
 - [Services, commands, and field reference](#describe-services-and-commands)
 - [Local overrides](#override-local-values) and [resource tokens](#use-resource-tokens)
+- [Choose where environment values come from](#choose-where-environment-values-come-from)
 - [Configuration provenance and editor schemas](#inspect-provenance-and-use-editor-schemas)
 
 ## Create and check the files
@@ -225,15 +226,33 @@ a matching environment entry. A declaration such as
 `DB_PORT: "${hub.ports.DB_PORT}"` is valid when the target owns or can access
 `DB_PORT`. You can use a distinct name such as
 `DATABASE_PORT: "${hub.ports.STACK_DB_PORT}"` or pass the token as an argument.
-Process and borrowed services apply `env_file` after inheritance and borrowed
-dependency values, and before configured `env`. Values set with `env_file` or
-`inherit_env: all` enter the target's
-environment, so use those settings on targets that need the values.
-Protected secret executions use the approved environment and reject these
-dotenv launch files. See [protected execution](process-secrets.md).
 
 `secret_grants` in `hub.yml` can suggest a Doppler source and exact development
 destinations for host review. See [reviewing a suggested grant](process-secrets.md#review-a-project-suggested-grant).
+
+## Choose where environment values come from
+
+For ordinary native targets, Hub carries a baseline from the client that
+requests the run, including `PATH`, `HOME`, and XDG settings. The request can
+come from your terminal or an agent host. To pass additional variables from
+that client, name them in `inherit_env`. A missing named variable refuses the
+run. Use `env` for values you want to set through the configuration.
+
+For a process or borrowed service, Hub builds the environment in this order.
+Later sources take precedence when they set the same key.
+
+1. The client's baseline and selected inherited variables.
+2. Environment exported by borrowed dependencies.
+3. The service's `env_file`, read from the selected workspace checkout.
+4. Top-level `env`, with local and invocation overrides, then the target's `env`.
+5. Hub-managed values, such as workspace paths and assigned ports.
+
+An `env_file` must be a regular, ignored, untracked dotenv file. Hub loads
+the file's assignments as literal values when preparing a run.
+`hub config check` validates the declaration. For scoped credentials, declare
+the exact keys or files you need under [`secrets`](process-secrets.md).
+[Protected runs](process-secrets.md#protect-a-target-environment) use their
+approved environment and refuse `env_file`.
 
 ## Override local values
 
@@ -245,10 +264,12 @@ env:
   UNUSED_VALUE: null
 services:
   web:
-    command: [pnpm, exec, vite, --port, "${hub.ports.WEB_PORT}", --strictPort, --debug]
+    command: [pnpm, exec, vite, --host, "127.0.0.1", --port, "${hub.ports.WEB_PORT}", --strictPort, --debug]
 ```
 
-Maps merge by key; arrays and scalars replace. In `ready`, choosing a probe type
+Maps merge by key. Arrays and scalars replace. The command example repeats
+the base arguments to preserve loopback binding and strict port selection
+when adding `--debug`. In `ready`, choosing a probe type
 replaces an inherited probe of another type while retaining options such as
 `timeout_ms`; an override containing only `timeout_ms` retains the probe.
 Local null values remove entries
@@ -304,10 +325,10 @@ variables and `${hub.paths.tmp}` use a short path for tools that create Unix
 sockets. The files live with the generation and remain eligible for workspace
 data reset after it stops.
 
-`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and
-`XDG_CACHE_HOME` keep your own values. Command-line tools store logins, settings
-and download caches in those folders, so a tool that works in your terminal
-works the same way inside a workspace.
+By default, Hub carries `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
+`XDG_STATE_HOME`, and `XDG_CACHE_HOME` from the requesting client when they
+are set. Tools that use those directories can share settings, logins, and
+caches across your workspaces.
 
 To give one service its own state, point the tool's folder at a workspace folder in
 that service's env:
