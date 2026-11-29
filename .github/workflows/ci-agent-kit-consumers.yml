@@ -1,0 +1,32 @@
+name: Agent Kit consumer change selection
+
+on:
+  workflow_call:
+    outputs:
+      packaging-only:
+        description: Only Agent Kit release files and their CI wiring changed
+        value: ${{ jobs.select.outputs.packaging-only }}
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: Check for Agent Kit packaging-only changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      packaging-only: ${{ steps.changes.outputs.packaging-only }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Compare with the base commit
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+            python3 -B .github/scripts/agent_kit_consumer_checks.py "$BASE" >> "$GITHUB_OUTPUT"
+          fi

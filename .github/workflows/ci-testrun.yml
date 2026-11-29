@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/ci-testrun.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-agent-kit-consumers.yml'
+      - '.github/scripts/agent_kit_consumer_checks.py'
       - 'LICENSE'
       - 'packages/testrun/**'
       - 'packages/agent-kit/**'
@@ -18,6 +20,8 @@ on:
     paths:
       - '.github/workflows/ci-testrun.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-agent-kit-consumers.yml'
+      - '.github/scripts/agent_kit_consumer_checks.py'
       - 'LICENSE'
       - 'packages/testrun/**'
       - 'packages/agent-kit/**'
@@ -35,7 +39,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    uses: ./.github/workflows/ci-agent-kit-consumers.yml
   check:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: testrun
