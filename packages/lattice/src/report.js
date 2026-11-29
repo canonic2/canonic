@@ -1,8 +1,6 @@
 /**
- * @file Callback error handling shared by the store and the collection: the
- * last-resort reporter, which is the default for their `report` option and the
- * path for errors their `report` throws, and the check that rejects an
- * asynchronous batch callback. Pure; importing it has no effects.
+ * @file Delivery error reporting and batch result validation shared by the
+ * store and the collection. Pure; importing it has no effects.
  */
 
 /**
@@ -24,6 +22,20 @@ export function fallback(error) {
   queueMicrotask(() => {
     throw error;
   });
+}
+
+/**
+ * Reports a delivery error, sending a thrown reporter error to the fallback.
+ * @param {(error: unknown) => void} report The configured error reporter.
+ * @param {unknown} error The error from a subscription.
+ * @returns {void}
+ */
+export function deliverError(report, error) {
+  try {
+    report(error);
+  } catch (failure) {
+    fallback(failure);
+  }
 }
 
 /**

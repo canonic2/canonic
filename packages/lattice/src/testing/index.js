@@ -29,6 +29,25 @@
  */
 
 /**
+ * Proxy traps that refuse every way of changing a target.
+ * @template {object} T The proxied target.
+ * @param {(operation: string) => never} refuse Records the refusal and throws.
+ * @param {string} subject What the target is, for the refusal.
+ * @returns {ProxyHandler<T>} The mutation traps.
+ */
+function mutationTraps(refuse, subject) {
+  /** @returns {never} Refuses the write. */
+  const write = () => refuse(`writes to ${subject}`);
+  return {
+    set: write,
+    defineProperty: write,
+    deleteProperty: write,
+    setPrototypeOf: write,
+    preventExtensions: () => refuse(`changes ${subject}`),
+  };
+}
+
+/**
  * Checks that a selection's `read` accesses only the fields it declares, by
  * calling `read` with each supplied snapshot and recording what it touches.
  * Property reads, including destructuring, and `in` tests count as access.
@@ -79,13 +98,7 @@ export function checkCollectionSelection(name, selection, cases) {
         const keys = source.keys();
         let result = keyViews.get(keys);
         if (result === undefined) {
-          result = new Proxy(keys, {
-            set: () => refuse('writes to the collection keys'),
-            defineProperty: () => refuse('writes to the collection keys'),
-            deleteProperty: () => refuse('writes to the collection keys'),
-            setPrototypeOf: () => refuse('writes to the collection keys'),
-            preventExtensions: () => refuse('changes the collection keys'),
-          });
+          result = new Proxy(keys, mutationTraps(refuse, 'the collection keys'));
           keyViews.set(keys, result);
         }
         return result;
@@ -110,15 +123,7 @@ export function checkCollectionSelection(name, selection, cases) {
         return source.size;
       },
     };
-    return selection.read(
-      new Proxy(view, {
-        set: () => refuse('writes to the collection view'),
-        defineProperty: () => refuse('writes to the collection view'),
-        deleteProperty: () => refuse('writes to the collection view'),
-        setPrototypeOf: () => refuse('writes to the collection view'),
-        preventExtensions: () => refuse('changes the collection view'),
-      }),
-    );
+    return selection.read(new Proxy(view, mutationTraps(refuse, 'the collection view')));
   });
 }
 
@@ -206,11 +211,7 @@ function checkCases(name, fields, cases, read) {
         },
         ownKeys: () => refuse('enumerates the state’s keys, as Object.keys, for…in or spread do'),
         getOwnPropertyDescriptor: () => refuse('reads a property descriptor'),
-        set: () => refuse('writes to the state'),
-        defineProperty: () => refuse('writes to the state'),
-        deleteProperty: () => refuse('writes to the state'),
-        setPrototypeOf: () => refuse('writes to the state'),
-        preventExtensions: () => refuse('changes the state'),
+        ...mutationTraps(refuse, 'the state'),
       });
       records.set(snapshot, result);
       return result;

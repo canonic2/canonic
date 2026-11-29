@@ -114,6 +114,16 @@ test.each([
    * @returns {unknown} Mutation result.
    */
   (view) => Object.setPrototypeOf(/** @type {Task} */ (view.get('a')), null),
+  /**
+   * @param {View} view Fixture.
+   * @returns {unknown} Mutation result.
+   */
+  (view) => Reflect.defineProperty(view.keys(), '1', { value: 'b' }),
+  /**
+   * @param {View} view Fixture.
+   * @returns {unknown} Mutation result.
+   */
+  (view) => Reflect.preventExtensions(view),
 ])('rejects unsupported access even when read catches the refusal (%#)', (operation) => {
   const fixture = tasks();
   expect(() =>

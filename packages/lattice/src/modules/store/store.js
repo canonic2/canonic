@@ -4,7 +4,7 @@
  * Node API. Importing it has no effects.
  */
 
-import { fallback, isThenable } from '../../report.js';
+import { deliverError, fallback, isThenable } from '../../report.js';
 
 /**
  * A selection: the state fields `read` depends on, and the derivation itself.
@@ -145,28 +145,12 @@ export function createStore(initial, options = {}) {
   let queued = 0;
   let delivering = false;
   let batchDepth = 0;
-  /** @type {Readonly<Record<string, unknown>> | undefined} */
-  let batchBase;
   /** @type {string[]} */
   const touched = [];
   let inactive = 0;
   /** Whether `update` is reading a patch; a write made then is rejected. */
   let writing = false;
   const report = options.report ?? fallback;
-
-  /**
-   * Passes a delivery error to `report`, and anything `report` throws to the
-   * fallback, so nothing escapes into the delivery loop.
-   * @param {unknown} error The error from `read`, `equals` or `run`.
-   * @returns {void}
-   */
-  function deliverError(error) {
-    try {
-      report(error);
-    } catch (failure) {
-      fallback(failure);
-    }
-  }
 
   /**
    * Removes deactivated subscriptions in one pass, compacting in place.
@@ -222,7 +206,7 @@ export function createStore(initial, options = {}) {
             run(value, record.last);
             if (record.active) record.last = value;
           } catch (error) {
-            deliverError(error);
+            deliverError(report, error);
           }
         }
       }
@@ -303,7 +287,6 @@ export function createStore(initial, options = {}) {
   function batch(fn) {
     const start = current;
     const outermost = batchDepth === 0;
-    if (outermost) batchBase = current;
     batchDepth++;
     /** @type {string[] | null} */
     let changed = null;
@@ -321,15 +304,9 @@ export function createStore(initial, options = {}) {
       } finally {
         batchDepth--;
       }
-      if (outermost) {
-        const base = /** @type {Readonly<Record<string, unknown>>} */ (batchBase);
-        changed = touched.filter((key) => !Object.is(current[key], base[key]));
-      }
+      if (outermost) changed = touched.filter((key) => !Object.is(current[key], start[key]));
     } finally {
-      if (outermost) {
-        batchBase = undefined;
-        touched.length = 0;
-      }
+      if (outermost) touched.length = 0;
     }
     if (changed !== null && changed.length > 0) commit(changed);
   }
