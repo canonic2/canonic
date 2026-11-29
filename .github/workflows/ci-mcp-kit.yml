@@ -1,0 +1,39 @@
+name: MCP Kit CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-mcp-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-mcp-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
+      - 'LICENSE'
+      - 'packages/mcp-kit/**'
+      - 'packages/process-kit/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-mcp-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-mcp-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
+      - 'LICENSE'
+      - 'packages/mcp-kit/**'
+      - 'packages/process-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-mcp-kit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: mcp-kit

@@ -1,7 +1,11 @@
 name: MCP Kit Release
-run-name: ${{ format('{0} MCP Kit {1}', inputs.publish && 'Publish' || 'Check', inputs.version) }}
+run-name: ${{ github.event_name == 'push' && 'Check MCP Kit version bump' || format('{0} MCP Kit {1}', inputs.publish && 'Publish' || 'Check', inputs.version) }}
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/mcp-kit/Cargo.toml'
   workflow_dispatch:
     inputs:
       version:
@@ -25,6 +29,6 @@ jobs:
       id-token: write
     with:
       package: mcp-kit
-      version: ${{ inputs.version }}
-      commit: ${{ inputs.commit }}
-      publish: ${{ inputs.publish }}
+      version: ${{ inputs.version || '' }}
+      commit: ${{ github.event_name == 'push' && github.sha || inputs.commit }}
+      publish: ${{ github.event_name == 'push' || inputs.publish }}

@@ -1,0 +1,92 @@
+name: Rust package checks
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check ${{ inputs.package }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Test automatic release selection
+        if: inputs.package == 'process-kit' || inputs.package == 'mcp-kit'
+        working-directory: .
+        run: python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        if: inputs.package != 'testrun'
+        with:
+          tool: cargo-nextest
+      - name: Set up Android build prerequisites
+        if: inputs.package == 'testrun'
+        run: |
+          sdk="${ANDROID_HOME:?The hosted runner must provide the Android SDK}"
+          : "${JAVA_HOME_17_X64:?The hosted runner must provide JDK 17}"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          if [[ ! -f "$sdk/platforms/android-36/android.jar" || ! -x "$sdk/build-tools/36.0.0/d8" ]]; then
+            sdkmanager --sdk_root="$sdk" "platforms;android-36" "build-tools;36.0.0"
+          fi
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+      - name: Check formatting
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+            cargo fmt --all --check
+          else
+            cargo fmt --check
+          fi
+      - name: Lint and type-check
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+            cargo clippy --locked --workspace --all-targets
+          else
+            cargo clippy --locked --all-targets --all-features
+          fi
+      - name: Run tests
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          case "$PACKAGE" in
+            shield) cargo nextest run --locked ;;
+            testrun) cargo test --locked --all-targets -- --test-threads=4 ;;
+            *) cargo nextest run --locked --all-features ;;
+          esac
+      - name: Test documentation examples
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+            cargo test --doc --locked
+          else
+            cargo test --doc --locked --all-features
+          fi
+      - name: List Cargo archive files
+        if: inputs.package != 'shield' && inputs.package != 'testrun'
+        run: cargo package --list --locked
+      - name: Test Shield packaging
+        if: inputs.package == 'shield'
+        working-directory: packages/shield/scripts
+        run: python3 -B -m unittest discover -p 'test*.py'
+      - name: Test Testrun packaging
+        if: inputs.package == 'testrun'
+        working-directory: packages/testrun/tools
+        run: python3 -B -m unittest test_release_build
