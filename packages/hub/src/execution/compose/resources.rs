@@ -1142,12 +1142,12 @@ pub(super) fn observe_volume(
     checkout: &Path,
     volume: &Object,
 ) -> Result<bool> {
-    let command = volume_command(plan, command, checkout)?;
+    let command = recovery_command(plan, command, checkout)?;
     observe_named_volume(plan, &command, volume)
 }
 
 /// Refresh the process pin for this verified operation. Historical plan bytes stay immutable.
-fn volume_command<'a>(
+pub(super) fn recovery_command<'a>(
     plan: &Plan,
     command: &'a Command,
     checkout: &Path,
@@ -1245,7 +1245,7 @@ pub(super) fn remove_volume(
     checkout: &Path,
     volume: &Object,
 ) -> Result<bool> {
-    let command = volume_command(plan, command, checkout)?;
+    let command = recovery_command(plan, command, checkout)?;
     if !observe_named_volume(plan, &command, volume)? {
         return Ok(false);
     }

@@ -231,6 +231,8 @@ If replacement races that probe, it returns `Error::StaleManager`. Inspect again
 and reconsider the upgrade before targeting the current incarnation; the helper
 does not automatically retire the replacement. Low-level `client::control`
 preserves the raw `Code::StaleManager` refusal reply.
+Use `client::control_before` to share one absolute deadline across the
+connection and both reply frames while retaining each frame's I/O limit.
 For an automatic release comparison and complete replacement wait, use
 `connect_versioned` rather than this immediate manual retirement primitive.
 

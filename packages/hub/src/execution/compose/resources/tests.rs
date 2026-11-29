@@ -1621,6 +1621,7 @@ fn compose_recovery_retains_secret_copies_on_failure_and_deletes_them_after_veri
     let result = super::super::recover(
         &fixture.plan,
         &fixture.command,
+        &fixture.command.cwd.path,
         &mut report,
         &directory,
         false,
@@ -1639,6 +1640,7 @@ fn compose_recovery_retains_secret_copies_on_failure_and_deletes_them_after_veri
     super::super::recover(
         &fixture.plan,
         &fixture.command,
+        &fixture.command.cwd.path,
         &mut report,
         &directory,
         false,
@@ -1656,6 +1658,7 @@ fn compose_recovery_retains_secret_copies_on_failure_and_deletes_them_after_veri
     super::super::recover(
         &fixture.plan,
         &fixture.command,
+        &fixture.command.cwd.path,
         &mut report,
         &directory,
         false,

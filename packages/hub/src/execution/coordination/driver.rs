@@ -892,10 +892,10 @@ impl Engine {
                         "next_action":"Inspect the reported native error and retained process receipts before retrying; do not infer that the process stopped."}));
                 }
             }
-            if let Some(operation) = plan
+            let service = plan
                 .as_ref()
-                .and_then(|p| p.services.get(name))
-                .and_then(|s| s.maintenance.as_ref())
+                .and_then(|plan| plan.services.get(name).map(|service| (plan, service)));
+            if let Some(operation) = service.and_then(|(_, service)| service.maintenance.as_ref())
                 && errors.is_empty()
                 && !native::running(&report.guard)?
                 && let Err(error) =
@@ -910,15 +910,14 @@ impl Engine {
                 && report.cleaned
                 && !native::running(&report.guard)?
             {
-                let service = plan
-                    .as_ref()
-                    .and_then(|p| p.services.get(name))
+                let (plan, service) = service
                     .ok_or_else(|| Error::new("runtime_plan", "Compose recovery plan missing"))?;
                 if let Some(compose) = &service.compose {
                     self.cleanup_progress(generation, "checking_compose")?;
                     if let Err(error) = compose::recover(
                         compose,
                         &service.command,
+                        &plan.checkout.path,
                         &mut report,
                         &generation_folder.join(name),
                         settle,
@@ -1015,16 +1014,16 @@ impl Engine {
 fn compose_cleanup_error(target: &str, error: &Error) -> Value {
     let action = match error.code.as_str() {
         "compose_engine_unavailable" => {
-            "Check Docker connectivity from Hub to the recorded endpoint. Hub retries cleanup automatically."
+            "Check Docker connectivity from Hub to the recorded endpoint."
         }
-        "compose_engine_changed" => {
-            "Restore the recorded Docker engine at its original endpoint. Hub retries cleanup automatically."
+        "compose_engine_changed" => "Restore the recorded Docker engine at its original endpoint.",
+        "compose_executable_changed" => {
+            "Check the installed Docker CLI from the recorded launch environment."
         }
-        _ => {
-            "Inspect the reported Compose check and its retained receipts. Hub retries cleanup automatically."
-        }
+        _ => "Inspect the reported Compose check and its retained receipts.",
     };
-    json!({"target":target,"status":"compose_cleanup_blocked","cleanup_error":error,"next_action":action})
+    json!({"target":target,"status":"compose_cleanup_blocked","cleanup_error":error,
+        "next_action":format!("{action} Hub retries cleanup automatically.")})
 }
 
 fn saved_run<'a>(state: &'a Registry, generation: &str) -> Result<&'a Run> {

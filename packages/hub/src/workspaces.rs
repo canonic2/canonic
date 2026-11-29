@@ -110,9 +110,8 @@ pub(crate) fn copy_position(view: &serde_json::Value) -> Option<(u64, u64, &str)
     ))
 }
 
-/// A longer JSON wait for an operation's outcome, for callers that report
-/// progress while they wait, such as MCP tools. `stopped` ends the wait early,
-/// leaving the operation running as `detached`.
+/// An observation limit for callers such as MCP tools. `stopped` ends the wait
+/// early while the admitted operation continues.
 pub(crate) struct Wait<'a> {
     pub(crate) limit: std::time::Duration,
     pub(crate) stopped: &'a dyn Fn() -> bool,
@@ -122,7 +121,7 @@ pub(crate) fn command(
     cli: &crate::interface::cli::Cli,
     progress: &mut dyn FnMut(&serde_json::Value),
 ) -> Result<serde_json::Value> {
-    command_waiting(cli, progress, None)
+    command_waiting(cli, Some(progress), None)
 }
 
 #[expect(
@@ -131,7 +130,7 @@ pub(crate) fn command(
 )]
 pub(crate) fn command_waiting(
     cli: &crate::interface::cli::Cli,
-    progress: &mut dyn FnMut(&serde_json::Value),
+    mut progress: Option<&mut dyn FnMut(&serde_json::Value)>,
     wait: Option<&Wait<'_>>,
 ) -> Result<serde_json::Value> {
     use crate::interface::cli::{
@@ -192,7 +191,7 @@ pub(crate) fn command_waiting(
         } => return client::controls::shutdown(&root),
         Command::Manager {
             command: ManagerCommand::Drain,
-        } => return client::controls::drain(&root),
+        } => return client::controls::drain(&root, progress, wait),
         Command::Process {
             command: ProcessCommand::Stats { selection },
         } => {
@@ -795,7 +794,9 @@ pub(crate) fn command_waiting(
                 std::sync::Arc::clone(&interrupted),
             )?;
         }
-        progress(&result);
+        if let Some(report) = progress.as_mut() {
+            report(&result);
+        }
         while (result["recovery_pending"] == true
             || matches!(
                 result["operation"]["phase"].as_str(),
@@ -824,7 +825,9 @@ pub(crate) fn command_waiting(
             }
             result = next;
             polled_preparation = result.get("preparation").is_some();
-            progress(&result);
+            if let Some(report) = progress.as_mut() {
+                report(&result);
+            }
         }
     }
     refresh_preparation(&mut result, polled_preparation, |operation| {

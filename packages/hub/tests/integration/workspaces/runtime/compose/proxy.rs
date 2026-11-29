@@ -96,17 +96,18 @@ fn edge_certificate(directory: &Path) -> (PathBuf, PathBuf) {
 
 impl Edge {
     fn start(directory: &Path, workspace: &str) -> Self {
-        Self::configured(directory, EdgeConfig::Seeded { workspace })
+        Self::configured(directory, &EdgeConfig::Seeded { workspace })
     }
 
-    fn configured(directory: &Path, config: EdgeConfig<'_>) -> Self {
-        let binary = std::env::var_os("HUB_TEST_PROXY_EDGE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
+    fn configured(directory: &Path, config: &EdgeConfig<'_>) -> Self {
+        let binary = std::env::var_os("HUB_TEST_PROXY_EDGE").map_or_else(
+            || {
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../hub-proxy/target/debug")
                     .join(format!("hub-proxy{}", std::env::consts::EXE_SUFFIX))
-            });
+            },
+            PathBuf::from,
+        );
         let reservation = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         reservation.set_nonblocking(true).unwrap();
         let address = reservation.local_addr().unwrap();

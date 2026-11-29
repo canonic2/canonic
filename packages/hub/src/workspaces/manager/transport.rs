@@ -379,6 +379,26 @@ pub(crate) fn exited(root: &Path, manager_id: Option<&str>) -> Result<bool> {
     }
 }
 
+/// Observes the manager that accepted a drain without launching another one.
+/// A timed-out identity query is inconclusive even near the wait deadline.
+pub(crate) fn drain_exited(root: &Path, manager: Option<&str>, deadline: Instant) -> Result<bool> {
+    let runtime = runtime_root(&std::path::absolute(root)?)?;
+    if !runtime.socket(true).exists() {
+        return Ok(true);
+    }
+    let request = built_in_request("identity", None)?;
+    match client::control_before(&runtime, &request, &options(IO_TIMEOUT), deadline) {
+        Ok(reply) => {
+            let departed = manager.is_none_or(|manager| manager != reply.manager_id);
+            product_reply(reply)?;
+            Ok(departed)
+        }
+        Err(RuntimeError::Absent) => Ok(true),
+        Err(RuntimeError::Draining) => Ok(false),
+        Err(error) => Err(exchange_error(&error)),
+    }
+}
+
 fn absolute_targets(action: &mut Action) -> Result<()> {
     if let Action::Attach {
         project, checkout, ..
@@ -1496,6 +1516,28 @@ pub(crate) fn control(
         return Err(crate::workspaces::engine::busy_error(&data["blockers"]));
     }
     Ok(data)
+}
+
+/// Best-effort inspection during drain, scoped to its answering incarnation.
+pub(crate) fn observe_drain(
+    root: &Path,
+    manager: &str,
+    action: &super::control::Action,
+    deadline: Instant,
+) -> Result<Value> {
+    let runtime = runtime_root(&std::path::absolute(root)?)?;
+    let request = control_request(
+        action,
+        crate::workspaces::model::id()?,
+        Some(manager.into()),
+        state_requirement(root)?,
+    )?;
+    let reply = client::control_before(&runtime, &request, &options(IO_TIMEOUT), deadline)
+        .map_err(|error| exchange_error(&error))?;
+    if reply.manager_id != manager {
+        return Err(Error::new("stale_manager", "the drained manager exited"));
+    }
+    control_reply(reply)
 }
 
 /// Asks incarnation `manager` to drain: it refuses new work, stops the

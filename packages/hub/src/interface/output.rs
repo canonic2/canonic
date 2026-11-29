@@ -2334,6 +2334,9 @@ impl Progress {
     /// Lines for a newly started copy and for services whose phase changed
     /// since the last observation.
     pub(crate) fn update(&mut self, data: &Value) -> Vec<String> {
+        if let Some(message) = drain_progress(data) {
+            return vec![message];
+        }
         let mut lines = Vec::new();
         if let Some((done, total, path)) = crate::workspaces::copy_position(data)
             && self.copying.as_deref() != Some(path)
@@ -2362,6 +2365,29 @@ impl Progress {
             }
         }
         lines
+    }
+}
+
+pub(crate) fn drain_progress(data: &Value) -> Option<String> {
+    match data["manager_drain"].as_str()? {
+        "waiting" => Some("Waiting for the project manager to finish draining".into()),
+        "cleanup" => {
+            let seconds = data["elapsed_seconds"].as_u64()?;
+            let mut message = format!("Manager still draining after {seconds}s");
+            if let Some(count) = data["blockers_total"].as_u64() {
+                let noun = if count == 1 { "blocker" } else { "blockers" };
+                let _ = write!(message, " ({count} {noun})");
+            }
+            if let Some(code) = data["cleanup_error"].as_str() {
+                let _ = write!(
+                    message,
+                    ". Cleanup reports {}",
+                    crate::escape_controls(code)
+                );
+            }
+            Some(message)
+        }
+        _ => None,
     }
 }
 

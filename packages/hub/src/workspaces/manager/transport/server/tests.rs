@@ -119,7 +119,7 @@ fn a_recreated_or_copied_project_cannot_use_the_moved_managers_endpoint() {
             },
         )
         .map(|_| Value::Null);
-        let drain = crate::workspaces::client::controls::drain(&root);
+        let drain = crate::workspaces::client::controls::drain(&root, None, None);
         let incorrectly_drained = drain.is_ok();
         results.push((initialized, ordinary, control, foreground, drain));
         if incorrectly_drained {

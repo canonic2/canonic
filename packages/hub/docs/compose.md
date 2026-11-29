@@ -615,6 +615,9 @@ plan that cannot be verified.
   remaining process or resource ownership error.
 - **`compose_engine_changed`.** The daemon at the recorded endpoint returned
   a different engine ID. Restore the recorded engine at that endpoint.
+- **`compose_executable_changed`.** Review the installed Docker CLI in the
+  recorded launch environment. During recovery Hub can revalidate a replacement
+  outside the checkout against the saved context, engine, and resource receipts.
 - **Foreign resources.** Containers from another project, or a foreign container
   attached to the group's network, keep cleanup blocked and are never removed.
   Once the foreign member leaves, the next retry settles it.

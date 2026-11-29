@@ -351,6 +351,21 @@ pub fn control(root: &Root, request: &Control, options: &Options) -> Result<Repl
     control_until(root, request, options, None)
 }
 
+/// Issue a control with one deadline shared by connection and all frames.
+/// The per-frame limits still apply.
+///
+/// # Errors
+/// Returns the same errors as [`control`], including a timeout if the deadline
+/// expires before the exchange completes.
+pub fn control_before(
+    root: &Root,
+    request: &Control,
+    options: &Options,
+    deadline: Instant,
+) -> Result<Reply> {
+    control_until(root, request, options, Some(deadline))
+}
+
 fn control_until(
     root: &Root,
     request: &Control,

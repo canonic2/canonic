@@ -9,8 +9,13 @@ use std::os::unix::fs::PermissionsExt;
 fn fixture(root: &Path) -> (Group, Object, PathBuf) {
     let tool = root.join("docker");
     std::fs::write(&tool, r#"#!/bin/sh
+if [ "$1 $2 $3" = 'context inspect fixture' ]; then
+  printf '[{"Endpoints":{"docker":{"Host":"unix:///fixture"}}}]\n'
+  exit 0
+fi
 case "$3 $4" in
- 'info --format') printf '{"ID":"engine"}' ;;
+ 'info --format')
+   if test -e "$FIXTURE/wrong-engine"; then printf '{"ID":"wrong"}'; else printf '{"ID":"engine"}'; fi ;;
  'container ls') printf '{"ID":"container-id"}' ;;
  'network ls'|'volume ls') : ;;
  'container inspect')
@@ -87,6 +92,7 @@ esac
         Group {
             plan,
             command,
+            checkout: root.into(),
             directory: root.into(),
             receipt: Receipt {
                 engine: "engine".into(),
@@ -100,6 +106,123 @@ esac
         container,
         directory,
     )
+}
+
+fn save_recovery_generation(
+    store: &storage::Store,
+    plan: crate::execution::process::model::Plan,
+    name: &str,
+) -> PathBuf {
+    use crate::execution::process::{model::GenerationReceipt, plan as process_plan};
+
+    let data = store.root.join("workspaces").join(&plan.workspace_id);
+    let generations = data.join("generations");
+    let generation = generations.join(&plan.generation_id);
+    let service = generation.join(name);
+    for directory in [
+        store.root.join("workspaces"),
+        data.clone(),
+        data.join("config"),
+        data.join("data"),
+        data.join("cache"),
+        generations,
+        generation.clone(),
+        service.clone(),
+    ] {
+        storage::directory(&directory).unwrap();
+    }
+    let path = generation.join("plan.json");
+    let digest = process_plan::digest(&plan, &process_plan::project_of(&path).unwrap()).unwrap();
+    process_plan::write(&path, &plan, &digest).unwrap();
+    let receipt = GenerationReceipt {
+        root_id: plan.root_id,
+        workspace_id: plan.workspace_id,
+        generation_id: plan.generation_id,
+        plan_digest: digest,
+        root: storage::binding(&store.root).unwrap(),
+        data: storage::binding(&data).unwrap(),
+        directory: storage::binding(&generation).unwrap(),
+        services: [(name.into(), storage::binding(&service).unwrap())].into(),
+        paths: process_plan::owned_paths(&data).unwrap(),
+    };
+    process_plan::write_receipt(&path, &receipt).unwrap();
+    service
+}
+
+#[test]
+fn compose_restart_recovery_revalidates_replaced_docker_before_releasing_the_group() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let (group, container, _) = fixture(root.path());
+    let checkout = root.join("checkout");
+    storage::directory(&checkout).unwrap();
+    let checkout = storage::binding(&checkout).unwrap();
+    let store = storage::Store::open(&root.join("state")).unwrap();
+    let source_id = "11111111111111111111111111111111";
+    let operation = Maintenance {
+        generation: source_id.into(),
+        target: "stack".into(),
+        service: Some("api".into()),
+        steps: vec![Step::Restart { wait_ready: false }],
+    };
+    let plan = |generation, name: &str, compose, maintenance| {
+        serde_json::from_value(
+            json!({"version":3,"root_id":store.root_id,"workspace_id":"workspace",
+            "generation_id":generation,"checkout":checkout,"services":{(name):{
+                "command":group.command,"job":false,"dependencies":{},"deadline_ms":1000,
+                "compose":compose,"maintenance":maintenance
+            }}}),
+        )
+        .unwrap()
+    };
+    let source = save_recovery_generation(
+        &store,
+        plan(source_id, "stack", Some(&group.plan), None),
+        "stack",
+    );
+    let directory = save_recovery_generation(
+        &store,
+        plan(
+            "22222222222222222222222222222222",
+            "command",
+            None,
+            Some(&operation),
+        ),
+        "command",
+    );
+    let report = json!({"generation_id":source_id,"service":"stack","guard":{"pid":0,"birth_seconds":0,"birth_micros":0},
+        "phase":"running","members":[],"cleaned":false,"issues":[],"compose":group.receipt});
+    storage::atomic(
+        &source.join("report.json"),
+        &storage::encode(&report).unwrap(),
+    )
+    .unwrap();
+    let restart = directory.join("restart-operation.json");
+    let intent = Restart {
+        container,
+        started_at: json!("before"),
+    };
+    storage::atomic(&restart, &storage::encode(&intent).unwrap()).unwrap();
+    let marker = blocker(&operation.group(&directory).unwrap(), &directory);
+    storage::atomic(&marker, b"pending").unwrap();
+    std::fs::write(root.join("restarted"), "").unwrap();
+
+    let tool = &group.command.executable.path;
+    let previous = root.join("old-docker");
+    std::fs::rename(tool, &previous).unwrap();
+    std::fs::copy(&previous, tool).unwrap();
+    std::fs::write(root.join("wrong-engine"), "").unwrap();
+    let error = recover_maintenance(&operation, &directory).unwrap_err();
+    assert_eq!(error.code, "compose_engine_changed", "{error}");
+    assert!(restart.exists());
+    assert_eq!(
+        pending(&source).unwrap_err().code,
+        "compose_maintenance_pending"
+    );
+
+    std::fs::remove_file(root.join("wrong-engine")).unwrap();
+    recover_maintenance(&operation, &directory).unwrap();
+    assert!(!restart.exists());
+    pending(&source).unwrap();
 }
 
 #[test]

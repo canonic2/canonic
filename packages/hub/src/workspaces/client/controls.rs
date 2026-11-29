@@ -9,6 +9,7 @@ use crate::workspaces::{
     },
     wait_for_stopped_executions,
 };
+use std::time::Instant;
 
 pub(in crate::workspaces) fn status(root: &Path) -> Result<Value> {
     transport::control(root, &Control::Identity, None)
@@ -83,7 +84,7 @@ pub(in crate::workspaces) fn manager_status(root: &Path) -> Result<Value> {
         Err(error) if outdated(&error) => return older_status(root),
         other => other?,
     };
-    identity["blockers"] = blockers(root)
+    identity["blockers"] = blockers(|action| transport::control(root, action, None))
         .unwrap_or_else(|error| json!({"error":{"code":error.code,"message":error.message}}));
     identity["blockers_total"] = identity["blockers"]["items_total"].clone();
     identity["blockers_tool"] = json!("manager_blocker_list");
@@ -93,27 +94,19 @@ pub(in crate::workspaces) fn manager_status(root: &Path) -> Result<Value> {
     Ok(identity)
 }
 
-fn blockers(root: &Path) -> Result<Value> {
-    let page = transport::control(
-        root,
-        &Control::BlockerPage {
-            page: crate::features::pagination::Arguments {
-                cursor: None,
-                limit: Some(STATUS_BLOCKERS as u64),
-            },
+fn blockers(mut request: impl FnMut(&Control) -> Result<Value>) -> Result<Value> {
+    let page = request(&Control::BlockerPage {
+        page: crate::features::pagination::Arguments {
+            cursor: None,
+            limit: Some(STATUS_BLOCKERS as u64),
         },
-        None,
-    );
+    });
     match page {
         Err(error) if error.code == "manager_control_unsupported" => {
-            let mut legacy = transport::control(
-                root,
-                &Control::Blockers {
-                    cursor: None,
-                    limit: STATUS_BLOCKERS,
-                },
-                None,
-            )?;
+            let mut legacy = request(&Control::Blockers {
+                cursor: None,
+                limit: STATUS_BLOCKERS,
+            })?;
             legacy["items_total"] = legacy["total"].take();
             Ok(legacy)
         }
@@ -165,16 +158,26 @@ fn retire_older(root: &Path, refusal: Error) -> Result<Value> {
 
 /// How long `hub manager drain` waits for the manager to exit.
 const DRAIN_WAIT: Duration = Duration::from_mins(1);
+const DRAIN_PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
+const DRAIN_PROBE_LIMIT: Duration = Duration::from_secs(1);
 
 /// `hub manager drain`: refuses new work, stops the executions the manager
 /// owns, finishes admitted work and waits a bounded time for it to exit.
 /// With no manager running, it reports the manager stopped; one already
 /// exiting after its drain settled is waited for like a drained one.
-pub(in crate::workspaces) fn drain(root: &Path) -> Result<Value> {
+pub(in crate::workspaces) fn drain(
+    root: &Path,
+    progress: Option<&mut dyn FnMut(&Value)>,
+    wait: Option<&crate::workspaces::Wait<'_>>,
+) -> Result<Value> {
+    let interrupted = || wait.is_some_and(|wait| (wait.stopped)());
+    let request_started = Instant::now();
+    check_drain_wait(interrupted)?;
     let identity = match status(root) {
         Ok(identity) => {
             // Only a serving manager has executions a drain could stop.
             crate::workspaces::closure::caller::refuse_hosted_drain(root)?;
+            check_drain_wait(interrupted)?;
             if let Err(error) = transport::drain(root, manager_id(&identity)?)
                 && !exit_race(&error)
             {
@@ -189,6 +192,7 @@ pub(in crate::workspaces) fn drain(root: &Path) -> Result<Value> {
         Err(error) if outdated(&error) => {
             crate::workspaces::closure::caller::refuse_hosted_drain(root)?;
             let older = older_status(root)?;
+            check_drain_wait(interrupted)?;
             if let Err(error) = transport::built_in(root, "drain", older["manager_id"].as_str())
                 && !exit_race(&error)
             {
@@ -200,24 +204,109 @@ pub(in crate::workspaces) fn drain(root: &Path) -> Result<Value> {
         Err(error) if not_serving(&error) => json!({"manager_id":null}),
         Err(error) => return Err(error),
     };
-    let deadline = std::time::Instant::now() + DRAIN_WAIT;
+    let started = Instant::now();
+    let deadline = started + DRAIN_WAIT;
+    let deadline = wait
+        .and_then(|wait| request_started.checked_add(wait.limit))
+        .map_or(deadline, |caller| caller.min(deadline));
+    wait_for_drain(root, &identity, started, deadline, interrupted, progress)
+}
+
+fn check_drain_wait(interrupted: impl FnOnce() -> bool) -> Result<()> {
+    if interrupted() {
+        return Err(Error::new("cancelled", "Manager drain wait interrupted"));
+    }
+    Ok(())
+}
+
+fn wait_for_drain(
+    root: &Path,
+    identity: &Value,
+    started: Instant,
+    deadline: Instant,
+    interrupted: impl Fn() -> bool,
+    mut progress: Option<&mut dyn FnMut(&Value)>,
+) -> Result<Value> {
+    let manager = identity["manager_id"].as_str();
+    let sample = |until| {
+        manager.map_or(Ok(Value::Null), |manager| {
+            blockers(|action| transport::observe_drain(root, manager, action, until))
+        })
+    };
+    let drained = || {
+        Ok(
+            json!({"drained":true,"running":false,"retained_workspaces":identity["retained_workspaces"]}),
+        )
+    };
+    // Reserve time for a final blocker page while leaving the rest of the
+    // budget for exit observation. A short caller wait reserves less time.
+    let reserve = (deadline.saturating_duration_since(started) / 10).min(DRAIN_PROBE_LIMIT);
+    let report_at = deadline.checked_sub(reserve).unwrap_or(deadline);
+    let mut final_blockers = None;
+    check_drain_wait(&interrupted)?;
+    let mut next_progress = started + DRAIN_PROGRESS_INTERVAL;
+    if let Some(report) = progress.as_mut() {
+        report(&json!({"manager_drain": "waiting"}));
+    }
     let mut delay = Duration::from_millis(20);
     loop {
-        // The runtime's own identity answers without Hub state. A manager
-        // finishing its exit can drop the probe; only absence or a successor
-        // proves the drained incarnation is gone.
-        if transport::exited(root, identity["manager_id"].as_str()).unwrap_or(false) {
-            return Ok(
-                json!({"drained":true,"running":false,"retained_workspaces":identity["retained_workspaces"]}),
-            );
+        check_drain_wait(&interrupted)?;
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(json!({"drained":false,"running":true,"draining":true,
+                "blockers":final_blockers,"waiting":waiting(root)}));
         }
-        if std::time::Instant::now() >= deadline {
-            let mut result = json!({"drained":false,"running":true,"draining":true});
-            result["blockers"] = blockers(root).unwrap_or(Value::Null);
-            result["waiting"] = waiting(root);
-            return Ok(result);
+        if now >= report_at && final_blockers.is_none() {
+            let observed = sample(deadline);
+            check_drain_wait(&interrupted)?;
+            if observed
+                .as_ref()
+                .is_err_and(|error| error.code == "stale_manager")
+            {
+                return drained();
+            }
+            final_blockers = Some(observed.unwrap_or(Value::Null));
+            continue;
         }
-        std::thread::sleep(delay);
+        let until = if final_blockers.is_some() {
+            deadline
+        } else {
+            report_at
+        };
+        if transport::drain_exited(root, manager, (now + DRAIN_PROBE_LIMIT).min(until))
+            .unwrap_or(false)
+        {
+            return drained();
+        }
+        check_drain_wait(&interrupted)?;
+        let now = Instant::now();
+        if now < report_at
+            && now >= next_progress
+            && let Some(report) = progress.as_mut()
+        {
+            let observed = sample((now + DRAIN_PROBE_LIMIT).min(report_at));
+            check_drain_wait(&interrupted)?;
+            if observed
+                .as_ref()
+                .is_err_and(|error| error.code == "stale_manager")
+            {
+                return drained();
+            }
+            let blockers = observed.unwrap_or(Value::Null);
+            let error = blockers["items"].as_array().and_then(|items| {
+                items
+                    .iter()
+                    .find_map(|item| item["cleanup_errors"][0].as_str())
+            });
+            report(&json!({
+                "manager_drain": "cleanup",
+                "elapsed_seconds": started.elapsed().as_secs(),
+                "blockers_total": blockers["items_total"],
+                "cleanup_error": error,
+            }));
+            next_progress = Instant::now() + DRAIN_PROGRESS_INTERVAL;
+        }
+        std::thread::sleep(delay.min(until.saturating_duration_since(Instant::now())));
         delay = (delay * 2).min(Duration::from_secs(1));
     }
 }

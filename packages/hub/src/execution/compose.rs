@@ -804,17 +804,19 @@ pub(crate) fn retain_report(current: &mut Report, previous: Option<&Report>) -> 
 pub(crate) fn recover(
     plan: &Plan,
     command: &Command,
+    checkout: &Path,
     report: &mut Report,
     directory: &Path,
     settle: bool,
 ) -> Result<()> {
     let _maintenance = maintenance::lock_group(directory, &|| false)?;
     maintenance::pending(directory)?;
+    let command = resources::recovery_command(plan, command, checkout)?;
     if report
         .compose
         .as_ref()
         .is_some_and(|receipt| !receipt.containers.is_empty())
-        && let Err(error) = diagnostics::capture(plan, command, report, directory)
+        && let Err(error) = diagnostics::capture(plan, &command, report, directory)
     {
         report.issues.push(format!("Compose diagnostics: {error}"));
     }
@@ -825,7 +827,7 @@ pub(crate) fn recover(
     let unsettled = !receipt.creation_settled;
     resources::cleanup(
         plan,
-        command,
+        &command,
         &mut receipt,
         &|receipt| {
             verify_directory(directory)?;

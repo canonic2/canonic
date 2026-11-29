@@ -1582,17 +1582,22 @@ fn reserved_control_capacity_preserves_retry_and_exact_recovery_at_the_outcome_l
 }
 
 #[test]
-fn retained_compose_cleanup_reports_the_current_engine_and_settles_after_it_returns() {
+fn retained_compose_cleanup_revalidates_replaced_docker_and_the_recorded_engine() {
     use std::os::unix::fs::PermissionsExt;
 
     let f = Fixture::new();
     let (execution, generation, mut state, selection) = f.pending_port_claim();
     let leases = selection.leases.clone();
-    let docker = f.checkout.join("docker");
-    let engine_id = f.checkout.join("engine-id");
+    let installation = f.checkout.parent().unwrap();
+    let docker = installation.join("docker");
+    let engine_id = installation.join("engine-id");
     fs::write(
         &docker,
         r#"#!/bin/sh
+if [ "$1" = context ] && [ "$2" = inspect ] && [ "$3" = fixture ]; then
+    printf '[{"Endpoints":{"docker":{"Host":"unix:///fixture.sock"}}}]\n'
+    exit 0
+fi
 [ "$1" = --host ] && [ "$2" = unix:///fixture.sock ] || exit 99
 shift 2
 case "$1 $2" in
@@ -1609,7 +1614,11 @@ esac
     let plan = Arc::make_mut(state.node_plans.get_mut(&generation).unwrap());
     let worker = plan.services.get_mut("worker").unwrap();
     worker.command.executable = process::plan::executable_receipt(&docker).unwrap();
-    worker.command.program = None;
+    worker.command.program = Some("docker".into());
+    worker
+        .command
+        .environment
+        .insert("PATH".into(), installation.to_string_lossy().into_owned());
     worker.compose = Some(
         serde_json::from_value(json!({
             "engine":"recorded-engine", "endpoint":"unix:///fixture.sock", "context":"fixture",
@@ -1649,6 +1658,9 @@ esac
     drop(f.engine);
     let engine = Arc::new(Engine::open(&f.root).unwrap());
 
+    let replaced = installation.join("previous-docker");
+    fs::rename(&docker, &replaced).unwrap();
+    fs::copy(&replaced, &docker).unwrap();
     fs::write(&engine_id, r#"{"ID":"different-engine"}"#).unwrap();
     engine.settle_interrupted_within(Duration::from_secs(5));
     let blocked = engine.operation(&generation).unwrap();
@@ -1675,7 +1687,7 @@ esac
     assert!(verification["next_action"].is_string());
 
     let sequence = lock(&engine.store).unwrap().state.sequence;
-    let probes = f.checkout.join("engine-probes");
+    let probes = installation.join("engine-probes");
     let count = fs::metadata(&probes).unwrap().len();
     engine.settle_interrupted_within(Duration::from_secs(5));
     assert!(fs::metadata(probes).unwrap().len() > count);
