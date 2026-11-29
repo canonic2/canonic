@@ -6,8 +6,7 @@ the example host, and this repository's Lattice checkout. Other browser engines
 are unsupported. Embedded browser hosts must also use Chromium 133+; Lattice
 ships no polyfills for missing APIs.
 
-Lattice is unpublished. The example below loads the local source directly;
-there is no package-registry installation step.
+The example below loads Lattice from the checkout.
 
 ## Run the existing examples
 

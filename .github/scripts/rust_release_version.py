@@ -2,31 +2,19 @@
 
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tomllib
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-
-def stable_version(version):
-    if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
-        return tuple(map(int, version.split(".")))
-    return None
+from release_version import stable_version_bump
 
 
 def stable_bump(previous, current):
     if current.get("publish") != ["crates-io"]:
         return None
-    version = current["version"]
-    candidate = stable_version(version)
-    previous_core, prerelease, _ = previous["version"].split("+", 1)[0].partition("-")
-    base = stable_version(previous_core)
-    if candidate is not None and base is not None:
-        if candidate > base or (candidate == base and prerelease):
-            return version
-    return None
+    return stable_version_bump(previous["version"], current["version"])
 
 
 def registry_versions(name):

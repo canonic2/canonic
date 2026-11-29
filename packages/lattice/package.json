@@ -1,14 +1,19 @@
 {
   "name": "@canonic2/lattice",
   "version": "0.1.0",
-  "private": true,
-  "license": "SEE LICENSE IN LICENSE",
   "description": "Native JavaScript primitives for state and Web Component bindings.",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/canonic2/canonic.git",
+    "directory": "packages/lattice"
+  },
   "files": [
     "src",
     "!src/**/*.test.js",
     "!src/**/*.bench.js",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "sideEffects": false,
@@ -17,6 +22,10 @@
     "./collection": "./src/modules/collection/collection.js",
     "./elements": "./src/modules/elements/elements.js",
     "./testing": "./src/testing/index.js"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "lint": "oxlint --deny-warnings",
