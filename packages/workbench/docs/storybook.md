@@ -24,7 +24,8 @@ package and a framework installed in `root`, with your `.storybook/`
 configuration, addons and builder. You don't start anything.
 
 - It starts the first time you open a story, which takes a few seconds, and
-  stops when Workbench closes. If it exits, the next story you open starts it
+  stops when Workbench closes. When memory is tight, Workbench can also stop
+  a Storybook that has been idle for a minute. The next story request starts it
   again.
 - It uses no port. Workbench reaches it over a private local socket, so it
   never conflicts with a Storybook you run yourself on 6006 or any other

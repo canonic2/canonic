@@ -325,10 +325,8 @@ the reference from the canvas you changed most recently:
 - Its prompt hook, `workbench hook user-prompt`, gives it to Claude Code and
   Codex with every prompt while a canvas is open.
 
-The extension keeps the `workbench` command in `~/.local/bin`
-(`%USERPROFILE%\.local\bin` on Windows), pointing at the version it ships, and
-says in the **Workbench** log when that folder is not on your `PATH`. Nothing
-is written into your project.
+See [The Workbench command](extension.md#the-workbench-command) if your terminal
+or agent cannot find `workbench`.
 
 ## Configure pages
 
@@ -343,10 +341,10 @@ form:
 - Add and remove pages, and edit their labels and source paths.
 - Choose each page's supported sizes.
 
-Saving rewrites only the `collections` block of `workbench.yaml`, and the
+Saving rewrites only the `collections` block of the selected manifest, and the
 sidebar refreshes. Scenarios, implementation mappings, and code pointers in that
 block are preserved. Everything outside it, including comments, is left alone;
-comments inside it are removed. The form edits `workbench.yaml` only, so
+comments inside it are removed. The form edits the main manifest, so
 collections that `workbench.local.yaml` overrides on your machine keep showing
 the local version. Editing the YAML directly always works too; see the
 [reference](configuration.md).
@@ -363,5 +361,5 @@ The canvas also works in a regular browser:
   [start commands](configuration.md#start-commands).
 
 In a browser, the sidebar is on the left of the page, browser shortcuts and
-menus work normally, and the camera downloads screenshots. Problems importing
-TypeScript previews are listed only in VS Code's sidebar.
+menus work normally, and the camera downloads screenshots. The browser sidebar
+shows configuration and preview discovery problems above the page list.

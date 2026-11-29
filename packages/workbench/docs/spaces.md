@@ -181,14 +181,15 @@ Everything stays in the space it belongs to:
 
 ## In a browser
 
-The standalone server takes several folders:
+The [Workbench command](extension.md#the-workbench-command) can serve several
+project folders at once:
 
 ```sh
-node path/to/server.js path/to/product path/to/design-system
+workbench start path/to/product path/to/design-system
 ```
 
-A folder whose `workbench.yaml` lists several spaces serves them all, so
-`node path/to/server.js .` is enough for a file with `spaces`. It starts
+A folder whose manifest lists several spaces serves them all, so
+`workbench start` from that folder is enough. It starts
 every space, each on its own port, and prints one line per space:
 
 ```text

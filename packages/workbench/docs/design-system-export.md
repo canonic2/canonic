@@ -29,9 +29,12 @@ switch to it and download its export separately.
 Use it to give an agent the complete context for a redesign or an
 implementation, or to check whether anything changed since the last export.
 
-The export needs the workbench server, in VS Code or
-[standalone](extension.md#running-without-vs-code). It doesn't work from a
-page opened from disk.
+Open the canvas in VS Code or through
+[`workbench start`](extension.md#running-without-vs-code). PDF and image exports
+need the [browser runtime](extension.md#the-browser-runtime). Without the
+runtime, a source package still includes sources and any previews built for its
+viewer, and reports missing reference screenshots as warnings. Portable browser
+exports compile supported previews and docs examples without taking screenshots.
 
 ## What goes in
 

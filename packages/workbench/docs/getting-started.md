@@ -1,8 +1,12 @@
 # Getting started
 
-This guide takes you from installing the extension to a working canvas with
-design pages, a page scenario, and a preview of a component from your code. It
-takes about five minutes.
+Open your first page on the Workbench canvas, switch its scenario and try an
+annotation. The last two steps cover local files and adding a component preview.
+
+## Before you begin
+
+Use VS Code 1.123 or later, or an equivalent compatible fork. Choose a project
+folder where you can add `workbench.yaml` and an example page.
 
 ## 1. Install the extension
 
@@ -10,9 +14,9 @@ In VS Code, search for **Canonic Workbench** in the Extensions view and click
 **Install**, or install it from the
 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=canonic.canonic-workbench).
 
-Cursor, Windsurf, and other VS Code forks don't use the Visual Studio
-Marketplace. For them, download the `.vsix` for your computer from the
-[latest Workbench release](https://github.com/canonic2/canonic/releases/latest):
+For a manual install in Cursor, Windsurf, or another compatible editor,
+choose the `.vsix` for the machine where the extension will run on the
+[Workbench Install page](https://canonic.sh/workbench/install/):
 
 | Computer | File |
 | --- | --- |
@@ -33,15 +37,10 @@ Or open the Extensions view, choose **…** › **Install from VSIX…**, and pi
 file. Forks have the same menu, and their own command-line tool, such as
 `cursor --install-extension`.
 
-Each file bundles the Node its platform needs for TypeScript previews, so
-there is nothing else to install. VS Code 1.123 or later is required.
-Screenshots, handoffs and exports need Workbench's browser runtime, which this
-release ships only in the Intel macOS (`darwin-x64`) file and which needs
-macOS 15 or later; see
-[The browser runtime](extension.md#the-browser-runtime).
-
-> The release builds are unsigned. Desktop macOS is the most exercised
-> platform; Windows and Linux builds have not been validated as thoroughly.
+Each file bundles the Node its platform needs for TypeScript previews.
+Screenshots, handoffs, and PDF and image exports need the
+[browser runtime](extension.md#the-browser-runtime). You can follow the canvas
+walkthrough without it.
 
 If VS Code was already open on a project, run **Developer: Reload Window**
 after installing, so running windows pick up the extension. To update or remove
@@ -69,12 +68,6 @@ collections:
             label: Default
           - id: error
             label: Wrong password
-
-  - name: Components
-    icon: component
-    items:
-      - label: Button
-        src: components/button.html
 ```
 
 - `name` titles the sidebar in a standalone browser and names
@@ -92,23 +85,31 @@ The [configuration reference](configuration.md) lists every key.
 
 ## 3. Make the page answer to its scenario
 
-Declaring a scenario in the YAML adds it under its page in the page list. The page decides what
-that scenario looks like. The simplest way is CSS keyed off an attribute the
-workbench sets on `<html>`:
+Create `pages/sign-in.html` in the same project. The YAML names the scenarios,
+and this file uses `data-wb-scenario` to show the error state:
 
 ```html
-<!-- pages/sign-in.html -->
-<style>
-  .alert { display: none; }
-  html[data-wb-scenario="error"] .alert { display: block; }
-</style>
-
-<p class="alert">That password isn't right.</p>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Acme sign in</title>
+    <style>
+      .alert { display: none; }
+      html[data-wb-scenario="error"] .alert { display: block; }
+    </style>
+  </head>
+  <body>
+    <h1>Sign in</h1>
+    <label>Password <input type="password"></label>
+    <p class="alert">That password isn't right.</p>
+  </body>
+</html>
 ```
 
-There are two other ways, covered in [Pages and scenarios](pages-and-scenarios.md).
-You don't add any script tags: the extension injects what a page needs when it
-serves it.
+Workbench sets the root attribute when it serves the page. See the
+[live scenario comparison](pages-and-scenarios.md#1-css-keyed-off-the-root)
+for the two rendered states and the other ways to vary the markup.
 
 ## 4. Open the canvas
 
@@ -121,15 +122,23 @@ Pick a page, or run **Workbench: Open Canvas** from the Command Palette. The
 canvas opens in an editor tab and shows the page on an artboard at a real
 device width.
 
-Try these:
+1. Pick **Sign in › Default**. The heading and password field appear.
+2. Pick **Wrong password**. The error message appears below the field.
+3. Return to **Default**. The message disappears.
 
-- Pick **Wrong password** under **Sign in** to switch scenario.
+If **Sign in** is missing or blank, check that `pages/sign-in.html` exists
+relative to the project folder and that the folder is trusted. If both
+scenarios look the same, check the `error` ID in the YAML and CSS. See
+[scenario troubleshooting](troubleshooting.md#scenarios-dont-show-or-dont-change-anything).
+
+Once both states work, try the canvas controls:
+
 - Use the size switcher in the top bar for **Laptop**, **Mobile**, a
   **Resizable** artboard, or **Fit**.
-- Draw on the page with the annotation tools in the toolbar at the bottom,
-  then select **Copy handoff**. The screenshot with your annotations is saved
-  and a prompt describing every annotation is copied to your clipboard, ready to
-  paste to an agent.
+- Draw on the page with the annotation tools in the toolbar at the bottom.
+  With the browser runtime available, select **Copy handoff** to save a
+  screenshot and copy a prompt describing your annotations. Paste the prompt
+  into a conversation with a coding agent.
 
 Workbench also lists any [TypeScript previews](workbench-previews.md) and
 [Markdown pages](docs-pages.md#declare-a-markdown-page-in-a-definition) defined in
@@ -149,20 +158,21 @@ workbench.local.yaml
 .canonic/.handoffs/
 ```
 
-- `workbench.local.yaml` holds overrides for your machine, such as a dev
-  server's port or where another repository is checked out. See
+- `workbench.local.yaml` beside your manifest holds overrides for your machine,
+  such as a dev server's port or where another repository is checked out. See
   [Local overrides](configuration.md#local-overrides).
 - `.canonic/.handoffs/` holds the screenshots that handoffs save.
 
-Workbench writes nothing else into the project unless you save
-**Configure pages**, which rewrites `workbench.yaml`. See
+The canvas also writes the selected manifest when you save changes through
+**Configure pages** or the size editor. See
 [Files and network access](extension.md#files-and-network-access).
 
 ## 6. Preview a component from your code
 
 Design pages show what a page should look like. A TypeScript preview renders
-the real component from your source, in named scenarios. Next to a React
-`src/Button.tsx` that exports `Button`, add `src/Button.workbench.ts`:
+the component from your source in named scenarios. In a React project, use a
+`src/Button.tsx` that exports `Button` with `label` and `disabled` props. Add
+`src/Button.workbench.ts` next to it:
 
 ```ts
 import { definePreview } from '@canonic2/workbench';
@@ -180,7 +190,7 @@ export default definePreview({
 });
 ```
 
-Run **Workbench: Refresh Pages**. A second **Button** appears under
+Run **Workbench: Refresh Pages**. A **Button** preview appears under
 **Components**, with **Default** and **Disabled** scenarios, rendered with your
 project's own React. Workbench supplies `@canonic2/workbench` when it compiles
 the file; to type-check it, run `npm install --save-dev @canonic2/workbench`
@@ -188,6 +198,8 @@ the file; to type-check it, run `npm install --save-dev @canonic2/workbench`
 the same way; each has its own guide: [React](react.md),
 [React Native Web](react-native-web.md), [Vue](vue.md), [HTML](html.md), and
 [Astro](astro.md). For anything else, see [Custom adapters](custom-adapters.md).
+For a complete example in a project without React, use
+[Preview a component with HTML](html.md#preview-a-component).
 
 ## Removing Workbench from a project
 
@@ -212,3 +224,5 @@ CSS, which are inert without it. To remove the extension itself, see
 - Show the same page as it runs on your dev server:
   [Lenses and URL implementations](lenses.md).
 - Use your Storybook: [Storybook](storybook.md).
+- Open the canvas in a browser without VS Code: [Running without VS Code](extension.md#running-without-vs-code).
+- Connect a coding agent to inspect and capture pages: [Agent tools](agent-tools.md#connect-an-agent).

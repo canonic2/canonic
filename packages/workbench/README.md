@@ -5,15 +5,16 @@ widths: HTML pages, TypeScript component previews, Storybook stories, and
 running apps. You can draw annotations on a page and copy them, with a
 screenshot, as a prompt for a coding agent.
 
-A project is configured by a `workbench.yaml` at its root. The extension runs
-a local server for the canvas; nothing is added to your pages or source.
+A project is configured by `workbench.yaml` or `.config/workbench.yaml`. The
+extension runs a local server and serves the pages from your project.
 
 Documentation: <https://canonic.sh/workbench/docs/>
 
 ## Requirements
 
 - VS Code 1.123 or later.
-- Screenshots, handoffs and design-system exports use Workbench's browser
+- Linux packages target Ubuntu 22.04 LTS or later (glibc 2.35 baseline).
+- Screenshots, handoffs, and PDF and image exports use Workbench's browser
   runtime, which this release ships only in the Intel macOS (`darwin-x64`)
   package and which needs macOS 15 or later.
 - The frameworks your previews use (React, Vue, Astro, React Native Web) come
@@ -26,7 +27,9 @@ the server, its ports, the browser runtime, and workspace trust.
 
 1. Install the extension from the
    [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=canonic.canonic-workbench)
-   or a [release VSIX](https://github.com/canonic2/canonic/releases).
+   or a [release VSIX](https://github.com/canonic2/canonic/releases). See
+   [Verify a VSIX download](https://canonic.sh/workbench/docs/extension/#verify-a-vsix-download)
+   for Linux signatures.
 2. Create `pages/sign-in.html` in your project:
 
    ```html
@@ -71,6 +74,9 @@ the server, its ports, the browser runtime, and workspace trust.
 A project that only uses TypeScript previews needs just `name: Acme`; the
 previews supply the pages. See
 [Getting started](https://canonic.sh/workbench/docs/getting-started/).
+
+For a canvas in your browser without an open editor, use `workbench start`.
+See [The Workbench command](https://canonic.sh/workbench/docs/extension/#the-workbench-command).
 
 ## Page sources
 

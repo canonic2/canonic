@@ -343,7 +343,7 @@ def verify(product, target, artifact, builder_id):
     return dict(json.loads(result), verifier_image=verifier)
 
 
-def build_run(source, destination, cache, target, command, android_sdk=None):
+def build_run(source, destination, cache, target, command, android_sdk=None, *, timeout=None):
     identifier = image("builder", architecture())
     cache = cache / identifier.split(":", 1)[1]
     for directory in ("home", "cargo", "rustup", "target"):
@@ -354,7 +354,7 @@ def build_run(source, destination, cache, target, command, android_sdk=None):
     compiler = []
     for name, value in compiler_environment(target).items():
         compiler.extend(["-e", f"{name}={value}"])
-    run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+    container = output(["docker", "create", "--user", f"{os.getuid()}:{os.getgid()}",
          "--workdir", "/canonic", "-e", "HOME=/cache/home",
          "-e", f"CANONIC_LINUX_BUILDER_IMAGE={identifier}",
          *compiler,
@@ -362,6 +362,11 @@ def build_run(source, destination, cache, target, command, android_sdk=None):
          identifier, "bash", "-euc",
          'if ! command -v rustup >/dev/null; then rustup-init -y --profile minimal --default-toolchain none --no-modify-path; fi; exec "$@"',
          "canonic-linux-build", *command])
+    try:
+        run(["docker", "start", "--attach", container], timeout=timeout)
+    finally:
+        # A timed-out Docker client can leave the build running in the daemon.
+        run(["docker", "rm", "--force", "--volumes", container], stdout=subprocess.DEVNULL)
     return identifier
 
 
@@ -520,6 +525,7 @@ def main():
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--cache", type=Path, required=True)
     build.add_argument("--android-sdk", type=Path)
+    build.add_argument("--timeout-seconds", type=int, help="Stop and remove the build container after this many seconds")
     build.add_argument("command", nargs=argparse.REMAINDER)
     release = commands.add_parser("release")
     release.add_argument("product", choices=CLI_SOURCES)
@@ -546,7 +552,10 @@ def main():
         command = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not command:
             parser.error("Supply the package build command after --")
-        build_run(args.source, args.output, args.cache, args.architecture, command, args.android_sdk)
+        if args.timeout_seconds is not None and args.timeout_seconds <= 0:
+            parser.error("--timeout-seconds must be positive")
+        build_run(args.source, args.output, args.cache, args.architecture, command, args.android_sdk,
+                  timeout=args.timeout_seconds)
     elif args.action == "release":
         release_cli(args.product, args.architecture, args.source, args.output, args.cache, args.android_sdk, args.sign)
     elif args.action == "_build-testrun":

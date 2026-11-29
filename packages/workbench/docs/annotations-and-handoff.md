@@ -70,9 +70,11 @@ every artboard at its real size, whatever the zoom, with labels and annotations.
 In a [docs lens](#in-a-docs-lens), the artboard contains the part of the docs in
 view. The file goes to your browser's downloads.
 
-Screenshots use 90% JPEG quality. Their pixel size matches the artboard's CSS
-size, so Retina displays don't double it. The camera doesn't write into your
-project.
+The canvas uses 90% JPEG quality and lays out each artboard at its CSS size.
+The complete image, including labels and margins, is limited to 32 megapixels.
+If it is too large, close or resize artboards before trying again. A loading or
+failed artboard appears as a status panel in its place. The camera saves to your
+downloads, outside the project.
 
 ### How screenshots are taken
 

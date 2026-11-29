@@ -3,10 +3,11 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import zipfile
 
 import linux_release as release
@@ -112,14 +113,33 @@ class LinuxReleaseTests(unittest.TestCase):
             with patch.object(release, "image", return_value=identifier), \
                  patch.object(release.os, "getuid", return_value=41234), \
                  patch.object(release.os, "getgid", return_value=41235), \
+                 patch.object(release, "output", return_value="fixture-container") as create, \
                  patch.object(release, "run") as run:
-                release.build_run(root, root, root / "cache", "x64", ["true"])
+                self.assertEqual(release.build_run(root, root, root / "cache", "x64", ["true"]), identifier)
             self.assertTrue((cache / "home").is_dir())
             cache_mount = f"type=bind,src={cache.resolve()},dst=/cache"
-        args = run.call_args.args[0]
+        args = create.call_args.args[0]
+        self.assertEqual(args[:2], ["docker", "create"])
         self.assertEqual(args[args.index("--user") + 1], "41234:41235")
         self.assertIn("HOME=/cache/home", args)
         self.assertIn(cache_mount, args)
+        self.assertEqual(run.call_args_list, [
+            call(["docker", "start", "--attach", "fixture-container"], timeout=None),
+            call(["docker", "rm", "--force", "--volumes", "fixture-container"], stdout=subprocess.DEVNULL),
+        ])
+
+    def test_failed_build_removes_the_container_before_returning(self):
+        start = ["docker", "start", "--attach", "fixture-container"]
+        remove = ["docker", "rm", "--force", "--volumes", "fixture-container"]
+        for failure in (subprocess.TimeoutExpired(start, 5), subprocess.CalledProcessError(7, start)):
+            with self.subTest(failure=type(failure).__name__), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with patch.object(release, "image", return_value="sha256:" + "1" * 64), \
+                     patch.object(release, "output", return_value="fixture-container"), \
+                     patch.object(release, "run", side_effect=[failure, None]) as run:
+                    with self.assertRaises(type(failure)):
+                        release.build_run(root, root, root / "cache", "x64", ["true"], timeout=5)
+                    self.assertEqual(run.call_args_list, [call(start, timeout=5), call(remove, stdout=subprocess.DEVNULL)])
 
     def test_signed_release_refuses_existing_outputs_before_calling_cosign(self):
         archive_name = "shield-1.0.0-x64.tar.gz"

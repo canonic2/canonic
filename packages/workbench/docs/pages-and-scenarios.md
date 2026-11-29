@@ -97,10 +97,19 @@ A page can answer in three ways. Use the smallest one that works.
 
 ### 1. CSS keyed off the root
 
-```css
-.alert { display: none; }
-html[data-wb-scenario="error"] .alert { display: block; }
-html[data-wb-scenario="error"] .field input { border-color: var(--red); }
+Compare **Default** and **Wrong password**. Both previews use the source below.
+Only the `data-wb-scenario` value on the root changes, as it does on the canvas.
+
+```html live
+<style>
+  .alert { display: none; }
+  label { display: grid; gap: 4px; }
+  input { max-width: 100%; font: inherit; }
+  html[data-wb-scenario="error"] .alert { display: block; }
+  html[data-wb-scenario="error"] input { border: 2px solid firebrick; }
+</style>
+<label>Password <input type="password"></label>
+<p class="alert">That password isn't right.</p>
 ```
 
 This suits differences that are purely visual.

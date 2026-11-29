@@ -29,6 +29,10 @@ bundle loading, example mounting, readiness and frame promotion. Match their
 `selection` IDs, page, scenario and lens; the final `visible` phase's `totalMs`
 shows the selection-to-visible time. A retained page can skip loading/mounting.
 
+`preview.evaluator.reclaimed` records when Workbench releases an idle Node
+evaluator under memory pressure. The next preview that needs project JavaScript
+starts a fresh evaluator, which can make that request slower.
+
 **Developer: Open Webview Developer Tools** also shows server durations in
 the Network panel's `Server-Timing` response header. Diagnostic output is
 bounded; `log.limit.reached` means the session budget is exhausted. Reload to
@@ -37,13 +41,15 @@ start a new session.
 For the standalone command, add `--trace` and read the terminal:
 
 ```sh
-node packages/workbench/server/node/server.js /path/to/acme --trace
+workbench start --trace /path/to/acme
 ```
 
 ### Read the resolved config
 
-The server answers with the config as your machine resolves it, including
-every problem it found:
+From the project folder, run `workbench config show --problems` to list
+configuration problems, or `workbench config show --json` for the full space
+and page catalog. Use `--page <path>` or `--space <id>` to narrow the result.
+The running canvas server also exposes its resolved config:
 
 ```sh
 curl -s http://127.0.0.1:3579/_workbench/config
@@ -101,8 +107,8 @@ curl -s "http://127.0.0.1:3579/_workbench/stories?implementation=storybook&title
 
 ## The Workbench view doesn't appear
 
-- `workbench.yaml` must be at the root of an open folder, not in a subfolder.
-  Open the folder that contains it, or add that folder to the workspace; see
+- Open a project folder with `workbench.yaml` or `.config/workbench.yaml`.
+  If the project is nested, open it or add it to the workspace directly. See
   [Projects in a subfolder](extension.md#projects-in-a-subfolder).
 - In a multi-root workspace, every folder with a `workbench.yaml` adds its
   spaces, but the view shows one at a time. Use the switcher at the top of the
@@ -253,8 +259,8 @@ See [TypeScript Workbench previews](workbench-previews.md).
 - **Content added by scripts doesn't change:** `data-wb-scenario-only`, `-not`,
   and `data-wb-set-*` are applied once, at `DOMContentLoaded`. Style late
   content with `html[data-wb-scenario=…]` instead.
-- **The page opened from disk ignores scenarios:** only pages served by
-  Workbench get `scenarios.js`.
+- **The page opened from disk ignores scenarios:** open it on the Workbench
+  canvas so the server can inject the script that applies the selected state.
 
 ## Links don't work in a page
 
@@ -344,16 +350,15 @@ See [Storybook troubleshooting](storybook.md#troubleshooting).
 | A font or image is missing in the first screenshot after loading | The runtime's copy was still loading assets. Take it again. |
 | Screenshots fail with an error | Read **Workbench: Show Log**. |
 | A preserved view says its storage was lost after the server restarted | Disk-only captured state belonged to the previous server session. Workbench reconnects for new work, but cannot restore that lost copy. **Restart** the artboard to start fresh; its previous interactions will not be restored. Images still held in memory remain usable. |
-| Screenshots say this copy of Workbench has no browser runtime | This release ships the browser runtime only in the Intel macOS (`darwin-x64`) package; other packages take no screenshots, handoff images or exports. See [The browser runtime](extension.md#the-browser-runtime). |
-| Screenshots say the browser runtime needs a display on Linux | Run VS Code in a desktop session, with `DISPLAY` or `WAYLAND_DISPLAY` set. |
+| Screenshots say this copy of Workbench has no browser runtime | Check [packaged runtime support](extension.md#the-browser-runtime). You can still [export sources or a portable browser viewer](design-system-export.md). |
 
 See [What screenshots can and can't include](annotations-and-handoff.md#what-screenshots-can-and-cant-include).
 
 ## Copy handoff is missing
 
 Handoffs need the VS Code extension's server. They work in the editor and in a
-browser opened with **Workbench: Open Canvas in Browser**, but not with a server
-you started yourself with `workbench start` or `node server/node/server.js`. Use the camera there instead.
+browser opened with **Workbench: Open Canvas in Browser**. In a standalone
+canvas started with `workbench start`, use the camera to download a screenshot.
 
 ## An agent can't find the handoff's screenshot
 
@@ -376,3 +381,9 @@ The prompt's `Screenshot:` path is relative to the folder that holds
 
 Run **Developer: Reload Window** in every open project window. Running windows
 keep the previous version's server and helper until they reload.
+
+If a terminal or agent still reports the previous version, check
+`workbench --version` and [the command on your PATH](extension.md#the-workbench-command).
+For stale CLI or MCP sessions, run `workbench manager status`. Close clients
+before using `workbench manager stop`, then restart the agent or terminal session.
+See [Inspect the project manager](extension.md#inspect-the-project-manager).

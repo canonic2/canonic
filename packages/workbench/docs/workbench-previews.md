@@ -380,14 +380,12 @@ a `workbench-env.d.ts` file. Include that file in your `tsconfig.json`.
 
 ## Command-line tools
 
-The extension includes the `workbench` command in its install folder,
-at `server/bin/<platform>-<arch>/workbench`. Project code in
-definitions and configuration runs on the Node 24 the extension ships, or on
-the Node your `workbench.local.yaml` names with `node`
-([Extension](extension.md)).
+Use the [Workbench command](extension.md#the-workbench-command) from your
+terminal. Definitions and configuration run on the bundled Node 24, or on the
+Node selected in [`workbench.local.yaml`](configuration.md#local-overrides).
 
 ```sh
-~/.vscode/extensions/canonic.canonic-workbench-<version>/server/bin/darwin-arm64/workbench check
+workbench check
 ```
 
 Each command works on the project at `--project <path>`, or else the nearest

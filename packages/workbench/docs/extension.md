@@ -5,21 +5,46 @@ sidebar in the Workbench view and the canvas in an editor tab, and connects
 handoffs and source links to the editor. This page is the reference for its
 commands and processes.
 
+## Verify a VSIX download
+
+Linux packages target Ubuntu 22.04 LTS or later (glibc 2.35 baseline) on x64
+and ARM64. In a remote workspace, choose the package for the host that runs
+the extension.
+
+For a signed Linux release, download the VSIX and its matching
+`.vsix.sigstore.json` bundle from [GitHub Releases](https://github.com/canonic2/canonic/releases).
+Download the [Canonic Linux release public key](https://canonic.sh/testrun/linux-release.pub)
+from the Canonic website and use Cosign 3.1.3 or newer to verify the package
+before installing it. For example, on x64:
+
+```sh
+cosign verify-blob --key linux-release.pub \
+  --bundle canonic-workbench-linux-x64.vsix.sigstore.json \
+  --insecure-ignore-tlog=true canonic-workbench-linux-x64.vsix
+```
+
+On ARM64, use `linux-arm64` in both filenames. The command checks the VSIX
+against the Canonic key. The release workflow keeps the signature out of the
+public transparency log.
+
+The macOS and Windows GitHub VSIX packages ship without a Canonic package
+signature. The macOS browser runtime is code-signed separately when included.
+
 ## Activation
 
-The extension serves an open folder that contains `workbench.yaml` at its
-root. The file is one space, or several when it lists
-[`spaces`](configuration.md#spaces). In a multi-root workspace, every
-folder with a `workbench.yaml` adds its spaces, and the first one shows
-unless the window last showed another; see [Several spaces](spaces.md). A window without one gets no server and no
-Workbench view, unless you have [added spaces](spaces.md#add-a-space).
-The commands stay available, and say why they can't run.
+The extension looks for `workbench.yaml` and `.config/workbench.yaml` in
+each open folder. It uses the root file when both exist. Each manifest
+describes one space or several when it lists [`spaces`](configuration.md#spaces).
+In a multi-root workspace, the first space shows unless the window last showed
+another. To show Workbench in a window whose open folders have no manifest,
+[add a space](spaces.md#add-a-space).
 
 Selecting Workbench or running **Workbench: Open Canvas** opens the tab
 immediately. It shows **Opening Workbench** while its server starts and the
-editor connects to it. Configured services, such as Storybook, start alongside
-Workbench; their readiness checks do not delay opening the canvas. The page
-list refreshes when those checks finish. The sidebar shows that it is finding
+editor connects to it. Services with a [configured start command](configuration.md#start-commands)
+can start alongside Workbench while the canvas opens. The page list refreshes
+when their readiness checks finish. A [Storybook Workbench manages](storybook.md#let-workbench-run-storybook)
+starts on the first request through its proxy. The sidebar shows that it is finding
 pages during preview discovery. Search becomes available when the list is
 ready. The canvas shows **Loading pages…** while reading its pages. Preview loads show **Loading preview…** after 200 ms if still pending.
 Later page changes mark the sidebar immediately and keep the previous preview
@@ -31,9 +56,8 @@ keeps it closed when startup finishes.
 
 ### Projects in a subfolder
 
-Workbench looks only at the top of each open folder, not inside it. When
-`workbench.yaml` lives in a subfolder, such as `apps/design` in a monorepo,
-either:
+Workbench checks the two default manifest paths relative to each open folder.
+For a project rooted in a subfolder such as `apps/design` in a monorepo, either:
 
 - open that subfolder as its own window, or
 - add it to the workspace with **File** › **Add Folder to Workspace…**, so the
@@ -60,9 +84,9 @@ port. See [Several spaces](spaces.md).
 | **Workbench: Open Canvas** | Opens the canvas in an editor tab. |
 | **Workbench: Open Canvas in Browser** | Opens the same canvas in your default browser. |
 | **Workbench: Copy Canvas URL** | Copies the canvas address, for a bookmark, a script, or an agent. |
-| **Workbench: Refresh Pages** | Re-reads `workbench.yaml` and `workbench.local.yaml`, finds [TypeScript previews](workbench-previews.md) and [`defineDocs`](docs-pages.md#declare-a-markdown-page-in-a-definition) Markdown pages again, and refreshes the sidebar and canvas. This happens automatically when either YAML file changes, and when a `*.workbench.ts` file is added, removed, renamed or retitled. |
+| **Workbench: Refresh Pages** | Re-reads the selected manifest and its local override, finds [TypeScript previews](workbench-previews.md) and [`defineDocs`](docs-pages.md#declare-a-markdown-page-in-a-definition) Markdown pages again, and refreshes the sidebar and canvas. Workbench also detects manifest and preview definition changes automatically. |
 | **Workbench: Switch Space…** | Lists the [spaces](spaces.md) and shows the one you pick. |
-| **Workbench: Add Space…** | Adds a folder with a `workbench.yaml` to the spaces and switches to it. |
+| **Workbench: Add Space…** | Adds a folder with a Workbench manifest and switches to it. |
 | **Workbench: Show Log** | Opens the Workbench output log. |
 
 **Open Canvas in Browser** and **Copy Canvas URL** use the current space.
@@ -174,11 +198,16 @@ shell commands from `workbench.yaml`, and
 
 ## Files and network access
 
-In your project, Workbench writes only:
+The canvas writes these project files:
 
 - `.canonic/.handoffs/`, the screenshots that **Copy handoff** saves. Add it to
   `.gitignore`.
-- `workbench.yaml`, when you save **Configure pages**.
+- The selected manifest, when you save **Configure pages**, **Custom size…**,
+  or **Edit sizes…**.
+
+CLI commands can also write explicitly requested outputs, such as authoring
+types, portable builds, saved captures, and edited images. See
+[Preview commands](workbench-previews.md#command-line-tools) and [Agent tools](agent-tools.md).
 
 Outside the project:
 
@@ -209,9 +238,9 @@ Network access:
 ## Updating
 
 An install from the Visual Studio Marketplace updates like any other
-extension. For an install from a `.vsix`, download the newer `.vsix` from the
-[latest release](https://github.com/canonic2/canonic/releases/latest) and
-install it the same way as the first one; it replaces the installed version.
+extension. For an install from a `.vsix`, get the newer package from
+[Workbench downloads](https://canonic.sh/workbench/install/) and install it
+the same way as the first one. It replaces the installed version.
 To switch a `.vsix` install in VS Code to Marketplace updates, uninstall it
 and install **Canonic Workbench** from the Extensions view.
 
@@ -233,49 +262,67 @@ helpers. Uninstalling leaves your projects as they are; to remove Workbench's
 files from a project too, see
 [Removing Workbench from a project](getting-started.md#removing-workbench-from-a-project).
 
+## The Workbench command
+
+Open a trusted Workbench project in the editor once to set up the command.
+The extension links its bundled executable in `~/.local/bin` on macOS and Linux,
+or creates `workbench.cmd` in `%USERPROFILE%\.local\bin` on Windows. Put that
+directory on `PATH` for your terminal and any agent that runs Workbench. Open a
+new terminal and run `workbench --version` to verify the version it finds. If
+the command is missing, open **Workbench: Show Log** and look for `command.link`
+messages. You can also run `workbench` directly from the installed extension's
+`server/bin/<platform>-<arch>/` folder. On Windows, the executable is `workbench.exe`.
+
 ## Running without VS Code
 
-The extension's server runs on its own, started with Node 24 or later. Find the
-installed extension's folder and point the server at a project:
+Use the bundled `workbench` command to open a browser canvas without a running
+editor. From the project folder, run:
 
 ```sh
-node ~/.vscode/extensions/canonic.canonic-workbench-*/server/node/server.js path/to/project
+workbench start
 ```
 
-It prints `workbench on http://127.0.0.1:3579/_workbench/` (or the port it
-got). Open that address in a browser. Without a project argument, it serves
-the current folder. Give it several folders to switch between their spaces in
-the browser; see [Several spaces](spaces.md#in-a-browser). Stop it with
-Ctrl+C.
-
-The folder name ends in the version and platform, such as
-`canonic.canonic-workbench-0.7.0-darwin-arm64`. On Windows, extensions are in
-`%USERPROFILE%\.vscode\extensions`. Cursor, Windsurf, and other forks keep
-extensions in their own folder, such as `~/.cursor/extensions`.
+Open the printed `/_workbench/` address in a browser. Pass a folder path to
+serve a different project, or several paths to open [several spaces](spaces.md#in-a-browser).
+For a different manifest, pass `--config <path>` with one project folder.
+Use `--untrusted` to disable project preview compilation and live docs examples.
+Press
+Ctrl+C to close this terminal session's spaces when no other client is using them.
 
 What works where:
 
-| | VS Code, or **Open Canvas in Browser** | `server/node/server.js` in a browser |
+| | VS Code, or **Open Canvas in Browser** | `workbench start` in a browser |
 | --- | --- | --- |
 | Pages, scenarios, sizes, zoom | Yes | Yes |
 | Lenses | Yes | Yes |
 | TypeScript previews | Yes | Yes |
 | Docs and their examples | Yes | Yes |
-| Annotations and camera | Yes | Yes |
+| Annotations and camera | Yes, with the browser runtime for captures | Yes, with the browser runtime for captures |
 | Handoff | Yes | No |
 | Open source files in the editor | Yes | No |
 | Start commands | Yes | No |
-| Design-system export | Yes | Yes |
+| Design-system export | Yes, with [format-specific requirements](design-system-export.md) | Yes, with the same requirements |
 | Switch spaces | Yes; add and remove in VS Code | Between the folders it was given |
 | Problems list | Yes, in VS Code's sidebar | Yes, above the page list |
+
+### Inspect the project manager
+
+`workbench start` and the agent tools use a background manager for the project.
+After its last client leaves, it can stay active for five minutes. The editor
+manages its own session and stops it when the window closes.
+
+Run `workbench manager status` to see the background manager's version, clients,
+and spaces without starting it. `workbench manager stop` shuts it down when
+it has no connected clients. `workbench manager drain` closes those clients
+and spaces before stopping it. Add `--project <path>` to inspect or stop the
+manager for another project.
 
 ## Platform support
 
 Desktop macOS is the most exercised platform. Windows and Linux builds, remote
 workspaces (SSH, containers, WSL), and other platforms have had less
 validation. A remote workspace runs the extension on the remote machine, so
-install the `.vsix` built for that machine's platform, and on a Linux host
-without a display, screenshots aren't available. Browser-only VS Code, such as
-vscode.dev, can't run the local server or browser runtime.
-
-Release builds are unsigned.
+install the `.vsix` built for that machine's platform. Check
+[The browser runtime](#the-browser-runtime) for packaged capture support.
+Browser-only VS Code, such as vscode.dev, can't run the local server or browser
+runtime.

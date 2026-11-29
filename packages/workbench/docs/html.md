@@ -40,6 +40,42 @@ project; Workbench bundles them but never installs them.
 
 ## A minimal preview
 
+### Preview a component
+
+Open **Account details** in this example to see its expanded state. The HTML
+file and the preview below use the same source.
+
+Save the fragment as `account-details.html`:
+
+```html live
+<details>
+  <summary>Account details</summary>
+  <dl>
+    <dt>Plan</dt>
+    <dd>Acme Team</dd>
+  </dl>
+</details>
+```
+
+With `workbench.yaml` at the project root, save `account-details.workbench.ts`
+next to the HTML file:
+
+```ts
+import { definePreview } from '@canonic2/workbench';
+
+export default definePreview({
+  id: 'components/account-details',
+  title: 'Components/Account details',
+  adapter: 'html',
+  source: { entry: './account-details.html' },
+});
+```
+
+Open **Components › Account details** in Workbench and expand the disclosure.
+It should show the same plan as the example.
+
+### Give a preview inputs and scenarios
+
 ```text
 acme/
 ├── workbench.yaml

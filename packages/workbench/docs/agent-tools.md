@@ -6,8 +6,9 @@ browser pages. `view set` is the command that changes the user's canvas.
 
 ## Connect an agent
 
-Run setup from a project containing `workbench.yaml` or
-`.config/workbench.yaml`:
+Check that your terminal and agent can find the
+[Workbench command](extension.md#the-workbench-command). Then run setup from a
+project containing `workbench.yaml` or `.config/workbench.yaml`:
 
 ```sh
 workbench mcp setup
@@ -17,10 +18,8 @@ Choose the agents to configure and review the paths, launch command and tool
 approvals before applying. Project scope is the default. A project configured
 for Hub or Box offers a server definition for that host (`hub` or `box`); the
 host publishes it to the agents each developer selects. When a project has
-both, setup preselects `hub`. Direct host choices include `claude`, `codex`,
-`copilot-vscode`, `copilot-cli`, `cursor`, `gemini`, `kiro`, `kilo`, `kimi`,
-`opencode`, `qwen`, `amp` and `droid`. Other surfaces have user-only or manual
-setup routes, shown by the picker when automatic configuration is unavailable.
+both, setup preselects `hub`. The picker shows the available agents and
+identifies any that require user-scope or manual setup.
 
 For an explicit, noninteractive workflow, inspect first:
 
@@ -57,12 +56,10 @@ per-tool settings, including canvas-changing and interactive tools.
 Existing saved choices remain in effect on repair and are labeled in the picker.
 Run `workbench mcp setup --agent codex --reset-tool-permissions` to restore current
 defaults; add `--dry-run --json` to preview without writes. Reset conflicts with
-`--remove` and retains normal setup authorization. Host trust/reload may be
-needed after setup; a successful file write does not prove a live connection.
-No runtime pages or project manager start during setup.
+`--remove` and retains normal setup authorization. You can also use
+`--tool-permissions` to open the permissions picker before applying setup.
 
-Configuration written successfully does not establish a live agent connection.
-Reload or reconnect the agent and approve its prompt hook if requested. Inspect
+Then reload or reconnect the agent and approve its prompt hook if requested. Inspect
 the agent's MCP server list to confirm Workbench connected. With a canvas open,
 run `workbench view show --json` from that checkout to check the current reference,
 and `workbench hook user-prompt` to check prompt-hook output. Then ask the agent
@@ -98,8 +95,11 @@ and each artboard's target. Use `config_show` to find pages, scenarios, sizes
 and implementation lenses.
 A target names a `page`, optionally a `space`, `scenario`, `artboard`,
 `iteration`, `lens`, and `size`. Use `width` and `height` instead of `size`
-for explicit CSS dimensions. The CLI takes these as flags. If several spaces
-contain the page, supply `--space` with its ID from `config show`.
+for explicit CSS dimensions. The CLI takes these as flags. Set
+`--color-scheme light` or `--color-scheme dark` on private page renders that
+accept it to check CSS media preferences. Use `--scenario` for a declared page
+variant. If several spaces contain the page, supply `--space` with its ID from
+`config show`.
 
 ## Read the Workbench workflow
 
@@ -117,6 +117,29 @@ with the executable and available without a project or running manager.
 Reading it does not install instructions, activate a skill or grant tool
 permissions. Your host owns skill loading and approval. Existing local skill
 copies are not changed by the server.
+
+## Read the bundled guides
+
+The CLI includes a copy of the guides from its own build. Read them from any folder:
+
+```sh
+workbench docs list
+workbench docs search screenshot
+workbench docs read extension.md
+```
+
+Agents can use the matching MCP tools `docs_list`, `docs_search`, and `docs_read`.
+The CLI and MCP documentation tools do not start a project manager.
+Pass `--path` to search within one guide. CLI `--cursor` and `--limit` control
+pagination. List and search default to 50 rows and accept up to 100. Read
+defaults to 100 lines and accepts up to 400. Pass `next_cursor` back as `cursor`
+with the same filters until it is null. A cursor binds the query and guide build.
+If you get `invalid_cursor`, start again without it.
+
+Pages stop at 256 KiB of serialized rows or lines, allowing one larger first
+item within transport bounds. Search may return a continuation to an empty final
+page. In read results, `start_line` reports where the returned text starts.
+Human output prints the next command. Use `--json` for the structured fields.
 
 ## Check a page
 
@@ -168,7 +191,9 @@ MCP also receives a smaller inline image fitting 1,568 pixels. Composition
 refuses pictures beyond 32 megapixels, 16,384 pixels per edge, 12 MiB of input
 PNGs, or a 16 MiB output PNG; request fewer or smaller sizes when refused.
 
-For one page, `page_screenshot` supports `--full-page` and `--clip '#selector'`.
+For one page, use `--full-page` for the full document or `--clip '#selector'`
+for one element. `--clip` also accepts a JSON rectangle with `x`, `y`, `width`,
+and `height` in CSS pixels.
 Use `--device-scale-factor 2` or `--device-scale-factor 3` for denser CLI
 captures, or set `deviceScaleFactor` in MCP. The range is 1 to 3 and the
 default is 1. Each capture can be up to 32 megapixels and 16,384 pixels per
@@ -201,7 +226,7 @@ Hosts without Apps keep the ordinary image, text and structured result.
 ```sh
 workbench page start pages/contact.html --size mobile --json
 workbench page list --json
-workbench page interact --handle pg_0123456789abcdef --steps '[{"action":"click","target":{"role":"button","name":"Send message"}}]' --snapshot --json
+workbench page interact --handle pg_0123456789abcdef --steps '[{"action":"click","target":{"role":"button","name":"Show details"}}]' --snapshot --json
 workbench page stop --handle pg_0123456789abcdef --json
 ```
 
@@ -214,8 +239,14 @@ next command when more remain.
 
 Replace the example handle with `page_start`'s `page`. Handles retain the
 page's state between calls; `page_interact` returns each step's outcome,
-new console entries and a screenshot, optionally a snapshot. Steps stop at
-the first failure. If evidence collection fails after the steps ran, the
+new console entries and a screenshot. Use `--snapshot` to include the
+accessibility tree and `--no-screenshot` to omit the screenshot.
+Send up to 20 steps using `click`, `hover`, `type`, `press`, `select`, `scroll`,
+or `wait`. Target an element by CSS `selector`, visible `text`, or accessible
+`role` and `name`. Pointer actions can also take `x` and `y` in viewport CSS
+pixels. Use a specific target if several elements match.
+
+Steps stop at the first failure. If evidence collection fails after the steps ran, the
 result keeps the step outcomes and names the missing evidence in `evidenceErrors`.
 Inspect the page's current state before repeating an input step whose outcome
 is uncertain. Calls using the same handle run one at a time, including a
@@ -340,15 +371,4 @@ Page tools accept an optional MCP `timeout` in milliseconds up to 120,000.
 It includes time in the queue, opening the page and running its operations.
 Cancelling an interaction stops later steps. Input already sent to the browser
 can still take effect. CLI page operations default to
-60 seconds and accept `--timeout`. Refusals name the next step. The offline `docs list`,
-`docs search <query>` and `docs read <path>` commands also work outside a project.
-
-Each docs command accepts `--cursor <CURSOR>` and `--limit <N>`. List and search
-default to 50 rows, at most 100; read defaults to 100 lines, at most 400. Search
-also accepts `--path`. Results return `next_cursor`; pass it back as `cursor`
-with the same filters until null. Cursors bind the tool, filters and bundled
-guide digest. An `invalid_cursor` error means restart without a cursor.
-Pages stop at 256 KiB of serialized rows or line strings, allowing one larger
-first item within transport bounds. Search omits `total`; a conservative cursor
-can lead to an empty final page. Read's `start_line` is output metadata.
-Human output prints the next command; `--json` carries the same page fields.
+60 seconds and accept `--timeout`. Refusals name the next step.
