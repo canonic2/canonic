@@ -21,6 +21,8 @@ pub mod gallery;
 pub mod inline_composition;
 pub mod input;
 pub mod inspection;
+#[cfg(unix)]
+mod job_control;
 pub mod output;
 pub mod permission_review;
 pub mod picker;

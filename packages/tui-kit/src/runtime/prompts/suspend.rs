@@ -31,15 +31,7 @@ pub(super) fn suspend(session: &mut Option<InlineSession>) -> io::Result<()> {
             .take()
             .ok_or_else(|| io::Error::other("Terminal is closed"))?
             .pause()?;
-        loop {
-            rustix::process::kill_process(
-                rustix::process::getpid(),
-                rustix::process::Signal::STOP,
-            )?;
-            if rustix::termios::tcgetpgrp(io::stdin())? == rustix::process::getpgrp() {
-                break;
-            }
-        }
+        crate::job_control::stop_until_foreground()?;
         *session = Some(paused.resume()?);
     }
     #[cfg(not(unix))]
