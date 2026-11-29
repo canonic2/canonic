@@ -11,9 +11,10 @@ same reviewed setup, directly or through a Hub or Box server definition.
 
 ## Add the library
 
-Consumers require Rust 1.102 or newer. This checkout pins its own development
-toolchain. To use Agent Kit from a sibling Rust package, add this to
-`Cargo.toml`:
+Consumers require Rust 1.102 or newer. Add the crates.io dependency with
+`cargo add canonic-agent-kit@0.8`.
+
+To use Agent Kit from a sibling checkout, add this to `Cargo.toml`:
 
 ```toml
 [dependencies]

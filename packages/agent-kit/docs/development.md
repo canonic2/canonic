@@ -1,8 +1,7 @@
 # Development and checks
 
-Agent Kit is one unpublished Rust library, with Rust 2024, the pinned
-nightly-2026-11-09 toolchain (Rust 1.102), and a committed Cargo.lock. Run these
-commands from `packages/agent-kit/`, where rustup selects the pinned toolchain.
+Agent Kit uses Rust 2024 and a committed `Cargo.lock`. Run these commands from
+`packages/agent-kit/`, where rustup selects nightly-2026-11-09 (Rust 1.102).
 Select verification categories individually.
 
 | Task | Command |
