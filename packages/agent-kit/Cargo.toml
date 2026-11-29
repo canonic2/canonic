@@ -3,9 +3,11 @@ name = "canonic-agent-kit"
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.102"
-publish = false
+publish = ["crates-io"]
 license-file = "LICENSE"
 description = "Owned native agent registration and configuration editing"
+repository = "https://github.com/canonic2/canonic"
+include = ["/src", "/examples", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
 canonic-tui-kit = { path = "../tui-kit", version = "0.6.0" }

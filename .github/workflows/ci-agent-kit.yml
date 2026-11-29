@@ -6,6 +6,11 @@ on:
     paths:
       - '.github/workflows/ci-agent-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-agent-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/workflows/ci-agent-kit-consumers.yml'
+      - '.github/scripts/*agent_kit_consumer_checks.py'
+      - '.github/scripts/*rust_release_version.py'
       - 'LICENSE'
       - 'packages/agent-kit/**'
       - 'packages/tui-kit/**'
@@ -14,6 +19,11 @@ on:
     paths:
       - '.github/workflows/ci-agent-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-agent-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/workflows/ci-agent-kit-consumers.yml'
+      - '.github/scripts/*agent_kit_consumer_checks.py'
+      - '.github/scripts/*rust_release_version.py'
       - 'LICENSE'
       - 'packages/agent-kit/**'
       - 'packages/tui-kit/**'
@@ -31,3 +41,15 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: agent-kit
+  release-check:
+    name: Agent Kit release checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Test release and consumer check selection
+        run: |
+          python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py
+          python3 -B -m unittest discover -s .github/scripts -p test_agent_kit_consumer_checks.py

@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/cd-hub.yml'
       - '.github/workflows/ci-hub.yml'
+      - '.github/workflows/ci-agent-kit-consumers.yml'
+      - '.github/scripts/agent_kit_consumer_checks.py'
       - 'LICENSE'
       - 'packages/agent-kit/**'
       - 'packages/hub/**'
@@ -17,6 +19,8 @@ on:
     paths:
       - '.github/workflows/cd-hub.yml'
       - '.github/workflows/ci-hub.yml'
+      - '.github/workflows/ci-agent-kit-consumers.yml'
+      - '.github/scripts/agent_kit_consumer_checks.py'
       - 'LICENSE'
       - 'packages/agent-kit/**'
       - 'packages/hub/**'
@@ -33,7 +37,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    uses: ./.github/workflows/ci-agent-kit-consumers.yml
   check:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
     name: Hub checks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -61,6 +69,8 @@ jobs:
         run: python3 -B -m unittest test_release_build
 
   recovery-macos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
     name: Hub runtime on macOS
     runs-on: macos-15
     timeout-minutes: 30
