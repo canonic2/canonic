@@ -1,0 +1,37 @@
+name: Process Kit CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-process-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-process-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
+      - 'LICENSE'
+      - 'packages/process-kit/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-process-kit.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/cd-process-kit.yml'
+      - '.github/workflows/package-release.yml'
+      - '.github/scripts/*rust_release_version.py'
+      - 'LICENSE'
+      - 'packages/process-kit/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-process-kit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci-rust.yml
+    with:
+      package: process-kit

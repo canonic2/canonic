@@ -3,9 +3,11 @@ name = "canonic-mcp-kit"
 version = "0.29.0"
 edition = "2024"
 rust-version = "1.102"
-publish = false
+publish = ["crates-io"]
 license-file = "LICENSE"
 description = "Model Context Protocol server sessions, tool catalogs and a bounded stdio driver"
+repository = "https://github.com/canonic2/canonic"
+include = ["/src", "/tests", "/examples", "/fixtures", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
 canonic-process-kit = { version = "0.9.0", path = "../process-kit", optional = true }

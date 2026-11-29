@@ -7,8 +7,7 @@ on:
         required: true
         type: string
       version:
-        description: Version in the package manifest
-        required: true
+        description: Version in the package manifest for a manual release
         type: string
       commit:
         description: Full commit SHA from public main
@@ -27,8 +26,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Select release version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        if: github.event_name == 'push' && github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main'
+        with:
+          persist-credentials: false
+      - name: Select unpublished stable version
+        if: github.event_name == 'push' && github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main'
+        id: release
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package }}
+          PREVIOUS_COMMIT: ${{ github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$PREVIOUS_COMMIT"
+          version=$(python3 .github/scripts/rust_release_version.py "$PACKAGE" "$PREVIOUS_COMMIT")
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
   check:
     name: Check ${{ inputs.package }}
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' || needs.prepare.outputs.version != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -56,7 +80,7 @@ jobs:
       - name: Verify release package and version
         env:
           PACKAGE: ${{ inputs.package }}
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version || needs.prepare.outputs.version }}
         run: |
           if [[ "$PACKAGE" == lattice ]]; then
             npm pkg get name version |
@@ -101,8 +125,8 @@ jobs:
 
   publish:
     name: Publish ${{ inputs.package }}
-    if: inputs.publish && github.event_name == 'workflow_dispatch' && github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main'
-    needs: check
+    if: inputs.publish && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main'
+    needs: [prepare, check]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: package-release
@@ -125,7 +149,7 @@ jobs:
       - name: Publish Lattice to npm
         if: inputs.package == 'lattice'
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version || needs.prepare.outputs.version }}
         run: |
           case "$RELEASE_VERSION" in
             *-*) npm publish --tag next ;;
@@ -144,7 +168,7 @@ jobs:
         working-directory: .
         env:
           PACKAGE: ${{ inputs.package }}
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version || needs.prepare.outputs.version }}
         run: |
           if [[ "$PACKAGE" == lattice ]]; then
             npm view "@canonic2/lattice@$RELEASE_VERSION" version --json --prefer-online |
