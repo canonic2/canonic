@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/canonic-lockup-white.svg">
-    <img src="./.github/canonic-lockup.svg" alt="Canonic" width="240">
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/canonic-wordmark-white.svg">
+    <img src="./.github/canonic-wordmark.svg" alt="Canonic" width="177">
   </picture>
 </h1>
 

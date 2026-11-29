@@ -1,137 +1,72 @@
+<img src="docs/assets/product-icon.png" width="56" height="56" alt="">
+
 # Testrun
 
-Inspect and control apps from a CLI or coding agent.
+Inspect and control iOS, Android, and browser targets from a CLI or coding
+agent. Read the UI, send input, capture evidence, and investigate failures.
 
-Testrun provides one CLI and stdio MCP server for iOS simulators and physical
-iPhones, Android devices and emulators, and browser sessions. Use it to read a
-screen, send input, capture evidence and investigate failures. Firefox/WebKit
-automation and Chrome application control have different capabilities; the
-[browser guide](docs/browser.md) describes each engine's supported scope.
-Use [pagination](docs/pagination.md) to read complete lists, UI trees and logs.
+[Install Testrun](docs/distribution.md) · [Inspect your first target](docs/getting-started.md) · [Browse the guides](docs/README.md)
 
-## Install
+## Quickstart
 
-See [downloads](https://canonic.sh/testrun/#install) for release archives and the
-[changelog](CHANGELOG.md) for version notes.
+### Install
 
-For development, build Testrun locally from source. You need Rust and the
-prerequisites for your selected platform. See the
-[host requirements](docs/distribution.md#host-requirements) for iOS, Android,
-and browser testing.
-
-From the Canonic repository root:
+On macOS or Linux, run this in a terminal.
 
 ```sh
-cd packages/testrun
-cargo xtask install
+curl -fsSL https://canonic.sh/testrun/install.sh | sh
 ```
 
-This installs `testrun` into `~/.local/bin` and runner resources into
-`~/.local/share/testrun`. Put `~/.local/bin` on PATH, or select another root with
-`--prefix /path/to/prefix`. See [Distribution](docs/distribution.md) for host
-requirements and manager replacement.
-Run `testrun --help` to inspect the installed commands.
+On Windows, run this in PowerShell.
 
-## Inspect a target
+```powershell
+irm -UseBasicParsing https://canonic.sh/testrun/install.ps1 | iex
+```
 
-No configuration file is needed for ordinary QA. First discover available targets:
+Run `testrun --version` to verify the installation. The
+[installation guide](docs/distribution.md) covers PATH setup, release archives,
+and building from source.
+
+### Inspect a target
+
+With a [supported mobile target](docs/distribution.md#host-requirements) ready,
+list the devices, emulators, and simulators Testrun can see.
 
 ```sh
 testrun target list --compact
 ```
 
-This lists target IDs without acquiring control. After following the iOS
-prerequisites and booting a simulator, replace `simulator:SELECTED-UUID` with
-its listed ID:
-
-```sh
-testrun connect --target simulator:SELECTED-UUID
-testrun observe --target simulator:SELECTED-UUID
-testrun status --target simulator:SELECTED-UUID
-testrun disconnect --target simulator:SELECTED-UUID
-```
-
-`observe` returns screen evidence, `status` reports the connection and work,
-and `disconnect` releases the target. Android and browser setup have their
-own [platform guides](#guides). The [Getting started guide](docs/getting-started.md)
-also shows how to run a first browser check.
-
-Physical iOS defaults to HID input and continuous video. HID sends gestures and
-US ASCII keystrokes to current focus; it does not verify the focused field.
-Choose the XCTest control path for accessibility inspection, guarded app input
-and full-resolution screenshots. See [iOS setup](docs/ios.md) before controlling
-a phone.
+The [first-target guide](docs/getting-started.md) helps you choose a host and
+target, capture a mobile screenshot or check a browser's page list, and release
+the connection after the run.
 
 ## MCP tools
 
-Register Testrun in your project:
-
-```sh
-testrun mcp setup
-```
-
-Choose agents and review the changes, then complete the host's trust/reload
-steps. To inspect an explicit selection without writes or prompts, use
-`testrun mcp setup --agent codex --dry-run --json`. The
-[MCP setup guide](docs/mcp.md#agent-setup) covers scopes, tool approvals,
-repair and removal.
-
-Your agent can use `target_list`, `connect`, `observe`, `act`, `status` and
-`disconnect`, with additional tools for builds, captures and diagnostics.
-[Tool catalog](docs/mcp.md#tool-catalog) lists the groups;
-`testrun mcp serve --check` prints their schemas without opening a target.
-The server runs through `testrun mcp serve`.
-
-## CLI
-
-Commands print readable results by default. Add `--json` for complete
-machine-readable results; JSON mode does not prompt or emit human progress.
-See [CLI output](docs/cli.md) for syntax, exit status, cancellation and recovery.
-
-One background manager per user holds connected targets. CLI commands and MCP
-servers share them. Copy the complete target ID from discovery or connect and
-pass `--target` to address that connection explicitly. Closing a client leaves
-targets available to other clients. Use `disconnect` to release a target and
-`testrun manager` for inspection or recovery. Uncertain input is never repeated
-automatically.
-
-Optional `testrun.yml` and `testrun.local.yml` (or the same files in `.config/`,
-or a file passed with `--config`) describe test builds and project workflows. Run `testrun init --dry-run --json` to inspect a detected project
-configuration before creating it with `testrun init`.
+Follow [MCP setup](docs/mcp.md#agent-setup) to register Testrun with your
+coding agents and review permissions. Agents can discover targets, inspect
+screens and UI elements, send input, and collect evidence. The
+[tool catalog](docs/mcp.md#tool-catalog) groups the available operations.
 
 ## Guides
 
-Read installed guides offline from any directory with `testrun docs list`,
-`testrun docs search "connect"` or `testrun docs read cli.md`.
+- [iOS](docs/ios.md), [Android](docs/android.md), and [browsers](docs/browser.md)
+  cover setup and which operations each target supports.
+- [Test builds](docs/builds.md) explains how to build, install, and launch
+  an app from a configured workflow.
+- [Investigate failures](docs/debugging.md) explains how to capture, query,
+  and export diagnostic evidence.
+- <a id="cli"></a>[CLI output](docs/cli.md) covers JSON, exit status, cancellation, and recovery.
+- [Troubleshooting](docs/troubleshooting.md) helps diagnose installation,
+  target readiness, and cleanup problems.
 
-| Task | Start here |
-| --- | --- |
-| Capture a first mobile screenshot or start a browser | [Getting started](docs/getting-started.md) |
-| Prepare and control mobile targets | [iOS](docs/ios.md), [Android](docs/android.md) |
-| Automate pages and browser sessions | [Browser](docs/browser.md) |
-| Build, install and launch test apps | [Test builds](docs/builds.md), [Projects](docs/projects.md), [Configuration](docs/configuration.md) |
-| Capture video or hand input to a viewer | [Viewer control](docs/viewer-control.md), [Playback](docs/playback.md) |
-| Investigate failures and inspect private evidence | [Investigations](docs/debugging.md), [Formats](docs/diagnostic-formats.md), [Access and export](docs/diagnostic-access.md) |
-| Collect platform diagnostics | [Android logs](docs/diagnostic-android.md), [Android resource state](docs/diagnostic-android-state.md), [Apple](docs/diagnostic-apple.md), [Browser](docs/diagnostic-browser.md) |
-| Inspect framework behavior | [React Native and Expo](docs/diagnostic-react-native.md), [Flutter and Dart](docs/diagnostic-dart.md) |
-| Profile native work and memory ownership | [Native traces](docs/diagnostic-native-traces.md), [Memory and retention](docs/diagnostic-memory.md) |
-| Investigate startup, rendering and UI costs | [Performance observations](docs/diagnostic-performance.md) |
-| Follow requests and inspect data | [Network and data evidence](docs/diagnostic-network-data.md) |
-| Investigate background, media and device context | [Scenario context](docs/diagnostic-scenario-context.md) |
-| Inspect paused JavaScript and runtime checks | [Interactive debugging and diagnostic builds](docs/diagnostic-interactive.md) |
-| Plan reproductions and compare attempts | [Reproduction and controlled comparisons](docs/diagnostic-reproduction.md) |
-| Inspect runner failures and assert evidence | [Test results and assertions](docs/diagnostic-testing.md) |
-| Inspect embedded pages and framework exports | [Framework and engine evidence](docs/diagnostic-frameworks.md) |
-| Inspect desktop processes and service profiles | [Processes and service diagnostics](docs/diagnostic-services.md) |
-| Diagnose setup, target or cleanup problems | [Troubleshooting](docs/troubleshooting.md) |
-| Investigate deployed incidents and remote telemetry | [Remote observability](docs/diagnostic-observability.md) |
-| Choose a debugging workflow and save a report | [Symptom workflows](docs/diagnostic-workflows.md), [Investigation reports](docs/diagnostic-reports.md) |
-| Verify diagnostics and understand acceptance gaps | [Verification and Acme fixtures](docs/diagnostic-verification.md) |
+The [full guide index](docs/README.md) groups all user guides. Read them
+offline with `testrun docs list`, `testrun docs search QUERY`, or
+`testrun docs read PAGE`. See [release notes](CHANGELOG.md) for version changes.
 
 ## Development
 
-[Development](docs/development.md) covers individual checks, fixtures and explicit
-hardware/browser acceptance commands.
+[Development](docs/development.md) covers local checks, fixtures, and
+platform acceptance.
 
 ## License
 

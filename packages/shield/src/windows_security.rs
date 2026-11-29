@@ -226,6 +226,25 @@ pub(crate) fn check_owned_file(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Create a file and restrict its security descriptor through the same handle.
+pub(crate) fn create_private_file(
+    options: &mut OpenOptions,
+    path: &Path,
+    read: bool,
+) -> io::Result<File> {
+    // GENERIC_WRITE, READ_CONTROL, WRITE_DAC and FILE_READ_ATTRIBUTES, plus
+    // GENERIC_READ when the caller needs to read or lock the new file.
+    let access = 0x4006_0080 | if read { 0x8000_0000 } else { 0 };
+    let mut file = options
+        .read(read)
+        .write(true)
+        .create_new(true)
+        .access_mode(access)
+        .open(path)?;
+    make_private_file(&mut file)?;
+    Ok(file)
+}
+
 /// Restrict the held object without reopening a potentially changed pathname.
 pub(crate) fn make_private_file(file: &mut File) -> io::Result<()> {
     let sid = current_sid()?;

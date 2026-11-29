@@ -34,6 +34,17 @@ fn options() -> OpenOptions {
     options
 }
 
+fn create_private(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        crate::windows_security::create_private_file(&mut options(), path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        options().create_new(true).open(path)
+    }
+}
+
 fn checked(path: &Path, file: &File) -> io::Result<()> {
     let current = fs::symlink_metadata(path)?;
     let held = file.metadata()?;
@@ -89,12 +100,8 @@ fn create_with_limits(
     max_bytes: u64,
 ) -> io::Result<(PathBuf, File)> {
     let lock_path = directory.join(".shield-log.lock");
-    let lock = match options().create_new(true).open(&lock_path) {
-        Ok(file) => {
-            #[cfg(windows)]
-            crate::windows_security::make_private_file(&file)?;
-            file
-        }
+    let lock = match create_private(&lock_path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => options().open(&lock_path)?,
         Err(error) => return Err(error),
     };
@@ -154,9 +161,7 @@ fn create_with_limits(
         .map_err(io::Error::other)?
         .as_nanos();
     let path = directory.join(format!("shield-{timestamp}-{}.jsonl", std::process::id()));
-    let file = options().create_new(true).open(&path)?;
-    #[cfg(windows)]
-    crate::windows_security::make_private_file(&file)?;
+    let file = create_private(&path)?;
     file.try_lock().map_err(|_| unavailable())?;
     checked(&path, &file)?;
     Ok((path, file))

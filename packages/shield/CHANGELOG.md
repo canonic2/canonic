@@ -2,6 +2,9 @@
 
 ## 0.64.0
 
+- Download portable Shield binaries for macOS, Windows and GNU/Linux on x64 and
+  ARM64. Each archive has a SHA-256 checksum, and the Linux archives include
+  Canonic signatures.
 - Recognize Docker pack 0.2.1 for checked container reads and trusted Docker
   exec. The pack offers opt-in Codex host access for Docker version queries.
 - Show the closed `except_options` grammars in policy confirmations. Packs can

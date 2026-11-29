@@ -1,5 +1,7 @@
 //! Same-inode history locking; confirmed controls may restore owned permissions.
 use super::{Error, File, OpenOptions, Path, Store, fs, private};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{thread, time::Duration};
 
 const LOCK_ATTEMPTS: usize = 500;
@@ -42,7 +44,6 @@ fn open(path: &Path, control: bool, create: bool) -> Result<File, Error> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x0020_0000).share_mode(3); // pin against rename/delete; do not follow reparse points
         if control {
             options.access_mode(0xc006_0080);

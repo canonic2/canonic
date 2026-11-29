@@ -5,6 +5,19 @@ use crate::review::storage::{objects, private_files};
 pub(super) const DIRECTORY_LIMIT: usize = 4096;
 const READERS: usize = 8;
 
+fn create_private(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    private(&mut options);
+    #[cfg(windows)]
+    {
+        crate::windows_security::create_private_file(&mut options, path, false)
+    }
+    #[cfg(not(windows))]
+    {
+        options.write(true).create_new(true).open(path)
+    }
+}
+
 pub(in crate::review::storage) fn prepare_readers(store: &Store) -> Result<(), Error> {
     let directory = store.directory.join("history-readers");
     // Directory-copy APIs may preserve private file modes but create folders
@@ -16,15 +29,8 @@ pub(in crate::review::storage) fn prepare_readers(store: &Store) -> Result<(), E
     private_files::directory(&directory, true)?;
     for index in 0..READERS {
         let path = directory.join(format!("{index}.lease"));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        private(&mut options);
-        match options.open(&path) {
-            Ok(file) => {
-                #[cfg(windows)]
-                crate::windows_security::make_private_file(&file)?;
-                drop(file);
-            }
+        match create_private(&path) {
+            Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if objects::read_file(&path)?.metadata()?.len() != 0 {
                     return Err(Error::Invalid("history reader lease must be empty"));
@@ -193,13 +199,7 @@ mod tests {
     use super::*;
 
     fn sized(path: &Path, size: u64) {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        private(&mut options);
-        let file = options.open(path).unwrap();
-        #[cfg(windows)]
-        crate::windows_security::make_private_file(&file).unwrap();
-        file.set_len(size).unwrap();
+        create_private(path).unwrap().set_len(size).unwrap();
     }
 
     #[test]
