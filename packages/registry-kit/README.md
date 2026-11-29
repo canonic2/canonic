@@ -3,18 +3,16 @@
 A Rust library for installing packs from registries. It authenticates signed
 catalogs, enrolls sources, reads artifacts with bounds, refuses rollback,
 resolves dependency closures, caches verified bytes and validates lockfile
-entries. Products depend on it through a local path dependency; it is not
-published.
+entries.
 
 ## Add the library
 
 Consumers require Rust 1.102 or newer; the checkout pins its own development
-toolchain. From a sibling Rust package, add a local dependency in `Cargo.toml`
-(adjust paths for your application):
+toolchain. Add the dependency to your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-canonic-registry-kit = { path = "../registry-kit" }
+canonic-registry-kit = "0.7.0"
 ```
 
 The optional `test-support` feature provides signed registry and HTTPS fixtures

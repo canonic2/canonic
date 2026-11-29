@@ -1,17 +1,16 @@
 # Installation
 
-Registry is an unpublished Rust library. Add it through a local path dependency;
-the path is relative to your application's `Cargo.toml`.
+Add Registry Kit to your application's `Cargo.toml`.
 
 ```toml
 [dependencies]
-canonic-registry-kit = { path = "../registry-kit" }
+canonic-registry-kit = "0.7.0"
 semver = "1.0"
 serde_json = "1.0"
 ```
 
-Adjust `../registry-kit` to your checkout. The crate is imported as
-`canonic_registry_kit`. It requires Rust 1.102 or newer and uses the Rust 2024 edition.
+Import the library as `canonic_registry_kit`. It requires Rust 1.102 or newer
+and uses the Rust 2024 edition.
 The library checkout pins Rust nightly-2026-11-09 in `rust-toolchain.toml`.
 
 Add `semver` when constructing version requirements or releases. Add `serde` and
@@ -27,7 +26,7 @@ Enable `test-support` for integration tests that need an owned HTTPS registry:
 
 ```toml
 [dev-dependencies]
-canonic-registry-kit = { path = "../registry-kit", features = ["test-support"] }
+canonic-registry-kit = { version = "0.7.0", features = ["test-support"] }
 ```
 
 This exposes `testing::SignedRegistry`, `testing::Server` and

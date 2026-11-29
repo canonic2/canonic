@@ -3,9 +3,11 @@ name = "canonic-registry-kit"
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.102"
-publish = false
-license-file = "../../LICENSE"
+publish = ["crates-io"]
+license-file = "LICENSE"
 description = "Signed pack catalogs, verified acquisition and dependency resolution"
+repository = "https://github.com/canonic2/canonic"
+include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [features]
 default = []
