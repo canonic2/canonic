@@ -578,6 +578,7 @@ pub(in crate::review) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), 
     // home folder, means there is no cache, never that one is created.
     for folder in [cache, directory] {
         if !folder.exists() {
+            #[cfg_attr(windows, expect(unused_mut, reason = "only Unix sets a mode"))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {

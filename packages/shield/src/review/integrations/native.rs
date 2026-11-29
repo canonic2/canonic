@@ -263,6 +263,13 @@ fn known_groups(
     roots: &[&Path],
     portable: &HookGroups,
 ) -> Result<agents::setup::PortableHookGroups, Error> {
+    #[cfg_attr(
+        windows,
+        expect(
+            unused_mut,
+            reason = "historical POSIX hook forms are added only off Windows"
+        )
+    )]
     let mut result: agents::setup::PortableHookGroups = portable
         .iter()
         .map(|(event, group)| (event.clone(), vec![group.clone()]))
@@ -621,6 +628,13 @@ pub(in crate::review) fn diagnose(
 fn compatible_historical_hooks(
     root: &Path,
     adapter: &dyn AgentAdapter,
+    #[cfg_attr(
+        windows,
+        expect(
+            unused_variables,
+            reason = "the POSIX binary form is checked only off Windows"
+        )
+    )]
     binary: &Path,
     installed: &Installation,
 ) -> bool {

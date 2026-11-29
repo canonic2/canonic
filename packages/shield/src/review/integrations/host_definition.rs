@@ -181,6 +181,7 @@ impl HostId {
         }
     }
 
+    #[cfg(not(windows))]
     fn of(host: &Host) -> Self {
         if host.id == HUB.id {
             Self::Hub

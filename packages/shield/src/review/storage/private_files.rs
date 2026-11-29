@@ -13,6 +13,7 @@ pub(in crate::review) fn directory(path: &Path, create: bool) -> Result<(), Erro
         crate::windows_security::check_private(
             path.parent().ok_or(Error::Invalid("private parent"))?,
         )?;
+        #[cfg_attr(windows, expect(unused_mut, reason = "only Unix sets a mode"))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {

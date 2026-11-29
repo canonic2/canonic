@@ -253,10 +253,18 @@ pub(crate) trait AgentAdapter: Sync {
         false
     }
     /// Whether Box can publish this host's native MCP tool approval settings.
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Box definitions are rendered only off Windows")
+    )]
     fn supports_box_permissions(&self) -> bool {
         false
     }
     /// Portable Box hook settings, with timeout measured in seconds.
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Box definitions are rendered only off Windows")
+    )]
     fn box_hook(&self, command: &str) -> Option<Value> {
         let group = self.hook_group(command);
         let (matcher, settings) = (&group["matcher"], &group["hooks"][0]);
