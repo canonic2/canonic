@@ -207,8 +207,14 @@ local opt-out and retrying blocked actions in the same checkout.
 ## Copy dependencies and local files into new workspaces
 
 A new checkout starts without the source's ignored files, so dependencies such
-as `node_modules` or `vendor` are missing until you install them. List the
-ignored paths `hub workspace create` should copy from the project's main workspace:
+as `node_modules` or `vendor` need an install or an explicit copy. Use
+`checkout.copy` to reuse files already on disk. Use
+[an install hook](hooks.md#run-a-command-at-a-lifecycle-event) to install
+dependencies against the new checkout's lockfile, or
+[a declared secret input](process-secrets.md#read-an-ignored-env) to read a
+credential at launch.
+
+List the ignored paths `hub workspace create` should copy:
 
 ```yaml
 # hub.yml
@@ -229,8 +235,10 @@ checkout:
 ```
 
 Keys are checkout-relative paths, and `*` matches within one path segment.
-`hub.local.yml` adds entries by key, and `false` turns off a shared one. Keep
-secrets such as `.env` in the local file, so only you copy them.
+`hub.local.yml` adds entries by key, and `false` turns off a shared one.
+The local example adds `.env` to your copy list and creates a separate copy
+of the file in each new checkout. Store personal copy rules in the ignored
+override beside the selected `hub.yml`.
 
 Copying is independent of the code's starting branch. The source defaults to the
 registered project folder, even when creation starts inside a managed workspace.
@@ -256,8 +264,10 @@ The result lists each path as `cloned` or `copied`, or says why it was skipped:
 | `failed` | The copy failed; the message says why |
 | `cancelled` | The creation was cancelled before this path was copied |
 
-A failed copy never fails creation. Copies are a snapshot: they can differ from
-the workspace's lockfile, so run your install command afterwards when that matters.
+A failed copy never fails creation. To review what happened later, run
+`hub workspace show -w WORKSPACE --json` and inspect `data.copies`.
+Copies reflect the source at creation time and can differ from the
+workspace's lockfile. Run your install command afterwards when that matters.
 Hub can run it explicitly through [Process services](processes.md); with the
 dependencies already in place it is usually quick. Use
 `hub workspace create NAME --no-copy` to skip copying for one workspace.
