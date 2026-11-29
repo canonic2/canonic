@@ -107,15 +107,15 @@ class LinuxReleaseTests(unittest.TestCase):
             artifact = Path(temporary) / "app.tar.gz"
             artifact.touch()
             with patch.object(release, "image", return_value=verifier) as lookup, \
-                 patch.object(release, "output", return_value=json.dumps({"product": "shield"})) as run:
-                result = release.verify("shield", "arm64", artifact, builder)
+                 patch.object(release, "output", return_value=json.dumps({"product": "testrun"})) as run:
+                result = release.verify("testrun", "arm64", artifact, builder)
                 self.assertEqual(result["verifier_image"], verifier)
                 lookup.assert_called_once_with("verifier", "arm64")
                 args = run.call_args.args[0]
                 self.assertEqual(args[:8], ["docker", "run", "--rm", "--platform", "linux/arm64",
                                              "--network", "none", "--read-only"])
                 self.assertEqual(args[-8:], [verifier, "python3", "/linux_release.py", "_verify",
-                                             "shield", "arm64", "/artifact", builder])
+                                             "testrun", "arm64", "/artifact", builder])
 
     def test_builder_supplies_writable_home_for_unmapped_numeric_user(self):
         identifier = "sha256:" + "1" * 64
@@ -154,15 +154,19 @@ class LinuxReleaseTests(unittest.TestCase):
                     self.assertEqual(run.call_args_list, [call(start, timeout=5), call(remove, stdout=subprocess.DEVNULL)])
 
     def test_signed_release_refuses_existing_outputs_before_calling_cosign(self):
-        archive_name = "shield-1.0.0-x64.tar.gz"
+        archive_name = "testrun-1.0.0-x64.tar.gz"
 
         def build_archive(source, output, cache, target, command, android_sdk):
             (output / archive_name).write_bytes(b"new archive")
             return "builder-image"
 
         for suffix in ("", ".sha256", ".linux.json", ".sigstore.json"):
-            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as temporary:
-                destination = Path(temporary)
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as temporary, \
+                    tempfile.TemporaryDirectory() as sdk_folder:
+                destination, sdk = Path(temporary), Path(sdk_folder)
+                for tool in ("platforms/android-36/android.jar", "build-tools/36.0.0/d8"):
+                    (sdk / tool).parent.mkdir(parents=True)
+                    (sdk / tool).touch()
                 existing = destination / (archive_name + suffix)
                 if suffix == ".sigstore.json":
                     existing.symlink_to("missing-signature")
@@ -174,7 +178,7 @@ class LinuxReleaseTests(unittest.TestCase):
                      patch.object(signing, "signing_inputs") as inputs, \
                      patch.object(signing, "cosign") as cosign:
                     with self.assertRaisesRegex(RuntimeError, "already exists"):
-                        release.release_cli("shield", "x64", destination, destination, destination, None, sign=True)
+                        release.release_cli("testrun", "x64", destination, destination, destination, sdk, sign=True)
                 inputs.assert_not_called()
                 cosign.assert_not_called()
                 self.assertEqual(list(destination.iterdir()), [existing])

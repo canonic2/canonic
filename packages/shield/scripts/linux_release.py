@@ -34,7 +34,6 @@ IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 MAX_ENTRIES = 20_000
 MAX_EXPANDED_BYTES = 512 * 1024 * 1024
 CLI_SOURCES = {
-    "shield": ("shield", "mcp-kit", "registry-kit", "tui-kit", "process-kit"),
     "testrun": ("testrun", "agent-kit", "mcp-kit", "process-kit", "tui-kit"),
 }
 SOURCE_NAMES = {
@@ -251,7 +250,7 @@ def smoke(product, target, root):
                 if response.status != 200:
                     raise RuntimeError("Workbench did not serve the test workspace")
         return ["workbench --version", "node --version", "workbench serve and HTTP"]
-    locations = {"hub": "*/hub", "shield": "*/shield", "testrun": "*/bin/testrun"}
+    locations = {"hub": "*/hub", "testrun": "*/bin/testrun"}
     paths = list(root.glob(locations[product]))
     if len(paths) != 1:
         raise RuntimeError(f"Expected one packaged {product} executable")
@@ -265,10 +264,7 @@ def smoke(product, target, root):
                 or "workspace_list" not in report.get("tools", [])):
             raise RuntimeError("Hub did not report its MCP catalog")
         return ["hub --version", "hub MCP catalog"]
-    arguments = [str(binary), "mcp", "serve"]
-    if product == "shield":
-        arguments.append("--skills-only")
-    with startup(arguments, project) as process:
+    with startup([str(binary), "mcp", "serve"], project) as process:
         request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "release-smoke", "version": "1"},
@@ -278,7 +274,7 @@ def smoke(product, target, root):
         reply = receive(process, lambda value: value.get("id") == 1)
         if not reply.get("result", {}).get("serverInfo", {}).get("name"):
             raise RuntimeError(f"{product} did not initialize its MCP server")
-    return [f"{product} --version", f"{product} {'skills-only ' if product == 'shield' else ''}MCP initialize"]
+    return [f"{product} --version", f"{product} MCP initialize"]
 
 
 def verify_inside(product, target, artifact, builder_id):
@@ -476,15 +472,7 @@ def release_cli(product, target, workspace, destination, cache, android_sdk, sig
         source, output_dir = job / "source", job / "out"
         output_dir.mkdir()
         snapshot_cli(product, workspace, source)
-        if product == "shield":
-            command = ["bash", "-euc",
-                       'cd packages/shield; rustup target add "$1"; '
-                       'cargo fetch --locked --target "$1"; '
-                       'python3 scripts/release-linux.py build --architecture "$2"; '
-                       'python3 scripts/release-linux.py package --architecture "$2" --output-directory /out',
-                       "shield-linux-release", cargo_target(target), target]
-        else:
-            command = ["python3", "packages/shield/scripts/linux_release.py", "_build-testrun", target]
+        command = ["python3", "packages/shield/scripts/linux_release.py", "_build-testrun", target]
         identifier = build_run(source, output_dir, cache, target, command, android_sdk)
         [archive] = output_dir.glob("*.tar.gz")
         result = verify(product, target, archive, identifier)
@@ -548,7 +536,7 @@ def main():
     testrun.add_argument("architecture", choices=TARGETS)
     for name in ("verify", "_verify"):
         action = commands.add_parser(name)
-        action.add_argument("product", choices=("hub", "shield", "testrun", "workbench"))
+        action.add_argument("product", choices=("hub", "testrun", "workbench"))
         action.add_argument("architecture", choices=TARGETS)
         action.add_argument("artifact", type=Path)
         action.add_argument("builder_image")

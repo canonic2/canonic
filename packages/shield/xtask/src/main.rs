@@ -1,15 +1,32 @@
 //! Shield's development tasks beyond single Cargo commands: installing the
-//! binary, and the Node adapter, native-host and history-volume runs that
-//! need a fresh build or test settings in their environment. Run them as
-//! `cargo xtask <task>` from packages/shield.
+//! binary, building and signing release archives, and the Node adapter,
+//! native-host and history-volume runs that need a fresh build or test
+//! settings in their environment. Run them as `cargo xtask <task>` from
+//! packages/shield.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+mod archive;
+mod linux;
+mod notices;
+mod process;
+mod release;
+mod signing;
+
+use process::run;
+
+type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str = "\
 Usage: cargo xtask <task>
 
 Tasks:
+  release-build VERSION TARGET --output DIR
+      Build, package and check one release candidate for TARGET on its
+      native runner: the archive, its .sha256 and candidate.json in DIR.
+  {linux}
+  {sign}
   install [--prefix DIR] [-- CARGO_ARGS...]
       Install shield into DIR/bin, default ~/.local/bin, ad-hoc signed on
       macOS. CARGO_ARGS reach cargo install: --profile diagnostic installs a
@@ -27,20 +44,31 @@ Tasks:
       Run the ignored history-volume campaign: 500 calibrates, the default
       500000 measures volume. Reports go to DIR, default labs/history-volume.";
 
+fn usage() -> String {
+    USAGE
+        .replace("  {linux}", linux::USAGE)
+        .replace("  {sign}", signing::USAGE)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
+        Some("release-build") => release_build(rest),
+        Some("linux-release") => Options::parse_with(rest, &["output", "cache"], &["sign"])
+            .and_then(|options| linux::main(&options.positional, &options, options.flag("sign"))),
+        Some("linux-sign") => Options::parse_with(rest, &["sha256"], &[])
+            .and_then(|options| signing::main(&options.positional, &options)),
         Some("install") => install(rest),
         Some("adapter-test") => adapter_test(rest),
         Some("native-preflight") => native_preflight(rest),
         Some("native-acceptance") => native_acceptance(rest),
         Some("history-volume") => history_volume(rest),
         Some("-h" | "--help") => {
-            println!("{USAGE}");
+            println!("{}", usage());
             return ExitCode::SUCCESS;
         }
-        _ => Err(format!("unknown or missing task\n\n{USAGE}")),
+        _ => Err(format!("unknown or missing task\n\n{}", usage())),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -59,6 +87,15 @@ fn package_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The repository checkout that holds packages/shield.
+fn workspace_root() -> Result<PathBuf> {
+    package_root()
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "Shield lives in packages/shield".into())
+}
+
 fn cargo() -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command.current_dir(package_root());
@@ -73,31 +110,37 @@ fn node() -> Command {
     command
 }
 
-fn run(command: &mut Command) -> Result<(), String> {
-    let status = command
-        .status()
-        .map_err(|error| format!("cannot start {command:?}: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{command:?} failed with {status}"))
-    }
-}
 
-/// Options of the form `--name value`, plus everything after `--`.
+/// Options of the form `--name value` and `--flag`, positional arguments,
+/// plus everything after `--`.
 struct Options {
     values: Vec<(String, String)>,
+    flags: Vec<String>,
+    positional: Vec<String>,
     rest: Vec<OsString>,
 }
 
 impl Options {
-    fn parse(args: &[String], names: &[&str]) -> Result<Self, String> {
-        let mut values = Vec::new();
-        let mut rest = Vec::new();
+    /// Only `--name value` options and arguments after `--`.
+    fn parse(args: &[String], names: &[&str]) -> Result<Self> {
+        let options = Self::parse_with(args, names, &[])?;
+        match options.positional.first() {
+            Some(argument) => Err(format!("unexpected argument {argument}\n\n{}", usage())),
+            None => Ok(options),
+        }
+    }
+
+    fn parse_with(args: &[String], names: &[&str], flags: &[&str]) -> Result<Self> {
+        let mut options = Self {
+            values: Vec::new(),
+            flags: Vec::new(),
+            positional: Vec::new(),
+            rest: Vec::new(),
+        };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if arg == "--" {
-                rest.extend(args.by_ref().map(OsString::from));
+                options.rest.extend(args.by_ref().map(OsString::from));
             } else if let Some(name) = arg.strip_prefix("--").filter(|name| names.contains(name)) {
                 let value = args
                     .next()
@@ -105,12 +148,16 @@ impl Options {
                 if value.starts_with('-') {
                     return Err(format!("--{name} needs a value, not the flag {value}"));
                 }
-                values.push((name.to_owned(), value.clone()));
+                options.values.push((name.to_owned(), value.clone()));
+            } else if let Some(flag) = arg.strip_prefix("--").filter(|flag| flags.contains(flag)) {
+                options.flags.push(flag.to_owned());
+            } else if arg.starts_with('-') {
+                return Err(format!("unknown option {arg}\n\n{}", usage()));
             } else {
-                return Err(format!("unknown option {arg}\n\n{USAGE}"));
+                options.positional.push(arg.clone());
             }
         }
-        Ok(Self { values, rest })
+        Ok(options)
     }
 
     fn get(&self, name: &str) -> Option<&str> {
@@ -121,13 +168,30 @@ impl Options {
             .map(|(_, value)| value.as_str())
     }
 
-    fn require(&self, name: &str) -> Result<&str, String> {
+    fn flag(&self, name: &str) -> bool {
+        self.flags.iter().any(|flag| flag == name)
+    }
+
+    fn require(&self, name: &str) -> Result<&str> {
         self.get(name)
-            .ok_or_else(|| format!("--{name} is required\n\n{USAGE}"))
+            .ok_or_else(|| format!("--{name} is required\n\n{}", usage()))
     }
 }
 
-fn install(args: &[String]) -> Result<(), String> {
+fn release_build(args: &[String]) -> Result<()> {
+    let options = Options::parse_with(args, &["output"], &[])?;
+    let [version, target] = &options.positional[..] else {
+        return Err(format!(
+            "release-build needs VERSION and TARGET\n\n{}",
+            usage()
+        ));
+    };
+    let output = std::path::absolute(options.require("output")?)
+        .map_err(|error| format!("cannot resolve --output: {error}"))?;
+    release::release_build(version, target, &output)
+}
+
+fn install(args: &[String]) -> Result<()> {
     let options = Options::parse(args, &["prefix"])?;
     let prefix = match options.get("prefix") {
         Some(prefix) => PathBuf::from(prefix),
@@ -147,12 +211,12 @@ fn install(args: &[String]) -> Result<(), String> {
 }
 
 /// Builds target/debug/shield and returns its absolute path.
-fn debug_binary() -> Result<PathBuf, String> {
+fn debug_binary() -> Result<PathBuf> {
     run(cargo().args(["build", "--locked"]))?;
     Ok(package_root().join("target/debug/shield"))
 }
 
-fn adapter_test(args: &[String]) -> Result<(), String> {
+fn adapter_test(args: &[String]) -> Result<()> {
     let options = Options::parse(args, &["file", "filter"])?;
     let file = options.require("file")?;
     let filter = options.require("filter")?;
@@ -163,7 +227,7 @@ fn adapter_test(args: &[String]) -> Result<(), String> {
         .arg(file))
 }
 
-fn native_host(options: &Options) -> Result<&str, String> {
+fn native_host(options: &Options) -> Result<&str> {
     match options.require("host")? {
         host @ ("copilot" | "opencode") => Ok(host),
         other => Err(format!("--host must be copilot or opencode, not {other}")),
@@ -172,7 +236,7 @@ fn native_host(options: &Options) -> Result<&str, String> {
 
 const NATIVE_TESTS: &str = "adapters/sdk-tests/generated-native.test.mjs";
 
-fn native_preflight(args: &[String]) -> Result<(), String> {
+fn native_preflight(args: &[String]) -> Result<()> {
     let options = Options::parse(args, &["host"])?;
     run(node()
         .env("SHIELD_NATIVE_ACCEPTANCE_HOST", native_host(&options)?)
@@ -180,7 +244,7 @@ fn native_preflight(args: &[String]) -> Result<(), String> {
         .arg(NATIVE_TESTS))
 }
 
-fn native_acceptance(args: &[String]) -> Result<(), String> {
+fn native_acceptance(args: &[String]) -> Result<()> {
     let options = Options::parse(args, &["host", "binary", "filter"])?;
     let host = native_host(&options)?;
     let binary = match options.get("binary") {
@@ -198,7 +262,7 @@ fn native_acceptance(args: &[String]) -> Result<(), String> {
         .arg(NATIVE_TESTS))
 }
 
-fn history_volume(args: &[String]) -> Result<(), String> {
+fn history_volume(args: &[String]) -> Result<()> {
     let options = Options::parse(args, &["count", "report"])?;
     let count = options.get("count").unwrap_or("500000");
     count

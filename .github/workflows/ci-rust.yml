@@ -84,6 +84,9 @@ jobs:
         run: cargo package --list --locked
       - name: Test Shield packaging
         if: inputs.package == 'shield'
+        run: cargo nextest run --locked --package xtask
+      - name: Test the shared Linux release driver
+        if: inputs.package == 'shield'
         working-directory: packages/shield/scripts
         run: python3 -B -m unittest discover -p 'test*.py'
       - name: Test Testrun packaging

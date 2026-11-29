@@ -75,21 +75,20 @@ The CLI needs no Node installation. Interactive commands require terminal
 stdin/stdout and a cursor-capable `TERM`; hooks and MCP stdio remain noninteractive.
 
 From this package directory, `cargo build --locked` builds `target/debug/shield`.
-For a portable archive, run the shared release driver from the repository root.
-Shield owns the driver and container recipes. Testrun and Workbench use the
-same implementation for their Linux release workflows.
-It requires Python 3.10 or newer, Docker on Linux and the ability to execute
-the selected architecture in Docker. Prepare the images once per recipe change:
+For a portable archive, run the Linux release task from this package directory.
+It builds Shield from a snapshot of this checkout in pinned Docker containers,
+so it requires Docker on Linux and the ability to execute the selected
+architecture in Docker. Prepare the images once per recipe change:
 
 ```sh
-python3 packages/shield/scripts/linux_release.py setup builder x64
-python3 packages/shield/scripts/linux_release.py setup verifier x64
-python3 packages/shield/scripts/linux_release.py release shield x64 --source . --output packages/shield/dist --cache /tmp/canonic-linux-release-cache
+cargo xtask linux-release setup builder x64
+cargo xtask linux-release setup verifier x64
+cargo xtask linux-release release x64 --output dist --cache /tmp/canonic-linux-release-cache
 ```
 
 Use the builder matching the Docker host. Select an `arm64` verifier and release
 to cross-build from x64 and check ARM64 startup through native execution or
-configured emulation. The driver publishes
+configured emulation. The task publishes
 `shield-<version>-<target>.tar.gz` to the selected output directory with SHA-256
 and Linux verification sidecars. It refuses existing output names. The build
 remaps publisher paths in Rust and C code and checks the executable for leaks.
@@ -98,11 +97,12 @@ resolved normal/build dependency notices and Rust standard-library notices.
 It normalizes archive ownership and indexes notices in `BUILD.json`, alongside
 the executable checksum, versioned glibc symbol requirements and a conservative
 minimum glibc baseline at least as new as the selected compiler's target libc.
-The helper locates `libc.so.6` through that compiler, checks its architecture
+The task locates `libc.so.6` through that compiler, checks its architecture
 and reads its release version without executing it. The release gate rejects
-glibc requirements newer than 2.35. It checks dependencies and runs Shield's
-version command and skills-only MCP initialization from the packaged bytes in
-a separate Ubuntu 22.04 image.
+glibc requirements newer than 2.35. The builder also compiles the xtask for the
+target, and the verifier runs it in a separate Ubuntu 22.04 image to check
+dependencies and run Shield's version command and skills-only MCP
+initialization from the packaged bytes.
 These are workspace candidates without source-revision attestation.
 
 ### Linux installation and compatibility
@@ -123,29 +123,31 @@ Musl-only hosts are outside this GNU build target.
 
 Install Cosign 3.1.3 or newer. Set `CANONIC_LINUX_SIGNING_KEY` to the signing
 key reference and `CANONIC_LINUX_SIGNING_PUBLIC_KEY` to the trusted public PEM
-path. From the repository root, check the configuration before a signed release:
+path. From this package directory, check the configuration before a signed release:
 
 ```sh
-python3 -B packages/shield/scripts/linux_signing.py check
+cargo xtask linux-sign check
 ```
 
 Add `--sign` to the release command to write a `.sigstore.json` bundle alongside
 the archive. Verify the archive with its bundle and the trusted public PEM:
 
 ```sh
-python3 -B packages/shield/scripts/linux_signing.py verify <archive.tar.gz>
+cargo xtask linux-sign verify <archive.tar.gz>
 ```
 
-The signer skips the transparency log. The `verify` helper already passes
+The signer skips the transparency log. The `verify` task already passes
 `--insecure-ignore-tlog=true`. Supply that flag if you use `cosign verify-blob`
 directly.
 
-To run the signing tests with temporary local keys, replace `/path/to/cosign`
-with the executable path and run from `packages/shield/scripts/`:
+### Release candidates
 
-```sh
-env CANONIC_TEST_COSIGN=/path/to/cosign python3 -B -m unittest test_linux_signing
-```
+The release workflow builds each target on its native runner with
+`cargo xtask release-build VERSION TARGET --output DIR`. It checks that
+`Cargo.toml`, `Cargo.lock` and `CHANGELOG.md` are prepared for the version,
+builds and smoke-tests the archive, and writes it with its `.sha256` and a
+`candidate.json` naming the commit. `cargo nextest run --locked --package xtask`
+runs the packaging tests.
 
 ## Native Windows development
 
