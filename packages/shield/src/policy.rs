@@ -585,6 +585,22 @@ impl Evaluation {
             })
     }
 
+    /// Review that trusted container execution can yield: fallback Asks, and
+    /// the reviewed Baseline catch-all that refuses unclassified commands in
+    /// place of the unmatched outcome. Explicit and overridden Denies remain.
+    pub(crate) fn trusted_exec_fallback(&self, approved: impl Fn(&str) -> bool) -> bool {
+        self.fallback_only_ask()
+            || self.decision == Decision::Deny
+                && self.matches.iter().all(|matched| {
+                    matched.fallback
+                        && !matched.precondition
+                        && (matched.decision != Decision::Deny
+                            || matched.rule_id == "unclassified-argv"
+                                && matched.branch == "met"
+                                && matched.unchanged_pack_source().is_some_and(&approved))
+                })
+    }
+
     pub(crate) fn stock_find_launch_review(&self, approved: impl Fn(&str) -> bool) -> bool {
         self.decision == Decision::Ask
             && self.semantic_coverage.is_none()
@@ -594,6 +610,9 @@ impl Evaluation {
                     && match matched.rule_id.as_str() {
                         "review-find-actions" => matched.decision == Decision::Ask,
                         "read-find" => !matched.applied,
+                        "unclassified-argv" => {
+                            !matched.applied && matched.decision == Decision::Deny
+                        }
                         _ => false,
                     }
             })

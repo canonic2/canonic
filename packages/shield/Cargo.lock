@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-shield"
-version = "0.64.0"
+version = "0.65.0"
 dependencies = [
  "assert_cmd",
  "assert_fs",

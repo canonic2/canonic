@@ -490,8 +490,12 @@ impl Plan {
                 owner.filter(|(digest, _)| baseline_digests.contains(digest))
             {
                 match rule.id.as_str() {
-                    // Every possible invocation includes explicit file operands.
-                    "stdin-wc" => return true,
+                    // Every possible invocation includes explicit file operands:
+                    // the child is wc -l with only non-option paths, and the
+                    // supplemental rules check every operand independently.
+                    "stdin-wc" | "read-wc-checked-operands" | "block-wc-indirect-effect" => {
+                        return true;
+                    }
                     // Every operand has the same read requirement.
                     "read-wc" => {
                         return rule.decision.selected(profile) == crate::policy::Decision::Allow
@@ -514,9 +518,32 @@ impl Plan {
         &self,
         executable: &str,
         first_glob: usize,
+        baseline_digests: &[&str],
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.argv_batch_invariant(executable, checkpoint, |rule, _| {
+        self.argv_batch_invariant(executable, checkpoint, |rule, owner| {
+            // Glob expansion already requires portable reader argv, and every
+            // expanded path starts with its directory, never `-`, so the
+            // indirect-effect guards cannot match one. The supplemental
+            // Baseline rules check each operand independently. An expansion
+            // consumed by a preceding value option (`tail -n dir/*`) goes
+            // unchecked, which is safe only because each of these rules'
+            // value options takes a number or keyword that the reader
+            // rejects before opening any file. A rule whose value option
+            // takes a path must not join this list.
+            if owner.is_some_and(|(digest, _)| baseline_digests.contains(&digest))
+                && matches!(
+                    rule.id.as_str(),
+                    "read-cat-checked-operands"
+                        | "read-head-checked-operands"
+                        | "read-tail-checked-operands"
+                        | "read-wc-checked-operands"
+                        | "block-tail-indirect-effect"
+                        | "block-wc-indirect-effect"
+                )
+            {
+                return true;
+            }
             if !argv_batch_fields(rule, true) {
                 return false;
             }

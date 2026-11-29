@@ -150,7 +150,8 @@ the positional program directly.
 
 With the Docker pack's `docker_trusted_exec_contexts` opt-in, an allowed direct
 `docker exec` on an explicitly selected trusted context can proceed in Loose and
-Recommended when only fallback review remains. Explicit Ask and Deny decisions
+Recommended when only fallback review remains, including Baseline's refusal of
+a program that no rule classifies. Explicit Ask and Deny decisions
 still apply to the program and to descendants Shield can analyze, such as commands
 in a literal `sh -c` script or a supported `env` or `sudo` launch. The outer
 Docker invocation and host-side shell operations keep their own decisions. The

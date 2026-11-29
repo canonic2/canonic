@@ -712,8 +712,10 @@ must be separate arguments, such as `--output guide.html`; wget also accepts
 `--data-urlencode` values in any option order, including `name=value`, `=value`
 and bare content. Shield evaluates the URL with its encoded query included.
 `@file`, `name@file` and `@-` inputs stay outside this fetch model, as do data
-values without `-G` (which send a request body). Uploads, request
-bodies, headers outside the supported set, credentials, cookies, proxy options
+values without `-G` (which send a request body). Inline curl headers for content
+negotiation, caching, conditional reads, and ranges use the same URL policy.
+For example, `--header 'Cache-Control: no-cache'` works with an allowed registry
+URL. Uploads, request bodies, other headers, credentials, cookies, proxy options
 such as `--proxy` and configuration files (including an existing `~/.curlrc`,
 `~/.wgetrc`, or `~/.netrc` for wget without `--no-netrc`) leave the command to
 your argv rules, as do explicit argv rules for curl or wget. Fetches carry

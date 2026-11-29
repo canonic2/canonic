@@ -1874,7 +1874,7 @@ impl Analysis<'_> {
                 None,
             )
         };
-        if trusted_exec && evaluation.fallback_only_ask() {
+        if trusted_exec && evaluation.trusted_exec_fallback() {
             evaluation.allow_checked_fallback(TRUSTED_DOCKER_EXEC, TRUSTED_DOCKER_EXEC);
         }
         budget::measure(

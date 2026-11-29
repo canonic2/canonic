@@ -55,8 +55,8 @@ pub(crate) fn transfers<'a>(executable: &str, arguments: &[&'a str]) -> Vec<Tran
 /// The recognized fetch for a literal command, or None when any part of it is
 /// outside the read-only subset.
 pub(crate) fn fetch<'a>(executable: &str, arguments: &[&'a str]) -> Option<Fetch<'a>> {
-    let mut found = fetches(executable, arguments)?;
-    (found.len() == 1).then(|| found.remove(0))
+    let [fetch]: [_; 1] = fetch_slots(executable, arguments)?.try_into().ok()?;
+    fetch
 }
 
 /// Every transfer in a supported command. curl batches share request options;
@@ -129,11 +129,46 @@ impl<'a> CurlUrls<'a> {
     }
 }
 
+#[derive(Default)]
+enum CurlMethod {
+    #[default]
+    Automatic,
+    Head,
+    Explicit(&'static str),
+}
+
+impl CurlMethod {
+    fn set_explicit(&mut self, value: &str, allowed: &[&'static str]) -> Option<()> {
+        let method = allowed.iter().copied().find(|known| *known == value)?;
+        if matches!(self, Self::Explicit(_)) || matches!(self, Self::Head) && method != "HEAD" {
+            return None;
+        }
+        *self = Self::Explicit(method);
+        Some(())
+    }
+
+    fn set_head(&mut self) -> Option<()> {
+        match self {
+            Self::Automatic => *self = Self::Head,
+            Self::Head | Self::Explicit("HEAD") => {}
+            Self::Explicit(_) => return None,
+        }
+        Some(())
+    }
+
+    fn name_or(self, default: &'static str) -> &'static str {
+        match self {
+            Self::Automatic => default,
+            Self::Head => "HEAD",
+            Self::Explicit(method) => method,
+        }
+    }
+}
+
 fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
     let mut urls = CurlUrls::default();
     let mut outputs = (None, 0);
-    let mut head = false;
-    let mut request = None;
+    let mut method = CurlMethod::default();
     let mut follow = false;
     let skips_config = arguments.first() == Some(&"-q");
     let mut noproxy = false;
@@ -154,7 +189,7 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
                 // Retrying repeats the same read-only request.
                 "silent" | "show-error" | "fail" | "fail-with-body" | "include" | "globoff"
                 | "compressed" | "retry-connrefused" | "retry-all-errors" => {}
-                "head" => head = true,
+                "head" => method.set_head()?,
                 "get" => get = true,
                 "location" => follow = true,
                 _ => {
@@ -165,7 +200,7 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
                             noproxy = true;
                         }
                         ("data-urlencode", _) => query.push(encoded_query(value)?),
-                        _ => curl_value(name, value, &mut urls, &mut outputs, &mut request)?,
+                        _ => curl_value(name, value, &mut urls, &mut outputs, &mut method)?,
                     }
                 }
             }
@@ -174,7 +209,7 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
             for (index, flag) in flags.char_indices() {
                 match flag {
                     's' | 'S' | 'f' | 'i' | 'g' => {}
-                    'I' => head = true,
+                    'I' => method.set_head()?,
                     'G' => get = true,
                     'L' => follow = true,
                     flag => {
@@ -186,7 +221,7 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
                         } else {
                             attached
                         };
-                        curl_value(name, value, &mut urls, &mut outputs, &mut request)?;
+                        curl_value(name, value, &mut urls, &mut outputs, &mut method)?;
                         break;
                     }
                 }
@@ -210,18 +245,14 @@ fn curl<'a>(arguments: &[&'a str]) -> Option<Vec<Option<Fetch<'a>>>> {
     {
         return None;
     }
-    let method = match (head, request) {
-        (true, Some("GET")) => return None,
-        (true, _) | (false, Some("HEAD")) => "HEAD",
-        (false, _) => "GET",
-    };
+    let method = method.name_or("GET");
     Some(
         urls.into_iter()
             .enumerate()
             .map(|(index, url)| {
                 Some(Fetch {
                     client: Client::Curl,
-                    url: query_url(literal_url(url)?, &query)?,
+                    url: query_url(url, &query)?,
                     method,
                     redirects: if follow { "follow" } else { "none" },
                     output: file.filter(|_| index == 0),
@@ -262,6 +293,7 @@ fn encoded_query(value: &str) -> Option<String> {
 /// Retain the effective query in policy evidence, including an existing query
 /// and fragment. No query means no allocation for ordinary downloads.
 fn query_url<'a>(url: &'a str, query: &[String]) -> Option<Cow<'a, str>> {
+    literal_url(url)?;
     if query.is_empty() {
         return Some(Cow::Borrowed(url));
     }
@@ -293,18 +325,18 @@ fn curl_value<'a>(
     value: &'a str,
     urls: &mut CurlUrls<'a>,
     outputs: &mut (Option<&'a str>, usize),
-    request: &mut Option<&'a str>,
+    method: &mut CurlMethod,
 ) -> Option<()> {
     match name {
         "max-time" | "connect-timeout" => positive(value).then_some(()),
         "retry" | "retry-delay" | "retry-max-time" => {
             (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())).then_some(())
         }
-        "request" if ["GET", "HEAD"].contains(&value) => set_once(request, value),
+        "request" => method.set_explicit(value, &["GET", "HEAD"]),
         "write-out" if inspection_write_out(value) => Some(()),
         "header" => {
             let (name, _) = header_parts(value)?;
-            name.eq_ignore_ascii_case("accept").then_some(())
+            read_only_header(name).then_some(())
         }
         "output" if !value.is_empty() => {
             let (file, count) = outputs;
@@ -325,6 +357,27 @@ fn header_parts(value: &str) -> Option<(&str, &str)> {
     let (name, content) = value.split_once(':')?;
     let content = content.trim();
     (!content.is_empty() && !value.chars().any(char::is_control)).then_some((name, content))
+}
+
+/// Inline headers that negotiate, validate or select the response to a read.
+/// Routing, credentials and application-specific commands use other policy.
+fn read_only_header(name: &str) -> bool {
+    [
+        "accept",
+        "accept-charset",
+        "accept-encoding",
+        "accept-language",
+        "cache-control",
+        "if-match",
+        "if-modified-since",
+        "if-none-match",
+        "if-range",
+        "if-unmodified-since",
+        "pragma",
+        "range",
+    ]
+    .iter()
+    .any(|header| name.eq_ignore_ascii_case(header))
 }
 
 fn wget<'a>(arguments: &[&'a str]) -> Option<Fetch<'a>> {
@@ -401,9 +454,11 @@ fn wget<'a>(arguments: &[&'a str]) -> Option<Fetch<'a>> {
     if (output.is_none() && !spider) || !no_hsts {
         return None;
     }
+    let url = url?;
+    literal_url(url)?;
     Some(Fetch {
         client: Client::Wget,
-        url: literal_url(url?)?.into(),
+        url: url.into(),
         method: "GET",
         redirects: if follow { "follow" } else { "none" },
         output: output.filter(|path| !["-", "/dev/null"].contains(path)),
@@ -482,7 +537,7 @@ fn inspection_write_out(value: &str) -> bool {
 
 /// A literal absolute HTTP(S) URL with a host and no user information,
 /// whitespace, backslashes or curl globbing.
-fn literal_url(value: &str) -> Option<&str> {
+fn literal_url(value: &str) -> Option<url::Url> {
     let authority_and_path = value
         .strip_prefix("http://")
         .or_else(|| value.strip_prefix("https://"))?;
@@ -501,7 +556,7 @@ fn literal_url(value: &str) -> Option<&str> {
     (url.host_str().is_some_and(|host| !host.is_empty())
         && url.username().is_empty()
         && url.password().is_none())
-    .then_some(value)
+    .then_some(url)
 }
 
 /// The host spelling in the submitted URL, before URL parser normalization.

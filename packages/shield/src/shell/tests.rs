@@ -907,9 +907,16 @@ fn curl_batches_retain_each_transfers_explicit_web_restrictions() {
         ),
     ] {
         for (first, second) in [(first, second), (second, first)] {
-            let source = format!("curl -q -H 'Accept: application/json' {first} {second}");
-            let result = analyze(&source, Dialect::Bash, cwd, cwd, &engine).unwrap();
-            assert_eq!(result["decision"], expected, "{source}: {result}");
+            // A repeated read-only header must still reach request rules.
+            for headers in [
+                "-H 'Accept: application/json'",
+                "-H 'Cache-Control: no-cache'",
+                "-H 'Cache-Control: no-cache' -H 'cache-control: max-age=0'",
+            ] {
+                let source = format!("curl -q {headers} {first} {second}");
+                let result = analyze(&source, Dialect::Bash, cwd, cwd, &engine).unwrap();
+                assert_eq!(result["decision"], expected, "{source}: {result}");
+            }
         }
     }
     for noproxy in ["'127.0.0.1'", "'*'"] {
@@ -1045,6 +1052,51 @@ fn curl_query_fetches_keep_web_output_and_upload_boundaries() {
                     .contains("?query=x"),
                 "{result}"
             );
+        }
+    }
+}
+
+#[test]
+fn curl_read_headers_use_web_policy() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let evaluator = http_client_evaluator(&serde_json::from_str(REGISTRY_FETCH).unwrap(), None);
+    let registry = "https://registry.example.com/catalog.json";
+    for (options, url, expected) in [
+        (
+            "--fail --silent --show-error --max-time 15 --header 'Cache-Control: no-cache'",
+            registry,
+            "allow",
+        ),
+        (
+            "-fsSL -H'CACHE-CONTROL: max-age=0' -H 'If-None-Match: \"release\"' -H 'Accept-Language: en'",
+            registry,
+            "allow",
+        ),
+        ("-H 'Range: bytes=0-127'", registry, "allow"),
+        (
+            "-H 'Cache-Control: no-cache'",
+            "https://blocked.example.com/catalog.json",
+            "deny",
+        ),
+        (
+            "-H 'Cache-Control: no-cache' -o ../outside.json",
+            registry,
+            "deny",
+        ),
+        (
+            "-H 'Cache-Control: no-cache' -H 'Host: other.example.com'",
+            registry,
+            "ask",
+        ),
+        ("-H 'X-Api-Key: synthetic-key'", registry, "ask"),
+        ("-H '@headers.txt'", registry, "ask"),
+    ] {
+        let source = format!("curl {options} {url}");
+        let result = analyze(&source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+        assert_eq!(result["decision"], expected, "{source}: {result}");
+        if expected == "allow" {
+            assert_eq!(result["operations"][0]["policy_request"]["action"], "fetch");
         }
     }
 }
@@ -5049,6 +5101,52 @@ fn baseline_ipv6_candidate_preserves_container_reads() {
     assert_docker_read_fixture((&public.join(".."), "0.21.3"), (&public, "0.2.0"));
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the registry checkout containing the Baseline 0.21.3 candidate"]
+fn baseline_0_21_3_checked_readers_keep_globs_order_invariant() {
+    use crate::{configuration::Candidate, policy::Scope};
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    let baseline =
+        std::fs::read_to_string(public.join("../packs/canonic/baseline/0.21.3/pack.yml")).unwrap();
+    let project = assert_fs::TempDir::new().unwrap();
+    let project_path = project.path().canonicalize().unwrap();
+    let cwd = project_path.to_str().unwrap();
+    std::fs::create_dir(project_path.join("src")).unwrap();
+    std::fs::write(project_path.join("src/first.txt"), "first\n").unwrap();
+    std::fs::write(project_path.join("src/second.txt"), "second\n").unwrap();
+    for profile in ["loose", "recommended", "strict"] {
+        let candidate = Candidate::from_yaml(&format!(
+            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: 0.21.3\n    profile: {profile}\n    path: baseline.yml\n    registry_identity: main\n",
+        ))
+        .unwrap();
+        let evaluator = Evaluator::new(vec![(
+            Scope::Project,
+            candidate
+                .capture(std::slice::from_ref(&baseline), None)
+                .unwrap(),
+        )])
+        .unwrap();
+        // Each glob matches two files, so the order-invariance check runs.
+        for (source, expected) in [
+            ("cat src/*.txt", "allow"),
+            ("head -n 1 src/*.txt", "allow"),
+            ("tail -n 1 src/*.txt", "allow"),
+            ("wc -l src/*.txt", "allow"),
+            ("wc --libxo=json src/*.txt", "deny"),
+            ("tail -5F src/*.txt", "deny"),
+        ] {
+            let result = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+            assert_eq!(
+                result["decision"], expected,
+                "{profile}: {source}: {result}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires the registry checkout containing the exact Docker 0.2.1 candidate"]
 fn docker_0_2_1_candidate_preserves_checked_reads_and_trusted_exec() {
@@ -5106,10 +5204,17 @@ packs:
     unreviewed_packs[1].push('\n');
     let unreviewed = evaluator_for_contexts(&unreviewed_packs, &trusted_contexts);
     let source = "docker --context acme exec app acme-inspect";
+    // Baseline 0.21.3 refuses unclassified commands where earlier candidates
+    // ask; a reviewed trusted context yields either fallback.
+    let unclassified = if baseline_version == "0.21.3" {
+        "deny"
+    } else {
+        "ask"
+    };
     for (policy, expected) in [
-        (&evaluator, "ask"),
+        (&evaluator, unclassified),
         (&trusted, "allow"),
-        (&unreviewed, "ask"),
+        (&unreviewed, unclassified),
     ] {
         let result = analyze(source, Dialect::Posix, cwd, cwd, policy).unwrap();
         assert_eq!(result["decision"], expected, "{result}");
@@ -5118,6 +5223,12 @@ packs:
             expected == "allow",
             "{result}"
         );
+    }
+    if baseline_version == "0.21.3" {
+        // Trust yields only the catch-all; an explicit Deny still applies.
+        let source = "docker --context acme exec app tail -5F /app/acme.log";
+        let result = analyze(source, Dialect::Posix, cwd, cwd, &trusted).unwrap();
+        assert_eq!(result["decision"], "deny", "{result}");
     }
     assert_docker_grep_reads(
         &evaluator,

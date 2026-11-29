@@ -1,8 +1,8 @@
 //! Closed grammar for requests to explicitly reviewed local development routes.
 
 use super::{
-    Client, CurlUrls, Fetch, curl_value_option, header_parts, inspection_write_out, literal_host,
-    literal_url, positive, set_once,
+    Client, CurlMethod, CurlUrls, Fetch, curl_value_option, header_parts, inspection_write_out,
+    literal_host, literal_url, positive, read_only_header, set_once,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,34 +31,6 @@ pub(crate) fn requests<'a>(executable: &str, args: &[&'a str]) -> Option<Vec<Opt
 }
 
 #[derive(Default)]
-enum CurlMethod {
-    #[default]
-    Automatic,
-    Head,
-    Explicit(&'static str),
-}
-
-impl CurlMethod {
-    fn set_explicit(&mut self, value: &str) -> Option<()> {
-        let method = METHODS.into_iter().find(|known| *known == value)?;
-        if matches!(self, Self::Explicit(_)) || matches!(self, Self::Head) && method != "HEAD" {
-            return None;
-        }
-        *self = Self::Explicit(method);
-        Some(())
-    }
-
-    fn set_head(&mut self) -> Option<()> {
-        match self {
-            Self::Automatic => *self = Self::Head,
-            Self::Head | Self::Explicit("HEAD") => {}
-            Self::Explicit(_) => return None,
-        }
-        Some(())
-    }
-}
-
-#[derive(Default)]
 struct Curl<'a> {
     urls: CurlUrls<'a>,
     resolve: BTreeSet<(&'a str, u16)>,
@@ -73,7 +45,7 @@ struct Curl<'a> {
 impl<'a> Curl<'a> {
     fn value(&mut self, flag: &str, value: &'a str) -> Option<()> {
         match flag {
-            "request" => self.method.set_explicit(value),
+            "request" => self.method.set_explicit(value, &METHODS),
             "data-raw" => set_once(&mut self.body, value),
             "header" => self.header(value),
             "user"
@@ -114,11 +86,16 @@ impl<'a> Curl<'a> {
     fn header(&mut self, value: &str) -> Option<()> {
         let (name, content) = header_parts(value)?;
         let name = name.to_ascii_lowercase();
+        // Fetch parsing accepts repeated read-only headers, so accept them here
+        // too: a refusal would leave only fetch policy for this request.
+        if read_only_header(&name) {
+            self.headers.insert(name);
+            return Some(());
+        }
         let safe = match name.as_str() {
             "content-type" => content == "application/json",
             "origin" => local_url(content).is_some_and(|url| url.path() == "/"),
-            "accept"
-            | "access-control-request-method"
+            "access-control-request-method"
             | "access-control-request-headers"
             | "x-api-key"
             | "mcp-session-id" => true,
@@ -128,12 +105,9 @@ impl<'a> Curl<'a> {
     }
 
     fn finish(self) -> Option<Vec<Option<Request<'a>>>> {
-        let method = match self.method {
-            CurlMethod::Automatic if self.body.is_some() => "POST",
-            CurlMethod::Automatic => "GET",
-            CurlMethod::Head => "HEAD",
-            CurlMethod::Explicit(method) => method,
-        };
+        let method = self
+            .method
+            .name_or(if self.body.is_some() { "POST" } else { "GET" });
         let read_only = matches!(method, "GET" | "HEAD");
         let loopback_only = self.noproxy == Some("127.0.0.1");
         if self.urls.named.is_some() && !read_only {
@@ -373,7 +347,7 @@ fn transfer<'a>(
 }
 
 pub(crate) fn local_url(value: &str) -> Option<url::Url> {
-    let url = url::Url::parse(literal_url(value)?).ok()?;
+    let url = literal_url(value)?;
     let (_, authority_and_path) = value.split_once("://")?;
     let path = authority_and_path
         .find('/')
@@ -455,6 +429,81 @@ mod tests {
                 .and_then(|requests| requests.into_iter().next().flatten())
                 .map(|request| request.transfer.method);
             assert_eq!(method, expected, "{options:?}");
+        }
+    }
+
+    #[test]
+    fn curl_read_only_headers_reach_local_requests_by_lowercase_name() {
+        fn request<'a>(arguments: &[&'a str]) -> Option<super::Request<'a>> {
+            super::curl(arguments).and_then(|requests| requests.into_iter().next().flatten())
+        }
+        for (arguments, method, headers) in [
+            (
+                &[
+                    "-H",
+                    "CACHE-CONTROL: no-cache",
+                    "http://127.0.0.1:3200/ready",
+                ][..],
+                "GET",
+                &["cache-control"][..],
+            ),
+            (
+                &[
+                    "-H",
+                    "Range: bytes=0-127",
+                    "-I",
+                    "http://127.0.0.1:3200/ready",
+                ],
+                "HEAD",
+                &["range"],
+            ),
+            (
+                &[
+                    "-H",
+                    "Range: bytes=0-1",
+                    "-H",
+                    "range: bytes=2-3",
+                    "http://127.0.0.1:3200/ready",
+                ],
+                "GET",
+                &["range"],
+            ),
+            (
+                &[
+                    "-X",
+                    "POST",
+                    "-H",
+                    "Content-Type: application/json",
+                    "-H",
+                    "If-Match: \"acme\"",
+                    "--data-raw",
+                    "{}",
+                    "http://127.0.0.1:3200/items",
+                ],
+                "POST",
+                &["content-type", "if-match"],
+            ),
+        ] {
+            let request = request(arguments).unwrap_or_else(|| panic!("{arguments:?}"));
+            assert_eq!(request.transfer.method, method, "{arguments:?}");
+            assert_eq!(
+                request.fields["headers"],
+                serde_json::json!(headers),
+                "{arguments:?}"
+            );
+        }
+        for arguments in [
+            &[
+                "-H",
+                "X-Api-Key: synthetic-key",
+                "-H",
+                "x-api-key: synthetic-key",
+                "http://127.0.0.1:3200/ready",
+            ][..],
+            &["-H", "Host: example.com", "http://127.0.0.1:3200/ready"],
+            &["-H", "Cache-Control:", "http://127.0.0.1:3200/ready"],
+        ] {
+            assert!(request(arguments).is_none(), "{arguments:?}");
         }
     }
 }

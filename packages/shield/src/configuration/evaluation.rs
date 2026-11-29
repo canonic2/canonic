@@ -131,6 +131,13 @@ impl CandidateEvaluation {
         })
     }
 
+    pub(crate) fn trusted_exec_fallback(&self) -> bool {
+        self.evaluation.trusted_exec_fallback(|source| {
+            self.effective
+                .has_pack_artifact(source, &super::composition::UNCLASSIFIED_DENY_BASELINES)
+        })
+    }
+
     pub(crate) fn yield_stock_find_launch_review(&mut self) {
         if self.evaluation.stock_find_launch_review(|source| {
             self.effective
@@ -171,8 +178,12 @@ impl Evaluator {
         first_glob: usize,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.plan
-            .reader_glob_order_invariant(executable, first_glob, checkpoint)
+        self.plan.reader_glob_order_invariant(
+            executable,
+            first_glob,
+            &super::composition::CONTAINER_READ_BASELINES,
+            checkpoint,
+        )
     }
 
     pub(crate) fn find_batch_invariant(
