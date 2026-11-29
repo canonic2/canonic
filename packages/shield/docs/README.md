@@ -70,6 +70,8 @@ that produced a decision.
 
 - [Rule reference](rule-reference.md) lists document fields, rule fields,
   selectors, and required capabilities.
+- [Hook refusal codes](hook-refusal-codes.md) explains what each code means and
+  how to recover.
 - [Troubleshoot Shield](troubleshooting.md) helps diagnose unexpected decisions,
   missing integrations, invalid policy, and recovery errors.
 - [Compiled policy cache](compiled-cache.md) explains where the cache lives and

@@ -166,6 +166,9 @@ pub struct PackTest {
     /// Versioned YAML or JSON decision fixtures.
     #[arg(long)]
     pub cases: PathBuf,
+    /// Report this PATH in normalized fixtures, independently of the runner's environment.
+    #[arg(long)]
+    pub request_path: Option<String>,
 }
 
 /// Explicit candidate documents, without writing policy files or implicit discovery.

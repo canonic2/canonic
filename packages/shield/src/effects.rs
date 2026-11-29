@@ -82,6 +82,32 @@ pub struct NestedExecution {
 }
 
 impl Hints {
+    pub(crate) fn review_scope(&self) -> impl Serialize + '_ {
+        (
+            &self.tool_hint,
+            &self.command,
+            &self.effects,
+            self.complete,
+            &self.unresolved,
+        )
+    }
+
+    pub(crate) fn docker_context(&self) -> Option<&str> {
+        let mut contexts = self
+            .global_options
+            .iter()
+            .filter(|option| option.name == "--context");
+        let context = contexts.next()?.value.as_deref()?;
+        contexts.next().is_none().then_some(context)
+    }
+
+    pub(crate) fn default_docker_run_without_mounts(&self) -> bool {
+        self.tool_hint == "docker"
+            && matches!(self.command.as_deref(), Some("run" | "container run"))
+            && self.global_options.is_empty()
+            && !self.may(Effect::HostExposure)
+    }
+
     pub(crate) fn docker_exec_target(
         &self,
         nested: &NestedExecution,
@@ -94,12 +120,7 @@ impl Hints {
         }
         let container_index = nested.argument_index.checked_sub(1)?;
         let container = self.request.arguments.get(container_index)?;
-        let mut contexts = self
-            .global_options
-            .iter()
-            .filter(|option| option.name == "--context");
-        let context = contexts.next().and_then(|option| option.value.as_deref());
-        let context = context.filter(|_| contexts.next().is_none());
+        let context = self.docker_context();
         let context_words = 1 + usize::from(self.request.arguments[0] == "--context");
         let plain_exec = context.is_some()
             && self.global_options.len() == 1

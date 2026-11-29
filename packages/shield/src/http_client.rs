@@ -483,10 +483,17 @@ fn inspection_write_out(value: &str) -> bool {
 /// A literal absolute HTTP(S) URL with a host and no user information,
 /// whitespace, backslashes or curl globbing.
 fn literal_url(value: &str) -> Option<&str> {
-    if !(value.starts_with("http://") || value.starts_with("https://"))
-        || value
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || "\\{}[]".contains(c))
+    let authority_and_path = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))?;
+    // Curl treats a bracketed IPv6 authority as an address. Keep brackets
+    // outside the exact loopback authority subject to the globbing check.
+    let glob_checked = authority_and_path
+        .strip_prefix("[::1]")
+        .unwrap_or(authority_and_path);
+    if glob_checked
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "\\{}[]".contains(c))
     {
         return None;
     }
@@ -513,6 +520,23 @@ mod tests {
     }
 
     const URL: &str = "https://registry.example.com/catalog.json";
+
+    #[test]
+    fn curl_accepts_only_the_loopback_ipv6_authority_without_url_globs() {
+        let url = "http://[::1]:3579/health";
+        let fetch = fetch("curl", &["-I", url]).unwrap();
+        assert_eq!(fetch.url, url);
+        assert_eq!(fetch.method, "HEAD");
+        for url in [
+            "http://[::1]:3579/assets/[1-2].js",
+            "http://[::1]:3579/{a,b}",
+            "http://[::1]@example.com/",
+            "http://[::1%25lo0]:3579/health",
+            "http://[2001:db8::1]:3579/health",
+        ] {
+            assert!(fetches("curl", &[url]).is_none(), "{url}");
+        }
+    }
 
     #[test]
     fn curl_batches_preserve_transfer_order_and_first_output() {

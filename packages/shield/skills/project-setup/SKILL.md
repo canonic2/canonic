@@ -128,13 +128,10 @@ Skip installation when no pack is missing.
 
 1. Check each kept command with `policy_evaluate`, as agents would run it.
    Drop those already allowed.
-2. Write one `argv` custom rule per remaining command:
-   - Write the command the way agents run it. `make -C packages/api test` is
-     executable make with the exact arguments -C, packages/api and test, and a
-     `cwd` exactly the project root.
-   - Use `exact` arguments, or `options` listing only the flags and values you
-     reviewed. Never use `prefix` for a script runner: a prefix allows any
-     extra arguments.
+2. Group remaining invocations by operation and reviewed effects. Use the
+   bundled `custom-rules` skill to cover each recurring operation and its
+   reviewed variants in one bounded `options` grammar. Extend an existing rule
+   when appropriate. Use exact arguments only for deliberately fixed operations.
    - Give each rule a stable descriptive `id`, such as api-make-test, and a
      short `reason` the user reads in the form.
    - Follow the `policy_propose` schema examples for the exact shape.
@@ -144,13 +141,12 @@ Skip installation when no pack is missing.
 4. Tell the user the commands to allow, one line per base command rather than
    each variant, for example: make -C <package> test, lint and fmt-check for
    packages/api and packages/worker.
-5. Call `policy_propose` with one `rule_add` item per rule in `changes` and an
+5. Call `policy_propose` with `rule_add` or `rule_edit` items in `changes` and an
    `agent_reason` naming the files that define them. A proposal holds up to 16
    changes; apply each before preparing the next.
-6. Check the proposal: `policy_evaluate` a few intended commands and one near
-   miss, such as an extra flag, passing its `after_candidate_id` as
-   `candidate_id`. If the scope is wrong, close it with `policy_withdraw` and
-   propose a corrected one.
+6. Follow the bundled `custom-rules` workflow for `command_checks` and previews
+   of additional shell and context variants. Withdraw a candidate with the
+   wrong scope before preparing a correction.
 7. Call `policy_review` with the `proposal_id`. For hosts with native tool
    approval, use the unchanged `apply_arguments` with `policy_apply`.
 

@@ -1,10 +1,24 @@
 # Install and update Shield
 
-Build the `shield` CLI, put it on your `PATH`, then set up a project. Shield's
-CLI is distributed as source. The portable archive recipes build local
-candidates for GNU/Linux and Windows.
+Put the `shield` CLI on your `PATH`, then set up a project.
 
-## macOS and GNU/Linux
+## Portable archives
+
+Check the [Shield download page](https://canonic.sh/shield/#install) for
+published archives and release notes. Compare the archive's SHA-256 digest
+with the checksum for your OS and architecture. For Linux, verify the signature
+bundle with Cosign and the [Canonic Linux release public key](https://canonic.sh/testrun/linux-release.pub):
+
+```sh
+cosign verify-blob --key linux-release.pub --bundle ARCHIVE.sigstore.json --insecure-ignore-tlog=true ARCHIVE
+```
+
+Replace `ARCHIVE` with the downloaded archive name and use its matching bundle.
+Extract into a stable directory you own, add the folder containing `shield`
+or `shield.exe` to `PATH`, and run `shield --version` in a new terminal.
+macOS and Windows archives ship without publisher signing.
+
+## macOS and GNU/Linux source builds
 
 Install Rust through [rustup](https://rustup.rs/) and install your platform's
 compiler tools. The checkout selects the pinned Rust toolchain. In a terminal:

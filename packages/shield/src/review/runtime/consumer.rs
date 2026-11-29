@@ -72,6 +72,9 @@ impl From<Error> for RuntimeError {
             | Error::HookOwnership(reason)
             | Error::Ambiguous { reason, .. }
             | Error::Grouped { reason, .. } => Self::Invalid(reason),
+            Error::CommandCoverage { .. } => {
+                Self::Invalid("proposed command coverage did not match")
+            }
             Error::ApprovalFormTooLong { .. } => Self::Invalid("approval form is too long"),
             Error::NotPortable(_) => Self::Invalid("rule names a folder on this machine"),
             Error::StateFormat { .. } => {

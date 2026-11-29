@@ -218,7 +218,9 @@ fn completed_ask_note(explanation: &Value) -> String {
         note.push(' ');
         note.push_str(&offer);
     } else {
-        note.push_str(" If requests like it will recur, propose a narrow custom rule now with rule_add, following skill://shield/custom-rules/SKILL.md.");
+        note.push(' ');
+        note.push_str(crate::proposal_draft::RECURRING_COMMAND_GUIDANCE);
+        note.push_str(" See skill://shield/custom-rules/SKILL.md.");
     }
     note
 }
@@ -403,12 +405,13 @@ fn draft(
         if let Some(offer) = web_offer(guidance, operation, entry) {
             return Some(offer);
         }
-        // Only policy_propose links a proposal to the refused request.
         let source = entry.map_or_else(String::new, |id| {
-            format!(", or with policy_propose and source_entry_id {id} to link this request")
+            format!(" Link this request with policy_propose and source_entry_id {id}.")
         });
         return Some(format!(
-            "If requests like this will recur, propose a narrow custom rule now with rule_add{source}, following skill://shield/custom-rules/SKILL.md; suggestion_list returns authoring examples. No permission is granted."
+            "{}{} See skill://shield/custom-rules/SKILL.md and suggestion_list for the reviewed workflow.",
+            proposal_draft::RECURRING_COMMAND_GUIDANCE,
+            source
         ));
     }
     let outside = outside?;
@@ -791,7 +794,7 @@ mod tests {
         let command =
             completed_ask_note(&json!({"guidance":[{"message":"Command requires approval."}]}));
         assert!(!command.contains("\"domain\":\"web\""));
-        assert!(command.contains("rule_add"));
+        assert!(command.contains("command_checks"));
     }
 
     #[test]

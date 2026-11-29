@@ -131,6 +131,41 @@ fn confirmation_shows_conditions_requirements_and_unmet_changes_separately() {
 }
 
 #[test]
+fn confirmation_shows_a_risk_exception_as_the_only_rule_edit() {
+    let before = json!({"id":"review-config","decision":"deny","conditions":{
+        "domain":"argv","executable":"acme","arguments":{"kind":"risk_tokens","prefix":["run"],"any_of":["--config"]}
+    }});
+    let mut after = before.clone();
+    after["conditions"]["arguments"]["except_options"] = json!([
+        {"kind":"options","prefix":["run"],"flags":[],
+         "values":[{"name":"--config","match":{"exact":"mode=preview"}}],
+         "operands":false,"require_all":["--config"]},
+        {"kind":"options","prefix":["run"],"flags":[],
+         "values":[{"name":"--config","match":{"exact":"mode=check"}}],
+         "operands":false,"require_all":["--config"]}
+    ]);
+    let message = rule_lines(
+        &json!({"kind":"rule","change":"edited","before":before,"rule":after}),
+        "",
+    )
+    .join("\n");
+    let (_, comparison) = message.split_once("Before: ").unwrap();
+    let (before, after) = comparison.split_once("After: ").unwrap();
+    assert!(before.contains("conservative risk detection"), "{message}");
+    assert!(!before.contains("Exception"), "{message}");
+    for expected in [
+        "Exception 1",
+        "Exception 2",
+        "whole command matches",
+        "mode=preview",
+        "mode=check",
+        "all required options: --config",
+    ] {
+        assert!(after.contains(expected), "missing {expected}: {message}");
+    }
+}
+
+#[test]
 fn confirmation_does_not_silently_hide_unlisted_or_truncated_scope() {
     let hosts: Vec<_> = (0..10).map(|i| format!("docs{i}.example.com")).collect();
     let message = rule_lines(&json!({"kind":"rule","change":"added","rule":{

@@ -2,10 +2,6 @@
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent file and client observations can occur together"
-)]
 pub(crate) struct WorkingFiles {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
@@ -16,8 +12,9 @@ pub(crate) struct WorkingFiles {
     pub protected: Vec<PathBuf>,
     /// The user's home folder, where HTTP clients read their configuration.
     pub home: Option<PathBuf>,
-    /// Native HTTP configuration/proxy environment may change a literal fetch.
-    pub http_environment: bool,
+    /// Whether the native HTTP environment can change a literal fetch.
+    /// Previews have no native observation, even when they have path scope.
+    pub http_environment: Option<bool>,
     /// A native hook inherited Node options that can change test execution.
     pub node_options: bool,
     /// Names observed with nonempty values. Missing observation differs from an empty environment.

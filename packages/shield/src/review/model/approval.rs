@@ -27,6 +27,9 @@ pub(super) fn captured(base: &Value, candidate: &Value, comparison: &Value) -> V
     if !comparison["formatting"].is_null() {
         summary["comparison"]["formatting"] = comparison["formatting"].clone();
     }
+    if let Some(checks) = comparison.get("command_checks") {
+        summary["comparison"]["command_checks"] = checks.clone();
+    }
     summary
 }
 

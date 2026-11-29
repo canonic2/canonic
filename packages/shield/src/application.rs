@@ -2,7 +2,7 @@
 
 use crate::{
     cli::Selection,
-    policy::{self, CustomRules, Pack, Request},
+    policy::{self, CustomRules, Pack, Request, resolution::normalized::Context},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -154,6 +154,22 @@ pub(crate) fn test_pack(input: &crate::cli::PackTest) -> Result<(Value, u8), Err
         return Err(policy::Error::Contract("unsupported fixture version or case count").into());
     }
     let cwd = context(Path::new("."))?;
+    let fixture_context = Context {
+        // Keep client configuration inside the fixture directory.
+        working_files: Some(crate::location::WorkingFiles {
+            home: Some(Path::new(&cwd).to_path_buf()),
+            http_environment: Some(false),
+            ..Default::default()
+        }),
+        cwd,
+        environment: Some(
+            input
+                .request_path
+                .iter()
+                .map(|path| ("PATH".into(), path.clone()))
+                .collect(),
+        ),
+    };
     let mut names = std::collections::BTreeSet::new();
     let mut results = Vec::new();
     let mut passed = true;
@@ -169,7 +185,8 @@ pub(crate) fn test_pack(input: &crate::cli::PackTest) -> Result<(Value, u8), Err
             let prepared = engine(case.profile, &case.variables, &case.mcp)?;
             engines.insert(key.clone(), prepared);
         }
-        let (actual, evaluation) = fixture_evaluation(&case, &engines[&key], &cwd, input.details)?;
+        let (actual, evaluation) =
+            fixture_evaluation(&case, &engines[&key], &fixture_context, input.details)?;
         let matches = actual == case.expected;
         passed &= matches;
         let mut result = json!({"name":case.name,"profile":case.profile,"expected":case.expected,"actual":actual,"passed":matches});
@@ -208,7 +225,7 @@ fn fixture_packs(input: &crate::cli::PackTest) -> Result<Vec<(String, Pack)>, Er
 fn fixture_evaluation(
     case: &Case,
     engine: &crate::configuration::Evaluator,
-    cwd: &str,
+    context: &Context,
     details: bool,
 ) -> Result<(policy::Decision, Option<Value>), Error> {
     match (&case.argv, &case.input) {
@@ -219,8 +236,8 @@ fn fixture_evaluation(
                     .ok_or(policy::Error::Contract("fixture executable required"))?
                     .clone(),
                 arguments: argv[1..].to_vec(),
-                cwd: cwd.into(),
-                project: cwd.into(),
+                cwd: context.cwd.clone(),
+                project: context.cwd.clone(),
             };
             let evaluation = engine.evaluate(&request)?;
             let decision = evaluation.decision;
@@ -233,21 +250,11 @@ fn fixture_evaluation(
             Ok((decision, value))
         }
         (None, Some(input)) => {
-            let context = policy::resolution::normalized::Context {
-                // Fixture paths and client configuration are scoped to the
-                // fixture directory, independent of the caller's home.
-                working_files: Some(crate::location::WorkingFiles {
-                    home: Some(cwd.into()),
-                    ..Default::default()
-                }),
-                cwd: cwd.into(),
-                environment: Some(std::collections::BTreeMap::new()),
-            };
-            input.validate(&context, cwd)?;
+            input.validate(context, &context.cwd)?;
             let value = engine.evaluate_normalized(
                 input,
-                &context,
-                cwd,
+                context,
+                &context.cwd,
                 None,
                 &crate::evidence::now(),
                 &|| Ok(()),

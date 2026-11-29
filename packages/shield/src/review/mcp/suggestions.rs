@@ -7,13 +7,17 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::Path;
 const MAX_REQUESTS: usize = 256;
+const MAX_DISPLAY_VARIANTS: usize = 8;
+const MAX_DISPLAY_VARIANT_BYTES: usize = 1024;
 /// Review deferrals a project retains; deferrals survive reconnects.
 pub(super) const MAX_DEFERRALS: usize = 1024;
 
-fn collected(
+/// Review rows from retained history, the evidence they came from and whether
+/// the row limit dropped any.
+fn grouped(
     context: &Context,
     session: Option<&str>,
-) -> (Value, Result<crate::review::model::State, Error>) {
+) -> (Vec<Value>, observations::AskedRequests, bool) {
     let root = Path::new(&context.project_root);
     let collected = observations::asked_requests(root, session, MAX_REQUESTS);
     let mut rows: Vec<Value> = Vec::new();
@@ -22,29 +26,44 @@ fn collected(
         let guidance = &request.explanation["guidance"];
         let mut counted = Vec::new();
         for item in guidance.as_array().into_iter().flatten() {
-            if let Some(exact) = proposal_draft::decisive_command(item) {
-                let conditions = &exact["rule"]["conditions"];
-                let observed = observed(conditions);
-                let words: Vec<_> =
-                    std::iter::once(conditions["executable"].as_str().unwrap_or_default())
-                        .chain(
-                            conditions["arguments"]["values"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str),
-                        )
-                        .collect();
-                let web = crate::http_client::fetch(words[0], &words[1..])
-                    .and_then(|fetch| proposal_draft::web_fetch(&fetch.url));
-                let identity = json!([request.session, web.as_ref().unwrap_or(&observed)]);
+            if let Some(observations::ReviewCommand {
+                conditions,
+                summary,
+                web,
+                family,
+            }) = observations::review_command(
+                &request.explanation,
+                item,
+                request.literal_cwd.is_some(),
+            ) {
+                let observed = observed(&conditions);
+                if request.previous_policy && family.is_none() {
+                    continue;
+                }
+                let identity = if let Some((family, matched)) = family {
+                    json!([
+                        request.session,
+                        observed["executable"],
+                        family["scope"],
+                        matched["source"],
+                        matched["rule_id"]
+                    ])
+                } else {
+                    json!([request.session, web.as_ref().unwrap_or(&observed)])
+                };
                 if counted.contains(&identity) {
                     continue;
                 }
                 counted.push(identity.clone());
-                let mut row = json!({"command":words.join(" "),"reason":item["message"],
+                let mut row = json!({"command":summary,"reason":item["message"],
                     "request":observed,"decided_as":if web.is_some(){"web_fetch"}else{"command"},
                     "pack_requests_rule":proposal_draft::invited(guidance, &item["operation_ref"])});
+                if let Some((family, matched)) = family {
+                    row["operation"] = family["operation"].clone();
+                    row["related_rule"] = json!({"rule_ref":matched["rule_ref"],"rule_id":matched["rule_id"],"source":matched["source"]});
+                    row["variants"] = json!([{"request":observed,"cwd":family["cwd"],
+                        "source_entry_id":request.entry,"previous_policy":request.previous_policy}]);
+                }
                 if let Some(web) = web {
                     row["suggested_change"] = web;
                 } else if proposal_draft::check_executable_setting(item)
@@ -55,7 +74,7 @@ fn collected(
                 capped |= !push(&mut rows, request, &identity, row, context);
             }
         }
-        if counted.is_empty() || request.partial {
+        if !request.previous_policy && (counted.is_empty() || request.partial) {
             let identity = json!([
                 request.session,
                 request.operation,
@@ -70,15 +89,44 @@ fn collected(
             capped |= !push(&mut rows, request, &identity, row, context);
         }
     }
-    let state = Store::open(root).and_then(|store| store.read_checkpoint());
+    (rows, collected, capped)
+}
+
+fn collected(
+    context: &Context,
+    session: Option<&str>,
+) -> (Value, Result<crate::review::model::State, Error>) {
+    let (rows, collected, capped) = grouped(context, session);
+    let state =
+        Store::open(Path::new(&context.project_root)).and_then(|store| store.read_checkpoint());
     let data = json!({"session_id":session,"requests":rows,
         "coverage":{"complete":collected.complete && !capped && state.is_ok(),"available":collected.available && state.is_ok(),
-            "scope":"retained history","collection_limit":MAX_REQUESTS,
+            "scope":"retained history; earlier modeled variants require rechecking","collection_limit":MAX_REQUESTS,
             "reason":if !collected.available || state.is_err(){"history or review state unavailable"} else if capped {"review item limit reached"} else if !collected.complete {"history scan or retained request limit reached"} else {"complete retained window"}},
         "next_action":"Review eligible groups after the task. Listing or deferral grants no permission. Incomplete evidence is not an empty successful review.",
         "authoring_examples":super::schemas::proposal_examples(),
         "approval_guidance":crate::agents::review::for_context(context).guidance().ask});
     (data, state)
+}
+
+/// Only the recorded review IDs select a group. A proposal never trusts an
+/// agent's claim that the supplied examples are observed variants.
+pub(in crate::review) fn linked_families(
+    context: &Context,
+    review_ids: &[String],
+) -> Vec<Vec<Value>> {
+    let (rows, ..) = grouped(context, context.session_id.as_deref());
+    rows.into_iter()
+        .filter(|row| {
+            row["review_id"]
+                .as_str()
+                .is_some_and(|id| review_ids.iter().any(|selected| selected == id))
+        })
+        .filter_map(|mut row| match row["variants"].take() {
+            Value::Array(variants) if variants.len() >= 2 => Some(variants),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(super) fn list_page(context: &Context, args: &Value) -> Result<Value, Error> {
@@ -88,6 +136,14 @@ pub(super) fn list_page(context: &Context, args: &Value) -> Result<Value, Error>
     let binding_lookup = super::super::packs::binding_advice::Lookup::default();
     let query = crate::review::page::query(context, "suggestion_list", args);
     crate::review::page::bounded_with("suggestion_list", &query, data, "requests", |mut row| {
+        if let Some(variants) = row.get_mut("variants").and_then(Value::as_array_mut) {
+            let total = variants.len();
+            variants.retain(|variant| crate::json::fits(variant, MAX_DISPLAY_VARIANT_BYTES));
+            variants.truncate(MAX_DISPLAY_VARIANTS);
+            if variants.len() < total {
+                row["variants_truncated"] = json!(true);
+            }
+        }
         let binding_cwd = row
             .as_object_mut()
             .and_then(|row| row.remove("binding_cwd"));
@@ -164,7 +220,7 @@ fn annotate(
                 && proposal.is_none()
                 && row["session_id"].is_string()
                 && row["decided_as"] != "unresolved"
-                && row.get("not_portable").is_none()
+                && (row.get("not_portable").is_none() || row.get("operation").is_some())
                 && binding_action.is_none()
         );
         row["review_status"] = json!(if dismissed {
@@ -173,6 +229,8 @@ fn annotate(
             "proposed"
         } else if row["decided_as"] == "unresolved" {
             "unsupported"
+        } else if row["previous_policy"] == true {
+            "needs_recheck"
         } else {
             "needs_inspection"
         });
@@ -187,7 +245,7 @@ fn annotate(
         } else if let Some(action) = binding_action {
             action.clone()
         } else {
-            json!({"instruction":crate::proposal_draft::COMMAND_OFFER,
+            json!({"instruction":format!("{} {}", crate::proposal_draft::COMMAND_OFFER, crate::proposal_draft::RECURRING_COMMAND_GUIDANCE),
                 "proposal_context":{"source_entry_id":row["source_entry_id"],"review_ids":[row["review_id"]]},
                 "defer":{"tool":"review_defer","arguments":{"session_id":row["session_id"],"review_ids":[row["review_id"]]}}})
         };
@@ -208,10 +266,20 @@ fn push(
             json!(known["times_asked"].as_u64().unwrap_or(0) + request.count as u64);
         let mut ids: std::collections::BTreeSet<String> =
             serde_json::from_value(known["invocations"].clone()).unwrap_or_default();
-        ids.extend(request.invocations.iter().cloned());
+        if !request.previous_policy {
+            ids.extend(request.invocations.iter().cloned());
+            known["recurrence_known"] =
+                json!(known["recurrence_known"] == true && request.recurrence_known);
+        }
         known["invocations"] = json!(ids);
-        known["recurrence_known"] =
-            json!(known["recurrence_known"] == true && request.recurrence_known);
+        if let (Some(variants), Some(variant)) =
+            (known["variants"].as_array_mut(), row["variants"].get(0))
+            && !variants
+                .iter()
+                .any(|seen| seen["request"] == variant["request"] && seen["cwd"] == variant["cwd"])
+        {
+            variants.push(variant.clone());
+        }
         return true;
     }
     if rows.len() == MAX_REQUESTS {
@@ -221,8 +289,13 @@ fn push(
     row["session_id"] = json!(request.session);
     row["times_asked"] = json!(request.count);
     row["source_entry_id"] = json!(request.entry);
-    row["invocations"] = json!(request.invocations);
+    row["invocations"] = if request.previous_policy {
+        json!([])
+    } else {
+        json!(request.invocations)
+    };
     row["recurrence_known"] = json!(request.recurrence_known);
+    row["previous_policy"] = json!(request.previous_policy);
     rows.push(row);
     true
 }
@@ -238,12 +311,11 @@ pub(super) fn dismiss(
         .as_array()
         .filter(|ids| !ids.is_empty() && ids.len() <= 16)
         .ok_or(Error::Invalid("dismiss requires 1-16 review IDs"))?;
-    let (current, _state) = collected(context, session);
-    if ids.iter().any(|id| {
-        !current["requests"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["review_id"] == *id))
-    }) {
+    let (rows, ..) = grouped(context, session);
+    if ids
+        .iter()
+        .any(|id| !rows.iter().any(|row| row["review_id"] == *id))
+    {
         return Err(Error::Invalid(
             "review ID is unavailable in this session; list current reviews",
         ));

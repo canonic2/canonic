@@ -125,6 +125,9 @@ pub(super) enum Access {
 
 /// The most changes one proposal applies together.
 const MAX_BATCH: usize = 16;
+pub(super) const MAX_REVIEW_IDS: usize = 16;
+// Two observed variants per linked family and one restrictive example.
+pub(super) const MAX_COMMAND_CHECKS: usize = MAX_REVIEW_IDS * 2 + 1;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -156,8 +159,18 @@ pub(super) struct Input {
     pub(super) source_entry_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) review_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    command_checks: Vec<CommandCheck>,
     #[serde(default, deserialize_with = "present")]
     pub(super) supersedes_proposal_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CommandCheck {
+    input: Value,
+    context: Value,
+    expected: policy::Decision,
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -342,6 +355,15 @@ pub(super) fn propose(
     }
     super::web_reviews::check_proposal(&before, context, &input.review_ids)?;
     checkpoint()?;
+    if !input.review_ids.is_empty()
+        && changes.iter().any(|change| {
+            matches!(change,
+        Change::RuleAdd {rule, ..} | Change::RuleEdit {rule, ..}
+        if rule.conditions["domain"] == "argv" && json!(rule.decision) == "allow")
+        })
+    {
+        require_family_examples(context, &input.review_ids, &input.command_checks)?;
+    }
     context
         .progress
         .stage(super::progress::Stage::PreparePolicy);
@@ -423,6 +445,15 @@ pub(super) fn propose(
         }
     };
     let next_plan = configuration::Evaluator::new(next_snapshots)?;
+    if !input.command_checks.is_empty() {
+        comparison["command_checks"] = check_commands(
+            context,
+            &base_plan,
+            &next_plan,
+            &input.command_checks,
+            checkpoint,
+        )?;
+    }
     context
         .progress
         .stage(super::progress::Stage::PrepareReview);
@@ -796,7 +827,7 @@ fn access_path(
 }
 
 pub(super) fn validate_input(input: &Input) -> Result<(), Error> {
-    if input.review_ids.len() > 16
+    if input.review_ids.len() > MAX_REVIEW_IDS
         || input
             .review_ids
             .iter()
@@ -812,6 +843,112 @@ pub(super) fn validate_input(input: &Input) -> Result<(), Error> {
         .any(|s| s.is_empty() || s.len() > 128 || !s.is_ascii() || s.contains('\0'))
     {
         return Err(Error::Invalid("invalid proposal fields"));
+    }
+    if !input.command_checks.is_empty()
+        && (!(3..=MAX_COMMAND_CHECKS).contains(&input.command_checks.len())
+            || !crate::json::fits(&json!(input.command_checks), 16 * 1024))
+    {
+        return Err(Error::Invalid(
+            "command_checks requires 3-33 examples within 16 KiB",
+        ));
+    }
+    Ok(())
+}
+
+fn check_commands(
+    context: &Context,
+    before: &configuration::Evaluator,
+    after: &configuration::Evaluator,
+    checks: &[CommandCheck],
+    checkpoint: super::Checkpoint<'_>,
+) -> Result<Value, Error> {
+    use super::mcp::diagnostics;
+    use policy::{Decision, resolution::normalized::Input};
+    let now = super::model::now();
+    let mut examples = Vec::with_capacity(checks.len());
+    let mut positive = std::collections::BTreeSet::new();
+    let mut negative = false;
+    for (index, check) in checks.iter().enumerate() {
+        checkpoint()?;
+        let (input, ctx) = diagnostics::request(
+            context,
+            &json!({"input":check.input,"context":check.context}),
+        )?;
+        let Input::Argv {
+            executable,
+            arguments,
+            ..
+        } = &input
+        else {
+            return Err(Error::Invalid(
+                "command_checks requires normalized argv examples",
+            ));
+        };
+        let resolved = diagnostics::resolve(&input, &ctx);
+        let evaluate = |plan: &configuration::Evaluator| {
+            plan.evaluate_normalized_report(
+                &input,
+                &ctx,
+                &context.project_root,
+                resolved.as_deref(),
+                &now,
+                checkpoint,
+            )
+            .map(|evaluation| evaluation.decision)
+        };
+        let before = evaluate(before)?;
+        let after = evaluate(after)?;
+        if after != check.expected {
+            return Err(Error::CommandCoverage {
+                index: index + 1,
+                expected: check.expected,
+                actual: after,
+            });
+        }
+        if after == Decision::Allow {
+            positive.insert(arguments.clone());
+        } else {
+            negative = true;
+        }
+        let cwd = Path::new(&ctx.cwd)
+            .strip_prefix(&context.project_root)
+            .ok()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut example = json!({"executable":executable,"arguments":arguments,"cwd":cwd,"before":before,"after":after});
+        super::model::redact(&mut example);
+        examples.push(example);
+    }
+    if positive.len() < 2 || !negative {
+        return Err(Error::Invalid(
+            "command_checks requires two different allowed argument vectors and one Ask or Deny boundary",
+        ));
+    }
+    Ok(json!(examples))
+}
+
+fn require_family_examples(
+    context: &Context,
+    review_ids: &[String],
+    checks: &[CommandCheck],
+) -> Result<(), Error> {
+    for variants in super::mcp::suggestions::linked_families(context, review_ids) {
+        let observed = variants
+            .iter()
+            .filter(|variant| {
+                checks.iter().any(|check| {
+                    check.expected == policy::Decision::Allow
+                        && check.input["executable"] == variant["request"]["executable"]
+                        && check.input["arguments"] == variant["request"]["arguments"]
+                        && check.context["cwd"] == variant["cwd"]
+                })
+            })
+            .count();
+        if observed < 2 {
+            return Err(Error::Invalid(
+                "linked recurring command review requires command_checks for two observed variants per linked family and an Ask or Deny boundary",
+            ));
+        }
     }
     Ok(())
 }

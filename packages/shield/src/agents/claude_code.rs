@@ -366,10 +366,12 @@ fn operation(host: &Value) -> Option<Value> {
             Some(json!({"kind":"shell","source":source,"dialect":dialect}))
         }
         "Read" => {
-            if input
-                .keys()
-                .any(|k| !["file_path", "offset", "limit"].contains(&k.as_str()))
-            {
+            if input.iter().any(|(key, value)| match key.as_str() {
+                "file_path" | "offset" | "limit" => false,
+                "allow_large" => !value.is_boolean(),
+                "pages" => text(value, 4096).is_none(),
+                _ => true,
+            }) {
                 return None;
             }
             // Claude reads the file itself, so any file type is decided by its path.

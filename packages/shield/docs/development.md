@@ -39,8 +39,8 @@ fixture. It reads pack files and previews policy decisions without running Docke
 
 ```sh
 SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_preserve_container_policy
-SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_scope_grep_to_the_container
-SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only baseline_interface_address_candidate_preserves_container_grep
+SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_docker_and_baseline_packs_scope_reads_to_the_container
+SHIELD_DOCKER_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only baseline_interface_address_candidate_preserves_container_reads
 ```
 
 The `find -exec` policy fixture checks traversal and child decisions against

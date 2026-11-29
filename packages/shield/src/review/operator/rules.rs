@@ -80,13 +80,18 @@ fn guided_rule(id: &str, existing: Option<&Value>, tty: &mut Terminal) -> Result
 /// Matching, its entries, then the decision. Escape on the decision returns to
 /// matching with the earlier choices kept; Escape on matching cancels.
 fn create_rule(id: &str, tty: &mut Terminal) -> Result<Value, Error> {
-    let mut domain = "argv".to_owned();
+    let mut domain = "operation".to_owned();
     let mut decision = "ask".to_owned();
     loop {
         let Step::Done(chosen) = tty.choose_step(
             "Rule matching",
             "Choose a rule for the operation you want to cover.",
             &[
+                (
+                    "operation",
+                    "Recurring command",
+                    "Match one operation with reviewed flags, option values and operands",
+                ),
                 (
                     "argv",
                     "Exact command arguments",
@@ -95,7 +100,7 @@ fn create_rule(id: &str, tty: &mut Terminal) -> Result<Value, Error> {
                 (
                     "structured",
                     "Structured rule",
-                    "Match a command family with reviewed options, operands or requirements",
+                    "Enter a complete rule for advanced requirements or another request type",
                 ),
                 (
                     "exact_request",
@@ -151,6 +156,7 @@ fn rule_entries(
                     .map_err(|_| Error::Invalid("arguments must be a JSON string array"))?;
             json!({"domain":"argv","executable":executable,"arguments":{"kind":"exact","values":arguments},"cwd":{"exact":{"root":"project"}}})
         }
+        "operation" => operation_conditions(tty)?,
         _ => return Err(Error::Invalid("invalid rule domain")),
     };
     let Step::Done(chosen) = tty.choose_step(
@@ -186,6 +192,60 @@ fn rule_entries(
         rule["expires_at"] = json!(expiration);
     }
     Ok(Some(rule))
+}
+
+fn operation_conditions(tty: &mut Terminal) -> Result<Value, Error> {
+    let executable = tty.prompt("Executable (name or portable path)")?;
+    let prefix: Vec<String> = serde_json::from_str(
+        &tty.prompt("Operation words as JSON, for example [\"nextest\",\"run\"]")?,
+    )
+    .map_err(|_| Error::Invalid("operation words must be a JSON string array"))?;
+    if prefix.is_empty() {
+        return Err(Error::Invalid("select at least one operation word"));
+    }
+    let flags = optional_json(
+        tty,
+        "Reviewed flags as a JSON array (empty for none)",
+        json!([]),
+    )?;
+    let values = optional_json(
+        tty,
+        "Options that take values as a JSON array of names or value selectors (empty for none)",
+        json!([]),
+    )?;
+    let operands = optional_json(
+        tty,
+        "Operands as a JSON selector with match, min and max (empty for none)",
+        json!(false),
+    )?;
+    let cwd = tty.choose(
+        "Working directories",
+        "Choose where this operation can run.",
+        &[
+            (
+                "exact",
+                "Project root",
+                "Match only the enrolled project directory",
+            ),
+            (
+                "within",
+                "Project and subdirectories",
+                "Match anywhere in the enrolled project",
+            ),
+        ],
+        "exact",
+    )?;
+    Ok(json!({"domain":"argv","executable":executable,
+        "arguments":{"kind":"options","prefix":prefix,"flags":flags,"values":values,"operands":operands},
+        "cwd":{(cwd):{"root":"project"}}}))
+}
+
+fn optional_json(tty: &mut Terminal, prompt: &str, default: Value) -> Result<Value, Error> {
+    let answer = tty.prompt(prompt)?;
+    if answer.is_empty() {
+        return Ok(default);
+    }
+    serde_json::from_str(&answer).map_err(|_| Error::Invalid("rule input must be valid JSON"))
 }
 
 fn edit_conditions(existing: &Value, tty: &mut Terminal) -> Result<Value, Error> {

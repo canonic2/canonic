@@ -1986,6 +1986,58 @@ fn normalized_diagnostics_reject_files_as_working_directories() {
 }
 
 #[test]
+fn policy_preview_models_loopback_fetches_without_native_home_observation() {
+    let (_root, mut context, connection) = fixture();
+    context.agent = Some("claude".into());
+    let mut fetch = rule("loopback-fetch", "allow");
+    fetch["conditions"] = json!({
+        "domain":"web", "action":"fetch", "method":{"one_of":["GET","HEAD"]},
+        "url":{"schemes":["http"],"hosts":["127.0.0.1","[::1]"]},
+        "request_fields":{"/client":{"exact":"shell"},"/redirects":{"exact":"none"}}
+    });
+    let proposed = invoke(
+        &context,
+        &connection,
+        "policy_propose",
+        json!({"change":{"kind":"rule_add","rule":fetch},"idempotency_key":"loopback"}),
+    );
+    assert!(proposed["error"].is_null(), "{proposed}");
+    for (source, environment, expected) in [
+        (
+            "curl -s http://127.0.0.1:3579/assets/preview.js",
+            json!(null),
+            "allow",
+        ),
+        ("curl -I 'http://[::1]:3579/health'", json!(null), "allow"),
+        ("curl -sL http://127.0.0.1:3579/health", json!(null), "ask"),
+        (
+            "curl -s http://127.0.0.1:3579/health",
+            json!({"http_proxy":"http://proxy.example.com"}),
+            "ask",
+        ),
+    ] {
+        let preview = invoke(
+            &context,
+            &connection,
+            "policy_evaluate",
+            json!({
+                "candidate_id": proposed["data"]["after_candidate_id"],
+                "input":{"kind":"shell","source":source,"dialect":"bash","original_input":{}},
+                "context":{"cwd":context.project_root,"environment":environment},
+            }),
+        );
+        assert_eq!(preview["data"]["decision"], expected, "{source}: {preview}");
+        if expected == "allow" {
+            assert_eq!(
+                preview["data"]["analysis_coverage"]["operations"][0]["policy_request"]["action"],
+                "fetch",
+                "{preview}"
+            );
+        }
+    }
+}
+
+#[test]
 fn inspection_reclamation_keeps_live_review_handles_and_allows_more_proposals() {
     let (root, context, connection) = fixture();
     let proposed = proposal(&context, &connection, "retained-review");

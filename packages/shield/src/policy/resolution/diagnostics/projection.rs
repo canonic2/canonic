@@ -78,6 +78,10 @@ impl Serialize for Evaluation {
 
 impl Serialize for Match {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let family = self
+            .operation_family
+            .as_ref()
+            .filter(|_| !self.private_input && self.applied);
         let fields = 8
             + usize::from(self.trust_execution)
             + usize::from(self.fallback)
@@ -86,7 +90,8 @@ impl Serialize for Match {
             + usize::from(self.decision_provenance.is_some())
             + usize::from(self.operation_ref.is_some())
             + usize::from(self.executable.is_present())
-            + usize::from(self.rule_ref.is_some());
+            + usize::from(self.rule_ref.is_some())
+            + usize::from(family.is_some());
         let mut value = serializer.serialize_struct("Match", fields)?;
         value.serialize_field("source", &self.source)?;
         value.serialize_field("rule_id", &self.rule_id)?;
@@ -125,6 +130,9 @@ impl Serialize for Match {
         }
         if let Some(reference) = &self.rule_ref {
             value.serialize_field("rule_ref", reference)?;
+        }
+        if let Some(family) = family {
+            value.serialize_field("operation_family", family)?;
         }
         value.end()
     }

@@ -25,6 +25,7 @@ fn fixture(root: &assert_fs::TempDir, cases: &Value) -> crate::cli::PackTest {
         with_pack: vec![root.path().join("companion.json")],
         cases: root.path().join("cases.json"),
         details: true,
+        request_path: None,
     }
 }
 

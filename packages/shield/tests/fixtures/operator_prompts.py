@@ -68,6 +68,9 @@ def key_bytes(answer, view):
         return {"yes": b"2\r", "no": b"1\r"}.get(answer, b"\r")
     if b"Reviewpendingproposals" in compact and answer == "history":
         return b"3\r"
+    if (b"Rulematching" in compact and answer == "argv"
+            or b"Workingdirectories" in compact and answer == "within"):
+        return b"2\r"
     return frame_answers.get(answer, answer.encode() + b"\r")
 
 def parse(chunk):

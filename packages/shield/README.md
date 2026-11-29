@@ -28,8 +28,9 @@ propose new rules, but nothing changes until you review and confirm it.
 
 ## Installation
 
-Shield is built from source and has not been published to package managers yet.
-You need [Rust](https://rustup.rs/); the checkout pins the toolchain version.
+Check the [Shield download page](https://canonic.sh/shield/#install) for portable
+archives. To build from source, install [Rust](https://rustup.rs/). The checkout
+pins the toolchain version.
 
 ```sh
 git clone https://github.com/canonic2/canonic.git

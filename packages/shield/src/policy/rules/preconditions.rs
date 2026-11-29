@@ -258,6 +258,7 @@ impl Precondition {
             operation_ref: None,
             executable: TextField::Absent,
             rule_ref: None,
+            operation_family: None,
             private_input: false,
         }))
     }

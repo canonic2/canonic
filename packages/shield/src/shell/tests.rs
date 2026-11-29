@@ -1187,6 +1187,7 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
     let observed = |source: &str, home: Option<&std::path::Path>| {
         let scope = crate::location::WorkingFiles {
             home: home.map(std::path::Path::to_path_buf),
+            http_environment: Some(false),
             ..Default::default()
         };
         analyze_with_working_files(
@@ -5023,23 +5024,32 @@ fn published_docker_and_baseline_packs_preserve_container_policy() {
 
 #[test]
 #[ignore = "requires the published artifacts in SHIELD_DOCKER_TEST_REGISTRY"]
-fn published_docker_and_baseline_packs_scope_grep_to_the_container() {
+fn published_docker_and_baseline_packs_scope_reads_to_the_container() {
     let registry = std::path::PathBuf::from(
         std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
     );
-    assert_docker_grep_fixture(&registry, &registry, "0.21.1");
+    assert_docker_read_fixture(&registry, &registry, "0.21.1");
 }
 
 #[test]
 #[ignore = "requires the registry checkout containing the Baseline 0.21.2 candidate"]
-fn baseline_interface_address_candidate_preserves_container_grep() {
+fn baseline_interface_address_candidate_preserves_container_reads() {
     let public = std::path::PathBuf::from(
         std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
     );
-    assert_docker_grep_fixture(&public, &public.join(".."), "0.21.2");
+    assert_docker_read_fixture(&public, &public.join(".."), "0.21.2");
 }
 
-fn assert_docker_grep_fixture(
+#[test]
+#[ignore = "requires the registry checkout containing the Baseline 0.21.3 candidate"]
+fn baseline_ipv6_candidate_preserves_container_reads() {
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    assert_docker_read_fixture(&public, &public.join(".."), "0.21.3");
+}
+
+fn assert_docker_read_fixture(
     public: &std::path::Path,
     baseline_root: &std::path::Path,
     version: &str,
@@ -5053,8 +5063,9 @@ fn assert_docker_grep_fixture(
     let project = assert_fs::TempDir::new().unwrap();
     let project_path = project.path().canonicalize().unwrap();
     let cwd = project_path.to_str().unwrap();
-    let candidate = Candidate::from_yaml(&format!(
-        "schema_version: 1
+    let evaluator_for_contexts = |variables: &str| {
+        let candidate = Candidate::from_yaml(&format!(
+            "schema_version: 1
 packs:
   - id: canonic/baseline
     version: {version}
@@ -5066,16 +5077,17 @@ packs:
     profile: recommended
     path: docker.yml
     registry_identity: main
-    variables:
-      docker_contexts: [acme]
-",
-    ))
-    .unwrap();
-    let evaluator = Evaluator::new(vec![(
-        Scope::Project,
-        candidate.capture(&packs, None).unwrap(),
-    )])
-    .unwrap();
+{variables}",
+        ))
+        .unwrap();
+        Evaluator::new(vec![(
+            Scope::Project,
+            candidate.capture(&packs, None).unwrap(),
+        )])
+        .unwrap()
+    };
+    let evaluator = evaluator_for_contexts("    variables:\n      docker_contexts: [acme]\n");
+    assert_docker_cat_reads(&evaluator_for_contexts(""), &evaluator, cwd);
     let cases = [
         (
             "docker --context=acme container exec app /usr/bin/grep -e CapEff /proc/1/status",
@@ -5106,22 +5118,129 @@ packs:
     let source = "docker --context acme exec app grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/1/status";
     let result = analyze(source, Dialect::Posix, cwd, cwd, &evaluator).unwrap();
     assert_eq!(result["decision"], "allow", "{source}");
-    let grep = result["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|operation| operation["request"]["executable"] == "grep")
-        .unwrap();
+    let grep = shell_operation(&result, "grep");
     assert_eq!(grep["decision"], "allow", "{grep}");
-    let matches = grep["evaluation"]["evaluation"]["matches"]
-        .as_array()
-        .unwrap();
-    assert!(matches.iter().filter(|matched| matched["rule_id"] == "read-grep" && matched["applied"] == true)
-        .any(|matched| matched["requirement_checks"].as_array().unwrap().iter().any(|check| {
-            check["predicate_path"] == "/requirements/targets"
-                && check["status"] == "met"
-                && check["evidence"] == json!({"namespace":"container", "docker_context":"acme", "container_selector":"app"})
-        })), "{grep}");
+    let evidence = json!({
+        "namespace": "container",
+        "docker_context": "acme",
+        "container_selector": "app",
+    });
+    assert!(
+        applied_rule_matches(grep, "read-grep").any(|matched| {
+            matched["requirement_checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|check| {
+                    check["predicate_path"] == "/requirements/targets"
+                        && check["status"] == "met"
+                        && check["evidence"] == evidence
+                })
+        }),
+        "{grep}"
+    );
+}
+
+fn assert_docker_cat_reads(default: &Evaluator, named: &Evaluator, cwd: &str) {
+    for (source, decision, docker_rule, docker_decision, host_exposure) in [
+        (
+            "docker --context acme run --entrypoint cat alpine /etc/os-release",
+            "allow",
+            "run-context",
+            "allow",
+            false,
+        ),
+        (
+            "docker run --entrypoint cat acme/image /entrypoint.sh",
+            "allow",
+            "run",
+            "allow",
+            false,
+        ),
+        (
+            "docker container run --rm --entrypoint=cat acme/image /entrypoint.sh",
+            "allow",
+            "container-run",
+            "allow",
+            false,
+        ),
+        (
+            "docker run --mount type=bind,source=/acme/host-file,target=/input,readonly --entrypoint cat acme/image /input",
+            "deny",
+            "run-review",
+            "ask",
+            true,
+        ),
+        (
+            "docker run -v acme-data:/input:ro --entrypoint cat acme/image /input",
+            "deny",
+            "run",
+            "allow",
+            true,
+        ),
+        (
+            "docker exec app cat /entrypoint.sh",
+            "deny",
+            "exec",
+            "allow",
+            false,
+        ),
+        (
+            "docker --context acme run --mount type=bind,source=/acme/host-file,target=/input,readonly --entrypoint cat alpine /input",
+            "deny",
+            "unlisted",
+            "ask",
+            true,
+        ),
+        (
+            "docker --context acme run -v /acme/host-file:/input:ro --entrypoint cat alpine /input",
+            "deny",
+            "unlisted",
+            "ask",
+            true,
+        ),
+    ] {
+        let (evaluator, model) = if source.starts_with("docker --context ") {
+            (named, "checked-docker-context")
+        } else {
+            (default, "checked-docker-run-read")
+        };
+        let result = analyze(source, Dialect::Posix, cwd, cwd, evaluator).unwrap();
+        let docker = shell_operation(&result, "docker");
+        assert_eq!(docker["decision"], docker_decision, "{source}");
+        assert_eq!(
+            docker["effects"]["effects"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("host-exposure")),
+            host_exposure,
+            "{source}"
+        );
+        assert!(
+            applied_rule_matches(docker, docker_rule).next().is_some(),
+            "{docker}"
+        );
+        let cat = shell_operation(&result, "cat");
+        assert_eq!(cat["context"]["namespace"], "container", "{source}");
+        assert_eq!(cat["decision"], decision, "{source}");
+        let read_cat = applied_rule_matches(cat, "read-cat")
+            .next()
+            .unwrap_or_else(|| panic!("read-cat should apply: {cat}"));
+        let target = read_cat["requirement_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["predicate_path"] == "/requirements/targets")
+            .unwrap();
+        if decision == "allow" {
+            assert_eq!(cat["evaluation_model"], model, "{source}");
+            assert_eq!(target["status"], "met", "{source}");
+            assert_eq!(target["evidence"]["namespace"], "container", "{source}");
+        } else {
+            assert_eq!(target["code"], "evidence_unavailable", "{source}");
+        }
+        assert_eq!(result["decision"], decision, "{source}");
+    }
 }
 
 fn assert_published_container_cases(evaluator: &Evaluator, cwd: &str, version: &str) {
@@ -5287,18 +5406,32 @@ fn assert_container_rule_decisions(
                     .iter()
                     .any(|operation| {
                         operation["decision"] == expected
-                            && operation["evaluation"]["evaluation"]["matches"]
-                                .as_array()
-                                .is_some_and(|matches| {
-                                    matches.iter().any(|matched| {
-                                        matched["rule_id"] == rule && matched["applied"] == true
-                                    })
-                                })
+                            && applied_rule_matches(operation, rule).next().is_some()
                     }),
                 "{version}: {source} should apply {rule}"
             );
         }
     }
+}
+
+fn shell_operation<'a>(report: &'a Value, executable: &str) -> &'a Value {
+    report["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["request"]["executable"] == executable)
+        .unwrap_or_else(|| panic!("missing {executable} operation: {report}"))
+}
+
+fn applied_rule_matches<'a>(
+    operation: &'a Value,
+    rule: &'a str,
+) -> impl Iterator<Item = &'a Value> {
+    operation["evaluation"]["evaluation"]["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |matched| matched["rule_id"] == rule && matched["applied"] == true)
 }
 
 fn assert_container_yield_evidence(evaluator: &Evaluator, cwd: &str) {
@@ -5370,11 +5503,7 @@ fn assert_container_read_argument_requirement(evaluator: &Evaluator, cwd: &str) 
     )
     .unwrap();
     assert_eq!(result["decision"], "deny");
-    let operations = result["operations"].as_array().unwrap();
-    let contained_read = operations
-        .iter()
-        .find(|operation| operation["request"]["executable"] == "ls")
-        .unwrap();
+    let contained_read = shell_operation(&result, "ls");
     let matches = contained_read["evaluation"]["evaluation"]["matches"]
         .as_array()
         .unwrap();

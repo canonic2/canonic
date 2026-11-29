@@ -138,7 +138,10 @@ preparation.
 
 `input` uses the normalized diagnostic schema described in
 [project MCP](project-mcp.md#diagnostic-input-and-snapshots), with an empty known
-environment and the fixture working directory as context:
+environment and the fixture working directory as context. Pass
+`--request-path PATH` to supply a specific request `PATH` to normalized fixtures
+that check how a command finds another executable. The fixture runner uses the
+supplied value independently of its own process environment.
 
 ```json
 {

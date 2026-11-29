@@ -73,6 +73,14 @@ pub(crate) enum Error {
     UnsupportedReleases(String),
     #[error("invalid review input or state: {0}")]
     Invalid(&'static str),
+    #[error(
+        "command check {index} expected {expected:?}, but the proposed policy returns {actual:?}. Revise the rule or its stated scope before asking for approval"
+    )]
+    CommandCoverage {
+        index: usize,
+        expected: policy::Decision,
+        actual: policy::Decision,
+    },
     #[error("{0}")]
     HookOwnership(&'static str),
     #[error(
@@ -232,6 +240,7 @@ impl Error {
             Self::Dependency(_)
             | Self::Policy(_)
             | Self::Invalid(_)
+            | Self::CommandCoverage { .. }
             | Self::HookOwnership(_)
             | Self::StateFormat { .. }
             | Self::StateCorrupt { .. }

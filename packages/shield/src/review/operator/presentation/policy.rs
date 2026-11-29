@@ -502,6 +502,19 @@ fn permissions(comparison: &Value) -> String {
         }
     }
     text.push('\n');
+    if let Some(checks) = comparison["command_checks"].as_array() {
+        text.push_str("  Checked command variants:\n");
+        for check in checks {
+            let _ = writeln!(
+                text,
+                "    {} in {}: {} → {}",
+                command_line(check),
+                label(&check["cwd"]),
+                label(&check["before"]),
+                label(&check["after"])
+            );
+        }
+    }
     let feedback = &comparison["feedback_changes"];
     if feedback["changed"] == true {
         text.push_str("  Agent guidance changes (separate from permissions):\n");

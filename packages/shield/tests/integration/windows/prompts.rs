@@ -240,6 +240,10 @@ fn keys(answer: &Value, view: &[u8]) -> Vec<u8> {
         if answer == "yes" { "2\r" } else { "1\r" }
     } else if contains(view, b"Reviewpendingproposals") && answer == "history" {
         "3\r"
+    } else if (contains(view, b"Rulematching") && answer == "argv")
+        || (contains(view, b"Workingdirectories") && answer == "within")
+    {
+        "2\r"
     } else {
         match answer {
             "no" | "done" => "\r",

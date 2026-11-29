@@ -649,7 +649,12 @@ fn guidance_uses_the_enrolled_agent_never_client_metadata() {
         let tools = crate::review::mcp::tools_for(agent);
         let names = tools["tools"].as_array().unwrap();
         for word in instructions.split(|c: char| !c.is_ascii_lowercase() && c != '_') {
-            if word.contains('_') || matches!(word, "setup" | "status" | "doctor") {
+            if word == "command_checks" {
+                assert!(names.iter().any(|tool| {
+                    tool["name"] == "policy_propose"
+                        && tool["inputSchema"]["properties"][word].is_object()
+                }));
+            } else if word.contains('_') || matches!(word, "setup" | "status" | "doctor") {
                 assert!(names.iter().any(|tool| tool["name"] == word), "{word}");
             }
         }
@@ -683,9 +688,11 @@ fn published_rule_examples_keep_command_scope_and_report_invalid_paths() {
     transport.send(&ready);
     let revision = project.revision();
     let examples = proposal_examples(&transport);
-    let mut args = examples[0].clone();
-    args["change"]["rule"]["conditions"]["cwd"] = json!({"exact":"/acme/project"});
-    let rejected = transport.call(json!(2), "policy_propose", &args);
+    let mut fixed = json!({"change":{"kind":"rule_add","rule":{
+        "id":"verify-at-root","decision":"allow","conditions":{"domain":"argv",
+            "executable":"acme-check","arguments":{"kind":"exact","values":["verify"]},
+            "cwd":{"exact":"/acme/project"}}}}});
+    let rejected = transport.call(json!(2), "policy_propose", &fixed);
     assert_eq!(rejected["result"]["isError"], true);
     let message = rejected["result"]["structuredContent"]["error"]["message"]
         .as_str()
@@ -704,38 +711,65 @@ fn published_rule_examples_keep_command_scope_and_report_invalid_paths() {
         "{rejected}"
     );
     assert_eq!(project.revision(), revision);
-    args = examples[0].clone();
-    let proposed = transport.call(json!(3), "policy_propose", &args);
+    fixed["change"]["rule"]["conditions"]["cwd"] = json!({"exact":{"root":"project"}});
+    let fixed = transport.call(json!(3), "policy_propose", &fixed);
+    assert_eq!(fixed["result"]["isError"], false, "{fixed}");
+    let fixed = &fixed["result"]["structuredContent"]["data"]["after_candidate_id"];
+
+    let mut recurring = examples[0].clone();
+    let root = &project.review.project_root;
+    for check in recurring["command_checks"].as_array_mut().unwrap() {
+        check["context"]["cwd"] = json!(root);
+    }
+    let proposed = transport.call(json!(4), "policy_propose", &recurring);
     assert_eq!(proposed["result"]["isError"], false, "{proposed}");
     let candidate = &proposed["result"]["structuredContent"]["data"]["after_candidate_id"];
-    let nested = std::path::Path::new(&project.review.project_root).join("nested");
+    let nested = std::path::Path::new(root).join("nested");
     std::fs::create_dir(&nested).unwrap();
-    for (index, cwd, expected) in [
-        (4, project.review.project_root.clone(), "allow"),
-        (5, nested.to_str().unwrap().into(), "ask"),
+    let nested = nested.to_str().unwrap();
+    for (index, candidate, cwd, arguments, expected) in [
+        (5, fixed, root.as_str(), &["verify"][..], "allow"),
+        (6, fixed, nested, &["verify"][..], "ask"),
+        (
+            7,
+            candidate,
+            root.as_str(),
+            &["verify", "--verbose"][..],
+            "allow",
+        ),
+        (
+            8,
+            candidate,
+            nested,
+            &["verify", "--format=json"][..],
+            "allow",
+        ),
+        (
+            9,
+            candidate,
+            root.as_str(),
+            &["verify", "--write"][..],
+            "ask",
+        ),
+        (
+            10,
+            candidate,
+            nested,
+            &["verify", "--", "--verbose"][..],
+            "ask",
+        ),
     ] {
         let result = transport.call(
             json!(index),
             "policy_evaluate",
             &json!({
-                "candidate_id":candidate,"input":{"kind":"argv","executable":"npm","arguments":["run","dev"],"original_input":{}},"context":{"cwd":cwd}}),
+                "candidate_id":candidate,"input":{"kind":"argv","executable":"acme-check","arguments":arguments,"original_input":{}},"context":{"cwd":cwd}}),
         );
         assert_eq!(
             result["result"]["structuredContent"]["data"]["decision"], expected,
             "{result}"
         );
     }
-    let result = transport.call(
-        json!(6),
-        "policy_evaluate",
-        &json!({"candidate_id":candidate,
-            "input":{"kind":"argv","executable":"npm","arguments":["run","dev","--","--inspect"],"original_input":{}},
-            "context":{"cwd":project.review.project_root}}),
-    );
-    assert_eq!(
-        result["result"]["structuredContent"]["data"]["decision"], "ask",
-        "{result}"
-    );
     assert_eq!(project.revision(), revision);
     transport.close().1.unwrap();
 }

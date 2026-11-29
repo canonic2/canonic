@@ -47,6 +47,249 @@ fn listed(context: &Context, connection: &Connection) -> Value {
     )
 }
 
+fn nextest_review_fixture() -> (assert_fs::TempDir, Context, Connection, Value) {
+    let rule = json!({"id":"nextest-run","decision":"ask","conditions":{"domain":"argv","executable":"cargo",
+        "arguments":{"kind":"options","prefix":["nextest","run"],"flags":["--locked"],
+            "values":["--stress-count","-E"],"operands":true},"cwd":{"within":{"root":"project"}}}});
+    let rules = crate::policy::rules::document(std::slice::from_ref(&rule))
+        .unwrap()
+        .to_string();
+    let config = r#"{"schema_version":1,"packs":[],"rules":"rules.yml"}"#;
+    let bundle = Bundle::capture(config, &[], Some(&rules)).unwrap();
+    let (fixture, mut context, connection) = fixture_with(&bundle);
+    let root = Path::new(&context.project_root);
+    crate::review::operator::integrations::configure_fixture(
+        root,
+        crate::cli::public::IntegrationChoice::agent("codex"),
+        crate::review::integrations::AskFallback::Block,
+    );
+    context.agent = Some("codex".into());
+    (fixture, context, connection, rule)
+}
+
+fn record_nextest(root: &Path, cwd: &Path, id: &str, arguments: &[&str]) {
+    let words = arguments
+        .iter()
+        .map(|word| format!("'{word}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let envelope = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":id,
+        "session_id":"acme-session","cwd":cwd,"tool_input":{"command":format!("cargo {words}")}});
+    let reply = crate::agents::translate_event(
+        root,
+        crate::agents::find("codex").unwrap(),
+        &serde_json::to_vec(&envelope).unwrap(),
+        crate::agents::Event::Before,
+        &crate::diagnostics::Log::disabled(),
+    );
+    assert!(reply.to_string().contains("approval required"), "{reply}");
+}
+
+#[test]
+fn recurring_nextest_review_requires_coverage_of_observed_variants() {
+    let (_fixture, context, connection, rule) = nextest_review_fixture();
+    let root = Path::new(&context.project_root);
+    let first = [
+        "nextest",
+        "run",
+        "--locked",
+        "--stress-count",
+        "12",
+        "first_test",
+    ];
+    let second = [
+        "nextest",
+        "run",
+        "--stress-count=4",
+        "--locked",
+        "second_test",
+        "-E",
+        "test(runtime)",
+    ];
+    for (id, arguments) in [("first", first.as_slice()), ("second", second.as_slice())] {
+        record_nextest(root, root, id, arguments);
+    }
+    let suggestions = listed(&context, &connection);
+    let rows = suggestions["data"]["requests"]
+        .as_array()
+        .expect("suggestion results");
+    assert_eq!(rows.len(), 1, "{suggestions}");
+    let row = &rows[0];
+    assert_eq!(row["operation"], json!(["nextest", "run"]));
+    assert_eq!(row["related_rule"]["rule_id"], "nextest-run");
+    assert_eq!(row["eligible_for_offer"], true);
+    assert_eq!(row["intentional_invocations"], 2);
+    assert_eq!(row["variants"].as_array().unwrap().len(), 2);
+
+    let check = |arguments: &[&str], expected| {
+        json!({"input":{"kind":"argv","executable":"cargo",
+        "arguments":arguments,"original_input":{}},"context":{"cwd":root},"expected":expected})
+    };
+    let checks = json!([
+        check(&first, "allow"),
+        check(&second, "allow"),
+        check(&["nextest", "run", "--debugger=other"], "ask")
+    ]);
+    let mut generic = rule.clone();
+    generic["decision"] = json!("allow");
+    let mut exact = generic.clone();
+    exact["conditions"]["arguments"] = json!({"kind":"exact","values":first});
+    let mut input = row["next_action"]["proposal_context"].clone();
+    input["change"] = json!({"kind":"rule_edit","rule_id":"nextest-run","rule":exact});
+    let unverified = invoke(&context, &connection, "policy_propose", input.clone());
+    assert!(
+        unverified["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("two observed variants"),
+        "{unverified}"
+    );
+    input["command_checks"] = checks;
+    let narrow = invoke(&context, &connection, "policy_propose", input.clone());
+    assert!(
+        narrow["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("command check 2"),
+        "{narrow}"
+    );
+    assert!(narrow["data"]["apply_arguments"].is_null());
+    input["change"]["rule"] = generic;
+    let proposed = invoke(&context, &connection, "policy_propose", input);
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    let comparisons = &proposed["data"]["comparison"]["command_checks"];
+    assert_eq!(comparisons[0]["before"], "ask", "{proposed}");
+    assert_eq!(comparisons[0]["after"], "allow");
+    assert_eq!(comparisons[1]["after"], "allow");
+    assert_eq!(comparisons[2]["after"], "ask");
+    let applied = application::apply(&context, &connection, &proposed["data"]["apply_arguments"]);
+    assert_eq!(applied["data"]["status"], "applied", "{applied}");
+    let preview = check(&second, "allow");
+    let active = invoke(
+        &context,
+        &connection,
+        "policy_evaluate",
+        json!({"input":preview["input"],"context":preview["context"]}),
+    );
+    assert_eq!(active["data"]["decision"], "allow", "{active}");
+    let history = listed(&context, &connection);
+    let prior = &history["data"]["requests"][0];
+    assert_eq!(prior["variants"].as_array().unwrap().len(), 2, "{history}");
+    assert_eq!(prior["previous_policy"], true);
+    assert_eq!(prior["eligible_for_offer"], false);
+}
+
+#[test]
+fn a_grouped_proposal_checks_four_distinct_command_families() {
+    let (_fixture, context, connection, mut rule) = nextest_review_fixture();
+    let root = Path::new(&context.project_root);
+    let mut checks = Vec::new();
+    let check = |cwd: &Path, arguments: &[&str], expected| {
+        json!({"input":{"kind":"argv","executable":"cargo",
+            "arguments":arguments,"original_input":{}},"context":{"cwd":cwd},"expected":expected})
+    };
+    for family in 0..4 {
+        let folder = root.join(format!("package-{family}"));
+        std::fs::create_dir(&folder).unwrap();
+        for variant in ["first_test", "second_test"] {
+            let arguments = ["nextest", "run", "--locked", variant];
+            record_nextest(root, &folder, &format!("{family}-{variant}"), &arguments);
+            checks.push(check(&folder, &arguments, "allow"));
+        }
+    }
+    let suggestions = listed(&context, &connection);
+    let rows = suggestions["data"]["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "{suggestions}");
+    assert!(rows.iter().all(|row| row["eligible_for_offer"] == true));
+    let ids: Vec<_> = rows.iter().map(|row| &row["review_id"]).collect();
+    let last_positive = checks.pop().unwrap();
+    checks.push(check(root, &["nextest", "run", "--debugger=other"], "ask"));
+    rule["decision"] = json!("allow");
+    let mut input = json!({"change":{"kind":"rule_edit","rule_id":"nextest-run","rule":rule},
+        "review_ids":ids,"command_checks":checks});
+    let incomplete = invoke(&context, &connection, "policy_propose", input.clone());
+    assert!(
+        incomplete["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("two observed variants")),
+        "{incomplete}"
+    );
+    input["command_checks"]
+        .as_array_mut()
+        .unwrap()
+        .push(last_positive);
+    let proposed = invoke(&context, &connection, "policy_propose", input);
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    assert_eq!(
+        proposed["data"]["comparison"]["command_checks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        9
+    );
+}
+
+#[test]
+fn suggestions_keep_identical_commands_in_distinct_working_directories() {
+    let (_fixture, context, connection, _) = nextest_review_fixture();
+    let root = Path::new(&context.project_root);
+    let folders = [root.join("first"), root.join("second")];
+    for (id, folder) in ["first", "second"].into_iter().zip(&folders) {
+        std::fs::create_dir(folder).unwrap();
+        record_nextest(root, folder, id, &["nextest", "run", "--locked"]);
+    }
+    let suggestions = listed(&context, &connection);
+    let rows = suggestions["data"]["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{suggestions}");
+    for folder in &folders {
+        let row = rows
+            .iter()
+            .find(|row| row["variants"][0]["cwd"] == json!(folder))
+            .unwrap();
+        assert_eq!(row["times_asked"], 1, "{row}");
+        assert_eq!(row["intentional_invocations"], 1, "{row}");
+        assert_eq!(row["eligible_for_offer"], false, "{row}");
+    }
+    assert_ne!(rows[0]["review_id"], rows[1]["review_id"]);
+}
+
+#[test]
+fn linked_proposals_require_coverage_of_variants_omitted_from_display() {
+    let (_fixture, context, connection, mut rule) = nextest_review_fixture();
+    let root = Path::new(&context.project_root);
+    let [first, second, third] = ["a".repeat(350), "b".repeat(350), "c".repeat(350)];
+    record_nextest(
+        root,
+        root,
+        "long",
+        &["nextest", "run", "--locked", &first, &second, &third],
+    );
+    record_nextest(
+        root,
+        root,
+        "short",
+        &["nextest", "run", "--locked", "short_test"],
+    );
+    let suggestions = listed(&context, &connection);
+    let rows = suggestions["data"]["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{suggestions}");
+    let row = &rows[0];
+    assert_eq!(row["variants"].as_array().unwrap().len(), 1, "{row}");
+    assert_eq!(row["variants_truncated"], true, "{row}");
+    assert_eq!(row["eligible_for_offer"], true, "{row}");
+    let mut input = row["next_action"]["proposal_context"].clone();
+    rule["decision"] = json!("allow");
+    input["change"] = json!({"kind":"rule_edit","rule_id":"nextest-run","rule":rule});
+    let result = invoke(&context, &connection, "policy_propose", input);
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("two observed variants")),
+        "{result}"
+    );
+    assert!(result["data"]["apply_arguments"].is_null(), "{result}");
+}
+
 #[test]
 fn suggestions_partial_watcher_is_visible_without_an_invented_rule() {
     let (_root, context, connection) = fixture();

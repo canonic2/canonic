@@ -227,7 +227,10 @@ fn snapshots(captured: &Captured) -> Result<Vec<(policy::Scope, configuration::S
         captured.candidate.clone(),
     )]))
 }
-fn request(context: &Context, args: &Value) -> Result<(Input, RequestContext), Error> {
+pub(in crate::review) fn request(
+    context: &Context,
+    args: &Value,
+) -> Result<(Input, RequestContext), Error> {
     let input: Input = serde_json::from_value(args["input"].clone())
         .map_err(|_| Error::Invalid("invalid normalized input"))?;
     let mut ctx: RequestContext = serde_json::from_value(args["context"].clone())
@@ -319,7 +322,7 @@ fn host_mcp(
     }
     Ok(Some((bound, resolved, host.alias)))
 }
-fn resolve(input: &Input, ctx: &RequestContext) -> Option<String> {
+pub(in crate::review) fn resolve(input: &Input, ctx: &RequestContext) -> Option<String> {
     let executable = match input {
         Input::Argv { executable, .. } => executable.as_str(),
         _ => return None,

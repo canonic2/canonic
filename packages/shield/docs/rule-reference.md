@@ -91,7 +91,7 @@ The `arguments` condition describes the arguments after the executable.
 | `prefix` | `values`: selector array; optional `leading` grammar. | Match the start and leave the suffix unrestricted. Leading options require `prefix-leading-v1`; `leading.interleaved: true` also accepts them between prefix words and requires `interleaved-leading-v1`. |
 | `sequence` | `prefix`: selector array; `rest`: `none`, `any`, or `each`. | Match initial tokens and constrain the rest. |
 | `options` | `prefix`, `flags`, `values`, `operands`; optional parsing controls. | Accept a declared operation and reviewed options. |
-| `risk_tokens` | `prefix`, `any_of`. | Detect restrictions conservatively; cannot grant Allow. |
+| `risk_tokens` | `prefix`, `any_of`, optional `except_options`. | Detect restrictions conservatively. Closed exceptions apply only to complete argv when the risk tokens parse as declared options. The selector cannot grant Allow. |
 
 For a sequence, `rest: {kind: none}` rejects remaining arguments;
 `rest: {kind: any}` accepts them. Use
@@ -544,6 +544,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `mcp-effective-fields-v1` | Pack mappings from request fields and reviewed defaults to effective facts. |
 | `mcp-command-fields-v1` | Declared MCP fields evaluated as literal fixed-executable commands. |
 | `field-negation-v1` | Typed JSON field predicates using `{not: {exact: VALUE}}`. |
+| `risk-token-exceptions-v1` | Closed `except_options` grammars on `risk_tokens`. |
 | `unknown-options-v1` | `unknown_options: skip` in an options grammar. |
 | `option-abbreviations-v1` | `long_abbreviations: true` in an option phase. |
 | `negated-selectors-v1` | `not` text selectors. |

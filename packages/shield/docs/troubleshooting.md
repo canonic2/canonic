@@ -188,19 +188,11 @@ raw operating-system messages.
 
 ## Use the hook refusal code
 
-When a native hook includes a code in its message, use it to choose the
-recovery path. In an agent session, use the equivalent `status` or `doctor`
-MCP tool and follow the recovery action it reports.
-
-| Code | What to do |
-| --- | --- |
-| `unsupported-shell` or `unsupported-operation` | Use the host's supported file or tool interface for the task, or ask the operator to perform it. |
-| `runtime-busy` | Retry after the current writer finishes. See [concurrent updates](#shield-says-state-is-briefly-locked). |
-| `policy-changed` | Retry the identical request so Shield evaluates the current policy. |
-| `compiled-cache-unavailable` | Follow the [compiled cache recovery](#the-compiled-policy-cache-cannot-load). |
-| `runtime-unavailable` or `protection-failure` | Run `shield doctor` and follow its recovery instructions. Keep the project's runtime state in place. |
-| `handoff-failed` or `project-changed` | Check `shield status`. Resolve the reported protection problem before retrying. |
-| `policy-deny` | Inspect the [request and matching rule](#the-request-was-allowed-or-blocked-unexpectedly). Review any intended policy change through Shield. |
+Search the exact code shown by the hook in the
+[refusal code reference](hook-refusal-codes.md) to find its meaning and recovery
+steps. For example, start with [`unsupported-shell`](hook-refusal-codes.md#unsupported-shell),
+[`policy-deny`](hook-refusal-codes.md#policy-deny), or
+[`runtime-busy`](hook-refusal-codes.md#runtime-busy).
 
 ## The request was allowed or blocked unexpectedly
 

@@ -800,6 +800,12 @@ permission. Finish already-authorized work first. Unique pack offers follow
 their own once-per-conversation instruction.
 
 Each row includes a stable `review_id`, `next_action` and `review_status`.
+When distinct commands match the same closed operation grammar and observed
+scope, their row names the operation, related rule, and up to eight observed
+`variants`. Earlier modeled variants remain inspectable after a policy write.
+Recheck them against active policy before using them. Earlier requests alone
+cannot trigger a new automatic offer. Commands without a modeled family remain
+individual evidence.
 Structured results also include complete canonical `authoring_examples` and
 host-specific `approval_guidance`, so an ordinary review does not need a docs
 search. Inspect effects and relevant existing rules before adapting an example.
@@ -828,40 +834,51 @@ Inspect scripts, lifecycle hooks, and option effects before proposing. Group
 reviewed variants in one rule, and inspect `rule_list` before adding a
 duplicate. If effects are unknown, investigate or skip the offer.
 
-For example, after reviewing `dev`, `predev`, `postdev` and the code they execute,
-adapt this complete `policy_propose` call to allow only `npm run dev`
-from the project root, with no extra arguments:
+For example, suppose `acme-check verify` reads the project and its options only
+change reporting. Adapt this `policy_propose` call to your executable and
+checkout. Cover the operation's reviewed variants with one rule:
 
 ```json
 {
   "change": {
     "kind": "rule_add",
     "rule": {
-      "id": "allow-reviewed-dev",
+      "id": "acme-check-verify",
       "decision": "allow",
       "conditions": {
         "domain": "argv",
-        "executable": "npm",
+        "executable": "acme-check",
         "arguments": {
           "kind": "options",
-          "prefix": ["run", "dev"],
-          "flags": [],
-          "values": [],
+          "prefix": ["verify"],
+          "flags": ["--verbose"],
+          "values": [{"name": "--format", "match": {"one_of": ["text", "json"]}}],
           "operands": false
         },
-        "cwd": {"exact": {"root": "project"}}
+        "cwd": {"within": {"root": "project"}}
       }
     }
   },
-  "agent_reason": "Allow the reviewed dev command from the project root; later script edits also execute under this permission."
+  "agent_reason": "The verified report options preserve the operation's read scope.",
+  "command_checks": [
+    {"input": {"kind": "argv", "executable": "acme-check", "arguments": ["verify", "--verbose"], "original_input": {}},
+     "context": {"cwd": "/workspace/acme"}, "expected": "allow"},
+    {"input": {"kind": "argv", "executable": "acme-check", "arguments": ["verify", "--format=json"], "original_input": {}},
+     "context": {"cwd": "/workspace/acme"}, "expected": "allow"},
+    {"input": {"kind": "argv", "executable": "acme-check", "arguments": ["verify", "--write"], "original_input": {}},
+     "context": {"cwd": "/workspace/acme"}, "expected": "ask"}
+  ]
 }
 ```
 
-This creates a proposal; policy is unchanged. Copy its returned `apply_arguments` unchanged
-into `policy_apply` for user approval. The `exact` path predicate takes an
-object; `{"exact":"/workspace/acme"}` is invalid here. Using `within` instead
-includes subdirectories, so choose it only when that broader scope is intended.
-Script contents are reviewed by the agent; this rule does not pin their bytes.
+Shield evaluates 3–33 normalized argv samples within 16 KiB against both the
+active policy and the proposal. Use at least two different allowed argument
+vectors and one Ask or Deny boundary. For each linked command family with
+multiple observed variants, include two of those variants as Allow checks.
+A failed expectation stops the proposal before confirmation.
+Successful checks appear in the review. To check shell syntax and compound
+requests, also preview them through `policy_evaluate` with `after_candidate_id`.
+Copy the returned `apply_arguments` unchanged into `policy_apply` for approval.
 
 Project rules must work across checkouts. `policy_propose`, `shield rule add`,
 and `shield rule edit` reject machine paths in conditions or requirements,

@@ -69,11 +69,7 @@ pub(super) fn describe(value: &Value) -> String {
             },
             options(value)
         ),
-        Some("risk_tokens") => format!(
-            "argument prefix: {}; at least one remaining token matching {}; also detects long options with attached values and short flags in bundles before -- (conservative risk detection)",
-            vector(&value["prefix"]),
-            text(&value["any_of"])
-        ),
+        Some("risk_tokens") => risk_scope(value),
         _ => "argument constraints not summarized".into(),
     };
     if let Some(leading) = value.get("leading") {
@@ -86,6 +82,31 @@ pub(super) fn describe(value: &Value) -> String {
                 ""
             },
             options(leading)
+        );
+    }
+    scope
+}
+
+fn risk_scope(value: &Value) -> String {
+    let exceptions = value["except_options"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let mut scope = String::new();
+    if !exceptions.is_empty() {
+        let _ = write!(scope, "Whole-command exceptions ({}). ", exceptions.len());
+    }
+    let _ = write!(
+        scope,
+        "argument prefix: {}; at least one remaining token matching {}; also detects long options with attached values and short flags in bundles before -- (conservative risk detection)",
+        vector(&value["prefix"]),
+        text(&value["any_of"])
+    );
+    for (index, grammar) in exceptions.iter().enumerate() {
+        let _ = write!(
+            scope,
+            ". Exception {} applies when the whole command matches ({}) and the risk matches come from declared options",
+            index + 1,
+            describe(grammar)
         );
     }
     scope

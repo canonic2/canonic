@@ -18,16 +18,16 @@ Read the first two sections for your first rule, or choose a topic:
 
 ## Your first rule
 
-Suppose you have reviewed a tool's `verify` operation and want to allow it.
+Suppose you have reviewed a tool's `verify` operation and want to allow its
+ordinary and verbose forms.
 We use the fictional executable `acme-check`; substitute your own reviewed tool.
 
-In an initialized project, run `shield rule add` and accept the default
-**Exact command arguments** (`argv`). Enter ID `verify-project`, executable `acme-check`,
-arguments `["verify"]`, and decision Allow. The arguments array excludes the
-executable. Review and confirm to write the rule for the project cwd.
-
-Choose **Structured rule** to cover reviewed variants of the operation, such as
-optional flags or project-relative file operands.
+In an initialized project, run `shield rule add` and choose **Recurring command**.
+Enter ID `verify-project`, executable `acme-check`, operation words `["verify"]`,
+and reviewed flags `["--verbose"]`. Leave option values and operands empty.
+Choose **Project and subdirectories** and **Allow**, then confirm the review.
+Choose **Exact command arguments** when the intended permission is one fixed
+invocation. Choose **Structured rule** to enter advanced requirements.
 
 For YAML, use this complete document. Its cwd condition also covers project
 subdirectories:
@@ -42,7 +42,7 @@ rules:
     conditions:
       domain: argv
       executable: acme-check
-      arguments: {kind: exact, values: [verify]}
+      arguments: {kind: options, prefix: [verify], flags: [--verbose], values: [], operands: false}
       cwd: {within: {root: project}}
 ```
 
@@ -51,13 +51,14 @@ For a new shared file, save it as `.shield/rules.yml` and set `rules: rules.yml`
 in the existing configuration. The next request follows the saved file; run
 `shield status` to check that the files are valid.
 
-`domain: argv` matches an executable and argument list. Here, the executable
-must be `acme-check`, the arguments exactly `[verify]`, and cwd inside the project.
+`domain: argv` matches an executable and argument list. Here, `acme-check verify`
+can take `--verbose` and run anywhere inside the project.
 `capabilities` declares the syntax used: structured rules, arguments, and locations.
 
 | Submitted command | Does this rule match? |
 | --- | --- |
 | `acme-check verify` inside the project | Yes; the rule contributes Allow. |
+| `acme-check verify --verbose` inside the project | Yes; the rule contributes Allow. |
 | `acme-check verify --write` | No; the argument list differs. |
 | `acme-check report` | No; the operation differs. |
 | `acme-check verify` outside the project | No; the cwd condition fails. |
@@ -81,20 +82,20 @@ only when every remaining argument may be unrestricted. For example, allowing
 the prefix `verify` also allows `verify --write`; it does not infer which flags
 are read-only.
 
-For example, if you have also reviewed `acme-check verify --verbose`, replace
-only the first rule's `arguments` value with this fragment:
+For example, if you have also reviewed `acme-check verify --format json`, add a
+value-taking option with the reviewed values:
 
 ```yaml
 arguments:
   kind: options
   prefix: [verify]
   flags: [--verbose]
-  values: []
+  values: [{name: --format, match: {one_of: [text, json]}}]
   operands: false
 ```
 
-Now both `acme-check verify` and `acme-check verify --verbose` match. The flag
-is optional. `acme-check verify --write` and `acme-check verify report.txt`
+The base command and reviewed report formats match. The flag and format are
+optional. `acme-check verify --write` and `acme-check verify report.txt`
 still miss because the grammar declares neither that flag nor operands. Keep
 the executable and cwd conditions, then save the edit as before.
 
@@ -755,6 +756,7 @@ to follow a redirect to another host:
 Ordinary curl GET/HEAD requests match this rule. `curl -L` and wget requests
 that follow redirects require another matching rule or approval.
 This includes service names such as `auth.workspace.localhost` on every port.
+Quote IPv6 URLs in the shell, for example `curl -I 'http://[::1]:3000/health'`.
 Shield's generated localhost suggestion uses this same scope and requires
 `url-subdomains-v1` in the custom document's capabilities.
 

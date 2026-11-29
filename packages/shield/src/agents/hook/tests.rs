@@ -3829,6 +3829,32 @@ fn native_bound_reads_allow_and_malformed_foreign_unknown_requests_block() {
 }
 
 #[test]
+fn claude_native_read_options_keep_the_path_decision() {
+    let (_fixture, context) = fixture();
+    let root = Path::new(&context.project_root);
+    let text = root.join("large.txt");
+    let pdf = root.join("report.pdf");
+    for path in [&text, &pdf] {
+        fs::write(path, "fixture bytes").unwrap();
+    }
+    let protected = root.join(".shield/state/state.json");
+    for (input, expected) in [
+        (json!({"file_path":text,"allow_large":true}), "allow"),
+        (json!({"file_path":pdf,"pages":"1-2"}), "allow"),
+        (json!({"file_path":protected,"allow_large":true}), "deny"),
+        (json!({"file_path":protected,"pages":"1"}), "deny"),
+        (json!({"file_path":text,"allow_large":"true"}), "deny"),
+        (json!({"file_path":pdf,"pages":1}), "deny"),
+    ] {
+        let result = tool(root, "claude", "Read", &input);
+        assert_eq!(
+            result["hookSpecificOutput"]["permissionDecision"], expected,
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn canonical_mcp_recovery_defers_to_host_when_hook_project_state_cannot_open() {
     let fixture = assert_fs::TempDir::new().unwrap();
     let root = fixture.path();
@@ -5184,7 +5210,9 @@ fn approved_asks_tell_claude_and_suggest_a_rule_once_routine() {
         );
         assert!(text.contains("will ask again"), "{text}");
         assert!(
-            text.contains("rule_add") && text.contains("skill://shield/custom-rules/SKILL.md"),
+            text.contains("policy_propose")
+                && text.contains("command_checks")
+                && text.contains("skill://shield/custom-rules/SKILL.md"),
             "{text}"
         );
         assert!(!text.contains("Approved at least"), "{text}");
@@ -5519,7 +5547,7 @@ fn refusals_offer_command_drafting_guidance_or_non_command_proposals() {
     let guidance = reason(&value);
     assert!(guidance.contains("suggestion_list"), "{guidance}");
     assert!(
-        guidance.contains("propose a narrow custom rule now")
+        guidance.contains("reviewed variants in one bounded rule")
             && guidance.contains("skill://shield/custom-rules/SKILL.md"),
         "{guidance}"
     );

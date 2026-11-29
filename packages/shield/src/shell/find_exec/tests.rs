@@ -263,7 +263,7 @@ fn reviewed_baselines_check_find_exec_through_their_wc_rule() {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/a.rs"), "a\n").unwrap();
     fs::write(root.join("src/b.rs"), "b\n").unwrap();
-    for version in ["0.20.0", "0.21.0", "0.21.1", "0.21.2"] {
+    for version in ["0.20.0", "0.21.0", "0.21.1", "0.21.2", "0.21.3"] {
         let pack =
             fs::read_to_string(registry.join(format!("packs/canonic/baseline/{version}/pack.yml")))
                 .unwrap();

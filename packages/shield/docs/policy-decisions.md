@@ -67,11 +67,13 @@ for the analysis boundary.
 Conditions decide whether a rule applies. Requirements decide which result an
 applicable rule contributes.
 
-Imagine a rule for a database command that requires `--read-only`. With that
-option, the rule contributes Allow. Without it, an `on_unmet` branch can
-contribute Deny and explain how to correct the request. If you put the option
-only in conditions, a request without it misses the rule entirely; another rule
-or the unmatched Ask fallback decides it.
+Suppose you want to allow a database command only in read-only mode. Where you
+put `--read-only` changes what the rule contributes:
+
+| Rule design | Flag present | Flag missing |
+| --- | --- | --- |
+| Match `--read-only` in `conditions` | The rule contributes Allow. | The rule is skipped. Another rule or the unmatched Ask decides the request. |
+| Match the command in `conditions`, put `--read-only` in `requirements`, and set `on_unmet` to Deny | The rule contributes Allow. | The rule contributes Deny and can explain how to correct the request. |
 
 This distinction matters when writing restrictions. Start with the
 [rule-writing guide](policy-rules.md), which shows both matching and requirement

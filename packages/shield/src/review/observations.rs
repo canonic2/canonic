@@ -305,6 +305,8 @@ pub(crate) struct AskedRequest {
     pub(crate) invocations: std::collections::BTreeSet<String>,
     pub(crate) recurrence_known: bool,
     pub(crate) partial: bool,
+    /// Earlier modeled evidence stays inspectable after a policy write.
+    pub(crate) previous_policy: bool,
     /// Exact cwd evidence for a complete, single invocation.
     pub(crate) literal_cwd: Option<String>,
     /// A newer escalated call not yet known to retry an earlier attempt.
@@ -348,33 +350,89 @@ pub(crate) struct AskedRequests {
     pub(crate) available: bool,
 }
 
+pub(crate) struct ReviewCommand<'a> {
+    pub(crate) conditions: Value,
+    pub(crate) summary: String,
+    pub(crate) web: Option<Value>,
+    pub(crate) family: Option<(&'a Value, &'a Value)>,
+}
+
+/// Classify command evidence consistently during history collection and review.
+pub(crate) fn review_command<'a>(
+    explanation: &'a Value,
+    item: &Value,
+    literal_cwd: bool,
+) -> Option<ReviewCommand<'a>> {
+    let mut exact = crate::proposal_draft::decisive_command(item)?;
+    let conditions = exact["rule"]["conditions"].take();
+    let executable = conditions["executable"].as_str()?;
+    let arguments: Vec<_> = conditions["arguments"]["values"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let web = crate::http_client::fetch(executable, &arguments)
+        .and_then(|fetch| crate::proposal_draft::web_fetch(&fetch.url));
+    let family = (literal_cwd && web.is_none())
+        .then(|| modeled_family(explanation, item))
+        .flatten();
+    let summary = std::iter::once(executable)
+        .chain(arguments)
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(ReviewCommand {
+        conditions,
+        summary,
+        web,
+        family,
+    })
+}
+
+fn modeled_family<'a>(explanation: &'a Value, item: &Value) -> Option<(&'a Value, &'a Value)> {
+    let mut applied = explanation["matches"].as_array()?.iter().filter(|matched| {
+        matched["applied"] == true && matched["operation_ref"] == item["operation_ref"]
+    });
+    let matched = applied.next()?;
+    let family = &matched["operation_family"];
+    (applied.next().is_none() && family["scope"].is_string()).then_some((family, matched))
+}
+
+fn has_modeled_command(explanation: &Value) -> bool {
+    explanation["guidance"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|item| {
+            review_command(explanation, item, true).is_some_and(|command| command.family.is_some())
+        })
+}
+
 /// Distinct requests policy asked about in retained history, newest first and
 /// at most `cap`, counted once per pre-execution decision. A session limits
-/// them to that agent session. The scan ends at the latest write of the policy
-/// files, or at an activation event an earlier release recorded.
+/// them to that agent session. Retain modeled decisions from earlier policy
+/// for rechecking, without counting them as current recurrence.
 pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> AskedRequests {
     let mut found: Vec<(Value, AskedRequest)> = Vec::new();
     let store = Store::open(root).and_then(|store| Ok((store.read_checkpoint()?, store)));
-    let Ok((state, store)) = store else {
-        return AskedRequests {
-            requests: vec![],
-            complete: false,
-            available: false,
-        };
+    let (state, store) = match store {
+        Ok((state, store)) if state.settings.history_enabled => (state, store),
+        _ => {
+            return AskedRequests {
+                requests: vec![],
+                complete: false,
+                available: false,
+            };
+        }
     };
-    if !state.settings.history_enabled {
-        return AskedRequests {
-            requests: vec![],
-            complete: false,
-            available: false,
-        };
-    }
     let mut capped = false;
+    let mut previous_policy = false;
     // Escalation requests not yet matched to the call they escalate.
     let mut escalations: Vec<Value> = Vec::new();
     let scanned = history::recent(&store, &state, |event| {
         if event["kind"] == "policy_files_written" || event["kind"] == "runtime_activated" {
-            return ControlFlow::Break(());
+            previous_policy = true;
+            escalations.clear();
+            return ControlFlow::Continue(());
         }
         let provenance = &event["provenance"];
         if event["kind"] != "decision"
@@ -382,8 +440,11 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
         {
             return ControlFlow::Continue(());
         }
-        let operation = &event["details"]["operation"];
-        let identity = json!([operation, provenance["session_id"]]);
+        let details = &event["details"];
+        let operation = &details["operation"];
+        let request_cwd = details["request"]["cwd"].as_str();
+        let cwd = provenance["cwd"].as_str().or(request_cwd);
+        let identity = json!([operation, provenance["session_id"], cwd, previous_policy]);
         // Codex's hook input omits sandbox_permissions; an escalated call is
         // followed by a PermissionRequest for the same command. Scanning newest
         // first meets that request before the call it escalates.
@@ -392,6 +453,16 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
             return ControlFlow::Continue(());
         }
         if event["details"]["decision"] != "ask" || provenance["host_event_name"] != "PreToolUse" {
+            return ControlFlow::Continue(());
+        }
+        let evaluation = &details["evaluation"];
+        let explanation = evaluation
+            .get("explanation")
+            .or_else(|| evaluation.get("evaluation"))
+            .unwrap_or(evaluation);
+        let literal_cwd =
+            request_cwd.filter(|_| evaluation["coverage"] == "single-literal-invocation");
+        if previous_policy && (literal_cwd.is_none() || !has_modeled_command(explanation)) {
             return ControlFlow::Continue(());
         }
         let invocation = provenance["tool_use_id"]
@@ -411,14 +482,13 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
             known.count += 1;
             known.recurrence_known &= invocation.is_some();
             known.attempt(invocation, escalation, at);
-        } else if found.len() < cap {
-            let evaluation = &event["details"]["evaluation"];
+        } else {
+            if found.len() == cap {
+                capped = true;
+                return ControlFlow::Continue(());
+            }
             let mut request = AskedRequest {
-                explanation: evaluation
-                    .get("explanation")
-                    .or_else(|| evaluation.get("evaluation"))
-                    .unwrap_or(evaluation)
-                    .clone(),
+                explanation: explanation.clone(),
                 entry: event["links"]["request_id"].as_str().map(str::to_owned),
                 count: 1,
                 operation: operation.clone(),
@@ -426,16 +496,12 @@ pub(crate) fn asked_requests(root: &Path, session: Option<&str>, cap: usize) -> 
                 invocations: std::collections::BTreeSet::new(),
                 recurrence_known: invocation.is_some(),
                 partial: evaluation["coverage"] == "partial",
-                literal_cwd: event["details"]["request"]["cwd"]
-                    .as_str()
-                    .filter(|_| evaluation["coverage"] == "single-literal-invocation")
-                    .map(str::to_owned),
+                previous_policy,
+                literal_cwd: literal_cwd.map(str::to_owned),
                 escalated: None,
             };
             request.attempt(invocation, escalation, at);
             found.push((identity, request));
-        } else {
-            capped = true;
         }
         ControlFlow::Continue(())
     });

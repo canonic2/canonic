@@ -178,7 +178,8 @@ fn arguments() -> Value {
         ),
         reference("options_arguments"),
         object(
-            json!({"kind":{"const":"risk_tokens"},"prefix":list(reference("text"),0),"any_of":list(reference("text"),1)}),
+            json!({"kind":{"const":"risk_tokens"},"prefix":list(reference("text"),0),"any_of":list(reference("text"),1),
+                "except_options":{"type":"array","minItems":1,"maxItems":8,"items":{"allOf":[reference("options_arguments"),{"not":{"required":["unknown_options"],"properties":{"unknown_options":{"const":"skip"}}}}]}}}),
             &["kind", "prefix", "any_of"],
         ),
     ]);
@@ -186,7 +187,8 @@ fn arguments() -> Value {
         "Command argument grammar, excluding the executable. options requires kind, prefix, flags, values and operands. For a base-command-only rule use empty flags/values, operands=false and no optional_values. After --, flags are operands. Review forwarded flags before allowing them; any and prefix permit broader command families."
     );
     arguments["examples"] = json!([
-        {"kind":"options","prefix":["run","dev"],"flags":[],"values":[],"operands":false}
+        {"kind":"options","prefix":["verify"],"flags":["--verbose"],
+            "values":[{"name":"--format","match":{"one_of":["text","json"]}}],"operands":false}
     ]);
     let options = object(options, &["kind", "prefix", "flags", "values", "operands"]);
     json!({"leading":leading,"options_arguments":options,"arguments":arguments})

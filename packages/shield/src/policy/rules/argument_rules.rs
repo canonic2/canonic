@@ -12,7 +12,7 @@ pub(in crate::policy) fn validate(value: &Value) -> Result<(), Error> {
         Some("exact") => &["kind", "values"],
         Some("prefix") => &["kind", "values", "leading"],
         Some("sequence") => &["kind", "prefix", "rest"],
-        Some("risk_tokens") => &["kind", "prefix", "any_of"],
+        Some("risk_tokens") => &["kind", "prefix", "any_of", "except_options"],
         Some("options") => &[
             "kind",
             "prefix",
@@ -62,6 +62,22 @@ pub(in crate::policy) fn validate(value: &Value) -> Result<(), Error> {
         Some("risk_tokens") => {
             selector_array(&value["prefix"], false)?;
             selector_array(&value["any_of"], true)?;
+            if let Some(exceptions) = value.get("except_options") {
+                let exceptions = array(exceptions)?;
+                if !(1..=8).contains(&exceptions.len()) {
+                    return Err(Error::Contract(
+                        "risk token exceptions require 1-8 closed options grammars",
+                    ));
+                }
+                for grammar in exceptions {
+                    if grammar["kind"] != "options" || grammar["unknown_options"] == "skip" {
+                        return Err(Error::Contract(
+                            "risk token exceptions require closed options grammars",
+                        ));
+                    }
+                    validate(grammar)?;
+                }
+            }
         }
         Some("options") => validate_options(value)?,
         _ => return Err(Error::Syntax),
@@ -362,6 +378,8 @@ pub(in crate::policy) struct Record {
     pub(in crate::policy) name: String,
     #[serde(skip)]
     pub(in crate::policy) value: Option<String>,
+    #[serde(skip)]
+    attached: bool,
     pub(in crate::policy) index: usize,
     pub(in crate::policy) phase: u8,
 }
@@ -427,6 +445,15 @@ pub(in crate::policy) fn matches(
     args: &[String],
     patterns: &dyn Provider,
 ) -> Result<ResultSet, Error> {
+    matches_with_evidence(value, args, patterns, true)
+}
+
+pub(in crate::policy) fn matches_with_evidence(
+    value: &Value,
+    args: &[String],
+    patterns: &dyn Provider,
+    complete: bool,
+) -> Result<ResultSet, Error> {
     let mut result = ResultSet::default();
     match value["kind"].as_str() {
         Some("any") => {}
@@ -466,7 +493,8 @@ pub(in crate::policy) fn matches(
                     _ => {}
                 }
             } else if value["kind"] == "risk_tokens"
-                && !risk_matches(&value["any_of"], suffix, patterns)?
+                && (!risk_matches(&value["any_of"], args, position, patterns, &[])?
+                    || complete && risk_exception(value, args, position, patterns)?)
             {
                 result.fail("argument_mismatch");
             }
@@ -475,6 +503,24 @@ pub(in crate::policy) fn matches(
         _ => return Err(Error::Syntax),
     }
     Ok(result)
+}
+
+fn risk_exception(
+    value: &Value,
+    args: &[String],
+    start: usize,
+    patterns: &dyn Provider,
+) -> Result<bool, Error> {
+    for grammar in value["except_options"].as_array().into_iter().flatten() {
+        let mut result = ResultSet::default();
+        parse_options(grammar, args, patterns, &mut result)?;
+        if result.failures.is_empty()
+            && !risk_matches(&value["any_of"], args, start, patterns, &result.records)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A selector's prefix words with the leading phase that may separate them.
@@ -795,6 +841,7 @@ fn consume(
     result.records.push(Record {
         name: name.into(),
         value,
+        attached: attached.is_some(),
         index,
         phase,
     });
@@ -803,20 +850,29 @@ fn consume(
 fn risk_matches(
     predicates: &Value,
     args: &[String],
+    start: usize,
     patterns: &dyn Provider,
+    records: &[Record],
 ) -> Result<bool, Error> {
     let mut options = true;
-    for arg in args {
+    for (index, arg) in args.iter().enumerate().skip(start) {
         if arg == "--" {
             options = false;
         }
+        let declared = || records.iter().filter(|record| record.index == index);
+        let option_named = |name| declared().any(|record| record.name == name);
+        // A full-token match belongs to the options only if the parser
+        // consumed the entire token as option spellings.
+        let wholly_options =
+            declared().next().is_some() && !declared().any(|record| record.attached);
         for selector in array(predicates)? {
-            if selectors::matches(selector, arg, patterns)? {
+            if !wholly_options && selectors::matches(selector, arg, patterns)? {
                 return Ok(true);
             }
             if options && let Some(literal) = selectors::exact(selector) {
                 if literal.starts_with("--")
                     && arg.split_once('=').is_some_and(|(name, _)| name == literal)
+                    && !option_named(literal)
                 {
                     return Ok(true);
                 }
@@ -826,6 +882,14 @@ fn risk_matches(
                     && !arg.starts_with("--")
                     && arg.is_ascii()
                     && arg[1..].contains(&literal[1..])
+                    && (!option_named(literal)
+                        || declared().any(|record| {
+                            record.attached
+                                && record
+                                    .value
+                                    .as_ref()
+                                    .is_some_and(|value| value.contains(&literal[1..]))
+                        }))
                 {
                     return Ok(true);
                 }
@@ -833,4 +897,58 @@ fn risk_matches(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+#[test]
+fn risk_tokens_only_yield_for_completely_parsed_declared_options() {
+    use crate::policy::rules::patterns::Store;
+    use serde_json::json;
+    let rule = json!({"kind":"risk_tokens","prefix":[],"any_of":["--config","-z",{"regex":".*test-marker.*"}],"except_options":[{
+        "kind":"options","prefix":["run"],"flags":["-z"],"values":["--filter","-f",
+            {"name":"--config","match":{"exact":"env.MODE=trace"}}],"operands":true,
+        "require_all":["--config"]
+    }]});
+    validate(&rule).unwrap();
+    let mut patterns = Store::default();
+    patterns.collect(&rule, "argv").unwrap();
+    for (tokens, complete, asks) in [
+        (vec!["run", "--config=env.MODE=trace"], true, false),
+        (vec!["run", "--config=env.MODE=trace"], false, true),
+        (vec!["run", "--config=env.MODE=other"], true, true),
+        (
+            vec!["run", "--config=env.MODE=trace", "--", "--config=other"],
+            true,
+            false,
+        ),
+        (
+            vec!["run", "--config=env.MODE=trace", "--", "--config"],
+            true,
+            true,
+        ),
+        (
+            vec!["run", "--config=env.MODE=trace", "--filter", "--config"],
+            true,
+            true,
+        ),
+        (
+            vec!["run", "--config=env.MODE=trace", "--filter=test-marker"],
+            true,
+            true,
+        ),
+        (vec!["run", "--config=env.MODE=trace", "-fz"], true, true),
+        (vec!["run", "--config=env.MODE=trace", "-zfz"], true, true),
+        (
+            vec!["run", "--config=env.MODE=trace", "-zfvalue"],
+            true,
+            false,
+        ),
+    ] {
+        let arguments = tokens
+            .iter()
+            .map(|word| (*word).into())
+            .collect::<Vec<String>>();
+        let result = matches_with_evidence(&rule, &arguments, &patterns, complete).unwrap();
+        assert_eq!(result.failures.is_empty(), asks, "{tokens:?}, {complete}");
+    }
 }

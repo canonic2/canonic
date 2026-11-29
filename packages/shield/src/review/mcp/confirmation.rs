@@ -145,6 +145,7 @@ pub(super) fn captured_summary(candidate: &Value, reviewed_files: bool, args: &V
         ));
     }
     append_pack_permissions(&mut lines, candidate, changes);
+    append_command_checks(&mut lines, comparison);
     lines.push(String::new());
     if let Some(summary) = override_review(comparison) {
         lines.push(summary);
@@ -186,6 +187,21 @@ pub(super) fn captured_summary(candidate: &Value, reviewed_files: bool, args: &V
         lines.push(text(line));
     }
     lines.join("\n").trim_end().to_owned()
+}
+
+fn append_command_checks(lines: &mut Vec<String>, comparison: &Value) {
+    if let Some(checks) = comparison["command_checks"].as_array() {
+        lines.push("Checked command variants against this proposal.".into());
+        for check in checks {
+            lines.push(format!(
+                "{} in {} ({} → {}).",
+                command(check),
+                text(&check["cwd"]),
+                text(&check["before"]),
+                text(&check["after"])
+            ));
+        }
+    }
 }
 
 fn append_pack_permissions(lines: &mut Vec<String>, candidate: &Value, changes: &[Value]) {

@@ -1368,10 +1368,13 @@ impl Analysis<'_> {
     /// Whether the client would load a configuration or credentials file.
     /// Native adapters observe the home folder; previews have no such observation.
     fn http_client_config(&self, fetch: &crate::http_client::Fetch<'_>) -> bool {
-        let Some(scope) = self.working_files else {
+        let Some((scope, environment)) = self
+            .working_files
+            .and_then(|scope| Some((scope, scope.http_environment?)))
+        else {
             return false;
         };
-        if scope.http_environment {
+        if environment {
             return true;
         }
         // A client with configuration and netrc disabled needs no home lookup.
@@ -1576,7 +1579,10 @@ impl Analysis<'_> {
         let mut argv =
             self.evaluator
                 .evaluate_foreign_argv(request, self.checkpoint, Some(scope))?;
-        let stock_review = scope.approved() && argv.stock_fetch_review();
+        let stock_review = matches!(
+            scope.runtime,
+            DockerRuntime::Checked | DockerRuntime::TrustedExec
+        ) && argv.stock_fetch_review();
         if stock_review && crate::http_client::help(&request.executable, &request.arguments) {
             argv.allow_checked_fallback("checked-docker-client-help", "container-client-help");
             return Ok((argv, None));
@@ -1777,14 +1783,12 @@ impl Analysis<'_> {
                     name == "sudo" || LAUNCHERS.contains(&name)
                 });
             let indirect = !explicit || indirect_program;
-            let runtime = if container_program && !nested.argv.is_empty() {
-                outer_evaluation.map_or(
-                    DockerRuntime::Unreviewed,
-                    CandidateEvaluation::docker_runtime,
-                )
-            } else {
-                DockerRuntime::Unreviewed
-            };
+            let runtime = outer_evaluation
+                .zip(effects)
+                .filter(|_| container_program && !nested.argv.is_empty())
+                .map_or(DockerRuntime::Unreviewed, |(evaluation, effects)| {
+                    evaluation.docker_runtime(effects, nested)
+                });
             let trusted_exec =
                 nested.kind == "container-exec" && runtime == DockerRuntime::TrustedExec;
             if indirect && !trusted_exec {
@@ -1892,6 +1896,9 @@ impl Analysis<'_> {
                         effects: effects.clone(),
                         evaluation_model: if trusted_allow {
                             TRUSTED_DOCKER_EXEC
+                        } else if direct_container && scope.runtime == DockerRuntime::DefaultRunRead
+                        {
+                            "checked-docker-run-read"
                         } else if approved_runtime {
                             "checked-docker-context"
                         } else {

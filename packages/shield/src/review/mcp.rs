@@ -5,14 +5,14 @@ mod confirmation;
 /// Administrative commands with a non-applying inspection mode.
 pub(crate) const PREVIEWS: &[&str] = &["mcp_setup"];
 mod connection_review;
-mod diagnostics;
+pub(in crate::review) mod diagnostics;
 mod documentation;
 mod elicitation;
 mod inspection;
 mod operator;
 mod pack_info;
 mod schemas;
-mod suggestions;
+pub(in crate::review) mod suggestions;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -1271,7 +1271,9 @@ fn capacity_message(kind: CapacityKind, pending: usize, retained: usize, limit: 
 fn invalid_input_message(error: &Error) -> String {
     match error {
         Error::HookOwnership(reason) => (*reason).to_owned(),
-        Error::StateFormat { .. } | Error::StateCorrupt { .. } => error.to_string(),
+        Error::CommandCoverage { .. } | Error::StateFormat { .. } | Error::StateCorrupt { .. } => {
+            error.to_string()
+        }
         Error::Policy(error @ (crate::policy::Error::McpDefaults { .. } | crate::policy::Error::Resolution { .. })) => {
             format!("Invalid input: {error}")
         }

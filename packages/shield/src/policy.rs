@@ -103,6 +103,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     rules::NEGATED_SELECTORS,
     rules::INTERLEAVED_LEADING,
     rules::FIELD_NEGATION,
+    "risk-token-exceptions-v1",
 ];
 
 /// Decision severity, ordered from least to most restrictive.
@@ -399,6 +400,7 @@ pub struct Match {
     pub(crate) operation_ref: Option<String>,
     pub(crate) executable: diagnostics::TextField,
     rule_ref: Option<diagnostics::RuleReference>,
+    operation_family: Option<rules::OperationFamily>,
     private_input: bool,
 }
 
@@ -447,6 +449,7 @@ struct SelectedPack {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DockerRuntime {
     Unreviewed,
+    DefaultRunRead,
     Checked,
     TrustedExec,
 }
@@ -531,6 +534,7 @@ impl Evaluation {
 
     pub(crate) fn docker_runtime(
         &self,
+        default_run_read: bool,
         approved: impl Fn(&str) -> bool,
         trusted: impl Fn(&str) -> bool,
     ) -> DockerRuntime {
@@ -541,22 +545,26 @@ impl Evaluation {
         for matched in self.matches.iter().filter(|matched| {
             matched.applied && matched.branch == "met" && matched.decision == Decision::Allow
         }) {
-            match matched.rule_id.as_str() {
-                "exec-trusted-context" | "container-exec-trusted-context"
+            match (default_run_read, matched.rule_id.as_str()) {
+                (true, "run" | "container-run") if matched.pack_default(&approved) => {
+                    return DockerRuntime::DefaultRunRead;
+                }
+                (false, "exec-trusted-context" | "container-exec-trusted-context")
                     if matched.pack_default(&trusted) =>
                 {
                     return DockerRuntime::TrustedExec;
                 }
-                "exec-trusted-context"
-                | "container-exec-trusted-context"
-                | "exec-context"
-                | "container-exec-context"
-                | "run-context"
-                | "container-run-context"
-                | "create-context"
-                | "container-create-context"
-                    if matched.pack_default(&approved) =>
-                {
+                (
+                    false,
+                    "exec-trusted-context"
+                    | "container-exec-trusted-context"
+                    | "exec-context"
+                    | "container-exec-context"
+                    | "run-context"
+                    | "container-run-context"
+                    | "create-context"
+                    | "container-create-context",
+                ) if matched.pack_default(&approved) => {
                     runtime = DockerRuntime::Checked;
                 }
                 _ => {}

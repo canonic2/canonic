@@ -15,13 +15,6 @@ pack from Shield's main registry, so you need network access.
 
 ## 1. Initialize the project
 
-If Shield's MCP tools are already connected to your agent, ask it to set up
-Shield. In a fresh project it can use `setup`, show you the setup review and
-continue configuration on the same connection after you accept. For a combined
-Hub and Shield setup, the agent initializes Hub, registers the existing project,
-configures Shield through Hub and publishes its hooks. Reload the affected agent
-to load new registrations. See [agent setup](project-mcp.md#initialize-from-an-agent-session).
-
 From the project directory, run:
 
 ```sh
@@ -40,6 +33,10 @@ runtime state in `.shield/state/`. To keep the policy files in
 [where the configuration lives](policy-files.md#where-the-configuration-lives).
 Cancel leaves the project unchanged; a failed baseline download
 or verification leaves a new project unenrolled.
+
+If your agent already has Shield's MCP tools, it can prepare the same setup
+review in the conversation. See [agent setup](project-mcp.md#initialize-from-an-agent-session)
+for that route, including Hub-managed publication.
 
 For a first setup with a different baseline profile, use
 `shield setup --profile strict`. To start without adding the default baseline,
@@ -89,8 +86,8 @@ shield doctor
 
 Check that `status` names the right project and lists your packs and agents.
 `doctor` adds diagnostic checks and recovery commands. Resolve any reported
-repair before continuing. Both report installation state; live interception
-remains `unverified`.
+repair before continuing. This verifies registration. Use a recorded request
+in the next step to check live interception.
 
 To inspect the rules themselves, use:
 
@@ -102,8 +99,9 @@ JSON output includes full identifiers and structured details.
 
 ## 4. Inspect an agent request
 
-Continue your ordinary work in the restarted agent. When Shield records a
-request, you can inspect it in the terminal:
+In the restarted agent, ask it to read a known file in this project, such as
+`README.md` if it exists. The agent's read gives you a request to look for in
+Shield's history. Run this in the same project:
 
 ```sh
 shield history list
@@ -115,10 +113,12 @@ Copy an entry ID from the list and use it in place of `ENTRY`:
 shield history show ENTRY
 ```
 
-Find a command the agent submitted. The detail view shows its decision, matching
-rules, and any reported completion. A decision alone does not show that execution
-finished. If history is empty, follow
-[integration troubleshooting](troubleshooting.md#the-agent-does-not-seem-to-use-shield).
+Find the entry for that file and check the requested action, the decision, and
+the deciding rule or fallback. A new entry for the read confirms that Shield
+observed the request. Check the completion separately to learn what the agent
+actually reported. If the entry is missing, check whether
+[history recording](project-review.md#recording-and-retention) is enabled, then
+follow [integration troubleshooting](troubleshooting.md#the-agent-does-not-seem-to-use-shield).
 
 ## Next steps
 

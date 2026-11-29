@@ -1,0 +1,132 @@
+# Hook refusal codes
+
+Look up the exact code shown in a native hook refusal. Start with
+`shield status` or `shield doctor` in the affected project when the message
+points to registration, policy state, or storage. From a connected agent, use
+the corresponding Shield MCP tools and follow the reported recovery action.
+
+## Requests and permissions
+
+### `policy-deny`
+
+Active policy denied the request. Inspect the recorded request and its matching
+rule in [history](troubleshooting.md#the-request-was-allowed-or-blocked-unexpectedly).
+Use Shield's reviewed policy workflow for an intended permission change.
+
+### `unsupported-shell`
+
+Shield could not verify file effects in the submitted shell dialect. Check the
+shell and command form in the [shell analysis guide](policy-rules.md#understand-wrappers-and-shell-commands).
+Use a supported file tool for a file operation or have the operator perform it.
+
+### `unsupported-operation`
+
+Shield withheld a tool outside the integration's supported operations. Check
+the [agent's coverage](introduction.md#supported-agents) and choose an operation
+the integration supports.
+
+### `invalid-context`
+
+The working directory was unavailable or outside the project's permitted
+context. Check that the directory exists and that the project's access settings
+cover it. An external shell working directory needs write access. Review new
+access through [project policy](project-review.md).
+
+### `invalid-input`
+
+Shield could not parse or validate the tool input. Check the tool's argument
+names and types and correct the request before retrying.
+
+### `invalid-host-input`
+
+The hook received invalid data from the agent host. Check the
+[agent integration](introduction.md#supported-agents) and the hook configuration
+if the ordinary tool arguments are valid.
+
+### `invalid-host-event`
+
+The hook could not validate the event supplied by the host. Check that the
+installed callback belongs to the right event in the supported
+[agent integration](introduction.md#supported-agents).
+
+### `operator-cli`
+
+The request reached an operator-only command. An agent can use `status` or
+`doctor` to inspect the project, or prepare a
+[reviewed change through MCP](project-mcp.md#proposals-and-operator-review).
+The operator can run the maintenance command from their terminal.
+
+## Project state and runtime
+
+### `runtime-busy`
+
+A writer holds a state lock. [Check for concurrent updates](troubleshooting.md#shield-says-state-is-briefly-locked)
+and retry after the writer finishes.
+
+### `runtime-unavailable`
+
+Shield could not load runtime state. Run `shield doctor` in the affected project
+and follow its recovery instructions. Preserve the project's state files.
+
+### `policy-changed`
+
+Policy changed, or a rule expired, during the check. Retry the identical request
+to evaluate it against current policy.
+
+### `handoff-failed`
+
+Shield could not verify authorization at handoff. Check `shield status` and
+resolve the protection problem before retrying.
+
+### `project-changed`
+
+Shield could not verify the original project context at handoff. Check
+`shield status` in the intended checkout. If the project moved, follow
+[project recovery](troubleshooting.md#the-project-was-moved-or-copied).
+
+### `compiled-cache-unavailable`
+
+Shield could not use its compiled policy folder. Follow
+[compiled cache recovery](troubleshooting.md#the-compiled-policy-cache-cannot-load)
+before retrying the original request.
+
+### `protection-failure`
+
+Shield could not verify the hook's project state. Inspect `shield doctor` or
+`shield status`, then follow the reported
+[integration repair](troubleshooting.md#the-agent-does-not-seem-to-use-shield).
+Preserve the project's state files.
+
+## Files and Git
+
+### `protected-access`
+
+The request reached protected policy, runtime state, cache, or agent
+configuration. Use [the reviewed project workflows](project-review.md) to
+inspect or change the relevant settings.
+
+### `sensitive-read`
+
+The request includes settings that may contain credentials, and this hook could
+not request approval for the read. Use Shield's `status` or `doctor` for
+integration information. If inspection of the file is essential, have the
+operator inspect it directly.
+
+### `policy-file-unknown`
+
+Shield could not establish what the Git operation would change in the policy
+files. Check the named paths and the intended operation. Use the exact approval
+form if Shield offers it, or use the [policy review workflow](project-review.md)
+for a policy edit.
+
+### `git-stash-paths-unverified`
+
+Shield could not verify the stash path selection. Check where Git gets the
+pathspecs and which files the operation would include. Preserve the intended
+snapshot scope and follow the hook's guidance for a supported literal selection.
+
+### `git-stash-index-unverified`
+
+Git can include the staged index in a stash with pathspecs. Shield could not
+verify that protected index entries were unchanged. Preserve the existing
+staging and ask the operator to inspect the index before proceeding.

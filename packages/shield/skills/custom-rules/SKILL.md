@@ -7,9 +7,9 @@ description: Write a project custom rule when Shield keeps asking or denying wor
 
 Use when a request was asked or denied and the same kind of request will come
 up again in this task or in later sessions, or when the user asks to allow,
-block or always ask about something. Propose the rule as soon as you need it;
-do not wait until the task ends. Nothing changes until the user accepts the
-`policy_apply` form, so proposing is safe.
+block or always ask about something. Review recurring suggestions at the task
+checkpoint. Start immediately when the user explicitly asks to set recurring
+permission. The proposal takes effect after their confirmation.
 
 Use something else for narrower needs:
 
@@ -55,8 +55,10 @@ uses `host:<configured alias>`. A project-managed connection uses its stable ID.
 
 Keep the scope as small as the need:
 
-- Match arguments with `exact` for one command, or `options` listing only
-  the flags and values you checked. Never use `prefix` for a script runner
+- For recurring command permission, cover the modeled operation and its
+  reviewed variants in one bounded `options` rule. Extend an existing rule
+  or use a matching pack when possible. Use `exact` arguments only for a
+  deliberately fixed operation. Never use `prefix` for a script runner
   (`make`, `npm run`, `cargo`, `pnpm`): a prefix allows any extra arguments.
 - Limit the working folder with `cwd`: `{"within":{"root":"project"}}` for
   the project and its subfolders, `{"exact":{"root":"project"}}` for the root.
@@ -81,7 +83,21 @@ Include the hook's `review_ids` unchanged when preparing its domain proposal.
 Shield tracks pending and offered reviews durably. Reuse a pending proposal;
 do not create another automatic save offer for a site already reviewed in this session.
 
-An exact command in the project:
+A recurring command with reviewed optional flags and values. For a complete
+`policy_propose` example with checked variants, use the schema's first example
+or call `docs_read` for “Draft reusable rules” in `project-mcp.md`.
+
+```json
+{"rule":{"id":"acme-check-verify","decision":"allow",
+  "reason":"Run acme-check verify with its reporting options.",
+  "conditions":{"domain":"argv","executable":"acme-check",
+    "arguments":{"kind":"options","prefix":["verify"],
+      "flags":["--verbose"],"values":[{"name":"--format","match":{"one_of":["text","json"]}}],
+      "operands":false},
+    "cwd":{"within":{"root":"project"}}}}}
+```
+
+A deliberately fixed task-runner target:
 
 ```json
 {"rule":{"id":"api-make-test","decision":"allow",
@@ -89,17 +105,6 @@ An exact command in the project:
   "conditions":{"domain":"argv","executable":"make",
     "arguments":{"kind":"exact","values":["-C","packages/api","test"]},
     "cwd":{"exact":{"root":"project"}}}}}
-```
-
-A command with reviewed optional flags and values:
-
-```json
-{"rule":{"id":"acme-check-verify","decision":"allow",
-  "reason":"Run acme-check verify with its reporting options.",
-  "conditions":{"domain":"argv","executable":"acme-check",
-    "arguments":{"kind":"options","prefix":["verify"],
-      "flags":["--verbose"],"values":["--format"],"operands":false},
-    "cwd":{"within":{"root":"project"}}}}}
 ```
 
 A required option. Requirements decide the result once the conditions match;
@@ -146,13 +151,16 @@ Fetching pages from one documentation host. List each subdomain:
 
 ## 4. Propose and apply
 
-1. Call `rule_add` with the rule (or `rule_edit` to replace one) and an
-   `agent_reason` naming what you checked. For several rules, call
-   `policy_propose` with up to 16 `rule_add` items in `changes`.
-2. Check the proposal: `policy_evaluate` the intended request and one near
-   miss, such as an extra flag or another folder, passing the proposal's
-   `after_candidate_id` as `candidate_id`. If the scope is wrong, close it
-   with `policy_withdraw` and propose a corrected rule.
+1. For recurring command permission, call `policy_propose` with `command_checks`
+   for the triggering invocation, a different valid argv, and a nearby Ask or
+   Deny boundary. Each check takes the same `input` and `context` as an argv
+   `policy_evaluate` call plus an `expected` decision. Use the observed variants
+   and `review_ids` from `suggestion_list` when available. Include two observed
+   Allow variants for each linked family with multiple variants. A proposal
+   supports 3–33 checks within 16 KiB.
+2. Preview any full shell requests and additional contexts with `policy_evaluate`
+   and the proposal's `after_candidate_id`. If the scope is wrong, withdraw the
+   proposal before preparing a correction.
 3. Call `policy_review` with the `proposal_id`. For hosts with native tool
    approval, use the unchanged `apply_arguments` with `policy_apply`.
 4. Retry the original request once it is allowed.

@@ -1,7 +1,7 @@
 //! Connects captured project candidates to the shared pure policy evaluator.
 
 use super::{Effective, Snapshot, compose};
-use crate::effects::DockerExecTarget;
+use crate::effects::{DockerExecTarget, Hints, NestedExecution};
 use crate::policy::rules::directories::{self, DirectoryOption};
 use crate::policy::rules::resources::{ContainerRead, Resources};
 use crate::policy::{
@@ -101,8 +101,23 @@ impl CandidateEvaluation {
         self.evaluation.fallback_only_ask()
     }
 
-    pub(crate) fn docker_runtime(&self) -> DockerRuntime {
+    pub(crate) fn docker_runtime(
+        &self,
+        effects: &Hints,
+        nested: &NestedExecution,
+    ) -> DockerRuntime {
+        let default_run_read = nested.kind == "container-command"
+            && matches!(
+                nested.argv.first().map(String::as_str),
+                Some("cat" | "/bin/cat" | "/usr/bin/cat")
+            )
+            && effects.default_docker_run_without_mounts();
+        // Context rules can also match when the leading option is omitted.
+        if !default_run_read && effects.docker_context().is_none() {
+            return DockerRuntime::Unreviewed;
+        }
         self.evaluation.docker_runtime(
+            default_run_read,
             |source| {
                 self.effective
                     .has_pack_artifact(source, &policy::docker::CHECKED_RUNTIME_ARTIFACTS)
@@ -117,7 +132,7 @@ impl CandidateEvaluation {
     pub(crate) fn stock_fetch_review(&self) -> bool {
         self.evaluation.stock_fetch_review(|source| {
             self.effective
-                .has_pack_artifact(source, &super::composition::CONTAINER_BASELINES)
+                .has_pack_artifact(source, &super::composition::CONTAINER_FETCH_BASELINES)
         })
     }
 
@@ -795,7 +810,7 @@ impl Evaluator {
         let baselines: &[&str] = if grep_read {
             &super::composition::CONTAINER_GREP_BASELINES
         } else {
-            &super::composition::CONTAINER_BASELINES
+            &super::composition::CONTAINER_READ_BASELINES
         };
         let approved = |source: &str, rule: &str| {
             (rule == "read-grep") == grep_read

@@ -167,7 +167,10 @@ fn predicate_codes(
                 if ["any", "prefix", "risk_tokens"]
                     .contains(&predicate["kind"].as_str().unwrap_or_default()) =>
             {
-                codes.extend(argument_rules::matches(predicate, arguments, patterns)?.failures);
+                codes.extend(
+                    argument_rules::matches_with_evidence(predicate, arguments, patterns, false)?
+                        .failures,
+                );
             }
             Input::Mcp { arguments, .. } => {
                 if predicate != arguments {

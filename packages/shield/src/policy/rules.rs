@@ -792,6 +792,9 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
 }
 
 fn argument_capabilities(value: &Value, result: &mut BTreeSet<String>) {
+    if value["kind"] == "risk_tokens" && value.get("except_options").is_some() {
+        result.insert("risk-token-exceptions-v1".into());
+    }
     if value["kind"] == "prefix" && value.get("leading").is_some() {
         result.insert("prefix-leading-v1".into());
     }
@@ -856,6 +859,85 @@ pub(crate) struct Facts<'a> {
     pub(crate) locations: Option<&'a dyn super::resources::Resources>,
     pub(crate) container_read: Option<&'a resources::ContainerRead<'a>>,
     pub(crate) effects: Option<&'a crate::effects::Hints>,
+}
+
+/// Advisory identity for requests modeled by the same closed operation grammar.
+/// This carries no permission and does not replace full request evaluation.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct OperationFamily {
+    operation: Vec<String>,
+    cwd: String,
+    scope: String,
+}
+
+fn operation_family(
+    conditions: &Value,
+    requirements: &Value,
+    facts: &Facts<'_>,
+    patterns: &dyn Provider,
+) -> Result<Option<OperationFamily>, Error> {
+    let Input::Argv { arguments, .. } = facts.input else {
+        return Ok(None);
+    };
+    if !facts.known_arguments || !facts.known_cwd {
+        return Ok(None);
+    }
+    let grammar = conditions
+        .get("arguments")
+        .unwrap_or(&requirements["arguments"]);
+    if grammar["kind"] != "options" || grammar["unknown_options"] == "skip" {
+        return Ok(None);
+    }
+    let Some(operation) = grammar["prefix"].as_array().and_then(|words| {
+        words
+            .iter()
+            .map(|word| selectors::exact(word).map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+    }) else {
+        return Ok(None);
+    };
+    if operation.is_empty() {
+        return Ok(None);
+    }
+    let parsed = argument_rules::matches(grammar, arguments, patterns)?;
+    if !parsed.failures.is_empty() {
+        return Ok(None);
+    }
+    let paths = [
+        &conditions["argument_paths"],
+        &requirements["argument_paths"],
+    ];
+    let path_values: Vec<_> = parsed
+        .records
+        .iter()
+        .filter(|record| {
+            paths
+                .iter()
+                .any(|paths| paths["options"].get(&record.name).is_some())
+        })
+        .map(|record| (&record.name, &record.value))
+        .collect();
+    let path_operands = paths
+        .iter()
+        .any(|paths| paths.get("operands").is_some())
+        .then_some(&parsed.operands);
+    let scope = super::fingerprint(
+        json!([
+            conditions,
+            requirements,
+            facts.context.cwd,
+            path_values,
+            path_operands,
+            facts.effects.map(crate::effects::Hints::review_scope)
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    Ok(Some(OperationFamily {
+        operation,
+        cwd: facts.context.cwd.clone(),
+        scope,
+    }))
 }
 
 /// Historical SDK reads used this exact argv identity. Only the matching
@@ -948,6 +1030,7 @@ impl Rule {
                     operation_ref: None,
                     executable: TextField::Absent,
                     rule_ref: None,
+                    operation_family: None,
                     private_input: false,
                 }));
         }
@@ -989,15 +1072,10 @@ impl Rule {
             .requirements
             .as_ref()
             .map_or(Ok(vec![]), |r| checks(r, facts, patterns))?;
-        if !facts.known_arguments
-            && self
-                .requirements
-                .as_ref()
-                .is_some_and(|r| r.get("arguments").is_some())
-        {
+        let requirements = self.requirements.as_ref().unwrap_or(&Value::Null);
+        if !facts.known_arguments && requirements.get("arguments").is_some() {
             failures.push(("arguments".into(), "evidence_unavailable"));
         }
-        let requirements = self.requirements.as_ref().unwrap_or(&Value::Null);
         if self.decision.allows()
             && self.conditions["domain"] == "argv"
             && (self.conditions.get("targets").is_some() || requirements.get("targets").is_some())
@@ -1064,6 +1142,11 @@ impl Rule {
             operation_ref: None,
             executable: TextField::Absent,
             rule_ref: None,
+            operation_family: if met && decision == Decision::Ask && self.legacy.is_none() {
+                operation_family(&self.conditions, requirements, facts, patterns)?
+            } else {
+                None
+            },
             private_input: false,
         }))
     }

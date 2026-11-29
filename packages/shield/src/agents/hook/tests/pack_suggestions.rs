@@ -140,7 +140,8 @@ fn check_installed_executable_setting(
         for agent in ["claude", "codex"] {
             let reply = call(root, agent, &format!("'{}' fmt", cargo.display()));
             let advice = advice(&reply, agent);
-            assert!(advice.contains("with rule_add"), "{reply}");
+            assert!(advice.contains("policy_propose"), "{reply}");
+            assert!(advice.contains("command_checks"), "{reply}");
             assert!(
                 !advice.contains("matching installed pack setting"),
                 "{reply}"
@@ -459,7 +460,7 @@ fn initial_script_asks_keep_proposal_instructions_in_agent_feedback() {
         assert!(!text.contains(instruction));
         assert!(text.contains("suggestion_list"), "{text}");
         assert!(
-            text.contains("propose a narrow custom rule now")
+            text.contains("reviewed variants in one bounded rule")
                 && text.contains("skill://shield/custom-rules/SKILL.md"),
             "{text}"
         );

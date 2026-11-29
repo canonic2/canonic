@@ -301,13 +301,12 @@ shield rule edit inspect-status
 shield rule remove inspect-status
 ```
 
-The default **Exact command arguments** form binds an executable and argument
-array to the project root. **Structured rule** accepts a complete rule in the
-[rule format](policy-rules.md), including options and operand constraints for a
-command family. Choose **Complete request** for a deliberate exception that
-binds normalized input, vendor fields, cwd, environment, and observed executable.
-The exact argument and complete request forms ask for a decision, reason, and
-optional UTC expiration.
+The default **Recurring command** form collects the executable, operation words,
+reviewed flags and values, operands, and working-directory scope. **Exact command
+arguments** binds one argument array to the project root. **Structured rule**
+accepts a complete rule in the [rule format](policy-rules.md) for advanced
+matching or requirements. **Complete request** can bind normalized input,
+vendor fields, cwd, environment, and observed executable for a deliberate exception.
 
 Editing shows the existing rule; empty answers preserve its conditions.
 Confirmation writes the validated change to the policy files; cancellation leaves
@@ -315,9 +314,11 @@ them unchanged.
 
 ### Review an agent's proposal
 
-Agents can propose packs, rules, domain permissions, or folder access. Check
-whether a proposal covers one invocation or a broader set of requests. The agent
-prepares the exact change and immediately requests approval in the conversation.
+Agents can propose packs, rules, domain permissions, or folder access. Recurring
+command reviews include sample decisions for the triggering invocation, another
+valid variant, and a nearby request that still asks or is denied. Compare the
+samples and scope to the operation you want covered. The agent prepares the
+change and requests approval in the conversation.
 Accept applies it; decline rejects it. Cancellation, disconnection, a host that
 gives up on the question, or the end of the agent session closes an unapplied
 attempt. The end of a turn leaves it open, so the person can answer in the next

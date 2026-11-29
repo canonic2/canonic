@@ -315,8 +315,14 @@ fn a_write_ends_the_requests_asked_of_the_earlier_policy() {
         "operator-cli",
     )
     .unwrap();
-    let asked = crate::review::observations::asked_requests(root.path(), None, 16);
-    assert!(asked.requests.is_empty());
+    for cap in [0, 16] {
+        let asked = crate::review::observations::asked_requests(root.path(), None, cap);
+        assert!(asked.requests.is_empty());
+        assert!(
+            asked.complete,
+            "older unmodeled requests do not use the collection limit"
+        );
+    }
 }
 
 #[test]

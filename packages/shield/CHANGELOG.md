@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Show the closed `except_options` grammars in policy confirmations. Packs can
+  use `risk-token-exceptions-v1` to exempt a verified whole-command match from
+  a risk-token restriction.
+- Validate `command_checks` against both active and proposed policy. Recurring
+  reviews can link multiple command families and verify their observed variants
+  together. Modeled variants from earlier policy remain available for rechecking.
+- Default the guided `shield rule add` form to Recurring command for a bounded
+  operation and its reviewed variants.
+- Accept `--request-path` for pack fixtures that need an explicit request `PATH`.
+- Accept `allow_large` and PDF `pages` in native Claude Code Read hooks and
+  evaluate the same file path with either option.
+- Apply loopback fetch rules in agent policy previews with protected path
+  scope, and recognize bracketed IPv6 loopback URLs in shell fetches.
+- Restore container filesystem checks for stock Baseline 0.21.1 and 0.21.2
+  readers on reviewed Docker contexts. Check supported `cat` reads in a new
+  container without mount or device options when the reviewed Docker pack
+  allows the run without `--context`.
 - Include stable codes in native hook refusal messages, including
   `unsupported-shell` and runtime authorization failures.
 - Let ordinary Gate staging and status follow policy for shared `.shield`

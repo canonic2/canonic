@@ -1359,6 +1359,32 @@ fn rule_add_and_edit_refuse_rules_naming_the_checkout() {
     );
     assert_eq!(query(&root, &["status"])["active"], before);
 }
+
+#[test]
+#[cfg(any(unix, windows))]
+fn rule_add_defaults_to_a_recurring_command_with_reviewed_variants() {
+    let root = TempDir::new().expect("project");
+    assert_eq!(interactive(&root, &["init"], "yes\n")["code"], 0);
+    let result = interactive(
+        &root,
+        &["rule", "add"],
+        concat!(
+            "verify\n\nacme-check\n[\"verify\"]\n[\"--verbose\"]\n",
+            "[{\"name\":\"--format\",\"match\":{\"one_of\":[\"text\",\"json\"]}}]\n\n",
+            "within\nallow\nRead the project with the reviewed reporting options\n\nyes\n"
+        ),
+    );
+    assert_eq!(result["code"], 0, "{result}");
+    let rules = query(&root, &["rule", "list"]);
+    let conditions = &rules["rules"][0]["conditions"];
+    assert_eq!(conditions["cwd"], json!({"within":{"root":"project"}}));
+    assert_eq!(
+        conditions["arguments"],
+        json!({"kind":"options","prefix":["verify"],
+        "flags":["--verbose"],"values":[{"name":"--format","match":{"one_of":["text","json"]}}],
+        "operands":false})
+    );
+}
 #[test]
 #[cfg(any(unix, windows))]
 fn confirmed_rules_publish_immediately_and_cancellation_preserves_authority() {
@@ -1384,7 +1410,7 @@ fn confirmed_rules_publish_immediately_and_cancellation_preserves_authority() {
     let changed = interactive(
         &root,
         &["rule", "add"],
-        "status\n\ngit\n[\"status\"]\nallow\nRead repository state\n\nyes\n",
+        "status\nargv\ngit\n[\"status\"]\nallow\nRead repository state\n\nyes\n",
     );
     assert_eq!(changed["code"], 0, "{changed}");
     // The rule is in the files, which decide the next request.

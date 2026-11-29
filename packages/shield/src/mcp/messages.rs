@@ -18,7 +18,8 @@ pub(super) fn instructions_for(context: &crate::review::Context) -> String {
 
 fn instructions_with(adapter: &dyn crate::agents::review::ReviewAdapter) -> String {
     format!(
-        "Shield manages project permissions. Use setup to connect agents, status for a summary, and doctor for repair. For a block or Ask, follow the returned action, such as request_approve for one call, session_grant_show for session grants, or suggestion_list for recurring requests. Only the supported approval flow grants permission; previews and chat cannot approve. Do not bypass refusals or retry a decline. {}",
+        "Shield manages project permissions. Use setup to connect agents, status for a summary, and doctor for repair. For a block or Ask, follow the returned action, such as request_approve for one call, session_grant_show for session grants, or suggestion_list for recurring requests. Only the supported approval flow grants permission; previews and chat cannot approve. Do not bypass refusals or retry a decline. {} {}",
+        crate::proposal_draft::RECURRING_COMMAND_GUIDANCE,
         adapter.guidance().instructions
     )
 }

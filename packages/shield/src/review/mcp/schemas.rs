@@ -1,4 +1,5 @@
 //! Canonical tool inventory and strict wire schemas, independent of operator authority.
+use super::super::changes::{MAX_COMMAND_CHECKS, MAX_REVIEW_IDS};
 use serde_json::{Value, json};
 fn object(properties: Value, required: &[&str]) -> Value {
     let mut schema = json!({"type":"object","required":required,"additionalProperties":false});
@@ -280,10 +281,10 @@ fn pack_updates_schema() -> Value {
 fn policy_propose() -> Definition {
     (
         "policy_propose",
-        "Prepare an inactive proposal from 1-16 changes for atomic policy_apply approval. Modern Tasks-capable calls may return a preparation task: poll tasks/get, then pass only preparation_task_id here to create a fresh review; separate human approval is still required. Use pack_add for guided settings. After uncertain delivery, repeat identical arguments to recover the original handle or proposal. Never retry cancellation automatically.",
+        "Prepare an inactive proposal for human approval. For recurring command permission, extend the existing operation rule when possible and include command_checks with the original, a distinct valid variant, and an Ask or Deny boundary. Use exact arguments for deliberately fixed operations. Modern Tasks-capable calls may return a preparation task: poll tasks/get, then pass only preparation_task_id here. Use pack_add for guided settings. After uncertain delivery repeat identical arguments. Never retry cancellation automatically.",
         || {
             let mut schema = object(
-                json!({"preparation_task_id":id(),"change":change(),"changes":{"type":"array","minItems":1,"maxItems":16,"items":change()},"idempotency_key":id(),"agent_reason":string(),"source_entry_id":id(),"review_ids":{"type":"array","maxItems":16,"items":{"type":"string","minLength":64,"maxLength":64}},"supersedes_proposal_id":id()}),
+                json!({"preparation_task_id":id(),"change":change(),"changes":{"type":"array","minItems":1,"maxItems":16,"items":change()},"idempotency_key":id(),"agent_reason":string(),"source_entry_id":id(),"review_ids":{"type":"array","maxItems":MAX_REVIEW_IDS,"items":{"type":"string","minLength":64,"maxLength":64}},"command_checks":command_checks(),"supersedes_proposal_id":id()}),
                 &[],
             );
             schema["if"] = json!({"required":["preparation_task_id"]});
@@ -293,6 +294,17 @@ fn policy_propose() -> Definition {
             schema
         },
     )
+}
+
+fn command_checks() -> Value {
+    let check = object(
+        json!({
+            "input":variant("argv",json!({"executable":string(),"arguments":strings()}),&["executable","arguments"]),
+            "context":context(),"expected":{"enum":["allow","ask","deny"]}
+        }),
+        &["input", "context", "expected"],
+    );
+    json!({"type":"array","minItems":3,"maxItems":MAX_COMMAND_CHECKS,"items":check})
 }
 
 /// In-session approval of one refused request, or up to eight from one
@@ -321,13 +333,21 @@ fn request_approve() -> Definition {
 }
 
 pub(super) fn proposal_examples() -> Value {
+    let check = |arguments: &[&str], expected| {
+        json!({
+        "input":{"kind":"argv","executable":"acme-check","arguments":arguments,"original_input":{}},
+        "context":{"cwd":"/workspace/acme"},"expected":expected})
+    };
     json!([
         {"change":{"kind":"rule_add","rule":{
-            "id":"allow-reviewed-dev","decision":"allow",
-            "conditions":{"domain":"argv","executable":"npm",
-                "arguments":{"kind":"options","prefix":["run","dev"],"flags":[],"values":[],"operands":false},
-                "cwd":{"exact":{"root":"project"}}}}},
-            "agent_reason":"Example only: review dev, predev and postdev scripts and executed code before offering this project-root command. Script edits will also execute under this permission."},
+            "id":"acme-check-verify","decision":"allow",
+            "conditions":{"domain":"argv","executable":"acme-check",
+                "arguments":{"kind":"options","prefix":["verify"],"flags":["--verbose"],
+                    "values":[{"name":"--format","match":{"one_of":["text","json"]}}],"operands":false},
+                "cwd":{"within":{"root":"project"}}}}},
+            "command_checks":[check(&["verify","--verbose"], "allow"),
+                check(&["verify","--format=json"], "allow"), check(&["verify","--write"], "ask")],
+            "agent_reason":"Verified that both reporting options preserve the operation's effects. Use this project's actual cwd and preview the boundary against its policy."},
         {"change":crate::proposal_draft::web_fetch("http://localhost:3000/health").expect("valid example URL"),
             "agent_reason":"Allow recurring GET/HEAD requests to local servers on any port, without following redirects."},
         {"changes":[
@@ -699,7 +719,7 @@ fn rule_inventory() -> Vec<Definition> {
     vec![
         (
             "rule_add",
-            "Prepare a custom rule addition. Set review: true to request human confirmation.",
+            "Prepare a custom rule addition. For recurring command permission, use policy_propose with command_checks and prefer editing a related rule. Set review: true to request human confirmation.",
             || {
                 object(
                     json!({"rule":rule(),"layer":layer(),"idempotency_key":id(),"agent_reason":string()}),
@@ -889,7 +909,7 @@ fn comparison() -> Value {
 fn suggestions_tool() -> Definition {
     (
         "suggestion_list",
-        "Review recorded Ask requests, recurrence, coverage and next actions. Listing grants no permission.",
+        "Review recorded Ask requests, modeled command families, their variants and related rules. Recheck older evidence against active policy. Listing grants no permission.",
         || {
             object(
                 paging_with(json!({"session_id":id()}), crate::review::page::SUGGESTIONS),
