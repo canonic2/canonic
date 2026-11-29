@@ -46,7 +46,11 @@ jobs:
           PREVIOUS_COMMIT: ${{ github.event.before }}
         run: |
           git fetch --no-tags --depth=1 origin "$PREVIOUS_COMMIT"
-          version=$(python3 .github/scripts/rust_release_version.py "$PACKAGE" "$PREVIOUS_COMMIT")
+          if [[ "$PACKAGE" == lattice ]]; then
+            version=$(python3 .github/scripts/npm_release_version.py "$PREVIOUS_COMMIT")
+          else
+            version=$(python3 .github/scripts/rust_release_version.py "$PACKAGE" "$PREVIOUS_COMMIT")
+          fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   check:
@@ -83,8 +87,11 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version || needs.prepare.outputs.version }}
         run: |
           if [[ "$PACKAGE" == lattice ]]; then
-            npm pkg get name version |
-              jq -e --arg version "$RELEASE_VERSION" '.name == "@canonic2/lattice" and .version == $version'
+            npm pkg get name version private publishConfig |
+              jq -e --arg version "$RELEASE_VERSION" '
+                .name == "@canonic2/lattice" and .version == $version and .private != true
+                and .publishConfig.access == "public"
+                and .publishConfig.registry == "https://registry.npmjs.org/"'
           else
             cargo metadata --locked --format-version 1 --no-deps |
               jq -e --arg name "canonic-$PACKAGE" --arg version "$RELEASE_VERSION" 'any(.packages[]; .name == $name and .version == $version)'

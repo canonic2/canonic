@@ -1,7 +1,7 @@
 # Lattice
 
 Lattice provides native JavaScript primitives for state and Web Component
-bindings, with no runtime dependencies. It is unpublished and used from source.
+bindings, with no runtime dependencies.
 
 Supported runtimes are **Node 24.12+** for pure entry points and tooling, and
 **Chromium 133+** for browser use. Embedded hosts qualify by their Chromium
@@ -22,16 +22,22 @@ to build your own task control.
 
 ## Use the library
 
+Install Lattice from npm:
+
+```sh
+npm install @canonic2/lattice
+```
+
 The [guide](docs/README.md) starts with a working browser example and teaches
 state, selections, components and lists step by step. The
 [API reference](docs/api/README.md) collects signatures, options and public types.
 
-| Entry point | Use it for |
-| --- | --- |
-| `@canonic2/lattice` | Create stores, select values and watch state changes in Node or the browser |
+| Entry point                    | Use it for                                                                          |
+| ------------------------------ | ----------------------------------------------------------------------------------- |
+| `@canonic2/lattice`            | Create stores, select values and watch state changes in Node or the browser         |
 | `@canonic2/lattice/collection` | Manage keyed items, filtered views and aggregate summaries without loading DOM code |
-| `@canonic2/lattice/elements` | Capture and replay inputs when defining or upgrading Web Components |
-| `@canonic2/lattice/testing` | Check declared dependencies of selections in your tests |
+| `@canonic2/lattice/elements`   | Capture and replay inputs when defining or upgrading Web Components                 |
+| `@canonic2/lattice/testing`    | Check declared dependencies of selections in your tests                             |
 
 Source files run unchanged in supported runtimes. There is no production build,
 bundler, transpilation or CommonJS entry point. TypeScript checks JavaScript and
