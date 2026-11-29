@@ -11,7 +11,7 @@ include = ["/src", "/tests", "/examples", "/docs", "/README.md", "/LICENSE", "/C
 
 [features]
 default = []
-gallery = ["dep:clap", "dep:signal-hook"]
+gallery = ["dep:clap"]
 
 [[bin]]
 name = "tui-gallery"
@@ -31,7 +31,7 @@ clap = { version = "4.5", features = ["derive"], optional = true }
 [target.'cfg(unix)'.dependencies]
 # Preserve the original terminal attributes across repeated editor handoffs.
 rustix = { version = "1.1", features = ["termios", "process"] }
-signal-hook = { version = "0.3", optional = true, default-features = false }
+signal-hook = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"

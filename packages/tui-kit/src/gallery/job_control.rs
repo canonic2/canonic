@@ -1,5 +1,7 @@
 //! Owns gallery-only suspension requests, process stops and foreground return.
 
+#[cfg(unix)]
+use crate::job_control::stop_until_foreground as stop;
 use crate::{
     event::{Event, KeyCode, KeyEventKind, KeyModifiers},
     runtime::{InlineSession, TerminalSession},
@@ -87,18 +89,6 @@ pub(super) fn available() -> io::Result<()> {
     ))
 }
 
-#[cfg(unix)]
-fn stop() -> io::Result<()> {
-    use rustix::process::{Signal, getpid, kill_process};
-    loop {
-        // Stop only this host, after its lease has released all terminal modes.
-        kill_process(getpid(), Signal::STOP)?;
-        if rustix::termios::tcgetpgrp(io::stdin())? == rustix::process::getpgrp() {
-            return Ok(());
-        }
-        // Background continuation never reacquires modes or redraws.
-    }
-}
 #[cfg(not(unix))]
 fn stop() -> io::Result<()> {
     available()
