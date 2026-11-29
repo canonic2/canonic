@@ -82,6 +82,33 @@ fn status_reporting_keeps_activity_unchecked_until_history_is_explicitly_inspect
     assert_eq!(report["enforcement"], "degraded");
 }
 
+#[test]
+fn status_reporting_shows_whether_claude_blocks_policy_asks() {
+    let (_root, context) = fixture();
+    install(&context);
+    let mut state = crate::review::project::load(&context).unwrap();
+    let claude = |state: &crate::review::model::State| {
+        let report = crate::review::project::status_from(&context, state);
+        report["coverage"]["installed_integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["agent"] == "claude")
+            .unwrap()["ask_fallback"]
+            .clone()
+    };
+    assert_eq!(
+        claude(&state),
+        Value::Null,
+        "Claude Code prompts by default"
+    );
+    state.settings.ask_fallback.insert(
+        "claude".into(),
+        crate::review::integrations::AskFallback::Block,
+    );
+    assert_eq!(claude(&state), "block");
+}
+
 #[cfg(not(windows))]
 #[test]
 fn status_reporting_inspects_box_hooks_and_detects_foreign_duplicates() {

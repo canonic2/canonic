@@ -141,6 +141,9 @@ pub(crate) struct Request<'a> {
     /// The adapter found no file, process or network effect of its own, so a
     /// host permission request for it is answered allow instead of prompting.
     pub harmless: bool,
+    /// The hook process asked to refuse policy Asks instead of prompting.
+    /// Shared hook dispatch sets it from the environment, never from input.
+    pub block_asks: bool,
 }
 
 /// Adapter-owned settings changes and the metadata needed to undo only additions.
@@ -601,6 +604,7 @@ fn envelope<'a>(host: &'a Value, adapter: &dyn AgentAdapter) -> Option<Request<'
         context_complete: true,
         working_files: None,
         harmless: false,
+        block_asks: false,
     })
 }
 

@@ -335,11 +335,28 @@ fn web_review(
     })
 }
 
-/// Agent-facing Ask feedback when the host cannot open a permission prompt.
-fn asked(root: &Path, adapter: &dyn AgentAdapter, receipt: &Value, operation: &Value) -> Reply {
+/// What an agent whose prompting host blocks policy Asks does next.
+const BLOCKED_ASK: &str = "Policy Asks are blocked for this agent, so no prompt was shown. Continue within policy: submit a revised request, propose a narrow rule with policy_propose for a recurring need, or report what you needed.";
+
+/// The Ask refused rather than presented, when a prompting host blocks Asks.
+fn refused(mut reply: Reply) -> Reply {
+    reply.decision = Decision::Deny;
+    reply
+}
+
+/// Agent-facing Ask feedback when the host does not open a permission prompt.
+/// `action` says what to do next instead.
+fn asked(
+    root: &Path,
+    adapter: &dyn AgentAdapter,
+    receipt: &Value,
+    operation: &Value,
+    action: &str,
+) -> Reply {
     let guidance = &receipt["diagnostics"]["guidance"][0];
     let entry = receipt["history"]["request_id"].as_str();
     let mut value = approval(adapter);
+    value.reason = format!("Shield: approval required. {action}");
     // The same review route is available to native agents on the initial Ask.
     let offer = draft(root, adapter, guidance, operation, None, entry);
     let mut detail = receipt["diagnostics"]["message"].as_str();
@@ -362,10 +379,7 @@ fn asked(root: &Path, adapter: &dyn AgentAdapter, receipt: &Value, operation: &V
         };
         value.reason = format!("Shield: approval required. {detail}{host}");
     } else if detail.is_some() || offer.is_some() {
-        let action = offer.map_or_else(
-            || adapter.spec().approval_action.to_owned(),
-            |offer| format!("{} {offer}", adapter.spec().approval_action),
-        );
+        let action = offer.map_or_else(|| action.to_owned(), |offer| format!("{action} {offer}"));
         let detail = detail.map_or_else(String::new, |detail| format!("{detail} "));
         value.reason = format!("Shield: approval required. {detail}{action}");
     }
@@ -533,14 +547,26 @@ fn response(
         return Some(value);
     }
     if receipt["decision"] == "ask" || receipt["code"] == "approval-required" {
-        if let Some(reply) = web_review(root, adapter, receipt, operation, session) {
+        // A host that prompts refuses the Ask when its Ask fallback blocks,
+        // with the guidance a host that cannot prompt gives.
+        let held =
+            adapter.approval(event) == NativeApproval::Prompt && receipt["ask_fallback"] == "block";
+        if !held && let Some(reply) = web_review(root, adapter, receipt, operation, session) {
             return Some(reply);
         }
         return rewrite(receipt).or_else(|| {
-            Some(if adapter.approval(event) == NativeApproval::Prompt {
+            Some(if held {
+                refused(asked(root, adapter, receipt, operation, BLOCKED_ASK))
+            } else if adapter.approval(event) == NativeApproval::Prompt {
                 approval_prompt(root, adapter, receipt, operation)
             } else {
-                asked(root, adapter, receipt, operation)
+                asked(
+                    root,
+                    adapter,
+                    receipt,
+                    operation,
+                    adapter.spec().approval_action,
+                )
             })
         });
     }

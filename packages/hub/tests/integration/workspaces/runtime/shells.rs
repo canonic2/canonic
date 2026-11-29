@@ -11,7 +11,11 @@ use std::{fs::File, io::Read, sync::mpsc};
 
 #[test]
 fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
-    let runtime = Runtime::new(json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin"}}));
+    // Configured environment, such as Shield's Ask handling, reaches every
+    // agent terminal without the starting client carrying it.
+    let runtime = Runtime::new(
+        json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin","SHIELD_ASK_FALLBACK":"block"}}),
+    );
     let path = agent_terminal_fixture_path(&runtime);
     let make_client = || {
         Client::start_with_env(
@@ -59,6 +63,7 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
                 "test -n \"$TERM\" || exit 93\n",
                 "printf 'program: %s\\n' \"${0##*/}\"\n",
                 "printf 'checkout: %s\\n' \"$PWD\"\n",
+                "printf 'ask fallback: %s\\n' \"${SHIELD_ASK_FALLBACK-unset}\"\n",
                 "printf 'argument: %s\\n' \"$@\"\n",
                 "while IFS= read -r line; do\n",
                 "  if [ \"$line\" = private-delayed ]; then\n",
@@ -125,6 +130,10 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
         )
     ));
     assert!(terminal_output_contains(&page, "argument: --model=fixture"));
+    assert!(
+        terminal_output_contains(&page, "ask fallback: block"),
+        "{page}"
+    );
     assert!(
         !terminal_output_contains(&page, "checkout launcher"),
         "{page}"

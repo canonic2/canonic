@@ -34,6 +34,12 @@ fn integrations(coverage: &Value) -> Vec<String> {
                 name.push_str(" (needs repair)");
             } else if row["ask_fallback"] == "allow" {
                 name.push_str(" (Ask fallback allows requests)");
+            } else if row["ask_fallback"] == "block"
+                && row["agent"]
+                    .as_str()
+                    .is_some_and(crate::configuration::settings::block_only_fallback)
+            {
+                name.push_str(" (policy Asks are blocked)");
             }
             name
         });

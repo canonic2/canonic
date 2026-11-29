@@ -177,6 +177,7 @@ fn a_busy_protection_check_reports_contention_instead_of_invalid_authorization()
                     integration: "codex",
                     event: crate::agents::Event::Before,
                     approval: NativeApproval::Fallback,
+                    block_asks: false,
                     context_complete: true,
                     working_files: None,
                 },

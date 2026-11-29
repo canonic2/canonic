@@ -456,6 +456,20 @@ pub(crate) fn fallback(meta: &Value, settings: &Values, agent: &str) -> Result<A
     Ok(settings.fallback(agent))
 }
 
+/// How `agent`'s native hook handles a valid policy Ask under the policy
+/// files: the Ask fallback above, or, for an agent whose hook prompts and
+/// accepts only `block`, that setting when present and `None` to prompt.
+pub(crate) fn ask_handling(
+    meta: &Value,
+    settings: &Values,
+    agent: &str,
+) -> Result<Option<AskFallback>, Error> {
+    if crate::configuration::settings::block_only_fallback(agent) {
+        return Ok(settings.ask_fallback.get(agent).copied());
+    }
+    fallback(meta, settings, agent).map(Some)
+}
+
 /// The Ask fallback changes a committed setup makes: each covered agent's
 /// confirmed fallback, and Block for agents it stops covering whose files
 /// name another. A confirmed fallback is written even when it is the default,
@@ -1045,7 +1059,7 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
                     "working_files":{"categories":categories,"session_discovery":"request-time","runtime_assets":if categories.contains(&"runtime_assets") {"supported"} else {"unsupported"},"non_temporary_scratch":if categories.contains(&"non_temporary_scratch") {"supported"} else {"unsupported"}},
                     "native_approval":adapter.is_some_and(|a|a.approval(agents::Event::Before)==crate::enforcement::protocol::NativeApproval::Prompt),
                     "permission_request":adapter.is_some_and(|a|a.spec().events.iter().any(|(event,e)|*e==agents::Event::Permission && r.agents[agent].groups.contains_key(*event))),
-                    "ask_fallback":if adapter.is_some_and(|a|a.spec().needs_ask_fallback) { json!(fallback(&meta,&state.settings,agent).unwrap_or_default()) } else { Value::Null }})
+                    "ask_fallback":if adapter.is_some_and(|a|a.spec().needs_ask_fallback) { json!(fallback(&meta,&state.settings,agent).unwrap_or_default()) } else { json!(state.settings.ask_fallback.get(agent).filter(|_|crate::configuration::settings::block_only_fallback(agent))) }})
             }).collect::<Vec<_>>()),
             "diagnostics":diagnostics,"repair_needed":!healthy,"hook_ownership_conflicts":ownership_conflicts,
             "tool_interception":if registered.as_ref().is_some_and(|r|!r.agents.is_empty()) {"native hooks installed; host loading is unverified"} else if !legacy_interceptor.is_null() {"legacy text-read interceptor installed; host loading is unverified"} else if host_integration.is_null() {"not installed"} else if host_integration["agent"] == host_definition::HUB.id {"native hooks defined for Hub to publish; host loading is unverified"} else {"native hooks defined for Box to publish; host loading is unverified"},

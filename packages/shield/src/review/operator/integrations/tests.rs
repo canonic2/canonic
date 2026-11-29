@@ -1575,7 +1575,7 @@ fn fallback_is_preserved_by_agent_repair_and_validated_under_current_activation(
     assert_eq!(checked, PathAccess::default());
     assert!(
         settings
-            .with_fallback("codex", checked, |s| s == AskFallback::Allow)
+            .with_fallback("codex", checked, |s| s == Some(AskFallback::Allow))
             .unwrap()
     );
     // A request checked against access the operator has since changed is stale.
@@ -1735,7 +1735,9 @@ fn interrupted_fallback_revocation_blocks_until_confirmed_repair_finishes() {
     assert!(
         NativeSettings::open(root.path(), &context.project_id)
             .unwrap()
-            .with_fallback("codex", PathAccess::default(), |s| s == AskFallback::Block)
+            .with_fallback("codex", PathAccess::default(), |s| {
+                s == Some(AskFallback::Block)
+            })
             .unwrap()
     );
     let report = status(&context, &crate::review::project::load(&context).unwrap());

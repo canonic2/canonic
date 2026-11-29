@@ -105,6 +105,7 @@ impl AgentAdapter for Copilot {
                 || input.get("shellId").is_none(),
             working_files: None,
             harmless: false,
+            block_asks: false,
         })
     }
     fn working_file_categories(&self) -> &'static [&'static str] {

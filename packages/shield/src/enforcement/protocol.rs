@@ -22,6 +22,9 @@ pub(crate) struct NativeContext<'a> {
     /// Phase derived by the adapter from the validated vendor callback.
     pub event: Event,
     pub approval: NativeApproval,
+    /// The hook process asked a prompting host to refuse policy Asks instead,
+    /// which can only make a decision stricter.
+    pub block_asks: bool,
     pub context_complete: bool,
     pub working_files: Option<&'a crate::location::WorkingFiles>,
 }

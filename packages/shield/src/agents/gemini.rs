@@ -291,6 +291,7 @@ fn normalize<'a>(host: &'a Value, base: Option<&str>, verified: bool) -> Option<
                     .is_some_and(|s| Path::new(s).is_absolute())),
         working_files: None,
         harmless: false,
+        block_asks: false,
     })
 }
 

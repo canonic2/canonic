@@ -243,6 +243,7 @@ fn translate_hook(
     }
     if !request.event.post() {
         request.working_files = Some(adapter.working_files(&host, root));
+        request.block_asks = env_blocks_asks(adapter, env, log);
     }
     handle(root, adapter, &request, log).unwrap_or_else(|| {
         if event.post() {
@@ -251,6 +252,31 @@ fn translate_hook(
             deny("protection-failure")
         }
     })
+}
+
+/// The hook environment variable that makes a prompting host refuse policy
+/// Asks instead, for an agent whose hook accepts only a blocking Ask fallback.
+pub(crate) const ASK_FALLBACK_ENV: &str = "SHIELD_ASK_FALLBACK";
+
+/// Whether the hook process asks to refuse policy Asks. The variable can only
+/// make decisions stricter, so a value other than `block` is ignored, never
+/// read as an allowance.
+fn env_blocks_asks(
+    adapter: &dyn AgentAdapter,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    log: &crate::diagnostics::Log,
+) -> bool {
+    let Some(value) = env(ASK_FALLBACK_ENV) else {
+        return false;
+    };
+    let blocks = value == "block";
+    let applies = crate::configuration::settings::block_only_fallback(adapter.spec().id);
+    if !blocks || !applies {
+        log.event("hook_ask_fallback_ignored", || {
+            json!({"agent":adapter.spec().id,"reason":if applies {"only block is accepted"} else {"agent does not prompt"}})
+        });
+    }
+    blocks && applies
 }
 
 /// An Allow reply with no added context for the agent.
@@ -642,6 +668,7 @@ fn decide(
         integration: adapter.spec().id,
         event: request.event,
         approval: adapter.approval(request.event),
+        block_asks: request.block_asks,
         context_complete: request.context_complete,
         working_files: request.working_files.as_ref(),
     };
