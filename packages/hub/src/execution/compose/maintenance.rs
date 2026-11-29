@@ -141,6 +141,7 @@ struct PauseIntent {
 struct Group {
     plan: Plan,
     command: Command,
+    checkout: PathBuf,
     directory: PathBuf,
     receipt: Receipt,
     probe: Option<crate::execution::process::model::Probe>,
@@ -208,6 +209,7 @@ impl Maintenance {
         Ok(Group {
             plan,
             command: service.command,
+            checkout: source.checkout.path,
             directory,
             receipt,
             probe: service.probe,
@@ -1201,13 +1203,20 @@ fn recover_pause(group: &Group, directory: &Path) -> Result<()> {
 }
 
 pub(crate) fn recover_maintenance(operation: &Maintenance, directory: &Path) -> Result<()> {
-    if directory.join("pause-operation.json").exists() {
-        recover_pause(&operation.group(directory)?, directory)?;
-    }
     let restart = directory.join("restart-operation.json");
+    let path = directory.join(CONTAINER_OPERATION);
+    if !directory.join("pause-operation.json").exists() && !restart.exists() && !path.exists() {
+        return Ok(());
+    }
+    let mut group = operation.group(directory)?;
+    if let std::borrow::Cow::Owned(command) =
+        resources::recovery_command(&group.plan, &group.command, &group.checkout)?
+    {
+        group.command = command;
+    }
+    recover_pause(&group, directory)?;
     if restart.exists() {
         let intent: Restart = storage::decode(&storage::read(&restart)?)?;
-        let group = operation.group(directory)?;
         let (live, _) = resources::inspect(&group.plan, &group.command)?;
         resources::consistent(&group.receipt, &live)?;
         let Some(container) = live.containers.get(&intent.container.id) else {
@@ -1236,12 +1245,10 @@ pub(crate) fn recover_maintenance(operation: &Maintenance, directory: &Path) -> 
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    let path = directory.join(CONTAINER_OPERATION);
     if !path.exists() {
         return Ok(());
     }
     let saved: ContainerOperation = storage::decode(&storage::read(&path)?)?;
-    let group = operation.group(directory)?;
     let remote = match saved {
         ContainerOperation::Guarded(remote) => remote,
         ContainerOperation::Direct(direct) => {

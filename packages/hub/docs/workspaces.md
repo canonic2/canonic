@@ -912,6 +912,11 @@ outside Hub: from inside a Hub execution it refuses, because it would stop its
 own session. A replacement manager retries cleanup of the previous manager's
 generations, and drain waits for that cleanup to settle.
 
+In a terminal, drain reports when it starts waiting, then reports the elapsed
+time and any available blocker count and cleanup error about every five seconds.
+With `--json`, read the final result. The MCP `manager_drain` tool sends
+progress to hosts that supply a progress token.
+
 If cleanup blocks retirement, run `hub manager blocker list` to find the generation
 and `hub operation show GENERATION_ID --json` to inspect the cause. Clear the
 blocker and let Hub retry. Before draining, you can also

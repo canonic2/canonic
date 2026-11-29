@@ -759,19 +759,18 @@ fn choose_checkout_path(cli: &Cli, style: output::Style) -> Result<Option<Cli>, 
 }
 
 /// The JSON envelope of a workspace command that waits up to `wait` for its
-/// operation's outcome and passes each observation to `report`, for MCP tools
-/// that send progress while they wait.
+/// operation's outcome, optionally reporting observations for MCP progress.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn envelope_waiting(
     cli: &Cli,
     wait: &workspaces::Wait<'_>,
-    report: &mut dyn FnMut(&Value),
+    report: Option<&mut dyn FnMut(&Value)>,
 ) -> Value {
     let cli = Cli {
         json: true,
         ..cli.clone()
     };
-    match workspace(&cli, Some(wait), Some(report)) {
+    match workspace(&cli, Some(wait), report) {
         Ok((data, _)) => json!({"version":2,"ok":true,"data":data}),
         Err(error) => failure(&error),
     }
@@ -809,6 +808,7 @@ fn workspace_chosen(
 ) -> Result<(Value, Option<Command>), CommandError> {
     let style = output::Style::detect();
     let live = !cli.json && io::stdout().is_terminal();
+    let has_progress = live || report.is_some();
     let mut progress = output::Progress::new(style);
     let mut print = |value: &Value| {
         if live {
@@ -869,7 +869,7 @@ fn workspace_chosen(
             }
         }
     }
-    let result = workspaces::command_waiting(cli, &mut print, wait)?;
+    let result = workspaces::command_waiting(cli, has_progress.then_some(&mut print), wait)?;
     if let Command::Workspace {
         command: WorkspaceCommand::Create { shell, command, .. },
     } = &cli.command

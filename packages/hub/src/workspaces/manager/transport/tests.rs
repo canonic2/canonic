@@ -555,44 +555,47 @@ fn profile() -> (assert_fs::TempDir, std::path::PathBuf) {
     (temp, root)
 }
 
-/// Answers status, then either removes the endpoint or refuses controls while
-/// exiting. A drain also sees one draining identity before endpoint removal.
-fn depart_after_status(root: &Path, draining: bool, drain: bool) -> JoinHandle<()> {
-    use canonic_process_kit::frame::{DEFAULT_LIMIT, read_json, write_json};
-    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
-
-    fn receive(listener: &UnixListener) -> (UnixStream, Control) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "expected a control request");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => panic!("accept control: {error}"),
+fn receive_control(listener: &std::os::unix::net::UnixListener) -> (UnixStream, Control) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "expected a control request");
+                std::thread::sleep(Duration::from_millis(5));
             }
-        };
-        // On macOS an accepted socket inherits the listener's O_NONBLOCK, so a
-        // read before the client writes would fail instead of waiting.
-        stream.set_nonblocking(false).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let request = read_json(&mut stream, DEFAULT_LIMIT).unwrap();
-        (stream, request)
-    }
+            Err(error) => panic!("accept control: {error}"),
+        }
+    };
+    // On macOS an accepted socket inherits the listener's O_NONBLOCK.
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
+    let request = canonic_process_kit::frame::read_json(
+        &mut stream,
+        canonic_process_kit::frame::DEFAULT_LIMIT,
+    )
+    .unwrap();
+    (stream, request)
+}
 
+fn control_listener(root: &Path) -> (std::path::PathBuf, std::os::unix::net::UnixListener) {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
     storage::prepare(root).unwrap();
     let socket = root.join("control.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
+    (socket, listener)
+}
+
+/// Answers status, then either removes the endpoint or refuses controls while
+/// exiting. A drain also sees one draining identity before endpoint removal.
+fn depart_after_status(root: &Path, draining: bool, drain: bool) -> JoinHandle<()> {
+    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    let (socket, listener) = control_listener(root);
     std::thread::spawn(move || {
-        let (mut stream, request) = receive(&listener);
+        let (mut stream, request) = receive_control(&listener);
         assert_eq!(request.action, "details");
         let mut reply = Reply {
             control_version: 1,
@@ -617,7 +620,7 @@ fn depart_after_status(root: &Path, draining: bool, drain: bool) -> JoinHandle<(
                 &["retire_if_empty"]
             };
             for action in actions {
-                let (mut stream, request) = receive(&listener);
+                let (mut stream, request) = receive_control(&listener);
                 assert_eq!(request.action, *action);
                 reply.request_id = request.request_id;
                 reply.accepted = Some(false);
@@ -630,6 +633,130 @@ fn depart_after_status(root: &Path, draining: bool, drain: bool) -> JoinHandle<(
     })
 }
 
+fn upon_drain_blocker_probe(
+    root: &Path,
+    probe: impl FnOnce(UnixStream, Reply) + Send + 'static,
+) -> JoinHandle<()> {
+    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    let (_, listener) = control_listener(root);
+    let manager = id().unwrap();
+    std::thread::spawn(move || {
+        loop {
+            let (mut stream, request) = receive_control(&listener);
+            let mut reply = Reply {
+                control_version: 1,
+                manager_id: manager.clone(),
+                request_id: request.request_id,
+                accepted: Some(true),
+                code: None,
+                data: Value::Null,
+            };
+            if request.action == "blocker_page" {
+                probe(stream, reply);
+                return;
+            }
+            write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+            reply.accepted = None;
+            reply.data = match request.action.as_str() {
+                "details" => json!({"manager_id":manager}),
+                "drain" => json!({"draining":true}),
+                "identity" => json!({"manager_id":manager,"lifecycle":"draining"}),
+                other => panic!("unexpected drain control {other}"),
+            };
+            write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+        }
+    })
+}
+
+#[test]
+fn drain_cancellation_ends_a_stalled_blocker_probe_within_the_wait_budget() {
+    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    use std::{
+        io::Read,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    let (_temp, root) = profile();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let from_probe = Arc::clone(&cancelled);
+    let manager = upon_drain_blocker_probe(&root, move |mut stream, reply| {
+        write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+        from_probe.store(true, Ordering::Release);
+        // Hold the reply open until drain drops the connection.
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    });
+    let wait = crate::workspaces::Wait {
+        limit: Duration::from_secs(2),
+        stopped: &|| cancelled.load(Ordering::Acquire),
+    };
+    let started = Instant::now();
+    let result = crate::workspaces::client::controls::drain(&root, None, Some(&wait));
+    let elapsed = started.elapsed();
+    manager.join().unwrap();
+    assert_eq!(result.unwrap_err().code, "cancelled");
+    assert!(
+        elapsed < wait.limit + Duration::from_millis(750),
+        "{elapsed:?}"
+    );
+}
+
+#[test]
+fn drain_progress_ignores_the_successor_that_answers_the_blocker_probe() {
+    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    let (_temp, root) = profile();
+    let manager = upon_drain_blocker_probe(&root, |mut stream, mut reply| {
+        reply.manager_id = id().unwrap();
+        write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+        reply.accepted = None;
+        reply.data = json!({"items_total":1,"items":[{"cleanup_errors":["successor_error"]}]});
+        write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+    });
+    let wait = crate::workspaces::Wait {
+        limit: Duration::from_secs(12),
+        stopped: &|| false,
+    };
+    let mut observations = Vec::new();
+    let result = crate::workspaces::client::controls::drain(
+        &root,
+        Some(&mut |value| observations.push(value.clone())),
+        Some(&wait),
+    );
+    manager.join().unwrap();
+    assert_eq!(result.unwrap()["drained"], true);
+    assert_eq!(observations, [json!({"manager_drain":"waiting"})]);
+}
+
+#[test]
+fn drain_progress_reports_the_observed_blocker_count_and_cleanup_error() {
+    use canonic_process_kit::frame::{DEFAULT_LIMIT, write_json};
+    let (_temp, root) = profile();
+    let socket = root.join("control.sock");
+    let manager = upon_drain_blocker_probe(&root, move |mut stream, mut reply| {
+        write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+        reply.accepted = None;
+        reply.data =
+            json!({"items_total":3,"items":[{}, {"cleanup_errors":["compose_engine_changed"]}]});
+        write_json(&mut stream, &reply, DEFAULT_LIMIT).unwrap();
+        fs::remove_file(socket).unwrap();
+    });
+    let wait = crate::workspaces::Wait {
+        limit: Duration::from_secs(12),
+        stopped: &|| false,
+    };
+    let mut observations = Vec::new();
+    let result = crate::workspaces::client::controls::drain(
+        &root,
+        Some(&mut |value| observations.push(value.clone())),
+        Some(&wait),
+    );
+    manager.join().unwrap();
+    assert_eq!(result.unwrap()["drained"], true);
+    let cleanup = &observations[1];
+    assert_eq!(cleanup["manager_drain"], "cleanup");
+    assert_eq!(cleanup["blockers_total"], 3);
+    assert_eq!(cleanup["cleanup_error"], "compose_engine_changed");
+}
+
 #[test]
 fn stop_and_drain_tolerate_an_exit_between_status_and_the_control_request() {
     use crate::workspaces::client::controls;
@@ -640,7 +767,7 @@ fn stop_and_drain_tolerate_an_exit_between_status_and_the_control_request() {
             let root = temp.path().join("profile");
             let manager = depart_after_status(&root, draining, drain);
             let result = if drain {
-                controls::drain(&root)
+                controls::drain(&root, None, None)
             } else {
                 controls::shutdown(&root)
             };
@@ -662,7 +789,10 @@ fn stop_and_drain_never_retire_a_successor_after_a_stale_manager_refusal() {
     let manager = FakeManager::start(&root, json!({"manager_id":departed}), |_, _| {
         panic!("controls must not send ordinary requests")
     });
-    for result in [controls::shutdown(&root), controls::drain(&root)] {
+    for result in [
+        controls::shutdown(&root),
+        controls::drain(&root, None, None),
+    ] {
         assert_eq!(result.unwrap()["running"], false);
         assert_eq!(
             running(&manager.runtime).unwrap().unwrap().manager_id,
@@ -763,22 +893,34 @@ fn a_busy_older_manager_keeps_its_work_until_the_user_drains_it() {
         "refusals and status never retire a busy manager"
     );
 
-    // Its work settles once the drain closes admission.
-    let runtime = older.runtime.clone();
-    let settling = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while running(&runtime).unwrap().is_some() {
-            assert!(
-                Instant::now() < deadline,
-                "the drain never closed admission"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(work);
-    });
-    let drained = controls::drain(&root).unwrap();
-    settling.join().unwrap();
+    // Keep the manager alive until the drain reports an in-progress cleanup.
+    let mut work = Some(work);
+    let mut observations = Vec::new();
+    let wait = crate::workspaces::Wait {
+        limit: Duration::from_secs(12),
+        stopped: &|| false,
+    };
+    let drained = controls::drain(
+        &root,
+        Some(&mut |value| {
+            if value["manager_drain"] == "cleanup" {
+                assert!(running(&older.runtime).unwrap().is_none());
+                drop(work.take());
+            }
+            observations.push(value.clone());
+        }),
+        Some(&wait),
+    )
+    .unwrap();
     assert_eq!(drained["drained"], true);
+    assert_eq!(observations.first().unwrap()["manager_drain"], "waiting");
+    assert_eq!(observations.last().unwrap()["manager_drain"], "cleanup");
+    assert!(
+        observations.last().unwrap()["elapsed_seconds"]
+            .as_u64()
+            .unwrap()
+            >= 5
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while older.runtime.leased().unwrap() {
         assert!(
@@ -995,7 +1137,9 @@ fn a_legacy_manager_is_refused_without_sending_requests_or_reporting_it_stopped(
     };
     refused(crate::workspaces::client::controls::manager_status(&root));
     refused(crate::workspaces::client::controls::shutdown(&root));
-    refused(crate::workspaces::client::controls::drain(&root));
+    refused(crate::workspaces::client::controls::drain(
+        &root, None, None,
+    ));
     refused(request(&root, Action::List { removed: false }, false));
     refused(request(
         &root,

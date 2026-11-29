@@ -43,6 +43,7 @@ use std::{io::BufReader, path::PathBuf, process::ExitCode, sync::Arc, time::Dura
 const READS: usize = 0;
 const CHANGES: usize = 1;
 const EXECUTIONS: usize = 2;
+const DRAIN: usize = 3;
 /// Reserve room for the reply when a caller supplies a bounded control.
 const WAIT_MARGIN: Duration = Duration::from_secs(10);
 
@@ -166,6 +167,7 @@ pub(crate) fn options(
             Lane::new("reads", 4, 16),
             Lane::new("changes", 4, 16),
             Lane::new("executions", 4, 8),
+            Lane::new("drain", 1, 4),
         ],
         budget_start: BudgetStart::Never,
         release_key_while_waiting: true,
@@ -882,6 +884,7 @@ impl Handler for Server {
 fn admission(name: &str, arguments: &Value) -> Admission {
     let get = Arguments(arguments);
     let (lane, keyed) = match name {
+        "manager_drain" => (DRAIN, false),
         "operation_show" if get.integer("wait_ms").is_some_and(|ms| ms > 0) => (EXECUTIONS, false),
         "process_run"
         | "process_exec"
@@ -928,6 +931,26 @@ fn unknown(name: &str) -> Value {
 }
 
 fn command_result(cli: &Cli, context: &Context) -> Value {
+    #[cfg(unix)]
+    if matches!(
+        cli.command,
+        crate::interface::cli::Command::Manager {
+            command: crate::interface::cli::ManagerCommand::Drain,
+        }
+    ) {
+        let mut phases = executions::Phases::default();
+        let wait = crate::workspaces::Wait {
+            limit: context.remaining(),
+            stopped: &|| context.check().is_err(),
+        };
+        let mut report = |value: &Value| {
+            if let Some(message) = crate::interface::output::drain_progress(value) {
+                phases.emit(&message, executions::report(context));
+            }
+        };
+        let has_progress = context.progress_reporter().is_some();
+        return crate::envelope_waiting(cli, &wait, has_progress.then_some(&mut report));
+    }
     if let crate::interface::cli::Command::Plugin {
         command:
             command @ (crate::features::plugins::api::Command::Workflow { .. }

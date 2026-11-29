@@ -14,6 +14,71 @@ fn web_running(status: &Value) -> bool {
 }
 
 #[test]
+fn manager_drain_reports_mcp_progress_before_owned_work_finishes() {
+    let runtime = Runtime::new(json!({"version":2,"services":{"web":{
+        "kind":"process",
+        "command":["/bin/sh","-c","trap 'while [ ! -e release ]; do /bin/sleep 0.05; done; exit 0' TERM; touch ready; while :; do /bin/sleep 0.05; done"],
+        "ready":{"exec":{"command":["/bin/test","-f","ready"]}}
+    }}}));
+    let checkout = &runtime.manager.checkout;
+    let release = super::native::Release(checkout.join("release"));
+    let mut client = Client::start(&runtime.manager.root, checkout, json!({}));
+    let started = client.call(
+        "process_run",
+        json!({"targets":["web"],"detach":true,"wait_ms":8000}),
+    );
+    assert_eq!(started["data"]["ready"], true, "{started}");
+    client.send(
+        &json!({"jsonrpc":"2.0","id":90,"method":"tools/call","params":{
+            "name":"manager_drain",
+            "arguments":{},
+            "_meta":{"progressToken":"drain-token"}
+        }}),
+    );
+    let progress = client.recv();
+    assert_eq!(progress["method"], "notifications/progress", "{progress}");
+    assert_eq!(progress["params"]["progressToken"], "drain-token");
+    assert!(
+        progress["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("draining")
+    );
+    drop(release);
+    let drained = client.result(90);
+    assert_eq!(drained["data"]["drained"], true, "{drained}");
+    assert!(client.close().success());
+}
+
+#[test]
+fn manager_drain_can_stop_all_mcp_execution_workers_while_they_are_busy() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let checkout = &runtime.manager.checkout;
+    let mut client = Client::start(&runtime.manager.root, checkout, json!({}));
+    let markers: Vec<_> = (0..4).map(|index| format!("exec-{index}-ready")).collect();
+    for marker in &markers {
+        client.request(
+            "process_exec",
+            json!({"command":["/bin/sh","-c","touch \"$1\"; exec /bin/sleep 120","sh",marker]}),
+        );
+    }
+    runtime.wait(|_| markers.iter().all(|marker| checkout.join(marker).exists()));
+
+    let drain = client.request("manager_drain", json!({}));
+    loop {
+        let reply = client.recv();
+        if reply["id"] == drain {
+            assert_eq!(
+                reply["result"]["structuredContent"]["data"]["drained"], true,
+                "{reply}"
+            );
+            break;
+        }
+    }
+    assert!(client.close().success());
+}
+
+#[test]
 fn service_phase_conflict_links_to_the_registered_blocking_generation() {
     let runtime = Runtime::new(json!({"version":2,"services":{"web":{
         "kind":"process","command":["/bin/sleep","300"],

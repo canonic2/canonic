@@ -1005,6 +1005,30 @@ fn progress_reports_each_copy_once_as_it_starts() {
 }
 
 #[test]
+fn drain_progress_renders_optional_blocker_details() {
+    let mut progress = Progress::new(Style::plain(false));
+    let mut cleanup = json!({"manager_drain":"cleanup","elapsed_seconds":5});
+    assert_eq!(
+        progress.update(&cleanup),
+        ["Manager still draining after 5s"]
+    );
+
+    cleanup["blockers_total"] = json!(1);
+    cleanup["cleanup_error"] = json!("compose_engine_changed");
+    assert_eq!(
+        progress.update(&cleanup),
+        ["Manager still draining after 5s (1 blocker). Cleanup reports compose_engine_changed"]
+    );
+
+    cleanup["blockers_total"] = json!(2);
+    cleanup["cleanup_error"] = json!("compose_timeout\n");
+    assert_eq!(
+        progress.update(&cleanup),
+        ["Manager still draining after 5s (2 blockers). Cleanup reports compose_timeout\\n"]
+    );
+}
+
+#[test]
 fn operation_show_reports_compose_cleanup_and_retry_activity() {
     let command = Command::Operation {
         command: crate::interface::cli::OperationCommand::Show {

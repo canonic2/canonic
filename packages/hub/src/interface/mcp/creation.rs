@@ -38,11 +38,11 @@ pub(super) fn call(cli: &Cli, context: &Context, margin: Duration) -> Value {
             limit: reply_window(context.control(), margin),
             stopped: &stopped,
         },
-        &mut |result| {
+        Some(&mut |result| {
             if let Some(message) = copy_message(result) {
                 phases.emit(&message, report(context));
             }
-        },
+        }),
     )
 }
 
