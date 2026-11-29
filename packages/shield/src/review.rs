@@ -338,25 +338,18 @@ pub(crate) fn map_digest(candidates: &BTreeMap<String, Value>) -> String {
 }
 
 /// Compare captured sources and retain the next plan for publication. Prefix
-/// changes use those same plans, including an already validated base when supplied.
+/// changes use that plan and the already validated base.
 pub(in crate::review) fn compare_prepared(
     before: &BTreeMap<String, Value>,
     after: &BTreeMap<String, Value>,
-    prepared_base: Option<&configuration::Evaluator>,
+    base: &configuration::Evaluator,
 ) -> Result<(Value, configuration::Evaluator), Error> {
     changes::historical::validate(&before["project"], &after["project"])?;
     let before = snapshots(before)?;
     let after = snapshots(after)?;
     let mut comparison = json!(configuration::compare_policy(&before, &after)?);
-    let owned_base;
-    let base_plan = if let Some(plan) = prepared_base {
-        plan
-    } else {
-        owned_base = configuration::Evaluator::new(before)?;
-        &owned_base
-    };
     let next_plan = configuration::Evaluator::new(after)?;
-    changes::compare_prefixes(base_plan, &next_plan, &mut comparison);
+    changes::compare_prefixes(base, &next_plan, &mut comparison);
     Ok((comparison, next_plan))
 }
 
@@ -516,25 +509,17 @@ pub(crate) fn inspect(context: &Context) -> Result<Value, Error> {
     let (state, evaluator) =
         Store::open(Path::new(&context.project_root))?.read_current_evaluated()?;
     state.check(context)?;
-    inspect_prepared(context, &state, &evaluator)
+    inspect_prepared(&state, &evaluator)
 }
 
 pub(in crate::review) fn inspect_prepared(
-    context: &Context,
     state: &model::State,
     evaluator: &configuration::Evaluator,
 ) -> Result<Value, Error> {
     if evaluator.revision() != state.policy_revision {
         return Err(Error::StaleSnapshot);
     }
-    inspect_metadata(context, state, evaluator.effective())
-}
-
-fn inspect_metadata(
-    _context: &Context,
-    state: &model::State,
-    effective: &configuration::Effective,
-) -> Result<Value, Error> {
+    let effective = evaluator.effective();
     // The caller bound the displayed source fields to the matching canonical
     // lock/revision; omitted source fields need not have been hydrated.
     // Rendering records never reconstructs a Snapshot or prepares matchers.

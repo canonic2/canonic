@@ -158,7 +158,8 @@ pub(super) fn change_review(
     candidate: &Value,
     meta: &Value,
 ) -> Result<Value, Error> {
-    prepare_review(context, before, candidate, meta, None).map(|(view, _)| view)
+    let base = configuration::Evaluator::new(review::snapshots(&before.candidates)?)?;
+    prepare_review(context, before, candidate, meta, &base).map(|(view, _)| view)
 }
 
 pub(super) fn prepare_review(
@@ -166,9 +167,9 @@ pub(super) fn prepare_review(
     before: &State,
     candidate: &Value,
     meta: &Value,
-    base: Option<&configuration::Evaluator>,
+    base: &configuration::Evaluator,
 ) -> Result<(Value, configuration::Evaluator), Error> {
-    if base.is_some_and(|plan| plan.revision() != before.policy_revision) {
+    if base.revision() != before.policy_revision {
         return Err(Error::StaleSnapshot);
     }
     let mut candidates = BTreeMap::new();

@@ -260,11 +260,10 @@ pub(crate) fn asked_explanation(root: &Path, session: &str, tool_use_id: &str) -
     let mut decision = None;
     recent(root, |event| {
         if event["kind"] == "decision"
-            && event["details"]["host_decision"] == "ask"
             && event["provenance"]["session_id"] == session
             && event["provenance"]["tool_use_id"] == tool_use_id
         {
-            decision = Some(event.clone());
+            decision = (event["details"]["host_decision"] == "ask").then(|| event.clone());
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())

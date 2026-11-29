@@ -624,15 +624,22 @@ impl Store {
         &self,
     ) -> Result<(State, crate::configuration::Evaluator), Error> {
         let state = self.read_following_files()?;
-        let evaluator = match Self::cached_evaluator(&state) {
+        let evaluator = Self::evaluator_for(&state)?;
+        Self::validate_evaluated(&state, &evaluator)?;
+        Ok((state, evaluator))
+    }
+
+    /// The cached plan for this state's sources, or one compiled from them.
+    pub(in crate::review) fn evaluator_for(
+        state: &State,
+    ) -> Result<crate::configuration::Evaluator, Error> {
+        Ok(match Self::cached_evaluator(state) {
             Some(evaluator) => evaluator,
             None => crate::configuration::Evaluator::new_for_revision(
                 super::snapshots(&state.candidates)?,
                 &state.policy_revision,
             )?,
-        };
-        Self::validate_evaluated(&state, &evaluator)?;
-        Ok((state, evaluator))
+        })
     }
 
     /// Reuse immutable content only after the caller verified current source.

@@ -325,7 +325,7 @@ fn edit_conditions(existing: &Value, tty: &mut Terminal) -> Result<Value, Error>
 pub(super) fn policy(context: &Context, json_mode: bool) -> Result<Value, Error> {
     let mut tty = Terminal::required(json_mode)?;
     let (before, base) = crate::review::project::load_prepared(context)?;
-    let value = review::project::policy_prepared(context, &before, &base)?;
+    let value = review::project::policy_prepared(&before, &base)?;
     let mut shown = value.clone();
     shown["operation"] = json!("inspect policy");
     tty.display(&shown)?;
@@ -439,7 +439,7 @@ fn review_live_change(context: &Context, tty: &mut Terminal) -> Result<Value, Er
         &before,
         &proposal.candidate,
         &proposal.candidate_metadata,
-        Some(&base),
+        &base,
     )?;
     state::terminal_mcp_details(
         &mut change["changes"],

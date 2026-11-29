@@ -1,8 +1,11 @@
 //! One-time native-run requests and grants; minimum authority is independent of history.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+use super::approvals::result;
+use super::approvals::{hash, operator_event, replay_operator};
 use super::clock::now_ms as now;
 use super::{Context, Error, model::State, storage::Store};
 use crate::{
-    policy::{self, Decision, Request},
+    policy::{Decision, Request},
     runtime::EvaluatedRequest,
 };
 use serde::{Deserialize, Serialize};
@@ -59,9 +62,6 @@ struct Grant {
     binding: String,
 }
 
-fn hash(value: &Value) -> String {
-    policy::fingerprint(value.to_string().as_bytes())
-}
 impl RunRequest {
     pub(super) fn list_view(&self) -> Value {
         json!({"request_id":self.request_id,"status":self.status,"request":self.request,"created_at_ms":self.created_at_ms,"provenance":self.provenance,"policy":self.policy,"grant_expires_at_ms":self.grant.as_ref().map(|grant|grant.expires_at_ms)})
@@ -202,23 +202,17 @@ pub(super) fn validate(state: &State) -> Result<(), Error> {
         } else if matches!(row.status.as_str(), "approved" | "consumed") {
             return Err(Error::Invalid("run grant is missing"));
         }
-        for (status, kind) in [
-            ("consumed", "run_grant_consumed"),
-            ("revoked", "run_grant_revoked"),
-        ] {
-            let terminal = state.authorization_events.iter().any(|event| {
-                event["kind"] == kind
-                    && event["links"]["request_id"] == row.request_id
-                    && event["details"]["request_binding"] == row.binding
-                    && (status != "consumed"
-                        || row.grant.as_ref().is_some_and(|grant| {
-                            event["links"]["approval_id"] == grant.approval_id
-                                && event["details"]["grant_binding"] == grant.binding
-                        }))
-            });
-            if (row.status == status) != terminal {
-                return Err(Error::Invalid("run grant terminal evidence differs"));
-            }
+        if !super::approvals::terminal_evidence_matches(
+            state,
+            ["run_grant_consumed", "run_grant_revoked"],
+            &row.status,
+            &row.request_id,
+            &row.binding,
+            row.grant
+                .as_ref()
+                .map(|grant| (grant.approval_id.as_str(), grant.binding.as_str())),
+        ) {
+            return Err(Error::Invalid("run grant terminal evidence differs"));
         }
         if row.status == "pending" && row.grant.is_some() {
             return Err(Error::Invalid("pending grant is invalid"));
@@ -332,17 +326,6 @@ pub(crate) fn gate<T>(
             }
         },
     )
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn result(
-    code: &str,
-    allowed: bool,
-    request: Option<&str>,
-    status: &str,
-    approval: Option<&str>,
-) -> Value {
-    json!({"code":code,"allowed":allowed,"approval":{"request_id":request,"status":status,"approval_id":approval}})
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -490,30 +473,13 @@ fn capture(
             None,
         ));
     }
-    if state.run_requests.len() >= MAX_REQUESTS {
-        // A pending request holds no authority, and repeating its command
-        // stores it again, so a full store replaces the oldest unanswered one:
-        // this session's own first. Another session's goes only when this one
-        // has none, since a session that ended without notice leaves its open.
-        let rows = &state.run_requests;
-        let Some(oldest) = rows
-            .iter()
-            .position(|r| {
-                r.status == "pending"
-                    && r.origin.agent == origin.agent
-                    && r.origin.session_id == origin.session_id
-            })
-            .or_else(|| rows.iter().position(|r| r.status == "pending"))
-        else {
-            return Err(Error::Capacity {
-                kind: super::CapacityKind::RunRequests,
-                pending: 0,
-                retained: state.run_requests.len(),
-                limit: MAX_REQUESTS,
-            });
-        };
-        state.run_requests.remove(oldest);
-    }
+    super::approvals::make_room(
+        &mut state.run_requests,
+        MAX_REQUESTS,
+        super::CapacityKind::RunRequests,
+        |r| r.status == "pending",
+        |r| r.origin.agent == origin.agent && r.origin.session_id == origin.session_id,
+    )?;
     let mut row = RunRequest {
         request_id: state.id("run-request"),
         created_at_ms: time,
@@ -546,7 +512,7 @@ fn capture(
 
 /// Explicit denial-only entry point; MCP cannot use it to issue a grant.
 pub(super) fn deny(context: &Context, id: &str, confirmed: bool) -> Result<Value, Error> {
-    if let Some(value) = receipts::operator(
+    if let Some(value) = replay_operator(
         context,
         id,
         super::authorization_receipts::Decision::Deny,
@@ -607,7 +573,7 @@ fn authorize_with_clock(
     if !(1..=3600).contains(&ttl) || reason.is_some_and(|r| r.len() > 4096) {
         return Err(Error::Invalid("invalid grant lifetime or reason"));
     }
-    if let Some(value) = receipts::operator(
+    if let Some(value) = replay_operator(
         context,
         id,
         if revoke {
@@ -820,23 +786,4 @@ fn revoke_request(
     );
     state.record(event);
     Ok(json!({"request_id":id,"status":"revoked"}))
-}
-fn operator_event(
-    state: &mut State,
-    context: &Context,
-    kind: &str,
-    id: &str,
-    approval: Option<&str>,
-    reason: Option<&str>,
-    details: Value,
-) -> Value {
-    let mut event = state.event(
-        kind,
-        context,
-        json!({"request_id":id,"approval_id":approval}),
-        json!({"operator_reason":reason}),
-        details,
-    );
-    event["operator"] = json!({"operator_id":null,"display_name":null,"mechanism":if context.surface == "cli" {"operator-cli"} else {"host-elicitation"}});
-    event
 }

@@ -98,7 +98,7 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
     }
 
     value["checks"] = json!(checks);
-    state::inspection_location(context, &current, &mut value);
+    state::inspection_location(context, &mut value);
     state::describe(&mut value, true);
     Ok(value)
 }

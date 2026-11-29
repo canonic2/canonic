@@ -5028,7 +5028,7 @@ fn published_docker_and_baseline_packs_scope_reads_to_the_container() {
     let registry = std::path::PathBuf::from(
         std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
     );
-    assert_docker_read_fixture(&registry, &registry, "0.21.1");
+    assert_docker_read_fixture((&registry, "0.21.1"), (&registry, "0.2.0"));
 }
 
 #[test]
@@ -5037,7 +5037,7 @@ fn baseline_interface_address_candidate_preserves_container_reads() {
     let public = std::path::PathBuf::from(
         std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
     );
-    assert_docker_read_fixture(&public, &public.join(".."), "0.21.2");
+    assert_docker_read_fixture((&public.join(".."), "0.21.2"), (&public, "0.2.0"));
 }
 
 #[test]
@@ -5046,34 +5046,44 @@ fn baseline_ipv6_candidate_preserves_container_reads() {
     let public = std::path::PathBuf::from(
         std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
     );
-    assert_docker_read_fixture(&public, &public.join(".."), "0.21.3");
+    assert_docker_read_fixture((&public.join(".."), "0.21.3"), (&public, "0.2.0"));
+}
+
+#[test]
+#[ignore = "requires the registry checkout containing the exact Docker 0.2.1 candidate"]
+fn docker_0_2_1_candidate_preserves_checked_reads_and_trusted_exec() {
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    assert_docker_read_fixture((&public, "0.21.2"), (&public.join(".."), "0.2.1"));
 }
 
 fn assert_docker_read_fixture(
-    public: &std::path::Path,
-    baseline_root: &std::path::Path,
-    version: &str,
+    (baseline_root, baseline_version): (&std::path::Path, &str),
+    (docker_root, docker_version): (&std::path::Path, &str),
 ) {
     use crate::{configuration::Candidate, policy::Scope};
     let packs = [
-        baseline_root.join(format!("packs/canonic/baseline/{version}/pack.yml")),
-        public.join("packs/canonic/docker/0.2.0/pack.yml"),
+        baseline_root.join(format!(
+            "packs/canonic/baseline/{baseline_version}/pack.yml"
+        )),
+        docker_root.join(format!("packs/canonic/docker/{docker_version}/pack.yml")),
     ]
     .map(|path| std::fs::read_to_string(path).unwrap());
     let project = assert_fs::TempDir::new().unwrap();
     let project_path = project.path().canonicalize().unwrap();
     let cwd = project_path.to_str().unwrap();
-    let evaluator_for_contexts = |variables: &str| {
+    let evaluator_for_contexts = |packs: &[String], variables: &str| {
         let candidate = Candidate::from_yaml(&format!(
             "schema_version: 1
 packs:
   - id: canonic/baseline
-    version: {version}
+    version: {baseline_version}
     profile: recommended
     path: baseline.yml
     registry_identity: main
   - id: canonic/docker
-    version: 0.2.0
+    version: {docker_version}
     profile: recommended
     path: docker.yml
     registry_identity: main
@@ -5082,12 +5092,47 @@ packs:
         .unwrap();
         Evaluator::new(vec![(
             Scope::Project,
-            candidate.capture(&packs, None).unwrap(),
+            candidate.capture(packs, None).unwrap(),
         )])
         .unwrap()
     };
-    let evaluator = evaluator_for_contexts("    variables:\n      docker_contexts: [acme]\n");
-    assert_docker_cat_reads(&evaluator_for_contexts(""), &evaluator, cwd);
+    let contexts = "    variables:\n      docker_contexts: [acme]\n";
+    let trusted_contexts = format!("{contexts}      docker_trusted_exec_contexts: [acme]\n");
+    let evaluator = evaluator_for_contexts(&packs, contexts);
+    assert_docker_cat_reads(&evaluator_for_contexts(&packs, ""), &evaluator, cwd);
+    let trusted = evaluator_for_contexts(&packs, &trusted_contexts);
+    // Change the artifact digest without changing its rules or declared version.
+    let mut unreviewed_packs = packs.clone();
+    unreviewed_packs[1].push('\n');
+    let unreviewed = evaluator_for_contexts(&unreviewed_packs, &trusted_contexts);
+    let source = "docker --context acme exec app acme-inspect";
+    for (policy, expected) in [
+        (&evaluator, "ask"),
+        (&trusted, "allow"),
+        (&unreviewed, "ask"),
+    ] {
+        let result = analyze(source, Dialect::Posix, cwd, cwd, policy).unwrap();
+        assert_eq!(result["decision"], expected, "{result}");
+        assert_eq!(
+            shell_operation(&result, "acme-inspect")["evaluation_model"] == "trusted-docker-exec",
+            expected == "allow",
+            "{result}"
+        );
+    }
+    assert_docker_grep_reads(
+        &evaluator,
+        &unreviewed,
+        cwd,
+        &format!("{baseline_version} / {docker_version}"),
+    );
+}
+
+fn assert_docker_grep_reads(
+    reviewed: &Evaluator,
+    unreviewed: &Evaluator,
+    cwd: &str,
+    versions: &str,
+) {
     let cases = [
         (
             "docker --context=acme container exec app /usr/bin/grep -e CapEff /proc/1/status",
@@ -5113,10 +5158,12 @@ packs:
         ("grep CapEff /proc/1/status", "deny"),
     ]
     .map(|(source, decision)| (source, decision, Some("read-grep")));
-    assert_container_rule_decisions(&evaluator, cwd, &format!("{version} / 0.2.0"), &cases);
+    assert_container_rule_decisions(reviewed, cwd, versions, &cases);
 
     let source = "docker --context acme exec app grep -E 'CapEff|CapBnd|NoNewPrivs' /proc/1/status";
-    let result = analyze(source, Dialect::Posix, cwd, cwd, &evaluator).unwrap();
+    let result = analyze(source, Dialect::Posix, cwd, cwd, unreviewed).unwrap();
+    assert_eq!(result["decision"], "deny", "{result}");
+    let result = analyze(source, Dialect::Posix, cwd, cwd, reviewed).unwrap();
     assert_eq!(result["decision"], "allow", "{source}");
     let grep = shell_operation(&result, "grep");
     assert_eq!(grep["decision"], "allow", "{grep}");

@@ -121,13 +121,7 @@ fn validate_with_views(
     let evaluator = if let Some(capture) = &prepared {
         capture.evaluator()?
     } else {
-        owned = match crate::review::storage::Store::cached_evaluator(&before) {
-            Some(evaluator) => evaluator,
-            None => crate::configuration::Evaluator::new_for_revision(
-                crate::review::snapshots(&before.candidates)?,
-                &before.policy_revision,
-            )?,
-        };
+        owned = crate::review::storage::Store::evaluator_for(&before)?;
         &owned
     };
     if evaluator.revision() != before.policy_revision {
@@ -249,11 +243,7 @@ fn present_captured_arguments(
     canonical: &Value,
     summary: &str,
 ) -> Value {
-    let mut value = if adapter.readable_arguments() {
-        adapter.apply_arguments(canonical, summary)
-    } else {
-        adapter.apply_arguments(canonical, "")
-    };
+    let mut value = adapter.apply_arguments(canonical, summary);
     // Full installed inventories can duplicate dozens of unchanged packs.
     // Leave room for review metadata while retaining every material change.
     if !crate::json::fits(&value, super::INLINE_POLICY_BYTES - 3 * 1024)

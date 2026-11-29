@@ -1,7 +1,7 @@
 //! Exact protected-file access review shared by terminal and MCP adapters.
 //! The choice is the `protection` key of the policy files.
 use crate::review::{
-    Checkpoint, Context, Error, path_access::PathAccess, project, settings, storage::Store,
+    Checkpoint, Context, Error, path_access::PathAccess, settings, storage::Store,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -14,15 +14,6 @@ pub(in crate::review) struct Prepared {
 }
 
 impl Prepared {
-    pub(in crate::review) fn new(context: &Context, after: PathAccess) -> Result<Self, Error> {
-        let state = project::checkpoint(context)?;
-        Ok(Self::from_current(
-            context,
-            settings::path_access(&state.settings),
-            after,
-        ))
-    }
-
     /// A review from the access in effect when it was read.
     pub(in crate::review) fn from_current(
         context: &Context,

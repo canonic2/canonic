@@ -1,5 +1,5 @@
 //! Exact checked-run claim digests and terminal capture; replay never owns a handoff.
-use super::{Context, Error, EvaluatedRequest, Origin, State, Value, hash, json};
+use super::{Error, EvaluatedRequest, Origin, State, Value, hash, json};
 use crate::review::authorization_receipts as terminal;
 
 fn claim<'a>(
@@ -75,26 +75,4 @@ pub(super) fn replay(
     state
         .terminal_receipts
         .replay_consumer(claim(id, identity.project_id(), origin, &binding), time)
-}
-
-pub(super) fn operator(
-    context: &Context,
-    id: &str,
-    decision: terminal::Decision,
-    ttl_seconds: Option<u64>,
-    reason: Option<&str>,
-    at: u64,
-) -> Result<Option<Value>, Error> {
-    let state = crate::review::project::checkpoint(context)?;
-    state.check_operations()?;
-    state
-        .terminal_receipts
-        .replay_operator(terminal::OperatorReplay {
-            context,
-            id,
-            decision,
-            ttl_seconds,
-            reason,
-            at,
-        })
 }

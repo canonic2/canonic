@@ -2,6 +2,7 @@
 //! approvable refusal, the person accepts Shield's MCP form for it, and the
 //! identical retry consumes the one-time grant. Minimum authority is
 //! independent of history.
+use super::approvals::hash;
 use super::clock::now_ms as now;
 use super::{Context, Error, model::State, storage::Store};
 use serde::{Deserialize, Serialize};
@@ -107,10 +108,6 @@ pub(crate) enum Outcome {
     /// says whether the same session holds other pending requests it could
     /// group with this one.
     Pending(String, bool),
-}
-
-fn hash(value: &Value) -> String {
-    crate::policy::fingerprint(value.to_string().as_bytes())
 }
 
 impl HookRequest {
@@ -343,27 +340,51 @@ pub(super) fn deny(context: &Context, id: &str, confirmed: bool) -> Result<Value
         return Ok(value);
     }
     Store::open(Path::new(&context.project_root))?.update_authorization(context, |state| {
-        if let Some(value) = replay(state)? { return Ok(value); }
-        let index = state.hook_requests.iter().position(|row| row.request_id == id).ok_or(Error::Missing)?;
+        if let Some(value) = replay(state)? {
+            return Ok(value);
+        }
+        let index = state
+            .hook_requests
+            .iter()
+            .position(|row| row.request_id == id)
+            .ok_or(Error::Missing)?;
         let row = &state.hook_requests[index];
         if unenrolled_owner(context, &row.agent) {
             return Err(Error::AgentNotConnected);
         }
-        if context.surface != "cli" && (context.surface != "mcp" || !agent_matches(context, row)
-            || context.session_id.as_ref().is_some_and(|session| *session != row.session_id)) {
+        if context.surface != "cli"
+            && (context.surface != "mcp"
+                || !agent_matches(context, row)
+                || context
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|session| *session != row.session_id))
+        {
             return Err(Error::Missing);
         }
-        if !confirmed { return Err(Error::ApprovalRequired); }
-        if row.status == "revoked" { return Ok(json!({"request_id":id,"status":"revoked"})); }
-        if row.status == "consumed" { return Err(Error::Invalid("request was consumed; execution cannot be revoked")); }
+        if !confirmed {
+            return Err(Error::ApprovalRequired);
+        }
+        if row.status == "revoked" {
+            return Ok(json!({"request_id":id,"status":"revoked"}));
+        }
+        if row.status == "consumed" {
+            return Err(Error::Invalid(
+                "request was consumed; execution cannot be revoked",
+            ));
+        }
         let binding = row.binding.clone();
-        let approval = row.grant.as_ref().map(|g|g.approval_id.clone());
+        let approval = row.grant.as_ref().map(|g| g.approval_id.clone());
         receipts::revoke(state, index, now()?)?;
         state.hook_requests.remove(index);
-        let mut event = state.event("hook_grant_revoked", context,
-            json!({"request_id":id,"approval_id":approval}),json!({}),json!({"request_binding":binding}));
-        event["operator"] = json!({"operator_id":null,"display_name":null,
-            "mechanism":if context.surface == "cli" { "operator-cli" } else { "host-elicitation" }});
+        let mut event = state.event(
+            "hook_grant_revoked",
+            context,
+            json!({"request_id":id,"approval_id":approval}),
+            json!({}),
+            json!({"request_binding":binding}),
+        );
+        event["operator"] = super::approvals::operator_identity(context);
         state.record(event);
         Ok(json!({"request_id":id,"status":"revoked"}))
     })

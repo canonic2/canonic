@@ -416,7 +416,7 @@ pub(super) fn list(context: &Context) -> Result<Value, Error> {
 
 /// Full retained artifact for configuration consumers, before display previews.
 pub(super) fn installed(context: &Context, reference: &str) -> Result<Value, Error> {
-    let current = state::captured(context)?;
+    let current = state::checkpoint(context)?;
     installed_in(&current, reference)
 }
 
@@ -435,7 +435,7 @@ fn installed_in(current: &crate::review::model::State, reference: &str) -> Resul
 }
 
 pub(super) fn show(context: &Context, reference: &str) -> Result<Value, Error> {
-    let current = state::captured(context)?;
+    let current = state::checkpoint(context)?;
     let mut value = installed_in(&current, reference)?;
     let pack = value["pack"].clone();
     value["pack_updates"] =

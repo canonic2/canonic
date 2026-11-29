@@ -92,8 +92,7 @@ pub(super) fn write_reviewed(
     tty: &mut Terminal,
     base: &configuration::Evaluator,
 ) -> Result<Value, Error> {
-    let (mut view, plan) =
-        publication::prepare_review(context, before, &candidate, &meta, Some(base))?;
+    let (mut view, plan) = publication::prepare_review(context, before, &candidate, &meta, base)?;
     terminal_mcp_details(
         &mut view["changes"],
         &before.candidates["project"],

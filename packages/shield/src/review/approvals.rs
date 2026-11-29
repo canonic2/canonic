@@ -36,6 +36,129 @@ pub(super) fn mcp_origin(provenance: &Value, agent: Option<&str>, session: Optio
         && provenance["session_id"] == json!(session)
 }
 
+/// Digest of a request, grant or resource binding.
+pub(super) fn hash(value: &Value) -> String {
+    crate::policy::fingerprint(value.to_string().as_bytes())
+}
+
+/// The outcome a read or run consumer receives.
+pub(super) fn result(
+    code: &str,
+    allowed: bool,
+    request: Option<&str>,
+    status: &str,
+    approval: Option<&str>,
+) -> Value {
+    json!({"code":code,"allowed":allowed,"approval":{"request_id":request,"status":status,"approval_id":approval}})
+}
+
+pub(super) fn operator_identity(context: &Context) -> Value {
+    json!({"operator_id":null,"display_name":null,"mechanism":if context.surface == "cli" {"operator-cli"} else {"host-elicitation"}})
+}
+
+/// An authorization event for an operator's read or run decision.
+pub(super) fn operator_event(
+    state: &mut super::model::State,
+    context: &Context,
+    kind: &str,
+    id: &str,
+    approval: Option<&str>,
+    reason: Option<&str>,
+    details: Value,
+) -> Value {
+    let mut event = state.event(
+        kind,
+        context,
+        json!({"request_id":id,"approval_id":approval}),
+        json!({"operator_reason":reason}),
+        details,
+    );
+    event["operator"] = operator_identity(context);
+    event
+}
+
+/// The retained answer for a repeated operator decision, if there is one.
+pub(super) fn replay_operator(
+    context: &Context,
+    id: &str,
+    decision: super::authorization_receipts::Decision,
+    ttl_seconds: Option<u64>,
+    reason: Option<&str>,
+    at: u64,
+) -> Result<Option<Value>, Error> {
+    let state = super::project::checkpoint(context)?;
+    state.check_operations()?;
+    state
+        .terminal_receipts
+        .replay_operator(super::authorization_receipts::OperatorReplay {
+            context,
+            id,
+            decision,
+            ttl_seconds,
+            reason,
+            at,
+        })
+}
+
+/// A pending request holds no authority, and repeating its call stores it
+/// again, so a full store replaces the oldest unanswered one: this session's
+/// own first. Another session's goes only when this one has none, since a
+/// session that ended without notice leaves its open.
+pub(super) fn make_room<T>(
+    rows: &mut Vec<T>,
+    limit: usize,
+    kind: super::CapacityKind,
+    pending: impl Fn(&T) -> bool,
+    own: impl Fn(&T) -> bool,
+) -> Result<(), Error> {
+    if rows.len() < limit {
+        return Ok(());
+    }
+    let Some(oldest) = rows
+        .iter()
+        .position(|row| pending(row) && own(row))
+        .or_else(|| rows.iter().position(&pending))
+    else {
+        return Err(Error::Capacity {
+            kind,
+            pending: 0,
+            retained: rows.len(),
+            limit,
+        });
+    };
+    rows.remove(oldest);
+    Ok(())
+}
+
+/// A request is consumed or revoked exactly when the matching event is
+/// retained. `kinds` names the consumed and revoked events; a consumed one
+/// also binds `grant`'s approval ID and binding.
+pub(super) fn terminal_evidence_matches(
+    state: &super::model::State,
+    kinds: [&str; 2],
+    status: &str,
+    id: &str,
+    binding: &str,
+    grant: Option<(&str, &str)>,
+) -> bool {
+    ["consumed", "revoked"]
+        .into_iter()
+        .zip(kinds)
+        .all(|(terminal, kind)| {
+            let retained = state.authorization_events.iter().any(|event| {
+                event["kind"] == kind
+                    && event["links"]["request_id"] == id
+                    && event["details"]["request_binding"] == binding
+                    && (terminal != "consumed"
+                        || grant.is_some_and(|(approval, grant_binding)| {
+                            event["links"]["approval_id"] == approval
+                                && event["details"]["grant_binding"] == grant_binding
+                        }))
+            });
+            (status == terminal) == retained
+        })
+}
+
 /// The policy decision a request was captured under, for operator review only:
 /// the decision, the resolver's reason code and up to three decisive rules.
 /// It holds no request operands and is not part of any grant binding.

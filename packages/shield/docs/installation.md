@@ -2,6 +2,30 @@
 
 Put the `shield` CLI on your `PATH`, then set up a project.
 
+## Install from the terminal
+
+When a binary release is available, run the installer for your host.
+
+On macOS or Linux:
+
+```sh
+curl -fsSL https://canonic.sh/shield/install.sh | sh
+```
+
+In Windows PowerShell:
+
+```powershell
+irm -UseBasicParsing https://canonic.sh/shield/install.ps1 | iex
+```
+
+The installer selects an archive for your platform and architecture, checks
+its SHA-256, then runs the extracted `shield --version` before replacing the
+installed command. On macOS and Linux, add `~/.local/bin` to your `PATH` if
+needed. If you switch from a source build to the one-line installer, move the
+existing executable out of that directory first.
+On Windows, the installer adds Shield to your user `PATH`. Open a new terminal
+and run `shield --version`.
+
 ## Portable archives
 
 Check the [Shield download page](https://canonic.sh/shield/#install) for
@@ -65,7 +89,8 @@ host-specific approval behavior, see [Supported agents](introduction.md#supporte
 
 1. Close the agent sessions that use this installation. For a source install,
    build and install the desired revision with the same command and prefix.
-   For a portable build, replace the executable at its installed path.
+   Run the same one-line installer to update an installation it manages. For a
+   manually extracted portable build, replace the executable at its installed path.
 2. Check `shield --version`. In each enrolled project, run `shield status` and
    `shield doctor`. If either reports a changed executable or registration,
    review `shield setup` to refresh the saved integration. For a managed

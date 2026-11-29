@@ -1712,7 +1712,7 @@ fn inspection_tool(
             let data = approvals::inspect(context, text(args, "request_id")?)?;
             views::Views::page(context, name, args, data, "requests")
         }
-        "history_list" | "history_show" => history_tool(context, views, name, args),
+        "history_list" | "history_show" => history_tool(context, name, args),
         "suggestion_list" => {
             fields(args, &["session_id", "cursor", "limit"])?;
             suggestions::list_page(context, args)
@@ -1747,12 +1747,7 @@ fn rules_tool(context: &Context, views: &mut views::Views, args: &Value) -> Resu
     views::Views::page(context, "rule_list", args, data, "rules")
 }
 
-fn history_tool(
-    context: &Context,
-    views: &mut views::Views,
-    name: &str,
-    args: &Value,
-) -> Result<Value, Error> {
+fn history_tool(context: &Context, name: &str, args: &Value) -> Result<Value, Error> {
     if name == "history_show" {
         fields(args, &["project", "entry_id", "section", "cursor", "limit"])?;
         required(args, "entry_id")?;
@@ -1777,7 +1772,6 @@ fn history_tool(
         ],
     )?;
     selector(args, "entry_id")?;
-    let _ = views;
     Ok(history_selection(
         context,
         args,
@@ -1837,14 +1831,9 @@ fn discovery(context: &Context, name: &str, args: &Value) -> Result<Value, Error
     if name == "pack_info" {
         return pack_info::inspect(context, args);
     }
-    match name {
-        "pack_search" => {
-            fields(args, &["query", "cursor", "limit"])?;
-            let data = packs::search(context, required(args, "query")?)?;
-            views::Views::page(context, name, args, data, "packs")
-        }
-        _ => Err(Error::Invalid("unknown discovery command")),
-    }
+    fields(args, &["query", "cursor", "limit"])?;
+    let data = packs::search(context, required(args, "query")?)?;
+    views::Views::page(context, name, args, data, "packs")
 }
 fn propose(
     context: &Context,

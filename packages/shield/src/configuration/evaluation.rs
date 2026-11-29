@@ -116,17 +116,12 @@ impl CandidateEvaluation {
         if !default_run_read && effects.docker_context().is_none() {
             return DockerRuntime::Unreviewed;
         }
-        self.evaluation.docker_runtime(
-            default_run_read,
-            |source| {
-                self.effective
-                    .has_pack_artifact(source, &policy::docker::CHECKED_RUNTIME_ARTIFACTS)
-            },
-            |source| {
-                self.effective
-                    .has_pack_artifact(source, &[policy::docker::TRUSTED_EXEC_ARTIFACT])
-            },
-        )
+        self.evaluation.docker_runtime(default_run_read, |source| {
+            self.effective
+                .pack_artifacts()
+                .find(|(id, _, _)| *id == source)
+                .and_then(|(_, _, digest)| policy::docker::reviewed_artifact(digest))
+        })
     }
 
     pub(crate) fn stock_fetch_review(&self) -> bool {

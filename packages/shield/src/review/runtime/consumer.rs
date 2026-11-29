@@ -122,10 +122,6 @@ pub struct SnapshotIdentity {
     policy_revision: String,
     candidate_digest: String,
     registry_revision: String,
-    #[serde(skip)]
-    binding: String,
-    #[serde(skip)]
-    compiled_digest: String,
 }
 impl SnapshotIdentity {
     /// Enrolled project identity, retained across candidate changes.
@@ -646,13 +642,11 @@ pub(in crate::review) fn load(
             project_root: state.project_root.clone(),
             activation_id: revision.clone(),
             previous_activation_id: None,
-            policy_revision: revision.clone(),
+            policy_revision: revision,
             // The files' key leaves out settings, so a settings change edits
             // a policy file but leaves pending approvals valid.
             candidate_digest: policy.digest,
             registry_revision: registry_guard.revision.clone(),
-            binding: revision.clone(),
-            compiled_digest: revision,
         },
         evaluator: Arc::new(policy.evaluator),
     })

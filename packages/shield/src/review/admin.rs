@@ -299,20 +299,7 @@ fn target_setup_recovery(context: &Context, receipt: &mut Value) {
 }
 
 pub(super) fn supports(name: &str) -> bool {
-    matches!(
-        name,
-        "protection_set"
-            | "enable"
-            | "disable"
-            | "registry_add"
-            | "registry_trust"
-            | "registry_remove"
-            | "registry_default"
-            | "history_configure"
-            | "policy_reject"
-            | "mcp_setup"
-            | super::setup::TOOL
-    )
+    super::mcp::admin_route(name).is_some()
 }
 
 /// Capture everything shown to the human before obtaining host approval.
@@ -484,14 +471,15 @@ fn protection(
     if agent_settings_read.is_none() && agent_settings_change.is_none() {
         return Err(Error::Invalid("choose at least one protected file setting"));
     }
-    let mut access = super::settings::path_access(&project::checkpoint(context)?.settings);
+    let before = super::settings::path_access(&project::checkpoint(context)?.settings);
+    let mut access = before;
     if let Some(value) = agent_settings_read {
         access.agent_settings_read = value;
     }
     if let Some(value) = agent_settings_change {
         access.agent_settings_change = value;
     }
-    let plan = protection::Prepared::new(context, access)?;
+    let plan = protection::Prepared::from_current(context, before, access);
     let review = plan.review();
     Ok((Operation::Protection(plan), review))
 }

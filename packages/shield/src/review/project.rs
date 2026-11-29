@@ -51,12 +51,6 @@ pub(super) fn authorization(context: &Context) -> Result<State, Error> {
     Ok(state)
 }
 
-pub(super) fn captured(context: &Context) -> Result<State, Error> {
-    let state = Store::open(Path::new(&context.project_root))?.read_following_files()?;
-    state.check(context)?;
-    Ok(state)
-}
-
 /// Immutable record inspection retains source references. Consumers resolve
 /// only selected fields against their canonical lock, without preparing policy.
 pub(super) fn captured_inspection(context: &Context) -> Result<State, Error> {
@@ -208,7 +202,7 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
     } else {
         "shield policy review".into()
     });
-    inspection_location(context, state, &mut value);
+    inspection_location(context, &mut value);
     value
 }
 
@@ -234,7 +228,7 @@ fn history_metadata(context: &Context, state: &State) -> Value {
 
 /// The folder being inspected, as discovered now. Checkpoints record no
 /// location, so a moved, renamed or copied project needs no follow-up.
-pub(super) fn inspection_location(context: &Context, _state: &State, value: &mut Value) {
+pub(super) fn inspection_location(context: &Context, value: &mut Value) {
     value["project_root"] = json!(context.project_root);
     value["configuration"] = configuration_selection(Path::new(&context.project_root));
 }
@@ -291,11 +285,10 @@ pub(super) fn agent_setup_route(coverage: &Value) -> String {
 }
 
 pub(super) fn policy_prepared(
-    context: &Context,
     state: &State,
     evaluator: &crate::configuration::Evaluator,
 ) -> Result<Value, Error> {
-    let mut value = review::inspect_prepared(context, state, evaluator)?;
+    let mut value = review::inspect_prepared(state, evaluator)?;
     value["pending_configuration"] = json!(
         state
             .proposals

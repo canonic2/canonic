@@ -34,7 +34,6 @@ pub(in crate::review) fn capture(
     identities: (&str, &str),
     metadata: &Value,
     comparison: &Value,
-    reviewed_files: bool,
 ) -> Result<Option<Value>, Error> {
     let _span = crate::diagnostics::trace::span("proposal.capture_presentation");
     let changes =
@@ -52,7 +51,7 @@ pub(in crate::review) fn capture(
         after_metadata: crate::json::fingerprint(metadata)
             .map_err(|_| Error::Invalid("presentation metadata digest"))?,
         revision: base.policy_revision.clone(),
-        summary: crate::review::mcp::captured_summary(candidate, reviewed_files, &args),
+        summary: crate::review::mcp::captured_summary(candidate, false, &args),
         changes: args["changes"].take(),
         review: args["review"].take(),
     };

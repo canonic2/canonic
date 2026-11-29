@@ -52,6 +52,7 @@ def smoke(binary, version, project):
 def native_package(target, architecture, version, commit, work, archive):
     windows = target.endswith("-msvc")
     name = "shield.exe" if windows else "shield"
+    archive_root = "" if windows else archive.name.removesuffix(".tar.gz")
     target_directory = work / "target"
     run("rustup", "target", "add", target, timeout=300)
     run("cargo", "fetch", "--locked", "--target", target, timeout=600)
@@ -103,16 +104,15 @@ def native_package(target, architecture, version, commit, work, archive):
                 info.uname = info.gname = ""
                 return info
 
-            stream.add(stage, arcname=archive.name.removesuffix(".tar.gz"), filter=public_entry)
+            stream.add(stage, arcname=archive_root, filter=public_entry)
     unpack(archive, extracted, zip_archive=windows)
-    # The verifier unpacks ordinary files with restricted permissions.
-    executable = extracted / name if windows else extracted / archive.name.removesuffix(".tar.gz") / name
-    if not windows:
-        executable.chmod(0o755)
     project = work / "project"
     project.mkdir()
-    smoke(executable, version, project)
-    archive.with_name(archive.name + ".sha256").write_text(f"{digest(archive)}  {archive.name}\n", encoding="ascii")
+    smoke(extracted / archive_root / name, version, project)
+    checksum = digest(archive)
+    archive.with_name(archive.name + ".sha256").write_text(
+        f"{checksum}  {archive.name}\n", encoding="ascii", newline="\n")
+    return checksum
 
 
 def ci_build(version, target, out):
@@ -123,10 +123,8 @@ def ci_build(version, target, out):
     architecture = "arm64" if target.startswith("aarch64") else "x64"
     expected_system = "Linux" if target.endswith("-linux-gnu") else (
         "Darwin" if target.endswith("-darwin") else "Windows")
-    actual_architecture = {"aarch64": "arm64", "arm64": "arm64", "amd64": "x64", "x86_64": "x64"}.get(
-        platform.machine().lower())
-    if (platform.system(), actual_architecture) != (expected_system, architecture):
-        raise RuntimeError(f"Shield release target {target} requires a native runner")
+    if platform.system() != expected_system or f"host: {target}" not in output("rustc", "-vV").splitlines():
+        raise RuntimeError(f"Shield release target {target} requires a native runner and Rust toolchain")
     if out.exists():
         raise RuntimeError(f"Output already exists: {out}")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -140,9 +138,10 @@ def ci_build(version, target, out):
                 run(sys.executable, "-B", str(LINUX), "setup", stage, architecture)
             run(sys.executable, "-B", str(LINUX), "release", "shield", architecture,
                 "--source", str(ROOT), "--output", str(artifacts), "--cache", str(Path.home() / ".cache/shield-release"))
+            checksum = digest(archive)
         else:
-            native_package(target, architecture, version, commit, work, archive)
-        candidate = dict(version=version, target=target, commit=commit, archive=archive.name, sha256=digest(archive))
+            checksum = native_package(target, architecture, version, commit, work, archive)
+        candidate = dict(version=version, target=target, commit=commit, archive=archive.name, sha256=checksum)
         (artifacts / "candidate.json").write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
         artifacts.rename(out)
 

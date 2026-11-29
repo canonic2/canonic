@@ -1,189 +1,71 @@
+<img src="docs/assets/product-icon.png" width="56" height="56" alt="">
+
 # Shield
 
-Project permissions for coding agents.
+Set project permissions for coding agents. Shield checks supported tool
+requests against rules kept with your project and explains each **Allow**,
+**Ask**, or **Deny** decision.
 
-Shield checks the commands, file reads and web requests that Claude Code and
-Codex submit against rules you keep with your project. Each request gets
-**Allow**, **Ask** or **Deny**, with the rules that decided it. Agents can
-propose new rules, but nothing changes until you review and confirm it.
+[Install Shield](docs/installation.md) · [Set up your first project](docs/getting-started.md) · [Browse the guides](docs/README.md)
 
-## Highlights
+## Quickstart
 
-- **Ready on first run.** `shield setup` installs a signed baseline pack and
-  connects your agents. You don't have to write any policy to start.
-- **Reusable permission packs.** Install packs for the tools you use and pick a
-  Loose, Recommended or Strict profile for each one.
-- **Precise rules.** Match an exact command, individual arguments and options,
-  paths, the working directory or web addresses, in YAML or JSON. Allowing
-  `acme-check verify` does not allow `acme-check verify --write`.
-- **You confirm every change.** Policy, pack and integration changes show a
-  review and need confirmation in your terminal or agent host. `--json` output
-  cannot authorize a change.
-- **Agents can help.** Agents use Shield's MCP tools to inspect policy, read the
-  bundled guides and draft rules for commands they were asked about. A connected
-  agent can initialize a fresh project through an in-session setup review.
-- **History.** See every recorded request, its decision and the rules behind it.
-- **One binary.** A Rust CLI that keeps its policy in your project's `.shield/`
-  folder.
+<a id="installation"></a>
 
-## Installation
+### Install
 
-Check the [Shield download page](https://canonic.sh/shield/#install) for portable
-archives. To build from source, install [Rust](https://rustup.rs/). The checkout
-pins the toolchain version.
+On macOS or GNU/Linux, install Rust through rustup and run these commands
+from the Canonic source checkout.
 
 ```sh
-git clone https://github.com/canonic2/canonic.git
-cd canonic/packages/shield
+cd packages/shield
 cargo xtask install
 ```
 
-This installs `shield` into `~/.local/bin`; add that folder to your `PATH`, or
-pass `--prefix /path/to/prefix` to install somewhere else.
+Make sure `~/.local/bin` is on your `PATH` and run `shield --version`.
+See [Install and update Shield](docs/installation.md) for Windows,
+portable archives when available, and other install locations.
 
-See [Install and update Shield](docs/installation.md) for Windows source builds,
-GNU/Linux portability, updates, and removal.
+<a id="quick-start"></a>
 
-## Quick start
+### Set up a project
 
-In your project's folder:
+In the project you want to protect, run `shield setup` and review the
+proposed policy and agent integration before applying. Run `shield status`
+to check the project policy and connected agent. Follow
+[Your first Shield project](docs/getting-started.md) to load the integration
+and verify a real request in Shield's history.
 
-```sh
-shield setup
-```
+## Work with project permissions
 
-Review the Recommended baseline and the agent or publisher Shield detected.
-Use `--agent` to choose explicitly. Run the same command again to check or
-repair setup. Follow the publication or reload action in the result.
+<a id="highlights"></a>
 
-Check the installation, then look at what the agent submits as you work:
+- <a id="writing-a-rule"></a>[Write a project rule](docs/policy-rules.md) to match a command, file, or URL
+  and the context in which it is used.
+- <a id="permission-packs"></a>[Find and manage permission packs](docs/local-registry.md) to reuse rules
+  for the tools your project uses.
+- <a id="agents"></a>[Connect a supported coding agent](docs/introduction.md#supported-agents) and
+  check how its host handles approvals and enforcement.
+- [Review policy and request history](docs/project-review.md) to understand
+  an unexpected decision.
 
-```sh
-shield status
-shield doctor
-shield history list
-shield history show ENTRY
-```
+<a id="what-shield-does-not-do"></a>
 
-Replace `ENTRY` with an ID from `shield history list`.
-
-[Your first project](docs/getting-started.md) walks through each step.
-
-Pause or resume Shield for this project with `shield disable` and `shield enable`.
-Both require confirmation. Policy and agent setup stay in place; while disabled,
-native hooks retain protected-file and operator-command guards and leave other
-decisions to the agent's own permissions and sandbox.
-The MCP tools `disable` and `enable` offer the same controls with
-a human confirmation form. See [pausing Shield](docs/project-review.md#pause-or-resume-shield).
-
-## Writing a rule
-
-Run `shield rule add` for a guided form, or write the rule in YAML. This rule
-allows `acme-check verify` anywhere inside the project:
-
-```yaml
-schema_version: 1
-kind: custom
-capabilities: [structured-rules-v1, argument-rules-v1, location-v1]
-rules:
-  - id: verify-project
-    decision: allow
-    conditions:
-      domain: argv
-      executable: acme-check
-      arguments: {kind: exact, values: [verify]}
-      cwd: {within: {root: project}}
-```
-
-In an initialized project, merge the rule and capabilities into the file selected
-by `.shield/config.yml`. For a new shared file, save the document above as
-`.shield/rules.yml` and set `rules: rules.yml` in the existing configuration.
-The next request follows the saved file; `shield status` reports an error if the
-edit made the files invalid. See [policy files and settings](docs/policy-files.md).
-`acme-check` is a fictional executable; substitute your own reviewed command.
-
-When nothing decides a request, the result is Ask. See [writing rules](docs/policy-rules.md)
-and the [rule reference](docs/rule-reference.md).
-
-## Permission packs
-
-```sh
-shield pack search node
-shield pack add node --profile strict
-shield pack update
-shield pack remove node
-```
-
-Packs come from Shield's built-in `main` registry, whose signing key is pinned
-in the binary, or from local folders and signed HTTPS sources that you register.
-Installing a pack adds rules only; it does not install the tool the pack
-describes. See [permission packs](docs/local-registry.md).
-For inline GitHub API queries, the [GraphQL guide](docs/local-registry.md#github-graphql-reads)
-explains compatible versions, repository scope and pagination.
-
-## Agents
-
-```sh
-shield setup --agent claude
-shield setup --agent codex
-shield setup --agent gemini
-shield setup --agent agy
-shield mcp setup --remove --agent codex
-shield mcp setup --dry-run
-shield setup --agent hub
-shield setup --agent box
-```
-
-Setup installs hooks, the MCP server and permission settings together, and it
-leaves your other hooks, servers and settings alone. Claude Code shows its own
-approval prompt for Ask. A new Codex setup lets Ask requests proceed by default;
-the review shows this setting, and Deny still blocks. In a Hub project,
-`--agent hub` writes the shared `.hub/mcp/shield.yml` and the private
-`.hub/local/mcp/shield.yml` that pins this binary instead, and `hub setup`
-publishes Shield to each developer's agents. In a Box project, `--agent box`
-writes the same two files under `.box/`, and `box config sync` publishes them.
-See [supported agents](docs/introduction.md#supported-agents),
-[connecting Claude and Codex](docs/claude-project.md),
-[connecting Gemini and Antigravity](docs/google-agents.md),
-[connecting Copilot CLI](docs/copilot-cli.md),
-[connecting OpenCode V1](docs/opencode.md), and
-[setting up through Hub or Box](docs/claude-project.md#set-up-through-hub-or-box).
-
-## What Shield does not do
-
-- It checks requests as they are submitted. It cannot see everything a running
-  command does, and it does not replace your agent's sandbox.
-- A host that skips, disables or times out a hook bypasses Shield. `status`
-  reports installed integrations, not live interception.
-- Agent integration depends on the host and platform. GNU/Linux uses the shared
-  Unix hooks; consult [Development](docs/development.md) for platform coverage
-  and the supported native integration paths.
+Shield checks the requests its integrations receive. Keep the agent's
+sandbox active and check [how the host handles Ask](docs/policy-decisions.md#what-happens-after-ask).
+After setup, verify hook activity with a recorded request.
 
 ## Documentation
 
-- [Release notes](CHANGELOG.md)
-- [What is Shield?](docs/introduction.md)
-- [Your first project](docs/getting-started.md)
-- [Policy decisions](docs/policy-decisions.md)
-- [Policy files and settings](docs/policy-files.md)
-- [Policy, approvals and history](docs/project-review.md)
-- [Troubleshooting](docs/troubleshooting.md)
-- [All guides](docs/README.md)
-
-You can also open the guides from an agent through Shield's MCP tools, which
-search the guides built into the binary.
+Use the [guide index](docs/README.md) for workflows and reference, or go
+straight to [troubleshooting](docs/troubleshooting.md). Agents can read
+the bundled guides through Shield's MCP tools. See [release notes](CHANGELOG.md)
+for version changes.
 
 ## Development
 
-From `packages/shield`:
-
-```sh
-cargo build --release --locked
-cargo nextest run --locked
-```
-
-[Developing Shield](docs/development.md) covers the source layout, each check
-and debug builds.
+[Developing Shield](docs/development.md) covers the source layout, local
+builds, and verification.
 
 ## License
 

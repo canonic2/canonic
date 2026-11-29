@@ -1,7 +1,9 @@
 # Shield changelog
 
-## Unreleased
+## 0.64.0
 
+- Recognize Docker pack 0.2.1 for checked container reads and trusted Docker
+  exec. The pack offers opt-in Codex host access for Docker version queries.
 - Show the closed `except_options` grammars in policy confirmations. Packs can
   use `risk-token-exceptions-v1` to exempt a verified whole-command match from
   a risk-token restriction.

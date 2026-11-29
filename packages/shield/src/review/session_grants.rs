@@ -12,7 +12,7 @@ pub(crate) use tests::fixture as native_fixture;
 #[cfg(test)]
 pub(crate) use tests::fixture_for_agent as native_fixture_for_agent;
 
-use super::{Context, Error, model::State, storage::Store};
+use super::{Context, Error, approvals::hash, model::State, storage::Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -89,10 +89,6 @@ struct Grant {
     mechanism: String,
     binding: String,
     revoked: Option<u64>,
-}
-
-fn hash(value: &Value) -> String {
-    crate::policy::fingerprint(value.to_string().as_bytes())
 }
 
 fn store(context: &Context) -> Result<Store, Error> {

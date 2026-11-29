@@ -405,13 +405,13 @@ pub struct Match {
 }
 
 impl Match {
-    fn pack_default(&self, approved: &impl Fn(&str) -> bool) -> bool {
-        self.tier == 1
-            && approved(&self.source)
+    fn unchanged_pack_source(&self) -> Option<&str> {
+        (self.tier == 1
             && self
                 .decision_provenance
                 .as_ref()
-                .is_some_and(provenance::Evidence::unchanged_default)
+                .is_some_and(provenance::Evidence::unchanged_default))
+        .then_some(self.source.as_str())
     }
 }
 
@@ -535,40 +535,41 @@ impl Evaluation {
     pub(crate) fn docker_runtime(
         &self,
         default_run_read: bool,
-        approved: impl Fn(&str) -> bool,
-        trusted: impl Fn(&str) -> bool,
+        reviewed: impl Fn(&str) -> Option<docker::ReviewedArtifact>,
     ) -> DockerRuntime {
-        let mut runtime = DockerRuntime::Unreviewed;
         if self.decision != Decision::Allow {
-            return runtime;
+            return DockerRuntime::Unreviewed;
         }
+        let mut runtime = DockerRuntime::Unreviewed;
         for matched in self.matches.iter().filter(|matched| {
             matched.applied && matched.branch == "met" && matched.decision == Decision::Allow
         }) {
-            match (default_run_read, matched.rule_id.as_str()) {
-                (true, "run" | "container-run") if matched.pack_default(&approved) => {
-                    return DockerRuntime::DefaultRunRead;
-                }
-                (false, "exec-trusted-context" | "container-exec-trusted-context")
-                    if matched.pack_default(&trusted) =>
-                {
-                    return DockerRuntime::TrustedExec;
+            let requested = match (default_run_read, matched.rule_id.as_str()) {
+                (true, "run" | "container-run") => DockerRuntime::DefaultRunRead,
+                (false, "exec-trusted-context" | "container-exec-trusted-context") => {
+                    DockerRuntime::TrustedExec
                 }
                 (
                     false,
-                    "exec-trusted-context"
-                    | "container-exec-trusted-context"
-                    | "exec-context"
+                    "exec-context"
                     | "container-exec-context"
                     | "run-context"
                     | "container-run-context"
                     | "create-context"
                     | "container-create-context",
-                ) if matched.pack_default(&approved) => {
-                    runtime = DockerRuntime::Checked;
-                }
-                _ => {}
+                ) => DockerRuntime::Checked,
+                _ => continue,
+            };
+            let Some(artifact) = matched.unchanged_pack_source().and_then(&reviewed) else {
+                continue;
+            };
+            if requested == DockerRuntime::DefaultRunRead
+                || (requested == DockerRuntime::TrustedExec
+                    && matches!(artifact, docker::ReviewedArtifact::TrustedExec))
+            {
+                return requested;
             }
+            runtime = DockerRuntime::Checked;
         }
         runtime
     }
@@ -580,7 +581,7 @@ impl Evaluation {
             && self.matches.iter().all(|matched| {
                 matched.rule_id == "shared-review-curl"
                     && matched.decision == Decision::Ask
-                    && matched.pack_default(&approved)
+                    && matched.unchanged_pack_source().is_some_and(&approved)
             })
     }
 
@@ -589,7 +590,7 @@ impl Evaluation {
             && self.semantic_coverage.is_none()
             && self.matches.iter().any(|matched| matched.applied)
             && self.matches.iter().all(|matched| {
-                matched.pack_default(&approved)
+                matched.unchanged_pack_source().is_some_and(&approved)
                     && match matched.rule_id.as_str() {
                         "review-find-actions" => matched.decision == Decision::Ask,
                         "read-find" => !matched.applied,

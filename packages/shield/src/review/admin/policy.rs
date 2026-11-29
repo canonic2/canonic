@@ -119,14 +119,32 @@ impl Reject {
     ) -> Result<Value, Error> {
         let store = Store::open(Path::new(&context.project_root))?;
         store.update_checkpoint(context, checkpoint, |state| {
-            if state.policy_revision != self.revision { return Err(Error::StaleSnapshot); }
-            let index = state.proposals.iter().position(|p|p.id == self.id).ok_or(Error::Missing)?;
+            if state.policy_revision != self.revision {
+                return Err(Error::StaleSnapshot);
+            }
+            let index = state
+                .proposals
+                .iter()
+                .position(|p| p.id == self.id)
+                .ok_or(Error::Missing)?;
             store.hydrate_proposal(&mut state.proposals[index])?;
-            if state.proposals[index].public() != self.before { return Err(Error::StaleSnapshot); }
-            let operator = json!({"operator_id":null,"display_name":null,"mechanism":if context.surface == "cli" {"operator-cli"} else {"host-elicitation"}});
-            crate::review::proposal_lifecycle::close(&mut state.proposals[index], "rejected", "rejected");
+            if state.proposals[index].public() != self.before {
+                return Err(Error::StaleSnapshot);
+            }
+            let operator = crate::review::approvals::operator_identity(context);
+            crate::review::proposal_lifecycle::close(
+                &mut state.proposals[index],
+                "rejected",
+                "rejected",
+            );
             state.proposals[index].operator = Some(operator.clone());
-            let mut event = state.event("proposal_rejected",context,json!({"proposal_id":self.id}),json!({"operator_reason":self.reason}),json!({"policy_revision":state.policy_revision}));
+            let mut event = state.event(
+                "proposal_rejected",
+                context,
+                json!({"proposal_id":self.id}),
+                json!({"operator_reason":self.reason}),
+                json!({"policy_revision":state.policy_revision}),
+            );
             event["operator"] = operator;
             state.record(event);
             Ok(state.proposals[index].public())
