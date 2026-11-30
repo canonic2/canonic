@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-shield"
-version = "0.65.1"
+version = "0.65.2"
 dependencies = [
  "assert_cmd",
  "assert_fs",
@@ -383,7 +383,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "rustix 1.1.6",
- "signal-hook 0.3.18",
+ "signal-hook 0.4.6",
  "unicode-segmentation",
  "unicode-width",
  "winapi-util",
