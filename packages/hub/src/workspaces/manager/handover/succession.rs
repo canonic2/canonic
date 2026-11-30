@@ -869,6 +869,7 @@ fn connect_candidate(
     storage::atomic(&ticket_path, &storage::encode(&ticket)?)?;
     let mut channel = accept(&listen, deadline)?;
     phase(engine, "candidate_connected");
+    #[cfg(target_os = "macos")]
     verify_candidate(&channel, &ticket, &candidate.path)?;
     let hello: Hello = read(&mut channel)?;
     if hello.owner.process != *ticket.candidate.as_ref().expect("candidate")
@@ -917,21 +918,17 @@ fn spawn_candidate(root: &Path, candidate: &Path, attempt: &str) -> Result<Child
         .spawn()?)
 }
 
+#[cfg(target_os = "macos")]
 fn verify_candidate(channel: &UnixStream, ticket: &Ticket, candidate: &Path) -> Result<()> {
-    #[cfg(not(target_os = "macos"))]
-    let _ = (channel, ticket, candidate);
-    #[cfg(target_os = "macos")]
-    {
-        let peer = nix::sys::socket::getsockopt(channel, nix::sys::socket::sockopt::LocalPeerPid)
-            .map_err(|_| failure("candidate peer unavailable"))?;
-        if u32::try_from(peer).ok() != ticket.candidate.as_ref().map(|p| p.pid) {
-            return Err(failure("candidate peer differs from spawned process"));
-        }
-        let image =
-            libproc::proc_pid::pidpath(peer).map_err(|_| failure("candidate image unavailable"))?;
-        if Path::new(&image).canonicalize()? != candidate {
-            return Err(failure("candidate executes another image"));
-        }
+    let peer = nix::sys::socket::getsockopt(channel, nix::sys::socket::sockopt::LocalPeerPid)
+        .map_err(|_| failure("candidate peer unavailable"))?;
+    if u32::try_from(peer).ok() != ticket.candidate.as_ref().map(|p| p.pid) {
+        return Err(failure("candidate peer differs from spawned process"));
+    }
+    let image =
+        libproc::proc_pid::pidpath(peer).map_err(|_| failure("candidate image unavailable"))?;
+    if Path::new(&image).canonicalize()? != candidate {
+        return Err(failure("candidate executes another image"));
     }
     Ok(())
 }

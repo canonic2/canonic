@@ -119,6 +119,13 @@ impl Caller {
             })
             .collect()
     }
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "callers share the macOS signature, where reading the peer's identity can fail"
+        )
+    )]
     pub(crate) fn peer(stream: &UnixStream, hints: Hints, allow_self_stop: bool) -> Result<Self> {
         #[cfg(target_os = "macos")]
         let process = {

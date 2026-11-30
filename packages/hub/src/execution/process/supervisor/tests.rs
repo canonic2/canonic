@@ -175,17 +175,17 @@ fn late_same_group_discovery_and_zombie_exit_do_not_become_escape_evidence() {
         sandbox: None,
     };
     // The live child was discovered after the original group enumeration.
-    retain_member(&mut report, &member, false, |_| false).unwrap();
+    retain_member(&mut report, &member, false, &mut |_| false).unwrap();
     assert_eq!(report.members, std::slice::from_ref(&member));
     assert_eq!(report.issues, Vec::<String>::new());
     report.members.clear();
     report.guard = native::identity(std::process::id()).unwrap().unwrap();
-    retain_member(&mut report, &member, false, |birth| birth == &member).unwrap();
+    retain_member(&mut report, &member, false, &mut |birth| birth == &member).unwrap();
     assert_eq!(report.members, std::slice::from_ref(&member));
     assert_eq!(report.issues, Vec::<String>::new());
     assert_eq!(report.escaped_members, Vec::new());
     report.members.clear();
-    retain_member(&mut report, &member, false, |_| false).unwrap();
+    retain_member(&mut report, &member, false, &mut |_| false).unwrap();
     assert_eq!(report.members, Vec::new());
     assert_eq!(report.issues, ["process_escaped"]);
     assert_eq!(report.escaped_members, std::slice::from_ref(&member));
@@ -204,7 +204,7 @@ fn late_same_group_discovery_and_zombie_exit_do_not_become_escape_evidence() {
     // appearing in the live group inventory.
     report.members.clear();
     report.issues.clear();
-    retain_member(&mut report, &member, false, |_| false).unwrap();
+    retain_member(&mut report, &member, false, &mut |_| false).unwrap();
     assert_eq!(report.members, Vec::new());
     assert_eq!(report.issues, Vec::<String>::new());
     child.wait().unwrap();
@@ -246,7 +246,7 @@ fn a_member_running_a_setuid_program_stays_watched_without_ending_supervision() 
     assert_eq!(unverifiable.get(&member.pid), Some(&member));
     for terminal in [true, false] {
         let mut report = empty_report(&guard);
-        retain_member(&mut report, &member, terminal, |_| false).unwrap();
+        retain_member(&mut report, &member, terminal, &mut |_| false).unwrap();
         assert_eq!(report.members, Vec::new(), "terminal: {terminal}");
         assert_eq!(report.issues, Vec::<String>::new(), "terminal: {terminal}");
     }
@@ -314,7 +314,7 @@ fn escape_capacity_failure_persists_a_structured_recovery_barrier() {
     };
     let directory = f.path.parent().unwrap().join("acme");
     save(&directory, &report).unwrap();
-    let error = retain_member(&mut report, &guard, false, |_| false).unwrap_err();
+    let error = retain_member(&mut report, &guard, false, &mut |_| false).unwrap_err();
     assert_eq!(error.code, "process_escape_capacity");
     save_failure(&f.path, "acme", &error);
     let saved: Report =

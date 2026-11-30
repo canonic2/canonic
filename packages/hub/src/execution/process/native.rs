@@ -72,12 +72,15 @@ fn exit_events(pids: &[u32], interval: std::time::Duration) -> nix::Result<bool>
 /// A watch on one directory's entries, so a waiter wakes when a file is
 /// renamed into it. Register it before reading what it watches; a change
 /// after registration is never missed.
+#[cfg(target_os = "macos")]
 pub(crate) struct DirectoryWatch {
-    #[cfg(target_os = "macos")]
     queue: nix::sys::event::Kqueue,
-    #[cfg(target_os = "macos")]
     _directory: std::fs::File,
 }
+
+/// Other hosts have no directory watch, so callers always poll there.
+#[cfg(not(target_os = "macos"))]
+pub(crate) enum DirectoryWatch {}
 
 impl DirectoryWatch {
     /// `None` when the directory cannot be watched; callers then poll.
@@ -117,27 +120,30 @@ impl DirectoryWatch {
 
     /// Returns when the directory's entries changed since the last wait, or
     /// after `interval`, and whether a change ended it.
+    #[cfg(target_os = "macos")]
     pub(crate) fn wait(&self, interval: std::time::Duration) -> bool {
-        #[cfg(target_os = "macos")]
+        use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent};
+        let mut events = [KEvent::new(
+            0,
+            EventFilter::EVFILT_VNODE,
+            EvFlags::empty(),
+            FilterFlag::empty(),
+            0,
+            0,
+        )];
+        if let Ok(received) = self
+            .queue
+            .kevent(&[], &mut events, Some(timespec(interval)))
         {
-            use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent};
-            let mut events = [KEvent::new(
-                0,
-                EventFilter::EVFILT_VNODE,
-                EvFlags::empty(),
-                FilterFlag::empty(),
-                0,
-                0,
-            )];
-            if let Ok(received) = self
-                .queue
-                .kevent(&[], &mut events, Some(timespec(interval)))
-            {
-                return received > 0;
-            }
+            return received > 0;
         }
         std::thread::sleep(interval);
         false
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn wait(&self, _interval: std::time::Duration) -> bool {
+        match *self {}
     }
 }
 
@@ -406,6 +412,7 @@ pub(crate) enum Observation {
     /// Alive, but macOS refuses to describe it, because it started a setuid
     /// program such as `ps` or `top`: its birth can no longer be checked, so
     /// it must not be signaled individually, nor counted as gone.
+    #[cfg(target_os = "macos")]
     Unreadable,
 }
 
@@ -452,38 +459,31 @@ pub(crate) fn member_running(saved: &Native) -> Result<bool> {
 /// Readable live children of a parent that macOS refuses to describe. Its
 /// birth cannot be checked, so a reused PID could list a stranger's
 /// children: callers keep them as observations, never as signal authority.
+#[cfg(target_os = "macos")]
 pub(crate) fn unverified_children(parent: &Native) -> Result<Vec<Native>> {
-    #[cfg(target_os = "macos")]
-    {
-        nix::errno::Errno::set_raw(0);
-        let pids = match libproc::processes::pids_by_type(
-            libproc::processes::ProcFilter::ByParentProcess { ppid: parent.pid },
-        ) {
+    nix::errno::Errno::set_raw(0);
+    let pids =
+        match libproc::processes::pids_by_type(libproc::processes::ProcFilter::ByParentProcess {
+            ppid: parent.pid,
+        }) {
             Ok(pids) => pids,
             Err(error) if error.raw_os_error() == Some(3) => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
-        let mut children = Vec::new();
-        for pid in pids {
-            if let Some(i) = member_info(pid)?
-                && i.pbi_ppid == parent.pid
-                && i.pbi_status != 5
-            {
-                children.push(Native {
-                    pid,
-                    birth_seconds: i.pbi_start_tvsec,
-                    birth_micros: i.pbi_start_tvusec,
-                });
-            }
+    let mut children = Vec::new();
+    for pid in pids {
+        if let Some(i) = member_info(pid)?
+            && i.pbi_ppid == parent.pid
+            && i.pbi_status != 5
+        {
+            children.push(Native {
+                pid,
+                birth_seconds: i.pbi_start_tvsec,
+                birth_micros: i.pbi_start_tvusec,
+            });
         }
-        Ok(children)
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = parent;
-        supported()?;
-        Ok(Vec::new())
-    }
+    Ok(children)
 }
 
 /// One native snapshot distinguishes live membership from exit/PID reuse.

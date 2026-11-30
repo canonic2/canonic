@@ -280,7 +280,7 @@ fn unavailable(name: &str, port: u16, error: &std::io::Error) -> Error {
 }
 
 /// Read-only evidence that none of these exact lease markers remains owned.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn released(leases: &BTreeMap<String, PortLease>) -> Result<bool> {
     for lease in leases.values() {
         storage::verify(&lease.directory)?;

@@ -559,7 +559,7 @@ pub(super) fn healthy_services(
     healthy
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn validate(
     plan: &mut Plan,
     command: &Command,

@@ -372,7 +372,7 @@ fn suggested_grant_refuses_unattended_approval_and_replacement_projects() {
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"].clone()
     };
-    let program = manager.temp.path().join("fixture-doppler");
+    let program = manager.temp().join("fixture-doppler");
     let observed = manager.checkout.join("provider-called");
     fs::write(
         &program,
@@ -538,11 +538,7 @@ fn assert_replacement_grant_refused(
 ) {
     let args = [approve, &["--dry-run"]].concat();
     manager.stop();
-    fs::rename(
-        &manager.project,
-        manager.temp.path().join("retired-project"),
-    )
-    .unwrap();
+    fs::rename(&manager.project, manager.temp().join("retired-project")).unwrap();
     assert_eq!(project_dir(&manager.project), manager.root);
     fs::remove_file(manager.checkout.join(".hub/local/workspace.json")).unwrap();
     manager.start();

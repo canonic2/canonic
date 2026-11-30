@@ -24,13 +24,7 @@ fn publish(binary: &Path, installed: &Path) -> PathBuf {
 
 fn install_initial_manager(runtime: &mut Runtime, binary: &Path) -> PathBuf {
     runtime.manager.stop();
-    let installed = runtime
-        .manager
-        .temp
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("hub");
+    let installed = runtime.manager.temp().canonicalize().unwrap().join("hub");
     let image = publish(binary, &installed);
     runtime.manager.child = Some(
         Command::new(image)

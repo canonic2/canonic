@@ -428,39 +428,46 @@ pub(crate) fn validate_after(state: &Registry, previous: Option<&Record>) -> Res
 /// Gate before capability publication, migration or orphan cleanup. Only the
 /// actual named candidate may enter adoption; another owner waits while it lives.
 pub(crate) fn writer_admission(_root: &Path, state: &Registry) -> Result<()> {
-    if let Some(record) = state.handover.as_ref().filter(|r| r.pending()) {
-        #[cfg(target_os = "macos")]
-        {
-            use crate::execution::process::native;
-            // Guard-copy evidence cannot override a live successor's fence.
-            // Once it has settled, ordinary copy recovery still leaves guards
-            // belonging elsewhere untouched.
-            let own = native::identity(std::process::id())?;
-            if own.as_ref() == Some(&record.process) {
-                return Ok(());
-            }
-            if native::observe(&record.process)? != native::Observation::Gone {
-                let mut error = Error::new(
-                    "handover_pending",
-                    "the committed successor must finish adoption before another writer starts",
-                );
-                error
-                    .context
-                    .insert("successor".into(), serde_json::json!(record.successor));
-                error.context.insert(
-                    "successor_process".into(),
-                    serde_json::json!(record.process),
-                );
-                return Err(error);
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        return Err(Error::new(
+    match state.handover.as_ref().filter(|r| r.pending()) {
+        Some(record) => pending_writer_admission(record),
+        None => Ok(()),
+    }
+}
+
+/// Guard-copy evidence cannot override a live successor's fence. Once it has
+/// settled, ordinary copy recovery still leaves guards belonging elsewhere
+/// untouched.
+#[cfg(target_os = "macos")]
+fn pending_writer_admission(record: &Record) -> Result<()> {
+    use crate::execution::process::native;
+    let own = native::identity(std::process::id())?;
+    if own.as_ref() == Some(&record.process) {
+        return Ok(());
+    }
+    if native::observe(&record.process)? != native::Observation::Gone {
+        let mut error = Error::new(
             "handover_pending",
-            "native transfer reconciliation requires its supported host",
-        ));
+            "the committed successor must finish adoption before another writer starts",
+        );
+        error
+            .context
+            .insert("successor".into(), serde_json::json!(record.successor));
+        error.context.insert(
+            "successor_process".into(),
+            serde_json::json!(record.process),
+        );
+        return Err(error);
     }
     Ok(())
+}
+
+/// Without native process identities, a pending transfer cannot be reconciled.
+#[cfg(not(target_os = "macos"))]
+fn pending_writer_admission(_record: &Record) -> Result<()> {
+    Err(Error::new(
+        "handover_pending",
+        "native transfer reconciliation requires its supported host",
+    ))
 }
 
 #[derive(Default)]

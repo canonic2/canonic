@@ -689,7 +689,7 @@ fn browser_handover_keeps_one_page_websocket_cookie_and_origin_through_two_repla
     let host = routed.host("acme", "web");
     let neighbor = routed.host("beta", "web");
     let before = runtime.status();
-    let directory = runtime.manager.temp.path().join("browser");
+    let directory = runtime.manager.temp().join("browser");
     fs::create_dir(&directory).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/routing/browser.mjs");
     let mut browser = Browser(Some(

@@ -500,7 +500,9 @@ pub(super) fn run_inner(path: &Path, name: &str) -> Result<()> {
         }
         // Known children that change groups remain evidenced; never replace their birth receipts.
         if let Some(application) = report.application.clone() {
-            retain_member(&mut report, &application, terminal || follow, |_| false)?;
+            retain_member(&mut report, &application, terminal || follow, &mut |_| {
+                false
+            })?;
         }
         if begin_stop && follow {
             save(&directory, &report)?;
@@ -603,6 +605,7 @@ pub(super) fn run_inner(path: &Path, name: &str) -> Result<()> {
                                 .map(|error| error.code),
                         ),
                         // Hub's own unreaped child: its handle is the authority.
+                        #[cfg(target_os = "macos")]
                         Ok(native::Observation::Unreadable) if !exited => {
                             if let Some(app) = &mut app {
                                 let _ = app.kill();
@@ -799,6 +802,7 @@ fn sweep(
         match native::observe(member)? {
             native::Observation::Running => {}
             native::Observation::Gone => left.push(member.pid),
+            #[cfg(target_os = "macos")]
             native::Observation::Unreadable => {
                 left.push(member.pid);
                 unverifiable.insert(member.pid, member.clone());
@@ -820,6 +824,7 @@ fn sweep(
                 continue;
             }
             native::Observation::Running => native::children(&process)?,
+            #[cfg(target_os = "macos")]
             native::Observation::Unreadable => native::unverified_children(&process)?,
         };
         for child in children {
@@ -892,7 +897,7 @@ fn retain_member(
     report: &mut Report,
     member: &super::model::Native,
     follow: bool,
-    handoff_pending: impl FnOnce(&super::model::Native) -> bool,
+    handoff_pending: &mut impl FnMut(&super::model::Native) -> bool,
 ) -> Result<()> {
     // Job control and opt-in commands can move descendants into other process
     // groups. Verified descendants stay owned through their ancestry receipts.

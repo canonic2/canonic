@@ -463,15 +463,13 @@ impl Passthrough {
         self.authorization.waiting()
     }
 
+    /// Whether a workspace caller's process still holds a native connection.
+    /// Only macOS identifies those callers; elsewhere there are none.
+    #[cfg(target_os = "macos")]
     pub(super) fn has_workspace_clients(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            let mut clients = lock(&self.workspace_clients);
-            clients.retain(|_, client| native::running(client).unwrap_or(false));
-            !clients.is_empty()
-        }
-        #[cfg(not(target_os = "macos"))]
-        false
+        let mut clients = lock(&self.workspace_clients);
+        clients.retain(|_, client| native::running(client).unwrap_or(false));
+        !clients.is_empty()
     }
 
     pub(super) fn prepare_authorization(
