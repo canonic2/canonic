@@ -729,7 +729,19 @@ pub(crate) fn hangup(saved: &Native) -> Result<()> {
     deliver(saved, Delivery::Hangup, true)
 }
 
+/// Without Unix signals there is nothing to deliver; the birth check refuses
+/// on hosts without native identities.
+#[cfg(not(unix))]
+fn deliver(saved: &Native, _delivery: Delivery, _whole_group: bool) -> Result<()> {
+    identity(saved.pid).map(drop)
+}
+
+#[cfg(unix)]
 fn deliver(saved: &Native, delivery: Delivery, whole_group: bool) -> Result<()> {
+    use nix::{
+        sys::signal::{Signal, kill, killpg},
+        unistd::Pid,
+    };
     let Some(current) = identity(saved.pid)? else {
         return Ok(());
     };
@@ -746,36 +758,26 @@ fn deliver(saved: &Native, delivery: Delivery, whole_group: bool) -> Result<()> 
             "group anchor is no longer its process-group leader",
         ));
     }
-    #[cfg(unix)]
-    {
-        use nix::{
-            sys::signal::{Signal, kill, killpg},
-            unistd::Pid,
-        };
-        let pid = Pid::from_raw(
-            i32::try_from(saved.pid).map_err(|_| Error::new("process_identity", "invalid PID"))?,
-        );
-        let signal = match delivery {
-            Delivery::Kill => Signal::SIGKILL,
-            Delivery::Terminate => Signal::SIGTERM,
-            Delivery::Hangup => Signal::SIGHUP,
-        };
-        let outcome = if whole_group {
-            killpg(pid, signal)
-        } else {
-            kill(pid, signal)
-        };
-        match outcome {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-            Err(_) => {
-                return Err(Error::new(
-                    "process_signal",
-                    "verified process could not be signaled",
-                ));
-            }
-        }
+    let pid = Pid::from_raw(
+        i32::try_from(saved.pid).map_err(|_| Error::new("process_identity", "invalid PID"))?,
+    );
+    let signal = match delivery {
+        Delivery::Kill => Signal::SIGKILL,
+        Delivery::Terminate => Signal::SIGTERM,
+        Delivery::Hangup => Signal::SIGHUP,
+    };
+    let outcome = if whole_group {
+        killpg(pid, signal)
+    } else {
+        kill(pid, signal)
+    };
+    match outcome {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(_) => Err(Error::new(
+            "process_signal",
+            "verified process could not be signaled",
+        )),
     }
-    Ok(())
 }
 
 /// Test fixtures for processes macOS refuses to describe.

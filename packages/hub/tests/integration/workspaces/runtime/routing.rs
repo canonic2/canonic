@@ -530,6 +530,24 @@ fn two_workspaces_route_stable_hosts_with_streaming_websockets_and_independent_h
     routed.stop("beta");
 }
 
+/// The lease the project's gateway process holds until after it has closed
+/// its listener.
+fn gateway_lease(root: &Path) -> canonic_process_kit::endpoint::Root {
+    canonic_process_kit::endpoint::Root::explicit(endpoints(root).join("g")).unwrap()
+}
+
+/// Waits for the project's gateway process to exit.
+fn await_gateway_exit(lease: &canonic_process_kit::endpoint::Root) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lease.leased().unwrap() {
+        assert!(
+            Instant::now() < deadline,
+            "gateway exits after manager loss"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn occupied_gateway_ports_dead_upstreams_and_manager_restart_never_fall_back() {
     let mut routed = Routed::new();
@@ -577,7 +595,13 @@ fn occupied_gateway_ports_dead_upstreams_and_manager_restart_never_fall_back() {
     // A restarted manager rebinds the saved port but has no routes from the dead owner.
     let acme = routed.start("acme");
     let generation = acme["execution"]["roots"]["web"].clone();
+    // The gateway is its own process and closes its listener once it sees
+    // the manager's loss, so the port is only refused after it exits. A
+    // held lease first shows the wait observes the live gateway.
+    let lease = gateway_lease(&routed.runtime.manager.root);
+    assert!(lease.leased().unwrap(), "the live gateway holds its lease");
     routed.runtime.manager.kill();
+    await_gateway_exit(&lease);
     let after = routed.runtime.call(&["process", "gateway", "status"]);
     assert_eq!(after["listening"], Value::Null);
     assert_eq!(after["configured_port"], gateway);

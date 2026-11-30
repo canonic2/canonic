@@ -218,10 +218,11 @@ mod tests {
             let uri = format!("skill://acme/status/{path}");
             let file = manifest.iter().find(|file| file["uri"] == uri).unwrap();
             assert_eq!(file["size"], bytes.len());
-            assert_eq!(
-                file["digest"],
-                format!("sha256:{:x}", Sha256::digest(&bytes))
-            );
+            let digest: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(file["digest"], format!("sha256:{digest}"));
             assert!(skills.read(&uri).is_some());
         }
     }

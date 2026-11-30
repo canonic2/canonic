@@ -8,10 +8,9 @@ use crate::workspaces::{
     storage,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 // Each direction accommodates the 4,096-route inventory and endpoint guard
 // map, including host names, native births and the authenticated envelope.

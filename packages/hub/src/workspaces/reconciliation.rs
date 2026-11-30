@@ -86,11 +86,14 @@ impl Engine {
         if !self.reconciles.load(Ordering::SeqCst) {
             return;
         }
+        // An active pass may already have read its final inventory, such as an
+        // escaped process that has exited since. It plans again before it ends
+        // instead of reporting the records blocked. Ask before checking for a
+        // pass: a pass that ends between the check and the request would
+        // otherwise miss it, leaving the records to the blocked-retry timer.
+        // A pass this call starts clears the request itself.
+        self.reconcile_again.store(true, Ordering::SeqCst);
         if self.reconciling.swap(true, Ordering::SeqCst) {
-            // An active pass may already have read its final inventory, such
-            // as an escaped process that has exited since. It plans again
-            // before it ends instead of reporting the records blocked.
-            self.reconcile_again.store(true, Ordering::SeqCst);
             if retry_if_busy {
                 self.after_passes(Outcome::Blocked);
             }

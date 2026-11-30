@@ -478,7 +478,7 @@ pub(super) fn prepare_context(
     plugin: &str,
     command: &[String],
     expected: Option<&str>,
-    mut result: Value,
+    result: Value,
 ) -> Result<Value> {
     if command.is_empty()
         || command.len() > 128
@@ -522,48 +522,64 @@ pub(super) fn prepare_context(
             "tool setup has launch conflicts; inspect plugin context and coordinate them before launching",
         ));
     }
-    #[cfg(not(unix))]
-    return Err(Error::new(
+    handoff(project, plugin, command, result)
+}
+
+/// Adds the launch environment, argv and terminal handoff to an accepted context.
+#[cfg(unix)]
+fn handoff(
+    project: &workspaces::project::Location,
+    plugin: &str,
+    command: &[String],
+    mut result: Value,
+) -> Result<Value> {
+    let root = result["tool_root"]
+        .as_str()
+        .ok_or_else(|| Error::new("plugin_path", "tool root must be UTF-8"))?;
+    let work = result["binding"]["work"].as_str().unwrap_or_default();
+    let environment = adapter(plugin)?.environment(Path::new(root), work);
+    let argv = env_argv(&environment, command);
+    result["environment"] = json!(environment);
+    result["argv"] = json!(argv);
+    result["command"] = json!(command);
+    let mut handoff = vec![
+        "hub".to_owned(),
+        "--project".into(),
+        project.root.to_string_lossy().into_owned(),
+        "plugin".into(),
+        "launch".into(),
+        plugin.into(),
+        "--workspace".into(),
+        result["workspace_id"].as_str().unwrap_or_default().into(),
+        "--binding".into(),
+        result["binding"]["id"].as_str().unwrap_or_default().into(),
+        "--if-digest".into(),
+        result["digest"].as_str().unwrap_or_default().into(),
+        "--".into(),
+    ];
+    handoff.extend_from_slice(command);
+    result["terminal_command"] = json!(
+        handoff
+            .iter()
+            .map(|arg| crate::interface::output::shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    result["workflow_ownership"] = json!("external; no automatic replay or resume");
+    bounded(result)
+}
+
+#[cfg(not(unix))]
+fn handoff(
+    _project: &workspaces::project::Location,
+    _plugin: &str,
+    _command: &[String],
+    _result: Value,
+) -> Result<Value> {
+    Err(Error::new(
         "unsupported_platform",
         "workflow-plugin launch currently requires Unix",
-    ));
-    #[cfg(unix)]
-    {
-        let root = result["tool_root"]
-            .as_str()
-            .ok_or_else(|| Error::new("plugin_path", "tool root must be UTF-8"))?;
-        let work = result["binding"]["work"].as_str().unwrap_or_default();
-        let environment = adapter(plugin)?.environment(Path::new(root), work);
-        let argv = env_argv(&environment, command);
-        result["environment"] = json!(environment);
-        result["argv"] = json!(argv);
-        result["command"] = json!(command);
-        let mut handoff = vec![
-            "hub".to_owned(),
-            "--project".into(),
-            project.root.to_string_lossy().into_owned(),
-            "plugin".into(),
-            "launch".into(),
-            plugin.into(),
-            "--workspace".into(),
-            result["workspace_id"].as_str().unwrap_or_default().into(),
-            "--binding".into(),
-            result["binding"]["id"].as_str().unwrap_or_default().into(),
-            "--if-digest".into(),
-            result["digest"].as_str().unwrap_or_default().into(),
-            "--".into(),
-        ];
-        handoff.extend_from_slice(command);
-        result["terminal_command"] = json!(
-            handoff
-                .iter()
-                .map(|arg| crate::interface::output::shell_quote(arg))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        result["workflow_ownership"] = json!("external; no automatic replay or resume");
-        bounded(result)
-    }
+    ))
 }
 
 pub(crate) fn render(value: &Value) -> String {

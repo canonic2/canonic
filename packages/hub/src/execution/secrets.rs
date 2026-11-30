@@ -21,7 +21,9 @@ pub(crate) use providers::{
     ADAPTERS as PROVIDER_PLUGINS, Adapter as ProviderPlugin, adapter as provider_plugin,
 };
 use serde::{Deserialize, Serialize};
-pub(crate) use snapshot::{Pending, Snapshot};
+#[cfg(unix)]
+pub(crate) use snapshot::Pending;
+pub(crate) use snapshot::Snapshot;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

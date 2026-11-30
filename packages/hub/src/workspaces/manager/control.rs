@@ -1,7 +1,10 @@
 //! Independently versioned manager controls; none can launch application work.
 
-use crate::workspaces::model::{Error, Phase, Result};
+#[cfg(unix)]
+use crate::workspaces::model::Result;
+use crate::workspaces::model::{Error, Phase};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use serde_json::{Value, json};
 
 pub(crate) const VERSION: u32 = 2;

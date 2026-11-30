@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.68.0
+
+- Fix a command sent while automatic recovery was running being skipped, which left an escaped process's records waiting for the timed retry instead of settling on that command.
+- Fix the Linux and Windows builds, which stopped on warnings and on a Windows-only compile error.
+
 ## 0.67.1
 
 - Fix `hub mcp serve` from an installed Hub exiting before it starts with "invalid or incompatible MCP worker contract". The MCP frontend now sizes itself from the server's request lanes.

@@ -3,10 +3,9 @@
 use super::Operation;
 use crate::workspaces::{Error, Result};
 use serde_json::Value;
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::path::Path;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 pub(super) struct Report {
     pub(super) execution: Value,
@@ -105,7 +104,7 @@ pub(super) fn run(
     Ok(report)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(unix, debug_assertions))]
 fn admission_barrier(interrupted: &dyn Fn() -> bool) -> Result<()> {
     let Some(directory) = std::env::var_os("HUB_TEST_PLUGIN_ADMISSION_DIR") else {
         return Ok(());
@@ -146,6 +145,7 @@ pub(super) fn inspect(root: &Path, workspace: &str, operation: &Operation) -> Re
     read_report(root, workspace, result, operation.target.is_none())
 }
 
+#[cfg(unix)]
 fn verify(result: &Value, workspace: &str, operation: &Operation) -> Result<()> {
     let execution = &result["execution"];
     let kinds = &result["invocation"]["root_kinds"];
