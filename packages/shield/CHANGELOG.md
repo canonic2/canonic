@@ -1,5 +1,11 @@
 # Shield changelog
 
+## 0.65.1
+
+- Recognize the final Baseline 0.21.3 release. Its checked `cat`, `head`, `tail` and `wc` readers keep project globs and `find -exec wc -l {} +` batches allowed, and trusted Docker contexts keep their container reads.
+- Let `risk_tokens` exceptions accept an attached option value such as `--config=env.RUST_BACKTRACE="1"` when it matches the option's declared `match` selector, the same as the space-separated form. Other attached values still count as risk tokens.
+- Allow `ls -R` in approved readable paths. Plain `-R` checks each operand's visible descendants; `-a`, `-A` and, on macOS and BSD, the superuser reach every existing descendant, so an excluded path inside the tree blocks the listing.
+
 ## 0.65.0
 
 - Download portable Shield binaries for macOS, Windows and GNU/Linux on x64 and ARM64. Each archive has a SHA-256 checksum, and the Linux archives include Canonic signatures.

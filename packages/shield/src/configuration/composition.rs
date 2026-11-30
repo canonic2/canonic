@@ -10,7 +10,7 @@ const BASELINE_0_17_0: &str = "d87872dff6ceab06a2c08b947c141a028b9aa7e34fecce5a6
 const BASELINE_0_21_1: &str = "2eaa65c7b911fc224c548079014be51a1598a346ea3cd045c926f8cb308538d1";
 const BASELINE_0_21_2: &str = "21b7740720a64555d9b964afaf0c38faedaaac5688538b4890798b15480e593b";
 // The registry release suite verifies these candidate bytes with Shield before signing.
-const BASELINE_0_21_3: &str = "28c4bebf99d17f0939d8938a4c5365c0181e04abf97b7f5bafdde9d1588efac1";
+const BASELINE_0_21_3: &str = "a05798fe2bba16dc505bf0dbbe01760f3d0172c411f8fc3ffe964bbf5732e841";
 
 pub(super) const CONTAINER_FETCH_BASELINES: [&str; 2] = [BASELINE_0_16_0, BASELINE_0_17_0];
 pub(super) const CONTAINER_READ_BASELINES: [&str; 5] = [

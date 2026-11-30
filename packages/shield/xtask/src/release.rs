@@ -41,7 +41,7 @@ pub fn release_notes(changelog: &str, version: &str) -> Result<String> {
     let matches_version = |entry: &regex::Match<'_>| &entry.as_str()[3..] == version;
     let expected_one = || format!("Expected one '## {version}' entry in CHANGELOG.md");
     let entry = headings.find(matches_version).ok_or_else(expected_one)?;
-    let end = headings.peek().map_or(changelog.len(), |next| next.start());
+    let end = headings.peek().map_or(changelog.len(), regex::Match::start);
     if headings.any(|entry| matches_version(&entry)) {
         return Err(expected_one());
     }
@@ -206,6 +206,10 @@ pub fn check_remapped(binary: &Path, mappings: &[(PathBuf, &str)]) -> Result<()>
 
 /// Native macOS or Windows build: compile, stage with notices, archive,
 /// extract and smoke-test. Returns the archive's SHA-256.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ordered build, stage, archive and smoke-test sequence"
+)]
 fn native_package(
     target: &str,
     architecture: &str,
@@ -378,7 +382,7 @@ fn native_system(target: &str) -> &'static str {
     }
 }
 
-/// The candidate record. scripts/release_cli.py compares it with exactly
+/// The candidate record. `scripts/release_cli.py` compares it with exactly
 /// these five keys, so adding or renaming one fails the release.
 fn candidate(version: &str, target: &str, commit: &str, archive: &Path, checksum: &str) -> Value {
     json!({"version": version, "target": target, "commit": commit,

@@ -91,7 +91,7 @@ The `arguments` condition describes the arguments after the executable.
 | `prefix` | `values`: selector array; optional `leading` grammar. | Match the start and leave the suffix unrestricted. Leading options require `prefix-leading-v1`; `leading.interleaved: true` also accepts them between prefix words and requires `interleaved-leading-v1`. |
 | `sequence` | `prefix`: selector array; `rest`: `none`, `any`, or `each`. | Match initial tokens and constrain the rest. |
 | `options` | `prefix`, `flags`, `values`, `operands`; optional parsing controls. | Accept a declared operation and reviewed options. |
-| `risk_tokens` | `prefix`, `any_of`, optional `except_options`. | Detect restrictions conservatively. Closed exceptions apply only to complete argv when the risk tokens parse as declared options. The selector cannot grant Allow. |
+| `risk_tokens` | `prefix`, `any_of`, optional `except_options`. | Detect restrictions conservatively. Closed exceptions apply only to complete argv when the risk tokens parse as declared options. An attached value such as `--config=VALUE` counts as part of the option only when it matches the declaration's `match` selector. The selector cannot grant Allow. |
 
 For a sequence, `rest: {kind: none}` rejects remaining arguments;
 `rest: {kind: any}` accepts them. Use

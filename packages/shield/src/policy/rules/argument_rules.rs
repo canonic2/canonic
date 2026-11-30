@@ -380,6 +380,9 @@ pub(in crate::policy) struct Record {
     pub(in crate::policy) value: Option<String>,
     #[serde(skip)]
     attached: bool,
+    /// The value matched its declaration's `match` selector.
+    #[serde(skip)]
+    verified: bool,
     pub(in crate::policy) index: usize,
     pub(in crate::policy) phase: u8,
 }
@@ -714,20 +717,24 @@ fn check_values(
     result: &mut ResultSet,
 ) -> Result<(), Error> {
     for (name, spec) in declarations {
-        let records: Vec<_> = result.records.iter().filter(|r| r.name == name).collect();
+        let mut records: Vec<_> = (0..result.records.len())
+            .filter(|&i| result.records[i].name == name)
+            .collect();
         let repeated = spec.repeat == "forbid" && records.len() > 1;
-        let checked = if spec.repeat == "last" {
-            records.last().into_iter().copied().collect::<Vec<_>>()
-        } else {
-            records
-        };
+        if spec.repeat == "last"
+            && let Some(last) = records.pop()
+        {
+            records = vec![last];
+        }
         if let Some(predicate) = &spec.predicate {
             let mut mismatch = false;
-            for record in checked {
-                mismatch |= match record.value.as_deref() {
-                    Some(v) => !selectors::matches(predicate, v, patterns)?,
-                    None => true,
+            for i in records {
+                let record = &mut result.records[i];
+                record.verified = match record.value.as_deref() {
+                    Some(v) => selectors::matches(predicate, v, patterns)?,
+                    None => false,
                 };
+                mismatch |= !record.verified;
             }
             if mismatch {
                 result.fail("option_value_mismatch");
@@ -842,6 +849,7 @@ fn consume(
         name: name.into(),
         value,
         attached: attached.is_some(),
+        verified: false,
         index,
         phase,
     });
@@ -862,9 +870,10 @@ fn risk_matches(
         let declared = || records.iter().filter(|record| record.index == index);
         let option_named = |name| declared().any(|record| record.name == name);
         // A full-token match belongs to the options only if the parser
-        // consumed the entire token as option spellings.
-        let wholly_options =
-            declared().next().is_some() && !declared().any(|record| record.attached);
+        // consumed the entire token as option spellings and values that
+        // matched their declared selectors.
+        let wholly_options = declared().next().is_some()
+            && declared().all(|record| !record.attached || record.verified);
         for selector in array(predicates)? {
             if !wholly_options && selectors::matches(selector, arg, patterns)? {
                 return Ok(true);
@@ -950,5 +959,41 @@ fn risk_tokens_only_yield_for_completely_parsed_declared_options() {
             .collect::<Vec<String>>();
         let result = matches_with_evidence(&rule, &arguments, &patterns, complete).unwrap();
         assert_eq!(result.failures.is_empty(), asks, "{tokens:?}, {complete}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn risk_token_patterns_yield_only_for_attached_values_matching_their_selector() {
+    use crate::policy::rules::patterns::Store;
+    use serde_json::json;
+    let rule = json!({"kind":"risk_tokens","prefix":[],"any_of":["--config",{"regex":"--config=.*"}],"except_options":[{
+        "kind":"options","prefix":["run"],"flags":[],"values":["--filter",
+            {"name":"--config","match":{"exact":"env.MODE=trace"},"repeat":"last"}],"operands":true,
+        "require_all":["--config"]
+    }]});
+    validate(&rule).unwrap();
+    let mut patterns = Store::default();
+    patterns.collect(&rule, "argv").unwrap();
+    for (tokens, asks) in [
+        (vec!["run", "--config=env.MODE=trace"], false),
+        (vec!["run", "--config", "env.MODE=trace"], false),
+        (vec!["run", "--config=env.MODE=other"], true),
+        // Only the last occurrence is checked, so the earlier one stays a risk.
+        (
+            vec!["run", "--config=env.MODE=other", "--config=env.MODE=trace"],
+            true,
+        ),
+        (
+            vec!["run", "--config=env.MODE=trace", "--", "--config=other"],
+            true,
+        ),
+    ] {
+        let arguments = tokens
+            .iter()
+            .map(|word| (*word).into())
+            .collect::<Vec<String>>();
+        let result = matches_with_evidence(&rule, &arguments, &patterns, true).unwrap();
+        assert_eq!(result.failures.is_empty(), asks, "{tokens:?}");
     }
 }
