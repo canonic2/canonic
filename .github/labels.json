@@ -1,0 +1,39 @@
+{
+  "labels": [
+    {"name": "bug", "color": "d73a4a", "description": "Something does not work as documented"},
+    {"name": "enhancement", "color": "a2eeef", "description": "A new capability or an improvement to an existing one"},
+
+    {"name": "product: hub", "color": "1d76db", "description": "Hub CLI, MCP server and workspaces"},
+    {"name": "product: shield", "color": "1d76db", "description": "Shield CLI, MCP server, hooks and policy engine"},
+    {"name": "product: testrun", "color": "1d76db", "description": "Testrun CLI and MCP server for device and browser QA"},
+    {"name": "product: workbench", "color": "1d76db", "description": "Workbench extension docs and releases"},
+    {"name": "product: libs", "color": "1d76db", "description": "Shared libraries: MCP, TUI, Registry, Process and Agent kits, Lattice"},
+
+    {"name": "needs-triage", "color": "5319e7", "description": "New issue awaiting a priority or a status"},
+    {"name": "needs-info", "color": "8b6fd6", "description": "Waiting on the filer for details or a reproduction"},
+    {"name": "needs-decision", "color": "b6a3e8", "description": "Real issue; the approach is not decided yet"},
+    {"name": "blocked", "color": "3e2a73", "description": "Waiting on another issue or an upstream change"},
+
+    {"name": "P0", "color": "b60205", "description": "Critical: breaks a security or approval guarantee, loses data, or breaks a release"},
+    {"name": "P1", "color": "d93f0b", "description": "High: blocks a core workflow or misleads a review; fix in the next cycle"},
+    {"name": "P2", "color": "fbca04", "description": "Normal: planned; real friction with a workaround"},
+    {"name": "P3", "color": "fef2c0", "description": "Low: polish or a nice-to-have; may never be done"},
+
+    {"name": "regression", "color": "e11d21", "description": "Worked in an earlier release"},
+    {"name": "source: agent", "color": "ededed", "description": "Filed by an AI coding agent"}
+  ],
+  "title_prefixes": {
+    "[Hub]": "product: hub",
+    "[Shield]": "product: shield",
+    "[Testrun]": "product: testrun",
+    "[Workbench]": "product: workbench",
+    "[MCP Kit]": "product: libs",
+    "[TUI Kit]": "product: libs",
+    "[Registry Kit]": "product: libs",
+    "[Process Kit]": "product: libs",
+    "[Agent Kit]": "product: libs",
+    "[Lattice]": "product: libs"
+  },
+  "triaged_labels": ["P0", "P1", "P2", "P3", "needs-info", "needs-decision", "blocked"],
+  "needs_info": {"label": "needs-info", "nudge_after_days": 14, "close_after_days": 7}
+}

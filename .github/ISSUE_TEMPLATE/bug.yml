@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in a Canonic product doesn't work as documented.
+title: "[Product] "
+labels: [bug, needs-triage]
+body:
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      options: [Hub, Shield, Testrun, Workbench, A shared library]
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary and impact
+      description: What fails, and what it prevents you from doing.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Product version (`--version`), OS and architecture, and how you used it (CLI, MCP tool, hook, library).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps from a fresh state, with the exact command or MCP tool and arguments.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: The exact error text or output. Leave out tokens, credentials and personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround
