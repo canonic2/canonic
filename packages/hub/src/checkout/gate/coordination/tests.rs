@@ -1018,6 +1018,16 @@ fn gate_layout_ready_attachment_and_capability_errors_use_only_the_cli() {
         engine.operation(&operation.id).unwrap()["operation"]["phase"],
         "succeeded"
     );
+    let repeat = id().unwrap();
+    let (reused, created) = engine
+        .reserve_gate("review".into(), &f.source, &nested, "review", &repeat)
+        .unwrap();
+    assert!(!created);
+    assert_eq!(reused.id, operation.id);
+    assert_eq!(
+        engine.operation(&repeat).unwrap()["operation"]["id"],
+        operation.id
+    );
     let attached = gate::attach_intent(&nested).unwrap();
     let receipt = gate::prepare(&attached).unwrap();
     gate::inspect(&attached, &receipt).unwrap();

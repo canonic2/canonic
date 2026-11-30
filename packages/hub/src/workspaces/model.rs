@@ -636,15 +636,7 @@ pub(crate) struct ExecutionHost {
 }
 
 impl Indexed for Project {}
-/// A tombstone is counted, so budgets can leave workspace records out
-/// without reading them.
-impl Indexed for Workspace {
-    fn entries(&self, add: &mut dyn FnMut(Tag, &str)) {
-        if self.removal.is_some() {
-            add(Tag::Removed, "");
-        }
-    }
-}
+impl Indexed for Workspace {}
 impl Indexed for crate::features::task::storage::Reference {}
 impl Indexed for Arc<crate::execution::process::model::Plan> {}
 
@@ -1016,32 +1008,6 @@ pub(crate) fn project_label(source: &std::path::Path) -> String {
 }
 
 impl Registry {
-    /// Each live execution and unresolved instance retains one frozen-control
-    /// outcome slot until its exact stop/recovery request has been recorded.
-    pub(crate) fn reserved_controls(&self) -> usize {
-        use super::manager::control::Action;
-        let controlled = |id: &str, stop: bool| {
-            self.controls.find(Tag::Target, id).any(|(_, record)| {
-                matches!(
-                    (&record.action, stop),
-                    (Action::StopExecution { .. }, true)
-                        | (Action::RecoverGeneration { .. }, false)
-                )
-            })
-        };
-        self.executions
-            .executions
-            .live()
-            .filter(|(id, execution)| !execution.phase.terminal() && !controlled(id, true))
-            .count()
-            + self
-                .executions
-                .instances
-                .live()
-                .filter(|(id, _)| !controlled(id, false))
-                .count()
-    }
-
     /// An operation's workspace arguments: its own copy, or for a command operation
     /// that references its workspace, the workspace registration's.
     pub(crate) fn arguments<'a>(&'a self, operation: &'a Operation) -> Option<&'a Attach> {
@@ -1074,62 +1040,6 @@ impl Registry {
         self.workspaces
             .get(id)
             .ok_or_else(|| Error::new("workspace_selection", "workspace is no longer registered"))
-    }
-
-    /// Records kept with their workspace for as long as it is registered or
-    /// retained as a tombstone: each workspace's registration and each
-    /// tombstone's removal, and the request alias of each. Workspace count is
-    /// not limited, so the runtime budgets below leave these out.
-    fn workspace_records(&self) -> usize {
-        self.workspaces.len() + self.workspaces.count(Tag::Removed)
-    }
-
-    /// Whether operation `id` is its workspace's registration or the removal
-    /// that retired it, kept with the workspace rather than in [`Self::outcomes`].
-    pub(crate) fn workspace_operation(&self, id: &str) -> bool {
-        self.operations
-            .get(id)
-            .and_then(|operation| self.workspaces.get(&operation.workspace_id))
-            .is_some_and(|workspace| {
-                workspace.operation_id == id
-                    || workspace
-                        .removal
-                        .as_ref()
-                        .is_some_and(|removal| removal.operation_id == id)
-            })
-    }
-
-    /// Retained operations that count toward the 4096 runtime and
-    /// administrative outcome budget: every operation except
-    /// [`Self::workspace_operation`]s. Settled runtime work retires to history.
-    pub(crate) fn outcomes(&self) -> usize {
-        self.operations
-            .len()
-            .saturating_sub(self.workspace_records())
-    }
-
-    /// Refuses a new request alias for an existing workspace operation once
-    /// the request budget is full, keeping room for a removal's operation and
-    /// alias; a repeated request ID adds no alias.
-    pub(crate) fn alias_room(&self, request: &str) -> Result<()> {
-        if !self.requests.contains_key(request) && self.request_slots() >= 4094 {
-            return Err(Error::new(
-                "operation_capacity",
-                "request capacity reached; repeat an earlier request ID to reuse this workspace",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Request aliases and live runs that count toward the request budget,
-    /// leaving out the aliases of [`Self::workspace_operation`]s.
-    pub(crate) fn request_slots(&self) -> usize {
-        self.requests.len().saturating_sub(self.workspace_records())
-            + self
-                .runs
-                .live()
-                .filter(|(_, run)| !run.stop_requested)
-                .count()
     }
 }
 

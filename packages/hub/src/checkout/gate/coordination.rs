@@ -136,12 +136,7 @@ impl Engine {
         crate::workspaces::model::creation_arguments(&name, request)?;
         crate::checkout::copy::coordination::validate(&copy)?;
         let existing = |store: &storage::Store| -> Result<Option<Operation>> {
-            let Some(op) = store
-                .state
-                .requests
-                .get(request)
-                .and_then(|id| store.state.operations.get(id))
-            else {
+            let Some(op) = store.state.requested_operation(request) else {
                 return Ok(None);
             };
             // The journaled destination is authoritative: a retry must resolve to
@@ -372,45 +367,39 @@ fn reuse_ready(
     initial: Option<&crate::features::task::initial::Initial>,
     selection: Option<&crate::checkout::base::Request>,
 ) -> Result<Option<Operation>> {
-    let mut existing = None;
-    for workspace in store.state.workspaces.values() {
+    let ready = store.state.workspaces.values().find_map(|workspace| {
         if workspace.removal.is_some()
             || workspace.name != name
             || workspace.checkout.path != intent.destination
         {
-            continue;
+            return None;
         }
         let operation = &store.state.operations[&workspace.operation_id];
-        let Some(original) = &operation.attach().gate else {
-            continue;
-        };
-        if workspace.gate_receipt.is_some()
+        let arguments = operation.attach();
+        let original = arguments.gate.as_ref()?;
+        (workspace.gate_receipt.is_some()
             && operation.phase == Phase::Succeeded
             && original.source.same(&intent.source)
             && original.branch == intent.branch
-            && crate::checkout::base::same_request(operation.attach().selection.as_ref(), selection)
-            && operation
-                .attach()
+            && crate::checkout::base::same_request(arguments.selection.as_ref(), selection)
+            && arguments
                 .selection
                 .as_ref()
                 .map_or(&original.repo_from, |saved| &saved.requested_revisions)
-                == selectors
-        {
-            if operation.attach().initial.as_ref() != initial {
-                return Err(Error::new(
-                    "request_conflict",
-                    "workspace exists with different initial content; update it explicitly",
-                ));
-            }
-            storage::verify(&workspace.checkout)?;
-            store.state.alias_room(request)?;
-            existing = Some(operation.clone());
-            break;
-        }
-    }
-    let Some(operation) = existing else {
+                == selectors)
+            .then_some((workspace, operation))
+    });
+    let Some((workspace, operation)) = ready else {
         return Ok(None);
     };
+    if operation.attach().initial.as_ref() != initial {
+        return Err(Error::new(
+            "request_conflict",
+            "workspace exists with different initial content; update it explicitly",
+        ));
+    }
+    storage::verify(&workspace.checkout)?;
+    let operation = operation.clone();
     store.update(|state| {
         state.requests.insert(request.into(), operation.id.clone());
         Ok(())

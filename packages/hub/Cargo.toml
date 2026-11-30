@@ -112,5 +112,7 @@ debug = false
 
 # Executable authentication uses the same bounded startup budget in fixtures
 # and optimized builds. Keep SHA-256 compression optimized for large images.
-[profile.dev.package."sha2@0.11.1"]
+# Name the crate without a version: a pinned spec stops matching, with only a
+# warning, as soon as the lockfile moves to another release.
+[profile.dev.package.sha2]
 opt-level = 3

@@ -619,7 +619,6 @@ impl Engine {
             "remove",
             false,
         )?;
-        capacity(&store.state)?;
         let borrowed = storage::Store::commit_released(store, |state| {
             let mut operation = cleanup_operation(state, workspace, request, &self.manager_id)?;
             operation.phase = Phase::Succeeded;
@@ -784,7 +783,6 @@ impl Engine {
             input.kind,
             true,
         )?;
-        capacity(&store.state)?;
         let current = &store.state.workspaces[&workspace.id];
         if !storage::matches_identity(&directory, current.data_receipt.as_ref())? {
             return Err(Error::new(
@@ -2162,16 +2160,6 @@ fn checkout_failure(code: &str) -> BTreeMap<String, Outcome> {
             ..Outcome::default()
         },
     )])
-}
-
-fn capacity(state: &Registry) -> Result<()> {
-    if state.outcomes() >= 4096 || state.request_slots() >= 4095 {
-        return Err(Error::new(
-            "operation_capacity",
-            "retained operation capacity reached; records were retained",
-        ));
-    }
-    Ok(())
 }
 
 fn owned(state: &Registry, op: &Operation, manager: &str) -> Result<()> {

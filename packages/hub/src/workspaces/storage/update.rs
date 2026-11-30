@@ -230,24 +230,6 @@ impl Store {
             return Ok(None);
         }
         let state = &mut self.state;
-        // Workspace registrations and tombstones are outside the outcome
-        // budget, so creating or keeping a workspace never fills it.
-        let total = state.outcomes() + state.controls.len();
-        let created = originals
-            .operations
-            .iter()
-            .filter(|(id, o)| o.is_none() && !state.workspace_operation(id))
-            .count();
-        let over_capacity = total > 4096 || {
-            let promised = total + state.reserved_controls();
-            promised > 4096 || (created > 0 && promised + 8 > 4096)
-        };
-        if over_capacity {
-            return Err(Error::new(
-                "runtime_capacity",
-                "outcome capacity is reserved for exact stop and recovery controls",
-            ));
-        }
         state.sequence = fields
             .sequence
             .checked_add(1)

@@ -378,12 +378,6 @@ mod owner {
                 drop(store);
                 return self.execution_view(execution);
             }
-            if store.state.controls.len() + store.state.outcomes() >= 4096 {
-                return Err(Error::new(
-                    "runtime_capacity",
-                    "retained operation capacity reached",
-                ));
-            }
             let root = store.root.clone();
             store.update(|state| {
                 if let Action::StopExecution { execution, .. } = &request.action {

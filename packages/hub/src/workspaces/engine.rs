@@ -91,18 +91,21 @@ pub(crate) type PreparationHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 /// accepted at once and wait, in order, for a free worker.
 pub(crate) const PREPARATION_WORKERS: usize = 8;
 
-/// The registrations waiting to be prepared and how many workers run.
+/// One queued preparation: a fresh registration's work or a retry's.
+type PreparationJob = Box<dyn FnOnce() + Send>;
+
+/// The preparations waiting to run, by operation ID, and how many workers run.
 #[derive(Default)]
 struct Preparations {
-    queue: std::collections::VecDeque<(String, String)>,
+    queue: std::collections::VecDeque<(String, PreparationJob)>,
     workers: usize,
 }
 
 impl Preparations {
-    /// The next queued registration; on an empty queue, frees the calling
-    /// worker's slot under the same lock, so a registration queued meanwhile
+    /// The next queued preparation; on an empty queue, frees the calling
+    /// worker's slot under the same lock, so a preparation queued meanwhile
     /// starts a worker.
-    fn next(queue: &Mutex<Self>) -> Option<(String, String)> {
+    fn next(queue: &Mutex<Self>) -> Option<(String, PreparationJob)> {
         let mut preparations = queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1044,8 +1047,9 @@ impl Engine {
 
     /// Resumes an interrupted or blocked registration with its recorded intent,
     /// in the background, as creation runs:
-    /// Git or Gate preparation can outlast a request. Refusals before any
-    /// effect return as errors. Once effects begin, the reply waits briefly for
+    /// Git or Gate preparation can outlast a request. The reply waits for one
+    /// of the [`PREPARATION_WORKERS`] slots, so refusals before any effect
+    /// still return as errors. Once effects begin, the reply waits briefly for
     /// the outcome; slower work returns the pending operation for the client
     /// to follow.
     pub(crate) fn retry_registration(
@@ -1063,30 +1067,36 @@ impl Engine {
         let engine = Arc::clone(self);
         let (id, current) = (operation.to_owned(), generation.to_owned());
         let admitted_workspace = admitted_workspace.map(str::to_owned);
-        std::thread::spawn(move || {
-            let begun = || {
-                let _ = begun.send(Progress::Begun);
-            };
-            let result = (|| {
-                if let Some(workspace) = admitted_workspace {
-                    // A duplicate may hold the lock while reading the accepted
-                    // receipt. Let it finish before claiming this pinned retry.
-                    let mutex = engine.workspace_lock(&workspace)?;
-                    let _guard = lock(&mutex)?;
-                    engine.work_locked(&id, &current, true, begun)
-                } else {
-                    engine.work_after(&id, &current, true, begun)
+        // Queued with fresh registrations, so a retry never runs while every
+        // worker is busy. A panic drops `sender`, and the reply reads the
+        // operation as recovery left it.
+        self.queue_preparation(
+            operation.to_owned(),
+            Box::new(move || {
+                let begun = || {
+                    let _ = begun.send(Progress::Begun);
+                };
+                let result = (|| {
+                    if let Some(workspace) = admitted_workspace {
+                        // A duplicate may hold the lock while reading the accepted
+                        // receipt. Let it finish before claiming this pinned retry.
+                        let mutex = engine.workspace_lock(&workspace)?;
+                        let _guard = lock(&mutex)?;
+                        engine.work_locked(&id, &current, true, begun)
+                    } else {
+                        engine.work_after(&id, &current, true, begun)
+                    }
+                })();
+                if let Err(error) = &result
+                    && error.code != "stale_generation"
+                    && error.code != "operation_busy"
+                    && let Err(record_error) = engine.record_failure(&id, &current, error)
+                {
+                    eprintln!("hub manager: {error}; recording failure: {record_error}");
                 }
-            })();
-            if let Err(error) = &result
-                && error.code != "stale_generation"
-                && error.code != "operation_busy"
-                && let Err(record_error) = engine.record_failure(&id, &current, error)
-            {
-                eprintln!("hub manager: {error}; recording failure: {record_error}");
-            }
-            let _ = sender.send(Progress::Done(result));
-        });
+                let _ = sender.send(Progress::Done(result));
+            }),
+        );
         let mut outcome = progress.recv().ok();
         if matches!(outcome, Some(Progress::Begun)) {
             outcome = progress
@@ -1109,11 +1119,31 @@ impl Engine {
     /// fewer than [`PREPARATION_WORKERS`] run. The operation stays accepted,
     /// and holds this manager, until a worker takes it.
     pub(crate) fn spawn(self: &Arc<Self>, operation: String, generation: String) {
+        let engine = Arc::clone(self);
+        let id = operation.clone();
+        self.queue_preparation(
+            id,
+            Box::new(move || {
+                if let Err(error) = engine.work(&operation, &generation, false)
+                    && let Err(record_error) =
+                        engine.record_failure(&operation, &generation, &error)
+                {
+                    eprintln!("hub manager: {error}; recording failure: {record_error}");
+                }
+            }),
+        );
+    }
+
+    /// Runs `job`, which prepares `operation`, on one of the
+    /// [`PREPARATION_WORKERS`], in order with every other queued preparation.
+    /// Fresh registrations and retries share this queue: both run Git or Gate,
+    /// and a retry with a thread of its own would bypass the limit.
+    fn queue_preparation(self: &Arc<Self>, operation: String, job: PreparationJob) {
         let mut preparations = self
             .preparations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        preparations.queue.push_back((operation, generation));
+        preparations.queue.push_back((operation, job));
         if preparations.workers >= PREPARATION_WORKERS {
             return;
         }
@@ -1121,7 +1151,7 @@ impl Engine {
         drop(preparations);
         let engine = Arc::clone(self);
         std::thread::spawn(move || {
-            while let Some((operation, generation)) = Preparations::next(&engine.preparations) {
+            while let Some((operation, job)) = Preparations::next(&engine.preparations) {
                 // A panic leaves its operation as a crash would, for recovery to
                 // settle, and the worker goes on with the queue.
                 let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1134,12 +1164,7 @@ impl Engine {
                             hook(&operation);
                         }
                     }
-                    if let Err(error) = engine.work(&operation, &generation, false)
-                        && let Err(record_error) =
-                            engine.record_failure(&operation, &generation, &error)
-                    {
-                        eprintln!("hub manager: {error}; recording failure: {record_error}");
-                    }
+                    job();
                 }));
                 if prepared.is_err() {
                     eprintln!("hub manager: preparing operation {operation} panicked");
@@ -1237,34 +1262,35 @@ impl Engine {
             .filter(|s| s.removal.is_none())
         {
             same_location(&workspace.checkout, &arguments.checkout)?;
-            if workspace.checkout.same(&arguments.checkout) {
-                let project = &store.state.projects[&workspace.project_id];
-                if workspace.provider == provider_name(&arguments)
-                    && workspace.name == arguments.name
-                    && project.source.same(&arguments.project)
-                {
-                    if store.state.operations[&workspace.operation_id]
-                        .arguments
-                        .as_ref()
-                        .and_then(|args| args.initial.as_ref())
-                        != arguments.initial.as_ref()
-                    {
-                        return Err(Error::new(
-                            "request_conflict",
-                            "workspace exists with different initial content; use hub workspace update instead",
-                        ));
-                    }
-                    existing = Some(store.state.operations[&workspace.operation_id].clone());
-                    break;
-                }
+            if !workspace.checkout.same(&arguments.checkout) {
+                continue;
+            }
+            let project = &store.state.projects[&workspace.project_id];
+            if workspace.provider != provider_name(&arguments)
+                || workspace.name != arguments.name
+                || !project.source.same(&arguments.project)
+            {
                 return Err(Error::new(
                     "checkout_bound",
                     "checkout is already bound to another workspace",
                 ));
             }
+            let operation = &store.state.operations[&workspace.operation_id];
+            if operation
+                .arguments
+                .as_ref()
+                .and_then(|args| args.initial.as_ref())
+                != arguments.initial.as_ref()
+            {
+                return Err(Error::new(
+                    "request_conflict",
+                    "workspace exists with different initial content; use hub workspace update instead",
+                ));
+            }
+            existing = Some(operation.clone());
+            break;
         }
         if let Some(operation) = existing {
-            store.state.alias_room(request)?;
             store.update(|state| {
                 state.requests.insert(request.into(), operation.id.clone());
                 Ok(())
