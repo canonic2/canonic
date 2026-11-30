@@ -84,14 +84,29 @@ fn linux_native_git_ignores_configured_helpers_and_preserves_the_index() {
     let index = std::fs::read(root.child(".git/index").path()).unwrap();
     git(&["config", "core.fsmonitor", "touch helper-marker"]);
     git(&["config", "diff.external", "touch helper-marker"]);
+    // Checked Git launch settings are verified for one Git release, and other
+    // releases at /usr/bin/git are refused before Git starts (native-run guide).
+    // Hosts without that release, such as Ubuntu 24.04 runners with Git 2.43,
+    // check the refusal; both outcomes must leave helpers unrun and the index intact.
+    let version = std::process::Command::new("/usr/bin/git")
+        .arg("--version")
+        .output()
+        .unwrap();
+    let supported = version.stdout == b"git version 2.53.0\n";
     for arguments in [vec!["status"], vec!["diff"], vec!["log", "-n", "1"]] {
-        cargo_bin_cmd!("shield")
+        let assert = cargo_bin_cmd!("shield")
             .args(["__internal", "run", "--project"])
             .arg(root.path())
             .args(["--", "/usr/bin/git"])
             .args(arguments)
-            .assert()
-            .success();
+            .assert();
+        if supported {
+            assert.success();
+        } else {
+            assert.code(2).stdout("").stderr(predicates::str::contains(
+                "unsupported native execution binding",
+            ));
+        }
     }
     assert!(!root.child("helper-marker").path().exists());
     assert_eq!(
