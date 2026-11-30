@@ -111,9 +111,12 @@ impl Namespace {
         let base = if let Some(home) = std::env::var_os("SHIELD_ISOLATED_HOME") {
             PathBuf::from(home).join(".shield").join("registry-trust")
         } else {
+            // A private folder stands in for the user's Shield folder, so the
+            // store never sits directly in a shared temporary folder.
             std::env::temp_dir()
                 .canonicalize()?
                 .join(format!("shield-registry-trust-{}", std::process::id()))
+                .join("registry-trust")
         };
         #[cfg(not(test))]
         let base = {
