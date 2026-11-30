@@ -19,8 +19,7 @@
     {"name": "P2", "color": "fbca04", "description": "Normal: planned; real friction with a workaround"},
     {"name": "P3", "color": "fef2c0", "description": "Low: polish or a nice-to-have; may never be done"},
 
-    {"name": "regression", "color": "e11d21", "description": "Worked in an earlier release"},
-    {"name": "source: agent", "color": "ededed", "description": "Filed by an AI coding agent"}
+    {"name": "regression", "color": "e11d21", "description": "Worked in an earlier release"}
   ],
   "title_prefixes": {
     "[Hub]": "product: hub",

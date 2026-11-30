@@ -39,17 +39,12 @@ Outside pull requests aren't accepted. To propose a change, open an issue that
 describes the problem and, if you like, the fix. Patches pasted into issues
 may still be read for the idea, but we write the change ourselves.
 
-## AI agents
+## AI tools
 
-The maintainers work with AI coding agents. They file many of this repository's
-issues (labeled `source: agent`) and prepare changes in isolated workspaces.
-Every change is reviewed by a maintainer before it merges, and commits and pull
-requests carry no agent attribution.
-
-You're welcome to use an agent to write an issue. You're responsible for its
-content: check that the reproduction is real, that the issue isn't a
-duplicate, and that it contains no secrets. Issues that are clearly unchecked
-agent output may be closed.
+You're welcome to use an AI tool to help write an issue or comment. You're
+responsible for what it says: check that the reproduction is real, that the
+issue isn't a duplicate, and that it contains no secrets. Issues that are
+clearly unchecked AI output may be closed.
 
 ## Build from source
 
