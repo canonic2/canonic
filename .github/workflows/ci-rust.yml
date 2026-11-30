@@ -20,14 +20,14 @@ jobs:
         shell: bash
         working-directory: packages/${{ inputs.package }}
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Test automatic release selection
         if: inputs.package == 'process-kit' || inputs.package == 'mcp-kit'
         working-directory: .
         run: python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: inputs.package != 'testrun'
         with:
           tool: cargo-nextest
