@@ -221,14 +221,6 @@ Because the frontmatter runs once per scenario at build time, a frontmatter
 error in any scenario fails the whole preview, not just that scenario. Frontmatter that
 calls an external service needs that service to be reachable.
 
-Each of your project's modules loads once in the evaluator, as in an Astro
-site. Every page that imports it shares that instance, and its top-level code
-runs again only when the file or one of its imports changes. Editing one
-component reloads that component and the files that import it, not the rest.
-A module that reads other files with `fs` at load time, such as an
-`astro:content` stand-in, shows changes to those files the next time it
-reloads, so import what it should follow.
-
 ## Props, slots, and scenarios
 
 - **Props:** the preview's `inputs`, merged with the scenario's `inputs`, become
@@ -301,6 +293,9 @@ Import images with `?url` when a component needs to work in both, as the
 example does. Frontmatter can import images (`.svg`, `.png`, `.jpg`, `.jpeg`,
 `.gif`, `.webp`, `.avif`) and fonts (`.woff`, `.woff2`, `.ttf`); other file
 types need a `?url` or `?raw` import.
+
+To have Workbench track edits to a Markdown file used in frontmatter, import
+it as text with `?raw`, as in `import post from './posts/launch.md?raw'`.
 
 The definition's `styles`, `environment`, and hooks work as they do for the
 [HTML adapter](html.md): an `environment` can export
