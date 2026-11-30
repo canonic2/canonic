@@ -155,7 +155,7 @@ fn a_client_lost_during_admission_releases_its_owner_before_any_reply() {
     let (_lease, _identity, engine) = manager(&root);
     let (client, admitted) = UnixStream::pair().unwrap();
     let execution = id().unwrap();
-    register_owner(&engine, &admitted, &execution, true)
+    register_owner(&engine, &admitted, &execution, true, false)
         .unwrap()
         .expect("a new execution gets an owner");
     assert_eq!(engine.pins.admission().snapshot().held, 1);
@@ -170,6 +170,72 @@ fn a_client_lost_during_admission_releases_its_owner_before_any_reply() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(engine.pins.admission().snapshot().held, 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_delivery_requires_the_live_foreground_owners_original_process() {
+    use crate::execution::graph::CommandAdmission;
+    use std::os::unix::net::UnixListener;
+
+    let temp = temp();
+    let (_lease, _identity, engine) = manager(&temp.path().join("profile"));
+    let socket = temp.path().join("owner");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let owner = UnixStream::connect(&socket).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let _request = UnixStream::connect(&socket).unwrap();
+    let (request, _) = listener.accept().unwrap();
+    let caller = caller::Caller::peer(&request, caller::Hints::default(), false).unwrap();
+    let process = caller::peer_process(&stream).unwrap().unwrap();
+    let execution = id().unwrap();
+    let workspace = id().unwrap();
+    lock(&engine.store)
+        .unwrap()
+        .state
+        .executions
+        .admit_command_into(&CommandAdmission {
+            id: &execution,
+            operation_id: &id().unwrap(),
+            workspace: &workspace,
+            manager: &engine.manager_id,
+            request_digest: "fixture",
+            generation: &id().unwrap(),
+            kind: "exec",
+            timeout_ms: u64::MAX,
+            binding: None,
+        })
+        .unwrap();
+    let admits = || owns_delivery(&engine, &caller, &workspace, &execution).unwrap();
+    assert!(!admits(), "a live execution alone gives no authority");
+    lock(&engine.execution_owners).unwrap().insert(
+        execution.clone(),
+        ExecutionOwner {
+            token: id().unwrap(),
+            stream,
+            process: None,
+            connection: None,
+            ready: true,
+            handover: true,
+        },
+    );
+    let set_process = |process| {
+        lock(&engine.execution_owners)
+            .unwrap()
+            .get_mut(&execution)
+            .unwrap()
+            .process = process;
+    };
+    assert!(!admits(), "an unobserved owner gives no authority");
+    set_process(Some(crate::execution::process::model::Native {
+        birth_seconds: process.birth_seconds + 1,
+        ..process.clone()
+    }));
+    assert!(!admits(), "a reused PID gives no authority");
+    set_process(Some(process));
+    assert!(admits(), "the owner is verified on its separate request");
+    drop(owner);
+    assert!(!admits(), "a closed owner channel gives no authority");
 }
 
 #[test]

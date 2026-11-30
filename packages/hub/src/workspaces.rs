@@ -339,6 +339,19 @@ pub(crate) fn command_waiting(
             filters: crate::features::task::filter::Filters::default(),
             removed: false,
         },
+        Command::Agent {
+            command:
+                crate::features::agents::api::Command::Report {
+                    kind,
+                    text,
+                    selection,
+                },
+        } => {
+            let workspace = select(&root, selection.workspace.as_deref())?;
+            let mut input = crate::features::agents::messages::report(workspace, kind, text)?;
+            input.project = Some(project.root.clone());
+            crate::features::task::coordination::action("agent_report".into(), input)
+        }
         Command::Agent { command } => {
             let (name, mut input) = command.input()?;
             input.project = Some(project.root.clone());

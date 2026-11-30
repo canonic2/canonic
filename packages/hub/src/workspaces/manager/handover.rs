@@ -290,6 +290,8 @@ pub(crate) struct Entry {
 pub(crate) struct OwnerEntry {
     pub(crate) execution: String,
     pub(crate) token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) process: Option<Native>,
 }
 
 pub(crate) fn valid_owners(owners: &[OwnerEntry]) -> bool {

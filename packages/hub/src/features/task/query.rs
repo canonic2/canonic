@@ -30,6 +30,7 @@ pub(crate) fn summary(doc: &Document) -> Value {
         "pending_checks": doc.checks.iter().filter(|c| c.state == CheckState::Pending).count(),
         "pending_task_checks": doc.scoped_checks(&Scope::Task).filter(|c| c.state == CheckState::Pending).count(),
         "notes": doc.notes.len(),
+        "messages": doc.messages.len(),
         "labels": doc.labels,
         "agents": doc.agents.len(),
         "agent_operations": doc.agent_operations.len(),
@@ -111,10 +112,18 @@ pub(crate) fn read(doc: &Document, name: &str, input: &Input) -> Result<Value> {
             "notes" => {
                 return page(doc, name, input, ordered_notes(doc), |v| Ok(json!(v)));
             }
+            "messages" => {
+                let rows = doc
+                    .messages
+                    .iter()
+                    .rev()
+                    .map(|v| (format!("{:020}{}", u64::MAX - v.revision, v.id), v));
+                return page(doc, name, input, rows, |v| Ok(json!(v)));
+            }
             _ => {
                 return Err(Error::new(
                     "task_invalid",
-                    "unknown task section; use summary, steps, checks or notes",
+                    "unknown task section; use summary, steps, checks, notes or messages",
                 ));
             }
         },
@@ -198,6 +207,14 @@ fn page<T>(
                 && key
                     .get(40..)
                     .is_some_and(crate::workspaces::model::valid_id)
+        } else if input.section == "messages" {
+            key.len() == 52
+                && key
+                    .get(..20)
+                    .is_some_and(|prefix| prefix.bytes().all(|byte| byte.is_ascii_digit()))
+                && key
+                    .get(20..)
+                    .is_some_and(crate::workspaces::model::valid_id)
         } else {
             crate::workspaces::model::valid_id(key)
         };
@@ -226,6 +243,7 @@ fn page<T>(
         "steps" => doc.steps.len(),
         "checks" => doc.checks.len(),
         "notes" => doc.notes.len(),
+        "messages" => doc.messages.len(),
         "history" => doc.history.len(),
         _ => 0,
     });
@@ -372,12 +390,14 @@ fn compact_summary(doc: &Document) -> Value {
         "omitted_pending_checks": pending.len().saturating_sub(5),
         "notes": doc.newest_notes().take(3).collect::<Vec<_>>(),
         "omitted_notes": doc.notes.len().saturating_sub(3),
+        "messages": doc.messages.iter().rev().take(3).collect::<Vec<_>>(),
         "omissions": [],
     });
     value["workflow_bindings"] = json!(doc.workflow_bindings.values().take(16).collect::<Vec<_>>());
     for (field, total, tool) in [
         ("pending_checks", pending.len(), "task_show"),
         ("notes", doc.notes.len(), "task_show"),
+        ("messages", doc.messages.len(), "task_show"),
         (
             "workflow_bindings",
             doc.workflow_bindings.len(),
@@ -396,6 +416,7 @@ fn compact_summary(doc: &Document) -> Value {
         "pending_checks",
         "next",
         "notes",
+        "messages",
     ] {
         if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 16384) {
             break;
@@ -477,6 +498,7 @@ pub(crate) fn exchange(doc: &Document, format: &str) -> Result<String> {
     let mut value = json!(doc);
     for field in [
         "history",
+        "messages",
         "retries",
         "expired_requests",
         "agents",

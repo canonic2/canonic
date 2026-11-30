@@ -173,6 +173,30 @@ impl Engine {
         self.planning_from(name, input, crate::workspaces::model::Origin::current())
     }
 
+    /// Records an agent report or delivered message with the identity Hub
+    /// established. Hosting verifies a report's sender, while a delivery
+    /// requires the live foreground owner.
+    pub(crate) fn agent_message(
+        &self,
+        input: &task::model::Input,
+        origin: crate::workspaces::model::Origin,
+        hosts: impl FnOnce(&Registry, &str) -> Vec<String>,
+        owns_delivery: impl FnOnce(&str, &str) -> Result<bool>,
+    ) -> Result<Value> {
+        let mut input = input.clone();
+        {
+            let version = self.version();
+            let state = &version.state;
+            input.workspace = task::storage::selected(state, &input.workspace)?.id.clone();
+            crate::features::agents::messages::stamp(
+                &mut input,
+                |workspace| hosts(state, workspace),
+                owns_delivery,
+            )?;
+        }
+        self.planning_from("agent_report", &input, origin)
+    }
+
     /// Applies an edit recorded with the requesting process's `origin`.
     pub(crate) fn planning_from(
         &self,
@@ -193,9 +217,16 @@ impl Engine {
         }
         let origin = origin.as_str();
         let exchange = exchange_import(name, input)?;
+        // Messages append without the caller reading the task first.
+        let message = (name == "agent_report").then(|| task::model::Input {
+            if_revision: Some(document.revision),
+            ..input.clone()
+        });
         let apply = || {
             if exchange {
                 task::import::apply(&document, input, origin)
+            } else if let Some(input) = &message {
+                task::apply_agent(&document, input, origin)
             } else if name == "plugin_apply" {
                 task::apply_plugin(&document, input, origin)
             } else {
@@ -1031,6 +1062,57 @@ mod tests {
             reference
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
+    }
+
+    #[test]
+    fn legacy_agent_message_data_is_removed_after_loading_a_saved_task() {
+        use task::model::{Direction, History, Message, MessageKind};
+
+        let fixture = Fixture::new();
+        let (engine, workspace) = fixture.register();
+        let (captured, mut legacy) = engine.content_read(&workspace).unwrap();
+        let edit_history = legacy.history.clone();
+        legacy.revision += 1;
+        legacy.history.push(History {
+            revision: legacy.revision,
+            recorded_at: 1,
+            origin: "cli".into(),
+            changed_ids: vec!["b".repeat(32)],
+            changes: vec![Change {
+                op: "agent_message_add".into(),
+                fields: json!({"direction":"from_agent","kind":"progress","text":"Expired report"}),
+                key: None,
+            }],
+            before: std::collections::BTreeMap::new(),
+        });
+        legacy.revision += 1;
+        legacy.messages.push(Message {
+            id: "c".repeat(32),
+            recorded_at: 2,
+            revision: legacy.revision,
+            direction: Direction::ToAgent,
+            kind: MessageKind::Message,
+            bytes: 8,
+            digest: Some("d".repeat(64)),
+            ..Message::default()
+        });
+        captured.publish(&engine, &legacy).unwrap();
+
+        let (_, loaded) = engine.content_read(&workspace).unwrap();
+        assert_eq!(loaded.history, edit_history);
+        assert_eq!(loaded.revision, legacy.revision);
+        assert_eq!(loaded.messages[0].revision, legacy.revision);
+        let page = task::read(
+            &loaded,
+            "task_show",
+            &Input {
+                section: "messages".into(),
+                ..Input::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(page["objects"][0]["bytes"], 8);
+        assert!(page["objects"][0].get("digest").is_none());
     }
 
     #[test]

@@ -288,7 +288,10 @@ fn render_body(command: &Command, data: &Value, style: Style) -> (String, u8) {
             crate::features::plugins::render(data),
             u8::try_from(data["exit_status"].as_u64().unwrap_or(0)).unwrap_or(1),
         ),
-        Command::Planning(_) => (crate::features::task::presentation::render(data), 0),
+        Command::Planning(_)
+        | Command::Agent {
+            command: crate::features::agents::api::Command::Report { .. },
+        } => (crate::features::task::presentation::render(data), 0),
         Command::Agent { .. } => (crate::features::agents::presentation::render(data), 0),
         Command::Operation { .. } if data["operation"]["agent_id"].is_string() => {
             (crate::features::agents::presentation::operation(data), 0)

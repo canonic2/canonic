@@ -332,6 +332,7 @@ fn handover_source_loss_around_fencing_and_lock_release_preserves_one_authority(
 fn handover_guard_crash_after_export_defers_without_adopting_its_stale_receipt() {
     let runtime = service();
     let before = stable(&runtime);
+    let execution = before["executions"][0]["id"].as_str().unwrap();
     let application =
         Application(before["runtime"]["services"]["worker"]["report"]["application"].clone());
     let barrier = Barrier::new(&runtime, "exported");
@@ -346,8 +347,10 @@ fn handover_guard_crash_after_export_defers_without_adopting_its_stale_receipt()
         assert!(Instant::now() < until, "guard loss did not defer: {status}");
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Recovery may already be recorded when the stop arrives. Address the
+    // original execution so the reply includes its blocked cleanup either way.
     let output = command(&runtime.manager.root)
-        .args(["process", "stop", "-w", "acme"])
+        .args(["process", "stop", "--execution", execution])
         .output()
         .unwrap();
     let stopped: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -355,8 +358,10 @@ fn handover_guard_crash_after_export_defers_without_adopting_its_stale_receipt()
         stopped["data"]["stop_outcome"], "recovery_required",
         "{stopped}"
     );
-    // Killing a supervisor loses its direct child handle. This is blocked
-    // recovery, never evidence that its application was already cleaned.
+    wait_execution(&runtime, execution, |view| {
+        view["execution"]["phase"] == "recovery_required"
+    });
+    // Observe the original application birth after releasing the fixture.
     drop(application);
     await_gone(&before["runtime"]["services"]["worker"]["report"]["application"]);
 }

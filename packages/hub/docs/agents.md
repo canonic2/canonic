@@ -13,6 +13,7 @@ workspace's task.
 - [Start an agent](#start-an-agent) or use the terminal handoff.
 - [Inspect](#see-the-agents-in-a-workspace), [message](#message-an-agent),
   or [stop](#stop-an-agent) an agent already working there.
+- Let an agent [report back](#hear-from-an-agent) to the session that started it.
 - [Connect an agent to Hub's tools](agent-configuration.md) if you need MCP setup.
 
 ## What Hub can do today
@@ -25,8 +26,11 @@ presents an `unverified` one as available.
 | Kind | Available | Unverified | Everything else |
 | --- | --- | --- | --- |
 | `codex` | `terminal_launch`, `terminal_resume`; `inspect` and `reconcile` with a connected control socket | `start`, `turn_start`, `turn_message`, `archive` | `inspect` and `reconcile` are `unavailable` without a socket |
-| `claude` | `terminal_launch` | | `unsupported`: Hub receives no Claude Code thread identity |
+| `claude` | `terminal_launch`, `terminal_message` | | `unsupported`: Hub receives no Claude Code thread identity |
 | Another agent ID, such as `gemini` | `terminal_launch`: a Hub shell in the checkout | | `unsupported` |
+
+`terminal_message` means an MCP session can send a new prompt to a Claude Code
+terminal it started; see [Message a Claude Code terminal](#message-a-claude-code-terminal).
 
 The CLI's `hub agent start` gives you a terminal command when the host adapter
 needs a manual launch. On macOS, the MCP tool can start identified local CLI
@@ -168,6 +172,72 @@ a message.
 - A stopped agent refuses with `agent_stopped`; an agent with a request in
   progress refuses with `agent_busy` and that request's operation ID.
 
+### Message a Claude Code terminal
+
+On macOS, the MCP session that started a Claude Code terminal can send it a
+follow-up prompt with `agent_message`, passing the terminal's `execution` ID as
+`agent`:
+
+```json
+{"name": "agent_message", "arguments": {"agent": "EXECUTION", "prompt": "Also update the changelog"}}
+```
+
+Hub types the prompt into the terminal as one pasted message and presses
+Enter, and returns `outcome: "delivered"`. Delivered means the text reached the
+terminal; read `agent_terminal_read` to see the agent pick it up.
+
+Hub sends only when Claude Code is waiting for a new prompt. Otherwise it sends
+nothing and refuses with `agent_busy`, whose `state` says why:
+
+| `state` | What to do |
+| --- | --- |
+| `waiting_prompt` | Claude Code is asking a permission or confirmation question. The user answers it through `hub agent attach`; a message can never answer it. |
+| `working` | A turn is running. Retry after it finishes. |
+| `output_active` | Another message is being delivered or the screen changed in the last second. Retry shortly. |
+| `operator_attached` | Someone is attached with `hub agent attach`. Retry after they detach. |
+| `capture_paused` | Run `hub agent attach EXECUTION --resume-capture` first. |
+| `unknown` | Hub does not recognize the screen as waiting for input. |
+
+Hub recognizes Claude Code's screens from the terminal output, by its
+"? for shortcuts" hint and its prompt text. If a Claude Code update changes
+that text, messages refuse with `unknown` instead of guessing; type into the
+terminal with `hub agent attach` meanwhile. Prompts are at most 32 KiB and
+can't contain control characters other than newlines and tabs. Only the session
+that started the terminal can message it, and other agent kinds refuse with
+`agent_capability`.
+
+## Hear from an agent
+
+An agent working in a workspace reports back with `agent_report` (or
+`hub agent report` from its checkout): a kind, `progress`, `question`,
+`blocked` or `done`, and up to 4096 UTF-8 bytes of text.
+
+```sh
+hub agent report question 'Should the migration keep the old column?'
+```
+
+Hub records the report in the task's messages section. When the reporting
+process runs inside the terminal Hub started, the report carries that
+terminal's `execution_id` with `identity: "verified"`. Other reports carry
+`identity: "unknown"`. Read reports newest first with
+`hub task show --section messages` or `task_show` with `section: messages`.
+The task summary shows the latest three. For a Claude Code terminal delivery,
+Hub checks the terminal's live owner before recording the prompt's byte count
+and the terminal's execution ID. The task keeps the newest 32 reports and
+deliveries, each with its task revision.
+
+The MCP session that started the agent's terminal is notified within about a
+second when the agent reports or its task changes: Hub sends
+`notifications/resources/updated` for `hub://agents/reports` to sessions that
+subscribed to it. Reading that resource returns the latest reports of each
+agent the session started. Whether your MCP client shows the notification to
+its model depends on the client; clients without subscriptions can read the
+resource or `task_show` instead.
+
+Reports and messages are information. A report never approves anything, and a
+message never answers a prompt: permission and confirmation prompts stay with
+the user in the agent's own terminal.
+
 ## Stop an agent
 
 ```sh
@@ -220,11 +290,11 @@ one. A retry with a request ID older than that refuses with
 | `agent_unverified` | The agent's thread or host could not be verified |
 | `agent_bound` | The host thread already belongs to an agent of another workspace |
 | `agent_refused` | The host refused the request |
-| `agent_busy` | Another request on this agent is in progress |
+| `agent_busy` | Another request on this agent is in progress, or a Claude Code terminal is not waiting for input (see its `state`) |
 | `agent_conflict` | `--if-operation-sequence` is stale |
 | `agent_capacity` | The project's active-request limit is reached |
 | `agent_cancelled` | The request was cancelled before its next send |
-| `agent_stopped` | The agent is stopped |
+| `agent_stopped` | The agent is stopped, or its terminal has ended |
 | `agent_outcome_unknown` | A request's outcome is unknown; inspect and acknowledge it |
 | `agent_request_expired` | The request ID's receipt is no longer retained |
 | `agent_active` | Checkout deletion found an agent using the checkout |
@@ -241,5 +311,5 @@ reported as uncertain in the removal preview, which you confirm as usual. A
 request in progress also blocks cleanup until it settles or is cancelled.
 
 MCP clients use `agent_start`, `agent_list`, `agent_show`, `agent_message` and
-`agent_stop` for host-thread operations, and `agent_terminal_read` for local
-terminal output. See [AI agents (MCP)](mcp.md).
+`agent_stop` for host-thread operations, `agent_terminal_read` for local
+terminal output and `agent_report` for an agent's reports. See [AI agents (MCP)](mcp.md).

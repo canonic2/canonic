@@ -1,4 +1,5 @@
-//! Claude Code's fresh-session terminal launch; thread identity is never inferred.
+//! Claude Code's fresh-session terminal launch and message delivery to a
+//! Hub-owned terminal; thread identity is never inferred.
 
 use super::{AgentAdapter, model::Capability};
 
@@ -17,6 +18,13 @@ impl AgentAdapter for Claude {
                 reason: "Verified fresh-session terminal launch syntax.",
             },
         );
+        capabilities.insert(
+            "terminal_message",
+            Capability {
+                status: "available",
+                reason: "A macOS terminal this MCP connection started receives a prompt only while its output shows Claude Code waiting for input; otherwise Hub refuses with agent_busy.",
+            },
+        );
         capabilities
     }
     fn client_names(&self) -> &'static [&'static str] {
@@ -29,5 +37,215 @@ impl AgentAdapter for Claude {
             selection.command(),
             selection.condition()
         )
+    }
+}
+
+/// Why a Claude Code terminal cannot take a new turn now.
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Busy {
+    /// A permission, confirmation or choice prompt is on screen.
+    Prompt,
+    /// A turn is running.
+    Working,
+    /// The latest screen update shows no recognizable input prompt.
+    Unknown,
+}
+
+#[cfg(target_os = "macos")]
+impl Busy {
+    pub(crate) fn state(self) -> &'static str {
+        match self {
+            Self::Prompt => "waiting_prompt",
+            Self::Working => "working",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Prompt => "the agent is waiting on a prompt that only its user answers",
+            Self::Working => "the agent is running a turn",
+            Self::Unknown => "the terminal output does not show the agent waiting for input",
+        }
+    }
+}
+
+/// Controls Claude Code shows only while asking the user to choose or
+/// confirm. Keep these to interface chrome: phrases such as "do you want"
+/// also occur in the agent's own answer, which would refuse every reply to a
+/// question the agent asked.
+#[cfg(any(test, target_os = "macos"))]
+const PROMPT_MARKERS: &[&str] = &[
+    "esc to cancel",
+    "enter to confirm",
+    "enter to select",
+    "(y/n)",
+    "[y/n]",
+    "❯ 1.",
+    "press enter to continue",
+];
+/// Text Claude Code shows while a turn runs.
+#[cfg(any(test, target_os = "macos"))]
+const WORKING_MARKERS: &[&str] = &["esc to interrupt"];
+/// Text Claude Code's empty input prompt shows while waiting for a new turn.
+#[cfg(any(test, target_os = "macos"))]
+const IDLE_MARKERS: &[&str] = &["? for shortcuts"];
+
+/// Judges the latest screen update in `output`, the terminal's recent bytes.
+/// A new turn is allowed only when that update positively shows the idle
+/// input prompt and nothing that asks for a decision or shows a running turn.
+/// Anything else, including output Hub cannot recognize, refuses.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn input_ready(output: &[u8]) -> Result<(), Busy> {
+    let frame = latest_frame(output);
+    let text = visible_text(frame).to_lowercase();
+    if PROMPT_MARKERS.iter().any(|marker| text.contains(marker)) {
+        return Err(Busy::Prompt);
+    }
+    if WORKING_MARKERS.iter().any(|marker| text.contains(marker)) {
+        return Err(Busy::Working);
+    }
+    if IDLE_MARKERS.iter().any(|marker| text.contains(marker)) {
+        Ok(())
+    } else {
+        Err(Busy::Unknown)
+    }
+}
+
+/// The bytes after the last full-line or full-screen erase, where a terminal
+/// UI starts redrawing; otherwise the last 4 KiB.
+#[cfg(any(test, target_os = "macos"))]
+fn latest_frame(output: &[u8]) -> &[u8] {
+    let tail = &output[output.len().saturating_sub(16 * 1024)..];
+    let start = [b"\x1b[2K".as_slice(), b"\x1b[2J".as_slice()]
+        .iter()
+        .filter_map(|erase| {
+            tail.windows(erase.len())
+                .rposition(|window| window == *erase)
+                .map(|index| index + erase.len())
+        })
+        .max()
+        .unwrap_or_else(|| tail.len().saturating_sub(4096));
+    &tail[start..]
+}
+
+/// Printable text without escape sequences or control characters.
+#[cfg(any(test, target_os = "macos"))]
+fn visible_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut visible = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character == '\u{1b}' {
+            match chars.next() {
+                // CSI: parameters end at a final byte from @ to ~.
+                Some('[') => {
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                // OSC and string controls end at BEL or ST.
+                Some(']' | 'P' | '_' | '^') => {
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}'
+                            || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some())
+                        {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else if character == '\n' || character == '\r' {
+            visible.push('\n');
+        } else if !character.is_control() {
+            visible.push(character);
+        }
+    }
+    visible
+}
+
+/// The bytes that enter `prompt` as one pasted turn and submit it. Only
+/// newlines and tabs are allowed as controls, so a message can never send a
+/// key press that answers a prompt.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn submission(prompt: &str) -> Option<Vec<u8>> {
+    if prompt.trim().is_empty()
+        || prompt
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+    {
+        return None;
+    }
+    let mut bytes = b"\x1b[200~".to_vec();
+    bytes.extend_from_slice(prompt.as_bytes());
+    bytes.extend_from_slice(b"\x1b[201~\r");
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDLE: &[u8] = b"\x1b[2K\x1b[1A\x1b[2K\x1b[G\xe2\x95\xad\xe2\x94\x80\xe2\x95\xae\r\n\xe2\x94\x82 > \x1b[7m \x1b[27m \xe2\x94\x82\r\n  \x1b[2m? for shortcuts\x1b[22m";
+
+    #[test]
+    fn only_a_recognized_idle_prompt_accepts_a_turn() {
+        assert_eq!(input_ready(IDLE), Ok(()));
+        // An earlier running turn does not affect the latest redraw.
+        let mut after_turn =
+            b"\x1b[2K\xe2\x9c\xbb Thinking\xe2\x80\xa6 (esc to interrupt)".to_vec();
+        after_turn.extend_from_slice(IDLE);
+        assert_eq!(input_ready(&after_turn), Ok(()));
+    }
+
+    #[test]
+    fn an_agent_question_in_its_answer_text_is_not_a_prompt() {
+        // The agent asked the orchestrator a question and went idle; its
+        // answer text is redrawn above the idle input prompt.
+        let mut asked = b"\x1b[2K\x1b[G Do you want me to also update the docs? Would you like option 1. Yes?\r\n".to_vec();
+        asked.extend_from_slice(b"\xe2\x94\x82 > \xe2\x94\x82\r\n ? for shortcuts");
+        assert_eq!(input_ready(&asked), Ok(()));
+    }
+
+    #[test]
+    fn prompts_running_turns_and_unrecognized_output_refuse() {
+        let permission = b"\x1b[2K\x1b[G Bash command\r\n rm -rf build\r\n Do you want to proceed?\r\n \x1b[36m\xe2\x9d\xaf 1. Yes\x1b[39m\r\n   2. No\r\n Esc to cancel";
+        assert_eq!(input_ready(permission), Err(Busy::Prompt));
+        // A prompt that still shows the shortcut hint is still a prompt.
+        let mut both = permission.to_vec();
+        both.extend_from_slice(b"\r\n ? for shortcuts");
+        assert_eq!(input_ready(&both), Err(Busy::Prompt));
+        let working =
+            b"\x1b[2K\x1b[G\xe2\x9c\xbb Thinking\xe2\x80\xa6 (esc to interrupt)\r\n ? for shortcuts";
+        assert_eq!(input_ready(working), Err(Busy::Working));
+        assert_eq!(input_ready(b""), Err(Busy::Unknown));
+        assert_eq!(input_ready(b"\x1b[2Kloading"), Err(Busy::Unknown));
+        // A partial redraw after the idle screen is unrecognized, not idle.
+        let mut partial = IDLE.to_vec();
+        partial.extend_from_slice(b"\x1b[2K\x1b[G> draft");
+        assert_eq!(input_ready(&partial), Err(Busy::Unknown));
+    }
+
+    #[test]
+    fn escape_sequences_cannot_hide_or_fake_markers() {
+        assert_eq!(
+            visible_text(b"\x1b]0;title? for shortcuts\x07Do \x1b[1myou\x1b[0m want"),
+            "Do you want"
+        );
+    }
+
+    #[test]
+    fn submissions_paste_text_and_refuse_key_presses() {
+        assert_eq!(
+            submission("Fix it\n\tnow").unwrap(),
+            b"\x1b[200~Fix it\n\tnow\x1b[201~\r"
+        );
+        for refused in ["", "  \n", "1\r", "go\x1b[201~\r1", "\x03", "y\u{7f}"] {
+            assert_eq!(submission(refused), None, "{refused:?}");
+        }
     }
 }

@@ -115,6 +115,16 @@ pub enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
+    /// Post a report to the task's messages and notify the connection that started the agent.
+    Report {
+        /// Report kind: progress, question, blocked or done.
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(super::messages::REPORT_KINDS))]
+        kind: String,
+        /// Report text, up to 4096 bytes.
+        text: String,
+        #[command(flatten)]
+        selection: Selection,
+    },
     /// Interact with a live agent terminal opened by the Hub MCP connection.
     Attach {
         /// Execution ID from `agent_start`.
@@ -215,6 +225,12 @@ impl Command {
                     ..Input::default()
                 },
             ),
+            Self::Report { .. } => {
+                return Err(crate::workspaces::Error::new(
+                    "invocation",
+                    "agent report is a task message request",
+                ));
+            }
             Self::Attach { .. } => {
                 return Err(crate::workspaces::Error::new(
                     "terminal_required",
@@ -275,6 +291,11 @@ pub(crate) fn tool(name: &str, value: &Value) -> Option<crate::interface::cli::C
             selection,
             if_operation_sequence: sequence,
             request_id: text("request_id"),
+        },
+        "agent_report" => Command::Report {
+            kind: text("kind").unwrap_or_default(),
+            text: text("text").unwrap_or_default(),
+            selection,
         },
         _ => return None,
     };

@@ -122,6 +122,15 @@ pub(crate) fn load_reference(
     }
     super::validation::validate(&doc)
         .map_err(|_| Error::new("corrupt_state", "committed task violates its contract"))?;
+    // Verify the original body before removing legacy message data.
+    for message in &mut doc.messages {
+        if message.direction == super::model::Direction::ToAgent {
+            message.digest = None;
+        }
+    }
+    doc.history.retain(
+        |entry| !matches!(entry.changes.as_slice(), [change] if change.op == "agent_message_add"),
+    );
     resolve_agents(root, &mut doc);
     Ok(doc)
 }

@@ -37,6 +37,12 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
         &["agent", "prompt"],
     ),
     (
+        "agent_report",
+        "Post progress, a question, a blocker or completion from this workspace's agent to the task's messages section and notify the connection that started the agent, without granting approval.",
+        &["workspace", "kind", "text"],
+        &["kind", "text"],
+    ),
+    (
         "agent_stop",
         "End an agent, archiving its host thread where the adapter supports it; workspace processes and other agents keep running.",
         &["workspace", "agent", "if_operation_sequence", "request_id"],
@@ -54,7 +60,10 @@ pub(super) fn tools() -> Vec<Tool> {
     TOOLS
         .iter()
         .map(|(name, description, fields, required)| {
-            let properties: Vec<_> = fields.iter().map(|field| (*field, schema(field))).collect();
+            let properties: Vec<_> = fields
+                .iter()
+                .map(|field| (*field, schema(name, field)))
+                .collect();
             tool(name, description, &properties, required)
         })
         .collect()
@@ -64,12 +73,24 @@ fn text(description: &str) -> Value {
     json!({"type":"string","description":description})
 }
 
-fn schema(field: &str) -> Value {
+fn schema(tool: &str, field: &str) -> Value {
     match field {
+        "kind" if tool == "agent_report" => {
+            json!({"enum":crate::features::agents::messages::REPORT_KINDS,
+            "description":"Report kind: progress, question, blocked or done."})
+        }
+        "text" => {
+            let max_bytes = crate::features::task::MESSAGE_TEXT_BYTES;
+            json!({"type":"string","minLength":1,
+            "description":format!("Report text for the orchestrator, up to {max_bytes} UTF-8 bytes. Reports grant no approval.")})
+        }
         "workspace" => text(
             "Workspace ID or name; defaults to the workspace whose checkout contains the server's working directory.",
         ),
         "kind" => text("Agent kind: codex, claude or another agent ID Hub supports."),
+        "agent" if tool == "agent_message" => text(
+            "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
+        ),
         "agent" => text("Agent ID."),
         "execution" => text("Execution ID returned by agent_start for this terminal."),
         "cursor" => crate::features::agents::api::TERMINAL_PAGE_LIMITS.properties()[field].take(),
@@ -81,6 +102,9 @@ fn schema(field: &str) -> Value {
                 json!("Maximum source bytes to read, from 4 to 8192, default 8192.");
             limit
         }
+        "prompt" if tool == "agent_message" => text(
+            "The exact prompt, up to 128 KiB, or 32 KiB with no control characters other than newlines and tabs for a terminal; it is never passed through a shell.",
+        ),
         "prompt" => text(
             "The exact prompt, up to 128 KiB; it is never passed through a shell. A terminal launch returns it as pending_prompt if the user must enter it.",
         ),

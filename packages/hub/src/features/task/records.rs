@@ -2,7 +2,10 @@
 
 use super::{
     graph,
-    model::{Check, CheckState, Document, Evidence, Note, Scope, Step, StepStatus},
+    model::{
+        Check, CheckState, Direction, Document, Evidence, Message, MessageKind, Note, Scope, Step,
+        StepStatus,
+    },
     transitions::{self, Checks},
 };
 use crate::workspaces::{
@@ -418,6 +421,65 @@ pub(super) fn note(
     Ok(())
 }
 
+/// The largest report text, in bytes.
+pub(crate) const MESSAGE_TEXT_BYTES: usize = 4096;
+
+/// Records one agent report or delivered message. Agent coordination fills
+/// identity; reports and messages stay recordable on terminal tasks.
+pub(super) fn message(doc: &mut Document, fields: &Map<String, Value>, id: &str) -> Result<()> {
+    allowed(
+        fields,
+        &[
+            "direction",
+            "kind",
+            "text",
+            "bytes",
+            "execution_id",
+            "identity",
+        ],
+    )?;
+    let direction: Direction = field(fields, "direction")?.unwrap_or_default();
+    let kind: MessageKind = field(fields, "kind")?.unwrap_or_default();
+    let text: String = field(fields, "text")?.unwrap_or_default();
+    let (bytes, digest) = match direction {
+        Direction::FromAgent => {
+            if kind == MessageKind::Message {
+                return Err(Error::new(
+                    "task_invalid",
+                    "a report kind is progress, question, blocked or done",
+                ));
+            }
+            super::validation::text(&text, MESSAGE_TEXT_BYTES, true, "text")?;
+            (
+                text.len() as u64,
+                Some(crate::interface::hash::digest(text.as_bytes())),
+            )
+        }
+        Direction::ToAgent => {
+            if kind != MessageKind::Message || !text.is_empty() {
+                return Err(Error::new(
+                    "task_invalid",
+                    "a delivered message records the prompt's byte count",
+                ));
+            }
+            (field(fields, "bytes")?.unwrap_or_default(), None)
+        }
+    };
+    doc.messages.push(Message {
+        id: id.to_owned(),
+        recorded_at: now(),
+        revision: doc.revision + 1,
+        direction,
+        kind,
+        text,
+        bytes,
+        digest,
+        execution_id: field(fields, "execution_id")?,
+        identity: field(fields, "identity")?.unwrap_or_default(),
+    });
+    Ok(())
+}
+
 pub(super) fn changed_ids(before: &Document, after: &Document) -> Vec<String> {
     let mut ids = BTreeSet::new();
     macro_rules! collect {
@@ -442,6 +504,11 @@ pub(super) fn changed_ids(before: &Document, after: &Document) -> Vec<String> {
             ids.insert(note.id.clone());
         }
     }
+    for message in before.messages.iter().chain(&after.messages) {
+        if before.message(&message.id) != after.message(&message.id) {
+            ids.insert(message.id.clone());
+        }
+    }
     if before.goal != after.goal
         || before.description != after.description
         || before.work_status != after.work_status
@@ -463,6 +530,7 @@ pub(super) fn exists(doc: &Document, id: &str) -> bool {
         || doc.workflow_operations.contains_key(id)
         || doc.check(id).is_some()
         || doc.note(id).is_some()
+        || doc.message(id).is_some()
 }
 
 pub(super) fn missing(id: &str) -> Error {

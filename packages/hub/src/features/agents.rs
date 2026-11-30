@@ -3,9 +3,10 @@
 
 pub(crate) mod api;
 pub(crate) mod capabilities;
-mod claude;
+pub(crate) mod claude;
 mod codex;
 mod generic;
+pub(crate) mod messages;
 pub(crate) mod model;
 pub(crate) mod observation;
 pub(crate) mod operations;

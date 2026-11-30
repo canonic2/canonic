@@ -9,11 +9,253 @@ use canonic_mcp_kit::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
+
+/// Changes when an agent this connection started reports or its task changes.
+pub(crate) const AGENTS_URI: &str = "hub://agents/reports";
+/// The newest messages the agents resource shows per workspace.
+const AGENT_MESSAGES: usize = 8;
+
+/// The project state and workspace of each live agent terminal this connection owns.
+pub(crate) type Tracked = Arc<dyn Fn() -> Vec<(PathBuf, String)> + Send + Sync>;
+
+/// Publishes the startup workspace's task resources, when one was selected,
+/// and the agents resource, with subscriptions to exactly those addresses.
+pub(super) fn configure(scope: Option<&Scope>, options: &mut canonic_mcp_kit::stdio::Options) {
+    let mut named: Vec<(String, &str)> = scope.map_or_else(Vec::new, |scope| {
+        scope
+            .uris
+            .iter()
+            .cloned()
+            .zip(["Current task", "Current task steps"])
+            .collect()
+    });
+    named.push((
+        AGENTS_URI.into(),
+        "Reports from agents this connection started",
+    ));
+    let uris = named.iter().map(|(uri, _)| uri.clone()).collect();
+    let resources = named
+        .iter()
+        .map(|(uri, name)| {
+            let mut resource = Resource::new(uri, *name);
+            resource.mime_type = Some("application/json".into());
+            resource
+        })
+        .collect();
+    options.session.resources = Some(Arc::new(
+        ResourceCatalog::new(resources, vec![]).expect("fixed Hub resource catalog"),
+    ));
+    options.session.subscriptions = Some(SubscriptionOptions {
+        resource_uris: uris,
+        ..Default::default()
+    });
+}
+
+/// The newest messages and revision of each workspace in `tracked`.
+pub(crate) fn read_agents(tracked: &[(PathBuf, String)]) -> Outcome {
+    let mut workspaces = Vec::new();
+    let mut states = BTreeMap::new();
+    for (root, workspace) in tracked {
+        let state = match states.get(root) {
+            Some(state) => state,
+            None => match workspaces::storage::Store::snapshot(root) {
+                Ok(state) => states.entry(root.clone()).or_insert(state),
+                Err(_) => {
+                    return failure("Agent tasks could not be read; retry or inspect task_show");
+                }
+            },
+        };
+        let Ok(selected) = task::storage::selected(state, workspace) else {
+            workspaces.push(json!({"workspace_id":workspace,"missing":true}));
+            continue;
+        };
+        let Ok(document) = task::storage::load(root, state, selected) else {
+            return failure("Agent tasks could not be read; retry or inspect task_show");
+        };
+        let messages: Vec<_> = document
+            .messages
+            .iter()
+            .rev()
+            .take(AGENT_MESSAGES)
+            .collect();
+        workspaces.push(json!({
+            "workspace_id": workspace,
+            "revision": document.revision,
+            "messages": messages,
+            "messages_total": document.messages.len(),
+            "messages_tool": "task_show",
+        }));
+    }
+    let data = json!({"workspaces":workspaces});
+    match canonic_mcp_kit::ResourceContents::text(
+        AGENTS_URI,
+        Some("application/json".into()),
+        data.to_string(),
+    )
+    .and_then(|content| canonic_mcp_kit::ReadResourceResult::new(vec![content]))
+    {
+        Ok(result) => Outcome::ResourceWithCache(result, canonic_mcp_kit::CachePolicy::default()),
+        Err(_) => {
+            failure("Resource exceeds the response limit; use task_show with section: messages")
+        }
+    }
+}
+
+fn workspace_revision(state: &workspaces::model::Registry, workspace: &str) -> Revision {
+    state
+        .workspaces
+        .get(workspace)
+        .map_or(Revision::Missing, |_| {
+            Revision::Present(
+                state
+                    .planning
+                    .get(workspace)
+                    .map_or(0, |reference| reference.revision),
+            )
+        })
+}
+
+/// Task revisions of one committed project state, by workspace ID.
+type Revisions = Box<dyn Fn(&str) -> Revision>;
+
+/// Coalesces task revision changes of tracked agent workspaces into one
+/// pending update. A workspace's first observation is its baseline.
+#[derive(Default)]
+struct Agents {
+    known: BTreeMap<(PathBuf, String), Revision>,
+    #[cfg(unix)]
+    stamps: BTreeMap<PathBuf, workspaces::storage::Stamp>,
+    pending: bool,
+}
+
+impl Agents {
+    fn poll(
+        &mut self,
+        tracked: &[(PathBuf, String)],
+        mut snapshot: impl FnMut(&std::path::Path) -> Option<Revisions>,
+    ) {
+        self.known.retain(|key, _| tracked.contains(key));
+        let mut roots: Vec<_> = tracked.iter().map(|(root, _)| root).collect();
+        roots.dedup();
+        for root in roots {
+            let known = tracked
+                .iter()
+                .filter(|(other, _)| other == root)
+                .all(|key| self.known.contains_key(key));
+            #[cfg(unix)]
+            let stamp = workspaces::storage::stamp(root);
+            #[cfg(unix)]
+            if known && stamp.is_some() && self.stamps.get(root) == stamp.as_ref() {
+                continue;
+            }
+            #[cfg(not(unix))]
+            let _ = known;
+            let Some(revisions) = snapshot(root) else {
+                continue;
+            };
+            for (other, workspace) in tracked.iter().filter(|(other, _)| other == root) {
+                let revision = revisions(workspace);
+                if self
+                    .known
+                    .insert((other.clone(), workspace.clone()), revision)
+                    .is_some_and(|previous| previous != revision)
+                {
+                    self.pending = true;
+                }
+            }
+            #[cfg(unix)]
+            if let Some(stamp) = stamp {
+                self.stamps.insert(root.clone(), stamp);
+            }
+        }
+        #[cfg(unix)]
+        self.stamps
+            .retain(|root, _| tracked.iter().any(|(other, _)| other == root));
+    }
+
+    /// Sends a pending update; false once the connection can take no more.
+    fn flush(&mut self, mut send: impl FnMut() -> Result<(), SendChangeError>) -> bool {
+        if !self.pending {
+            return true;
+        }
+        match send() {
+            Ok(()) => {
+                self.pending = false;
+                true
+            }
+            Err(SendChangeError::Full(_)) => true,
+            Err(SendChangeError::Closed(_) | SendChangeError::Invalid(_)) => false,
+        }
+    }
+}
+
+/// Observes the workspaces of this connection's agent terminals once a
+/// second while any is live, and waits for a wake otherwise.
+pub(super) fn watch_agents(
+    tracked: Tracked,
+    sender: ChangeSender,
+) -> std::io::Result<AgentWatcher> {
+    let (signal, receiver) = mpsc::channel();
+    let worker = thread::Builder::new()
+        .name("hub-agent-reports".into())
+        .spawn(move || {
+            let mut agents = Agents::default();
+            let mut current = Vec::new();
+            loop {
+                let wait = if current.is_empty() {
+                    Duration::from_secs(30)
+                } else {
+                    Duration::from_secs(1)
+                };
+                match receiver.recv_timeout(wait) {
+                    Ok(true) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(false) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                current = tracked();
+                agents.poll(&current, |root| {
+                    let state = workspaces::storage::Store::snapshot(root).ok()?;
+                    Some(Box::new(move |workspace| {
+                        workspace_revision(&state, workspace)
+                    }))
+                });
+                if !agents.flush(|| sender.send(Change::ResourceUpdated(AGENTS_URI.into()))) {
+                    break;
+                }
+            }
+        })?;
+    Ok(AgentWatcher {
+        signal,
+        worker: Some(worker),
+    })
+}
+
+pub(super) struct AgentWatcher {
+    signal: mpsc::Sender<bool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "macos")]
+impl AgentWatcher {
+    /// Takes a baseline of a newly started terminal's workspace at once.
+    pub(super) fn wake(&self) {
+        let _ = self.signal.send(false);
+    }
+}
+
+impl Drop for AgentWatcher {
+    fn drop(&mut self) {
+        let _ = self.signal.send(true);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Revision {
@@ -51,26 +293,6 @@ impl Scope {
         }
     }
 
-    pub(super) fn configure(&self, options: &mut canonic_mcp_kit::stdio::Options) {
-        let resources = self
-            .uris
-            .iter()
-            .zip(["Current task", "Current task steps"])
-            .map(|(uri, name)| {
-                let mut resource = Resource::new(uri, name);
-                resource.mime_type = Some("application/json".into());
-                resource
-            })
-            .collect();
-        options.session.resources = Some(Arc::new(
-            ResourceCatalog::new(resources, vec![]).expect("fixed Hub resource catalog"),
-        ));
-        options.session.subscriptions = Some(SubscriptionOptions {
-            resource_uris: self.uris.clone(),
-            ..Default::default()
-        });
-    }
-
     fn snapshot(&self) -> workspaces::Result<workspaces::model::Registry> {
         workspaces::storage::Store::snapshot(&self.root)
     }
@@ -82,18 +304,7 @@ impl Scope {
     }
 
     fn revision(&self) -> workspaces::Result<Revision> {
-        let state = self.snapshot()?;
-        Ok(state
-            .workspaces
-            .get(&self.workspace)
-            .map_or(Revision::Missing, |_| {
-                Revision::Present(
-                    state
-                        .planning
-                        .get(&self.workspace)
-                        .map_or(0, |reference| reference.revision),
-                )
-            }))
+        Ok(workspace_revision(&self.snapshot()?, &self.workspace))
     }
 
     pub(crate) fn read(&self, uri: &str) -> Outcome {
@@ -314,6 +525,45 @@ mod tests {
     }
 
     #[test]
+    fn agent_reports_notify_after_a_baseline_and_retry_backpressure() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("format.json"), "{}").unwrap();
+        let tracked = vec![(root.path().to_path_buf(), "a".repeat(32))];
+        let state = |revision| -> Option<Revisions> {
+            Some(Box::new(move |_| Revision::Present(revision)))
+        };
+        let mut agents = Agents::default();
+        // The first observation is the baseline, not a report.
+        agents.poll(&tracked, |_| state(4));
+        assert!(agents.flush(|| panic!("baseline")));
+        std::fs::write(root.path().join("journal.jsonl"), "report").unwrap();
+        agents.poll(&tracked, |_| state(5));
+        assert!(
+            agents.flush(|| Err(SendChangeError::Full(Change::ResourceUpdated(
+                AGENTS_URI.into()
+            ))))
+        );
+        let mut sent = 0;
+        assert!(agents.flush(|| {
+            sent += 1;
+            Ok(())
+        }));
+        assert_eq!(sent, 1);
+        // Unchanged storage is not reread, and an ended terminal stops tracking.
+        #[cfg(unix)]
+        agents.poll(&tracked, |_| panic!("unchanged storage"));
+        agents.poll(&[], |_| panic!("nothing tracked"));
+        assert!(agents.known.is_empty());
+        // A closed connection stops the observer.
+        agents.pending = true;
+        assert!(
+            !agents.flush(|| Err(SendChangeError::Closed(Change::ResourceUpdated(
+                AGENTS_URI.into()
+            ))))
+        );
+    }
+
+    #[test]
     fn resource_changes_coalesce_and_retry_backpressure_without_losing_updates() {
         let mut observed = Observed::new(Some(Revision::Present(1)));
         let uris = vec![
@@ -352,7 +602,7 @@ mod tests {
         let scope = Scope::new(PathBuf::from("/unused"), "a".repeat(32));
         let mut options =
             super::super::options("", crate::features::agents::ProjectSelection::Explicit).unwrap();
-        scope.configure(&mut options);
+        configure(Some(&scope), &mut options);
         let mut session = Session::try_new(
             Arc::new(super::super::catalog::catalog().unwrap()),
             options.session,

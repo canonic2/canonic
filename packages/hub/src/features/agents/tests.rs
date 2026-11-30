@@ -48,9 +48,16 @@ fn capability_matrix_never_claims_unaccepted_host_effects() {
     for kind in ["claude", "gemini"] {
         let caps = super::capabilities::capabilities(kind, true).unwrap();
         assert_eq!(caps["terminal_launch"].status, "available");
+        // Only Claude Code's idle prompt is recognized for terminal messages.
+        let message = if kind == "claude" {
+            "available"
+        } else {
+            "unsupported"
+        };
+        assert_eq!(caps["terminal_message"].status, message, "{kind}");
         assert!(
             caps.iter()
-                .filter(|(name, _)| **name != "terminal_launch")
+                .filter(|(name, _)| !matches!(**name, "terminal_launch" | "terminal_message"))
                 .all(|(_, capability)| capability.status == "unsupported"),
             "{kind}"
         );
