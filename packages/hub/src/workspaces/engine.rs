@@ -44,6 +44,8 @@ pub(crate) struct Engine {
     pub(crate) reconciles: AtomicBool,
     /// Whether an automatic reconciliation pass is running.
     pub(crate) reconciling: AtomicBool,
+    /// Whether a pass was requested while one ran; that pass then plans again.
+    pub(crate) reconcile_again: AtomicBool,
     /// The next timed retry of blocked records, while one is scheduled.
     pub(crate) blocked_retry: Mutex<super::reconciliation::Retry>,
     /// Each creating operation's current copy, by operation ID. Kept in memory
@@ -467,6 +469,7 @@ impl Engine {
             runtime_recoveries: Mutex::new(BTreeMap::new()),
             reconciles: AtomicBool::new(false),
             reconciling: AtomicBool::new(false),
+            reconcile_again: AtomicBool::new(false),
             blocked_retry: Mutex::default(),
             copying: Mutex::new(BTreeMap::new()),
             agent_recoveries: BTreeMap::new(),

@@ -87,7 +87,10 @@ impl Engine {
             return;
         }
         if self.reconciling.swap(true, Ordering::SeqCst) {
-            // An active pass may already have read its final inventory.
+            // An active pass may already have read its final inventory, such
+            // as an escaped process that has exited since. It plans again
+            // before it ends instead of reporting the records blocked.
+            self.reconcile_again.store(true, Ordering::SeqCst);
             if retry_if_busy {
                 self.after_passes(Outcome::Blocked);
             }
@@ -99,10 +102,21 @@ impl Engine {
         }
         let engine = Arc::clone(self);
         std::thread::spawn(move || {
-            let outcome = engine.settle_unsettled();
+            let outcome = loop {
+                engine.reconcile_again.store(false, Ordering::SeqCst);
+                let outcome = engine.settle_unsettled();
+                if !engine.reconcile_again.load(Ordering::SeqCst) {
+                    break outcome;
+                }
+            };
             engine.after_passes(outcome);
             engine.pins.unpin(&Pin::Reconcile);
             engine.reconciling.store(false, Ordering::SeqCst);
+            // A request between the last check and the release above found
+            // this pass still running; start the pass it asked for.
+            if engine.reconcile_again.swap(false, Ordering::SeqCst) {
+                engine.settle_interrupted();
+            }
         });
     }
 
