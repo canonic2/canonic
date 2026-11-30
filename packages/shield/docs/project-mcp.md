@@ -1033,7 +1033,12 @@ Clients using per-request MCP `2026-07-28` can declare
 request metadata. A concrete `policy_propose` call may then return a task handle
 instead of waiting for preparation. Legacy calls and calls without that extension
 keep their ordinary synchronous result. Guided settings forms keep their existing
-workflow.
+workflow. Shield checks each change on its own before creating a task: a rule's
+contract and patterns, an added rule's portability, that `rule_edit` keeps the
+rule's `id`, and that an added access path is an absolute root without `.` or
+`..`. A change that fails these checks returns the ordinary `invalid_input`
+result at once instead of a task, even when it repeats the arguments of a task
+an earlier Shield version created.
 
 Keep the returned `taskId`. Send `tasks/get` with `{"taskId":"RETURNED_ID"}`
 to read status and, after completion, the original tool result. Reconnect to the
@@ -1062,6 +1067,31 @@ win the race; inspect the subsequent status. Shield's preparation tasks collect
 no user input through `tasks/update`; well-formed unissued answers are ignored.
 Do not restart cancelled or failed work automatically. If it is still needed,
 prepare a new request with a new `idempotency_key` after inspecting the failure.
+
+A failed task's error has the cause in its message and a code in `data.code`,
+with `data.policy_changed: false`. When preparation refused the change, the code
+is the one the synchronous call returns, and the message is the synchronous
+message followed by the task's own recovery, for example:
+
+```json
+{"code":-32000,"message":"Invalid input: access path already present. For a task, prepare again with a new idempotency_key; repeating the same arguments and key returns this failed task.",
+ "data":{"code":"invalid_input","policy_changed":false}}
+```
+
+A failed task stays retained for 24 hours. Repeating the same arguments with
+the same explicit key returns that task. An unkeyed repeat returns it while
+the base policy and engine version still match. Reusing an explicit key with
+different arguments is refused. To retry, correct the change if the message
+asks for it, and use a new `idempotency_key`. Messages are limited to 4 KiB.
+A longer synchronous message is cut at a character boundary and marked with
+`…` before the task's recovery.
+For pack diagnostics, the reason precedes the variable list so it remains
+visible when the list is shortened.
+
+`interrupted` means the preparing process stopped before it finished.
+`preparation_failed` means the preparation could not start, stopped
+unexpectedly or could not record its result; its message says why and how to
+retry. Tasks recorded without a code report `preparation_failed`.
 
 Tasks retain results for 24 hours after settlement. Each project admits at most
 32 retained tasks and two running preparations; a full reservation selects the

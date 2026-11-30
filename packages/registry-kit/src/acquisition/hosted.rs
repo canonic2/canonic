@@ -477,6 +477,8 @@ mod tests {
         NextTimeout {
             after: time::Duration::Exact(Duration::from_hours(1)),
             reason: ureq::Timeout::RecvBody,
+            per_read: None,
+            per_write: None,
         }
     }
 
@@ -487,7 +489,7 @@ mod tests {
         open.transmit_output(0, generous()).unwrap();
         let unbounded = NextTimeout {
             after: time::Duration::NotHappening,
-            reason: ureq::Timeout::RecvBody,
+            ..generous()
         };
         open.await_input(unbounded).unwrap();
         assert!(

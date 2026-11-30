@@ -36,6 +36,12 @@ pub(crate) struct Record {
     pub(crate) updated: u64,
     pub(crate) status: String,
     pub(crate) message: String,
+    /// The error code of a failed or cancelled task. Schema-1 readers refuse
+    /// unknown record fields, so [`Store::save`] keeps it in `result.json`,
+    /// bound by `result_digest`, and [`Store::get`] and [`Store::observe`]
+    /// load it. Records without one report `preparation_failed`.
+    #[serde(default, skip_serializing)]
+    pub(crate) code: Option<String>,
     pub(crate) cancel_requested: bool,
     pub(crate) capture_digest: Option<String>,
     pub(crate) result_digest: Option<String>,
@@ -63,6 +69,7 @@ impl Record {
             updated: now,
             status: "working".into(),
             message: "Preparing inactive policy capture".into(),
+            code: None,
             cancel_requested: false,
             capture_digest: None,
             result_digest: None,
@@ -70,6 +77,17 @@ impl Record {
     }
     fn retained(&self, now: u64) -> bool {
         now < self.updated.saturating_add(self.ttl_ms)
+    }
+    /// A working record whose owner stopped before settling it.
+    fn owner_stopped(&mut self, message: &str) {
+        let (status, code) = if self.cancel_requested {
+            ("cancelled", "cancelled")
+        } else {
+            ("failed", "interrupted")
+        };
+        self.status = status.into();
+        self.code = Some(code.into());
+        self.message = message.into();
     }
 }
 
@@ -200,7 +218,20 @@ impl Store {
     }
     pub(crate) fn get(&self, id: &str) -> Result<Record, Error> {
         self.authority()?;
-        self.control(id)
+        let mut record = self.control(id)?;
+        self.load_code(&mut record)?;
+        Ok(record)
+    }
+    /// Reads a settled failure's code from `result.json`, where [`Self::save`]
+    /// keeps it.
+    fn load_code(&self, record: &mut Record) -> Result<(), Error> {
+        if record.code.is_none()
+            && matches!(record.status.as_str(), "failed" | "cancelled")
+            && record.result_digest.is_some()
+        {
+            record.code = self.read_result(record)?["code"].as_str().map(Into::into);
+        }
+        Ok(())
     }
     fn control(&self, id: &str) -> Result<Record, Error> {
         let record = match self.record(id) {
@@ -221,12 +252,22 @@ impl Store {
         }
         Ok(record)
     }
+    /// Writes the record in the schema-1 shape every engine reads. A failure
+    /// code goes to `result.json` first, which schema-1 readers accept and
+    /// read only for completed tasks; `result_digest` binds it to the record.
     fn save(&self, record: &Record) -> Result<(), Error> {
-        files::write(
-            &self.directory(&record.id)?.join("record.json"),
-            &serde_json::to_value(record).map_err(|_| Error::Invalid("task encoding"))?,
-            META_BYTES,
-        )
+        let directory = self.directory(&record.id)?;
+        let mut value =
+            serde_json::to_value(record).map_err(|_| Error::Invalid("task encoding"))?;
+        if let Some(code) = &record.code
+            && code != "preparation_failed"
+            && matches!(record.status.as_str(), "failed" | "cancelled")
+        {
+            let failure = serde_json::json!({ "code": code });
+            files::write(&directory.join("result.json"), &failure, RESULT_BYTES)?;
+            value["result_digest"] = files::digest(&failure)?.into();
+        }
+        files::write(&directory.join("record.json"), &value, META_BYTES)
     }
     fn read_result(&self, record: &Record) -> Result<Value, Error> {
         let value = files::read(
@@ -294,7 +335,8 @@ impl Store {
         };
         checkpoint()?;
         self.observation_authority()?;
-        let record = self.observed_record(id, namespace.is_some())?;
+        let mut record = self.observed_record(id, namespace.is_some())?;
+        self.load_code(&mut record)?;
         let result = if include_result && record.status == "completed" {
             Some(self.read_result(&record)?)
         } else {
@@ -319,13 +361,7 @@ impl Store {
                 None
             };
             if owner.is_some() {
-                record.status = if record.cancel_requested {
-                    "cancelled"
-                } else {
-                    "failed"
-                }
-                .into();
-                record.message = "Preparation owner stopped; the policy files were not changed. Observed without changing the retained record; prepare with a new idempotency_key if still needed".into();
+                record.owner_stopped("Preparation owner stopped; the policy files were not changed. Observed without changing the retained record; prepare with a new idempotency_key if still needed");
             } else {
                 record.message = "Stored preparation status; owner liveness is unchecked because its existing mutex is unavailable".into();
             }
@@ -341,14 +377,8 @@ impl Store {
             Err(Error::Locked) => return Ok(()),
             Err(error) => return Err(error),
         };
-        record.status = if record.cancel_requested {
-            "cancelled"
-        } else {
-            "failed"
-        }
-        .into();
+        record.owner_stopped("Preparation owner stopped; the policy files were not changed. If still needed, prepare with a new idempotency_key");
         record.updated = clock::now_ms()?.max(record.updated);
-        record.message = "Preparation owner stopped; the policy files were not changed. If still needed, prepare with a new idempotency_key".into();
         self.save(record)
     }
     fn entries(&self) -> Result<Vec<String>, Error> {
@@ -447,14 +477,8 @@ impl Store {
                 Err(Error::Locked) => continue,
                 Err(error) => return Err(error),
             };
-            record.status = if record.cancel_requested {
-                "cancelled"
-            } else {
-                "failed"
-            }
-            .into();
+            record.owner_stopped("Preparation owner stopped before settlement; the policy files were not changed. If still needed, prepare with a new idempotency_key");
             record.updated = clock::now_ms()?.max(record.updated);
-            record.message = "Preparation owner stopped before settlement; the policy files were not changed. If still needed, prepare with a new idempotency_key".into();
             self.save(&record)?;
         }
         Ok(())

@@ -1059,7 +1059,7 @@ pub(crate) fn admin_error(context: &Context, name: &str, error: &Error) -> Value
     value
 }
 
-fn failure(context: &Context, error: &Error) -> Value {
+pub(super) fn failure(context: &Context, error: &Error) -> Value {
     let (code, mut message) = error_fields(error);
     let route = match error {
         Error::ApprovalRequired => {

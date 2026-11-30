@@ -57,10 +57,12 @@ fn snapshot(Observation { record, result }: Observation) -> Result<Snapshot, Rpc
     let state = match record.status.as_str() {
         "working" => State::Working,
         "cancelled" => State::Cancelled,
-        "failed" => State::Failed(
-            RpcError::new(-32000, &record.message)
-                .with_data(serde_json::json!({"code":"preparation_failed","policy_changed":false})),
-        ),
+        "failed" => State::Failed(RpcError::new(-32000, &record.message).with_data(
+            serde_json::json!({
+                "code": record.code.as_deref().unwrap_or("preparation_failed"),
+                "policy_changed": false
+            }),
+        )),
         "completed" => State::Completed(
             result
                 .and_then(|value| serde_json::from_value(value).ok())
@@ -113,7 +115,7 @@ pub(super) fn create(
     {
         return None;
     }
-    match review::preparation_tasks::eligible(&call.arguments) {
+    match review::preparation_tasks::eligible(review, &call.arguments) {
         Ok(false) => return None,
         Err(error) => {
             return Some(Outcome::Tool(response::tool_result(

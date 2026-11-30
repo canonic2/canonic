@@ -8,8 +8,8 @@ use serde_json::json;
 
 type Publish = Box<dyn Fn(&Record, Value) -> Result<Value, Error> + Send + 'static>;
 
-pub(crate) fn eligible(arguments: &Value) -> Result<bool, Error> {
-    super::super::changes::preparation::eligible(arguments)
+pub(crate) fn eligible(context: &Context, arguments: &Value) -> Result<bool, Error> {
+    super::super::changes::preparation::eligible(context, arguments)
 }
 
 #[cfg(test)]
@@ -84,7 +84,8 @@ impl Runtime {
                         .settle(
                             &id,
                             "failed",
-                            "Preparation worker stopped; the policy files were not changed",
+                            Some("preparation_failed"),
+                            "Preparation worker stopped; the policy files were not changed. Retry with a new idempotency_key; if it fails again, report this failure",
                             None,
                         )
                         .unwrap_or("settlement_failed")
@@ -99,7 +100,8 @@ impl Runtime {
             let settlement = store.settle(
                 &record.id,
                 "failed",
-                "Preparation could not start; the policy files were not changed",
+                Some("preparation_failed"),
+                "Preparation could not start; the policy files were not changed. Retry with a new idempotency_key",
                 None,
             );
             if let Some(trace) = trace {
@@ -174,16 +176,10 @@ impl Store {
                 if owner.is_none() {
                     running += 1;
                 } else {
-                    record.status = if record.cancel_requested {
-                        "cancelled"
-                    } else {
-                        "failed"
-                    }
-                    .into();
+                    record.owner_stopped(
+                        "Preparation owner stopped; if still needed, prepare with a new idempotency_key",
+                    );
                     record.updated = now.max(record.updated);
-                    record.message =
-                        "Preparation owner stopped; if still needed, prepare with a new idempotency_key"
-                            .into();
                     self.save(&record)?;
                 }
             }
@@ -280,7 +276,7 @@ impl Store {
         publish: &Publish,
     ) -> &'static str {
         let checkpoint = || self.check_working(id);
-        let result = (|| {
+        let prepared = (|| {
             let record = self.get(id)?;
             let base =
                 storage::Store::open(Path::new(&self.project_root))?.read_following_files()?;
@@ -294,6 +290,18 @@ impl Store {
             if capture.prepared.binding != record.base_binding {
                 return Err(Error::StaleSnapshot);
             }
+            Ok(capture)
+        })();
+        let capture = match prepared {
+            Ok(capture) => capture,
+            Err(error) => {
+                let (code, message) = preparation_failure(context, &error);
+                return self
+                    .settle(id, "failed", Some(&code), &message, None)
+                    .unwrap_or("settlement_failed");
+            }
+        };
+        let result = (|| {
             checkpoint()?;
             let revision = capture.revision.clone();
             let candidate_digest = crate::review::candidate_identity(&capture.prepared.candidate);
@@ -313,19 +321,23 @@ impl Store {
             self.settle(
                 id,
                 "completed",
+                None,
                 "Preparation captured; fresh review and human approval are still required",
                 Some((files::digest(&capture)?, files::digest(&result)?)),
             )
         })();
         result.unwrap_or_else(|error| {
-            let message = if matches!(error, Error::StaleSnapshot) {
-                "Policy base changed; request fresh preparation with a new idempotency_key if still needed"
-            } else if matches!(error, Error::Policy(crate::policy::Error::Limit)) {
-                "Preparation exceeded its durable capture/result bound; no proposal was applied"
-            } else {
-                "Preparation interrupted or failed; no proposal was applied. If still needed, prepare with a new idempotency_key"
+            let message = match error {
+                Error::Policy(crate::policy::Error::Limit) => {
+                    "Preparation exceeded its durable capture/result bound; no proposal was applied. Propose fewer changes at once, with a new idempotency_key; a single change this large cannot prepare as a task".into()
+                }
+                error => format!(
+                    "Preparation could not record its result ({}); no proposal was applied. Retry with a new idempotency_key; if it fails again, call doctor and report this failure",
+                    storage_reason(&error)
+                ),
             };
-            self.settle(id, "failed", message, None).unwrap_or("settlement_failed")
+            self.settle(id, "failed", Some("preparation_failed"), &message, None)
+                .unwrap_or("settlement_failed")
         })
     }
 
@@ -333,6 +345,7 @@ impl Store {
         &self,
         id: &str,
         status: &'static str,
+        code: Option<&str>,
         message: &str,
         result: Option<(String, String)>,
     ) -> Result<&'static str, Error> {
@@ -351,12 +364,13 @@ impl Store {
             status
         };
         record.status = outcome.into();
-        record.message = if record.cancel_requested {
-            "Preparation cancelled; no proposal was applied"
+        if record.cancel_requested {
+            record.code = Some("cancelled".into());
+            record.message = "Preparation cancelled; no proposal was applied".into();
         } else {
-            message
+            record.code = code.map(Into::into);
+            record.message = bounded(message, MESSAGE_BYTES);
         }
-        .into();
         record.updated = clock::now_ms()?.max(record.updated);
         if record.status == "completed"
             && let Some((capture, result)) = result
@@ -367,4 +381,70 @@ impl Store {
         self.save(&record)?;
         Ok(outcome)
     }
+}
+
+/// The longest failure message a record keeps: MCP Kit's task status bound.
+const MESSAGE_BYTES: usize = 4096;
+
+/// Appended to a synchronous call's message: a retained failed task answers
+/// a repeated request with the same arguments or key until it expires.
+const TASK_RECOVERY: &str = "For a task, prepare again with a new idempotency_key; repeating the same arguments and key returns this failed task.";
+
+/// The code and message a failed preparation reports: those the synchronous
+/// call returns for the same error, followed by [`TASK_RECOVERY`].
+/// Cancellation settles separately, so a cancellation or interruption here
+/// means the worker lost its own record.
+fn preparation_failure(context: &Context, error: &Error) -> (String, String) {
+    if matches!(
+        error,
+        Error::Cancelled | Error::Policy(crate::policy::Error::Interrupted)
+    ) {
+        return (
+            "preparation_failed".into(),
+            "Preparation stopped because its task record became unavailable; no proposal was applied. If still needed, prepare with a new idempotency_key".into(),
+        );
+    }
+    let failure = super::super::mcp::failure(context, error);
+    let field = |name: &str| {
+        failure["error"][name]
+            .as_str()
+            .unwrap_or("preparation_failed")
+            .to_owned()
+    };
+    let message = bounded(&field("message"), MESSAGE_BYTES - TASK_RECOVERY.len() - 2);
+    let separator = if message.ends_with(['.', '…']) {
+        " "
+    } else {
+        ". "
+    };
+    (
+        field("code"),
+        format!("{message}{separator}{TASK_RECOVERY}"),
+    )
+}
+
+/// A payload-free cause for a failure after preparation succeeded.
+fn storage_reason(error: &Error) -> String {
+    match error {
+        Error::Invalid(reason) => (*reason).into(),
+        Error::Io(error) => format!("file access failed: {}", error.kind()),
+        Error::Policy(crate::policy::Error::Interrupted) => {
+            "its task record became unavailable".into()
+        }
+        _ => "internal error".into(),
+    }
+}
+
+/// The message cut to `limit` bytes at a character boundary, ending in an
+/// ellipsis when cut.
+fn bounded(message: &str, limit: usize) -> String {
+    const ELLIPSIS: &str = "…";
+    if message.len() <= limit {
+        return message.into();
+    }
+    let mut end = limit - ELLIPSIS.len();
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ELLIPSIS}", &message[..end])
 }

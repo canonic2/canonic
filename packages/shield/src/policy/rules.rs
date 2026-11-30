@@ -259,6 +259,11 @@ impl Rule {
     pub(crate) fn validate(&self) -> Result<(), Error> {
         self.validate_for(false)
     }
+    /// Compiles the rule's own regex and glob patterns, as loading a rules
+    /// document that holds it would.
+    pub(crate) fn validate_patterns(&self) -> Result<(), Error> {
+        super::model::prepare_patterns(std::slice::from_ref(self), &[]).map(drop)
+    }
     pub(super) fn validate_for(&self, pack: bool) -> Result<(), Error> {
         super::legacy::validate_authority(self, pack)?;
         super::legacy::validate_normalized_authority(self, pack)?;

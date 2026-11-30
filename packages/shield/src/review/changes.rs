@@ -732,6 +732,33 @@ pub(super) fn custom_rule(
     Ok((json!(bundle), before.operator.clone(), Some(snapshot)))
 }
 
+/// Checks what each change says on its own, without the policy files, so a
+/// background preparation refuses invalid input before it starts, as
+/// [`custom_rule`] would.
+pub(super) fn validate_changes(context: &Context, changes: &[&Change]) -> Result<(), Error> {
+    for change in changes {
+        match change {
+            Change::RuleAdd { rule, .. } => {
+                rule.validate()?;
+                rule.validate_patterns()?;
+                portable_edit(context, None, &json!(rule))?;
+            }
+            Change::RuleEdit { rule_id, rule, .. } => {
+                rule.validate()?;
+                rule.validate_patterns()?;
+                if *rule_id != rule.id {
+                    return Err(Error::Invalid("rule edit cannot change identity"));
+                }
+            }
+            Change::AccessPathAdd { path, .. } => {
+                configuration::AccessPaths::validate_root(path)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a new rule, or an edit of its `existing` version that changes what
 /// it matches, when it names this machine's folders, so a rule approved once
 /// matches on every checkout. An edit that keeps conditions and requirements,
