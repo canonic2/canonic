@@ -153,14 +153,8 @@ impl OwnedChild {
         let mut command = CommandWrap::from(command);
         // A distinct console group prevents host Ctrl-C delivery from bypassing
         // the owner's cleanup. Cancellation terminates the owned Job explicitly.
-        #[expect(
-            clippy::default_trait_access,
-            reason = "process-wrap exposes this transitive Windows type without re-exporting its name"
-        )]
-        let mut flags = CreationFlags(Default::default());
-        flags.0.0 = 0x0000_0200; // CREATE_NEW_PROCESS_GROUP
         command
-            .wrap(flags)
+            .wrap(CreationFlags(0x0000_0200)) // CREATE_NEW_PROCESS_GROUP
             .wrap(AttachJob(job.clone()))
             .wrap(JobObject);
         let child = command.spawn()?;

@@ -13,7 +13,7 @@ pub(super) enum Machine {
     Aarch64,
 }
 impl Machine {
-    const fn header(self) -> u16 {
+    const fn header(self) -> elf::Machine {
         match self {
             Self::X86_64 => elf::EM_X86_64,
             Self::Aarch64 => elf::EM_AARCH64,
@@ -123,7 +123,7 @@ fn declarations(dynamics: &[elf::Dyn64<LE>]) -> Result<(u64, u64, Vec<u64>), Err
             elf::DT_NEEDED => offsets.push(entry.d_val(LE)),
             elf::DT_STRTAB if address.is_none() => address = Some(entry.d_val(LE)),
             elf::DT_STRSZ if size.is_none() => size = Some(entry.d_val(LE)),
-            elf::DT_FLAGS_1 if entry.d_val(LE) & u64::from(elf::DF_1_NODEFLIB) != 0 => {
+            elf::DT_FLAGS_1 if entry.d_val(LE) & elf::DF_1_NODEFLIB.0 != 0 => {
                 return Err(Error::Unsupported);
             }
             elf::DT_STRTAB
@@ -157,8 +157,8 @@ mod tests {
         let mut bytes = vec![0; 1024];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         for (offset, value) in [
-            (16, elf::ET_DYN),
-            (18, machine.header()),
+            (16, elf::ET_DYN.0),
+            (18, machine.header().0),
             (52, 64),
             (54, 56),
             (56, 3),
@@ -175,7 +175,7 @@ mod tests {
             (2, elf::PT_LOAD, 512, 0x1200, 256),
         ] {
             let start = 64 + index * 56;
-            bytes[start..start + 4].copy_from_slice(&kind.to_le_bytes());
+            bytes[start..start + 4].copy_from_slice(&kind.0.to_le_bytes());
             for (field, value) in [(8, offset), (16, address), (32, size), (40, size)] {
                 bytes[start + field..start + field + 8].copy_from_slice(&value.to_le_bytes());
             }
@@ -186,7 +186,7 @@ mod tests {
             (2, elf::DT_STRSZ, 256),
         ] {
             let start = 320 + index * 16;
-            bytes[start..start + 8].copy_from_slice(&tag.to_le_bytes());
+            bytes[start..start + 8].copy_from_slice(&tag.0.to_le_bytes());
             bytes[start + 8..start + 16].copy_from_slice(&value.to_le_bytes());
         }
         bytes[513..513 + name.len()].copy_from_slice(name.as_bytes());
@@ -236,12 +236,12 @@ mod tests {
             elf::DT_AUXILIARY,
         ] {
             let mut altered = bytes.clone();
-            altered[320..328].copy_from_slice(&tag.to_le_bytes());
+            altered[320..328].copy_from_slice(&tag.0.to_le_bytes());
             assert!(inspect(&altered, machine).is_err());
         }
         let mut alternate_search = bytes;
-        alternate_search[320..328].copy_from_slice(&elf::DT_FLAGS_1.to_le_bytes());
-        alternate_search[328..336].copy_from_slice(&u64::from(elf::DF_1_NODEFLIB).to_le_bytes());
+        alternate_search[320..328].copy_from_slice(&elf::DT_FLAGS_1.0.to_le_bytes());
+        alternate_search[328..336].copy_from_slice(&elf::DF_1_NODEFLIB.0.to_le_bytes());
         assert!(inspect(&alternate_search, machine).is_err());
     }
 }

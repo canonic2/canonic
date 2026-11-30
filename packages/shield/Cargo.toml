@@ -97,7 +97,7 @@ libproc = "0.15.0"
 
 [dev-dependencies]
 # Exercise the Windows PE contract on every development host.
-object = { version = "0.39.1", default-features = false, features = ["read_core", "pe", "elf", "std"] }
+object = { version = "0.41.0", default-features = false, features = ["read_core", "pe", "elf", "std"] }
 base64 = "0.23.1"
 canonic-registry-kit = { version = "0.7.0", path = "../registry-kit", features = ["test-support"] }
 # Builds fixture documentation bundles for the bundled-docs integration tests.

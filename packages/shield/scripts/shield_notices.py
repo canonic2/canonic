@@ -36,7 +36,7 @@ def shared_upstream_license(item, crates):
         commit = json.loads(vcs.read_text(encoding="utf-8"))["git"]["sha1"]
         if commit == "d74c030d9dc4f3cae02146d1f497ff62726ef09a":
             return PACKAGE / "third-party/simd-0.8.0.LICENSE"
-    if (name in {"jsonschema-regex", "jsonschema-value"} and version == "0.60.2"
+    if (name in {"jsonschema-regex", "jsonschema-value"} and version == "0.63.2"
             and repository == "https://github.com/Stranger6667/jsonschema"):
         for sibling in crates:
             if sibling["name"] == "jsonschema" and all(

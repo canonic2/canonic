@@ -25,7 +25,7 @@ pub(super) const fn native_machine() -> Option<Machine> {
 }
 
 impl Machine {
-    const fn header(self) -> u16 {
+    const fn header(self) -> pe::Machine {
         match self {
             Self::Amd64 => pe::IMAGE_FILE_MACHINE_AMD64,
             Self::Arm64 => pe::IMAGE_FILE_MACHINE_ARM64,
@@ -72,10 +72,10 @@ pub(super) fn dependencies(
 ) -> Result<BTreeSet<String>, Error> {
     let image = PeFile64::parse(bytes).map_err(|_| Error::Unsupported)?;
     let header = image.nt_headers();
-    let flags = header.file_header().characteristics.get(LE);
+    let flags = header.file_header().characteristics.get(LE).0;
     if header.file_header().machine.get(LE) != machine.header()
-        || flags & pe::IMAGE_FILE_EXECUTABLE_IMAGE == 0
-        || (flags & pe::IMAGE_FILE_DLL == 0) != executable
+        || flags & pe::IMAGE_FILE_EXECUTABLE_IMAGE.0 == 0
+        || (flags & pe::IMAGE_FILE_DLL.0 == 0) != executable
         || header.file_header().number_of_sections.get(LE) > 96
         || (executable && header.optional_header().subsystem() != pe::IMAGE_SUBSYSTEM_WINDOWS_CUI)
         || image
@@ -238,7 +238,7 @@ mod tests {
     fn windows_pe_arm64_requires_matching_native_executables_and_libraries() {
         let amd64 = fixture("kernel32.dll");
         let mut arm64 = amd64.clone();
-        arm64[0x84..0x86].copy_from_slice(&pe::IMAGE_FILE_MACHINE_ARM64.to_le_bytes());
+        arm64[0x84..0x86].copy_from_slice(&pe::IMAGE_FILE_MACHINE_ARM64.0.to_le_bytes());
         assert!(
             dependencies(&arm64, true, Machine::Arm64)
                 .unwrap()
