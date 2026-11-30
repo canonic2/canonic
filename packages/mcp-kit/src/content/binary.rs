@@ -1,8 +1,19 @@
-//! Shared base64 encoding and bounded canonical decoding.
+//! Shared base64 and hexadecimal encoding and bounded canonical decoding.
 
 pub(crate) enum BinaryError {
     Invalid,
     TooLarge,
+}
+
+/// Lowercase hexadecimal, two digits per byte, for digests and identities.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
+            write!(text, "{byte:02x}").expect("writing to a string cannot fail");
+            text
+        })
 }
 
 pub(crate) fn base64(bytes: &[u8]) -> String {

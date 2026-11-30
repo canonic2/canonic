@@ -793,6 +793,8 @@ mod tests {
         let timeout = NextTimeout {
             after: ureq::unversioned::transport::time::Duration::Exact(TIME_LIMIT),
             reason: ureq::Timeout::Resolve,
+            per_read: None,
+            per_write: None,
         };
         for (endpoint, port) in [
             ("https://localhost/mcp", 443),

@@ -29,7 +29,18 @@ pub struct Record {
 /// Hash the path's native encoding for an ownership record or lock name.
 #[must_use]
 pub fn identity(path: &Path) -> String {
-    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
+    hex(&Sha256::digest(path.as_os_str().as_encoded_bytes()))
+}
+
+/// Lowercase hexadecimal, two digits per byte, for digests and identities.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
+            write!(text, "{byte:02x}").expect("writing to a string cannot fail");
+            text
+        })
 }
 
 /// Validate that existing ancestors are directories and no component is a symlink.
@@ -379,6 +390,15 @@ fn sync(file: &File) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn identities_are_lowercase_hex_sha256_of_the_path() {
+        assert_eq!(
+            super::identity(std::path::Path::new("/acme/settings.json")),
+            "093d68710d3a88098948a9e02ed29d10d873e4e44258e597bc2a32273219a76c"
+        );
+        assert_eq!(super::hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+    }
+
     #[test]
     fn text_and_binary_replacement_and_removal_finish_without_partial_failure() {
         let temp = tempfile::tempdir().unwrap();

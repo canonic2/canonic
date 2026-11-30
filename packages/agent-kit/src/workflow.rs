@@ -195,7 +195,7 @@ impl Plan {
                 }
             }
         }
-        Ok(format!("{:x}", hash.finalize()))
+        Ok(storage::hex(&hash.finalize()))
     }
 
     /// Whether publishing this change would write neither file.

@@ -505,7 +505,7 @@ impl SkillCatalog {
             prepared.insert(directory, (ordinal, pages));
         }
         self.directories = Some(Directories {
-            snapshot: format!("{:x}", hasher.finalize()),
+            snapshot: crate::content::hex(&hasher.finalize()),
             index: prepared,
         });
         Ok(self)
@@ -788,7 +788,7 @@ fn invalid() -> RpcError {
     )
 }
 fn digest(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    format!("sha256:{}", crate::content::hex(&Sha256::digest(bytes)))
 }
 
 fn prepare_file(file: SkillFile, uri: &str) -> Result<StoredFile, SkillError> {
