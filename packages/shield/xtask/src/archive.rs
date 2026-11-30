@@ -19,8 +19,16 @@ pub fn digest(path: &Path) -> Result<String> {
     let mut file =
         File::open(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
     Ok(hex(&hasher.finalize()))
 }
 
