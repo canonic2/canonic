@@ -657,8 +657,8 @@ generation whose cleanup reported errors keeps its temporary files out of data
 reset; `--forget` names that folder, so you can check and delete it yourself. It deletes
 the record with its goal, plan, notes and agents, its stop and cleanup controls
 and Hub's private folder for the workspace, with its plans, receipts and logs.
-Kept branches remain after forgetting. Removed-workspace records count toward a
-project's 1,024-workspace limit, so forget old ones you no longer need.
+Kept branches remain after forgetting. Removed-workspace records stay in the
+project's state until you forget them, so forget old ones you no longer need.
 
 ### Command history and data reset
 
@@ -994,10 +994,13 @@ One command at a time can change a project's
 state this way; another waits up to 120 seconds for it, then refuses with
 `project_busy` without sending its request. While a manager runs, every command
 uses it. A failed registration keeps its reason: `hub workspace show` shows it under
-`failure`, including Git provider refusals. Eight registrations may be
-pending. A project retains at most 1,024 workspaces and saved removal records combined, and 4,096
-ordinary/frozen-control outcomes. Runtime admission reserves room for the
-controls that stop executions and settle their cleanup.
+`failure`, including Git provider refusals. A manager prepares up to eight
+new workspaces at once; more are accepted right away and wait their turn, so
+running shells, commands and services never block creation. A project has no
+workspace count limit. It retains up to 4,096 ordinary/frozen-control outcomes
+of runtime work, which settled work leaves as it moves to history; workspace
+registrations and removal records do not count. Runtime admission reserves
+room for the controls that stop executions and settle their cleanup.
 Oversized responses refuse; inspect a workspace/operation ID to narrow the result.
 
 Snapshots and the checksummed append-only delta journal are bounded to 64 MiB. Admission reserves

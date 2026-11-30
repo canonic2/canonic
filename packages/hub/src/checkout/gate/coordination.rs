@@ -274,12 +274,6 @@ impl Engine {
         if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::new("manager_stopping", "manager is shutting down"));
         }
-        if store.state.workspaces.len() >= 1024 || store.state.request_slots() >= 4096 {
-            return Err(Error::new(
-                "workspace_limit",
-                "registration capacity reached",
-            ));
-        }
         for candidate in [&intent.source.path, &intent.destination] {
             if crate::workspaces::project::overlaps_state(&store.root, candidate) {
                 return Err(Error::new(
@@ -409,12 +403,7 @@ fn reuse_ready(
                 ));
             }
             storage::verify(&workspace.checkout)?;
-            if store.state.request_slots() >= 4096 {
-                return Err(Error::new(
-                    "workspace_limit",
-                    "request capacity reached; records were retained",
-                ));
-            }
+            store.state.alias_room(request)?;
             existing = Some(operation.clone());
             break;
         }

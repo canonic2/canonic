@@ -2165,7 +2165,7 @@ fn checkout_failure(code: &str) -> BTreeMap<String, Outcome> {
 }
 
 fn capacity(state: &Registry) -> Result<()> {
-    if state.operations.len() >= 4096 || state.request_slots() >= 4095 {
+    if state.outcomes() >= 4096 || state.request_slots() >= 4095 {
         return Err(Error::new(
             "operation_capacity",
             "retained operation capacity reached; records were retained",

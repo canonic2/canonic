@@ -1009,7 +1009,7 @@ fn interrupted_cancellation_and_request_aliases_survive_manager_restart() {
 }
 
 #[test]
-fn independent_workspace_locks_and_pending_capacity_are_bounded() {
+fn registration_never_refuses_for_pending_work_and_workspace_locks_stay_independent() {
     let fixture = Fixture::new();
     let engine = fixture.engine();
     let root = engine
@@ -1022,21 +1022,21 @@ fn independent_workspace_locks_and_pending_capacity_are_bounded() {
         .unwrap()
         .0;
     engine.work(&root.id, &root.generation_id, false).unwrap();
+    // Past the former limit of eight pending operations per manager.
     let mut operations = Vec::new();
-    for index in 0..9 {
+    for index in 0..12 {
         let checkout = fixture.checkout.with_file_name(format!("checkout-{index}"));
         fs::create_dir(&checkout).unwrap();
-        let result = engine.reserve(
-            format!("workspace-{index}"),
-            &fixture.project,
-            &checkout,
-            &id().unwrap(),
-        );
-        if index == 8 {
-            assert_eq!(result.unwrap_err().code, "operation_capacity");
-        } else {
-            operations.push(result.unwrap().0);
-        }
+        let (operation, fresh) = engine
+            .reserve(
+                format!("workspace-{index}"),
+                &fixture.project,
+                &checkout,
+                &id().unwrap(),
+            )
+            .unwrap();
+        assert!(fresh);
+        operations.push(operation);
     }
     let handles: Vec<_> = operations
         .into_iter()
@@ -1055,6 +1055,354 @@ fn independent_workspace_locks_and_pending_capacity_are_bounded() {
             .iter()
             .all(|s| s["state"] == "stopped")
     );
+}
+
+/// A prepared root and `count` accepted registrations beside it.
+fn queued_registrations(fixture: &Fixture, engine: &Engine, count: usize) -> Vec<Operation> {
+    let root = engine
+        .reserve(
+            "main".into(),
+            &fixture.project,
+            &fixture.project,
+            &id().unwrap(),
+        )
+        .unwrap()
+        .0;
+    engine.work(&root.id, &root.generation_id, false).unwrap();
+    (0..count)
+        .map(|index| {
+            let checkout = fixture.checkout.with_file_name(format!("queued-{index}"));
+            fs::create_dir(&checkout).unwrap();
+            let (operation, fresh) = engine
+                .reserve(
+                    format!("queued-{index}"),
+                    &fixture.project,
+                    &checkout,
+                    &id().unwrap(),
+                )
+                .unwrap();
+            assert!(fresh);
+            operation
+        })
+        .collect()
+}
+
+/// A gate preparation workers wait at once they take an operation, counting
+/// how many took one, until the test opens it.
+#[derive(Default)]
+struct PreparationGate {
+    taken: std::sync::atomic::AtomicUsize,
+    open: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+}
+
+impl PreparationGate {
+    /// Holds the calling worker until [`Self::release`]; returns its turn.
+    fn hold(&self) -> usize {
+        let turn = self.taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let open = self.open.lock().unwrap();
+        drop(self.opened.wait_while(open, |open| !*open).unwrap());
+        turn
+    }
+
+    fn taken(&self) -> usize {
+        self.taken.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Waits until `count` workers took an operation.
+    fn await_taken(&self, count: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.taken() < count {
+            assert!(std::time::Instant::now() < deadline, "workers take work");
+            std::thread::yield_now();
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+}
+
+fn await_idle_workers(engine: &Engine) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while engine.preparation_workers() > 0 {
+        assert!(std::time::Instant::now() < deadline, "preparations settle");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn phases(engine: &Engine, operations: &[Operation]) -> Vec<Phase> {
+    let store = super::engine::lock(&engine.store).unwrap();
+    operations
+        .iter()
+        .map(|operation| store.state.operations[&operation.id].phase)
+        .collect()
+}
+
+#[test]
+fn queued_preparations_run_on_bounded_workers_until_every_registration_settles() {
+    use super::engine::PREPARATION_WORKERS;
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let count = 2 * PREPARATION_WORKERS + 1;
+    let operations = queued_registrations(&fixture, &engine, count);
+    let gate = Arc::new(PreparationGate::default());
+    let held = Arc::clone(&gate);
+    *super::engine::lock(&engine.preparation_hook).unwrap() = Some(Arc::new(move |_: &str| {
+        held.hold();
+    }));
+    for operation in &operations {
+        engine.spawn(operation.id.clone(), operation.generation_id.clone());
+    }
+    // Every worker slot fills, and only that many operations are taken while
+    // they are busy; the rest wait in the queue, still accepted.
+    assert_eq!(engine.preparation_workers(), PREPARATION_WORKERS);
+    gate.await_taken(PREPARATION_WORKERS);
+    assert_eq!(gate.taken(), PREPARATION_WORKERS);
+    assert_eq!(engine.preparation_workers(), PREPARATION_WORKERS);
+    assert!(
+        phases(&engine, &operations)
+            .iter()
+            .all(|phase| *phase == Phase::Accepted)
+    );
+    gate.release();
+    await_idle_workers(&engine);
+    assert_eq!(gate.taken(), count);
+    let store = super::engine::lock(&engine.store).unwrap();
+    for operation in &operations {
+        assert_eq!(
+            store.state.operations[&operation.id].phase,
+            Phase::Succeeded
+        );
+        assert_eq!(
+            store.state.workspaces[&operation.workspace_id].state,
+            RuntimeState::Stopped
+        );
+    }
+}
+
+#[test]
+fn a_panicking_preparation_stays_recoverable_and_its_worker_prepares_the_next_registration() {
+    use super::engine::PREPARATION_WORKERS;
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let operations = queued_registrations(&fixture, &engine, PREPARATION_WORKERS + 1);
+    let gate = Arc::new(PreparationGate::default());
+    let held = Arc::clone(&gate);
+    // Every worker panics on the operation it takes first, so only a worker
+    // that survived a panic can prepare the last registration.
+    *super::engine::lock(&engine.preparation_hook).unwrap() = Some(Arc::new(move |_: &str| {
+        assert!(
+            held.hold() >= PREPARATION_WORKERS,
+            "preparation fixture panic"
+        );
+    }));
+    for operation in &operations {
+        engine.spawn(operation.id.clone(), operation.generation_id.clone());
+    }
+    gate.await_taken(PREPARATION_WORKERS);
+    gate.release();
+    await_idle_workers(&engine);
+    let (panicked, last) = operations.split_at(PREPARATION_WORKERS);
+    assert_eq!(phases(&engine, last), [Phase::Succeeded]);
+    // A panicked preparation is left as a crash before its claim leaves it:
+    // accepted, holding this manager, until recovery settles it.
+    assert!(
+        phases(&engine, panicked)
+            .iter()
+            .all(|phase| *phase == Phase::Accepted)
+    );
+    assert!(engine.pins.busy());
+    *super::engine::lock(&engine.preparation_hook).unwrap() = None;
+    for operation in panicked {
+        let recovered = engine
+            .dispatch(Action::Recover {
+                operation: operation.id.clone(),
+                generation: operation.generation_id.clone(),
+                settle_compose_creation: false,
+            })
+            .unwrap();
+        assert_eq!(recovered["operation"]["phase"], "succeeded");
+    }
+    assert!(!engine.pins.busy());
+}
+
+#[test]
+fn registrations_waiting_for_preparation_reserve_no_journal_room() {
+    // One more than the outcome reservations of 3 * 16 KiB the journal can
+    // hold, written in one commit rather than registered one by one.
+    let count = MAX_STATE / (3 * 16384) + 1;
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let template = queued_registrations(&fixture, &engine, 1).remove(0);
+    {
+        let mut store = super::engine::lock(&engine.store).unwrap();
+        let template = store.state.operations[&template.id].clone();
+        assert_eq!(template.phase, Phase::Accepted);
+        let mut state = store.state.clone();
+        for index in 1..count {
+            let (workspace, copy, _) = registration_copy(&mut state, &template, index);
+            state.workspaces.insert(workspace, copy);
+        }
+        store.commit(state).unwrap();
+    }
+    // Another registration still commits, and preparation begins and
+    // settles beside the waiting ones.
+    let checkout = fixture.checkout.with_file_name("after-queue");
+    fs::create_dir(&checkout).unwrap();
+    let (operation, fresh) = engine
+        .reserve(
+            "after-queue".into(),
+            &fixture.project,
+            &checkout,
+            &id().unwrap(),
+        )
+        .unwrap();
+    assert!(fresh);
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let store = super::engine::lock(&engine.store).unwrap();
+    assert_eq!(
+        store.state.operations[&operation.id].phase,
+        Phase::Succeeded
+    );
+    assert!(
+        store
+            .state
+            .operations
+            .values()
+            .filter(|operation| operation.phase == Phase::Accepted)
+            .count()
+            >= count
+    );
+}
+
+/// Clones `template`'s workspace, registration and request alias under new
+/// IDs, then retires the copy with a removal operation and tombstone.
+fn retired_copy(state: &mut Registry, template: &Operation, index: usize) {
+    let (workspace, mut copy, mut operation) = registration_copy(state, template, index);
+    let removal = id().unwrap();
+    operation.id.clone_from(&removal);
+    operation.cleanup = Some(Cleanup {
+        kind: "remove".into(),
+        delete_checkout: false,
+        discard_changes: false,
+        digest: None,
+        inventory: None,
+        results: std::collections::BTreeMap::new(),
+    });
+    state.operations.insert(removal.clone(), operation);
+    state.requests.insert(removal.clone(), removal.clone());
+    copy.removal = Some(Tombstone {
+        operation_id: removal,
+        removed_at: 0,
+        checkout: "retained".into(),
+    });
+    state.workspaces.insert(workspace, copy);
+}
+
+/// Inserts a copy of `template`'s registration and request alias under new
+/// IDs, and returns the new workspace ID, its workspace and the registration.
+fn registration_copy(
+    state: &mut Registry,
+    template: &Operation,
+    index: usize,
+) -> (String, Workspace, Operation) {
+    let workspace = id().unwrap();
+    let registration = id().unwrap();
+    let mut copy = state.workspaces[&template.workspace_id].clone();
+    copy.id.clone_from(&workspace);
+    copy.data_id.clone_from(&workspace);
+    copy.name = format!("copy-{index}");
+    copy.checkout.path = copy.checkout.path.with_file_name(format!("copy-{index}"));
+    copy.operation_id.clone_from(&registration);
+    let mut operation = template.clone();
+    operation.id.clone_from(&registration);
+    operation.workspace_id.clone_from(&workspace);
+    if let Some(arguments) = operation.arguments.as_mut() {
+        arguments.name.clone_from(&copy.name);
+        arguments.checkout.clone_from(&copy.checkout);
+    }
+    state
+        .operations
+        .insert(registration.clone(), operation.clone());
+    state.requests.insert(registration.clone(), registration);
+    (workspace, copy, operation)
+}
+
+#[test]
+fn registration_succeeds_past_the_former_workspace_and_operation_limits() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let template = fixture.reserve(&engine);
+    engine
+        .work(&template.id, &template.generation_id, false)
+        .unwrap();
+    {
+        let mut store = super::engine::lock(&engine.store).unwrap();
+        let template = store.state.operations[&template.id].clone();
+        let mut state = store.state.clone();
+        // 2,100 tombstones beside the template: 4,201 retained operations.
+        for index in 0..2100 {
+            retired_copy(&mut state, &template, index);
+        }
+        store.commit(state).unwrap();
+        assert!(store.state.operations.len() > 4096);
+        assert!(store.state.workspaces.len() > 1024);
+        assert!(
+            store.state.outcomes() < 8,
+            "workspace records are outside the outcome budget"
+        );
+    }
+    let checkout = fixture.checkout.with_file_name("after-limits");
+    fs::create_dir(&checkout).unwrap();
+    let (operation, fresh) = engine
+        .reserve(
+            "after-limits".into(),
+            &fixture.project,
+            &checkout,
+            &id().unwrap(),
+        )
+        .unwrap();
+    assert!(fresh);
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let store = super::engine::lock(&engine.store).unwrap();
+    assert_eq!(
+        store.state.operations[&operation.id].phase,
+        Phase::Succeeded
+    );
+}
+
+#[test]
+fn reusing_a_workspace_stops_adding_aliases_before_removal_loses_its_room() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let first = fixture.reserve(&engine);
+    engine.work(&first.id, &first.generation_id, false).unwrap();
+    {
+        let mut store = super::engine::lock(&engine.store).unwrap();
+        let mut state = store.state.clone();
+        while state.request_slots() < 4094 {
+            state.requests.insert(id().unwrap(), first.id.clone());
+        }
+        store.commit(state).unwrap();
+    }
+    let reuse =
+        |request: &str| engine.reserve("acme".into(), &fixture.project, &fixture.checkout, request);
+    assert_eq!(
+        reuse(&id().unwrap()).unwrap_err().code,
+        "operation_capacity"
+    );
+    // A repeated request ID adds nothing and still returns the workspace.
+    let (operation, fresh) = reuse(&first.id).unwrap();
+    assert!(!fresh);
+    assert_eq!(operation.id, first.id);
+    let store = super::engine::lock(&engine.store).unwrap();
+    assert!(store.state.request_slots() < 4095, "removal keeps its room");
 }
 
 #[test]

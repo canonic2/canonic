@@ -49,6 +49,8 @@ pub(crate) struct Engine {
     /// Each creating operation's current copy, by operation ID. Kept in memory
     /// only, so live progress adds no registry commits.
     pub(crate) copying: Mutex<BTreeMap<String, crate::checkout::copy::coordination::Copying>>,
+    /// Accepted registrations waiting for one of [`PREPARATION_WORKERS`].
+    preparations: Mutex<Preparations>,
     /// Workspaces whose agent recovery failed when this manager opened the
     /// project state, with the error; their agent requests refuse until a later
     /// start recovers them.
@@ -74,6 +76,40 @@ pub(crate) struct Engine {
     /// Test-only rendezvous at content I/O boundaries, outside the store lock.
     #[cfg(test)]
     pub(crate) content_io_hook: Mutex<Option<crate::features::task::coordination::ContentIoHook>>,
+    /// Test-only call as a preparation worker takes an operation, before its work.
+    #[cfg(test)]
+    pub(crate) preparation_hook: Mutex<Option<PreparationHook>>,
+}
+
+/// Test-only callback a preparation worker runs with the operation it took.
+#[cfg(test)]
+pub(crate) type PreparationHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Registration preparations a manager runs at once. Later registrations are
+/// accepted at once and wait, in order, for a free worker.
+pub(crate) const PREPARATION_WORKERS: usize = 8;
+
+/// The registrations waiting to be prepared and how many workers run.
+#[derive(Default)]
+struct Preparations {
+    queue: std::collections::VecDeque<(String, String)>,
+    workers: usize,
+}
+
+impl Preparations {
+    /// The next queued registration; on an empty queue, frees the calling
+    /// worker's slot under the same lock, so a registration queued meanwhile
+    /// starts a worker.
+    fn next(queue: &Mutex<Self>) -> Option<(String, String)> {
+        let mut preparations = queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next = preparations.queue.pop_front();
+        if next.is_none() {
+            preparations.workers -= 1;
+        }
+        next
+    }
 }
 
 /// A counter that waiters sleep on until it moves: a loop reads `current`
@@ -469,6 +505,7 @@ impl Engine {
             reconciling: AtomicBool::new(false),
             blocked_retry: Mutex::default(),
             copying: Mutex::new(BTreeMap::new()),
+            preparations: Mutex::default(),
             agent_recoveries: BTreeMap::new(),
             #[cfg(unix)]
             execution_workers: Mutex::new(BTreeSet::new()),
@@ -486,6 +523,8 @@ impl Engine {
             content_io_hook: Mutex::new(None),
             #[cfg(test)]
             runtime_admission_pause: Mutex::new(None),
+            #[cfg(test)]
+            preparation_hook: Mutex::new(None),
         })
     }
 
@@ -1035,13 +1074,51 @@ impl Engine {
         self.operation(operation)
     }
 
+    /// Preparation workers running now.
+    #[cfg(test)]
+    pub(crate) fn preparation_workers(&self) -> usize {
+        lock(&self.preparations).map_or(0, |preparations| preparations.workers)
+    }
+
+    /// Queues an accepted registration's preparation, starting a worker while
+    /// fewer than [`PREPARATION_WORKERS`] run. The operation stays accepted,
+    /// and holds this manager, until a worker takes it.
     pub(crate) fn spawn(self: &Arc<Self>, operation: String, generation: String) {
+        let mut preparations = self
+            .preparations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        preparations.queue.push_back((operation, generation));
+        if preparations.workers >= PREPARATION_WORKERS {
+            return;
+        }
+        preparations.workers += 1;
+        drop(preparations);
         let engine = Arc::clone(self);
         std::thread::spawn(move || {
-            if let Err(error) = engine.work(&operation, &generation, false)
-                && let Err(record_error) = engine.record_failure(&operation, &generation, &error)
-            {
-                eprintln!("hub manager: {error}; recording failure: {record_error}");
+            while let Some((operation, generation)) = Preparations::next(&engine.preparations) {
+                // A panic leaves its operation as a crash would, for recovery to
+                // settle, and the worker goes on with the queue.
+                let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    {
+                        let hook = lock(&engine.preparation_hook)
+                            .ok()
+                            .and_then(|hook| hook.clone());
+                        if let Some(hook) = hook {
+                            hook(&operation);
+                        }
+                    }
+                    if let Err(error) = engine.work(&operation, &generation, false)
+                        && let Err(record_error) =
+                            engine.record_failure(&operation, &generation, &error)
+                    {
+                        eprintln!("hub manager: {error}; recording failure: {record_error}");
+                    }
+                }));
+                if prepared.is_err() {
+                    eprintln!("hub manager: preparing operation {operation} panicked");
+                }
             }
         });
     }
@@ -1121,12 +1198,6 @@ impl Engine {
             gate,
             copy: Vec::new(),
         };
-        if store.state.workspaces.len() >= 1024 || store.state.request_slots() >= 4096 {
-            return Err(Error::new(
-                "workspace_limit",
-                "registration capacity reached; records were retained",
-            ));
-        }
         super::project::ensure_registrable(&store.root, &arguments.project, &arguments.checkout)?;
         for project in store.state.projects.values() {
             same_location(&project.source, &arguments.project)?;
@@ -1168,23 +1239,20 @@ impl Engine {
             }
         }
         if let Some(operation) = existing {
+            store.state.alias_room(request)?;
             store.update(|state| {
                 state.requests.insert(request.into(), operation.id.clone());
                 Ok(())
             })?;
             return Ok((operation, false));
         }
-        if store.state.workspaces.len() >= 1024 || store.state.operations.len() >= 4096 {
-            return Err(Error::new(
-                "workspace_limit",
-                "registration capacity reached; records were retained",
-            ));
-        }
         self.register(&mut store, &arguments, request, prepared.as_ref())
     }
 
     /// Registers a workspace under the caller's registry lock. Initial content is
     /// prepared by the caller beforehand, so no content file I/O happens here.
+    /// Registration never waits for capacity: [`Self::spawn`] queues its
+    /// preparation behind the ones already running.
     pub(crate) fn register(
         &self,
         store: &mut Store,
@@ -1192,23 +1260,8 @@ impl Engine {
         request: &str,
         prepared: Option<&PreparedContent>,
     ) -> Result<(Operation, bool)> {
-        if store
-            .state
-            .operations
-            .live()
-            .filter(|(_, operation)| {
-                !operation.phase.terminal() && operation.manager_id == self.manager_id
-            })
-            .count()
-            >= 8
-        {
-            return Err(Error::new(
-                "operation_capacity",
-                "eight registrations are already pending; retry after inspection",
-            ));
-        }
         let committed = store.update(|state| {
-            let root = super::root::reserve(state, arguments, &self.manager_id, 2)?;
+            let root = super::root::reserve(state, arguments, &self.manager_id)?;
             let mut operation =
                 insert_registration(state, arguments, request, prepared, &self.manager_id)?;
             operation.root_workspace = Some(root.unwrap_or_else(|| super::model::RootWorkspace {

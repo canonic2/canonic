@@ -368,7 +368,7 @@ fn global_outcome_pressure_includes_controls_and_reserved_headroom() {
     {
         let mut store = lock(&f.engine.store).unwrap();
         let mut state = store.state.clone();
-        while state.operations.len() + state.controls.len() < 4085 {
+        while state.outcomes() + state.controls.len() < 4085 {
             let request = id().unwrap();
             state.controls.insert(
                 request.clone(),
@@ -390,7 +390,7 @@ fn global_outcome_pressure_includes_controls_and_reserved_headroom() {
     let store = lock(&f.engine.store).unwrap();
     assert!(store.state.executions.executions.contains_key(&admitted));
     assert!(
-        store.state.operations.len() + store.state.controls.len() < 4096,
+        store.state.outcomes() + store.state.controls.len() < 4096,
         "the admitted command fits"
     );
     let retained = store.retained_state();
