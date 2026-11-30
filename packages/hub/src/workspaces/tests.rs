@@ -1351,10 +1351,6 @@ fn registration_succeeds_past_the_former_workspace_and_operation_limits() {
         store.commit(state).unwrap();
         assert!(store.state.operations.len() > 4096);
         assert!(store.state.workspaces.len() > 1024);
-        assert!(
-            store.state.outcomes() < 8,
-            "workspace records are outside the outcome budget"
-        );
     }
     let checkout = fixture.checkout.with_file_name("after-limits");
     fs::create_dir(&checkout).unwrap();
@@ -1378,7 +1374,7 @@ fn registration_succeeds_past_the_former_workspace_and_operation_limits() {
 }
 
 #[test]
-fn reusing_a_workspace_stops_adding_aliases_before_removal_loses_its_room() {
+fn reusing_a_workspace_beyond_4096_request_aliases_still_records_and_resolves_its_alias() {
     let fixture = Fixture::new();
     let engine = fixture.engine();
     let first = fixture.reserve(&engine);
@@ -1386,23 +1382,50 @@ fn reusing_a_workspace_stops_adding_aliases_before_removal_loses_its_room() {
     {
         let mut store = super::engine::lock(&engine.store).unwrap();
         let mut state = store.state.clone();
-        while state.request_slots() < 4094 {
+        while state.requests.len() <= 4096 {
             state.requests.insert(id().unwrap(), first.id.clone());
         }
         store.commit(state).unwrap();
     }
-    let reuse =
-        |request: &str| engine.reserve("acme".into(), &fixture.project, &fixture.checkout, request);
-    assert_eq!(
-        reuse(&id().unwrap()).unwrap_err().code,
-        "operation_capacity"
-    );
-    // A repeated request ID adds nothing and still returns the workspace.
-    let (operation, fresh) = reuse(&first.id).unwrap();
+    let request = id().unwrap();
+    let (operation, fresh) = engine
+        .reserve("acme".into(), &fixture.project, &fixture.checkout, &request)
+        .expect("no request alias count refuses reuse");
     assert!(!fresh);
     assert_eq!(operation.id, first.id);
     let store = super::engine::lock(&engine.store).unwrap();
-    assert!(store.state.request_slots() < 4095, "removal keeps its room");
+    assert_eq!(
+        store
+            .state
+            .requested_operation(&request)
+            .map(|op| op.id.as_str()),
+        Some(first.id.as_str())
+    );
+}
+
+#[test]
+fn every_repeated_registration_request_keeps_resolving_to_its_operation() {
+    // A client whose reply was lost resends its own request ID, possibly after
+    // newer repeats; the preparation retry path finds it only by its alias.
+    let fixture = Fixture::new();
+    let engine = fixture.engine();
+    let original = fixture.reserve(&engine);
+    let repeats: Vec<String> = (0..3).map(|_| id().unwrap()).collect();
+    for repeat in &repeats {
+        let (repeated, created) = engine
+            .reserve("acme".into(), &fixture.project, &fixture.checkout, repeat)
+            .unwrap();
+        assert!(!created);
+        assert_eq!(repeated.id, original.id);
+    }
+    let state = engine.store.lock().unwrap().state.clone();
+    for repeat in &repeats {
+        assert_eq!(
+            state.requested_operation(repeat).map(|op| op.id.as_str()),
+            Some(original.id.as_str()),
+            "request {repeat} lost its operation"
+        );
+    }
 }
 
 #[test]

@@ -1508,14 +1508,14 @@ fn recovery_admission_is_bounded_and_current_manager_cleanup_settles_its_executi
 }
 
 #[test]
-fn reserved_control_capacity_preserves_retry_and_exact_recovery_at_the_outcome_limit() {
+fn admission_retry_and_exact_recovery_continue_beyond_4096_records() {
     let f = Fixture::new();
     let (execution, generation) = f.failed_node();
     f.retain_uncertainty(&execution, &generation);
     {
         let mut store = lock(&f.engine.store).expect("runtime fixture invariant");
         let mut state = store.state.clone();
-        while state.outcomes() + state.controls.len() < 4095 {
+        while state.operations.len() + state.controls.len() < 4095 {
             let request = id().expect("runtime fixture invariant");
             state.controls.insert(
                 request.clone(),
@@ -1542,11 +1542,11 @@ fn reserved_control_capacity_preserves_retry_and_exact_recovery_at_the_outcome_l
         "version: 2\nservices:\n  other:\n    kind: process\n    command: [/usr/bin/true]\n",
     )
     .expect("runtime fixture invariant");
+    let other = id().expect("runtime fixture invariant");
     assert_eq!(
-        f.admit(&id().expect("runtime fixture invariant"), "other")
-            .unwrap_err()
-            .code,
-        "runtime_capacity"
+        f.admit(&other, "other")
+            .expect("admission past 4096 records")["execution"]["id"],
+        other
     );
     let control = id().expect("runtime fixture invariant");
     f.engine
@@ -1574,8 +1574,7 @@ fn reserved_control_capacity_preserves_retry_and_exact_recovery_at_the_outcome_l
         "succeeded"
     );
     let store = lock(&f.engine.store).expect("runtime fixture invariant");
-    assert_eq!(store.state.controls.len() + store.state.outcomes(), 4096);
-    assert_eq!(store.state.runs.len(), 1);
+    assert!(store.state.controls.len() + store.state.operations.len() > 4096);
 }
 
 #[test]

@@ -2117,7 +2117,7 @@ fn busy_tampered_and_misdirected_cleanups_refuse_without_effects() {
 }
 
 #[test]
-fn admission_refuses_unreconciled_states_and_exhausted_capacity() {
+fn admission_refuses_unreconciled_states() {
     let f = Fixture::new();
     let a = f.attach("acme", &f.checkout("a"));
     let state = f.engine().store.lock().unwrap().state.clone();
@@ -2159,20 +2159,7 @@ fn admission_refuses_unreconciled_states_and_exhausted_capacity() {
         false,
     )
     .unwrap();
-    let mut full = state.clone();
-    let template = full.operations[&registration].clone();
-    for _ in 0..4096 {
-        let key = id().unwrap();
-        full.operations.insert(
-            key.clone(),
-            Operation {
-                id: key,
-                ..template.clone()
-            },
-        );
-    }
-    let capacity_error = super::capacity(&full).unwrap_err();
-    assert_eq!(capacity_error.code, "operation_capacity");
+    let template = state.operations[&registration].clone();
     // A cleanup that lost its generation or owner cannot publish results.
     let mut op = template;
     op.phase = Phase::EffectPending;

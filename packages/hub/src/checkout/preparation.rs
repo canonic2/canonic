@@ -176,13 +176,9 @@ impl Engine {
             // The request is recorded first, so a repeat after a lost reply
             // returns this attempt instead of starting it again.
             let store = lock(&self.store)?;
-            if store.state.request_slots() >= 4096 {
-                return Err(Error::new(
-                    "operation_capacity",
-                    "request capacity reached; inspect pending operations",
-                ));
-            }
             storage::Store::commit_released(store, |state| {
+                // Every retry keeps its own alias: a client resending an older
+                // request ID after a lost reply finds its attempt only by it.
                 state
                     .requests
                     .insert(request.to_owned(), previous.id.clone());
@@ -307,14 +303,7 @@ impl Engine {
                 "workspace preparation changed during provider inspection; inspect again",
             ));
         }
-        if store.state.request_slots() >= 4096 {
-            return Err(Error::new(
-                "operation_capacity",
-                "request capacity reached; inspect pending operations",
-            ));
-        }
-        if store.state.requested_operation(request).is_some() || store.state.request_known(request)
-        {
+        if store.state.request_known(request) {
             return Err(Error::new(
                 "request_conflict",
                 "request ID already belongs to another operation",

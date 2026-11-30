@@ -400,6 +400,76 @@ fn a_recorded_selection_retry_replays_after_success_and_refuses_conflicting_reus
 }
 
 #[test]
+fn a_preparation_retry_waits_for_a_free_worker_like_a_fresh_registration() {
+    use crate::workspaces::engine::PREPARATION_WORKERS;
+    use crate::workspaces::model::PreparationRequest;
+    use std::sync::{Condvar, Mutex, atomic::AtomicUsize, atomic::Ordering};
+    let f = Fixture::new();
+    let engine = Arc::new(Engine::open(&f.path("state")).unwrap());
+    let op = reserve(&f, &engine, "review", &id().unwrap());
+    engine
+        .record_failure(
+            &op.id,
+            &op.generation_id,
+            &Error::new("interrupted", "before provider effects"),
+        )
+        .unwrap();
+    let retry = PreparationRequest {
+        operation: op.id.clone(),
+        generation: op.generation_id.clone(),
+        from: None,
+        repo_from: Vec::new(),
+    };
+    let request = crate::checkout::preparation::request_id(&retry).unwrap();
+    let phase = || engine.operation(&op.id).unwrap()["operation"]["phase"].clone();
+    // Every worker takes a placeholder and holds it until the gate opens.
+    let gate = Arc::new((Mutex::new(false), Condvar::new(), AtomicUsize::new(0)));
+    let held = Arc::clone(&gate);
+    *crate::workspaces::engine::lock(&engine.preparation_hook).unwrap() =
+        Some(Arc::new(move |operation: &str| {
+            if operation.starts_with("busy-") {
+                held.2.fetch_add(1, Ordering::SeqCst);
+                let open = held.0.lock().unwrap();
+                drop(held.1.wait_while(open, |open| !*open).unwrap());
+            }
+        }));
+    for index in 0..PREPARATION_WORKERS {
+        engine.spawn(format!("busy-{index}"), "busy".into());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while gate.2.load(Ordering::SeqCst) < PREPARATION_WORKERS {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workers take the placeholders"
+        );
+        std::thread::yield_now();
+    }
+    std::thread::scope(|threads| {
+        let reply = threads.spawn(|| {
+            engine.dispatch(Action::Prepare {
+                workspace: op.workspace_id.clone(),
+                selection: retry,
+                request_id: request.clone(),
+            })
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_ne!(
+            phase(),
+            "succeeded",
+            "a retry ran while every worker was busy"
+        );
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        assert_eq!(reply.join().unwrap().unwrap()["operation"]["id"], op.id);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while phase() != "succeeded" {
+        assert!(std::time::Instant::now() < deadline, "{}", phase());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn progress_reads_the_saved_git_outcome_without_inspecting_the_worktree() {
     let f = Fixture::new();
     let engine = Arc::new(Engine::open(&f.path("state")).unwrap());

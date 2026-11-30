@@ -259,22 +259,25 @@ impl Fixture {
 }
 
 #[test]
-fn run_capacity_counts_live_work_while_history_keeps_every_workspace_allowance() {
+fn admission_beyond_1024_runs_retires_only_the_selected_workspace() {
     use super::RECENT;
     let f = Fixture::new();
     let unresolved = f.command();
-    let aged = f.age(&unresolved, 33, 31);
+    let copies = 31;
+    let aged = f.age(&unresolved, 33, copies);
     f.unresolve(&unresolved);
     assert_eq!(storage::Store::snapshot(&f.root).unwrap().runs.len(), 1024);
-    // At the run capacity, admission moves every workspace's settled work
-    // beyond its recent window to history instead of retiring it.
     let admitted = f.command();
     let store = lock(&f.engine.store).unwrap();
-    assert_eq!(store.state.workspaces.len(), 33);
+    let executions = &store.state.executions.executions;
+    let (selected, unrelated) = aged.split_at(copies);
+    assert!(unrelated.iter().all(|id| executions.contains_key(id)));
     assert!(
-        store.state.runs.len() <= 33 * RECENT + 2,
-        "{} runs stay in the registry",
-        store.state.runs.len()
+        selected
+            .iter()
+            .filter(|id| executions.contains_key(*id))
+            .count()
+            <= RECENT
     );
     assert!(store.state.executions.executions.contains_key(&unresolved));
     let retained = store.retained_state();
@@ -361,15 +364,16 @@ fn a_refused_retirement_keeps_every_committed_history_bundle_and_a_later_commit_
 }
 
 #[test]
-fn global_outcome_pressure_includes_controls_and_reserved_headroom() {
+fn admission_beyond_4096_controls_leaves_unrelated_work_in_the_registry() {
     use crate::workspaces::manager::control::{Action as Control, Record};
     let f = Fixture::new();
     let source = f.command();
-    let aged = f.age(&source, 33, 15);
+    let copies = super::RECENT + 1;
+    let aged = f.age(&source, 2, copies);
     {
         let mut store = lock(&f.engine.store).unwrap();
         let mut state = store.state.clone();
-        while state.outcomes() + state.controls.len() < 4085 {
+        while state.controls.len() < 4096 {
             let request = id().unwrap();
             state.controls.insert(
                 request.clone(),
@@ -386,15 +390,13 @@ fn global_outcome_pressure_includes_controls_and_reserved_headroom() {
         }
         store.commit(state).expect("aged outcomes validate");
     }
-    // Outcome pressure alone moves settled work to history, which keeps it.
     let admitted = f.command();
     let store = lock(&f.engine.store).unwrap();
-    assert!(store.state.executions.executions.contains_key(&admitted));
-    assert!(
-        store.state.outcomes() + store.state.controls.len() < 4096,
-        "the admitted command fits"
-    );
+    let executions = &store.state.executions.executions;
+    assert!(executions.contains_key(&admitted));
+    assert!(aged[copies..].iter().all(|id| executions.contains_key(id)));
     let retained = store.retained_state();
+    assert!(retained.executions.executions.contains_key(&admitted));
     assert!(
         aged.iter()
             .all(|id| retained.executions.executions.contains_key(id))

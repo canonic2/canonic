@@ -58,12 +58,6 @@ impl Engine {
         }
         crate::workspaces::closure::admit(state, &workspace.id)?;
         check_target(state, execution, generation, &self.manager_id)?;
-        if crate::workspaces::removal::retention::full(state, 0) {
-            return Err(Error::new(
-                "operation_capacity",
-                "retained outcome capacity cannot hold another restart operation",
-            ));
-        }
         let generation = generation.clone();
         storage::Store::commit_released(store, |state| {
             state.operations.insert(

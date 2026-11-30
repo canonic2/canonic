@@ -680,11 +680,9 @@ Finished work beyond each workspace's 4 most recent lives in the workspace's
 history file in the project state, so the work a project is running, not its
 history, decides how much Hub keeps in memory and reads when its manager
 starts. `operation show`, `process logs`, `process list` and `operation list`
-read the retained records on demand. A project holds at most 1,024 generation records
-and 4,096 operation/control records of running and recent work; named runs can
-add several generations each, while exec and shell each add one. Hub refuses
-rather than discarding unresolved outcomes. Forgetting a removed workspace
-deletes its whole kept history.
+read the retained records on demand. No count of workspaces, runs, operations or
+controls refuses new work; the project's 64 MiB state limit is the only bound.
+Forgetting a removed workspace deletes its whole kept history.
 
 To clear a live workspace's data without removing it, reset it:
 
@@ -995,12 +993,9 @@ state this way; another waits up to 120 seconds for it, then refuses with
 `project_busy` without sending its request. While a manager runs, every command
 uses it. A failed registration keeps its reason: `hub workspace show` shows it under
 `failure`, including Git provider refusals. A manager prepares up to eight
-new workspaces at once; more are accepted right away and wait their turn, so
-running shells, commands and services never block creation. A project has no
-workspace count limit. It retains up to 4,096 ordinary/frozen-control outcomes
-of runtime work, which settled work leaves as it moves to history; workspace
-registrations and removal records do not count. Runtime admission reserves
-room for the controls that stop executions and settle their cleanup.
+new workspaces at once, retries included; more are accepted right away and wait
+their turn, so running shells, commands and services never block creation. No
+count of workspaces, runs, operations or controls refuses new work.
 Oversized responses refuse; inspect a workspace/operation ID to narrow the result.
 
 Snapshots and the checksummed append-only delta journal are bounded to 64 MiB. Admission reserves

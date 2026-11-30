@@ -38,12 +38,7 @@ pub(crate) enum Tag {
     Dependency,
     /// A run that has not released its ports, stopped or not.
     Unreleased,
-    /// A workspace retired as a tombstone.
-    Removed,
 }
-
-/// How many [`Tag`] variants there are: the length of [`Index::counts`].
-const TAGS: usize = Tag::Removed as usize + 1;
 
 /// The index entries of a record family's values.
 pub(crate) trait Indexed {
@@ -87,9 +82,6 @@ struct Index {
     keys: OrdSet<(Tag, Arc<str>, Arc<str>)>,
     /// The entries each indexed key was classified under.
     entries: OrdMap<Arc<str>, Arc<[Entry]>>,
-    /// How many records hold each tag with the empty name, such as
-    /// [`Tag::Live`], so counting them reads no records.
-    counts: [usize; TAGS],
     /// The key last handed out mutably, whose entries may have changed since
     /// it was classified. At most one can be outstanding: its borrow ends
     /// before any other change or read of the family.
@@ -117,9 +109,6 @@ impl Index {
         let shared = old.as_ref().map(|(shared, _)| Arc::clone(shared));
         if let Some((shared, old)) = old {
             for (tag, name) in old.iter() {
-                if name.is_empty() {
-                    self.counts[*tag as usize] -= 1;
-                }
                 self.keys
                     .remove(&(*tag, Arc::clone(name), Arc::clone(&shared)));
             }
@@ -138,9 +127,6 @@ impl Index {
         }
         let shared = shared.unwrap_or_else(|| Arc::from(key));
         for (tag, name) in &entries {
-            if name.is_empty() {
-                self.counts[*tag as usize] += 1;
-            }
             self.keys
                 .insert((*tag, Arc::clone(name), Arc::clone(&shared)));
         }
@@ -393,25 +379,7 @@ impl<V: Indexed> Records<V> {
             current.classify(&self.map, &key);
         }
         let rebuilt = Index::of(&self.map);
-        current.keys == rebuilt.keys
-            && current.entries == rebuilt.entries
-            && current.counts == rebuilt.counts
-    }
-
-    /// How many records hold `tag` with the empty name; reads at most the
-    /// record last handed out mutably.
-    pub(crate) fn count(&self, tag: Tag) -> usize {
-        let mut count = self.index.counts[tag as usize];
-        if let Some(key) = self.index.pending.as_deref() {
-            let classified = self
-                .index
-                .entries
-                .get(key)
-                .is_some_and(|entries| entries.iter().any(|(t, n)| *t == tag && n.is_empty()));
-            let current = self.get(key).is_some_and(|value| has(value, tag, ""));
-            count = count + usize::from(current) - usize::from(classified);
-        }
-        count
+        current.keys == rebuilt.keys && current.entries == rebuilt.entries
     }
 
     /// The live records; see [`Tag::Live`].
@@ -872,31 +840,5 @@ mod tests {
         let before = scanned();
         assert_eq!(records.clone().live().count(), 1);
         assert_eq!(scanned(), before, "an index read scans nothing");
-    }
-
-    #[test]
-    fn counts_follow_every_change_and_read_no_records() {
-        let mut records: Records<Work> = (0..1000).map(|n| (format!("{n:04}"), Work(n))).collect();
-        assert_eq!(records.count(Tag::Live), 500);
-        // Named entries are not counted.
-        assert_eq!(records.count(Tag::Target), 0);
-        // A pending mutable borrow counts with its current value.
-        records.get_mut("0001").unwrap().0 = 2;
-        assert_eq!(records.count(Tag::Live), 499);
-        records.get_mut("0000").unwrap().0 = 3;
-        assert_eq!(records.count(Tag::Live), 500);
-        records.remove("0003");
-        records.insert("1000".into(), Work(9));
-        assert_eq!(records.count(Tag::Live), 500);
-        records.track();
-        records.for_each_mut(|work| work.0 += 1);
-        assert_eq!(records.count(Tag::Live), 500);
-        let originals = records.take_originals();
-        records.revert(originals);
-        assert_eq!(records.count(Tag::Live), 500);
-        assert!(records.index_exact());
-        let before = scanned();
-        assert_eq!(records.count(Tag::Live), 500);
-        assert_eq!(scanned(), before, "a count scans nothing");
     }
 }

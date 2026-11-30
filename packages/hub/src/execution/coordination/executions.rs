@@ -677,20 +677,7 @@ impl Engine {
         workspace: &crate::workspaces::model::Workspace,
         selected: &configuration::graph::Selection,
     ) -> Result<TargetResources> {
-        let full = |state: &crate::workspaces::model::Registry| {
-            retention::full(state, selected.nodes.len())
-        };
-        let mut store = lock(&self.store)?;
-        // At capacity, retire finished commands first and delete their
-        // folders outside the store lock; the checks below see the result.
-        if full(&store.state) {
-            let retired = crate::workspaces::removal::retention::sweep(&mut store, full)?;
-            if !retired.is_empty() {
-                drop(store);
-                crate::workspaces::removal::retention::delete_folders(&retired);
-                store = lock(&self.store)?;
-            }
-        }
+        let store = lock(&self.store)?;
         let current = &store.state.workspaces[&workspace.id];
         if current.state != RuntimeState::Stopped
             || current.data_receipt.is_none()
@@ -708,12 +695,6 @@ impl Engine {
             return Err(Error::new(
                 "legacy_runtime_active",
                 "stop and reconcile existing runtime work before target execution",
-            ));
-        }
-        if full(&store.state) {
-            return Err(Error::new(
-                "runtime_capacity",
-                "retained outcome capacity cannot hold the complete target closure",
             ));
         }
         Ok(TargetResources {

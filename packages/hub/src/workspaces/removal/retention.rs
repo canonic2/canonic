@@ -20,24 +20,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Finished commands each workspace keeps when project capacity permits.
+/// Finished commands each workspace keeps.
 pub(crate) const KEPT: usize = 32;
 
 /// Finished service executions each workspace keeps, with their stopped
-/// service generations, when project capacity permits.
+/// service generations.
 pub(crate) const KEPT_SERVICES: usize = 8;
 
 /// Settled executions, and settled stops, each workspace keeps in the
 /// registry before history: the ones its clients still poll and retry.
 pub(crate) const RECENT: usize = 4;
-
-/// Whether an incoming execution and its nodes exceed the run or outcome
-/// budget, including the store's reserved stop/recovery controls and headroom.
-pub(crate) fn full(state: &Registry, nodes: usize) -> bool {
-    state.runs.len() + nodes > 1024
-        || state.outcomes() + state.controls.len() + state.reserved_controls() + 2 * (nodes + 1) + 8
-            > 4096
-}
 
 /// Allowances in history: finished commands, finished service executions
 /// and settled stops.
@@ -387,31 +379,6 @@ fn retain_bundle_dependencies<'a>(bundle: &'a history::Bundle, needed: &mut Vec<
                 .map(String::as_str),
         );
     }
-}
-
-/// Moves every workspace's settled work to its history, so the registry
-/// holds only live and pinned work, which is all capacity counts. Returns
-/// the retired folders; delete them with [`delete_folders`] after releasing
-/// the store.
-pub(crate) fn sweep(
-    store: &mut storage::Store,
-    full: impl Fn(&Registry) -> bool,
-) -> Result<Vec<Retired>> {
-    let root = store.root.clone();
-    store.update(|state| {
-        let workspaces: Vec<String> = state.workspaces.keys().cloned().collect();
-        let mut folders = Vec::new();
-        for workspace in &workspaces {
-            folders.extend(retire(state, &root, workspace));
-        }
-        // Still full: recent settled work moves to history too.
-        if full(state) {
-            for workspace in &workspaces {
-                move_settled(state, &root, workspace, 0);
-            }
-        }
-        Ok(folders)
-    })
 }
 
 /// A retired generation's folder, deleted once the commit that retired it

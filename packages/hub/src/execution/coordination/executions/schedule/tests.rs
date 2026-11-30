@@ -131,10 +131,7 @@ fn commit_and_pass_reads_follow_live_work_not_retained_generations() {
         let mut state = registry(0);
         retain(&mut state, retained);
         let scanned = crate::workspaces::model::scanned();
-        // Capacity counts retained outcomes by size, which needs no scan.
-        retention::full(&state, 1);
         let checks = (
-            state.reserved_controls(),
             crate::workspaces::storage::promised_outcomes(&state),
             crate::workspaces::storage::owns_work(
                 &state,
@@ -165,7 +162,7 @@ fn commit_and_pass_reads_follow_live_work_not_retained_generations() {
         observed[0], observed[1],
         "records scanned and results are the same beside retained history"
     );
-    assert_eq!(observed[0].1, (2, 1, true));
+    assert_eq!(observed[0].1, (1, true));
 }
 
 /// Resident memory of this process, in KiB.
