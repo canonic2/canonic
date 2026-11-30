@@ -294,6 +294,9 @@ example does. Frontmatter can import images (`.svg`, `.png`, `.jpg`, `.jpeg`,
 `.gif`, `.webp`, `.avif`) and fonts (`.woff`, `.woff2`, `.ttf`); other file
 types need a `?url` or `?raw` import.
 
+To have Workbench track edits to a Markdown file used in frontmatter, import
+it as text with `?raw`, as in `import post from './posts/launch.md?raw'`.
+
 The definition's `styles`, `environment`, and hooks work as they do for the
 [HTML adapter](html.md): an `environment` can export
 `mount(canvas, context)`, called after the rendered HTML is in place.

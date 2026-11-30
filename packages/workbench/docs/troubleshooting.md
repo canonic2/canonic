@@ -13,8 +13,10 @@ including a return to a page you already opened. Tracing is off by default;
 disable it and reload when finished.
 
 `preview.request.completed` lines show the route, page, lens, status and total
-server milliseconds. Docs requests also show catalog readiness, Markdown,
-highlighting, startup warm-up wait and bundle work when those phases run.
+server milliseconds. The canvas's own periodic requests, such as resource
+reports, appear only when they fail or take 100 ms or more. Docs requests
+also show catalog readiness, Markdown, highlighting, startup warm-up wait and
+bundle work when those phases run.
 The docs document and its examples bundle are separate requests.
 Preview timings separate entry preparation and compiler waits. For content
 delivered over the canvas stream, `preview.stream.item.completed` reports each
@@ -95,7 +97,7 @@ curl -s "http://127.0.0.1:3579/_workbench/stories?implementation=storybook&title
 - **The Workbench log.** Run **Workbench: Show Log** for screenshot, server,
   handoff, and preview compiler errors. For slow
   TypeScript previews, `preview.request.completed` events give the time the
-  server spent answering each request (`elapsedMs`), and
+  server spent answering each preview request (`elapsedMs`), and
   `preview.browser.phase` events time setup, mounting,
   fonts, images, and readiness.
 - **The canvas's developer tools.** In VS Code, run
