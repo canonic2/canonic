@@ -1,5 +1,6 @@
 //! Short macOS paths for Unix sockets, backed by private generation storage.
 
+#[cfg(target_os = "macos")]
 use crate::workspaces::Result;
 use std::path::{Path, PathBuf};
 
@@ -27,8 +28,8 @@ fn alias(generation: &Path) -> Option<PathBuf> {
         .then(|| Path::new(SYSTEM_TEMP).join(format!("hub-{id}")).join("tmp"))
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn prepare(generation: &Path, plan: &super::model::Plan) -> Result<()> {
-    #[cfg(target_os = "macos")]
     if let Some(alias) = alias(generation)
         && plan
             .services
@@ -37,8 +38,6 @@ pub(crate) fn prepare(generation: &Path, plan: &super::model::Plan) -> Result<()
     {
         return create_alias(&alias, &storage(generation));
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (generation, plan);
     Ok(())
 }
 

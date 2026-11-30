@@ -654,9 +654,15 @@ impl State {
         }
         ensure!(inner.owner == envelope.owner, "Stale transport controller");
         match envelope.operation {
-            Operation::Status => Ok(
-                json!({"owner":inner.owner,"port":self.passthrough.listening_port(),"workspace_mcp":cfg!(target_os = "macos"),"workspace_mcp_catalog":cfg!(target_os = "macos"),"workspace_clients":self.passthrough.has_workspace_clients(),"active":self.network.snapshot().held,"pending_logins":self.passthrough.pending_logins(),"fingerprint":fingerprint(),"attempt":inner.preparation.as_ref().map(|p|&p.attempt),"successor":inner.preparation.as_ref().map(|p|&p.successor),"fenced":inner.preparation.as_ref().is_some_and(|p|p.fenced),"credentials_ready":inner.preparation.as_ref().is_some_and(|p|p.credentials.ready())}),
-            ),
+            Operation::Status => {
+                #[cfg(target_os = "macos")]
+                let workspace_clients = self.passthrough.has_workspace_clients();
+                #[cfg(not(target_os = "macos"))]
+                let workspace_clients = false;
+                Ok(
+                    json!({"owner":inner.owner,"port":self.passthrough.listening_port(),"workspace_mcp":cfg!(target_os = "macos"),"workspace_mcp_catalog":cfg!(target_os = "macos"),"workspace_clients":workspace_clients,"active":self.network.snapshot().held,"pending_logins":self.passthrough.pending_logins(),"fingerprint":fingerprint(),"attempt":inner.preparation.as_ref().map(|p|&p.attempt),"successor":inner.preparation.as_ref().map(|p|&p.successor),"fenced":inner.preparation.as_ref().is_some_and(|p|p.fenced),"credentials_ready":inner.preparation.as_ref().is_some_and(|p|p.credentials.ready())}),
+                )
+            }
             Operation::Prepare {
                 attempt,
                 successor,
@@ -725,7 +731,10 @@ impl State {
                     "Transport is preparing a successor"
                 );
                 let q = self.network.quiesce()?;
+                #[cfg(target_os = "macos")]
                 let idle = q.ready() && !self.passthrough.has_workspace_clients();
+                #[cfg(not(target_os = "macos"))]
+                let idle = q.ready();
                 if idle {
                     *self
                         .pause

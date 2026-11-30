@@ -335,11 +335,73 @@ fn web_review(
     })
 }
 
-/// Agent-facing Ask feedback when the host cannot open a permission prompt.
-fn asked(root: &Path, adapter: &dyn AgentAdapter, receipt: &Value, operation: &Value) -> Reply {
+/// Starts every refusal of an agent held to policy, so that no part of it
+/// reads as a pending approval the agent should wait for.
+const BLOCKED_PREFIX: &str = "Shield: blocked; Asks are blocked for this agent.";
+/// What an agent held to policy does next. Nobody is attached to answer a
+/// confirmation form, so this names no apply, approve or pack-setup route.
+const BLOCKED_ASK: &str = "No prompt was shown, and nobody can confirm a change now. Continue within policy: submit a revised request, or report what you needed. For a recurring need, draft a narrow rule with policy_propose and report the proposal for the user to review later instead of applying it.";
+
+/// Whether this refusal holds the agent to policy on a host that prompts,
+/// because its setting or the hook process blocks Asks.
+fn held(adapter: &dyn AgentAdapter, event: Event, receipt: &Value) -> bool {
+    adapter.approval(event) == NativeApproval::Prompt && receipt["ask_fallback"] == "block"
+}
+
+/// The refusal of an Ask for an agent held to policy. It keeps the rule's
+/// message and the proposal route, and leaves out every route that opens a
+/// confirmation form: proposal application, pack setup and session grants.
+/// The hook adds no one-time approval route to it either.
+fn blocked(receipt: &Value) -> Reply {
+    let diagnostics = &receipt["diagnostics"];
+    let mut parts = vec![BLOCKED_PREFIX.to_owned()];
+    let message = diagnostics["message"].as_str().filter(|m| !m.is_empty());
+    let rule = diagnostics["guidance"][0]["message"]
+        .as_str()
+        .filter(|r| !r.is_empty());
+    parts.extend(message.map(str::to_owned));
+    if let Some(rule) = rule
+        && !message.is_some_and(|m| m.contains(rule.trim_end_matches('.')))
+    {
+        parts.push(rule.to_owned());
+    }
+    parts.push(BLOCKED_ASK.to_owned());
+    if let Some(id) = receipt["history"]["request_id"].as_str() {
+        parts.push(format!("Link that proposal with source_entry_id {id}."));
+    }
+    Reply {
+        decision: Decision::Deny,
+        reason: parts.join(" "),
+        agent_context: None,
+    }
+}
+
+/// Sensitive-read and undetermined policy-file approvals for an agent held to
+/// policy: refused like a host that cannot prompt, without its approval route.
+fn blocked_approval(receipt: &Value, operation: &Value, path: &str) -> String {
+    let next = if receipt["code"] == "sensitive-read" {
+        printed_settings(receipt, operation).unwrap_or_else(|| {
+            format!("This reads .mcp.json or agent hook settings{path}, which may hold credentials. Continue without them, or report that you need them.")
+        })
+    } else {
+        "This Git command can replace Shield's policy files, or its policy writes cannot be determined. Name paths that leave policy files out, or report what you needed.".to_owned()
+    };
+    format!("{BLOCKED_PREFIX} {next}")
+}
+
+/// Agent-facing Ask feedback when the host does not open a permission prompt.
+/// `action` says what to do next instead.
+fn asked(
+    root: &Path,
+    adapter: &dyn AgentAdapter,
+    receipt: &Value,
+    operation: &Value,
+    action: &str,
+) -> Reply {
     let guidance = &receipt["diagnostics"]["guidance"][0];
     let entry = receipt["history"]["request_id"].as_str();
     let mut value = approval(adapter);
+    value.reason = format!("Shield: approval required. {action}");
     // The same review route is available to native agents on the initial Ask.
     let offer = draft(root, adapter, guidance, operation, None, entry);
     let mut detail = receipt["diagnostics"]["message"].as_str();
@@ -362,10 +424,7 @@ fn asked(root: &Path, adapter: &dyn AgentAdapter, receipt: &Value, operation: &V
         };
         value.reason = format!("Shield: approval required. {detail}{host}");
     } else if detail.is_some() || offer.is_some() {
-        let action = offer.map_or_else(
-            || adapter.spec().approval_action.to_owned(),
-            |offer| format!("{} {offer}", adapter.spec().approval_action),
-        );
+        let action = offer.map_or_else(|| action.to_owned(), |offer| format!("{action} {offer}"));
         let detail = detail.map_or_else(String::new, |detail| format!("{detail} "));
         value.reason = format!("Shield: approval required. {detail}{action}");
     }
@@ -447,7 +506,10 @@ pub(super) fn respond(
     } else {
         response(root, adapter, event, receipt, operation, session)?
     };
+    // Approving a session grant opens a form nobody answers for an agent held
+    // to policy, so its refusal offers none.
     if receipt["session_context"]["offer_hint"] == true
+        && !held(adapter, event, receipt)
         && receipt["fixed_protection"] != true
         && matches!(
             receipt["code"].as_str(),
@@ -522,8 +584,10 @@ fn response(
             && let Some(path) = receipt["protected_path"].as_str()
         {
             value.reason = protected_access(path, receipt["protected_group"].as_str());
+        } else if held(adapter, event, receipt) {
+            value.reason = blocked_approval(receipt, operation, &path);
         } else if let Some(reason) = printed_settings(receipt, operation) {
-            value.reason = reason;
+            value.reason = format!("Shield: {reason}");
         } else if let Some(reason) =
             Some(value.reason.as_str()).and_then(|reason| reason.strip_prefix("Shield: "))
             && !path.is_empty()
@@ -533,14 +597,24 @@ fn response(
         return Some(value);
     }
     if receipt["decision"] == "ask" || receipt["code"] == "approval-required" {
-        if let Some(reply) = web_review(root, adapter, receipt, operation, session) {
+        // A host that prompts refuses the Ask when its Ask fallback blocks.
+        let held = held(adapter, event, receipt);
+        if !held && let Some(reply) = web_review(root, adapter, receipt, operation, session) {
             return Some(reply);
         }
         return rewrite(receipt).or_else(|| {
-            Some(if adapter.approval(event) == NativeApproval::Prompt {
+            Some(if held {
+                blocked(receipt)
+            } else if adapter.approval(event) == NativeApproval::Prompt {
                 approval_prompt(root, adapter, receipt, operation)
             } else {
-                asked(root, adapter, receipt, operation)
+                asked(
+                    root,
+                    adapter,
+                    receipt,
+                    operation,
+                    adapter.spec().approval_action,
+                )
             })
         });
     }
@@ -674,7 +748,7 @@ fn printed_settings(receipt: &Value, operation: &Value) -> Option<String> {
     let name = Path::new(path).file_name()?.to_str()?;
     (!operation["source"].as_str()?.contains(name)).then(|| {
         format!(
-            "Shield: this command can print `{path}`, which may hold credentials. Limit it to paths that leave agent settings out; otherwise continue without them."
+            "This command can print `{path}`, which may hold credentials. Limit it to paths that leave agent settings out; otherwise continue without them."
         )
     })
 }
@@ -696,6 +770,10 @@ fn sensitive_prompt(
     receipt: &Value,
     path: &str,
 ) -> Option<Reply> {
+    // An agent held to policy is refused instead; see `blocked_approval`.
+    if held(adapter, event, receipt) {
+        return None;
+    }
     if receipt["code"] == "sensitive-read" && adapter.approval(event) == NativeApproval::Prompt {
         return Some(Reply {
             decision: Decision::Ask,
@@ -925,6 +1003,45 @@ mod tests {
             assert!(!reply.reason.contains("ACME_PRIVATE_INPUT"));
             assert!(!reply.reason.contains("search_query"));
             assert!(!reply.reason.contains('\n'));
+        }
+    }
+
+    #[test]
+    fn blocked_claude_asks_name_no_route_that_needs_a_confirmation_form() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let adapter = crate::agents::find("claude").unwrap();
+        for guidance in [
+            json!({"message":"Acme explicit approval.","source":"decisive"}),
+            json!({"message":"Acme fetch approval.","fetch_url":"https://docs.example.com/"}),
+            json!({"message":"Acme dynamic command.","source":"shell-analysis"}),
+        ] {
+            let receipt = json!({"decision":"ask","code":"approval-required",
+                "disposition":"blocked","ask_fallback":"block",
+                "history":{"request_id":"request-acme"},
+                "diagnostics":{"message":"Acme detail.","guidance":[guidance]},
+                "session_context":{"offer_hint":true,"session_ref":"acme-session-ref"}});
+            let reply = respond(
+                root.path(),
+                adapter,
+                Event::Before,
+                &receipt,
+                &json!({"kind":"shell"}),
+                "acme-session",
+            )
+            .unwrap();
+            let wire = adapter.reply(Event::Before, &reply);
+            let output = &wire["hookSpecificOutput"];
+            assert_eq!(output["permissionDecision"], "deny", "{wire}");
+            let context = output["additionalContext"].as_str().unwrap();
+            assert!(context.starts_with(BLOCKED_PREFIX), "{context}");
+            assert!(context.contains(BLOCKED_ASK), "{context}");
+            assert!(
+                context.contains(guidance["message"].as_str().unwrap()),
+                "{context}"
+            );
+            for route in ["_approve", "policy_apply", "pack_add", "approval required"] {
+                assert!(!context.contains(route), "{route}: {context}");
+            }
         }
     }
 

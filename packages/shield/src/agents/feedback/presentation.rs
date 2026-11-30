@@ -39,6 +39,13 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
                 crate::agent_message::denial_detail(diagnostics).unwrap_or_else(|| "The active policy does not allow this request. Inspect the matching rule before proposing a policy change.".into())
             }
         }
+        "approval-required" if receipt["ask_fallback"] == "block" => {
+            let detail = diagnostics["guidance"][0]["message"].as_str().filter(|text| {
+                !text.is_empty() && text.len() <= crate::agent_message::MAX_MESSAGE && !text.chars().any(char::is_control)
+            });
+            let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
+            format!("Policy asks about this request, and Asks are blocked for this agent instead of prompting.{cause} The agent has the guidance to continue within policy.")
+        }
         "approval-required" => "A reusable site allowance needs your review before this request runs. The agent has instructions to open the review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
         "git-stash-index-unverified" => "Git records the full index in a stash. Shield could not verify that protected index entries are unchanged.".into(),
@@ -55,6 +62,8 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             };
             format!("Access to `{path}` is restricted because {why}.")
         }
+        "sensitive-read" if receipt["ask_fallback"] == "block" => "These settings may contain credentials, and Asks are blocked for this agent instead of prompting.".into(),
+        "policy-file-unknown" if receipt["ask_fallback"] == "block" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and Asks are blocked for this agent instead of prompting.".into(),
         "sensitive-read" => "These settings may contain credentials. This host cannot request permission to read them here.".into(),
         "policy-file-unknown" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and this host cannot ask you here.".into(),
         "unsupported-operation" => "This tool or request form is not supported.".into(),

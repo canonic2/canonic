@@ -353,7 +353,19 @@ fn gate(
     {
         value["decision"] = json!("ask");
         value["code"] = json!(code);
-        value["disposition"] = json!(if native.approval == NativeApproval::Prompt {
+        // A prompting host whose Asks are blocked has nobody to answer these
+        // prompts either, so it refuses them as a host that cannot prompt
+        // does. Blocking only refuses: it never allows the read or the write.
+        let held = native.approval == NativeApproval::Prompt
+            && settings
+                .with_fallback(native.integration, allow, |configured| {
+                    prompt_fallback(native, configured) == Some(AskFallback::Block)
+                })
+                .map_err(|error| handoff_error(&error))?;
+        if held {
+            value["ask_fallback"] = json!(AskFallback::Block);
+        }
+        value["disposition"] = json!(if native.approval == NativeApproval::Prompt && !held {
             "approval_required"
         } else {
             "blocked"
@@ -361,6 +373,19 @@ fn gate(
         return Ok(());
     }
     resolve_fallback(settings, native, allow, value)
+}
+
+/// A host that prompts asks unless its setting or the hook process blocks Asks.
+fn prompt_fallback(
+    native: NativeContext<'_>,
+    configured: Option<AskFallback>,
+) -> Option<AskFallback> {
+    if native.block_asks {
+        Some(AskFallback::Block)
+    } else {
+        configured
+            .filter(|_| crate::configuration::settings::block_only_fallback(native.integration))
+    }
 }
 
 fn resolve_fallback(
@@ -380,21 +405,22 @@ fn resolve_fallback(
         && crate::agents::find(agent).is_some_and(|a| a.spec().prefix_rules_path.is_some());
     settings
         .with_fallback(agent, allow, |configured| {
-            let fallback = if prefixed {
-                AskFallback::Block
-            } else {
-                configured
+            // A host that cannot prompt applies its fallback.
+            let fallback = match native.approval {
+                NativeApproval::Fallback if prefixed => Some(AskFallback::Block),
+                NativeApproval::Fallback => Some(configured.unwrap_or_default()),
+                NativeApproval::Prompt => prompt_fallback(native, configured),
+                NativeApproval::ExistingPrompt => None,
             };
             // The agent is told why an allowing fallback did not apply.
-            if asked && prefixed && configured == AskFallback::Allow {
+            if asked && prefixed && configured == Some(AskFallback::Allow) {
                 value["ask_fallback_reason"] = json!("codex-prefix-rules");
             }
             value["integration"] = json!(agent);
             value["host_context_complete"] = json!(native.context_complete);
-            value["ask_fallback"] = if asked && native.approval == NativeApproval::Fallback {
-                json!(fallback)
-            } else {
-                Value::Null
+            value["ask_fallback"] = match fallback {
+                Some(fallback) if asked => json!(fallback),
+                _ => Value::Null,
             };
             value["disposition"] = json!(disposition(value, native, fallback, asked));
         })
@@ -467,7 +493,7 @@ fn within_working_files(
 fn disposition(
     value: &mut Value,
     native: NativeContext<'_>,
-    fallback: AskFallback,
+    fallback: Option<AskFallback>,
     asked: bool,
 ) -> &'static str {
     // A host that can prompt asks the user about a tool Shield cannot model,
@@ -477,12 +503,10 @@ fn disposition(
     }
     if asked {
         value["decision"] = json!("ask");
-        if native.approval != NativeApproval::Fallback {
-            "approval_required"
-        } else if fallback == AskFallback::Allow {
-            "allowed"
-        } else {
-            "blocked"
+        match fallback {
+            None => "approval_required",
+            Some(AskFallback::Allow) => "allowed",
+            Some(AskFallback::Block) => "blocked",
         }
     } else if value["decision"] == "allow" {
         // Native hooks decide submitted requests using available host context.

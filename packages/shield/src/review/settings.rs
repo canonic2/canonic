@@ -228,6 +228,11 @@ impl Legacy {
             .and_then(|integration| integration.remove("ask_fallback"))
         {
             legacy.ask_fallback = serde_json::from_value(fallbacks).unwrap_or_default();
+            // No earlier fallback applied to a host that prompts; dropping one
+            // keeps the decisions it gave.
+            legacy
+                .ask_fallback
+                .retain(|agent, _| !settings::block_only_fallback(agent));
         }
         legacy
     }

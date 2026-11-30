@@ -911,6 +911,7 @@ fn allowed_native_shell_survives_session_capture_failures() {
                 integration: "claude",
                 event: Event::Before,
                 approval: crate::enforcement::protocol::NativeApproval::Prompt,
+                block_asks: false,
                 context_complete: true,
                 working_files: None,
             },
@@ -953,6 +954,7 @@ fn without_working_files(root: &Path, agent: &str, operation: &Value) -> Value {
             integration: agent,
             event: Event::Before,
             approval: adapter.approval(Event::Before),
+            block_asks: false,
             context_complete: true,
             working_files: None,
         },
@@ -2734,6 +2736,7 @@ fn optional_grant_lookup_failure_preserves_fallback_allow() {
                 integration: "codex",
                 event: Event::Before,
                 approval: NativeApproval::Fallback,
+                block_asks: false,
                 context_complete: true,
                 working_files: None,
             },
@@ -4377,6 +4380,178 @@ fn native_ask_fallback_is_scoped_truthful_and_never_permits_failures_or_protecte
         call(root.path(), "codex", "acme read")["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
+}
+
+/// A Claude Code `PreToolUse` Bash call with `env` as the hook's environment.
+fn claude_call_with_env(root: &Path, source: &str, env: Option<&str>) -> Value {
+    let host = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"acme-call","session_id":"acme-session","cwd":root,"tool_input":{"command":source}});
+    super::translate_hook(
+        root,
+        crate::agents::find("claude").unwrap(),
+        &serde_json::to_vec(&host).unwrap(),
+        Event::Before,
+        &|name| {
+            (name == super::ASK_FALLBACK_ENV)
+                .then(|| env.map(Into::into))
+                .flatten()
+        },
+        &crate::diagnostics::Log::disabled(),
+    )
+}
+
+fn decision(value: &Value) -> &Value {
+    &value["hookSpecificOutput"]["permissionDecision"]
+}
+
+#[test]
+fn claude_blocks_policy_asks_under_its_setting_or_the_hook_environment() {
+    let (root, context) = fixture();
+    let (other, _) = fixture();
+    // Without the setting or variable, Claude Code asks; values other than
+    // `block` never change that.
+    for env in [None, Some("allow"), Some("BLOCK"), Some("")] {
+        assert_eq!(
+            decision(&claude_call_with_env(root.path(), "git push", env)),
+            "ask",
+            "{env:?}"
+        );
+    }
+    let blocked = |root: &Path, env: Option<&str>| {
+        let value = claude_call_with_env(root, "git push", env);
+        assert_eq!(decision(&value), "deny", "{value}");
+        let user = value["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(user.contains("Asks are blocked"), "{user}");
+        assert!(user.contains("Acme explicit approval"), "{user}");
+        let context = reason(&value);
+        assert!(context.starts_with("Shield: blocked;"), "{context}");
+        assert!(context.contains("policy_propose"), "{context}");
+        assert!(!user.contains("policy_propose"), "{user}");
+        // Nobody answers a confirmation form for an agent held to policy.
+        for route in ["_approve", "policy_apply", "pack_add"] {
+            assert!(!context.contains(route), "{route}: {context}");
+        }
+        assert!(!user.contains("allow it once"), "{user}");
+    };
+    // The environment blocks in any checkout; the other one still asks.
+    blocked(other.path(), Some("block"));
+    assert_eq!(
+        decision(&claude_call_with_env(other.path(), "git push", None)),
+        "ask"
+    );
+    fs::write(
+        root.path().join(".shield/config.local.yml"),
+        "schema_version: 1\nask_fallback: {claude: block}\n",
+    )
+    .unwrap();
+    blocked(root.path(), None);
+    assert_eq!(
+        decision(&call(other.path(), "claude", "git push")),
+        "ask",
+        "another checkout keeps its prompt"
+    );
+    // Allow, Deny and protected paths keep their handling.
+    for env in [None, Some("block")] {
+        assert_permitted(
+            &claude_call_with_env(root.path(), "git status", env),
+            "claude",
+        );
+        assert_eq!(
+            decision(&claude_call_with_env(root.path(), "git reset --hard", env)),
+            "deny"
+        );
+        assert_eq!(
+            decision(&claude_call_with_env(
+                root.path(),
+                "echo allow > .shield/state/state.json",
+                env
+            )),
+            "deny"
+        );
+    }
+    let response = review::mcp::call(
+        &context,
+        &review::mcp::Connection::new("claude-block-history".into()),
+        "history_list",
+        &json!({}),
+        &|| Ok(()),
+    );
+    let entries = response["data"]["entries"].as_array().unwrap();
+    assert!(
+        entries.iter().any(|e| e["evaluation"]["decision"] == "ask"
+            && e["disposition"] == "blocked"
+            && e["ask_fallback"] == "block"
+            && e["observations"][0]["details"]["host_decision"] == "deny"),
+        "{entries:#?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["evaluation"]["decision"] != "allow" || e["ask_fallback"].is_null()),
+        "{entries:#?}"
+    );
+    // An allowing value is refused where the policy files are read, so every
+    // request fails closed until the setting is corrected.
+    fs::write(
+        root.path().join(".shield/config.local.yml"),
+        "schema_version: 1\nask_fallback: {claude: allow}\n",
+    )
+    .unwrap();
+    assert_eq!(decision(&call(root.path(), "claude", "git push")), "deny");
+}
+
+/// Sensitive reads and undetermined policy-file approvals ask a person, who is
+/// not there for an agent held to policy, so they refuse like a blocked Ask.
+#[test]
+fn claude_refuses_sensitive_and_policy_file_approvals_while_asks_are_blocked() {
+    let (root, context) = fixture();
+    let (other, _) = fixture();
+    fs::write(root.path().join(".mcp.json"), "{}").unwrap();
+    fs::write(other.path().join(".mcp.json"), "{}").unwrap();
+    fs::write(
+        root.path().join(".shield/config.local.yml"),
+        "schema_version: 1\nask_fallback: {claude: block}\n",
+    )
+    .unwrap();
+    for source in ["cat .mcp.json", "git stash pop"] {
+        assert_eq!(
+            decision(&claude_call_with_env(other.path(), source, None)),
+            "ask",
+            "{source}"
+        );
+        for (checkout, env) in [(other.path(), Some("block")), (root.path(), None)] {
+            let value = claude_call_with_env(checkout, source, env);
+            assert_eq!(decision(&value), "deny", "{source}: {value}");
+            let context = reason(&value);
+            assert!(context.starts_with("Shield: blocked;"), "{context}");
+            for route in ["_approve", "policy_apply", "pack_add", "approval route"] {
+                assert!(!context.contains(route), "{route}: {context}");
+            }
+            let user = value["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap();
+            assert!(user.contains("Asks are blocked"), "{user}");
+            assert!(!user.contains("allow it once"), "{user}");
+        }
+    }
+    let response = review::mcp::call(
+        &context,
+        &review::mcp::Connection::new("claude-block-protected-history".into()),
+        "history_list",
+        &json!({}),
+        &|| Ok(()),
+    );
+    let entries = response["data"]["entries"].as_array().unwrap();
+    for code in ["sensitive-read", "policy-file-unknown"] {
+        assert!(
+            entries.iter().any(|e| e["code"] == code
+                && e["disposition"] == "blocked"
+                && e["ask_fallback"] == "block"
+                && e["observations"][0]["details"]["host_decision"] == "deny"),
+            "{code}: {entries:#?}"
+        );
+    }
 }
 
 #[test]

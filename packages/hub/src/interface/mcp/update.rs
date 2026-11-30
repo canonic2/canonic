@@ -771,7 +771,9 @@ impl Runtime {
                 preparation: BUDGET,
                 activation: BUDGET,
                 cleanup: BUDGET,
-                capacity: 40,
+                // The frontend admits every request the connection's lanes can
+                // queue; attaching refuses lanes that exceed it.
+                capacity: options.lanes.iter().map(|lane| lane.capacity).sum(),
                 history: 16,
                 history_bytes: 1024 * 1024,
             },

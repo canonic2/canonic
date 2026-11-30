@@ -1,9 +1,13 @@
 //! Launch-boundary refusals and native receipt safety independent of orchestration.
 
 use super::*;
+#[cfg(target_os = "macos")]
 use crate::features::configuration::Configuration;
+#[cfg(target_os = "macos")]
 use crate::workspaces::model::id;
+#[cfg(target_os = "macos")]
 use crate::workspaces::storage;
+#[cfg(target_os = "macos")]
 use std::{collections::BTreeMap, fs};
 
 #[cfg(target_os = "macos")]

@@ -15,12 +15,17 @@ const PRUNE: usize = 64;
 /// The ledger folder: `authority/consumed` in the user's Shield folder.
 fn ledger() -> Result<PathBuf, Error> {
     // Tests share one ledger per test binary, as one user's processes share
-    // their home.
+    // their home. A private folder stands in for the user's Shield folder, so
+    // the ledger never sits directly in a shared temporary folder such as
+    // Linux's root-owned `/tmp`.
     #[cfg(test)]
-    let base = std::env::temp_dir().canonicalize()?.join(format!(
-        "shield-authority-{}",
-        crate::policy::fingerprint(std::env::current_exe()?.to_string_lossy().as_bytes())
-    ));
+    let base = std::env::temp_dir()
+        .canonicalize()?
+        .join(format!(
+            "shield-authority-{}",
+            crate::policy::fingerprint(std::env::current_exe()?.to_string_lossy().as_bytes())
+        ))
+        .join("authority");
     #[cfg(not(test))]
     let base = {
         #[cfg(windows)]

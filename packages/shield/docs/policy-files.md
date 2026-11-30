@@ -132,12 +132,16 @@ history:
 | `protection.agent_settings_read` | `ask`, `allow` | `ask` | `shield protection` |
 | `protection.agent_settings_change` | `block`, `allow` | `block` | `shield protection` |
 | `ask_fallback.<agent>` | `block`, `allow`: what a host that cannot ask does with a request policy asks about | `block` | `shield mcp setup` |
+| `ask_fallback.claude` | `block`: refuse policy Asks, credential reads and undetermined policy-file approvals instead of showing Claude Code's prompt | None: Claude Code asks | Edit the file |
 | `history.enabled` | `true`, `false` | `true` | `shield policy review` |
 | `history.limit` | 1 to 10000 entries | 5000 | `shield policy review` |
 | `registries` | `sources` by alias and an optional `default` alias | None | `shield registry add`, `remove` and `default` |
 
 Settings do not change what a rule decides. An invalid setting does not pause
-Shield: native requests ask until it is fixed.
+Shield: native requests ask until it is fixed. `ask_fallback.claude: allow` is
+invalid, because it would remove the person's prompt; delete the key to keep
+prompting. See
+[Block policy Asks for a delegated agent](claude-project.md#block-policy-asks-for-a-delegated-agent).
 
 ## Compiled plans
 

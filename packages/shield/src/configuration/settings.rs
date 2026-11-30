@@ -45,13 +45,24 @@ pub(crate) enum Change {
     Allow,
 }
 
-/// What a host that cannot ask does with a request policy asks about.
+/// What a host that cannot ask does with a request policy asks about, or, for
+/// an agent in [`BLOCK_ONLY_FALLBACK`], `block` in place of its own prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Fallback {
     #[default]
     Block,
     Allow,
+}
+
+/// Agents whose hook asks the user itself and accepts only `block`, which
+/// refuses policy Asks instead of prompting. `allow` would remove the
+/// person's prompt, so these agents refuse it; leaving the key out keeps it.
+pub(crate) const BLOCK_ONLY_FALLBACK: [&str; 1] = ["claude"];
+
+/// Whether `agent`'s hook prompts and accepts only an `ask_fallback` of `block`.
+pub(crate) fn block_only_fallback(agent: &str) -> bool {
+    BLOCK_ONLY_FALLBACK.contains(&agent)
 }
 
 /// Protected file access, each choice optional in a layer.
@@ -128,8 +139,8 @@ impl Layer {
     ///
     /// # Errors
     /// Refuses a history limit outside 1 to [`MAX_HISTORY_LIMIT`], Ask
-    /// fallback agent IDs that are not short identifiers, and more registries
-    /// than one scope holds.
+    /// fallback agent IDs that are not short identifiers, `allow` for an agent
+    /// in [`BLOCK_ONLY_FALLBACK`], and more registries than one scope holds.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self
             .history
@@ -149,6 +160,15 @@ impl Layer {
         {
             return Err(Error::Contract(
                 "ask_fallback keys must be agent IDs such as codex",
+            ));
+        }
+        if self
+            .ask_fallback
+            .iter()
+            .any(|(agent, fallback)| *fallback == Fallback::Allow && block_only_fallback(agent))
+        {
+            return Err(Error::Contract(
+                "ask_fallback.claude accepts only block: Claude Code asks the user itself, and allow would remove that prompt; remove the key to keep prompting",
             ));
         }
         if self.registries.as_ref().is_some_and(|registries| {

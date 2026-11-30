@@ -393,7 +393,6 @@ impl Drop for Observer {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::fmt::Write as _;
 
     #[cfg(unix)]
     #[test]
@@ -495,7 +494,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn delegated_docker_listener_checks_engine_and_bounded_container_inventory() {
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::{fmt::Write as _, fs, os::unix::fs::PermissionsExt};
         let root = assert_fs::TempDir::new_in("/private/tmp").unwrap();
         let executable = root.join("docker-fixture");
         fs::write(&executable, r#"#!/bin/sh

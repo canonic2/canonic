@@ -290,7 +290,7 @@ fn environment_keys(recipe: &Recipe) -> BTreeSet<String> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn build(
     context: Context,
     recipe: &Recipe,

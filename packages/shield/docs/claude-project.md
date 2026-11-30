@@ -455,6 +455,48 @@ is the evaluation context, not proof of a hidden per-command execution directory
 With the blocking fallback, an Ask stopped at PreToolUse never reaches this event.
 Neither abstention nor completion establishes that a person approved a request.
 
+### Block policy Asks for a delegated agent
+
+Claude Code normally shows its own prompt when policy asks. An agent you hand
+a task to and leave running, for example in a disposable worktree, would wait
+at every Ask until you attach. To hold it to policy instead, block Asks: Allow
+still runs, Deny still refuses, and an Ask refuses with Shield's guidance, so
+the agent revises the request or reports what it needed. Nobody is there to
+answer a confirmation form, so the refusal starts "Shield: blocked; Asks are
+blocked for this agent." and offers no route that opens one: no policy apply,
+pack setup, session grant or one-time approval. For a recurring need the agent
+can still draft a rule with `policy_propose` and report it for you to review
+later.
+
+Block Asks for one checkout by adding the key to its `.shield/config.local.yml`:
+
+```yaml
+ask_fallback:
+  claude: block
+```
+
+Or block them for one agent by starting Claude Code with the variable in its
+environment, which its hooks inherit:
+
+```sh
+SHIELD_ASK_FALLBACK=block claude
+```
+
+A Hub project can set the variable under `env` in `hub.yml` so every agent Hub
+starts receives it. Only `block` is accepted: any other value of the variable is
+ignored, and `ask_fallback.claude: allow` makes the policy files invalid. Your
+other checkouts and sessions keep their prompts. Reads of settings that may hold
+credentials, such as `.mcp.json`, and Git commands that may replace Shield's
+policy files or whose policy writes Shield cannot determine also ask a person,
+so they refuse the same way: the agent continues without the settings or names
+paths that leave the policy files out. Protected paths still block. A policy
+Deny or protected path keeps its usual refusal, including the offer to approve
+that exact request once, so an unattended agent that takes that offer waits on
+its form. History records each refused request with the `blocked` handoff and
+`ask_fallback: block`. `shield status` marks Claude Code
+"policy Asks are blocked" when the policy files set it; the variable is visible
+only in history.
+
 `node --check FILE` and `node -c FILE` are syntax checks, with an optional `--`
 before the single filename. This applies to bare `node`, `/bin/node` and
 `/usr/bin/node`; other executable paths follow ordinary command policy.

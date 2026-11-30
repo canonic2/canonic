@@ -257,6 +257,7 @@ fn wrong_project_before_discovery(root: &Path, agent: &str) {
         integration: agent,
         event: Event::Before,
         approval: NativeApproval::Fallback,
+        block_asks: false,
         context_complete: true,
         working_files: None,
     };

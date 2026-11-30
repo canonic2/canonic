@@ -91,6 +91,30 @@ fn invalid_values_are_refused() {
 }
 
 #[test]
+fn a_prompting_agent_accepts_only_a_blocking_ask_fallback() {
+    let error = layer("ask_fallback: {claude: allow}\n")
+        .validate()
+        .expect_err("allow would remove Claude Code's prompt");
+    assert!(error.to_string().contains("only block"), "{error}");
+    let blocking = layer("ask_fallback: {claude: block, codex: allow}\n");
+    blocking.validate().expect("block only tightens");
+    // An Allow in either layer is refused where the policy files are read.
+    for (shared, local) in [
+        ("ask_fallback: {claude: allow}\n", None),
+        (
+            "",
+            Some("schema_version: 1\nask_fallback: {claude: allow}\n"),
+        ),
+    ] {
+        let shared = format!("schema_version: 1\npacks: []\n{shared}");
+        let refused = crate::configuration::layers::merge(&shared, local).map_or(true, |merged| {
+            crate::configuration::Candidate::from_yaml(&merged).is_err()
+        });
+        assert!(refused, "{shared} {local:?}");
+    }
+}
+
+#[test]
 fn configuration_files_accept_settings_in_either_layer() {
     let shared = "schema_version: 1\npacks: []\nenforcement: paused\nhistory: {limit: 200}\n";
     let local = "schema_version: 1\nprotection: {agent_settings_read: allow}\nask_fallback: {codex: allow}\n";

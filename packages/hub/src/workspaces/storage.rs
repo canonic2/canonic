@@ -48,7 +48,10 @@ pub(crate) fn identity(path: &Path) -> Result<Identity> {
     return Ok(Identity {
         device: metadata.dev(),
         inode: metadata.ino(),
+        #[cfg(target_os = "macos")]
         volume: persistent_volume(path)?,
+        #[cfg(not(target_os = "macos"))]
+        volume: None,
     });
     #[cfg(not(unix))]
     Err(Error::new(
@@ -65,7 +68,10 @@ pub(crate) fn entry_identity(path: &Path) -> Result<(Identity, bool)> {
         Identity {
             device: metadata.dev(),
             inode: metadata.ino(),
+            #[cfg(target_os = "macos")]
             volume: persistent_volume(path)?,
+            #[cfg(not(target_os = "macos"))]
+            volume: None,
         },
         metadata.is_dir(),
     ));
@@ -79,14 +85,10 @@ pub(crate) fn entry_identity(path: &Path) -> Result<(Identity, bool)> {
     }
 }
 
+/// The volume UUID that identities record; only macOS reports one.
+#[cfg(target_os = "macos")]
 fn persistent_volume(path: &Path) -> Result<Option<[u8; 16]>> {
-    #[cfg(target_os = "macos")]
-    return volume::uuid(path).map(Some);
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        Ok(None)
-    }
+    volume::uuid(path).map(Some)
 }
 
 pub(crate) fn binding(path: &Path) -> Result<Binding> {

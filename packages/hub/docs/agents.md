@@ -51,7 +51,23 @@ End the execution with `process_stop` or close the originating MCP
 connection.
 
 Agent terminals inherit Hub's reviewed workspace inputs. When a CLI needs
-additional environment variables, declare them in the workspace settings.
+additional environment variables, declare them under the top-level `env` of
+the project configuration (`hub.yml`, or `hub.local.yml` in that checkout).
+Agent terminals, shells and commands in every workspace receive them; the
+environment of the client that starts the agent does not.
+
+For example, to hold the Claude Code agents Hub starts to Shield policy without
+prompts, so a policy Ask refuses with Shield's guidance instead of waiting for
+someone to attach:
+
+```yaml
+# hub.yml
+version: 2
+env:
+  SHIELD_ASK_FALLBACK: block
+```
+
+Your own Claude Code sessions outside Hub keep their prompts.
 
 | First prompt | Local CLI kinds |
 | --- | --- |

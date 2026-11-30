@@ -1,5 +1,5 @@
 //! Keyring-compatible entries without an unbounded interactive unlock prompt.
-use super::*;
+use super::{Entries, HashMap, SERVICE, StoreError, System, Zeroizing};
 use dbus_secret_service::{Collection, EncryptionType, Error, Item, SecretService};
 
 fn error(error: Error) -> StoreError {
@@ -121,6 +121,12 @@ mod tests {
     #[test]
     #[ignore = "requires the fixture-owned private Secret Service"]
     fn native_secret_service_keeps_keyring_entry_compatibility() {
+        struct Cleanup(keyring::Entry);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.delete_credential();
+            }
+        }
         assert_eq!(
             std::env::var("HUB_TEST_OWNED_SECRET_SERVICE").as_deref(),
             Ok("1")
@@ -137,12 +143,6 @@ mod tests {
         getrandom::fill(&mut nonce).unwrap();
         let name = format!("fixture-{:x}", u128::from_be_bytes(nonce));
         let old = keyring::Entry::new(SERVICE, &name).unwrap();
-        struct Cleanup(keyring::Entry);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = self.0.delete_credential();
-            }
-        }
         let cleanup = Cleanup(old);
         cleanup.0.set_password("fixture-old-value").unwrap();
         assert_eq!(

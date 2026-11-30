@@ -159,6 +159,7 @@ fn scope_env(root: &Path) -> Vec<(&'static str, PathBuf)> {
 }
 
 /// The arguments that select `root`'s project from any folder.
+#[cfg(target_os = "macos")]
 fn project_args(root: &Path) -> [std::ffi::OsString; 2] {
     ["--project".into(), project_of(root).into()]
 }
@@ -259,10 +260,12 @@ fn raw_control(root: &Path, action: &str, arguments: Value, manager: Option<&str
 }
 
 /// Admits a foreground execution; the returned stream is its owner channel.
+#[cfg(target_os = "macos")]
 fn raw_owner(root: &Path, action: &Value) -> (Value, UnixStream) {
     raw_owner_compatible(root, action, true)
 }
 
+#[cfg(target_os = "macos")]
 fn raw_owner_compatible(root: &Path, action: &Value, handover: bool) -> (Value, UnixStream) {
     let capability =
         raw_control(root, "details", Value::Null, None)["data"]["state_capability"].clone();
@@ -345,7 +348,8 @@ fn wait_ready(root: &Path, mut child: Option<&mut Child>) {
 }
 
 struct Manager {
-    temp: TempDir,
+    /// Keeps the fixture folder, which holds the project and checkout, until drop.
+    _temp: TempDir,
     root: PathBuf,
     project: PathBuf,
     checkout: PathBuf,
@@ -359,6 +363,12 @@ struct Manager {
 }
 
 impl Manager {
+    /// The fixture folder; the project stays directly inside it when renamed.
+    #[cfg(target_os = "macos")]
+    fn temp(&self) -> &Path {
+        self.project.parent().expect("fixture project folder")
+    }
+
     fn new() -> Self {
         let temp = TempDir::new_in(short_parent()).expect("create short-path fixture");
         let project = temp.path().join("project");
@@ -376,7 +386,7 @@ impl Manager {
             .expect("create fixture lifetime lease");
         fixture_owner.lock().expect("hold fixture lifetime lease");
         let mut manager = Self {
-            temp,
+            _temp: temp,
             root,
             project,
             checkout,

@@ -27,6 +27,7 @@ fn completion_history_failure_retains_a_diagnostic_category() {
             integration: "codex",
             event: Event::Completed,
             approval: NativeApproval::Fallback,
+            block_asks: false,
             context_complete: true,
             working_files: None,
         },

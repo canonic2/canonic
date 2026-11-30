@@ -439,6 +439,7 @@ impl Engine {
             },
         };
         process::plan::write_receipt(&run.plan_path, &receipt)?;
+        #[cfg(target_os = "macos")]
         process::temporary::prepare(parent, plan)?;
         run.storage = Some(receipt);
         Ok(())

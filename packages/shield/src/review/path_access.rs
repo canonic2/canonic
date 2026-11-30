@@ -64,17 +64,20 @@ impl NativeSettings {
         self.inspect(|state| Ok(settings::path_access(&state.settings)))
     }
 
+    /// Run `handoff` with `agent`'s Ask handling, as
+    /// [`integrations::ask_handling`] gives it, once the protected-file access
+    /// is still `checked`.
     pub(crate) fn with_fallback<T>(
         &mut self,
         agent: &str,
         checked: PathAccess,
-        handoff: impl FnOnce(integrations::AskFallback) -> T,
+        handoff: impl FnOnce(Option<integrations::AskFallback>) -> T,
     ) -> Result<T, Error> {
         self.inspect(|state| {
             if settings::path_access(&state.settings) != checked {
                 return Err(Error::StaleSnapshot);
             }
-            Ok(handoff(integrations::fallback(
+            Ok(handoff(integrations::ask_handling(
                 &state.operator,
                 &state.settings,
                 agent,
@@ -133,9 +136,16 @@ mod tests {
         assert_eq!(checked.agent_settings_read, Read::Allow);
         assert_eq!(
             settings
+                .with_fallback("codex", checked, |value| value)
+                .unwrap(),
+            Some(integrations::AskFallback::Block)
+        );
+        // Claude Code asks the user itself unless its setting blocks Asks.
+        assert_eq!(
+            settings
                 .with_fallback("claude", checked, |value| value)
                 .unwrap(),
-            integrations::AskFallback::Block
+            None
         );
 
         for replacement in [Some("schema_version: 1\nprotection: invalid\n"), None] {

@@ -11,7 +11,11 @@ use std::{fs::File, io::Read, sync::mpsc};
 
 #[test]
 fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
-    let runtime = Runtime::new(json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin"}}));
+    // Configured environment, such as Shield's Ask handling, reaches every
+    // agent terminal without the starting client carrying it.
+    let runtime = Runtime::new(
+        json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin","SHIELD_ASK_FALLBACK":"block"}}),
+    );
     let path = agent_terminal_fixture_path(&runtime);
     let make_client = || {
         Client::start_with_env(
@@ -46,7 +50,7 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
     let competing = checkout_tools.join("claude");
     fs::write(&competing, "#!/bin/sh\nprintf 'checkout launcher\\n'\n").unwrap();
     fs::set_permissions(&competing, fs::Permissions::from_mode(0o700)).unwrap();
-    let tools = runtime.manager.temp.path().join("tools");
+    let tools = runtime.manager.temp().join("tools");
     fs::create_dir(&tools).unwrap();
     for name in ["claude", "gemini", "codex", "amp"] {
         let path = tools.join(name);
@@ -59,6 +63,7 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
                 "test -n \"$TERM\" || exit 93\n",
                 "printf 'program: %s\\n' \"${0##*/}\"\n",
                 "printf 'checkout: %s\\n' \"$PWD\"\n",
+                "printf 'ask fallback: %s\\n' \"${SHIELD_ASK_FALLBACK-unset}\"\n",
                 "printf 'argument: %s\\n' \"$@\"\n",
                 "while IFS= read -r line; do\n",
                 "  if [ \"$line\" = private-delayed ]; then\n",
@@ -82,12 +87,7 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
     assert_eq!(handoff["outcome"], "requires_terminal", "{handoff}");
     let missing_host = format!(
         "unix://{}",
-        runtime
-            .manager
-            .temp
-            .path()
-            .join("missing-codex.sock")
-            .display()
+        runtime.manager.temp().join("missing-codex.sock").display()
     );
     let explicit_host = client.call("agent_start", json!({"kind":"codex","host":missing_host}));
     assert_eq!(
@@ -125,6 +125,10 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
         )
     ));
     assert!(terminal_output_contains(&page, "argument: --model=fixture"));
+    assert!(
+        terminal_output_contains(&page, "ask fallback: block"),
+        "{page}"
+    );
     assert!(
         !terminal_output_contains(&page, "checkout launcher"),
         "{page}"
@@ -269,7 +273,7 @@ fn terminal_output_contains(page: &Value, marker: &str) -> bool {
 #[test]
 fn agent_terminal_respects_one_argument_prompt_budget() {
     let runtime = Runtime::new(json!({"version":2}));
-    let tools = runtime.manager.temp.path().join("tools");
+    let tools = runtime.manager.temp().join("tools");
     fs::create_dir(&tools).unwrap();
     for kind in ["claude", "gemini"] {
         let path = tools.join(kind);
@@ -886,7 +890,7 @@ fn shells_keep_recipe_overrides_and_do_not_inherit_parent_hub_identities_or_port
 #[test]
 fn shell_startup_trace_records_each_process_without_reaching_the_application() {
     let mut runtime = Runtime::new(json!({"version":2}));
-    let trace = runtime.manager.temp.path().join("shell-trace.jsonl");
+    let trace = runtime.manager.temp().join("shell-trace.jsonl");
     runtime.manager.stop();
     runtime.manager.start_with_trace(Some(&trace));
     let mut terminal = Terminal::spawn_with_environment(
@@ -999,7 +1003,7 @@ fn assert_guard_birth_follows_admission(root: &Path) {
 #[test]
 fn a_trace_destination_without_a_reader_never_delays_the_shell() {
     let runtime = Runtime::new(json!({"version":2}));
-    let fifo = runtime.manager.temp.path().join("trace.fifo");
+    let fifo = runtime.manager.temp().join("trace.fifo");
     nix::unistd::mkfifo(
         &fifo,
         nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,

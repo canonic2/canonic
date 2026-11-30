@@ -87,6 +87,7 @@ impl AgentAdapter for OpenCode {
             context_complete: tool != "bash",
             working_files: None,
             harmless: false,
+            block_asks: false,
         })
     }
     fn working_file_categories(&self) -> &'static [&'static str] {

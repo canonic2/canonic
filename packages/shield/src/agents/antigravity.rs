@@ -196,6 +196,7 @@ impl AgentAdapter for Antigravity {
                 },
             working_files: None,
             harmless: false,
+            block_asks: false,
         })
     }
     fn working_file_categories(&self) -> &'static [&'static str] {
