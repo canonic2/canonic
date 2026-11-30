@@ -1,11 +1,14 @@
 # Changelog
 
-## 0.65.0
+## 0.67.0
 
-- Create isolated Git worktrees or attach existing checkouts. Track a goal,
-  steps, checks and notes for each workspace.
-- Run configured commands and services on demand on macOS. Inspect execution
-  status and logs, and stop services through Hub.
-- Set up project MCP servers and skills for coding agents. Share supported
-  remote MCP logins through Hub's local credential manager.
-- Expose workspace and task operations through the CLI and MCP server.
+The first published Hub release, with CLI archives for macOS, Linux and Windows on x64 and ARM64.
+
+- Create a separate checkout for each coding task as an ordinary Git worktree or a combined Gate worktree, or attach an existing directory, and remove it again with a reviewed inventory.
+- Keep a goal, steps, checks and notes for each workspace through `hub task`, with revisions, history and import/export.
+- Declare services and finite commands in `hub.yml` and run them on demand on macOS with `hub process run`, with named loopback ports, logs, status, Docker Compose groups and an optional browser gateway.
+- Start and follow coding agents in a workspace with `hub agent`.
+- Set up project MCP servers, skills and agent settings with `hub setup`, including the agent configuration for each new managed checkout, and share supported remote MCP logins through Hub's local credential manager.
+- Use every workspace, task, process and agent operation from the `hub` CLI or its MCP server (`hub mcp serve`), with bundled guides through `hub docs`.
+- See drain progress in `hub manager drain`, and recover saved Docker Compose operations after the Docker CLI is replaced.
+- Running services and commands, Docker Compose and the browser gateway require macOS.
