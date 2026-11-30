@@ -903,8 +903,11 @@ pub(crate) fn ignored_paths(
         return Ok(BTreeSet::new());
     }
     let executable = process::executable()?;
+    // Several copy patterns can match one path; Gate answers each input line,
+    // so each path is asked once.
+    let expected: BTreeSet<_> = paths.iter().cloned().collect();
     let mut input = Vec::new();
-    for path in paths {
+    for path in &expected {
         if path.contains('\0') {
             return Err(Error::new(
                 "gate_arguments",
@@ -921,7 +924,6 @@ pub(crate) fn ignored_paths(
     let results = data["paths"]
         .as_array()
         .ok_or_else(|| Error::new("gate_capability", "Gate explain lacks path results"))?;
-    let expected: BTreeSet<_> = paths.iter().cloned().collect();
     let mut seen = BTreeSet::new();
     let mut eligible = BTreeSet::new();
     for result in results {
