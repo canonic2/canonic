@@ -482,8 +482,15 @@ impl Observer {
                         Descendants::Visible => !excluded.strip_prefix(&path).is_ok_and(|relative| {
                             relative.components().any(|part| matches!(part, Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")))
                         }),
+                        // Absence proves nothing once an earlier operation in the
+                        // same request may have created the excluded path; without
+                        // this, `mkdir .ssh && ls -Ra` would pass on stale absence.
                         Descendants::Present => match self.present(&excluded) {
-                            Ok(present) => present,
+                            Ok(true) => true,
+                            Ok(false) if self.filesystem_unknown() => {
+                                return Ok(Some(Unavailable("exclusions_unverified")));
+                            }
+                            Ok(false) => false,
                             Err(()) => return Ok(Some(Unavailable("exclusions_unverified"))),
                         },
                     };
@@ -672,15 +679,19 @@ impl Observer {
             Some("predicate_mismatch")
         })
     }
+    /// An earlier or concurrent shell operation may have changed the tree.
+    fn filesystem_unknown(&self) -> bool {
+        self.working_files
+            .as_ref()
+            .is_some_and(|scope| scope.filesystem_unknown)
+    }
+
     fn collect(&self) -> Targets {
         let alone = self
             .working_files
             .as_ref()
             .is_some_and(|scope| scope.sole_operation);
-        let stable = self
-            .working_files
-            .as_ref()
-            .is_none_or(|scope| !scope.filesystem_unknown);
+        let stable = !self.filesystem_unknown();
         supabase::migration_new(self, stable)
             .unwrap_or_else(|| targets::collect(&self.input, &self.cwd, alone, stable))
     }

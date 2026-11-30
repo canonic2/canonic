@@ -309,8 +309,18 @@ fn approved_roots_bind_reads_removals_exclusions_and_compiled_requests() {
         ),
         ("tail", vec!["-F".into(), "item".into()], Decision::Deny),
         ("wc", vec!["-l".into(), "item".into()], Decision::Allow),
+        // Only ls models -R; another reader given it stays unmodeled.
+        ("cat", vec!["-R".into(), "item".into()], Decision::Deny),
         ("ls", vec!["-la".into()], Decision::Allow),
-        ("ls", vec!["-R".into()], Decision::Deny),
+        ("ls", vec!["-R".into()], Decision::Allow),
+        (
+            "ls",
+            vec![
+                "-R".into(),
+                dir.path().join("outside").to_str().unwrap().into(),
+            ],
+            Decision::Deny,
+        ),
     ] {
         request.executable = exe.into();
         request.arguments = args;
@@ -328,6 +338,146 @@ fn approved_roots_bind_reads_removals_exclusions_and_compiled_requests() {
     }
     assert!(project.join("item").exists());
     assert!(reference.join("item").exists());
+}
+
+#[test]
+fn recursive_ls_checks_the_descendants_it_lists() {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let project = dir.path().join("project");
+    for folder in ["src", ".ssh", "keys", "docs/.ssh"] {
+        std::fs::create_dir_all(project.join(folder)).unwrap();
+        std::fs::write(project.join(folder).join("item"), "Acme").unwrap();
+    }
+    let project = project.canonicalize().unwrap();
+    let rows = vec![json!({"id":"read-ls","decision":"allow",
+        "conditions":{"domain":"argv","executable":"ls","arguments":{"kind":"any"}},
+        "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"},
+            "exclude":[{"root":"read","path":".ssh"},{"root":"read","path":"keys"},
+                {"root":"read","path":"docs/.ssh"}]}}},
+        "on_unmet":{"decision":"deny"}})];
+    let document = crate::policy::rules::document(&rows).unwrap().to_string();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot(&[], Some(&document)))]).unwrap();
+    // Without -a or -A, ls skips hidden names at every depth, so a hidden
+    // excluded folder below the listed root is never reached; with them every
+    // existing entry is. A visible excluded name below the root always blocks.
+    let cases: &[(&[&str], Decision)] = &[
+        (&["-R", "src"], Decision::Allow),
+        (&["-la", "."], Decision::Allow),
+        (&["-R", "-A", "src"], Decision::Allow),
+        (&["-R", "docs"], Decision::Allow),
+        (&["-Ra", "docs"], Decision::Deny),
+        (&["-R", "-A", "docs"], Decision::Deny),
+        (&["-R", "."], Decision::Deny),
+        (&["-R"], Decision::Deny),
+        (&["-R", ".ssh"], Decision::Deny),
+        (&["-RL", "src"], Decision::Deny),
+    ];
+    let mut request = Request {
+        executable: "ls".into(),
+        arguments: vec![],
+        cwd: project.to_str().unwrap().into(),
+        project: project.to_str().unwrap().into(),
+    };
+    for &(args, decision) in cases {
+        request.arguments = args.iter().map(|&arg| arg.to_owned()).collect();
+        let result = evaluator.evaluate(&request).unwrap();
+        assert_eq!(result.decision, decision, "ls {args:?}");
+    }
+}
+
+/// A project whose read rule for `exe` excludes `exclude`, evaluated from `project`.
+fn excluding_reader(
+    exe: &str,
+    folders: &[&str],
+    exclude: &str,
+) -> (assert_fs::TempDir, std::path::PathBuf, Evaluator) {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let project = dir.path().join("project");
+    for folder in folders {
+        std::fs::create_dir_all(project.join(folder)).unwrap();
+        std::fs::write(project.join(folder).join("item"), "Acme").unwrap();
+    }
+    let project = project.canonicalize().unwrap();
+    let rows = vec![json!({"id":"read","decision":"allow",
+        "conditions":{"domain":"argv","executable":exe,"arguments":{"kind":"any"}},
+        "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"},
+            "exclude":[{"root":"read","path":exclude}]}}},
+        "on_unmet":{"decision":"deny"}})];
+    let document = crate::policy::rules::document(&rows).unwrap().to_string();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot(&[], Some(&document)))]).unwrap();
+    (dir, project, evaluator)
+}
+
+#[test]
+fn an_option_after_an_operand_that_names_a_path_is_not_read_as_an_option() {
+    // BSD and macOS readers stop parsing options at the first operand, so
+    // `ls src -l` also lists a folder named `-l`. GNU reads it as a flag.
+    let (_dir, project, evaluator) = excluding_reader("ls", &["src", "-l"], "-l");
+    let cases: &[(&[&str], Decision)] = &[
+        (&["-l", "src"], Decision::Allow),
+        (&["src", "-a"], Decision::Allow),
+        (&["src", "-l"], Decision::Deny),
+        (&["src", "--", "-l"], Decision::Deny),
+    ];
+    let mut request = Request {
+        executable: "ls".into(),
+        arguments: vec![],
+        cwd: project.to_str().unwrap().into(),
+        project: project.to_str().unwrap().into(),
+    };
+    for &(args, decision) in cases {
+        request.arguments = args.iter().map(|&arg| arg.to_owned()).collect();
+        assert_eq!(
+            evaluator.evaluate(&request).unwrap().decision,
+            decision,
+            "ls {args:?}"
+        );
+    }
+    // A count taken from the next word would be an operand on those hosts.
+    request.executable = "head".into();
+    let (_dir, project, evaluator) = excluding_reader("head", &["src"], "-n");
+    request.cwd = project.to_str().unwrap().into();
+    request.project = request.cwd.clone();
+    for (args, decision) in [
+        (&["-n", "2", "src/item"][..], Decision::Allow),
+        (&["src/item", "-n", "2"][..], Decision::Deny),
+    ] {
+        request.arguments = args.iter().map(|&arg| arg.to_owned()).collect();
+        assert_eq!(
+            evaluator.evaluate(&request).unwrap().decision,
+            decision,
+            "head {args:?}"
+        );
+    }
+}
+
+#[test]
+fn absence_of_an_excluded_descendant_counts_only_before_other_shell_effects() {
+    let (_dir, project, evaluator) = excluding_reader("ls", &["src"], "src/.secret");
+    let project_text = project.to_str().unwrap();
+    let input = crate::policy::resolution::normalized::Input::Argv {
+        executable: "ls".into(),
+        arguments: vec!["-Ra".into(), "src".into()],
+        original_input: json!({}),
+    };
+    let now = crate::evidence::now();
+    for (filesystem_unknown, decision) in [(false, "allow"), (true, "deny")] {
+        let context = Context {
+            cwd: project_text.into(),
+            environment: None,
+            working_files: Some(crate::location::WorkingFiles {
+                filesystem_unknown,
+                ..Default::default()
+            }),
+        };
+        let result = evaluator
+            .evaluate_normalized(&input, &context, project_text, None, &now, &|| Ok(()))
+            .unwrap();
+        assert_eq!(
+            result["decision"], decision,
+            "filesystem_unknown={filesystem_unknown}"
+        );
+    }
 }
 
 #[test]

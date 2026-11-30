@@ -351,9 +351,12 @@ machine's absolute checkout path; changing `exact` to `within` broadens the rule
 
 An Allow must cover all affected resource actions. Fixed native rm/rmdir/cp/mv
 forms and typed file operations account for source and effective destination
-paths. Bounded native `cat`, `head`, `tail`, `wc` and nonrecursive `ls` forms model
+paths. Bounded native `cat`, `head`, `tail`, `wc` and `ls` forms model
 read operands; unsupported options and helpers retain incomplete coverage. Bare
-`ls` reads cwd; `-` is stdin for the other four commands. Unknown options,
+`ls` reads cwd; `-` is stdin for the other four commands. `ls -R` reads each
+operand's visible descendants, or every existing descendant with `-a` or `-A`
+and, on macOS and BSD, for the superuser. An excluded path the listing can
+reach blocks it. Unknown options,
 unresolved paths and recursive copies cannot establish
 positive containment. Observations are fresh per request. Fixed operations use
 direct path facts; bounded search metadata checks are described below.

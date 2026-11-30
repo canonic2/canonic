@@ -8,12 +8,20 @@ pub(crate) fn container_read(executable: &str, arguments: &[String]) -> bool {
     let leaf = system_leaf(executable);
     match leaf {
         "ls" | "cat" | "head" | "tail" | "wc" => {
-            let (operands, complete) = read_operands(leaf, arguments);
-            complete && !operands.is_empty()
+            let read = read_operands(leaf, arguments, None);
+            read.complete && !read.operands.is_empty() && read.descendants.is_none()
         }
         "find" => find_syntax(arguments.iter().map(String::as_str)).listing,
         _ => false,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn container_ls_accepts_only_nonrecursive_reads() {
+    assert!(container_read("ls", &["-la".into()]));
+    assert!(!container_read("ls", &["-R".into()]));
+    assert!(container_read("ls", &["--".into(), "-R".into()]));
 }
 
 /// The bare name, or the name under `/bin/` or `/usr/bin/`.
@@ -276,20 +284,25 @@ fn destructive_argv(leaf: &str, arguments: &[String], cwd: &Path) -> Targets {
     result
 }
 
-// Explicit portable read forms. No recursive listing, monitoring, option-file
-// loading or helper execution is inferred from an unfamiliar option.
+// Explicit portable read forms. No monitoring, option-file loading or helper
+// execution is inferred from an unfamiliar option. `ls -R` lists every
+// descendant it reaches without following descendant links; GNU and BSD ls skip
+// hidden names at every depth unless -a or -A lists them.
 fn read_argv(leaf: &str, arguments: &[String], cwd: &Path) -> Targets {
-    let (operands, syntax_known) = read_operands(leaf, arguments);
-    let mut complete = syntax_known && cfg!(any(unix, windows));
+    let read = read_operands(leaf, arguments, Some(cwd));
+    let mut complete = read.complete && cfg!(any(unix, windows));
+    let recursive = read.descendants.is_some();
+    let descendants = read.descendants.unwrap_or(Descendants::All);
     Targets {
-        items: operands
+        items: read
+            .operands
             .into_iter()
             .map(|path| Target {
                 action: "read",
                 role: "source",
                 path: super::join_operand(cwd, path, &mut complete),
-                recursive: false,
-                descendants: Descendants::All,
+                recursive,
+                descendants,
                 follow: true,
             })
             .collect(),
@@ -298,36 +311,56 @@ fn read_argv(leaf: &str, arguments: &[String], cwd: &Path) -> Targets {
     }
 }
 
-fn read_operands(leaf: &str, arguments: &[String]) -> (Vec<String>, bool) {
+struct ReadOperands<'a> {
+    operands: Vec<&'a str>,
+    complete: bool,
+    /// The descendants reached by a recursive listing, if requested.
+    descendants: Option<Descendants>,
+}
+
+/// `cwd` is `None` when no host path can be observed, as for container reads.
+fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) -> ReadOperands<'a> {
+    let (flags, takes_count) = match leaf {
+        "cat" => ("benstuvET", false),
+        "head" | "tail" => ("qv", true),
+        "wc" => ("clmw", false),
+        "ls" => ("aAdFhilmnpqrRsSt1", false),
+        _ => ("", false),
+    };
+    // GNU readers move options written after operands to the front; BSD and
+    // macOS readers stop parsing at the first operand, so a later option-like
+    // word (or `--`) is a path there. Both readings agree only when no such
+    // path exists. Without this check, `ls src -l` would list an unchecked
+    // folder named `-l` on macOS.
+    let names_a_path = |word: &str| cwd.is_none_or(|cwd| cwd.join(word).symlink_metadata().is_ok());
     let mut operands = Vec::new();
+    let mut seen_operand = false;
+    let (mut recursive, mut hidden) = (false, false);
     let mut options = true;
     let mut complete = true;
     let mut position = 0;
     while position < arguments.len() {
         let argument = &arguments[position];
+        let late = seen_operand && options && argument.starts_with('-') && argument != "-";
+        complete &= !(late && names_a_path(argument));
         if options && argument == "--" {
             options = false;
         } else if position == 0
-            && ["head", "tail"].contains(&leaf)
+            && takes_count
             && argument.len() > 1
             && argument.starts_with('-')
             && argument.bytes().skip(1).all(|b| b.is_ascii_digit())
         {
             // The historical `head -50` count, accepted only as the first argument.
         } else if options && argument.starts_with('-') && argument != "-" {
-            let flags = match leaf {
-                "cat" => "benstuvET",
-                "head" | "tail" => "qv",
-                "wc" => "clmw",
-                "ls" => "aAdFhilmnpqrsSt1",
-                _ => "",
-            };
             complete &= !argument.starts_with("--");
             let mut short = argument.as_bytes()[1..].iter();
             while let Some(&flag) = short.next() {
-                if ["head", "tail"].contains(&leaf) && b"nc".contains(&flag) {
+                if takes_count && b"nc".contains(&flag) {
                     let attached = short.as_slice();
                     let count = if attached.is_empty() {
+                        // A late count's value would be another operand on BSD.
+                        complete &= !late;
                         position += 1;
                         arguments.get(position).map(String::as_bytes)
                     } else {
@@ -343,16 +376,62 @@ fn read_operands(leaf: &str, arguments: &[String]) -> (Vec<String>, bool) {
                     break;
                 }
                 complete &= flags.as_bytes().contains(&flag);
+                // `-d` stops Apple's ls from recursing in either order, but GNU's
+                // ordering is unverified, so `-dR` stays a recursive read: it
+                // can only deny more than ls reads, never less.
+                recursive |= flag == b'R';
+                hidden |= b"aA".contains(&flag);
             }
-        } else if argument != "-" || leaf == "ls" {
-            operands.push(argument.clone());
+        } else {
+            seen_operand = true;
+            if argument != "-" || leaf == "ls" {
+                operands.push(argument.as_str());
+            }
         }
         position += 1;
     }
     if leaf == "ls" && operands.is_empty() {
-        operands.push(".".into());
+        operands.push(".");
     }
-    (operands, complete)
+    ReadOperands {
+        operands,
+        complete,
+        descendants: recursive.then(|| listing_descendants(hidden, superuser_lists_hidden())),
+    }
+}
+
+/// What a recursive `ls` reaches: visible names only, unless it lists hidden
+/// ones too. Choosing `Visible` for a listing that shows hidden names would let
+/// it walk into hidden excluded folders such as `.ssh`.
+fn listing_descendants(hidden: bool, superuser_lists_hidden: bool) -> Descendants {
+    if hidden || superuser_lists_hidden {
+        Descendants::Present
+    } else {
+        Descendants::Visible
+    }
+}
+
+/// BSD and macOS `ls` set `-A` automatically for the superuser (`-I` turns it
+/// off and stays unmodeled here). GNU `ls` does not, so Linux keeps plain `-R`
+/// limited to visible names for root as well.
+fn superuser_lists_hidden() -> bool {
+    // Apple's ls tests the real UID: `getuid() == 0 && !f_noautodot`.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        rustix::process::getuid().is_root()
+    }
+    #[cfg(not(all(unix, not(target_os = "linux"))))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_listing_that_shows_hidden_names_reaches_every_existing_entry() {
+    assert!(listing_descendants(false, false) == Descendants::Visible);
+    assert!(listing_descendants(true, false) == Descendants::Present);
+    assert!(listing_descendants(false, true) == Descendants::Present);
 }
 
 /// grep's short flags in GNU grep 3 and BSD grep, which change only how
