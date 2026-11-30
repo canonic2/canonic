@@ -307,18 +307,10 @@ impl Engine {
                 "workspace preparation changed during provider inspection; inspect again",
             ));
         }
-        if store.state.request_slots() >= 4096
-            || store
-                .state
-                .operations
-                .live()
-                .filter(|(_, op)| !op.phase.terminal())
-                .count()
-                >= 8
-        {
+        if store.state.request_slots() >= 4096 {
             return Err(Error::new(
                 "operation_capacity",
-                "preparation capacity reached; inspect pending operations",
+                "request capacity reached; inspect pending operations",
             ));
         }
         if store.state.requested_operation(request).is_some() || store.state.request_known(request)

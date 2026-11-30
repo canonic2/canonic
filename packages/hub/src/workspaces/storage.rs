@@ -476,12 +476,20 @@ fn journal_room(journal: usize, state: &Registry, appended: usize) -> Result<()>
 }
 
 /// The outcomes `state` has promised to record: one per unfinished
-/// registration and three per run that has not stopped. Reads live work only.
+/// registration whose effects are admitted and three per run that has not
+/// stopped. Reads live work only. A registration still `Accepted` waits in a
+/// preparation queue with no effects, so it reserves nothing: the commit that
+/// begins its effects reserves its outcome, and any number may wait.
 pub(crate) fn promised_outcomes(state: &Registry) -> usize {
     let registrations = state
         .operations
         .live()
-        .filter(|(_, operation)| operation.runtime_id.is_none() && !operation.phase.terminal())
+        .filter(|(_, operation)| {
+            operation.runtime_id.is_none()
+                && !operation.phase.terminal()
+                && !(operation.phase == super::model::Phase::Accepted
+                    && operation.runtime_command.is_none())
+        })
         .count();
     registrations + state.runs.live().count() * 3
 }
@@ -2124,6 +2132,63 @@ mod tests {
             MAX_STATE - mib - MIN_JOURNAL_TAIL,
             &state
         ));
+    }
+
+    #[test]
+    fn queued_registrations_reserve_no_journal_room_until_their_effects_begin() {
+        use super::super::model::{Operation, Phase};
+        use super::{MAX_STATE, journal_room, promised_outcomes};
+        // One more than the outcome reservations the journal could hold.
+        let count = MAX_STATE / (3 * 16384) + 1;
+        let mut state = Registry::default();
+        for index in 0..count {
+            let id = format!("{index:032x}");
+            state.operations.insert(
+                id.clone(),
+                Operation {
+                    id: id.clone(),
+                    workspace_id: id.clone(),
+                    generation_id: id,
+                    manager_id: "manager".into(),
+                    arguments: None,
+                    phase: Phase::Accepted,
+                    cancellation_requested: false,
+                    detail: None,
+                    message: None,
+                    failure_context: std::collections::BTreeMap::new(),
+                    checkout_hooks: None,
+                    checkout_agent_setup: None,
+                    runtime_id: None,
+                    runtime_command: None,
+                    root_workspace: None,
+                    cleanup: None,
+                },
+            );
+        }
+        assert_eq!(promised_outcomes(&state), 0);
+        assert!(journal_room(0, &state, 1024).is_ok());
+        // An accepted runtime invocation has admitted its execution and keeps
+        // its reservation.
+        let invocation = format!("{:032x}", 0);
+        state
+            .operations
+            .get_mut(&invocation)
+            .unwrap()
+            .runtime_command = Some("run_targets".into());
+        assert_eq!(promised_outcomes(&state), 1);
+        // Registrations whose effects began reserve their outcomes again.
+        for index in 0..count {
+            state
+                .operations
+                .get_mut(&format!("{index:032x}"))
+                .unwrap()
+                .phase = Phase::EffectPending;
+        }
+        assert_eq!(promised_outcomes(&state), count);
+        assert_eq!(
+            journal_room(0, &state, 1024).unwrap_err().code,
+            "journal_limit"
+        );
     }
 
     #[test]

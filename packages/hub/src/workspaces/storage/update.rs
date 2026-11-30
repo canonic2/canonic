@@ -230,11 +230,13 @@ impl Store {
             return Ok(None);
         }
         let state = &mut self.state;
-        let total = state.operations.len() + state.controls.len();
+        // Workspace registrations and tombstones are outside the outcome
+        // budget, so creating or keeping a workspace never fills it.
+        let total = state.outcomes() + state.controls.len();
         let created = originals
             .operations
-            .values()
-            .filter(|o| o.is_none())
+            .iter()
+            .filter(|(id, o)| o.is_none() && !state.workspace_operation(id))
             .count();
         let over_capacity = total > 4096 || {
             let promised = total + state.reserved_controls();

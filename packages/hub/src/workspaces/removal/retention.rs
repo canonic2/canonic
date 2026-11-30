@@ -35,11 +35,7 @@ pub(crate) const RECENT: usize = 4;
 /// budget, including the store's reserved stop/recovery controls and headroom.
 pub(crate) fn full(state: &Registry, nodes: usize) -> bool {
     state.runs.len() + nodes > 1024
-        || state.operations.len()
-            + state.controls.len()
-            + state.reserved_controls()
-            + 2 * (nodes + 1)
-            + 8
+        || state.outcomes() + state.controls.len() + state.reserved_controls() + 2 * (nodes + 1) + 8
             > 4096
 }
 

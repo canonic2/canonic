@@ -40,7 +40,6 @@ pub(super) fn reserve(
     state: &mut Registry,
     arguments: &Attach,
     manager: &str,
-    slots: usize,
 ) -> Result<Option<RootWorkspace>> {
     let root = state.workspaces.values().find(|workspace| {
         workspace.removal.is_none() && workspace.checkout.same(&arguments.project)
@@ -75,26 +74,6 @@ pub(super) fn reserve(
             "main is needed for the project root; first use hub workspace attach ROOT_NAME PROJECT_ROOT to register the root under another name",
         ));
     }
-    let pending = state
-        .operations
-        .live()
-        .filter(|(_, operation)| !operation.phase.terminal() && operation.manager_id == manager)
-        .count();
-    if state.workspaces.len() + slots > 1024
-        || state.operations.len() + slots > 4096
-        || state.request_slots() + slots > 4096
-    {
-        return Err(Error::new(
-            "workspace_limit",
-            "root and requested workspace exceed registration capacity",
-        ));
-    }
-    if pending + slots > 8 {
-        return Err(Error::new(
-            "operation_capacity",
-            "root and requested workspace exceed pending registration capacity",
-        ));
-    }
     let root_arguments = Attach {
         selection: None,
         continuation: None,
@@ -126,7 +105,7 @@ impl Engine {
             .is_none()
         {
             store.update(|state| {
-                let root = reserve(state, operation.attach(), &self.manager_id, 1)?;
+                let root = reserve(state, operation.attach(), &self.manager_id)?;
                 let root = root.unwrap_or_else(|| RootWorkspace {
                     workspace_id: Some(operation.workspace_id.clone()),
                     outcome: "reused".into(),

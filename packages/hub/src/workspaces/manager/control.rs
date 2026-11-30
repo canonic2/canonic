@@ -378,7 +378,7 @@ mod owner {
                 drop(store);
                 return self.execution_view(execution);
             }
-            if store.state.controls.len() + store.state.operations.len() >= 4096 {
+            if store.state.controls.len() + store.state.outcomes() >= 4096 {
                 return Err(Error::new(
                     "runtime_capacity",
                     "retained operation capacity reached",
