@@ -20,7 +20,7 @@ pub fn resident_fingerprint(paths: &[&str]) -> io::Result<String> {
     for path in paths {
         add(Path::new(path), &mut hash)?;
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::content::hex(&hash.finalize()))
 }
 
 fn add(path: &Path, hash: &mut Sha256) -> io::Result<()> {

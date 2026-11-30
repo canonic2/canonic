@@ -5,7 +5,7 @@ mod binary;
 mod tests;
 
 pub(crate) use binary::{
-    BinaryError, base64, base64url, decode as decode_base64, decode_base64url, decoded_size,
+    BinaryError, base64, base64url, decode as decode_base64, decode_base64url, decoded_size, hex,
 };
 use serde::{Deserialize, Deserializer, Serialize, de, de::DeserializeOwned};
 use serde_json::{Map, Number, Value};

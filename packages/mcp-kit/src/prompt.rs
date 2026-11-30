@@ -151,7 +151,7 @@ impl PromptCatalog {
         }
         let bytes =
             json::encode(&prompts, MAX_BYTES).map_err(|_| PromptError::Limit("catalog bytes"))?;
-        let digest = format!("{:x}", Sha256::digest(bytes));
+        let digest = crate::content::hex(&Sha256::digest(bytes));
         Ok(Self {
             prompts,
             names,

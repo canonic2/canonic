@@ -19,10 +19,22 @@ pub(super) struct Pages {
 
 impl Pages {
     pub(super) fn new(tools: &[Tool], outputs: &[ResultSchema]) -> Self {
-        let mut digest = Sha256::new();
+        /// Streams serialized bytes into the digest; SHA-256 has no `io::Write` of its own.
+        struct Hashing(Sha256);
+        impl std::io::Write for Hashing {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.update(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut hashing = Hashing(Sha256::new());
         // The digest writer streams metadata directly; no second catalog tree or buffer.
-        serde_json::to_writer(&mut digest, tools)
+        serde_json::to_writer(&mut hashing, tools)
             .expect("Tool fields are JSON-safe and the SHA-256 writer is infallible");
+        let digest = hashing.0;
         Self {
             model: tools
                 .iter()
@@ -44,7 +56,7 @@ impl Pages {
                 .enumerate()
                 .filter_map(|(i, output)| output.legacy.then_some(i))
                 .collect(),
-            digest: format!("{:x}", digest.finalize()),
+            digest: crate::content::hex(&digest.finalize()),
         }
     }
 
