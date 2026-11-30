@@ -33,6 +33,7 @@ pub(crate) fn apply(doc: &Document, input: &Input, origin: &str) -> Result<(Docu
         "retries",
         "expired_requests",
         "history",
+        "messages",
         "agents",
         "agent_operations",
         "agent_expired",

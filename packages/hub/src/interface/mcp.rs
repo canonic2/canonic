@@ -98,9 +98,7 @@ pub(crate) fn serve(cli: &Cli, check: bool) -> ExitCode {
     let mut server = Server::new(cli);
     server.startup = startup;
     server.selection = selection;
-    if let Some(scope) = &server.resources {
-        scope.configure(&mut options);
-    }
+    resources::configure(server.resources.as_ref(), &mut options);
     let server = Arc::new(server);
     let runtime = match update::Runtime::start(server.clone(), &catalog, &options) {
         Ok(runtime) => runtime,
@@ -198,6 +196,8 @@ struct Server {
     installed_update: Arc<update::InstalledUpdate>,
     resources: Option<resources::Scope>,
     resource_watcher: Arc<std::sync::Mutex<Option<resources::Watcher>>>,
+    agent_watcher: Arc<std::sync::Mutex<Option<resources::AgentWatcher>>>,
+    tracked_agents: resources::Tracked,
     /// One bounded saved-task snapshot shared by legacy and modern discovery.
     startup: String,
     /// Whether handoff commands need `--project`.
@@ -217,11 +217,22 @@ struct Server {
 
 impl Server {
     fn new(cli: &Cli) -> Self {
+        #[cfg(target_os = "macos")]
+        let agent_terminals = Arc::<workspaces::client::agent_terminal::Sessions>::default();
+        #[cfg(target_os = "macos")]
+        let tracked_agents: resources::Tracked = {
+            let terminals = Arc::clone(&agent_terminals);
+            Arc::new(move || terminals.workspaces())
+        };
+        #[cfg(not(target_os = "macos"))]
+        let tracked_agents: resources::Tracked = Arc::new(Vec::new);
         Self {
             worker: None,
             installed_update: Arc::default(),
             resources: resources::Scope::discover(cli),
             resource_watcher: Arc::default(),
+            agent_watcher: Arc::default(),
+            tracked_agents,
             startup: String::new(),
             selection: crate::features::agents::ProjectSelection::Explicit,
             approvals: Arc::default(),
@@ -234,7 +245,7 @@ impl Server {
             #[cfg(unix)]
             proxy_connections: Arc::default(),
             #[cfg(target_os = "macos")]
-            agent_terminals: Arc::default(),
+            agent_terminals,
         }
     }
 
@@ -487,6 +498,18 @@ impl Server {
                     Err(envelope) => envelope,
                 }
             }
+            #[cfg(target_os = "macos")]
+            "agent_message"
+                if Self::state_root(&base).is_ok_and(|root| {
+                    self.agent_terminals
+                        .owns(&root, arguments["agent"].as_str().unwrap_or_default())
+                }) =>
+            {
+                match Self::state_root(&base) {
+                    Ok(root) => self.agent_terminal(name, &root, arguments, context),
+                    Err(envelope) => envelope,
+                }
+            }
             #[cfg(not(target_os = "macos"))]
             "agent_terminal_read" => envelopes::failure(
                 2,
@@ -619,7 +642,7 @@ impl Server {
                     arguments["model"].as_str(),
                     arguments["prompt"].as_str(),
                 )?;
-                self.agent_terminals.start(
+                let started = self.agent_terminals.start(
                     &Launch {
                         root,
                         workspace: &workspace,
@@ -629,11 +652,49 @@ impl Server {
                         request_id: arguments["request_id"].as_str(),
                     },
                     || context.check().is_err(),
-                )
+                );
+                if let Some(watcher) = &*self
+                    .agent_watcher
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                {
+                    watcher.wake();
+                }
+                started
             })(),
             "agent_terminal_read" => {
                 self.agent_terminals
                     .read(root, &get.required("execution"), arguments)
+            }
+            "agent_message" => {
+                let execution = get.required("agent");
+                let prompt = arguments["prompt"].as_str().unwrap_or_default();
+                self.agent_terminals
+                    .message(root, &execution, prompt)
+                    .map(|mut data| {
+                        // The prompt was written. Report any failure to save the delivery.
+                        let workspace = data["workspace_id"].as_str().unwrap_or_default();
+                        let record = crate::features::agents::messages::delivered(
+                            workspace.into(),
+                            &execution,
+                            prompt.len(),
+                        );
+                        match workspaces::request(
+                            root,
+                            crate::features::task::coordination::action(
+                                "agent_report".into(),
+                                record,
+                            ),
+                            true,
+                        ) {
+                            Ok(recorded) => data["message_id"] = recorded["id"].clone(),
+                            Err(error) => {
+                                data["history_error"] =
+                                    json!({"code":error.code,"message":error.message});
+                            }
+                        }
+                        data
+                    })
             }
             _ => unreachable!("only agent terminal tools reach this handler"),
         };
@@ -789,6 +850,15 @@ fn pin_workspace(cli: &mut Cli) -> Result<(), Value> {
 
 impl Handler for Server {
     fn connected(&self, sender: canonic_mcp_kit::stdio::ChangeSender) {
+        match resources::watch_agents(Arc::clone(&self.tracked_agents), sender.clone()) {
+            Ok(watcher) => {
+                *self
+                    .agent_watcher
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(watcher);
+            }
+            Err(error) => eprintln!("hub: agent report observer could not start: {error}"),
+        }
         if let Some(scope) = &self.resources {
             match scope.watch(sender) {
                 Ok(watcher) => {
@@ -851,6 +921,9 @@ impl Handler for Server {
                 outcome => outcome,
             },
             Request::Method { method, params } if method == "resources/read" => {
+                if params["uri"] == resources::AGENTS_URI {
+                    return resources::read_agents(&(self.tracked_agents)());
+                }
                 if let Some(scope) = &self.resources {
                     return scope.read(params["uri"].as_str().expect("validated resource URI"));
                 }

@@ -634,6 +634,7 @@ fn collect_inventory(
                 .map(|(execution, owner)| OwnerEntry {
                     execution: execution.clone(),
                     token: owner.token.clone(),
+                    process: owner.process.clone(),
                 })
                 .collect()
         },

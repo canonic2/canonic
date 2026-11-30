@@ -97,6 +97,9 @@ approval, or a returned `pending_prompt`, read `agent_terminal_read` and use
 the attach command it returns. Terminal capture stays paused after the user
 detaches until they resume it locally. If Hub returns
 `outcome: "requires_terminal"`, use its launch command and prompt.
+`agent_message` can send a follow-up prompt to a Claude Code terminal the
+session started while it waits for input. Agents report back with
+`agent_report`; subscribe to `hub://agents/reports` to be notified.
 See [Agents in workspaces](agents.md) for the full workflow.
 
 ## Installed implementation updates
@@ -181,7 +184,7 @@ The table lists common tools. Run `hub mcp serve --check` for the full catalog.
 | Run things | `process_list`, `process_run`, `process_exec`, `process_stop`, `process_forget`, `process_restart`, `process_pause`, `process_resume`, `process_logs`, `process_url`, `process_gateway_enable`, `process_gateway_disable`, `process_gateway_status` |
 | Connect public routes | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
 | Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
-| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`; on an explicit user request `agent_start`, `agent_message`, `agent_stop` |
+| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_report`; on an explicit user request `agent_start`, `agent_message`, `agent_stop` |
 | Project configuration | `init`, `config_check`, `config_check_compose`, `config_plan`, `config_schema` |
 | Agent configuration | `setup`, `mcp_catalog_show`, `mcp_catalog_probe`, `mcp_app_create_preview` |
 | Project | `doctor`, `manager_status`, `manager_stop`, `manager_drain` |
@@ -559,9 +562,10 @@ another checkout.
 Use `task_show` (optionally with `section: summary`) to read the current revision before changing
 [the task](task.md). The `task_*` tools share the CLI's revision and retry
 semantics. In a `task_import` change list, `op: "update"` changes the task's own
-fields and each other op takes the fields of its `task_*` tool. Task edits never
-message an agent, and agent requests never change the task. `agent_list` and
-`agent_show` report each agent's capabilities; the [agent tools](agents.md)
+fields and each other op takes the fields of its `task_*` tool. Agent reports
+and terminal deliveries appear in the task's messages section with their
+revisions. `agent_list` and `agent_show` report each agent's capabilities.
+The [agent tools](agents.md)
 retain exact host identities, and `operation_show` and `operation_cancel`
 (with `reason`) inspect and acknowledge unknown outcomes. Native tool
 visibility does not provide Hub a host connection.

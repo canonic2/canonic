@@ -141,6 +141,11 @@ Notes are listed newest first, and `task show --section summary` includes the
 latest three, so an agent resuming the work sees where it stands. Notes can be
 added, edited and removed on complete or cancelled tasks.
 
+Agents in the workspace add their reports with `hub agent report`, and prompts
+sent to an agent's terminal are recorded beside them. List both with
+`hub task show --section messages`; see [Hear from an agent](agents.md#hear-from-an-agent).
+You can't edit or import them.
+
 ## Complete, cancel and reopen the task
 
 ```sh
@@ -218,7 +223,7 @@ runtime query also yields a `saved` observation. A removed workspace reports
 `removed` with a `saved` observation. Reading the summary starts no manager or
 services.
 
-`hub task history` returns bounded revision history. Collections return pages
+`hub task history` returns bounded task edit history. Collections return pages
 with `--limit` and `--cursor`. A cursor resumes after the last returned key.
 Steps and checks use ID order. Notes are ordered by descending updated
 revision and creation time, with ID as a tie-breaker.

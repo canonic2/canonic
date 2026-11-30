@@ -15,6 +15,9 @@ states!(WorkStatus, Planned, Active, Complete, Cancelled);
 states!(StepStatus, Todo, InProgress, Done, Cancelled);
 states!(CheckState, Pending, Met, Waived);
 states!(Priority, Normal, Low, High, Urgent);
+states!(Direction, FromAgent, ToAgent);
+states!(MessageKind, Progress, Question, Blocked, Done, Message);
+states!(Identity, Unknown, Verified);
 
 impl WorkStatus {
     pub(crate) fn terminal(self) -> bool {
@@ -79,6 +82,29 @@ pub(crate) struct Evidence {
     pub(crate) operation_id: Option<String>,
 }
 
+/// One report from a workspace agent, or a message delivered to it. Only
+/// agent coordination writes these, and they carry no authority.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Message {
+    pub(crate) id: String,
+    pub(crate) recorded_at: u64,
+    pub(crate) revision: u64,
+    pub(crate) direction: Direction,
+    pub(crate) kind: MessageKind,
+    /// A report's text. Delivered messages retain the prompt's byte count.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) text: String,
+    pub(crate) bytes: u64,
+    /// Report digest. Older snapshots may also carry a delivery digest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) digest: Option<String>,
+    /// The terminal execution that sent or received it, when Hub verified one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) execution_id: Option<String>,
+    pub(crate) identity: Identity,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct History {
@@ -119,6 +145,9 @@ pub(crate) struct Document {
     pub(crate) checks: Vec<Check>,
     /// Notes in insertion order; reads list them newest first.
     pub(crate) notes: Vec<Note>,
+    /// The newest agent reports and delivered messages, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) messages: Vec<Message>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) workflow_bindings: BTreeMap<String, crate::features::plugins::Binding>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -160,6 +189,7 @@ impl Default for Document {
             order: Vec::new(),
             checks: Vec::new(),
             notes: Vec::new(),
+            messages: Vec::new(),
             workflow_bindings: BTreeMap::new(),
             workflow_operations: BTreeMap::new(),
             workflow_expired: Vec::new(),
@@ -190,6 +220,10 @@ impl Document {
 
     pub(crate) fn note(&self, id: &str) -> Option<&Note> {
         self.notes.iter().find(|note| note.id == id)
+    }
+
+    pub(crate) fn message(&self, id: &str) -> Option<&Message> {
+        self.messages.iter().find(|message| message.id == id)
     }
 
     /// Notes, newest first.

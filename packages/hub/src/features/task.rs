@@ -15,9 +15,14 @@ pub(crate) mod storage;
 mod transitions;
 mod validation;
 
-pub(crate) use crate::features::task::mutation::{apply, apply_plugin, digest, external};
+#[cfg(test)]
+pub(crate) use crate::features::task::mutation::RETAINED_MESSAGES;
+pub(crate) use crate::features::task::mutation::{
+    apply, apply_agent, apply_plugin, digest, external,
+};
 pub(crate) use crate::features::task::query::exchange;
 pub(crate) use crate::features::task::query::{read, summary};
+pub(crate) use crate::features::task::records::MESSAGE_TEXT_BYTES;
 
 /// Steps in depth-first sibling order.
 pub(crate) fn ordered_steps(doc: &model::Document) -> impl Iterator<Item = &model::Step> {

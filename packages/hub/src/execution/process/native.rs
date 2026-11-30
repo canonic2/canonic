@@ -416,7 +416,7 @@ pub(crate) enum Observation {
     Unreadable,
 }
 
-/// Observes a supervised process without failing on [`Observation::Unreadable`].
+/// Observes a supervised process, distinguishing unreadable macOS processes from exits.
 pub(crate) fn observe(saved: &Native) -> Result<Observation> {
     #[cfg(target_os = "macos")]
     {

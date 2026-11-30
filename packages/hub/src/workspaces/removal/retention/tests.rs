@@ -74,6 +74,7 @@ impl Fixture {
             crate::workspaces::engine::ExecutionOwner {
                 token: String::new(),
                 stream: owner,
+                process: None,
                 connection: None,
                 ready: true,
                 handover: true,

@@ -107,6 +107,29 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
+    /// This process, as a command that runs without a manager observes itself.
+    pub(crate) fn current() -> Self {
+        Self {
+            process: native::identity(std::process::id()).ok().flatten(),
+            hints: Hints::default(),
+            allow_self_stop: false,
+        }
+    }
+
+    /// The live executions of `workspace` verified to host this caller.
+    pub(crate) fn workspace_hosts(&self, state: &Registry, workspace: &str) -> Vec<String> {
+        let mut executions = Vec::new();
+        for host in self.observe(state).hosting {
+            if host["workspace_id"] == workspace
+                && let Some(id) = host["execution_id"].as_str()
+                && !executions.iter().any(|known| known == id)
+            {
+                executions.push(id.to_owned());
+            }
+        }
+        executions
+    }
+
     pub(crate) fn hosts(&self, state: &Registry) -> Vec<crate::workspaces::model::ExecutionHost> {
         self.observe(state)
             .hosting
@@ -127,26 +150,16 @@ impl Caller {
         )
     )]
     pub(crate) fn peer(stream: &UnixStream, hints: Hints, allow_self_stop: bool) -> Result<Self> {
-        #[cfg(target_os = "macos")]
-        let process = {
-            use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
-            let pid = getsockopt(stream, LocalPeerPid)
-                .map_err(|_| Error::new("peer_identity", "caller PID is unavailable"))?;
-            native::identity(
-                u32::try_from(pid)
-                    .map_err(|_| Error::new("peer_identity", "invalid caller PID"))?,
-            )?
-        };
-        #[cfg(not(target_os = "macos"))]
-        let process = {
-            let _ = stream;
-            None
-        };
         Ok(Self {
-            process,
+            process: peer_process(stream)?,
             hints,
             allow_self_stop,
         })
+    }
+
+    /// Verifies the caller against an incarnation observed at admission.
+    pub(crate) fn matches_process(&self, process: Option<&Native>) -> bool {
+        process.is_some_and(|process| self.process.as_ref() == Some(process))
     }
 
     fn observe(&self, state: &Registry) -> Observation {
@@ -320,6 +333,30 @@ impl Caller {
 struct Observation {
     hosting: Vec<Value>,
     reason: String,
+}
+
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "macOS resolves the socket peer's native process"
+    )
+)]
+pub(crate) fn peer_process(stream: &UnixStream) -> Result<Option<Native>> {
+    #[cfg(target_os = "macos")]
+    {
+        use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
+        let pid = getsockopt(stream, LocalPeerPid)
+            .map_err(|_| Error::new("peer_identity", "caller PID is unavailable"))?;
+        native::identity(
+            u32::try_from(pid).map_err(|_| Error::new("peer_identity", "invalid caller PID"))?,
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = stream;
+        Ok(None)
+    }
 }
 
 /// Freeze the verified foreground owner's containment before any child launches.

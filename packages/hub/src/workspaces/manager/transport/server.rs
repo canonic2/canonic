@@ -196,6 +196,8 @@ impl Handler for Manager {
             context.stream,
             &execution,
             request.requires.iter().any(|c| c == super::OWNER_HANDOVER),
+            matches!(&action, Action::AdHoc { input }
+                if input.terminal.as_ref().is_some_and(|terminal| !terminal.pipe)),
         )
         .map_err(|error| refusal(&error))?;
         let mut prepared = Prepared {
@@ -427,6 +429,20 @@ fn dispatch_with_caller(
                 Err(_) => false,
             }
         }),
+        // Reports use verified hosting. Deliveries require the terminal owner.
+        Action::Planning {
+            name,
+            input,
+            origin,
+        } if name == "agent_report" => {
+            let caller = caller::Caller::peer(stream, caller::Hints::default(), false)?;
+            engine.agent_message(
+                &input,
+                origin,
+                |state, workspace| caller.workspace_hosts(state, workspace),
+                |workspace, execution| owns_delivery(engine, &caller, workspace, execution),
+            )
+        }
         Action::StopWorkspace {
             workspace,
             request_id,
@@ -446,6 +462,50 @@ fn dispatch_with_caller(
     }
 }
 
+fn owns_delivery(
+    engine: &Engine,
+    caller: &caller::Caller,
+    workspace: &str,
+    execution: &str,
+) -> Result<bool> {
+    let store = lock(&engine.store)?;
+    let live = store
+        .state
+        .executions
+        .executions
+        .get(execution)
+        .is_some_and(|record| {
+            record.workspace_id == workspace && !record.detached && !record.phase.terminal()
+        });
+    if !live {
+        return Ok(false);
+    }
+    let owners = lock(&engine.execution_owners)?;
+    Ok(owners.get(execution).is_some_and(|owner| {
+        owner.ready
+            && caller.matches_process(owner.process.as_ref())
+            && owner_channel_open(&owner.stream)
+    }))
+}
+
+/// Peeking leaves any bytes for the owner watcher to handle.
+fn owner_channel_open(stream: &UnixStream) -> bool {
+    use nix::{
+        errno::Errno,
+        sys::socket::{MsgFlags, recv},
+    };
+    use std::os::fd::AsRawFd;
+    let mut byte = [0];
+    matches!(
+        recv(
+            stream.as_raw_fd(),
+            &mut byte,
+            MsgFlags::MSG_PEEK | MsgFlags::MSG_DONTWAIT,
+        ),
+        Err(Errno::EAGAIN | Errno::EINTR)
+    )
+}
+
 /// Registers the admitting connection as `execution`'s owner before dispatch.
 /// A retry of an admitted execution gets no owner: it can inspect the exact
 /// result but cannot replace or revive the first owner.
@@ -454,10 +514,16 @@ fn register_owner(
     stream: &UnixStream,
     execution: &str,
     handover: bool,
+    terminal: bool,
 ) -> Result<Option<String>> {
     if !crate::workspaces::model::valid_id(execution) {
         return Err(Error::new("request_id", "invalid execution request ID"));
     }
+    let process = if terminal {
+        caller::peer_process(stream).ok().flatten()
+    } else {
+        None
+    };
     let store = lock(&engine.store)?;
     if store.state.executions.executions.contains_key(execution) {
         return Ok(None);
@@ -478,6 +544,7 @@ fn register_owner(
         ExecutionOwner {
             token: token.clone(),
             stream: owned,
+            process,
             connection: None,
             ready: false,
             handover,
@@ -619,9 +686,8 @@ fn watch_owner(engine: Arc<Engine>, execution: String, token: String, stream: Un
     use nix::{
         errno::Errno,
         poll::{PollFd, PollFlags, PollTimeout, poll},
-        sys::socket::{MsgFlags, recv},
     };
-    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::fd::AsFd;
     std::thread::spawn(move || {
         loop {
             if engine.succession.retired()
@@ -638,15 +704,7 @@ fn watch_owner(engine: Arc<Engine>, execution: String, token: String, stream: Un
                 Ok(0) | Err(Errno::EINTR) => continue,
                 _ => {}
             }
-            let mut byte = [0];
-            if !matches!(
-                recv(
-                    stream.as_raw_fd(),
-                    &mut byte,
-                    MsgFlags::MSG_PEEK | MsgFlags::MSG_DONTWAIT,
-                ),
-                Err(Errno::EAGAIN | Errno::EINTR)
-            ) {
+            if !owner_channel_open(&stream) {
                 release_and_stop(&engine, &execution, &token, "client_disconnected");
                 return;
             }
@@ -676,6 +734,7 @@ impl Engine {
                     ExecutionOwner {
                         token: entry.token.clone(),
                         stream,
+                        process: entry.process.clone(),
                         connection: None,
                         ready: true,
                         handover: true,

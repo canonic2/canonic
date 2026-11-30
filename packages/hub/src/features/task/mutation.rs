@@ -64,6 +64,35 @@ pub(crate) fn apply_plugin(
     input: &Input,
     origin: &str,
 ) -> Result<(Document, Value)> {
+    if input
+        .changes
+        .iter()
+        .any(|change| change.op == "agent_message_add")
+    {
+        return Err(Error::new(
+            "task_invalid",
+            "agent messages require agent coordination",
+        ));
+    }
+    apply_inner(doc, input, origin, None)
+}
+
+/// The newest agent reports and delivered messages a task keeps.
+pub(crate) const RETAINED_MESSAGES: usize = 32;
+
+/// Agent coordination alone records reports and delivered messages, with the
+/// identity it established. Public change lists and imports cannot.
+pub(crate) fn apply_agent(
+    doc: &Document,
+    input: &Input,
+    origin: &str,
+) -> Result<(Document, Value)> {
+    if input.changes.len() != 1 || input.changes[0].op != "agent_message_add" {
+        return Err(Error::new(
+            "task_invalid",
+            "agent coordination records exactly one message",
+        ));
+    }
     apply_inner(doc, input, origin, None)
 }
 
@@ -233,7 +262,12 @@ fn apply_inner(
     let history_changes: Vec<_> = input
         .changes
         .iter()
-        .filter(|change| change.op != "plugin_operation_write")
+        .filter(|change| {
+            !matches!(
+                change.op.as_str(),
+                "plugin_operation_write" | "agent_message_add"
+            )
+        })
         .cloned()
         .collect();
     if changed && !history_changes.is_empty() {
@@ -387,6 +421,13 @@ fn apply_change(
         "note_add" | "note_update" | "note_remove" => {
             records::note(doc, &change.op, object, generated.as_deref())?;
         }
+        "agent_message_add" => {
+            records::message(
+                doc,
+                object,
+                generated.as_deref().expect("addition identity"),
+            )?;
+        }
         op => {
             return Err(Error::new(
                 "task_invalid",
@@ -488,6 +529,8 @@ fn resolve(value: &mut Value, keys: &BTreeMap<String, String>) -> Result<()> {
 }
 
 fn retain(doc: &mut Document) -> Result<()> {
+    let expired = doc.messages.len().saturating_sub(RETAINED_MESSAGES);
+    doc.messages.drain(..expired);
     while doc.history.len() > 128 {
         doc.history.remove(0);
     }

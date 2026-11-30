@@ -5,9 +5,10 @@ use crate::workspaces::{Error, Result};
 use std::path::Path;
 
 /// Every capability an adapter can advertise, in the order the specs list them.
-pub(crate) const NAMES: [&str; 8] = [
+pub(crate) const NAMES: [&str; 9] = [
     "terminal_launch",
     "terminal_resume",
+    "terminal_message",
     "start",
     "inspect",
     "reconcile",

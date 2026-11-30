@@ -2105,6 +2105,29 @@ mod tests {
     }
 
     #[test]
+    fn agent_reports_take_a_known_kind_and_match_their_tool() {
+        let report = parse(&[
+            "hub",
+            "agent",
+            "report",
+            "question",
+            "Which API?",
+            "-w",
+            "a",
+        ]);
+        let mapped = crate::features::agents::api::tool(
+            "agent_report",
+            &serde_json::json!({"kind":"question","text":"Which API?","workspace":"a"}),
+        )
+        .unwrap();
+        assert_eq!(format!("{:?}", report.command), format!("{mapped:?}"));
+        assert!(
+            Cli::try_parse_from(["hub", "agent", "report", "approved", "Yes"]).is_err(),
+            "a report kind is never an approval"
+        );
+    }
+
+    #[test]
     fn shell_is_a_top_level_command() {
         assert!(matches!(
             parse(&["hub", "shell", "-w", "feature"]).command,

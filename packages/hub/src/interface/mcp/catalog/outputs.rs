@@ -182,7 +182,7 @@ mod tests {
         let contract = catalog.result_schema("task_show").unwrap();
         assert!(contract.legacy_compatible());
         let document = crate::features::task::model::Document::default();
-        for section in ["", "summary", "steps", "checks", "notes"] {
+        for section in ["", "summary", "steps", "checks", "notes", "messages"] {
             let input = crate::features::task::model::Input {
                 section: section.into(),
                 ..Default::default()

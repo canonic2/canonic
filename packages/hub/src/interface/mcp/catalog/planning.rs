@@ -99,7 +99,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 workspace(),
                 (
                     "section",
-                    json!({"type":"string","enum":["summary","steps","checks","notes"],"description":"Omit for the task's own fields."}),
+                    json!({"type":"string","enum":["summary","steps","checks","notes","messages"],"description":"Omit for the task's own fields; messages lists agent reports and delivered messages, newest first."}),
                 ),
                 cursor(),
                 limit(),

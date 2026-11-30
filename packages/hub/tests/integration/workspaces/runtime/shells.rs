@@ -328,6 +328,114 @@ fn agent_terminal_respects_one_argument_prompt_budget() {
     assert!(client.close().success());
 }
 
+#[test]
+fn claude_terminal_messages_wait_for_idle_input_and_reports_notify_the_owner() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let claude = tools.join("claude");
+    // A permission prompt, then Claude Code's idle input prompt, then one
+    // pasted turn that the agent answers with a report through Hub.
+    fs::write(
+        &claude,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "printf '\\033[2K Do you want to proceed?\\r\\n \\342\\235\\257 1. Yes\\r\\n Esc to cancel\\r\\n'\n",
+                "while [ ! -f release-prompt ]; do /bin/sleep 0.02; done\n",
+                "printf '\\033[2K\\033[G> \\r\\n ? for shortcuts'\n",
+                "IFS= read -r line\n",
+                "line=$(printf '%s' \"$line\" | /usr/bin/tr -cd '[:alnum:] ')\n",
+                "HUB_TEST_USER_DIR='{user}' '{hub}' agent report done \"received $line\" >/dev/null || exit 9\n",
+                "printf '\\r\\nreported\\r\\n'\n",
+                "while true; do /bin/sleep 1; done\n",
+            ),
+            user = crate::workspaces::user_dir(&runtime.manager.root).display(),
+            hub = env!("CARGO_BIN_EXE_hub"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))],
+    );
+    client.send(
+        &json!({"jsonrpc":"2.0","id":"listen","method":"subscriptions/listen","params":{
+        "notifications":{"resourceSubscriptions":["hub://agents/reports"]},
+        "_meta":{
+            canonic_mcp_kit::modern::VERSION_KEY:canonic_mcp_kit::modern::PROTOCOL_VERSION,
+            canonic_mcp_kit::modern::CAPABILITIES_KEY:{},
+            canonic_mcp_kit::modern::CLIENT_KEY:{"name":"acme-host","version":"1.0"}
+        }}}),
+    );
+    let listen = client.recv();
+    assert_eq!(
+        listen["params"]["notifications"]["resourceSubscriptions"],
+        json!(["hub://agents/reports"]),
+        "{listen}"
+    );
+    let started = client.call("agent_start", json!({"kind":"claude"}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap().to_owned();
+    let settled = |client: &mut Client, marker: &str| {
+        await_agent_terminal_page(client, &execution, |page| {
+            terminal_output_contains(page, marker)
+        });
+        // The screen must stay unchanged for a second before input is allowed.
+        std::thread::sleep(Duration::from_millis(1200));
+    };
+    settled(&mut client, "Esc to cancel");
+    let message = json!({"agent":execution,"prompt":"Run the tests"});
+    let refused = client.call("agent_message", message.clone());
+    assert_eq!(refused["error"]["code"], "agent_busy", "{refused}");
+    assert_eq!(
+        refused["error"]["context"]["state"], "waiting_prompt",
+        "{refused}"
+    );
+    fs::write(runtime.manager.checkout.join("release-prompt"), "").unwrap();
+    settled(&mut client, "? for shortcuts");
+    let delivered = client.call("agent_message", message);
+    assert_eq!(delivered["data"]["outcome"], "delivered", "{delivered}");
+    assert!(delivered["data"]["message_id"].is_string(), "{delivered}");
+    // The owner hears about the change without polling the task.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let message = client.recv();
+        if message["method"] == "notifications/resources/updated" {
+            assert_eq!(
+                message["params"]["uri"], "hub://agents/reports",
+                "{message}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "{message}");
+    }
+    await_agent_terminal_page(&mut client, &execution, |page| {
+        terminal_output_contains(page, "reported")
+    });
+    let messages = client.call("task_show", json!({"section":"messages"}));
+    let objects = messages["data"]["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 2, "{messages}");
+    assert_eq!(objects[0]["direction"], "from_agent", "{messages}");
+    assert_eq!(objects[0]["kind"], "done", "{messages}");
+    // The fixture strips only escape bytes, so the bracketed paste shows.
+    assert_eq!(
+        objects[0]["text"], "received 200Run the tests201",
+        "{messages}"
+    );
+    assert_eq!(objects[0]["identity"], "verified", "{messages}");
+    assert_eq!(objects[0]["execution_id"], execution, "{messages}");
+    assert_eq!(objects[1]["direction"], "to_agent", "{messages}");
+    assert_eq!(objects[1]["bytes"], 13, "{messages}");
+    assert!(objects[1].get("text").is_none(), "{messages}");
+    assert!(objects[1].get("digest").is_none(), "{messages}");
+    let stopped = client.call("process_stop", json!({"execution":execution}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert!(client.close().success());
+}
+
 /// A `hub shell` client on a PTY that this test drives as its terminal.
 struct Terminal {
     child: OwnedChild,

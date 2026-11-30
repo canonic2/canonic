@@ -1076,6 +1076,53 @@ fn bounded_history_preserves_previous_completion_results() {
 }
 
 #[test]
+fn agent_reports_preserve_step_edit_history() {
+    let (doc, reply) = edit(
+        &document(),
+        vec![change(
+            "step_add",
+            json!({"title":"Initial title"}),
+            Some("inspect"),
+        )],
+    );
+    let id = created(&reply, "inspect");
+    let (mut doc, _) = edit(
+        &doc,
+        vec![change(
+            "step_update",
+            json!({"id":id,"title":"Revised title"}),
+            None,
+        )],
+    );
+    let step_edit_revision = doc.revision;
+    for sequence in 1..=129 {
+        let report = crate::features::agents::messages::report(
+            doc.workspace_id.clone(),
+            "progress",
+            &format!("Update {sequence}"),
+        )
+        .unwrap();
+        let report = Input {
+            if_revision: Some(doc.revision),
+            ..report
+        };
+        (doc, _) = super::apply_agent(&doc, &report, "cli").unwrap();
+    }
+
+    let history = read(&doc, "task_history", "");
+    assert_eq!(history["total"], 2);
+    assert_eq!(history["objects"][1]["revision"], step_edit_revision);
+    assert_eq!(
+        history["objects"][1]["before"][&id]["title"],
+        "Initial title"
+    );
+    let messages = read(&doc, "task_show", "messages");
+    assert_eq!(messages["total"], super::RETAINED_MESSAGES);
+    assert_eq!(messages["objects"][0]["revision"], step_edit_revision + 129);
+    assert_eq!(messages["objects"][0]["text"], "Update 129");
+}
+
+#[test]
 fn import_retry_preserves_original_mapping_after_later_edits() {
     let (source, _) = edit(
         &document(),

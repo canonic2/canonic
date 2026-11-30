@@ -318,8 +318,8 @@ pub enum TaskCommand {
     Show {
         #[command(flatten)]
         selection: Selection,
-        /// Read the summary (with the latest notes), steps, checks or notes.
-        #[arg(long, value_parser = ["summary", "steps", "checks", "notes"])]
+        /// Read the summary (with the latest notes and agent messages), steps, checks, notes or agent messages.
+        #[arg(long, value_parser = ["summary", "steps", "checks", "notes", "messages"])]
         section: Option<String>,
         #[command(flatten)]
         page: Page,

@@ -118,6 +118,8 @@ pub(crate) struct ExecutionOwner {
     /// Identifies this registration, so a stale release cannot remove a successor.
     pub(crate) token: String,
     pub(crate) stream: std::os::unix::net::UnixStream,
+    /// A PTY owner's native incarnation when the channel was registered.
+    pub(crate) process: Option<crate::execution::process::model::Native>,
     /// The transferred connection's runtime guard, once its admission reply
     /// was delivered; dropping it frees the connection's slot and hold.
     pub(crate) connection: Option<canonic_process_kit::connection::Connection>,
@@ -524,6 +526,26 @@ impl Engine {
                 directory,
             } => self.workflow_context(workspace.as_deref(), &directory),
             Action::Agent { name, input } => self.agent(&name, &input),
+            // Without a manager connection the command observes itself.
+            Action::Planning {
+                name,
+                input,
+                origin,
+            } if name == "agent_report" => self.agent_message(
+                &input,
+                origin,
+                |state, workspace| {
+                    #[cfg(unix)]
+                    return crate::workspaces::closure::caller::Caller::current()
+                        .workspace_hosts(state, workspace);
+                    #[cfg(not(unix))]
+                    {
+                        let _ = (state, workspace);
+                        Vec::new()
+                    }
+                },
+                |_, _| Ok(false),
+            ),
             Action::Planning {
                 name,
                 input,

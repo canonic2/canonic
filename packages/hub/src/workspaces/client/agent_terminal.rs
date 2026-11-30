@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const RETAINED_BYTES: usize = 64 * 1024;
@@ -35,6 +35,10 @@ const ATTACHED: u8 = 16;
 const ATTACH: u8 = 17;
 const RESUME_CAPTURE: u8 = 18;
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
+/// Output this recent means the screen may still be changing.
+const QUIET: Duration = Duration::from_secs(1);
+/// The largest message written into a terminal, as one pasted turn.
+const MESSAGE_BYTES: usize = 32 * 1024;
 
 type SessionKey = (PathBuf, String);
 type SessionsById = BTreeMap<SessionKey, Slot>;
@@ -94,6 +98,8 @@ struct Terminal {
     state: Mutex<State>,
     stream: UnixStream,
     output_scope: Scope,
+    workspace: String,
+    kind: String,
 }
 
 #[derive(Default)]
@@ -104,10 +110,17 @@ struct State {
     closed: bool,
     operator: Option<Arc<UnixStream>>,
     capture_paused: bool,
+    delivering: bool,
+    /// When output, or a delivered message, last reached the terminal.
+    changed: Option<Instant>,
+    /// The first retained byte written after the last private attachment;
+    /// earlier bytes no longer show the current screen.
+    observed_from: u64,
 }
 
 impl State {
     fn append(&mut self, bytes: &[u8]) {
+        self.changed = Some(Instant::now());
         self.output.extend_from_slice(bytes);
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
@@ -302,6 +315,8 @@ impl Sessions {
             state: Mutex::default(),
             stream,
             output_scope,
+            workspace: workspace.to_owned(),
+            kind: kind.to_owned(),
         });
         let session = Session {
             terminal: Arc::clone(&terminal),
@@ -320,17 +335,100 @@ impl Sessions {
         Ok(result())
     }
 
-    pub(crate) fn read(&self, root: &Path, id: &str, arguments: &Value) -> Result<Value> {
-        let terminal = match self.sessions().get(&(root.to_path_buf(), id.to_owned())) {
-            Some(Slot::Active(session)) => Arc::clone(&session.terminal),
-            Some(Slot::Starting(_)) => return Err(starting()),
-            None => {
-                return Err(Error::new(
-                    "terminal_missing",
-                    "this MCP connection does not own that terminal",
-                ));
-            }
+    fn terminal(&self, root: &Path, id: &str) -> Result<Arc<Terminal>> {
+        match self.sessions().get(&(root.to_path_buf(), id.to_owned())) {
+            Some(Slot::Active(session)) => Ok(Arc::clone(&session.terminal)),
+            Some(Slot::Starting(_)) => Err(starting()),
+            None => Err(Error::new(
+                "terminal_missing",
+                "this MCP connection does not own that terminal",
+            )),
+        }
+    }
+
+    /// Whether this connection started the terminal `id`.
+    pub(crate) fn owns(&self, root: &Path, id: &str) -> bool {
+        self.sessions()
+            .contains_key(&(root.to_path_buf(), id.to_owned()))
+    }
+
+    /// The workspaces of this connection's live terminals, for notification.
+    pub(crate) fn workspaces(&self) -> Vec<(PathBuf, String)> {
+        let mut workspaces: Vec<_> = self
+            .sessions()
+            .iter()
+            .filter_map(|((root, _), slot)| match slot {
+                Slot::Active(session) if !session.terminal.state().closed => {
+                    Some((root.clone(), session.terminal.workspace.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        // Several terminals can share a workspace.
+        workspaces.sort();
+        workspaces.dedup();
+        workspaces
+    }
+
+    /// Writes `prompt` into the terminal `id` as a new turn, only while its
+    /// latest output shows the agent waiting for one. Reserves exclusive input
+    /// before releasing the state lock so capture can drain during the write.
+    pub(crate) fn message(&self, root: &Path, id: &str, prompt: &str) -> Result<Value> {
+        let terminal = self.terminal(root, id)?;
+        if terminal.kind != "claude" {
+            let mut error = Error::new(
+                "agent_capability",
+                format!(
+                    "terminal_message: Hub cannot tell when a {} terminal is waiting for input; type into it with hub agent attach",
+                    terminal.kind
+                ),
+            );
+            error
+                .context
+                .insert("capability".into(), json!("terminal_message"));
+            return Err(error);
+        }
+        if prompt.len() > MESSAGE_BYTES {
+            return Err(Error::new(
+                "invalid_arguments",
+                format!("a terminal message holds at most {MESSAGE_BYTES} bytes"),
+            ));
+        }
+        let Some(bytes) = crate::features::agents::claude::submission(prompt) else {
+            return Err(Error::new(
+                "invalid_arguments",
+                "a terminal message needs text and may contain no control characters other than newlines and tabs",
+            ));
         };
+        {
+            let mut state = terminal.state();
+            busy(&state, Instant::now())?;
+            state.delivering = true;
+        }
+        let sent = terminal.send(DATA, &bytes);
+        {
+            let mut state = terminal.state();
+            state.changed = Some(Instant::now());
+            state.delivering = false;
+        }
+        // A write error can leave a partial frame, so the outcome is unknown.
+        sent.map_err(|_| {
+            Error::new(
+                "agent_outcome_unknown",
+                "the terminal write failed; read the terminal before sending again",
+            )
+        })?;
+        Ok(json!({
+            "outcome": "delivered",
+            "kind": terminal.kind,
+            "workspace_id": terminal.workspace,
+            "execution": id,
+            "bytes": prompt.len(),
+        }))
+    }
+
+    pub(crate) fn read(&self, root: &Path, id: &str, arguments: &Value) -> Result<Value> {
+        let terminal = self.terminal(root, id)?;
         let request = page::Request::from_mcp_units(arguments, TERMINAL_PAGE_LIMITS)?;
         let limit = request.limit.get();
         if limit < TERMINAL_PAGE_MIN {
@@ -371,6 +469,44 @@ impl Sessions {
         }
         Ok(page)
     }
+}
+
+/// Refuses unless the terminal's observed output shows it idle and settled.
+fn busy(state: &State, now: Instant) -> Result<()> {
+    let (state_name, message) = if state.closed {
+        return Err(Error::new("agent_stopped", "the agent terminal has ended"));
+    } else if state.operator.is_some() {
+        (
+            "operator_attached",
+            "a local user is attached with exclusive input",
+        )
+    } else if state.capture_paused {
+        (
+            "capture_paused",
+            "output after a private attachment is not observed; resume capture first",
+        )
+    } else if state.delivering {
+        ("output_active", "a message is still being delivered")
+    } else if state
+        .changed
+        .is_some_and(|changed| now.duration_since(changed) < QUIET)
+    {
+        ("output_active", "the terminal screen is still changing")
+    } else {
+        let observed = usize::try_from(state.observed_from.saturating_sub(state.start))
+            .unwrap_or(usize::MAX)
+            .min(state.output.len());
+        match crate::features::agents::claude::input_ready(&state.output[observed..]) {
+            Ok(()) => return Ok(()),
+            Err(busy) => (busy.state(), busy.message()),
+        }
+    };
+    let mut error = Error::new(
+        "agent_busy",
+        format!("{message}; nothing was sent. Read it with agent_terminal_read and retry later"),
+    );
+    error.context.insert("state".into(), json!(state_name));
+    Err(error)
 }
 
 fn starting() -> Error {
@@ -463,12 +599,13 @@ fn relay_operator(terminal: &Terminal, stream: UnixStream) -> Result<()> {
     let stream = Arc::new(stream);
     {
         let mut state = terminal.state();
-        if state.closed {
+        if state.closed || state.delivering {
             return Ok(());
         }
         write_frame(stream.as_ref(), ATTACHED, &[])?;
         if mode == RESUME_CAPTURE {
             state.capture_paused = false;
+            state.observed_from = state.start + state.output.len() as u64;
             return Ok(());
         }
         state.capture_paused = true;
@@ -553,7 +690,7 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
     if !matches!(read_frame(&stream), Ok(Some((ATTACHED, _)))) {
         return Err(Error::new(
             "terminal_attach",
-            "the terminal closed or another user is attached",
+            "the terminal closed or its input is busy; retry when idle",
         ));
     }
     if resume_capture {
@@ -585,6 +722,8 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nix::sys::socket::{setsockopt, sockopt::SndBuf};
+    use std::io::Read;
 
     #[test]
     fn terminal_reservation_allows_other_reads_and_releases_failed_starts() {
@@ -597,6 +736,8 @@ mod tests {
             stream,
             output_scope: crate::features::pagination::scope("agent_terminal_read", &"first")
                 .unwrap(),
+            workspace: String::new(),
+            kind: "claude".into(),
         });
         terminal.state().append(b"existing output");
         sessions
@@ -625,6 +766,162 @@ mod tests {
     }
 
     #[test]
+    fn messages_reach_only_an_idle_settled_claude_terminal() {
+        let sessions = Sessions::default();
+        let root = Path::new("fixture");
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let (owner, _owner_peer) = UnixStream::pair().unwrap();
+        let terminal = Arc::new(Terminal {
+            state: Mutex::default(),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"message")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "claude".into(),
+        });
+        sessions
+            .reserve((root.into(), "agent".into()), "agent")
+            .unwrap()
+            .unwrap()
+            .publish(Session {
+                terminal: Arc::clone(&terminal),
+                digest: "agent".into(),
+                _owner: owner,
+            });
+        let settle = || terminal.state().changed = Instant::now().checked_sub(QUIET);
+        let refusal = |expected: &str| {
+            let error = sessions.message(root, "agent", "Continue").unwrap_err();
+            assert_eq!(error.code, "agent_busy", "{error:?}");
+            assert_eq!(error.context["state"], expected);
+        };
+        refusal("unknown");
+        terminal
+            .state()
+            .append(b"\x1b[2K Do you want to proceed?\r\n \xe2\x9d\xaf 1. Yes\r\n Esc to cancel");
+        settle();
+        refusal("waiting_prompt");
+        terminal
+            .state()
+            .append(b"\x1b[2K\x1b[G\xe2\x94\x82 > \xe2\x94\x82\r\n ? for shortcuts");
+        refusal("output_active");
+        settle();
+        let delivered = sessions
+            .message(root, "agent", "Run the tests\nthen report")
+            .unwrap();
+        assert_eq!(delivered["outcome"], "delivered");
+        assert_eq!(delivered["workspace_id"], "workspace");
+        assert_eq!(
+            read_frame(&peer).unwrap().unwrap(),
+            (
+                DATA,
+                b"\x1b[200~Run the tests\nthen report\x1b[201~\r".to_vec()
+            )
+        );
+        // The delivered turn's own echo must settle before another message.
+        refusal("output_active");
+        settle();
+        assert_eq!(
+            sessions.message(root, "agent", "1\r").unwrap_err().code,
+            "invalid_arguments"
+        );
+        let (operator, _operator_peer) = UnixStream::pair().unwrap();
+        terminal.state().operator = Some(Arc::new(operator));
+        refusal("operator_attached");
+        terminal.state().operator = None;
+        terminal.state().capture_paused = true;
+        refusal("capture_paused");
+        // Resumed capture judges only output written after the private gap.
+        terminal.state().capture_paused = false;
+        let end = {
+            let state = terminal.state();
+            state.start + state.output.len() as u64
+        };
+        terminal.state().observed_from = end;
+        refusal("unknown");
+        terminal.state().closed = true;
+        assert_eq!(
+            sessions
+                .message(root, "agent", "Continue")
+                .unwrap_err()
+                .code,
+            "agent_stopped"
+        );
+    }
+
+    #[test]
+    fn terminal_capture_drains_while_message_keeps_exclusive_input() {
+        let sessions = Sessions::default();
+        let root = Path::new("fixture");
+        let (stream, peer) = UnixStream::pair().unwrap();
+        setsockopt(&stream, SndBuf, &1024).unwrap();
+        stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
+        peer.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
+        let (owner, _owner_peer) = UnixStream::pair().unwrap();
+        let terminal = Arc::new(Terminal {
+            state: Mutex::default(),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"message")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "claude".into(),
+        });
+        {
+            let mut state = terminal.state();
+            state.append(b"\x1b[2K ? for shortcuts");
+            state.changed = Instant::now().checked_sub(QUIET);
+        }
+        sessions
+            .reserve((root.into(), "agent".into()), "agent")
+            .unwrap()
+            .unwrap()
+            .publish(Session {
+                terminal: Arc::clone(&terminal),
+                digest: "agent".into(),
+                _owner: owner,
+            });
+        let prompt = "x".repeat(MESSAGE_BYTES);
+        thread::scope(|scope| {
+            let mut peer = peer;
+            scope.spawn(|| capture(&terminal));
+            let delivery = scope.spawn(|| sessions.message(root, "agent", &prompt));
+
+            // Read only the header, leaving the paste blocked on the small send buffer.
+            let mut header = [0; 5];
+            peer.read_exact(&mut header).unwrap();
+            assert_eq!(header[0], DATA);
+            let error = sessions.message(root, "agent", "Continue").unwrap_err();
+            assert_eq!(error.code, "agent_busy", "{error:?}");
+            assert_eq!(error.context["state"], "output_active");
+            write_frame(&peer, DATA, b"terminal redraw").unwrap();
+            let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+            while !terminal.state().output.ends_with(b"terminal redraw") {
+                assert!(
+                    Instant::now() < deadline,
+                    "terminal redraw was not captured"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            for mode in [ATTACH, RESUME_CAPTURE] {
+                let (operator, waiting) = UnixStream::pair().unwrap();
+                waiting.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
+                write_frame(&waiting, mode, &[]).unwrap();
+                waiting.shutdown(Shutdown::Write).unwrap();
+                relay_operator(&terminal, operator).unwrap();
+                assert_eq!(read_frame(&waiting).unwrap(), None);
+            }
+
+            let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+            let mut paste = vec![0; length];
+            peer.read_exact(&mut paste).unwrap();
+            assert_eq!(
+                paste,
+                crate::features::agents::claude::submission(&prompt).unwrap()
+            );
+            assert_eq!(delivery.join().unwrap().unwrap()["outcome"], "delivered");
+        });
+    }
+
+    #[test]
     fn idle_operator_listener_wakes_on_capture_close() {
         let temp = tempfile::tempdir_in("/tmp").unwrap();
         let listener = Listener::bind(temp.path().join("terminal")).unwrap();
@@ -634,6 +931,8 @@ mod tests {
             stream,
             output_scope: crate::features::pagination::scope("agent_terminal_read", &"idle")
                 .unwrap(),
+            workspace: String::new(),
+            kind: "claude".into(),
         };
         let (wake, closed) = UnixStream::pair().unwrap();
         let (done, wait) = std::sync::mpsc::channel();
