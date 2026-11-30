@@ -714,6 +714,24 @@ pub(crate) fn hold_installation_image() -> Result<Option<std::fs::File>> {
     installation::hold_current()
 }
 
+/// The frontend admits as many requests as the scheduler's lanes can hold,
+/// so adding or resizing a lane can't make attachment refuse the server.
+fn supervisor_options(options: &canonic_mcp_kit::stdio::Options) -> Result<mcp::SupervisorOptions> {
+    let capacity = options
+        .lanes
+        .iter()
+        .try_fold(0usize, |sum, lane| sum.checked_add(lane.capacity))
+        .ok_or_else(|| anyhow::anyhow!("MCP lane capacity overflows"))?;
+    Ok(mcp::SupervisorOptions {
+        preparation: BUDGET,
+        activation: BUDGET,
+        cleanup: BUDGET,
+        capacity,
+        history: 16,
+        history_bytes: 1024 * 1024,
+    })
+}
+
 pub(super) struct Runtime {
     pub(super) frontend: Arc<mcp::Frontend>,
     stop: Arc<AtomicBool>,
@@ -742,6 +760,7 @@ impl Runtime {
                 && image.digest == installation::digest(&anchor, Instant::now() + BUDGET)?,
             "installation receipt differs from this executable"
         );
+        let supervisor_options = supervisor_options(options)?;
         let directory = tempfile::Builder::new().prefix("hd-").tempdir()?;
         let root = Root::explicit(directory.path().join("domain"))?;
         let lease = Lease::acquire(&root, Duration::ZERO)?;
@@ -767,16 +786,7 @@ impl Runtime {
             lease,
             identity.clone(),
             active_generation,
-            mcp::SupervisorOptions {
-                preparation: BUDGET,
-                activation: BUDGET,
-                cleanup: BUDGET,
-                // The frontend admits every request the connection's lanes can
-                // queue; attaching refuses lanes that exceed it.
-                capacity: options.lanes.iter().map(|lane| lane.capacity).sum(),
-                history: 16,
-                history_bytes: 1024 * 1024,
-            },
+            supervisor_options,
             16 * 1024 * 1024,
             128,
         )?;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.67.1
+
+- Fix `hub mcp serve` from an installed Hub exiting before it starts with "invalid or incompatible MCP worker contract". The MCP frontend now sizes itself from the server's request lanes.
+
 ## 0.67.0
 
 The first published Hub release, with CLI archives for macOS on Apple silicon and Intel.
