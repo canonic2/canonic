@@ -41,7 +41,7 @@ pub fn release_notes(changelog: &str, version: &str) -> Result<String> {
     let matches_version = |entry: &regex::Match<'_>| &entry.as_str()[3..] == version;
     let expected_one = || format!("Expected one '## {version}' entry in CHANGELOG.md");
     let entry = headings.find(matches_version).ok_or_else(expected_one)?;
-    let end = headings.peek().map_or(changelog.len(), |next| next.start());
+    let end = headings.peek().map_or(changelog.len(), regex::Match::start);
     if headings.any(|entry| matches_version(&entry)) {
         return Err(expected_one());
     }
@@ -217,70 +217,7 @@ fn native_package(
     let package = package_root();
     let windows = target.ends_with("-msvc");
     let name = if windows { "shield.exe" } else { "shield" };
-    let target_directory = work.join("target");
-    // Each step keeps the deadline the Python builder gave it: a stalled
-    // download or build fails the release instead of hanging it.
-    let build_deadline = Duration::from_secs(7200);
-    run_within(
-        Command::new("rustup")
-            .args(["target", "add", target])
-            .current_dir(&package),
-        Duration::from_secs(300),
-    )?;
-    run_within(
-        Command::new("cargo")
-            .args(["fetch", "--locked", "--target", target])
-            .current_dir(&package),
-        Duration::from_secs(600),
-    )?;
-    let [publisher, workspace, cargo] = publisher_mappings()?;
-    let mappings = [
-        publisher,
-        workspace,
-        cargo,
-        (target_directory.clone(), "/build"),
-    ];
-    if windows {
-        run_within(
-            Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-File"])
-                .arg(package.join("scripts/build-windows.ps1"))
-                .args(["-Architecture", architecture])
-                .env("CARGO_TARGET_DIR", &target_directory)
-                .current_dir(&package),
-            build_deadline,
-        )?;
-    } else {
-        run_within(
-            Command::new("cargo")
-                .args([
-                    "build",
-                    "--release",
-                    "--locked",
-                    "--bin",
-                    "shield",
-                    "--target",
-                    target,
-                    "--target-dir",
-                ])
-                .arg(&target_directory)
-                .env("CARGO_ENCODED_RUSTFLAGS", remap_flags(&mappings))
-                .current_dir(&package),
-            build_deadline,
-        )?;
-    }
-    let binary = target_directory.join(target).join("release").join(name);
-    if !windows {
-        let expected = if architecture == "x64" {
-            "x86_64"
-        } else {
-            "arm64"
-        };
-        if output(Command::new("lipo").arg("-archs").arg(&binary))? != expected {
-            return Err("The macOS executable does not match its release target".into());
-        }
-        check_remapped(&binary, &mappings)?;
-    }
+    let binary = build_native(&package, target, architecture, name, work)?;
 
     let stage = work.join("stage");
     let manifest = json!({
@@ -325,6 +262,83 @@ fn native_package(
     };
     smoke(&installed, version, &project)?;
     write_checksum(archive)
+}
+
+/// Compiles the release executable for `target` under `work` and, on macOS,
+/// checks its architecture and path remapping. Returns the executable's path.
+fn build_native(
+    package: &Path,
+    target: &str,
+    architecture: &str,
+    name: &str,
+    work: &Path,
+) -> Result<PathBuf> {
+    let windows = target.ends_with("-msvc");
+    let target_directory = work.join("target");
+    // Each step keeps the deadline the Python builder gave it: a stalled
+    // download or build fails the release instead of hanging it.
+    let build_deadline = Duration::from_secs(7200);
+    run_within(
+        Command::new("rustup")
+            .args(["target", "add", target])
+            .current_dir(package),
+        Duration::from_secs(300),
+    )?;
+    run_within(
+        Command::new("cargo")
+            .args(["fetch", "--locked", "--target", target])
+            .current_dir(package),
+        Duration::from_secs(600),
+    )?;
+    let [publisher, workspace, cargo] = publisher_mappings()?;
+    let mappings = [
+        publisher,
+        workspace,
+        cargo,
+        (target_directory.clone(), "/build"),
+    ];
+    if windows {
+        run_within(
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(package.join("scripts/build-windows.ps1"))
+                .args(["-Architecture", architecture])
+                .env("CARGO_TARGET_DIR", &target_directory)
+                .current_dir(package),
+            build_deadline,
+        )?;
+    } else {
+        run_within(
+            Command::new("cargo")
+                .args([
+                    "build",
+                    "--release",
+                    "--locked",
+                    "--bin",
+                    "shield",
+                    "--target",
+                    target,
+                    "--target-dir",
+                ])
+                .arg(&target_directory)
+                .env("CARGO_ENCODED_RUSTFLAGS", remap_flags(&mappings))
+                .current_dir(package),
+            build_deadline,
+        )?;
+    }
+    let binary = target_directory.join(target).join("release").join(name);
+    if !windows {
+        let expected = if architecture == "x64" {
+            "x86_64"
+        } else {
+            "arm64"
+        };
+        if output(Command::new("lipo").arg("-archs").arg(&binary))? != expected {
+            return Err("The macOS executable does not match its release target".into());
+        }
+        check_remapped(&binary, &mappings)?;
+    }
+    Ok(binary)
 }
 
 /// Stages the executable, LICENSE, notices, BUILD.json and README.txt.
@@ -378,7 +392,7 @@ fn native_system(target: &str) -> &'static str {
     }
 }
 
-/// The candidate record. scripts/release_cli.py compares it with exactly
+/// The candidate record. `scripts/release_cli.py` compares it with exactly
 /// these five keys, so adding or renaming one fails the release.
 fn candidate(version: &str, target: &str, commit: &str, archive: &Path, checksum: &str) -> Value {
     json!({"version": version, "target": target, "commit": commit,

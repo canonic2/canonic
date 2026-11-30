@@ -39,6 +39,16 @@ fn install(version: &str) -> assert_fs::TempDir {
         let review = shield.join("review");
         fs::set_permissions(&review, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(review.join("state.json"), fs::Permissions::from_mode(0o600)).unwrap();
+        // Releases create history segments private; Git checks them out 0644.
+        for entry in fs::read_dir(&review).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("history-"))
+            {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
     }
     root
 }
