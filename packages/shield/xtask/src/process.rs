@@ -229,11 +229,8 @@ mod tests {
     #[test]
     fn a_stalled_step_is_stopped_at_its_deadline() {
         let started = Instant::now();
-        let error = run_within(
-            Command::new("sleep").arg("30"),
-            Duration::from_millis(200),
-        )
-        .unwrap_err();
+        let error =
+            run_within(Command::new("sleep").arg("30"), Duration::from_millis(200)).unwrap_err();
         assert!(error.contains("did not finish in time"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(10));
         run_within(&mut Command::new("true"), Duration::from_secs(10)).unwrap();

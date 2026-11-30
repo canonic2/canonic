@@ -110,7 +110,6 @@ fn node() -> Command {
     command
 }
 
-
 /// Options of the form `--name value` and `--flag`, positional arguments,
 /// plus everything after `--`.
 struct Options {
