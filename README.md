@@ -90,8 +90,21 @@ cd packages/agent-kit
 cargo nextest run --locked --all-features
 ```
 
+## Help, security and contributing
+
+- **Questions and ideas:** [Discussions](https://github.com/canonic2/canonic/discussions).
+- **Bugs and feature requests:** [open an issue](https://github.com/canonic2/canonic/issues/new/choose).
+- **Security problems:** report privately, as [SECURITY.md](.github/SECURITY.md) describes.
+- **Release notes:** each product's `CHANGELOG.md` and its
+  [GitHub releases](https://github.com/canonic2/canonic/releases).
+
+The source is public, but outside pull requests aren't accepted. See
+[CONTRIBUTING.md](.github/CONTRIBUTING.md) for how issues are triaged and how
+agents take part, and the [code of conduct](.github/CODE_OF_CONDUCT.md).
+
 ## License
 
+Canonic's source is available to read here but isn't open source.
 Canonic-owned software, documentation and assets are subject to the
 [Canonic Proprietary License](LICENSE). Third-party components retain their own
 licenses and notices.

@@ -1,1 +1,11 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/canonic2/canonic/security/advisories/new
+    about: Report privately. Never open a public issue for a vulnerability.
+  - name: Ask a question or share an idea
+    url: https://github.com/canonic2/canonic/discussions
+    about: Use Discussions for questions, ideas and feedback.
+  - name: Read the docs
+    url: https://canonic.sh
+    about: Guides for Workbench, Testrun, Shield and Hub.
