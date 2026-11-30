@@ -44,15 +44,15 @@ serde-saphyr = { version = "2.2", default-features = false, features = ["deseria
 libc = "0.2"
 tokio = { version = "1.53.3", features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time", "fs", "signal"] }
 uuid = { version = "1.24", features = ["v4", "serde"] }
-sha2 = "0.10"
-sha1 = "0.10"
+sha2 = "0.11"
+sha1 = "0.11"
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 plist = "1.8"
 quick-xml = "0.42"
 image = {version="0.25",default-features=false,features=["png","jpeg"]}
-base64 = "0.22"
+base64 = "0.23"
 regex = "1.13"
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "dfa-build", "dfa-search"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
@@ -65,7 +65,7 @@ cookie_store = { version = "0.22", default-features = false }
 time = { version="0.3",features=["formatting","parsing"] }
 idevice = { version = "=0.1.68", default-features = false, features = ["ring", "usbmuxd", "core_device_proxy", "tunnel_tcp_stack", "display_stream", "amfi", "mobile_image_mounter", "cryptexd"] }
 flate2 = "1.1"
-brotli-decompressor = "5.0"
+brotli-decompressor = "6.4"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
 
@@ -79,7 +79,7 @@ tempfile = "3.27"
 [build-dependencies]
 canonic-mcp-kit = { path = "../mcp-kit", version = "0.29.0", features = ["docs-build"] }
 cc = "1.2"
-sha2 = "0.10"
+sha2 = "0.11"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
