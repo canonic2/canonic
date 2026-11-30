@@ -4176,6 +4176,17 @@ fn redirects_and_heredocs_preserve_code_data_and_descriptor_boundaries() {
 #[test]
 fn fixed_harmless_shell_heredocs_confirm_delimiter_quote_semantics() {
     // These are fixed test-owned probes, never submitted analyzer source.
+    // Bash (macOS /bin/sh) joins a backslash-newline before it compares a line
+    // with an unquoted heredoc delimiter, so `EO\` + `F` ends the body. Dash
+    // (Debian and Ubuntu /bin/sh) compares each physical line, so that body runs
+    // to the end of input and the joined `EOF` stays in it.
+    let bash = !std::process::Command::new("/bin/sh")
+        .args(["-c", "printf %s \"${BASH_VERSION-}\""])
+        .output()
+        .unwrap()
+        .stdout
+        .is_empty();
+    let split_delimiter = if bash { "prepost\n" } else { "prepost\nEOF\n" };
     for (source, expected) in [
         (
             "cat <<'EOF'\n$(printf expanded)\nEOF\n",
@@ -4183,7 +4194,7 @@ fn fixed_harmless_shell_heredocs_confirm_delimiter_quote_semantics() {
         ),
         ("cat <<EOF\n'$(printf expanded)'\nEOF\n", "'expanded'\n"),
         ("cat <<-EOF\n\tdata\n\tEOF\n", "data\n"),
-        ("cat <<EOF\npre\\\npost\nEO\\\nF\n", "prepost\n"),
+        ("cat <<EOF\npre\\\npost\nEO\\\nF\n", split_delimiter),
         ("cat <<'EOF'\npre\\\npost\nEOF\n", "pre\\\npost\n"),
         ("f() { printf '<%s>' \"$@\"; }; f 'a b' ''", "<a b><>"),
         (
@@ -4238,7 +4249,6 @@ fn fixed_harmless_shell_heredocs_confirm_delimiter_quote_semantics() {
             "part=read; f() { local part=write; printf '<%s>' \"$part\"; }; f; printf '<%s>' \"$part\"",
             "<write><read>",
         ),
-        ("set -- write; shift 2; printf '<%s>' \"$1\"", "<write>"),
         (
             "export part=write; /bin/sh -c 'printf \"<%s>\" \"$part\"'",
             "<write>",
@@ -4248,9 +4258,26 @@ fn fixed_harmless_shell_heredocs_confirm_delimiter_quote_semantics() {
             .args(["-c", source])
             .output()
             .unwrap();
-        assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        assert!(output.status.success(), "{source:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "{source:?}"
+        );
     }
+    // A shift past the last parameter fails. Bash reports it and continues with
+    // the parameters unchanged; dash, like POSIX for a special built-in error,
+    // exits the shell. The analyzer models the Bash continuation (`$1` stays
+    // `write`), which covers both shells.
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "set -- write; shift 2; printf '<%s>' \"$1\""])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.success(), bash, "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        if bash { "<write>" } else { "" }
+    );
 }
 
 #[cfg(unix)]
