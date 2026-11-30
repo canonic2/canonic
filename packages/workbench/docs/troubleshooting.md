@@ -13,7 +13,8 @@ including a return to a page you already opened. Tracing is off by default;
 disable it and reload when finished.
 
 `preview.request.completed` lines show the route, page, lens, status and total
-server milliseconds. Docs requests also show catalog readiness, Markdown,
+server milliseconds. The canvas's own periodic requests, such as resource
+reports, appear only when they fail or take 100 ms or more. Docs requests also show catalog readiness, Markdown,
 highlighting, startup warm-up wait and bundle work when those phases run.
 The docs document and its examples bundle are separate requests.
 Preview timings separate entry preparation and compiler waits. For content
