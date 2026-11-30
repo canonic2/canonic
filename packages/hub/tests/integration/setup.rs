@@ -684,6 +684,27 @@ fn setup_creates_a_missing_marker_in_the_reviewed_publication() {
     assert!(!root.path().join(".hub").exists());
 }
 
+#[test]
+fn setup_creates_the_grouped_marker_only_for_a_grouped_tree_with_sources() {
+    let root = TestProject::new();
+    fs::create_dir(root.path().join(".git")).unwrap();
+    let grouped = root.path().join(".config/hub");
+    fs::create_dir_all(&grouped).unwrap();
+    // OS metadata alone is no configuration: the root marker is the default.
+    fs::write(grouped.join(".DS_Store"), "").unwrap();
+    let marker = |root: &TestProject| {
+        let review = command(root, &["setup", "--agent", "codex", "--dry-run", "--json"])
+            .assert()
+            .success();
+        json(review.get_output())["data"]["creates"]["files"][0].clone()
+    };
+    assert_eq!(marker(&root), ".hub/config.yml");
+    // A grouped tree with sources and no marker is completed in place.
+    fs::create_dir(grouped.join("mcp")).unwrap();
+    fs::write(grouped.join("mcp/acme.yml"), SOURCE).unwrap();
+    assert_eq!(marker(&root), ".config/hub/config.yml");
+}
+
 /// A `PATH` holding only executables named `agents`, found without running them.
 #[cfg(unix)]
 fn installed(root: &TestProject, agents: &[&str]) -> PathBuf {
