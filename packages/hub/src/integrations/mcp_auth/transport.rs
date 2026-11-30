@@ -125,13 +125,15 @@ fn options() -> client::Options {
 
 /// A helper can inspect the retained listener while a live, named activation
 /// holds exclusion. This does not attach, adopt, start or renew anything.
+/// If the record is unreadable, the helper can still attach normally or
+/// attempt cold startup.
 pub(super) fn committed_port(
     home: &Home,
     until: Instant,
     workspace: bool,
     catalog: bool,
 ) -> Result<Option<u16>> {
-    let Some(record) = super::handover::read(home)? else {
+    let Ok(Some(record)) = super::handover::read(home) else {
         return Ok(None);
     };
     if record.phase != super::handover::Phase::Committed

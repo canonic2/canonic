@@ -794,6 +794,182 @@ mod tests {
     }
 
     #[test]
+    fn unusable_handover_records_skip_helper_inspection_and_move_aside_at_cold_start() {
+        let (directory, home, _book) = fixture();
+        let path = home.run().join("auth-handover.json");
+        let mut record = Transfer {
+            version: 1,
+            home: home.dir().canonicalize().unwrap(),
+            binding: binding(&home).unwrap(),
+            id: "attempt-0".into(),
+            source: random().unwrap(),
+            successor: Identity::new("0.39.1".into(), 2, vec![]).unwrap(),
+            candidate: std::env::current_exe().unwrap().canonicalize().unwrap(),
+            digest: "0".repeat(64),
+            authority_nonce: random().unwrap(),
+            transport: transport::Receipt {
+                identity: Identity::new("0.39.0".into(), 1, vec![transport::CAP.into()]).unwrap(),
+                nonce: random().unwrap(),
+            },
+            fingerprint: transport::fingerprint().into(),
+            phase: Phase::Failed,
+            expires: 0,
+        };
+        let manager_root = crate::integrations::mcp_auth::manager::root(&home, true).unwrap();
+        let _manager =
+            canonic_process_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO).unwrap();
+        let _writer = crate::integrations::mcp_auth::authority::Authority::acquire(&home).unwrap();
+        let foreign = Transfer {
+            home: directory.path().join("previous-home"),
+            ..record.clone()
+        };
+        let mut invalid = Transfer {
+            digest: "short".into(),
+            ..record.clone()
+        };
+        for (transfer, kind) in [(&invalid, "invalid"), (&foreign, "foreign")] {
+            private_state::write(&home, &path, transfer).unwrap();
+            let published = std::fs::read(&path).unwrap();
+            // Authority paths stay strict; the helper's inspection does not
+            // fail on what it cannot use.
+            assert!(super::super::read(&home).is_err());
+            let until = Instant::now() + Duration::from_secs(1);
+            assert_eq!(
+                transport::committed_port(&home, until, false, false).unwrap(),
+                None
+            );
+            super::super::admit_start(&home).unwrap();
+            assert!(!path.exists());
+            let prefix = format!("auth-handover.{kind}-");
+            let archived = std::fs::read_dir(home.run())
+                .unwrap()
+                .filter_map(std::result::Result::ok)
+                .find(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .unwrap();
+            assert_eq!(std::fs::read(archived.path()).unwrap(), published);
+        }
+        // A still-settling activation or a live standby keeps the record.
+        invalid.phase = Phase::Committed;
+        invalid.expires = super::super::super::record::now() + 60;
+        private_state::write(&home, &path, &invalid).unwrap();
+        let refusal = super::super::admit_start(&home).unwrap_err().to_string();
+        assert!(refusal.contains("move the file aside"), "{refusal}");
+        assert!(path.exists());
+        invalid.expires = 0;
+        private_state::write(&home, &path, &invalid).unwrap();
+        let standby_root = super::super::candidate_root(&home).unwrap();
+        standby_root.prepare().unwrap();
+        let standby =
+            canonic_process_kit::endpoint::Lease::acquire(&standby_root, Duration::ZERO).unwrap();
+        assert!(super::super::recover_foreign_start(&home).is_err());
+        assert!(path.exists());
+        drop(standby);
+        super::super::recover_foreign_start(&home).unwrap();
+        assert!(!path.exists());
+        // An unknown version is never moved; the refusal names the file.
+        record.version = 2;
+        private_state::write(&home, &path, &record).unwrap();
+        let refusal = super::super::admit_start(&home).unwrap_err().to_string();
+        assert!(refusal.contains(&path.display().to_string()), "{refusal}");
+        assert!(path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cold_start_classifies_raw_handover_bytes_like_the_strict_reader() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let (directory, home, _book) = fixture();
+        let path = home.run().join("auth-handover.json");
+        let publish = |bytes: &[u8], mode: u32| {
+            let _ = std::fs::remove_file(&path);
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(mode)
+                .open(&path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+                .unwrap();
+        };
+        let record = Transfer {
+            version: 1,
+            home: home.dir().canonicalize().unwrap(),
+            binding: binding(&home).unwrap(),
+            id: "attempt-0".into(),
+            source: random().unwrap(),
+            successor: Identity::new("0.39.1".into(), 2, vec![]).unwrap(),
+            candidate: std::env::current_exe().unwrap().canonicalize().unwrap(),
+            digest: "0".repeat(64),
+            authority_nonce: random().unwrap(),
+            transport: transport::Receipt {
+                identity: Identity::new("0.39.0".into(), 1, vec![transport::CAP.into()]).unwrap(),
+                nonce: random().unwrap(),
+            },
+            fingerprint: transport::fingerprint().into(),
+            phase: Phase::Failed,
+            expires: 0,
+        };
+        let manager_root = crate::integrations::mcp_auth::manager::root(&home, true).unwrap();
+        let _manager =
+            canonic_process_kit::endpoint::Lease::acquire(&manager_root, Duration::ZERO).unwrap();
+        let _writer = crate::integrations::mcp_auth::authority::Authority::acquire(&home).unwrap();
+
+        // A repeated key the derived reader rejects is invalid, even though a
+        // generic JSON value keeps the last copy and looks well formed.
+        let text = serde_json::to_string(&record).unwrap();
+        let digest = format!("\"digest\":\"{}\"", record.digest);
+        let duplicated = text.replacen(&digest, &format!("{digest},{digest}"), 1);
+        assert_ne!(duplicated, text);
+        publish(duplicated.as_bytes(), 0o600);
+        assert!(super::super::read(&home).is_err());
+        assert_eq!(
+            transport::committed_port(&home, Instant::now() + Duration::from_secs(1), false, false)
+                .unwrap(),
+            None
+        );
+        super::super::admit_start(&home).unwrap();
+        assert!(!path.exists());
+        let archived = std::fs::read_dir(home.run())
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("auth-handover.invalid-")
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read(archived.path()).unwrap(),
+            duplicated.as_bytes()
+        );
+
+        // A path naming another home proves the record foreign even when its
+        // binding is malformed, so a committed transfer must prove expiry.
+        let mut value = serde_json::to_value(Transfer {
+            home: directory.path().join("previous-home"),
+            phase: Phase::Committed,
+            ..record.clone()
+        })
+        .unwrap();
+        value["binding"] = serde_json::json!("malformed");
+        value.as_object_mut().unwrap().remove("expires");
+        let foreign = serde_json::to_vec(&value).unwrap();
+        publish(&foreign, 0o600);
+        let refusal = super::super::admit_start(&home).unwrap_err().to_string();
+        // With no deadline to wait for, the refusal must not say to wait.
+        assert!(refusal.contains("records no expiry"), "{refusal}");
+        assert!(!refusal.contains("retry after"), "{refusal}");
+        assert_eq!(std::fs::read(&path).unwrap(), foreign);
+
+        // A file that is not private refuses, names the file and stays put.
+        let shared = serde_json::to_vec(&record).unwrap();
+        publish(&shared, 0o644);
+        let refusal = format!("{:#}", super::super::admit_start(&home).unwrap_err());
+        assert!(refusal.contains(&path.display().to_string()), "{refusal}");
+        assert!(refusal.contains("not private"), "{refusal}");
+        assert_eq!(std::fs::read(&path).unwrap(), shared);
+    }
+
+    #[test]
     fn auth_candidate_retry_backoff_suppresses_fresh_ids_but_allows_changed_images_and_expiry() {
         let (_directory, home, mut book) = fixture();
         book.entries.last_mut().unwrap().phase = Phase::Preparing;
