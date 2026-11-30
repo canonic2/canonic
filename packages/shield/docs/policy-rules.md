@@ -795,8 +795,9 @@ Many tools take an option that only says where to work, such as
 `npm --prefix DIR`, `git -C DIR` or `make -C DIR`. A pack or your project's
 rules can declare such an option under `directory_options`, with the
 `directory-options-v1` capability. When no rule decides a command as written,
-Shield then matches it as the same command without the option, run from that
-folder. With this declaration and rule, `npm start`, `npm --prefix . start` and
+or only a fallback such as Baseline's catch-all for unclassified commands
+does, Shield then matches it as the same command without the option, run from
+that folder. With this declaration and rule, `npm start`, `npm --prefix . start` and
 `npm --prefix /path/to/project start` from any folder are all allowed, and
 `npm --prefix /somewhere/else start` is not:
 

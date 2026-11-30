@@ -1,5 +1,9 @@
 # Shield changelog
 
+## 0.65.2
+
+- Keep `cd DIR && …`, `git -C DIR`, `npm --prefix DIR`, `make -C DIR` and other declared directory options working with Baseline 0.21.3. Its catch-all refusal of unclassified commands no longer stops Shield from matching the command as run from that folder, from allowing `cd` into a checked folder, or from checking `node --check` and plain-text reads as file reads. Explicit rules still decide the command as written.
+
 ## 0.65.1
 
 - Recognize the final Baseline 0.21.3 release. Its checked `cat`, `head`, `tail` and `wc` readers keep project globs and `find -exec wc -l {} +` batches allowed, and trusted Docker contexts keep their container reads.

@@ -214,9 +214,11 @@ impl<T> DeadlineTransport<T> {
             .filter(|remaining| !remaining.is_zero())
             .ok_or(ureq::Error::Timeout(reason))?;
         if timeout.after.is_not_happening() || *timeout.after > remaining {
+            // Keep the per-read and per-write limits for the inner transport.
             Ok(NextTimeout {
                 after: time::Duration::Exact(remaining),
                 reason,
+                ..timeout
             })
         } else {
             Ok(timeout)

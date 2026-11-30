@@ -131,11 +131,12 @@ impl CandidateEvaluation {
         })
     }
 
-    pub(crate) fn trusted_exec_fallback(&self) -> bool {
-        self.evaluation.trusted_exec_fallback(|source| {
-            self.effective
-                .has_pack_artifact(source, &super::composition::UNCLASSIFIED_DENY_BASELINES)
-        })
+    /// Only the unmatched outcome decided this request: fallback Asks, or the
+    /// reviewed Baseline catch-all that refuses unclassified commands in its
+    /// place. Shield's own models (directory options, `cd`, checked reads)
+    /// may then decide the command; explicit rules keep deciding it.
+    pub(crate) fn unmatched_fallback(&self) -> bool {
+        unmatched_fallback(&self.evaluation, &self.effective)
     }
 
     pub(crate) fn yield_stock_find_launch_review(&mut self) {
@@ -445,8 +446,11 @@ impl Evaluator {
         let (evaluation, complete) =
             self.evaluate_diagnostic_input(&request, facts, resolved, checkpoint)?;
         if let Input::Argv { original_input, .. } = input
-            && let Some(normalized) =
-                directory_fallback(&request, &evaluation, self.directory_options())
+            && let Some(normalized) = directory_fallback(
+                &request,
+                unmatched_fallback(&evaluation, &self.effective),
+                self.directory_options(),
+            )
         {
             let matched_input = Input::Argv {
                 executable: normalized.executable.clone(),
@@ -766,8 +770,11 @@ impl Evaluator {
         let written =
             self.evaluate_written(request, checkpoint, known_cwd, origin, &context, None)?;
         if known_cwd
-            && let Some(normalized) =
-                directory_fallback(request, written.evaluation(), self.directory_options())
+            && let Some(normalized) = directory_fallback(
+                request,
+                written.unmatched_fallback(),
+                self.directory_options(),
+            )
         {
             context.cwd.clone_from(&normalized.cwd);
             let mut result =
@@ -851,14 +858,21 @@ impl Evaluator {
     }
 }
 
-/// A declared directory option can retry an unmatched or yielding Ask.
-/// An explicit decision for the submitted argv still takes precedence.
+fn unmatched_fallback(evaluation: &policy::Evaluation, effective: &Effective) -> bool {
+    evaluation.trusted_exec_fallback(|source| {
+        effective.has_pack_artifact(source, &super::composition::UNCLASSIFIED_DENY_BASELINES)
+    })
+}
+
+/// A declared directory option can retry a command that only the unmatched
+/// fallback decided. An explicit decision for the submitted argv still takes
+/// precedence.
 fn directory_fallback(
     request: &Request,
-    written: &policy::Evaluation,
+    unmatched: bool,
     options: &[DirectoryOption],
 ) -> Option<Request> {
-    if written.fallback_only_ask() {
+    if unmatched {
         directories::normalize(request, options)
     } else {
         None
@@ -935,7 +949,8 @@ impl<'a> Prepared<'a> {
     /// directory option decided.
     fn decide(&self, request: &Request) -> Result<(policy::Evaluation, Option<Request>), Error> {
         let written = policy::evaluate_selected(&self.packs, &self.custom, request)?;
-        if let Some(normalized) = directory_fallback(request, &written, &self.directory_options) {
+        let unmatched = unmatched_fallback(&written, &self.effective);
+        if let Some(normalized) = directory_fallback(request, unmatched, &self.directory_options) {
             let evaluation = policy::evaluate_selected(&self.packs, &self.custom, &normalized)?;
             return Ok((evaluation, Some(normalized)));
         }

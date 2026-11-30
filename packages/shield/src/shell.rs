@@ -1174,7 +1174,7 @@ impl Analysis<'_> {
         if loop_transfer && evaluation.unmatched_ask() {
             decision = Decision::Allow;
         }
-        if (same_directory || resolved_directory) && evaluation.fallback_only_ask() {
+        if (same_directory || resolved_directory) && evaluation.unmatched_fallback() {
             decision = Decision::Allow;
         }
         if needs_review || unknown_context {
@@ -1320,7 +1320,7 @@ impl Analysis<'_> {
             };
             return Ok((evaluation, Some(typed)));
         }
-        if state.cwd_unknown || !evaluation.fallback_only_ask() {
+        if state.cwd_unknown || !evaluation.unmatched_fallback() {
             return Ok((evaluation, None));
         }
         let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
@@ -1874,7 +1874,7 @@ impl Analysis<'_> {
                 None,
             )
         };
-        if trusted_exec && evaluation.trusted_exec_fallback() {
+        if trusted_exec && evaluation.unmatched_fallback() {
             evaluation.allow_checked_fallback(TRUSTED_DOCKER_EXEC, TRUSTED_DOCKER_EXEC);
         }
         budget::measure(

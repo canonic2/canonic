@@ -206,10 +206,6 @@ pub fn check_remapped(binary: &Path, mappings: &[(PathBuf, &str)]) -> Result<()>
 
 /// Native macOS or Windows build: compile, stage with notices, archive,
 /// extract and smoke-test. Returns the archive's SHA-256.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one ordered build, stage, archive and smoke-test sequence"
-)]
 fn native_package(
     target: &str,
     architecture: &str,
