@@ -13,9 +13,13 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # The packages share path dependencies, so each version moves across all of
+    # them in one pull request: one for minor and patch, one for majors.
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+      cargo-major:
+        update-types: [major]
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
@@ -29,6 +33,12 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+      npm-major:
+        update-types: [major]
+    # Type definitions follow the supported Node major (24), not the latest Node.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
     open-pull-requests-limit: 3
     commit-message:
       prefix: build
