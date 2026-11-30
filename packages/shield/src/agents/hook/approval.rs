@@ -26,7 +26,7 @@ pub(in crate::agents) const OFFER: &str = " The agent can ask you to allow it on
 
 /// The receipt fields in-session approval needs.
 pub(super) fn refusal(receipt: &Value) -> Value {
-    json!({"code":receipt["code"],"fixed_protection":receipt["fixed_protection"],
+    json!({"code":receipt["code"],"ask_fallback":receipt["ask_fallback"],"fixed_protection":receipt["fixed_protection"],
         "identity":receipt["identity"],"history":receipt["history"],"protected_path":receipt["protected_path"],
         "protected_group":receipt["protected_group"],"policy_change":receipt["policy_change"],"git_restoration":receipt["git_restoration"],"policy_unavailable":receipt["policy_unavailable"],"deny_rules":receipt["deny_rules"],"mcp_match":receipt["mcp_match"],"_mcp_binding":receipt["_mcp_binding"]})
 }
@@ -48,6 +48,14 @@ pub(super) fn in_session(
     authority: Option<&NativeAuthority>,
 ) -> Option<Reply> {
     let first = refusals.first()?;
+    // An agent held to policy on a host that prompts has nobody to answer the
+    // one-time approval form, so its refusals are never offered or recorded
+    // for one. That only refuses; no grant can follow from this request.
+    if adapter.approval(request.event) == crate::enforcement::protocol::NativeApproval::Prompt
+        && refusals.iter().any(|r| r["ask_fallback"] == "block")
+    {
+        return None;
+    }
     if !refusals.iter().all(approvable)
         || refusals.iter().any(|r| r["identity"] != first["identity"])
     {

@@ -62,6 +62,8 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             };
             format!("Access to `{path}` is restricted because {why}.")
         }
+        "sensitive-read" if receipt["ask_fallback"] == "block" => "These settings may contain credentials, and Asks are blocked for this agent instead of prompting.".into(),
+        "policy-file-unknown" if receipt["ask_fallback"] == "block" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and Asks are blocked for this agent instead of prompting.".into(),
         "sensitive-read" => "These settings may contain credentials. This host cannot request permission to read them here.".into(),
         "policy-file-unknown" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and this host cannot ask you here.".into(),
         "unsupported-operation" => "This tool or request form is not supported.".into(),
