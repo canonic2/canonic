@@ -385,8 +385,8 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
                         match arguments.get(position + 1) {
                             Some(value) if value.starts_with('-') => {}
                             value => {
-                                complete &= !late
-                                    && value.is_some_and(|value| !names_a_path(cwd, value));
+                                complete &=
+                                    !late && value.is_some_and(|value| !names_a_path(cwd, value));
                                 position += 1;
                             }
                         }

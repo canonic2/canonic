@@ -586,7 +586,8 @@ impl Analysis<'_> {
                 state.filesystem_mutation();
             }
             let assignment_decision = if assignments.is_some_and(|review| review.allowed) {
-                self.operations[assignment_operation].coverage = Coverage::CheckedCommandEnvironment;
+                self.operations[assignment_operation].coverage =
+                    Coverage::CheckedCommandEnvironment;
                 self.operations[assignment_operation].decision = Decision::Allow;
                 Decision::Allow
             } else {

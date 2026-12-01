@@ -131,12 +131,15 @@ fn command_environment_checks_do_not_use_filesystem_evidence_after_a_prefixed_co
         );
         let result = analyze(&source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
         assert_eq!(result["decision"], "ask", "{source}: {result}");
-        assert!(result["operations"].as_array().unwrap().iter().any(|op| {
-            op["request"]["executable"] == "acme"
-                && op["request"]["arguments"] == json!(["inspect"])
-                && op["evaluation"]["evaluation"]["requirement_checks"][0]["code"]
-                    == "evidence_unavailable"
-        }), "{source}: {result}");
+        assert!(
+            result["operations"].as_array().unwrap().iter().any(|op| {
+                op["request"]["executable"] == "acme"
+                    && op["request"]["arguments"] == json!(["inspect"])
+                    && op["evaluation"]["evaluation"]["requirement_checks"][0]["code"]
+                        == "evidence_unavailable"
+            }),
+            "{source}: {result}"
+        );
     }
 }
 

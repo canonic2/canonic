@@ -400,8 +400,10 @@ pub(crate) fn selected(
 /// that is missing, not a plain path or unresolvable, or a folder that other
 /// relative paths would not follow. Selector options are removed in place when
 /// `inside(cwd, value)` confirms each value, alongside `unchanged` options
-/// naming the cwd; mixed with a `follow` option or repeated, they leave the
-/// request as submitted.
+/// naming the cwd; repeated selectors leave the request as submitted. After
+/// leading `chain` switches, `selector` and `unchanged` options stay as written
+/// and resolve from the folder the switches chose. A mix with another `follow`
+/// option leaves the request as submitted.
 pub(crate) fn normalize(
     request: &Request,
     declarations: &[DirectoryOption],
@@ -416,7 +418,8 @@ pub(crate) fn normalize(
     }
     let arguments = &request.arguments;
     let mut kept = Vec::new();
-    let mut found: Vec<(&DirectoryOption, &str)> = Vec::new();
+    // Each option found, its value and the index of its first argument.
+    let mut found: Vec<(&DirectoryOption, &str, usize)> = Vec::new();
     let mut operand = false;
     let mut index = 0;
     while index < arguments.len() {
@@ -432,7 +435,7 @@ pub(crate) fn normalize(
                 .map(|(value, used)| (*declaration, value, used))
         });
         if let Some((declaration, value, used)) = matched {
-            found.push((declaration, value?));
+            found.push((declaration, value?, index));
             index += used;
             continue;
         }
@@ -440,19 +443,48 @@ pub(crate) fn normalize(
         kept.push(arguments[index].clone());
         index += 1;
     }
-    let (declaration, _) = *found.first()?;
+    let (declaration, ..) = *found.first()?;
+    let first_other = found.iter().position(|(other, ..)| *other != declaration);
+    // Apply a leading chain such as `git -C` before selectors and `unchanged`
+    // options. Interleaving the chain or adding another `follow` option leaves
+    // their combined effect unspecified, so keep the submitted request.
+    if declaration.repeat == Repeat::Chain
+        && let Some(first_other) = first_other
+    {
+        if found[first_other..]
+            .iter()
+            .any(|(other, ..)| *other == declaration || other.paths == Paths::Follow)
+        {
+            return None;
+        }
+        // Rescan only the words before the first other option. The rest stay
+        // exactly as this scan split them: rescanning them with the chain
+        // alone would read a later option's value, such as the `-C` in
+        // `--git-dir -C`, as another switch and move the cwd.
+        let split = found[first_other].2;
+        let leading = Request {
+            arguments: arguments[..split].to_vec(),
+            ..request.clone()
+        };
+        let mut chained = normalize(&leading, std::slice::from_ref(declaration), inside)?;
+        chained.arguments.extend_from_slice(&arguments[split..]);
+        return Some(chained);
+    }
     let start = lexical(&request.cwd);
     if !start.is_absolute() {
         return None;
     }
-    let cwd = if found.iter().any(|(other, _)| other.paths == Paths::Selector) {
+    let cwd = if found
+        .iter()
+        .any(|(other, ..)| other.paths == Paths::Selector)
+    {
         // Selectors keep the cwd, so every option used beside them must keep
         // it too. An `unchanged` option such as `git --work-tree` qualifies
         // only when it names the cwd itself: Git resolves pathspecs from a work
         // tree other than the cwd, so dropping `--work-tree=sub` would check
         // operands against the wrong folder.
         let mut seen = BTreeSet::new();
-        for (option, value) in &found {
+        for (option, value, _) in &found {
             let keeps_cwd = match option.paths {
                 Paths::Selector => {
                     literal_path(&start, value).is_some_and(|path| inside(&start, &path))
@@ -466,9 +498,7 @@ pub(crate) fn normalize(
         }
         request.cwd.clone()
     } else {
-        if found.iter().any(|(other, _)| *other != declaration)
-            || (found.len() > 1 && declaration.repeat == Repeat::Refuse)
-        {
+        if first_other.is_some() || (found.len() > 1 && declaration.repeat == Repeat::Refuse) {
             return None;
         }
         let values = if declaration.repeat == Repeat::Last {
@@ -477,7 +507,7 @@ pub(crate) fn normalize(
             &found
         };
         let mut folder = start.clone();
-        for (_, value) in values {
+        for (_, value, _) in values {
             folder = resolve(&folder, value, declaration)?;
         }
         if declaration.paths == Paths::Unchanged && folder != start {
@@ -546,6 +576,7 @@ mod tests {
         serde_json::from_value(json!([
             {"executable":{"one_of":["npm","/usr/bin/npm"]},"option":"--prefix","position":"anywhere","paths":"follow"},
             {"executable":"git","option":"-C","repeat":"chain","paths":"follow"},
+            {"executable":"git","option":"--prefix","paths":"follow"},
             {"executable":"cargo","option":"--manifest-path","position":"anywhere","value":"file","files":["Cargo.toml"],"paths":"unchanged"},
             {"executable":"make","option":"-C","repeat":"chain","paths":"follow"},
             {"executable":"terraform","option":"-chdir","forms":["equals"],"paths":"follow"},
@@ -665,11 +696,50 @@ mod tests {
             "git --git-dir=meta/acme/.git --work-tree=meta/acme status",
             "git --work-tree=meta/acme --git-dir=meta/acme/.git status",
             "git --work-tree=meta/acme status",
-            // Repeated, mixed with a folder option, or missing a value.
+            // Repeated, before a folder switch, or missing a value.
             "git --git-dir=.git --git-dir=meta/.git status",
-            "git -C meta --git-dir=.git status",
             "git --git-dir=.git -C meta status",
             "git --git-dir",
+        ] {
+            assert_eq!(normalized(command, "/srv/acme"), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_leading_chained_folder_switch_keeps_later_options_as_written() {
+        // Git applies -C before reading the options after it, so they resolve
+        // from the new folder and stay for the rules there to decide.
+        for (command, plain, cwd) in [
+            (
+                "git -C scripts --git-dir=../.git --work-tree=.. log",
+                "git --git-dir=../.git --work-tree=.. log",
+                "/srv/acme/scripts",
+            ),
+            (
+                "git -C meta -C acme --git-dir=.git status",
+                "git --git-dir=.git status",
+                "/srv/acme/meta/acme",
+            ),
+            // A later option's value that looks like the switch stays that
+            // option's value: Git reads `-C` here as the folder `--git-dir` names.
+            (
+                "git -C meta --git-dir -C status",
+                "git --git-dir -C status",
+                "/srv/acme/meta",
+            ),
+        ] {
+            assert_eq!(
+                normalized(command, "/srv/acme"),
+                pair(plain, cwd),
+                "{command}"
+            );
+        }
+        // A switch after another declared option, or mixed with another
+        // folder-setting option.
+        for command in [
+            "git --work-tree=. -C meta status",
+            "git -C meta --git-dir=.git -C acme status",
+            "git -C meta --prefix=sub status",
         ] {
             assert_eq!(normalized(command, "/srv/acme"), None, "{command}");
         }

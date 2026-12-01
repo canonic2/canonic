@@ -460,9 +460,10 @@ pub(crate) enum DockerRuntime {
 impl Evaluation {
     pub(crate) fn allows_command_environment(&self) -> bool {
         self.decision == Decision::Allow
-            && self.matches.iter().any(|matched| {
-                matched.applied && matched.covers_command_environment
-            })
+            && self
+                .matches
+                .iter()
+                .any(|matched| matched.applied && matched.covers_command_environment)
     }
 
     pub(crate) fn allows_trusted_execution(&self) -> bool {

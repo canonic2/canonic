@@ -877,9 +877,15 @@ the command without the option in the same folder when each value is an
 existing folder inside the working folder, following links, and outside
 `.shield`. The folders Git reads repository data from through a `commondir`
 file or `objects/info/alternates` must pass the same check. A link, Git file,
-`commondir` or alternate pointing elsewhere, a missing folder, a repeated
-selector, or a selector combined with a `follow` option such as `git -C`
-leaves the command as written. A selector names one folder: it keeps
+`commondir` or alternate pointing elsewhere, a missing folder or a repeated
+selector leaves the command as written. When a declared `repeat: chain` option
+such as `git -C` comes first, Shield moves to the folder the chain selects and
+keeps any following selectors and `unchanged` options as written. Git reads
+those options from the new folder, so Shield evaluates
+`git -C scripts --git-dir=../.git log` as `git --git-dir=../.git log` in
+`scripts`. Shield evaluates the command as written if a selector or `unchanged`
+option appears before or between chain options, or if the chain is mixed with
+a different declared `follow` option. A selector names one folder and keeps
 `value: directory` and `repeat: refuse`. Selectors combine with `unchanged`
 options that name the working folder itself. Declare `git --work-tree` as
 `unchanged`, because Git resolves paths from a work tree other than the

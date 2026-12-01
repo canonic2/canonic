@@ -64,7 +64,12 @@ fn policy_propose_checks_command_environment_in_both_shell_forms() {
     duplicate["command_checks"]
         .as_array_mut()
         .unwrap()
-        .retain(|check| !check["input"]["source"].as_str().unwrap().ends_with("acme verify"));
+        .retain(|check| {
+            !check["input"]["source"]
+                .as_str()
+                .unwrap()
+                .ends_with("acme verify")
+        });
     let refused = invoke(&context, &connection, "policy_propose", duplicate);
     assert!(refused["error"].is_object(), "{refused}");
 

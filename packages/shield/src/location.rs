@@ -80,7 +80,11 @@ pub(crate) fn folder_within(base: &Path, path: &Path, project: &Path) -> bool {
                 let Some(common) = link_lines(&folder.join("commondir")) else {
                     return false;
                 };
-                pending.extend(common.iter().map(|line| RepositoryFolder::Git(folder.join(line))));
+                pending.extend(
+                    common
+                        .iter()
+                        .map(|line| RepositoryFolder::Git(folder.join(line))),
+                );
             }
             RepositoryFolder::Objects(objects) => {
                 let Some(alternates) = link_lines(&objects.join("info/alternates")) else {

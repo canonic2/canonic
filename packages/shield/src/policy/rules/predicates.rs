@@ -182,7 +182,7 @@ fn predicate_codes(
         },
         "argument_paths" => codes.extend(argument_paths(predicate, facts, patterns)?),
         command_environment::KEY => {
-            codes.extend(command_environment::check(predicate, facts, patterns)?)
+            codes.extend(command_environment::check(predicate, facts, patterns)?);
         }
         "docker_isolated_bind" => {
             codes.extend(docker_isolated_bind(predicate, facts, patterns)?);

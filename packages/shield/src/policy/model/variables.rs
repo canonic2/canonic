@@ -867,6 +867,10 @@ impl Test {
 
 /// Source features a substitution used, for the capability inventory.
 #[derive(Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent capability flags that are OR-ed across substitutions"
+)]
 pub(crate) struct Usage {
     /// A `split` component projection (`variable-parts-v1`).
     pub(crate) parts: bool,

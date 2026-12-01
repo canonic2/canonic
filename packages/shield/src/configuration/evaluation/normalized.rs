@@ -56,14 +56,21 @@ impl Evaluation {
             return None;
         };
         let mut requests = report.operations.iter().filter_map(|operation| {
-            if operation.evaluation()?.evaluation().allows_command_environment() {
+            if operation
+                .evaluation()?
+                .evaluation()
+                .allows_command_environment()
+            {
                 operation.request()
             } else {
                 None
             }
         });
         let request = requests.next()?;
-        requests.next().is_none().then_some(request.arguments.as_slice())
+        requests
+            .next()
+            .is_none()
+            .then_some(request.arguments.as_slice())
     }
 
     pub(crate) fn sensitive_sources(&self) -> Vec<&str> {

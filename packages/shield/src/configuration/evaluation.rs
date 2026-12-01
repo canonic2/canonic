@@ -697,10 +697,6 @@ impl Evaluator {
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shell observations keep written assignments separate from reported environment"
-    )]
     pub(crate) fn evaluate_shell_argv(
         &self,
         request: &Request,

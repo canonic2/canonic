@@ -1,5 +1,9 @@
 # Shield changelog
 
+## 0.66.1
+
+- Keep `git -C DIR --git-dir=… --work-tree=… log` working when a pack declares `--git-dir` and `--work-tree`. Shield applies leading `git -C` folder switches and keeps the options after them as written, so the Git pack's repository-path rules decide the command in `DIR`. A `--git-dir` or `--work-tree` before `-C` still keeps the command as written.
+
 ## 0.66.0
 
 - Let packs declare `git --git-dir` as a selector directory option (`paths: selector`), used together with `git --work-tree` declared as `paths: unchanged`. Shield matches `git --git-dir=meta/acme/.git --work-tree=. archive HEAD` as `git archive HEAD` in the same folder when the Git folder is an existing folder inside it, outside `.shield`, and the work tree is that folder. A link, Git file, `commondir` or `objects/info/alternates` entry pointing elsewhere, a missing folder, another work tree or a mix with `git -C` keeps the command as written.

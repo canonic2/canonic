@@ -283,11 +283,7 @@ fn typed_field_literals_keep_objects_that_look_like_variables() {
     // an array holding `{var: …}` is matched as written, never joined, and
     // needs no `variable-exact-parts-v1`.
     let literal = json!(["acme", {"var":"repository"}]);
-    let base = [
-        "structured-rules-v1",
-        "argument-rules-v1",
-        "variables-v1",
-    ];
+    let base = ["structured-rules-v1", "argument-rules-v1", "variables-v1"];
     let negated = [&base[..], &["field-negation-v1", "negated-selectors-v1"]].concat();
     for (predicate, capabilities) in [
         (json!({"exact":literal}), &base[..]),
