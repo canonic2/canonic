@@ -137,6 +137,7 @@ fn durable_closure_wins_over_waiting_target_and_ad_hoc_admission() {
     let pause = Arc::new(std::sync::Barrier::new(3));
     *lock(&f.engine.runtime_admission_pause).unwrap() = Some(Arc::clone(&pause));
     let input = crate::workspaces::model::AdHoc {
+        codex_hook_review: false,
         secret_profile: None,
         compose: None,
         workspace: "acme".into(),
@@ -898,6 +899,7 @@ fn retirement_wins_over_waiting_target_and_ad_hoc_admission() {
         *lock(&f.engine.runtime_admission_pause).expect("runtime fixture invariant") =
             Some(Arc::clone(&pause));
         let input = crate::workspaces::model::AdHoc {
+            codex_hook_review: false,
             secret_profile: None,
             compose: None,
             workspace: "acme".into(),

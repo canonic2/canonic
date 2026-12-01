@@ -4,7 +4,7 @@
 pub(crate) mod api;
 pub(crate) mod capabilities;
 pub(crate) mod claude;
-mod codex;
+pub(crate) mod codex;
 mod generic;
 pub(crate) mod messages;
 pub(crate) mod model;

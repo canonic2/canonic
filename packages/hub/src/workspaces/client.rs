@@ -150,6 +150,8 @@ fn admit_shell(
     inherit_all: bool,
     secret_profile: Option<&str>,
     request_id: Option<&str>,
+    codex_hook_review: bool,
+    cancelled: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<(
     String,
     std::os::unix::net::UnixStream,
@@ -182,10 +184,11 @@ fn admit_shell(
             .entry("TERM".into())
             .or_insert_with(|| "xterm-256color".into());
     }
-    let (admitted, owner) = super::manager::transport::begin_execution(
+    let admitted = super::manager::transport::begin_execution_cancellable(
         root,
         Action::AdHoc {
             input: model::AdHoc {
+                codex_hook_review,
                 compose: None,
                 workspace: workspace.into(),
                 request_id: request_id.clone(),
@@ -199,7 +202,16 @@ fn admit_shell(
                 config: config.map(Path::to_path_buf),
             },
         },
-    )?;
+        None,
+        cancelled,
+    );
+    if cancelled.is_some_and(|check| check()) {
+        return Err(Error::new(
+            "request_cancelled",
+            "terminal request was cancelled",
+        ));
+    }
+    let (admitted, owner) = admitted?;
     drop(owner_admit);
     let socket = admitted["terminal_socket"]
         .as_str()
@@ -262,6 +274,8 @@ pub(crate) fn attached(
                     pipe,
                     inherit_all,
                     secret_profile,
+                    None,
+                    false,
                     None,
                 )
             });

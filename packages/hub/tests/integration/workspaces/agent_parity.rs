@@ -97,12 +97,16 @@ impl Project {
     }
 
     fn create(&self, name: &str, expected_setup: &str) -> PathBuf {
+        self.create_from(name, expected_setup, json!({"from":"HEAD"}))
+    }
+
+    fn create_from(&self, name: &str, expected_setup: &str, mut selection: Value) -> PathBuf {
         let mut client = self.mcp(&self.manager.project);
         let path = self.manager.project.with_file_name(name);
-        let created = client.call(
-            "workspace_create",
-            json!({"name":name,"path":path,"from":"HEAD","no_fetch":true}),
-        );
+        selection["name"] = json!(name);
+        selection["path"] = json!(path);
+        selection["no_fetch"] = json!(true);
+        let created = client.call("workspace_create", selection);
         assert_eq!(created["ok"], true, "{created}");
         let created = git::settled(&self.manager, created);
         let workspace = &created["data"]["workspace"];

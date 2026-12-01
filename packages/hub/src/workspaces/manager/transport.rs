@@ -1661,6 +1661,15 @@ pub(crate) fn begin_execution_with(
     action: Action,
     image: Option<crate::workspaces::ManagerImage<'_>>,
 ) -> Result<(Value, UnixStream)> {
+    begin_execution_cancellable(root, action, image, None)
+}
+
+pub(crate) fn begin_execution_cancellable(
+    root: &Path,
+    action: Action,
+    image: Option<crate::workspaces::ManagerImage<'_>>,
+    cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<(Value, UnixStream)> {
     if !matches!(
         action,
         Action::RunTargets { detach: false, .. } | Action::AdHoc { .. }
@@ -1676,7 +1685,9 @@ pub(crate) fn begin_execution_with(
     let admission = upgrade::SelectionMode::for_action(&action, image);
     let request_id = request_identity(&action).map(str::to_owned);
     let mut envelope = envelope(request_id.clone(), Payload::Action(action), vec![])?;
-    let deliver = |request: &Request| client::open(&runtime, request, &options(PROVIDER_ADMISSION));
+    let deliver = |request: &Request| {
+        client::open_cancellable(&runtime, request, &options(PROVIDER_ADMISSION), cancelled)
+    };
     let (manager, opened) = if matches!(admission, upgrade::SelectionMode::ProcessRun(_)) {
         RunSelection {
             root: &root,

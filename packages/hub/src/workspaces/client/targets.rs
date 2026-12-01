@@ -243,6 +243,7 @@ pub(in crate::workspaces) fn ad_hoc_action(
     let execution = request_id.map_or_else(model::id, |id| Ok(id.to_owned()))?;
     let action = Action::AdHoc {
         input: model::AdHoc {
+            codex_hook_review: false,
             secret_profile: None,
             compose: compose.cloned(),
             workspace: workspace.into(),

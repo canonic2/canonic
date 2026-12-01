@@ -253,8 +253,8 @@ impl Sessions {
     pub(crate) fn start(
         &self,
         launch: &Launch<'_>,
-        ready: impl FnOnce() -> Result<Vec<String>>,
-        cancelled: impl Fn() -> bool,
+        ready: impl FnOnce(&str) -> Result<(String, Vec<String>, bool)>,
+        cancelled: impl Fn() -> bool + Sync,
     ) -> Result<Value> {
         let Launch {
             root,
@@ -287,15 +287,21 @@ impl Sessions {
         let Some(reservation) = self.reserve(key, &digest)? else {
             return Ok(result());
         };
-        if cancelled() {
-            return Err(Error::new(
-                "request_cancelled",
-                "terminal request was cancelled",
-            ));
-        }
-        let added = ready()?;
+        let check_cancelled = || {
+            if cancelled() {
+                Err(Error::new(
+                    "request_cancelled",
+                    "terminal request was cancelled",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancelled()?;
+        let (program, added, codex_hook_review) = ready(&argv[0])?;
+        check_cancelled()?;
         let mut argv = argv.to_vec();
-        argv[0] = installed_program(&argv[0])?;
+        argv[0] = program;
         argv.splice(1..1, added);
         let output_scope =
             crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
@@ -313,13 +319,10 @@ impl Sessions {
             false,
             None,
             Some(&id),
+            codex_hook_review,
+            codex_hook_review.then_some(&cancelled),
         )?;
-        if cancelled() {
-            return Err(Error::new(
-                "request_cancelled",
-                "terminal request was cancelled",
-            ));
-        }
+        check_cancelled()?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let terminal = Arc::new(Terminal {
             state: Mutex::default(),
@@ -526,7 +529,7 @@ fn starting() -> Error {
     )
 }
 
-fn installed_program(name: &str) -> Result<String> {
+pub(crate) fn installed_program(name: &str) -> Result<String> {
     use crate::execution::process::plan::executable_receipt;
 
     let path = std::env::var_os("PATH").unwrap_or_default();

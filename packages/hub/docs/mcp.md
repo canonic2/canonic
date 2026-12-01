@@ -98,7 +98,10 @@ the attach command it returns. Terminal capture stays paused after the user
 detaches until they resume it locally. If Hub returns
 `outcome: "requires_terminal"`, use its launch command and prompt. If it
 refuses with `workspace_not_ready`, run the `setup` in its `next`, then
-retry.
+retry. If Codex launch returns `agent_hook_review_required`, the command in
+`next` opens an attended Codex terminal with the workspace environment.
+Review the hooks there when review is required. If Codex cannot provide an
+inventory, use the attended terminal or check the installation.
 `agent_message` can send a follow-up prompt to a Claude Code terminal the
 session started while it waits for input. Agents report back with
 `agent_report`; subscribe to `hub://agents/reports` to be notified.

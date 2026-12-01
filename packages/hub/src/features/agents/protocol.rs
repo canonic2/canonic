@@ -1,4 +1,4 @@
-//! Bounded newline JSON transport. It owns only its proxy, never the agent host.
+//! Bounded newline JSON transport for child processes and host proxies.
 
 use super::model::{HostInfo, Observation};
 use crate::workspaces::{Error, Result};
@@ -8,10 +8,19 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{Receiver, sync_channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+const PROBE_POLL_MS: u16 = 50;
 
 #[cfg_attr(
     not(unix),
@@ -142,6 +151,7 @@ pub(crate) struct Proxy {
     output: Option<Receiver<Result<Value>>>,
     reader: Option<JoinHandle<()>>,
     sequence: u64,
+    probe_stopped: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(unix)]
@@ -155,9 +165,26 @@ impl Proxy {
                 "select an existing current-user Codex control socket",
             ));
         }
-        let mut child = Command::new("codex")
-            .args(["app-server", "proxy", "--sock"])
-            .arg(socket)
+        let mut command = Command::new("codex");
+        command.args(["app-server", "proxy", "--sock"]).arg(socket);
+        Self::spawn(&mut command)
+    }
+
+    pub(super) fn spawn(command: &mut Command) -> Result<Self> {
+        Self::spawn_child(command, false)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn spawn_probe(command: &mut Command) -> Result<Self> {
+        use std::os::unix::process::CommandExt;
+
+        // The CLI launcher can delegate to a native process that inherits the
+        // reply pipe. Give the probe its own group so dropping it ends both.
+        Self::spawn_child(command.process_group(0), true)
+    }
+
+    fn spawn_child(command: &mut Command, probe: bool) -> Result<Self> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -165,7 +192,7 @@ impl Proxy {
             .map_err(|_| {
                 Error::new(
                     "agent_unavailable",
-                    "cannot start the Codex control-socket proxy; check the installed CLI",
+                    "cannot start the Codex app-server process; check the installed CLI",
                 )
             })?;
         let input = child.stdin.take();
@@ -176,8 +203,7 @@ impl Proxy {
             )
             .is_err()
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_child(&mut child, probe);
             return Err(Error::new(
                 "agent_unavailable",
                 "cannot configure bounded proxy input",
@@ -185,41 +211,16 @@ impl Proxy {
         }
         let stdout = child.stdout.take().expect("piped protocol output");
         let (sender, receiver) = sync_channel(32);
+        let probe_stopped = probe.then(|| Arc::new(AtomicBool::new(false)));
+        #[cfg(target_os = "macos")]
+        let stopped = probe_stopped.clone();
         let reader = std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut bytes = Vec::new();
-                match reader
-                    .by_ref()
-                    .take(1024 * 1024 + 1)
-                    .read_until(b'\n', &mut bytes)
-                {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let value = if bytes.len() > 1024 * 1024 {
-                            Err(Error::new("agent_unavailable", "host frame exceeds 1 MiB"))
-                        } else {
-                            serde_json::from_slice(&bytes).map_err(|_| {
-                                Error::new(
-                                    "agent_unavailable",
-                                    "host returned invalid protocol JSON",
-                                )
-                            })
-                        };
-                        let failed = value.is_err();
-                        if sender.send(value).is_err() || failed {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = sender.send(Err(Error::new(
-                            "agent_unavailable",
-                            "host protocol output closed",
-                        )));
-                        break;
-                    }
-                }
+            #[cfg(target_os = "macos")]
+            if let Some(stopped) = stopped {
+                read_frames(ProbeOutput { stdout, stopped }, &sender);
+                return;
             }
+            read_frames(stdout, &sender);
         });
         Ok(Self {
             child,
@@ -227,20 +228,43 @@ impl Proxy {
             output: Some(receiver),
             reader: Some(reader),
             sequence: 0,
+            probe_stopped,
         })
     }
 
     pub(crate) fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        self.notify_until(method, params, Instant::now() + RPC_TIMEOUT, None)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn notify_probe(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.notify_until(method, params, deadline, Some(cancelled))
+    }
+
+    fn notify_until(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<()> {
         let mut frame = json!({"method":method});
         frame["params"] = params;
-        self.write(&frame)
+        self.write_until(&frame, deadline, cancelled)
     }
 
-    fn write(&mut self, value: &Value) -> Result<()> {
-        self.write_until(value, Instant::now() + Duration::from_secs(10))
-    }
-
-    fn write_until(&mut self, value: &Value, deadline: Instant) -> Result<()> {
+    fn write_until(
+        &mut self,
+        value: &Value,
+        deadline: Instant,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<()> {
         let mut bytes = serde_json::to_vec(value)?;
         if bytes.len() > 1024 * 1024 {
             return Err(Error::new("invocation", "host request exceeds 1 MiB"));
@@ -252,6 +276,7 @@ impl Proxy {
         bytes.push(b'\n');
         let mut written = 0;
         while written < bytes.len() {
+            check_cancelled(cancelled)?;
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| {
@@ -274,11 +299,13 @@ impl Proxy {
                         input.as_fd(),
                         nix::poll::PollFlags::POLLOUT,
                     )];
-                    nix::poll::poll(
-                        &mut fds,
-                        u16::try_from(remaining.as_millis().min(100)).unwrap_or(100),
-                    )
-                    .map_err(|_| {
+                    let poll_ms = if cancelled.is_some() {
+                        PROBE_POLL_MS
+                    } else {
+                        100
+                    };
+                    let wait = u16::try_from(remaining.as_millis()).unwrap_or(poll_ms);
+                    nix::poll::poll(&mut fds, wait.min(poll_ms)).map_err(|_| {
                         Error::new("agent_outcome_unknown", "host input readiness failed")
                     })?;
                 }
@@ -290,18 +317,44 @@ impl Proxy {
     }
 
     pub(crate) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_until(method, params, Instant::now() + RPC_TIMEOUT, None)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn call_probe(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        self.call_until(method, params, deadline, Some(cancelled))
+    }
+
+    fn call_until(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Value> {
         self.sequence += 1;
         let id = self.sequence;
         let mut frame = json!({"id":id,"method":method});
         frame["params"] = params;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        self.write_until(&frame, deadline).map_err(|_| {
-            Error::new(
-                "agent_outcome_unknown",
-                "host connection failed during request transmission",
-            )
-        })?;
+        self.write_until(&frame, deadline, cancelled)
+            .map_err(|error| {
+                if error.code == "request_cancelled" {
+                    error
+                } else {
+                    Error::new(
+                        "agent_outcome_unknown",
+                        "host connection failed during request transmission",
+                    )
+                }
+            })?;
         loop {
+            check_cancelled(cancelled)?;
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| {
@@ -310,17 +363,26 @@ impl Proxy {
                         "host reply deadline elapsed; inspect the operation before retrying",
                     )
                 })?;
-            let value = self
+            let wait = if cancelled.is_some() {
+                remaining.min(Duration::from_millis(u64::from(PROBE_POLL_MS)))
+            } else {
+                remaining
+            };
+            let value = match self
                 .output
                 .as_ref()
                 .expect("connected proxy")
-                .recv_timeout(remaining)
-                .map_err(|_| {
-                    Error::new(
+                .recv_timeout(wait)
+            {
+                Ok(value) => value?,
+                Err(RecvTimeoutError::Timeout) if cancelled.is_some() => continue,
+                Err(_) => {
+                    return Err(Error::new(
                         "agent_outcome_unknown",
                         "host reply was lost; inspect the operation before retrying",
-                    )
-                })??;
+                    ));
+                }
+            };
             if value["method"].is_string() {
                 // A notification is skipped; a host request needs its own UI.
                 if value.get("id").is_some() {
@@ -367,12 +429,112 @@ impl Proxy {
 }
 
 #[cfg(unix)]
+fn check_cancelled(cancelled: Option<&dyn Fn() -> bool>) -> Result<()> {
+    if cancelled.is_some_and(|cancelled| cancelled()) {
+        return Err(Error::new(
+            "request_cancelled",
+            "Codex hook inventory was cancelled",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_frames(output: impl Read, sender: &SyncSender<Result<Value>>) {
+    let mut reader = BufReader::new(output);
+    loop {
+        let mut bytes = Vec::new();
+        match reader
+            .by_ref()
+            .take(1024 * 1024 + 1)
+            .read_until(b'\n', &mut bytes)
+        {
+            Ok(0) => break,
+            Ok(_) => {
+                let value = if bytes.len() > 1024 * 1024 {
+                    Err(Error::new("agent_unavailable", "host frame exceeds 1 MiB"))
+                } else {
+                    serde_json::from_slice(&bytes).map_err(|_| {
+                        Error::new("agent_unavailable", "host returned invalid protocol JSON")
+                    })
+                };
+                let failed = value.is_err();
+                if sender.send(value).is_err() || failed {
+                    break;
+                }
+            }
+            Err(_) => {
+                let _ = sender.send(Err(Error::new(
+                    "agent_unavailable",
+                    "host protocol output closed",
+                )));
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct ProbeOutput {
+    stdout: std::process::ChildStdout,
+    stopped: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "macos")]
+impl Read for ProbeOutput {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use nix::{
+            errno::Errno,
+            poll::{PollFd, PollFlags, poll},
+        };
+        use std::os::fd::AsFd;
+
+        // Close the reader even if a child moved out of the group and kept
+        // a copy of its stdout. The reader alone owns this end of the pipe.
+        while !self.stopped.load(Ordering::Relaxed) {
+            let mut fds = [PollFd::new(self.stdout.as_fd(), PollFlags::POLLIN)];
+            match poll(&mut fds, PROBE_POLL_MS) {
+                Ok(0) | Err(Errno::EINTR) => {}
+                Ok(_) => return self.stdout.read(buffer),
+                Err(error) => return Err(std::io::Error::from_raw_os_error(error as i32)),
+            }
+        }
+        Ok(0)
+    }
+}
+
+#[cfg(unix)]
+fn stop_child(child: &mut Child, probe: bool) {
+    #[cfg(target_os = "macos")]
+    let group_stopped = probe
+        && i32::try_from(child.id()).is_ok_and(|pid| {
+            // Signal the new process group before reaping its leader's PID.
+            nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            )
+            .is_ok()
+        });
+    #[cfg(not(target_os = "macos"))]
+    let group_stopped = {
+        let _ = probe;
+        false
+    };
+    if !group_stopped {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.input.take();
         self.output.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(stopped) = &self.probe_stopped {
+            stopped.store(true, Ordering::Relaxed);
+        }
+        stop_child(&mut self.child, self.probe_stopped.is_some());
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -400,6 +562,7 @@ pub(crate) fn test_proxy(replies: Vec<Result<Value>>) -> Proxy {
         output: Some(receiver),
         reader: None,
         sequence: 0,
+        probe_stopped: None,
     }
 }
 
@@ -407,6 +570,61 @@ pub(crate) fn test_proxy(replies: Vec<Result<Value>>) -> Proxy {
 #[cfg(unix)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cancelled_probe_stops_a_launcher_and_its_stdout_holding_child() {
+        use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+
+        let temp = tempfile::tempdir().unwrap();
+        let waiting = temp.path().join("waiting");
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"read -r first; /bin/sleep 30 & printf '{"id":1,"result":%s}\n' "$!"; read -r second; /usr/bin/touch "$1"; wait"#,
+                "probe-fixture",
+            ])
+            .arg(&waiting);
+        let mut probe = Proxy::spawn_probe(&mut command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = probe
+            .call_probe("initialize", json!({}), deadline, &|| false)
+            .unwrap();
+        let pid = Pid::from_raw(i32::try_from(pid.as_i64().unwrap()).unwrap());
+        assert_eq!(
+            probe
+                .notify_probe("initialized", json!({}), deadline, &|| true)
+                .unwrap_err()
+                .code,
+            "request_cancelled"
+        );
+        assert_eq!(
+            probe
+                .notify_probe("initialized", json!({}), Instant::now(), &|| false,)
+                .unwrap_err()
+                .code,
+            "agent_outcome_unknown"
+        );
+        assert_eq!(
+            probe
+                .call_probe("hooks/list", json!({}), deadline, &|| waiting.exists())
+                .unwrap_err()
+                .code,
+            "request_cancelled"
+        );
+        drop(probe);
+        assert!(
+            Instant::now() < deadline,
+            "probe did not stop before its deadline"
+        );
+
+        let reaped = Instant::now() + Duration::from_secs(5);
+        while kill(pid, None) != Err(Errno::ESRCH) {
+            assert!(Instant::now() < reaped, "probe descendant was not reaped");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     fn request_error(replies: Vec<Result<Value>>) -> Error {
         test_proxy(replies)

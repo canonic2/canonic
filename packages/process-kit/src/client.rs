@@ -404,6 +404,21 @@ pub fn call(root: &Root, request: &Request, options: &Options) -> Result<Reply> 
 /// Returns connection, capability, capacity and transport errors, `OutcomeUnknown`
 /// on an ambiguous handshake, or `HandoffRefused` with the manager's error reply.
 pub fn open(root: &Root, request: &Request, options: &Options) -> Result<(Reply, Stream)> {
+    open_cancellable(root, request, options, None)
+}
+
+/// Open a handoff, closing the underlying connection if the caller cancels.
+/// The manager observes the closure while it is preparing the handoff.
+///
+/// # Errors
+/// Returns the same errors as [`open`]. Cancellation after transmission may
+/// produce `OutcomeUnknown`.
+pub fn open_cancellable(
+    root: &Root,
+    request: &Request,
+    options: &Options,
+    cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<(Reply, Stream)> {
     let mut request = request.clone();
     if !request
         .requires
@@ -416,15 +431,33 @@ pub fn open(root: &Root, request: &Request, options: &Options) -> Result<(Reply,
     }
     let id = request.request_id.clone();
     let mut stream = endpoint::connect_for_exchange(root, false, options.io)?;
-    let reply = exchange(
-        &mut stream,
-        &crate::protocol::ConnectionRequest {
-            connection: request,
-        },
-        &id,
-        options,
-        None,
-    )?;
+    let request = crate::protocol::ConnectionRequest {
+        connection: request,
+    };
+    let reply = if let Some(cancelled) = cancelled {
+        let owner = Abandon(stream.try_clone()?);
+        std::thread::scope(|scope| {
+            let (done, pending) = std::sync::mpsc::channel::<()>();
+            std::thread::Builder::new().spawn_scoped(scope, move || {
+                loop {
+                    if cancelled() {
+                        owner.abandon();
+                        return;
+                    }
+                    if pending.recv_timeout(Duration::from_millis(25))
+                        != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        return;
+                    }
+                }
+            })?;
+            let result = exchange(&mut stream, &request, &id, options, None);
+            drop(done);
+            result
+        })?
+    } else {
+        exchange(&mut stream, &request, &id, options, None)?
+    };
     if reply.code.is_some() || reply.accepted.is_some() {
         return Err(Error::HandoffRefused(Box::new(reply)));
     }
