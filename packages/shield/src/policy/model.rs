@@ -301,6 +301,9 @@ impl PackDocument {
         if features.selectors.prefixes {
             extra.insert("variable-prefixes-v1".to_owned());
         }
+        if features.selectors.exact_parts {
+            extra.insert("variable-exact-parts-v1".to_owned());
+        }
         if features.selectors.list_branches {
             extra.insert("variable-list-branches-v1".to_owned());
         }

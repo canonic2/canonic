@@ -37,6 +37,98 @@ fn hidden(path: &Path) -> bool {
     )
 }
 
+/// Whether `path` is an existing folder inside `base` after following links,
+/// and outside Shield's own files in `project`, together with every folder it
+/// reads repository data from. A selector directory option, such as
+/// `git --git-dir`, names such a folder, so a link, a Git file, a `commondir`
+/// or an `objects/info/alternates` entry pointing elsewhere does not pass.
+pub(crate) fn folder_within(base: &Path, path: &Path, project: &Path) -> bool {
+    /// Folders one check follows, bounding `commondir` and alternates chains.
+    const MAX_FOLDERS: usize = 16;
+    let Ok(base) = base.canonicalize() else {
+        return false;
+    };
+    let project = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    let inside = |folder: &Path| {
+        folder.canonicalize().is_ok_and(|resolved| {
+            resolved.is_dir()
+                && resolved.starts_with(&base)
+                && !crate::layout::in_shield_files(&project, &resolved)
+        })
+    };
+    // Git reads objects and refs through these links as well as through the
+    // named folder, so checking the folder alone would let `--git-dir` select
+    // repository data outside the working folder.
+    let mut pending = vec![RepositoryFolder::Git(path.to_path_buf())];
+    let mut followed = 0;
+    while let Some(folder) = pending.pop() {
+        followed += 1;
+        let (RepositoryFolder::Git(path) | RepositoryFolder::Objects(path)) = &folder;
+        // Check each folder before reading its link files, so nothing outside
+        // the working folder is read.
+        if followed > MAX_FOLDERS || !inside(path) {
+            return false;
+        }
+        match folder {
+            RepositoryFolder::Git(folder) => {
+                let objects = folder.join("objects");
+                if objects.symlink_metadata().is_ok() {
+                    pending.push(RepositoryFolder::Objects(objects));
+                }
+                let Some(common) = link_lines(&folder.join("commondir")) else {
+                    return false;
+                };
+                pending.extend(common.iter().map(|line| RepositoryFolder::Git(folder.join(line))));
+            }
+            RepositoryFolder::Objects(objects) => {
+                let Some(alternates) = link_lines(&objects.join("info/alternates")) else {
+                    return false;
+                };
+                pending.extend(
+                    alternates
+                        .iter()
+                        .map(|line| RepositoryFolder::Objects(objects.join(line))),
+                );
+            }
+        }
+    }
+    true
+}
+
+/// A folder Git reads repository data from: a Git folder, whose `commondir`
+/// names another one, or an object folder, whose `info/alternates` lists more.
+enum RepositoryFolder {
+    Git(PathBuf),
+    Objects(PathBuf),
+}
+
+/// The entries of a Git link file, relative to the folder holding it: none
+/// when it is absent, `None` when it cannot be read within a small bound.
+fn link_lines(file: &Path) -> Option<Vec<String>> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 64 * 1024;
+    let mut text = String::new();
+    match fs::File::open(file) {
+        Ok(opened) => {
+            opened.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
+            if text.len() as u64 > MAX_BYTES {
+                return None;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
 /// Request-protected roots and Shield's policy files, resolved where they exist.
 fn protected_roots(scope: Option<&WorkingFiles>) -> Vec<PathBuf> {
     scope

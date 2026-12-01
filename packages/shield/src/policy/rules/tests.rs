@@ -1511,6 +1511,9 @@ fn grep_parses_its_option_table_and_checks_only_what_it_reads() {
         (vec!["-n", "-A1", "Acme", "item"], Decision::Allow),
         (vec!["-nA1", "Acme", "item"], Decision::Allow),
         (vec!["-A", "1", "Acme", "item"], Decision::Allow),
+        // A context option after the pattern, with a separate value.
+        (vec!["-n", "Acme", "-A", "45", "item"], Decision::Allow),
+        (vec!["-n", "Acme", "-A", "item", "item"], Decision::Deny),
         (
             vec!["-ob", "-m", "3", "--color=always", "Acme", "item"],
             Decision::Allow,
@@ -1592,14 +1595,19 @@ fn recursive_grep_checks_existing_descendants_without_following_links() {
             vec!["-rn", "-i", "Acme", "models", "--include=*.prisma"],
             Decision::Allow,
         ),
-        // POSIXLY_CORRECT would make these operands: a later option naming an
-        // existing file, or taking the next word as its value, is unverified.
+        // POSIXLY_CORRECT would make these operands: a later option or its
+        // separate value naming an existing file is unverified. Words naming no
+        // path read the same files either way.
         (vec!["-r", "Acme", "models", "-n"], Decision::Deny),
         (
             vec!["-r", "Acme", "models", "--include", "*.prisma"],
+            Decision::Allow,
+        ),
+        (vec!["-r", "models", "-e", "Acme"], Decision::Allow),
+        (
+            vec!["-r", "Acme", "models", "--exclude-dir", "models"],
             Decision::Deny,
         ),
-        (vec!["-r", "models", "-e", "Acme"], Decision::Deny),
         (
             vec!["-rn", "--include=*.prisma", "Acme", "models"],
             Decision::Allow,

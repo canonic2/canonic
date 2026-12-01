@@ -885,7 +885,10 @@ fn directory_fallback(
     options: &[DirectoryOption],
 ) -> Option<Request> {
     if unmatched {
-        directories::normalize(request, options)
+        let project = std::path::Path::new(&request.project);
+        directories::normalize(request, options, &|base, path| {
+            crate::location::folder_within(base, path, project)
+        })
     } else {
         None
     }

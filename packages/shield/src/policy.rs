@@ -90,6 +90,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "executable-path-lists-v1",
     "variable-parts-v1",
     "variable-prefixes-v1",
+    "variable-exact-parts-v1",
     "variable-list-branches-v1",
     "preconditions-v1",
     "directory-options-v1",

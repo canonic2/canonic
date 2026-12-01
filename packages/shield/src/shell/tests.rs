@@ -1609,6 +1609,77 @@ fn a_directory_option_leaving_the_project_through_a_link_is_not_in_the_project()
     assert_eq!(escaped["decision"], "ask", "{escaped}");
 }
 
+#[cfg(unix)]
+#[test]
+fn selector_options_keep_the_folder_and_need_an_existing_folder_inside_it() {
+    use crate::{configuration::Candidate, policy::Scope};
+    let root = assert_fs::TempDir::new().unwrap();
+    let elsewhere = assert_fs::TempDir::new().unwrap();
+    let project = root.path().canonicalize().unwrap();
+    std::fs::create_dir_all(project.join("meta/acme/.git")).unwrap();
+    std::fs::create_dir_all(project.join(".shield")).unwrap();
+    // A Git file names another repository.
+    std::fs::create_dir_all(project.join("linked")).unwrap();
+    std::fs::write(project.join("linked/.git"), "gitdir: /elsewhere/.git\n").unwrap();
+    std::fs::create_dir(elsewhere.path().join(".git")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path().join(".git"), project.join("escape")).unwrap();
+    // Git folders that read repository data through `commondir` or
+    // `objects/info/alternates`, outside the project or inside it.
+    let external = elsewhere.path().join(".git");
+    std::fs::create_dir_all(external.join("objects")).unwrap();
+    for (folder, file, target) in [
+        ("meta/common/.git", "commondir", external.to_str().unwrap()),
+        (
+            "meta/alternate/.git",
+            "objects/info/alternates",
+            external.join("objects").to_str().unwrap(),
+        ),
+        ("meta/inner/.git", "commondir", "../../acme/.git"),
+    ] {
+        let file = project.join(folder).join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, format!("{target}\n")).unwrap();
+    }
+    let project = project.to_str().unwrap();
+    let rule = json!({"id":"git-archive","decision":"allow","reason":"Acme archive",
+        "conditions":{"domain":"argv","executable":"git","arguments":{"kind":"prefix","values":["archive"]},
+            "cwd":{"within":{"root":"project"}}}});
+    let declarations = [
+        json!({"executable":"git","option":"--git-dir","paths":"selector"}),
+        json!({"executable":"git","option":"--work-tree","paths":"unchanged"}),
+    ];
+    let custom = crate::policy::rules::document_with(&[rule], &declarations)
+        .unwrap()
+        .to_string();
+    let captured = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.json\n")
+        .unwrap()
+        .capture(&[], Some(&custom))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, captured)]).unwrap();
+    let decide =
+        |source: &str| analyze(source, Dialect::Posix, project, project, &evaluator).unwrap();
+    let allowed = decide("git --git-dir=meta/acme/.git --work-tree=. archive --format=tar HEAD");
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    assert_eq!(allowed["operations"][0]["policy_request"]["cwd"], project);
+    let inner = decide("git --git-dir=meta/inner/.git archive HEAD");
+    assert_eq!(inner["decision"], "allow", "{inner}");
+    for source in [
+        "git --git-dir=meta/common/.git archive HEAD",
+        "git --git-dir=meta/alternate/.git archive HEAD",
+        "git --git-dir=linked/.git archive HEAD",
+        "git --git-dir=escape archive HEAD",
+        "git --git-dir=missing/.git archive HEAD",
+        "git --git-dir=.shield archive HEAD",
+        // Git resolves paths from a work tree other than the cwd.
+        "git --git-dir=meta/acme/.git --work-tree=meta/acme archive HEAD",
+        "git --work-tree=meta/acme archive HEAD",
+        "git --git-dir=../outside/.git archive HEAD",
+    ] {
+        let refused = decide(source);
+        assert_ne!(refused["decision"], "allow", "{source}: {refused}");
+    }
+}
+
 fn evaluator() -> Evaluator {
     use crate::{configuration::Candidate, policy::Scope};
     let custom = json!({"schema_version":1,"rules":[{"id":"read","decision":"allow","reason":"Acme read","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["read"]}}},{"id":"write","decision":"deny","reason":"Acme write","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["write"]}}}],"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"]}).to_string();

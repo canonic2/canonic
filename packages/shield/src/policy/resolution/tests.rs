@@ -230,6 +230,90 @@ fn variable_prefixes_join_literal_and_bound_parts_into_one_literal_prefix() {
 }
 
 #[test]
+fn variable_exact_parts_match_only_the_joined_text() {
+    let path = json!({"exact":["repos/",{"var":"repository"}]});
+    let source = document(
+        &[
+            "structured-rules-v1",
+            "argument-rules-v1",
+            "variables-v1",
+            "variable-exact-parts-v1",
+            "preconditions-v1",
+        ],
+        json!({"repository":{"type":"string","description":"Explicit OWNER/REPO"}}),
+        json!([rule(
+            "inspect",
+            json!("acme"),
+            json!({"kind":"any"}),
+            "allow"
+        )]),
+        json!([{"id":"repository","conditions":argv("acme",json!({"kind":"prefix","values":["api"]})),
+            "requires_any":[{"arguments":{"kind":"prefix","values":["api",path]}}],
+            "on_unmet":{"decision":"deny"}}]),
+    );
+    let pack =
+        Pack::from_yaml_bound(&source, &bound(json!({"repository":"team/web"})), true).unwrap();
+    assert_eq!(
+        decide(&pack, &["acme", "api", "repos/team/web"]),
+        Decision::Allow
+    );
+    // Unlike a prefix, the joined text admits no sibling name or longer path.
+    for target in [
+        "repos/team/web-other",
+        "repos/team/web/pulls",
+        "repos/team/we",
+    ] {
+        assert_eq!(
+            decide(&pack, &["acme", "api", target]),
+            Decision::Deny,
+            "{target}"
+        );
+    }
+    let mut missing: Value = serde_json::from_str(&source).unwrap();
+    missing["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != "variable-exact-parts-v1");
+    assert!(Pack::from_yaml(&missing.to_string()).is_err());
+}
+
+#[test]
+fn typed_field_literals_keep_objects_that_look_like_variables() {
+    // A field's `exact` value is a typed JSON literal, alone or under `not`:
+    // an array holding `{var: …}` is matched as written, never joined, and
+    // needs no `variable-exact-parts-v1`.
+    let literal = json!(["acme", {"var":"repository"}]);
+    let base = [
+        "structured-rules-v1",
+        "argument-rules-v1",
+        "variables-v1",
+    ];
+    let negated = [&base[..], &["field-negation-v1", "negated-selectors-v1"]].concat();
+    for (predicate, capabilities) in [
+        (json!({"exact":literal}), &base[..]),
+        (json!({"not":{"exact":literal}}), &negated[..]),
+    ] {
+        let mcp = json!({"id":"literal","decision":"allow","conditions":{"domain":"mcp","server":"acme","tool":"inspect","fields":{"/items":predicate}}});
+        let source = document(
+            capabilities,
+            json!({"repository":{"type":"string","description":"Explicit OWNER/REPO"}}),
+            json!([
+                rule(
+                    "inspect",
+                    json!("acme"),
+                    json!({"kind":"prefix","values":[{"var":"repository"}]}),
+                    "allow"
+                ),
+                mcp
+            ]),
+            Value::Null,
+        );
+        let pack = Pack::from_yaml_bound(&source, &bound(json!({"repository":"team/web"})), true);
+        assert!(pack.is_ok(), "{predicate}: {:?}", pack.err());
+    }
+}
+
+#[test]
 fn list_projections_repeat_requires_any_branches_per_item_and_keep_components_paired() {
     let owner = json!({"var":"repositories","split":{"separator":"/","index":0}});
     let name = json!({"var":"repositories","split":{"separator":"/","index":1}});

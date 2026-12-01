@@ -112,6 +112,11 @@ enum Paths {
     /// They resolve against the original folder, so the request is normalized
     /// only when the chosen folder is that folder.
     Unchanged,
+    /// The option selects a resource the tool works on, such as `git
+    /// --git-dir`, while the working folder and the paths resolved from it
+    /// stay the same. The request is normalized in place only when every value
+    /// is an existing folder inside the working folder.
+    Selector,
 }
 
 impl DirectoryOption {
@@ -196,6 +201,13 @@ impl DirectoryOption {
                 return Err(Error::Contract("invalid directory option file name"));
             }
             _ => {}
+        }
+        if self.paths == Paths::Selector
+            && (self.value != Names::Directory || self.repeat != Repeat::Refuse)
+        {
+            return Err(Error::Contract(
+                "a selector directory option names one folder and is not repeated",
+            ));
         }
         Ok(())
     }
@@ -386,8 +398,15 @@ pub(crate) fn selected(
 /// run from the folder the option chose. `None` leaves the request as
 /// submitted: no declared option, an option used in an undeclared way, a value
 /// that is missing, not a plain path or unresolvable, or a folder that other
-/// relative paths would not follow.
-pub(crate) fn normalize(request: &Request, declarations: &[DirectoryOption]) -> Option<Request> {
+/// relative paths would not follow. Selector options are removed in place when
+/// `inside(cwd, value)` confirms each value, alongside `unchanged` options
+/// naming the cwd; mixed with a `follow` option or repeated, they leave the
+/// request as submitted.
+pub(crate) fn normalize(
+    request: &Request,
+    declarations: &[DirectoryOption],
+    inside: &dyn Fn(&Path, &Path) -> bool,
+) -> Option<Request> {
     let declared: Vec<_> = declarations
         .iter()
         .filter(|declaration| declaration.executable.names().contains(&request.executable))
@@ -422,31 +441,54 @@ pub(crate) fn normalize(request: &Request, declarations: &[DirectoryOption]) -> 
         index += 1;
     }
     let (declaration, _) = *found.first()?;
-    if found.iter().any(|(other, _)| *other != declaration)
-        || (found.len() > 1 && declaration.repeat == Repeat::Refuse)
-    {
-        return None;
-    }
     let start = lexical(&request.cwd);
     if !start.is_absolute() {
         return None;
     }
-    let values: Vec<&str> = if declaration.repeat == Repeat::Last {
-        found.last().map(|(_, value)| *value).into_iter().collect()
+    let cwd = if found.iter().any(|(other, _)| other.paths == Paths::Selector) {
+        // Selectors keep the cwd, so every option used beside them must keep
+        // it too. An `unchanged` option such as `git --work-tree` qualifies
+        // only when it names the cwd itself: Git resolves pathspecs from a work
+        // tree other than the cwd, so dropping `--work-tree=sub` would check
+        // operands against the wrong folder.
+        let mut seen = BTreeSet::new();
+        for (option, value) in &found {
+            let keeps_cwd = match option.paths {
+                Paths::Selector => {
+                    literal_path(&start, value).is_some_and(|path| inside(&start, &path))
+                }
+                Paths::Unchanged => resolve(&start, value, option).is_some_and(|f| f == start),
+                Paths::Follow => false,
+            };
+            if !keeps_cwd || !seen.insert(option.option.as_str()) {
+                return None;
+            }
+        }
+        request.cwd.clone()
     } else {
-        found.iter().map(|(_, value)| *value).collect()
+        if found.iter().any(|(other, _)| *other != declaration)
+            || (found.len() > 1 && declaration.repeat == Repeat::Refuse)
+        {
+            return None;
+        }
+        let values = if declaration.repeat == Repeat::Last {
+            std::slice::from_ref(found.last()?)
+        } else {
+            &found
+        };
+        let mut folder = start.clone();
+        for (_, value) in values {
+            folder = resolve(&folder, value, declaration)?;
+        }
+        if declaration.paths == Paths::Unchanged && folder != start {
+            return None;
+        }
+        folder.to_str()?.to_owned()
     };
-    let mut folder = start.clone();
-    for value in values {
-        folder = resolve(&folder, value, declaration)?;
-    }
-    if declaration.paths == Paths::Unchanged && folder != start {
-        return None;
-    }
     Some(Request {
         executable: request.executable.clone(),
         arguments: kept,
-        cwd: folder.to_str()?.to_owned(),
+        cwd,
         project: request.project.clone(),
     })
 }
@@ -506,7 +548,9 @@ mod tests {
             {"executable":"git","option":"-C","repeat":"chain","paths":"follow"},
             {"executable":"cargo","option":"--manifest-path","position":"anywhere","value":"file","files":["Cargo.toml"],"paths":"unchanged"},
             {"executable":"make","option":"-C","repeat":"chain","paths":"follow"},
-            {"executable":"terraform","option":"-chdir","forms":["equals"],"paths":"follow"}
+            {"executable":"terraform","option":"-chdir","forms":["equals"],"paths":"follow"},
+            {"executable":"git","option":"--git-dir","paths":"selector"},
+            {"executable":"git","option":"--work-tree","paths":"unchanged"}
         ]))
         .unwrap()
     }
@@ -522,8 +566,16 @@ mod tests {
         }
     }
 
+    /// A lexical stand-in for the location layer's existing-folder check.
+    fn within(base: &Path, path: &Path) -> bool {
+        path.starts_with(base)
+            && !path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+    }
+
     fn normalized(command: &str, cwd: &str) -> Option<(String, String)> {
-        let result = normalize(&request(command, cwd), &declarations())?;
+        let result = normalize(&request(command, cwd), &declarations(), &within)?;
         Some((
             std::iter::once(result.executable)
                 .chain(result.arguments)
@@ -583,6 +635,44 @@ mod tests {
             normalized("terraform -chdir=infra plan", "/srv/acme"),
             pair("terraform plan", "/srv/acme/infra")
         );
+    }
+
+    #[test]
+    fn selectors_inside_the_folder_become_the_plain_command_in_place() {
+        for (command, plain) in [
+            (
+                "git --git-dir=meta/acme/.git --work-tree=. archive HEAD",
+                "git archive HEAD",
+            ),
+            ("git --git-dir meta/acme/.git status", "git status"),
+            (
+                "git --work-tree . --git-dir=.gate/repos/public/.git log",
+                "git log",
+            ),
+        ] {
+            assert_eq!(
+                normalized(command, "/srv/acme"),
+                pair(plain, "/srv/acme"),
+                "{command}"
+            );
+        }
+        for command in [
+            // Outside the working folder, or not a plain path.
+            "git --git-dir=/srv/other/.git status",
+            "git --git-dir=../other/.git status",
+            "git --git-dir=$GIT status",
+            // A work tree other than the cwd moves where Git resolves paths.
+            "git --git-dir=meta/acme/.git --work-tree=meta/acme status",
+            "git --work-tree=meta/acme --git-dir=meta/acme/.git status",
+            "git --work-tree=meta/acme status",
+            // Repeated, mixed with a folder option, or missing a value.
+            "git --git-dir=.git --git-dir=meta/.git status",
+            "git -C meta --git-dir=.git status",
+            "git --git-dir=.git -C meta status",
+            "git --git-dir",
+        ] {
+            assert_eq!(normalized(command, "/srv/acme"), None, "{command}");
+        }
     }
 
     #[test]
@@ -672,6 +762,13 @@ mod tests {
         }
         assert!(invalid(
             json!([{"executable":"npm","option":"--prefix","files":["package.json"],"paths":"follow"}])
+        ));
+        // A selector names one folder once.
+        assert!(invalid(
+            json!([{"executable":"git","option":"--git-dir","repeat":"last","paths":"selector"}])
+        ));
+        assert!(invalid(
+            json!([{"executable":"git","option":"--git-dir","value":"file","files":[".git"],"paths":"selector"}])
         ));
         assert!(invalid(json!([
             {"executable":"npm","option":"--prefix","paths":"follow"},

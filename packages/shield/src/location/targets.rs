@@ -324,7 +324,7 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
         "cat" => ("benstuvET", false),
         "head" | "tail" => ("qv", true),
         "wc" => ("clmw", false),
-        "ls" => ("aAdFhilmnpqrRsSt1", false),
+        "ls" => ("aAdFhilmnpqrRsStT1", false),
         _ => ("", false),
     };
     // GNU readers move options written after operands to the front; BSD and
@@ -332,7 +332,6 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
     // word (or `--`) is a path there. Both readings agree only when no such
     // path exists. Without this check, `ls src -l` would list an unchecked
     // folder named `-l` on macOS.
-    let names_a_path = |word: &str| cwd.is_none_or(|cwd| cwd.join(word).symlink_metadata().is_ok());
     let mut operands = Vec::new();
     let mut seen_operand = false;
     let (mut recursive, mut hidden) = (false, false);
@@ -342,7 +341,7 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
     while position < arguments.len() {
         let argument = &arguments[position];
         let late = seen_operand && options && argument.starts_with('-') && argument != "-";
-        complete &= !(late && names_a_path(argument));
+        complete &= !(late && names_a_path(cwd, argument));
         if options && argument == "--" {
             options = false;
         } else if position == 0
@@ -374,6 +373,25 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
                     complete &=
                         count.is_some_and(|v| !v.is_empty() && v.iter().all(u8::is_ascii_digit));
                     break;
+                }
+                // BSD and macOS `ls -D FORMAT` only formats times. GNU's `-D` is
+                // the value-less --dired and parses what follows as it would
+                // anywhere else, so check the union of both readings: an
+                // attached rest is read as more flags (`-lDR` recurses on
+                // GNU), a separate word starting with `-` stays an option word,
+                // and any other separate value must name no path GNU would list.
+                if leaf == "ls" && flag == b'D' {
+                    if short.as_slice().is_empty() {
+                        match arguments.get(position + 1) {
+                            Some(value) if value.starts_with('-') => {}
+                            value => {
+                                complete &= !late
+                                    && value.is_some_and(|value| !names_a_path(cwd, value));
+                                position += 1;
+                            }
+                        }
+                    }
+                    continue;
                 }
                 complete &= flags.as_bytes().contains(&flag);
                 // `-d` stops Apple's ls from recursing in either order, but GNU's
@@ -481,15 +499,24 @@ fn grep_long(name: &str) -> Option<&'static str> {
 }
 
 /// An option value taken from the next word. `POSIXLY_CORRECT` would make that
-/// word an operand when the option follows one, so a late option is unmodeled.
+/// word an operand when the option follows one, so a late option's value is
+/// modeled only when it names no existing path: then both readings read the
+/// same files, and the POSIX reading only reports the missing ones.
 fn grep_next<'a>(
     arguments: &mut std::slice::Iter<'a, String>,
     late: bool,
+    cwd: Option<&Path>,
     complete: &mut bool,
 ) -> Option<&'a str> {
     let value = arguments.next().map(String::as_str);
-    *complete &= !late && value.is_some();
+    *complete &= value.is_some_and(|value| !late || !names_a_path(cwd, value));
     value
+}
+
+/// Whether `word` may name an existing path from `cwd`; always when no host
+/// path can be observed.
+fn names_a_path(cwd: Option<&Path>, word: &str) -> bool {
+    cwd.is_none_or(|cwd| cwd.join(word).symlink_metadata().is_ok())
 }
 
 /// A short option cluster's flags and its final valued option, if any, with
@@ -563,8 +590,7 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
             continue;
         }
         let late = !request.operands.is_empty();
-        request.complete &=
-            !late || cwd.is_some_and(|cwd| cwd.join(argument).symlink_metadata().is_err());
+        request.complete &= !late || !names_a_path(cwd, argument);
         if argument == "--" {
             options = false;
         } else if let Some(long) = argument.strip_prefix("--") {
@@ -583,7 +609,7 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
             } else if !listed(GREP_LONG_OPTIONAL, name) {
                 let value = match attached {
                     Some(value) => Some(value),
-                    None => grep_next(&mut arguments, late, &mut request.complete),
+                    None => grep_next(&mut arguments, late, cwd, &mut request.complete),
                 };
                 request.valued(name, value);
             }
@@ -601,7 +627,7 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
                 continue;
             }
             let value = if attached.is_empty() {
-                grep_next(&mut arguments, late, &mut request.complete)
+                grep_next(&mut arguments, late, cwd, &mut request.complete)
             } else {
                 Some(attached)
             };

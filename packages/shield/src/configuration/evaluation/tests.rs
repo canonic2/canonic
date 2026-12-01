@@ -236,6 +236,10 @@ fn root_evaluator(reference: &std::path::Path, scratch: &std::path::Path) -> Eva
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of reader and removal cases over shared approved roots"
+)]
 fn approved_roots_bind_reads_removals_exclusions_and_compiled_requests() {
     let dir = assert_fs::TempDir::new().unwrap();
     let evaluator = approved_root_evaluator(&dir);
@@ -313,6 +317,32 @@ fn approved_roots_bind_reads_removals_exclusions_and_compiled_requests() {
         ("cat", vec!["-R".into(), "item".into()], Decision::Deny),
         ("ls", vec!["-la".into()], Decision::Allow),
         ("ls", vec!["-R".into()], Decision::Allow),
+        // BSD time formatting reads nothing more than -l does.
+        (
+            "ls",
+            vec!["-l".into(), "-T".into(), "item".into()],
+            Decision::Allow,
+        ),
+        ("ls", vec!["-lT".into(), "item".into()], Decision::Allow),
+        (
+            "ls",
+            vec![
+                "-l".into(),
+                "-D".into(),
+                "%Y-%m-%dT%H:%M".into(),
+                "item".into(),
+            ],
+            Decision::Allow,
+        ),
+        // GNU reads an attached `-D` rest as more flags, and `%` is not one.
+        ("ls", vec!["-lD%Y".into(), "item".into()], Decision::Deny),
+        // GNU's -D takes no value and lists that word, so it must name no path.
+        (
+            "ls",
+            vec!["-l".into(), "-D".into(), "item".into()],
+            Decision::Deny,
+        ),
+        ("ls", vec!["-l".into(), "-D".into()], Decision::Deny),
         (
             "ls",
             vec![
@@ -371,6 +401,11 @@ fn recursive_ls_checks_the_descendants_it_lists() {
         (&["-R"], Decision::Deny),
         (&["-R", ".ssh"], Decision::Deny),
         (&["-RL", "src"], Decision::Deny),
+        // GNU's -D takes no value and parses what follows as more options, so
+        // recursion written there still reaches `keys`.
+        (&["-lDR", "."], Decision::Deny),
+        (&["-l", "-D", "-R", "."], Decision::Deny),
+        (&["-l", "-D", "%Y", "src"], Decision::Allow),
     ];
     let mut request = Request {
         executable: "ls".into(),

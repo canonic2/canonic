@@ -357,7 +357,11 @@ read operands; unsupported options and helpers retain incomplete coverage. Bare
 `ls` reads cwd; `-` is stdin for the other four commands. `ls -R` reads each
 operand's visible descendants, or every existing descendant with `-a` or `-A`
 and, on macOS and BSD, for the superuser. An excluded path the listing can
-reach blocks it. Unknown options,
+reach blocks it. The BSD time formats `-T` and `-D FORMAT` read nothing more.
+GNU `ls -D` takes no value: it reads letters attached after `-D`, as in
+`-lDR`, and a next word starting with `-` as options, and lists any other next
+word. Shield checks both readings, so write the format as its own word, and it
+must name no existing path. Unknown options,
 unresolved paths and recursive copies cannot establish
 positive containment. Observations are fresh per request. Fixed operations use
 direct path facts; bounded search metadata checks are described below.
@@ -416,7 +420,9 @@ recursive search reads every existing entry below each directory, hidden ones
 included, and follows no descendant links; without a path it checks the working
 directory. `--include`, `--exclude` and `--exclude-dir` are accepted but do not
 narrow the checked footprint. Quote the wildcard so grep receives it literally,
-for example `--include='*.prisma'`. The attached option can follow the operands.
+for example `--include='*.prisma'`. Options can follow the operands, as in
+`grep -n PATTERN -A 45 FILE`, when the option and a separate value name no
+existing path; under `POSIXLY_CORRECT` grep would read those words as files.
 `-R`, BSD `-S`/`-O`, a bare `-C` or `--context`
 (write `-C3` or `--context=3`), ambiguous abbreviations and options outside the
 modeled set remain unverified. `-d`/`--directories` accepts exact lowercase
@@ -863,8 +869,31 @@ against the chosen folder, `unchanged` when it does not, as with
 `cargo --manifest-path`; then only a folder equal to the current one is
 normalized. An option whose value names a file, such as a manifest, sets
 `value: file` and lists the default names in `files` (`files: [Cargo.toml]`);
-a value naming any other file leaves the command as written. Other fields set
-the value forms, position and how repeats combine:
+a value naming any other file leaves the command as written.
+
+`paths: selector` declares an option that selects what the tool works on while
+the working folder stays the same, such as `git --git-dir`. Shield matches
+the command without the option in the same folder when each value is an
+existing folder inside the working folder, following links, and outside
+`.shield`. The folders Git reads repository data from through a `commondir`
+file or `objects/info/alternates` must pass the same check. A link, Git file,
+`commondir` or alternate pointing elsewhere, a missing folder, a repeated
+selector, or a selector combined with a `follow` option such as `git -C`
+leaves the command as written. A selector names one folder: it keeps
+`value: directory` and `repeat: refuse`. Selectors combine with `unchanged`
+options that name the working folder itself. Declare `git --work-tree` as
+`unchanged`, because Git resolves paths from a work tree other than the
+working folder. For example, with these declarations a rule for `git archive`
+also decides `git --git-dir=meta/acme/.git --work-tree=. archive HEAD`, but
+not `--work-tree=meta/acme`:
+
+```yaml
+directory_options:
+  - {executable: git, option: --git-dir, paths: selector}
+  - {executable: git, option: --work-tree, paths: unchanged}
+```
+
+Other fields set the value forms, position and how repeats combine:
 
 | Field | Values and default |
 | --- | --- |
@@ -872,7 +901,7 @@ the value forms, position and how repeats combine:
 | `position` | `leading` (default) or `anywhere` before `--`. |
 | `value` | `directory` (default) or `file`; file values require `files`. |
 | `repeat` | `refuse` (default), `last`, or `chain` to resolve each relative value against the previous one. |
-| `paths` | Required: `follow` or `unchanged`. |
+| `paths` | Required: `follow`, `unchanged` or `selector`. |
 
 A rule written for the command as typed keeps deciding it. Values with
 `~`, `$` or backquotes left after shell analysis, missing values and undeclared
@@ -998,7 +1027,10 @@ arguments:
 
 For `repository: acme/web`, the operand must start with `repos/acme/web/`; end the
 parts with a separator so `repos/acme/web-other/` does not match. The joined text
-is never a pattern. A part list holds 1–16 parts and at least one reference; an
+is never a pattern. With `variable-exact-parts-v1`, an `exact` selector joins its
+parts the same way and matches only the whole text, so
+`{exact: [repos/, {var: repository}]}` matches `repos/acme/web` and nothing
+longer. An `exact` list without a variable reference stays a literal value. A part list holds 1–16 parts and at least one reference; an
 unset reference leaves the entry inactive. Booleans and paths cannot be parts;
 lists can inside a precondition's `requires_any`, described next.
 

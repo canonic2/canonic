@@ -1,5 +1,12 @@
 # Shield changelog
 
+## 0.66.0
+
+- Let packs declare `git --git-dir` as a selector directory option (`paths: selector`), used together with `git --work-tree` declared as `paths: unchanged`. Shield matches `git --git-dir=meta/acme/.git --work-tree=. archive HEAD` as `git archive HEAD` in the same folder when the Git folder is an existing folder inside it, outside `.shield`, and the work tree is that folder. A link, Git file, `commondir` or `objects/info/alternates` entry pointing elsewhere, a missing folder, another work tree or a mix with `git -C` keeps the command as written.
+- Match whole joined text with `{exact: [repos/, {var: repository}]}` (`variable-exact-parts-v1`), so a pack can allow `repos/acme/web` without also allowing `repos/acme/web-other`.
+- Model `grep PATTERN -A 45 FILE`: an option after the pattern with a separate value is checked like one before it when neither word names an existing path.
+- Model the BSD and macOS `ls -T` and `ls -D FORMAT` time formats as plain listings. Because GNU `ls -D` takes no value, Shield also reads letters attached after `-D` and a next word starting with `-` as options, so `ls -lDR` is checked as a recursive listing, and a `-D` value naming an existing path stays unmodeled.
+
 ## 0.65.2
 
 - Keep `cd DIR && …`, `git -C DIR`, `npm --prefix DIR`, `make -C DIR` and other declared directory options working with Baseline 0.21.3. Its catch-all refusal of unclassified commands no longer stops Shield from matching the command as run from that folder, from allowing `cd` into a checked folder, or from checking `node --check` and plain-text reads as file reads. Explicit rules still decide the command as written.

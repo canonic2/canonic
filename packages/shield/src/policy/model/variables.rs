@@ -872,6 +872,8 @@ pub(crate) struct Usage {
     pub(crate) parts: bool,
     /// A `prefix` assembled from literal and variable parts (`variable-prefixes-v1`).
     pub(crate) prefixes: bool,
+    /// An `exact` text assembled from literal and variable parts (`variable-exact-parts-v1`).
+    pub(crate) exact_parts: bool,
     /// A `requires_any` branch repeated per list item (`variable-list-branches-v1`).
     pub(crate) list_branches: bool,
 }
@@ -880,44 +882,45 @@ impl std::ops::BitOrAssign for Usage {
     fn bitor_assign(&mut self, other: Self) {
         self.parts |= other.parts;
         self.prefixes |= other.prefixes;
+        self.exact_parts |= other.exact_parts;
         self.list_branches |= other.list_branches;
     }
 }
 
 /// Message for a projection of a list outside a `requires_any` branch.
-const LIST_PROJECTION: &str = "split and prefix parts take a string or choice variable, or a list variable inside a precondition's requires_any branch";
+const LIST_PROJECTION: &str = "split, prefix and exact parts take a string or choice variable, or a list variable inside a precondition's requires_any branch";
 
 const MAX_PREFIX_PARTS: usize = 16;
 
-/// `{prefix: [PART, ...]}`: a prefix text selector whose operand lists parts.
-fn prefix_parts(value: &mut Value) -> Option<&mut Vec<Value>> {
-    let fields = value.as_object_mut()?;
-    if fields.len() != 1 {
-        return None;
-    }
-    fields.get_mut("prefix")?.as_array_mut()
+/// The mutable part list of a joined text selector, with its kind.
+fn joined_parts(value: &mut Value) -> Option<(&'static str, &mut Vec<Value>)> {
+    let (kind, _) = joined_operand(value)?;
+    Some((kind, value.get_mut(kind)?.as_array_mut()?))
 }
 
 /// Join literal parts and resolved string/choice references into one literal
-/// prefix. Unset references stay in place so the entry becomes inactive.
-fn substitute_prefix(
+/// prefix or exact text. Unset references stay in place so the entry becomes
+/// inactive.
+fn substitute_joined(
     value: &mut Value,
     domain: &str,
     resolve: &dyn Fn(&str) -> Result<Option<Value>, Error>,
     unset: &mut BTreeSet<String>,
     sample: bool,
-) -> Result<Usage, Error> {
+) -> Result<Option<Usage>, Error> {
+    let Some((kind, parts)) = joined_parts(value) else {
+        return Ok(None);
+    };
     let mut usage = Usage {
-        prefixes: true,
+        prefixes: kind == "prefix",
+        exact_parts: kind == "exact",
         ..Usage::default()
     };
-    let Some(parts) = prefix_parts(value) else {
-        return Ok(usage);
-    };
     if parts.is_empty() || parts.len() > MAX_PREFIX_PARTS {
-        return Err(Error::Contract("prefix parts list 1-16 parts"));
+        return Err(Error::Contract("prefix and exact parts list 1-16 parts"));
     }
-    if !parts.iter().any(|part| reference(part).is_some()) {
+    // Exact parts have already been recognized by their variable reference.
+    if kind == "prefix" && !parts.iter().any(|part| reference(part).is_some()) {
         return Err(Error::Contract("prefix parts need a variable reference"));
     }
     let mut pending = false;
@@ -927,7 +930,7 @@ fn substitute_prefix(
         }
         let Some(name) = reference(part).map(str::to_owned) else {
             return Err(Error::Contract(
-                "prefix parts are literal text or variable references",
+                "prefix and exact parts are literal text or variable references",
             ));
         };
         usage.parts |= substitute(part, domain, resolve, unset, sample)?.parts;
@@ -940,12 +943,12 @@ fn substitute_prefix(
         pending = true;
     }
     if pending {
-        return Ok(usage);
+        return Ok(Some(usage));
     }
     let joined: String = parts.iter().filter_map(Value::as_str).collect();
     selectors::literal(&joined, true)?;
-    *value = json!({ "prefix": joined });
-    Ok(usage)
+    *value = json!({ kind: joined });
+    Ok(Some(usage))
 }
 
 /// Replace variable selectors, recording unset names and returning the source
@@ -964,8 +967,8 @@ pub(crate) fn substitute(
             "unset: any applies only to an option value's match",
         ));
     }
-    if prefix_parts(value).is_some() {
-        return substitute_prefix(value, domain, resolve, unset, sample);
+    if let Some(usage) = substitute_joined(value, domain, resolve, unset, sample)? {
+        return Ok(usage);
     }
     if let Some(name) = reference(value) {
         let name = name.to_owned();
@@ -1008,6 +1011,12 @@ pub(crate) fn substitute(
                     for selector in selectors::environment_selectors_mut(child) {
                         usage |= substitute(selector, domain, resolve, unset, sample)?;
                     }
+                } else if FIELD_MAPS.contains(&key.as_str())
+                    && let Some(predicates) = child.as_object_mut()
+                {
+                    for predicate in predicates.values_mut().filter(|p| !typed_literal(p)) {
+                        usage |= substitute(predicate, domain, resolve, unset, sample)?;
+                    }
                 } else if !(["exact", "input", "context"].contains(&key.as_str())
                     || domain == "mcp" && key == "arguments")
                 {
@@ -1030,8 +1039,29 @@ pub(crate) fn references(value: &Value, domain: &str, names: &mut BTreeSet<Strin
     walk(value, domain, &mut |node| {
         let name = reference(node).or_else(|| optional_reference(node));
         names.extend(name.map(str::to_owned));
-        name.is_some()
+        // The walk skips `exact` operands, which are typed literals; joined
+        // parts are read here so their references bind.
+        let parts = joined_operand(node).map(|(_, parts)| parts);
+        if let Some(parts) = parts {
+            names.extend(parts.iter().filter_map(reference).map(str::to_owned));
+        }
+        name.is_some() || parts.is_some()
     });
+}
+
+/// `{prefix: [PART, ...]}` or `{exact: [PART, ...]}`: a text selector whose
+/// operand lists parts, with its kind. A typed `exact` value, such as an MCP
+/// field's literal array, is parts only when it references a variable.
+fn joined_operand(node: &Value) -> Option<(&'static str, &Vec<Value>)> {
+    let fields = node.as_object().filter(|fields| fields.len() == 1)?;
+    if let Some(parts) = fields.get("prefix").and_then(Value::as_array) {
+        return Some(("prefix", parts));
+    }
+    fields
+        .get("exact")
+        .and_then(Value::as_array)
+        .filter(|parts| parts.iter().any(|part| reference(part).is_some()))
+        .map(|parts| ("exact", parts))
 }
 
 /// Names a tree projects through a `split` or as a joined `prefix` part: the
@@ -1044,11 +1074,7 @@ pub(crate) fn projections(value: &Value, domain: &str, names: &mut BTreeSet<Stri
             }
             return true;
         }
-        let parts = node
-            .as_object()
-            .filter(|fields| fields.len() == 1)
-            .and_then(|fields| fields.get("prefix"))
-            .and_then(Value::as_array);
+        let parts = joined_operand(node).map(|(_, parts)| parts);
         if let Some(parts) = parts {
             names.extend(parts.iter().filter_map(reference).map(str::to_owned));
         }
@@ -1073,6 +1099,12 @@ fn walk(value: &Value, domain: &str, visit: &mut dyn FnMut(&Value) -> bool) {
                     for selector in selectors::environment_selectors(child) {
                         walk(selector, domain, visit);
                     }
+                } else if FIELD_MAPS.contains(&key.as_str())
+                    && let Some(predicates) = child.as_object()
+                {
+                    for predicate in predicates.values().filter(|p| !typed_literal(p)) {
+                        walk(predicate, domain, visit);
+                    }
                 } else if !(["exact", "input", "context"].contains(&key.as_str())
                     || domain == "mcp" && key == "arguments")
                 {
@@ -1087,6 +1119,16 @@ fn walk(value: &Value, domain: &str, visit: &mut dyn FnMut(&Value) -> bool) {
         }
         _ => {}
     }
+}
+
+/// Keys whose maps hold MCP and web field predicates, keyed by JSON pointer.
+const FIELD_MAPS: [&str; 3] = ["fields", "connection", "request_fields"];
+
+/// A field predicate whose `exact` value, alone or under `not`, is a typed
+/// JSON literal. Its arrays are compared as written, so `{var: …}` inside one
+/// must not be read as a joined `exact` part list.
+fn typed_literal(predicate: &Value) -> bool {
+    predicate.get("exact").is_some() || predicate.get("not").is_some()
 }
 
 fn reference(value: &Value) -> Option<&str> {
