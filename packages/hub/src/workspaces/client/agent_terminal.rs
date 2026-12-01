@@ -247,12 +247,13 @@ impl Sessions {
         }))
     }
 
-    /// Starts the terminal once `ready` accepts it. A replay of a started
-    /// request returns its result without asking `ready` again.
+    /// Starts the terminal once `ready` accepts it, inserting the arguments it
+    /// returns after the program. A replay of a started request returns its
+    /// result without asking `ready` again.
     pub(crate) fn start(
         &self,
         launch: &Launch<'_>,
-        ready: impl FnOnce() -> Result<()>,
+        ready: impl FnOnce() -> Result<Vec<String>>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Value> {
         let Launch {
@@ -292,9 +293,10 @@ impl Sessions {
                 "terminal request was cancelled",
             ));
         }
-        ready()?;
+        let added = ready()?;
         let mut argv = argv.to_vec();
         argv[0] = installed_program(&argv[0])?;
+        argv.splice(1..1, added);
         let output_scope =
             crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
         let endpoint = manager::admission::endpoint_root(root)?;

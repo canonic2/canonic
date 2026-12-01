@@ -83,6 +83,12 @@ the 32 KiB limit for one argument. Attach and enter the prompt in the agent.
 A requested model must have a supported interactive flag. If Hub rejects the
 model option, omit it and select the model in the terminal.
 
+When you already trust the project in Codex, Hub trusts the workspace checkout
+for each Codex launch it makes there, through Codex's `-c projects=...`
+option, so Codex does not ask about the folder. Hub reads `config.toml` in
+`CODEX_HOME` (or `~/.codex`) and never changes it. For a project you have not
+trusted, Codex asks as usual.
+
 If the agent needs login, workspace trust or approval, run the returned
 `hub agent attach EXECUTION` command in an interactive terminal. While you
 are attached, new output goes to your terminal. Press Ctrl+] to detach and leave

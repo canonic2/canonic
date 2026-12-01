@@ -5,6 +5,7 @@ use super::{AgentAdapter, model::Capability};
 pub(super) struct Codex;
 
 pub(crate) mod bridge;
+pub(crate) mod trust;
 
 impl AgentAdapter for Codex {
     fn id(&self) -> &'static str {

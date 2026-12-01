@@ -65,8 +65,14 @@ pub(crate) fn requires_terminal(
     reason: &str,
 ) -> Result<Value> {
     let kind = input.kind.as_deref().unwrap_or_default();
-    let command =
-        capabilities::terminal_command(kind, address, root, None, input.model.as_deref())?;
+    let command = capabilities::terminal_command(
+        kind,
+        address,
+        root,
+        &workspace.checkout.path,
+        None,
+        input.model.as_deref(),
+    )?;
     Ok(json!({
         "outcome": "requires_terminal",
         "kind": kind,
@@ -128,8 +134,17 @@ fn view(
         Some(capabilities) => json!(capabilities),
         None => json!(capabilities::capabilities(&agent.kind, false)?),
     };
-    value["terminal_command"] =
-        json!(capabilities::terminal_command(&agent.kind, address, root, Some(agent), None).ok());
+    value["terminal_command"] = json!(
+        capabilities::terminal_command(
+            &agent.kind,
+            address,
+            root,
+            &agent.checkout.path,
+            Some(agent),
+            None
+        )
+        .ok()
+    );
     if let Some(operation) = state::blocked(doc, &agent.id) {
         value["operation"] = json!(operation);
     }

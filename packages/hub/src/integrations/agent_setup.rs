@@ -153,6 +153,15 @@ pub(crate) fn agent_homes() -> BTreeMap<String, PathBuf> {
     .collect()
 }
 
+/// Codex's user folder: `CODEX_HOME` from `agent_homes`, otherwise `.codex`
+/// in `home`.
+pub(crate) fn codex_home(agent_homes: &BTreeMap<String, PathBuf>, home: &Path) -> PathBuf {
+    agent_homes
+        .get("codex")
+        .cloned()
+        .unwrap_or_else(|| home.join(".codex"))
+}
+
 /// The canonical home folder and the per-user folder holding setup ledgers and
 /// the destination locks every Hub writer of native agent files shares.
 pub(crate) fn native_state() -> Result<(PathBuf, PathBuf)> {
