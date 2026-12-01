@@ -102,11 +102,10 @@ pub(super) fn machine_roots(scopes: &[WorkingFiles], project: &Path) -> Vec<Root
 
 pub(super) fn temporary(config: Option<&Path>) -> WorkingFiles {
     let mut scope = temporary_in(temporary_candidates(), std::env::home_dir().as_deref());
-    scope.http_environment = Some(std::env::vars_os().any(|(name, value)| {
-        name.to_str().is_some_and(|name| {
-            crate::http_client::environment_entry_changes_request(name, !value.is_empty())
-        })
-    }));
+    scope.http_environment = Some(crate::http_client::Environment::from_entries(
+        std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, !value.is_empty()))),
+    ));
     // Keep a not-yet-created configuration root too. The protected-path guard
     // resolves its existing ancestors and aliases afresh for each request.
     if let Some(config) = config {

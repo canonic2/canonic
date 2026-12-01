@@ -41,10 +41,21 @@ fn native_http_configuration_environment_requires_command_review_for_both_agents
     )
     .unwrap();
     super::working_files::initialize(&project, &home);
+    // Each source lists the variables that can change it: proxies and NETRC
+    // change every fetch, and a configuration location only the client that
+    // reads that configuration. curl's leading -q reads none.
+    let any_client = ["NETRC", "HTTPS_PROXY"];
     for agent in ["claude", "codex"] {
-        for source in [
-            "curl -fsS https://registry.example.com/",
-            "wget --no-hsts --no-netrc -qO- https://registry.example.com/",
+        for (source, configuration) in [
+            (
+                "curl -fsS https://registry.example.com/",
+                &["CURL_HOME", "XDG_CONFIG_HOME"][..],
+            ),
+            ("curl -q -fsS https://registry.example.com/", &[]),
+            (
+                "wget --no-hsts --no-netrc -qO- https://registry.example.com/",
+                &["XDG_CONFIG_HOME", "WGETRC", "SYSTEM_WGETRC"],
+            ),
         ] {
             for variable in [
                 None,
@@ -80,7 +91,10 @@ fn native_http_configuration_environment_requires_command_review_for_both_agents
                     "session_id":"acme-http-env","cwd":project.path(),"tool_input":{"command":source}
                 }).to_string()).assert().success().get_output().stdout.clone();
                 let response: Value = serde_json::from_slice(&output).unwrap();
-                let expected = match (agent, variable.is_some()) {
+                let changed = variable.is_some_and(|name| {
+                    any_client.contains(&name) || configuration.contains(&name)
+                });
+                let expected = match (agent, changed) {
                     ("claude", false) => "allow",
                     ("claude", true) => "ask",
                     (_, false) => "",

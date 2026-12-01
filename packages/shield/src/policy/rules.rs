@@ -374,18 +374,23 @@ impl Rule {
         if let Some(tokens) = operation
             && operand_matcher.is_some_and(|matcher| agent_outputs::literals(matcher).is_none())
             && !project_file_operands
-            && !tokens.iter().filter_map(agent_outputs::literals).any(|names| {
-                !names.is_empty()
-                    && names
-                        .iter()
-                        .all(|name| !name.is_empty() && !name.starts_with('-'))
-            })
+            && !tokens
+                .iter()
+                .filter_map(agent_outputs::literals)
+                .any(|names| {
+                    !names.is_empty()
+                        && names
+                            .iter()
+                            .all(|name| !name.is_empty() && !name.starts_with('-'))
+                })
         {
-            return Err(Error::Contract(if bounded_operands && !file_layouts.is_empty() {
-                "trust_execution argument_paths need the same prefix and option parsing as the rule's arguments"
-            } else {
-                "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project"
-            }));
+            return Err(Error::Contract(
+                if bounded_operands && !file_layouts.is_empty() {
+                    "trust_execution argument_paths need the same prefix and option parsing as the rule's arguments"
+                } else {
+                    "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project"
+                },
+            ));
         }
         let names_operation = operation
             .and_then(|tokens| {

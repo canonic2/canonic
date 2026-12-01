@@ -385,7 +385,7 @@ struct Analysis<'a> {
 struct ClientEnvironment<'a> {
     reported: Option<&'a BTreeMap<String, String>>,
     node_preload: bool,
-    http_configuration: bool,
+    http_configuration: crate::http_client::Environment,
     cdpath_empty: bool,
 }
 
@@ -397,7 +397,7 @@ impl<'a> ClientEnvironment<'a> {
                 .and_then(|environment| environment.get("NODE_OPTIONS"))
                 .is_some_and(|options| node_preload_options(options)),
             http_configuration: environment
-                .is_some_and(crate::http_client::environment_changes_request),
+                .map_or_default(crate::http_client::Environment::reported),
             // Ordinary agent shells use cwd-relative lookup. Hidden shell-local
             // settings are outside this preview contract; reported CDPATH and
             // source-level environment changes still retain uncertainty.
@@ -1433,7 +1433,6 @@ impl Analysis<'_> {
             return self.read_evaluation(request, vec![file.into()]);
         }
         if !state.environment_unknown
-            && !self.clients.http_configuration
             && let Some(web) = self.http_evaluation(request, &arguments, false)?
         {
             return Ok(web.evaluated);
@@ -1468,25 +1467,26 @@ impl Analysis<'_> {
         Ok((read, Some(PolicyRequest::Normalized(input))))
     }
 
-    /// Whether the client would load a configuration or credentials file.
+    /// Whether the reported or native environment can change the fetch, or
+    /// the client would load a configuration or credentials file.
     /// Native adapters observe the home folder; previews have no such observation.
     fn http_client_config(&self, fetch: &crate::http_client::Fetch<'_>) -> bool {
-        let Some((scope, environment)) = self
-            .working_files
-            .and_then(|scope| Some((scope, scope.http_environment?)))
+        if self.clients.http_configuration.changes(fetch) {
+            return true;
+        }
+        let Some(crate::location::WorkingFiles {
+            http_environment: Some(environment),
+            home,
+            ..
+        }) = self.working_files
         else {
             return false;
         };
-        if environment {
-            return true;
-        }
-        // A client with configuration and netrc disabled needs no home lookup.
-        if fetch.skips_config && !fetch.reads_netrc {
-            return false;
-        }
-        scope.home.as_deref().is_none_or(|home| {
-            crate::location::http_client_config(home, fetch.client, fetch.reads_netrc)
-        })
+        environment.changes(fetch)
+            || (fetch.reads_config_or_netrc()
+                && home.as_deref().is_none_or(|home| {
+                    crate::location::http_client_config(home, fetch.client, fetch.reads_netrc)
+                }))
     }
 
     /// Decide a recognized download by its typed effects: the web fetch and,
