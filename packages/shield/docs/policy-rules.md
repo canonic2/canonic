@@ -858,9 +858,17 @@ rules can declare such an option under `directory_options`, with the
 `directory-options-v1` capability. When no rule decides a command as written,
 or only a fallback such as Baseline's catch-all for unclassified commands
 does, Shield then matches it as the same command without the option, run from
-that folder. With this declaration and rule, `npm start`, `npm --prefix . start` and
-`npm --prefix /path/to/project start` from any folder are all allowed, and
-`npm --prefix /somewhere/else start` is not:
+that folder. Shield retries after Baseline's catch-all refusal only if it
+recognizes the pack's exact digest and the rule has no override. Each Shield
+release recognizes the Baseline releases published before it. With a newer
+Baseline, the written form keeps Baseline's refusal until you update Shield or
+an explicit rule covers the command. Other fallback refusals decide the command
+as written.
+
+The declaration and rule below allow `npm start` and `npm --prefix . start`
+from inside the project, and `npm --prefix /path/to/project start` from any
+folder. `npm --prefix /somewhere/else start` falls through to the rest of the
+policy.
 
 ```yaml
 directory_options:

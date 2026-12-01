@@ -52,6 +52,17 @@ the reviewed baseline artifacts in the registry checkout.
 SHIELD_FIND_TEST_REGISTRY=/path/to/shield-registry cargo nextest run --locked --lib --run-ignored only reviewed_baselines_check_find_exec_through_their_wc_rule
 ```
 
+Shield yields Baseline's unclassified-command refusal to directory options,
+`cd`, checked reads and `find -exec` only for Baseline artifacts it lists by
+digest in `src/configuration/composition.rs`. This fixture runs every
+published Baseline from 0.21.3 on with the Git pack, and fails for a published
+release Shield does not list yet. Run it before releasing Shield and after a
+Baseline release.
+
+```sh
+SHIELD_BASELINE_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_baselines_keep_git_directory_options_and_checked_find_exec
+```
+
 To check the in-place upgrade of a pre-continuity checkpoint written by a
 separately retained executable:
 

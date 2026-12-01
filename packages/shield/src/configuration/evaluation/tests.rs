@@ -927,3 +927,225 @@ fn captured_input_and_lock_cannot_be_changed_by_mutating_source_buffers() {
     invalid.cwd = "relative".into();
     assert!(evaluate(&inputs, &invalid).is_err());
 }
+
+/// Published Baseline releases from 0.21.3 on, oldest first, with their bytes.
+fn published_baselines(public: &std::path::Path) -> Vec<(semver::Version, String)> {
+    let mut releases: Vec<_> = std::fs::read_dir(public.join("packs/canonic/baseline"))
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            let version = semver::Version::parse(entry.file_name().to_str()?).ok()?;
+            (version >= semver::Version::new(0, 21, 3)).then(|| {
+                let pack = std::fs::read_to_string(entry.path().join("pack.yml")).unwrap();
+                (version, pack)
+            })
+        })
+        .collect();
+    releases.sort();
+    releases
+}
+
+/// `git -C` folder, arguments, and the plain command's decision there under
+/// Git 0.12.5's recommended profile: in-project reads allow, a push asks, a
+/// rebase allows (`base-rebase`) and a hard reset asks (`discarding-reset`).
+/// Git's log rule has no folder limit, so outside and protected folders are
+/// only compared with the plain command; the native protected-path guard is
+/// separate.
+const GIT_DIRECTORY_CASES: [(&str, &[&str], Option<Decision>); 14] = [
+    ("packages", &["status"], Some(Decision::Allow)),
+    (
+        "packages",
+        &["log", "--oneline", "-3"],
+        Some(Decision::Allow),
+    ),
+    (
+        ".gate/repos/public",
+        &["log", "--oneline", "--stat", "origin/main..topic"],
+        Some(Decision::Allow),
+    ),
+    (
+        ".gate/repos/public",
+        &["log", "--oneline", "origin/main..topic"],
+        Some(Decision::Allow),
+    ),
+    (
+        ".gate/repos/public",
+        &["log", "--oneline", "--decorate", "-4", "topic"],
+        Some(Decision::Allow),
+    ),
+    (
+        ".gate/repos/public",
+        &["log", "-1", "--format=%B", "HEAD"],
+        Some(Decision::Allow),
+    ),
+    (
+        ".gate/repos/public",
+        &["diff", "--check"],
+        Some(Decision::Allow),
+    ),
+    (
+        ".gate/repos/public",
+        &["diff", "--cached", "--check"],
+        Some(Decision::Allow),
+    ),
+    (
+        ".gate/repos/public",
+        &["push", "origin", "topic"],
+        Some(Decision::Ask),
+    ),
+    (
+        ".gate/repos/private",
+        &["rebase", "origin/main"],
+        Some(Decision::Allow),
+    ),
+    ("../outside", &["log", "--oneline", "-3"], None),
+    (".shield", &["log", "--oneline", "-3"], None),
+    (
+        ".gate/repos/public",
+        &["reset", "--hard", "HEAD~1"],
+        Some(Decision::Ask),
+    ),
+    (
+        "../outside",
+        &["reset", "--hard", "HEAD~1"],
+        Some(Decision::Ask),
+    ),
+];
+
+/// Decide a written `git -C` request through native argv, review comparison,
+/// the MCP preview and shell analysis, which hooks and `policy_evaluate` use.
+fn written_decisions(
+    evaluator: &Evaluator,
+    inputs: &[(Scope, Snapshot)],
+    request: &Request,
+    context: &policy::resolution::normalized::Context,
+    now: &str,
+) -> [(&'static str, Value); 4] {
+    let input = policy::resolution::normalized::Input::Argv {
+        executable: request.executable.clone(),
+        arguments: request.arguments.clone(),
+        original_input: json!({}),
+    };
+    let preview = evaluator
+        .evaluate_normalized(&input, context, &request.project, None, now, &|| Ok(()))
+        .unwrap();
+    assert!(preview.get("directory_request").is_some(), "{preview}");
+    let source = format!("git {}", request.arguments.join(" "));
+    let shell = crate::shell::analyze(
+        &source,
+        crate::shell::Dialect::Posix,
+        &request.cwd,
+        &request.project,
+        evaluator,
+    )
+    .unwrap();
+    [
+        ("argv", json!(evaluator.evaluate(request).unwrap().decision)),
+        ("review", json!(evaluate(inputs, request).unwrap().decision)),
+        ("preview", preview["decision"].clone()),
+        ("shell", shell["decision"].clone()),
+    ]
+}
+
+#[test]
+#[ignore = "requires the registry's public directory in SHIELD_BASELINE_TEST_REGISTRY"]
+fn published_baselines_keep_git_directory_options_and_checked_find_exec() {
+    use policy::resolution::normalized::{Context, Input};
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_BASELINE_TEST_REGISTRY")
+            .expect("path to registry public directory"),
+    );
+    let git = std::fs::read_to_string(public.join("packs/canonic/git/0.12.5/pack.yml")).unwrap();
+    let root = assert_fs::TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let project = root.join("acme");
+    for folder in [
+        "packages",
+        ".gate/repos/public",
+        ".gate/repos/private",
+        ".shield",
+        "src",
+    ] {
+        std::fs::create_dir_all(project.join(folder)).unwrap();
+    }
+    std::fs::write(project.join("src/a.rs"), "a\n").unwrap();
+    std::fs::write(project.join("src/b.rs"), "b\n").unwrap();
+    std::fs::create_dir(root.join("outside")).unwrap();
+    let project_text = project.to_str().unwrap();
+    let context = Context {
+        cwd: project_text.into(),
+        environment: None,
+        working_files: None,
+    };
+    let git_request = |cwd: &str, arguments: &[&str]| Request {
+        executable: "git".into(),
+        arguments: arguments.iter().map(|&a| a.into()).collect(),
+        cwd: cwd.into(),
+        project: project_text.into(),
+    };
+    let releases = published_baselines(&public);
+    assert!(
+        releases
+            .iter()
+            .any(|(version, _)| *version == semver::Version::new(0, 21, 4)),
+        "use a registry checkout that publishes Baseline 0.21.4"
+    );
+    for (version, baseline) in releases {
+        let config = format!(
+            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    profile: recommended\n    path: baseline.yml\n    registry_identity: main\n  - id: canonic/git\n    version: 0.12.5\n    profile: recommended\n    path: git.yml\n    registry_identity: main\n"
+        );
+        let candidate = Candidate::from_yaml(&config).unwrap();
+        let mut packs = [baseline, git.clone()];
+        let snapshot = candidate.capture(&packs, None).unwrap();
+        let inputs = vec![(Scope::Project, snapshot)];
+        let evaluator = Evaluator::new(inputs.clone()).unwrap();
+        let now = crate::evidence::now();
+        for (folder, arguments, pinned) in GIT_DIRECTORY_CASES {
+            let plain = git_request(project.join(folder).to_str().unwrap(), arguments);
+            let expected = evaluator.evaluate(&plain).unwrap().decision;
+            let mut written = vec!["-C", folder];
+            written.extend_from_slice(arguments);
+            let label = format!("{version}: git {}", written.join(" "));
+            let request = git_request(project_text, &written);
+            for (surface, decision) in
+                written_decisions(&evaluator, &inputs, &request, &context, &now)
+            {
+                assert_eq!(decision, json!(expected), "{label} via {surface}");
+            }
+            if let Some(pinned) = pinned {
+                assert_eq!(expected, pinned, "{label}");
+            }
+        }
+        // The checked find launch also recognizes the release.
+        let find = evaluator
+            .evaluate_normalized(
+                &Input::Shell {
+                    dialect: "bash".into(),
+                    dialect_version: None,
+                    source: "find src -type f -exec wc -l {} +".into(),
+                    original_input: json!({}),
+                },
+                &context,
+                project_text,
+                None,
+                &now,
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(find["decision"], "allow", "{version}: {find}");
+        assert!(
+            find.to_string().contains("checked-find-exec"),
+            "{version}: {find}"
+        );
+        // A changed artifact keeps the catch-all refusal for the written form.
+        packs[0].push('\n');
+        let modified = candidate.capture(&packs, None).unwrap();
+        let modified = Evaluator::new(vec![(Scope::Project, modified)]).unwrap();
+        let request = git_request(project_text, &["-C", "packages", "status"]);
+        assert_eq!(
+            modified.evaluate(&request).unwrap().decision,
+            Decision::Deny,
+            "{version}: modified Baseline"
+        );
+    }
+}
