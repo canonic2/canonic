@@ -2082,18 +2082,26 @@ fn a_path_several_copy_patterns_match_is_explained_once() {
         gate::ignored_paths(&f.source, &paths, &f.source).unwrap(),
         [".env".into(), "deps".into()].into_iter().collect()
     );
-    // Unexpected and repeated answers still refuse.
     let answer = |path| json!({"path": path, "owners": [], "ignored": false});
-    for answers in [
-        json!([answer(".env"), answer("other")]),
-        json!([answer(".env"), answer(".env")]),
+    for (answers, message) in [
+        (
+            json!([answer(".env"), answer("other")]),
+            "Gate explain returned an unexpected or repeated path",
+        ),
+        (
+            json!([answer(".env"), answer(".env")]),
+            "Gate explain returned an unexpected or repeated path",
+        ),
+        (
+            json!([answer(".env")]),
+            "Gate explain did not classify every requested path",
+        ),
     ] {
         f.state(|state| state["explain_override"] = answers.clone());
+        let error = gate::ignored_paths(&f.source, &paths, &f.source).unwrap_err();
         assert_eq!(
-            gate::ignored_paths(&f.source, &[".env".into()], &f.source)
-                .unwrap_err()
-                .code,
-            "gate_protocol",
+            (error.code.as_str(), error.message.as_str()),
+            ("gate_protocol", message),
             "{answers}"
         );
     }

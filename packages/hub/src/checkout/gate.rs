@@ -905,9 +905,9 @@ pub(crate) fn ignored_paths(
     let executable = process::executable()?;
     // Several copy patterns can match one path; Gate answers each input line,
     // so each path is asked once.
-    let expected: BTreeSet<_> = paths.iter().cloned().collect();
+    let mut remaining: BTreeSet<_> = paths.iter().map(String::as_str).collect();
     let mut input = Vec::new();
-    for path in &expected {
+    for &path in &remaining {
         if path.contains('\0') {
             return Err(Error::new(
                 "gate_arguments",
@@ -924,13 +924,12 @@ pub(crate) fn ignored_paths(
     let results = data["paths"]
         .as_array()
         .ok_or_else(|| Error::new("gate_capability", "Gate explain lacks path results"))?;
-    let mut seen = BTreeSet::new();
     let mut eligible = BTreeSet::new();
     for result in results {
         let path = result["path"]
             .as_str()
             .ok_or_else(|| Error::new("gate_protocol", "Gate explain path is missing"))?;
-        if !expected.contains(path) || !seen.insert(path.to_owned()) {
+        if !remaining.remove(path) {
             return Err(Error::new(
                 "gate_protocol",
                 "Gate explain returned an unexpected or repeated path",
@@ -946,7 +945,7 @@ pub(crate) fn ignored_paths(
             eligible.insert(path.into());
         }
     }
-    if seen != expected {
+    if !remaining.is_empty() {
         return Err(Error::new(
             "gate_protocol",
             "Gate explain did not classify every requested path",

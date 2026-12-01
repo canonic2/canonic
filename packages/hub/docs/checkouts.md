@@ -266,7 +266,9 @@ The result lists each path as `cloned` or `copied`, or says why it was skipped:
 
 Patterns may overlap. A path that several patterns match, such as
 `apps/web/.env.local` under both `apps/*/.env*` and `apps/web/.env.local`, is
-copied once and listed under each pattern with the same outcome.
+copied once and listed under each pattern with the same outcome in
+`data.copies`. The summary `hub workspace create` prints counts and lists it
+once.
 
 A failed copy never fails creation. To review what happened later, run
 `hub workspace show -w WORKSPACE --json` and inspect `data.copies`.

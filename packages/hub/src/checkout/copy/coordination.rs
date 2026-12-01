@@ -7,11 +7,11 @@ use crate::workspaces::engine::{Engine, lock};
 use crate::workspaces::model::{Error, Operation, Phase, Result, Workspace};
 use std::{fs, path::Path};
 
-/// The match a creating operation is copying now, among the matches this
-/// attempt copies. Shown by live operation views; never saved.
+/// The path a creating operation is copying now, among the distinct paths
+/// this attempt copies. Shown by live operation views; never saved.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Copying {
-    /// Matches finished in this attempt.
+    /// Distinct paths finished in this attempt.
     pub(crate) done: usize,
     pub(crate) total: usize,
     pub(crate) path: String,
@@ -253,19 +253,22 @@ fn settle_repeats(
 ) {
     for (index, first) in earlier.iter().enumerate() {
         let Some(first) = *first else { continue };
-        let (head, tail) = copies.split_at_mut(index);
-        let row = &mut tail[0];
-        if row.outcome.finished() {
+        if copies[index].outcome.finished() {
             continue;
         }
-        let path = row.path.as_deref().expect("a repeated row has a path");
-        let temporary = copy::run::temporary(path, operation, index);
-        if resumed && let Err(message) = recover(destination, &temporary) {
-            fail(row, message);
-            continue;
+        if resumed {
+            let path = copies[index]
+                .path
+                .as_deref()
+                .expect("a repeated row has a path");
+            let temporary = copy::run::temporary(path, operation, index);
+            if let Err(message) = recover(destination, &temporary) {
+                fail(&mut copies[index], message);
+                continue;
+            }
         }
-        row.outcome = head[first].outcome;
-        row.message.clone_from(&head[first].message);
+        let settled = (copies[first].outcome, copies[first].message.clone());
+        (copies[index].outcome, copies[index].message) = settled;
     }
 }
 
@@ -372,10 +375,14 @@ fn place(staged: &Path, target: &Path, outcome: Outcome) -> std::result::Result<
 /// Marks matches the source does not ignore, and unsupported file kinds;
 /// a path or classification error records `failed` for the matches it covers.
 fn classify(operation: &Operation, source: &Path, destination: &Path, copies: &mut [Copy]) {
-    // A path several patterns match is checked once.
+    // A path several patterns match is inspected and checked once, for its
+    // first row; later rows stay pending and `settle_repeats` gives them that
+    // row's outcome. Inspecting each row could give one path two outcomes if
+    // the source changed between inspections.
+    let earlier = first_rows(copies);
     let mut candidates = std::collections::BTreeSet::new();
-    for copy in copies.iter_mut() {
-        if copy.outcome.finished() {
+    for (copy, earlier) in copies.iter_mut().zip(&earlier) {
+        if copy.outcome.finished() || earlier.is_some() {
             continue;
         }
         let Some(path) = copy.path.clone() else {
@@ -424,8 +431,8 @@ fn classify(operation: &Operation, source: &Path, destination: &Path, copies: &m
             .cloned()
             .collect())
     })();
-    for copy in copies.iter_mut() {
-        if copy.outcome != Outcome::Pending {
+    for (copy, earlier) in copies.iter_mut().zip(&earlier) {
+        if copy.outcome != Outcome::Pending || earlier.is_some() {
             continue;
         }
         let Some(path) = &copy.path else { continue };
@@ -586,16 +593,16 @@ mod tests {
         assert!(f.path("alpha").join("deps/left/lib").exists());
     }
 
-    #[test]
-    fn a_path_several_patterns_match_is_copied_once_and_reported_for_each() {
-        use crate::checkout::git::tests::Fixture;
-        let f = Fixture::new();
+    /// Reserves `alpha` copying `deps/*` and `deps/left`, which both match
+    /// `deps/left`, from a source holding `deps/left` and `deps/right`.
+    fn overlapping_patterns(
+        f: &crate::checkout::git::tests::Fixture,
+    ) -> (std::sync::Arc<Engine>, Operation) {
         for folder in ["deps/left", "deps/right"] {
             fs::create_dir_all(f.source.join(folder)).unwrap();
             fs::write(f.source.join(folder).join("lib"), "dependency").unwrap();
         }
-        let engine =
-            std::sync::Arc::new(crate::workspaces::engine::Engine::open(&f.path("state")).unwrap());
+        let engine = std::sync::Arc::new(Engine::open(&f.path("state")).unwrap());
         let (op, _) = engine
             .reserve_git_with_content(
                 "alpha".into(),
@@ -609,6 +616,13 @@ mod tests {
                 vec!["deps/*".into(), "deps/left".into()],
             )
             .unwrap();
+        (engine, op)
+    }
+
+    #[test]
+    fn a_path_several_patterns_match_is_copied_once_and_reported_for_each() {
+        let f = crate::checkout::git::tests::Fixture::new();
+        let (engine, op) = overlapping_patterns(&f);
         let total = std::rc::Rc::new(std::cell::RefCell::new(None));
         let observed = std::rc::Rc::clone(&total);
         let watched = std::sync::Arc::clone(&engine);
@@ -666,29 +680,52 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_resumed_later_row_deletes_its_own_staged_copy_before_taking_the_outcome() {
+        let row = |pattern: &str, outcome| Copy {
+            pattern: pattern.into(),
+            path: Some("deps/left".into()),
+            outcome,
+            message: None,
+        };
+        for replaced_parent in [false, true] {
+            let temp = TempDir::new().unwrap();
+            let destination = temp.path().join("alpha");
+            let outside = temp.path().join("outside");
+            fs::create_dir_all(destination.join("deps/left")).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            // An older Hub staged row 1's own copy of deps/left before it stopped.
+            let staged = copy::run::temporary("deps/left", "op", 1);
+            let name = staged.rsplit_once('/').unwrap().1.to_owned();
+            if replaced_parent {
+                fs::write(outside.join(&name), "kept").unwrap();
+                fs::remove_dir_all(destination.join("deps")).unwrap();
+                std::os::unix::fs::symlink(&outside, destination.join("deps")).unwrap();
+            } else {
+                fs::write(destination.join(&staged), "staged").unwrap();
+            }
+            let mut copies = vec![
+                row("deps/*", Outcome::Copied),
+                row("deps/left", Outcome::Pending),
+            ];
+            let earlier = first_rows(&copies);
+            settle_repeats(&mut copies, &earlier, &destination, "op", true);
+            if replaced_parent {
+                // Nothing is deleted through a parent replaced by a symlink.
+                assert_eq!(copies[1].outcome, Outcome::Failed, "{copies:?}");
+                assert_eq!(fs::read_to_string(outside.join(&name)).unwrap(), "kept");
+            } else {
+                assert_eq!(copies[1].outcome, Outcome::Copied, "{copies:?}");
+                assert!(!destination.join(&staged).exists());
+            }
+        }
+    }
+
     #[test]
     fn cancellation_keeps_the_outcome_of_a_path_an_earlier_pattern_copied() {
-        use crate::checkout::git::tests::Fixture;
-        let f = Fixture::new();
-        for folder in ["deps/left", "deps/right"] {
-            fs::create_dir_all(f.source.join(folder)).unwrap();
-            fs::write(f.source.join(folder).join("lib"), "dependency").unwrap();
-        }
-        let engine =
-            std::sync::Arc::new(crate::workspaces::engine::Engine::open(&f.path("state")).unwrap());
-        let (op, _) = engine
-            .reserve_git_with_content(
-                "alpha".into(),
-                &f.source,
-                &f.path("alpha"),
-                "alpha",
-                true,
-                None,
-                &crate::workspaces::model::id().unwrap(),
-                None,
-                vec!["deps/*".into(), "deps/left".into()],
-            )
-            .unwrap();
+        let f = crate::checkout::git::tests::Fixture::new();
+        let (engine, op) = overlapping_patterns(&f);
         // Cancel while deps/left, the first match, is being placed.
         let watched = std::sync::Arc::clone(&engine);
         let operation = op.id.clone();

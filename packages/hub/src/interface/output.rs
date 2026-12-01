@@ -1187,7 +1187,14 @@ fn copies(out: &mut String, workspace: &Value) {
     else {
         return;
     };
-    let placed = |copy: &&Value| matches!(copy["outcome"].as_str(), Some("cloned" | "copied"));
+    // A path several patterns match is one copy with one outcome, so the
+    // summary counts and lists it once; the JSON keeps every pattern's row.
+    let mut seen = std::collections::BTreeSet::new();
+    let copies: Vec<_> = copies
+        .iter()
+        .filter(|copy| copy["path"].as_str().is_none_or(|path| seen.insert(path)))
+        .collect();
+    let placed = |copy: &&&Value| matches!(copy["outcome"].as_str(), Some("cloned" | "copied"));
     let done = copies.iter().filter(placed).count();
     let cloned = copies
         .iter()
