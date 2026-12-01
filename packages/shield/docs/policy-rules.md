@@ -357,14 +357,19 @@ read operands; unsupported options and helpers retain incomplete coverage. Bare
 `ls` reads cwd; `-` is stdin for the other four commands. `ls -R` reads each
 operand's visible descendants, or every existing descendant with `-a` or `-A`
 and, on macOS and BSD, for the superuser. An excluded path the listing can
-reach blocks it. The BSD time formats `-T` and `-D FORMAT` read nothing more.
-GNU `ls -D` takes no value: it reads letters attached after `-D`, as in
-`-lDR`, and a next word starting with `-` as options, and lists any other next
-word. Shield checks both readings, so write the format as its own word, and it
-must name no existing path. Unknown options,
-unresolved paths and recursive copies cannot establish
-positive containment. Observations are fresh per request. Fixed operations use
-direct path facts; bounded search metadata checks are described below.
+reach blocks it. The BSD options `-T` and `-D FORMAT` only change time output.
+GNU `ls -T COLS` takes the next word as its tab size when the first `T` ends
+the option word. Shield keeps BSD's interpretation of that word and also checks
+the current folder for GNU's default listing.
+The first `D` in a BSD option word takes the remaining characters as its format,
+or the next word if `D` is last. GNU `ls -D` takes no value, so Shield checks
+attached letters as flags, including `R` in `-lDR`. A separate format leaves
+the read unchecked if it is missing, starts with `-`, follows an operand, or
+names an existing path. GNU treats a plain format word as an operand, so Shield checks later dash
+words as paths too. Unknown options, unresolved paths and recursive copies
+cannot establish positive containment. Observations are fresh per request.
+Fixed operations use direct path facts. Bounded search metadata checks are
+described below.
 Linux/Windows native acceptance is not established by macOS tests.
 
 ### Check paths in command arguments

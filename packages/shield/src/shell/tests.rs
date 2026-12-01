@@ -5200,50 +5200,148 @@ fn baseline_ipv6_candidate_preserves_container_reads() {
     assert_docker_read_fixture((&public.join(".."), "0.21.3"), (&public, "0.2.0"));
 }
 
+#[test]
+#[ignore = "requires the registry checkout containing Baseline 0.21.4"]
+fn baseline_0_21_4_preserves_container_reads_and_grep() {
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    assert_docker_read_fixture((&public, "0.21.4"), (&public, "0.2.0"));
+}
+
 #[cfg(unix)]
 #[test]
-#[ignore = "requires the registry checkout containing the Baseline 0.21.3 candidate"]
-fn baseline_0_21_3_checked_readers_keep_globs_order_invariant() {
+#[ignore = "requires the registry checkout containing Baselines 0.21.3 and 0.21.4"]
+fn reviewed_baselines_keep_checked_reader_globs_order_invariant() {
     use crate::{configuration::Candidate, policy::Scope};
     let public = std::path::PathBuf::from(
         std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
     );
-    let baseline =
-        std::fs::read_to_string(public.join("../packs/canonic/baseline/0.21.3/pack.yml")).unwrap();
     let project = assert_fs::TempDir::new().unwrap();
     let project_path = project.path().canonicalize().unwrap();
     let cwd = project_path.to_str().unwrap();
     std::fs::create_dir(project_path.join("src")).unwrap();
     std::fs::write(project_path.join("src/first.txt"), "first\n").unwrap();
     std::fs::write(project_path.join("src/second.txt"), "second\n").unwrap();
-    for profile in ["loose", "recommended", "strict"] {
-        let candidate = Candidate::from_yaml(&format!(
-            "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: 0.21.3\n    profile: {profile}\n    path: baseline.yml\n    registry_identity: main\n",
-        ))
-        .unwrap();
-        let evaluator = Evaluator::new(vec![(
-            Scope::Project,
-            candidate
-                .capture(std::slice::from_ref(&baseline), None)
-                .unwrap(),
-        )])
-        .unwrap();
-        // Each glob matches two files, so the order-invariance check runs.
-        for (source, expected) in [
-            ("cat src/*.txt", "allow"),
-            ("head -n 1 src/*.txt", "allow"),
-            ("tail -n 1 src/*.txt", "allow"),
-            ("wc -l src/*.txt", "allow"),
-            ("wc --libxo=json src/*.txt", "deny"),
-            ("tail -5F src/*.txt", "deny"),
-        ] {
-            let result = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
-            assert_eq!(
-                result["decision"], expected,
-                "{profile}: {source}: {result}"
-            );
+    for (version, registry) in [("0.21.3", public.join("..")), ("0.21.4", public)] {
+        let path = registry.join(format!("packs/canonic/baseline/{version}/pack.yml"));
+        let baseline = std::fs::read_to_string(path).unwrap();
+        for profile in ["loose", "recommended", "strict"] {
+            let candidate = Candidate::from_yaml(&format!(
+                "schema_version: 1\npacks:\n  - id: canonic/baseline\n    version: {version}\n    profile: {profile}\n    path: baseline.yml\n    registry_identity: main\n",
+            ))
+            .unwrap();
+            let evaluator = Evaluator::new(vec![(
+                Scope::Project,
+                candidate
+                    .capture(std::slice::from_ref(&baseline), None)
+                    .unwrap(),
+            )])
+            .unwrap();
+            // Each glob matches two files, so the order-invariance check runs.
+            for (source, expected) in [
+                ("cat src/*.txt", "allow"),
+                ("head -n 1 src/*.txt", "allow"),
+                ("tail -n 1 src/*.txt", "allow"),
+                ("wc -l src/*.txt", "allow"),
+                ("wc --libxo=json src/*.txt", "deny"),
+                ("tail -5F src/*.txt", "deny"),
+            ] {
+                let result = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+                assert_eq!(
+                    result["decision"], expected,
+                    "{version} {profile}: {source}: {result}"
+                );
+            }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the registry checkout containing Baseline 0.21.4 and Git 0.12.5"]
+fn baseline_0_21_4_retries_directory_options_and_cd() {
+    use crate::{configuration::Candidate, policy::Scope};
+    let public = std::path::PathBuf::from(
+        std::env::var_os("SHIELD_DOCKER_TEST_REGISTRY").expect("path to registry public directory"),
+    );
+    let read = |pack: &str| {
+        std::fs::read_to_string(public.join(format!("packs/canonic/{pack}/pack.yml"))).unwrap()
+    };
+    let (baseline, git) = (read("baseline/0.21.4"), read("git/0.12.5"));
+    let root = assert_fs::TempDir::new().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::create_dir(root.join("outside")).unwrap();
+    let cwd = project.to_str().unwrap();
+    let evaluator = |baseline: &str| {
+        let candidate = Candidate::from_yaml(
+            "schema_version: 1
+packs:
+  - id: canonic/baseline
+    version: 0.21.4
+    profile: recommended
+    path: baseline.yml
+    registry_identity: main
+  - id: canonic/git
+    version: 0.12.5
+    profile: recommended
+    path: git.yml
+    registry_identity: main
+",
+        )
+        .unwrap();
+        Evaluator::new(vec![(
+            Scope::Project,
+            candidate
+                .capture(&[baseline.to_owned(), git.clone()], None)
+                .unwrap(),
+        )])
+        .unwrap()
+    };
+    let reviewed = evaluator(&baseline);
+    // The same rules under an unreviewed digest keep only the catch-all.
+    let unreviewed = evaluator(&format!("{baseline}\n"));
+    for (source, policy, expected) in [
+        ("git status --short", &reviewed, "allow"),
+        ("git -C sub status --short", &reviewed, "allow"),
+        ("cd sub && git status --short", &reviewed, "allow"),
+        ("git -C sub status --short", &unreviewed, "deny"),
+    ] {
+        let result = analyze(source, Dialect::Bash, cwd, cwd, policy).unwrap();
+        assert_eq!(result["decision"], expected, "{source}: {result}");
+    }
+    // A folder outside the project gets the plain command's decision there.
+    // Git's `status` rules ignore the working folder, so also check that the
+    // retry ran as `git status --short` in `outside`, not as written here.
+    let outside = root.join("outside");
+    let plain = analyze(
+        "git status --short",
+        Dialect::Bash,
+        outside.to_str().unwrap(),
+        cwd,
+        &reviewed,
+    )
+    .unwrap();
+    let retried = analyze(
+        "git -C ../outside status --short",
+        Dialect::Bash,
+        cwd,
+        cwd,
+        &reviewed,
+    )
+    .unwrap();
+    assert_eq!(retried["decision"], plain["decision"], "{retried}");
+    let policy_request = &retried["operations"][0]["policy_request"];
+    assert_eq!(policy_request["directory_option"], true, "{retried}");
+    assert_eq!(policy_request["arguments"], json!(["status", "--short"]));
+    assert_eq!(
+        std::path::Path::new(policy_request["cwd"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        outside
+    );
 }
 
 #[test]
@@ -5303,13 +5401,9 @@ packs:
     unreviewed_packs[1].push('\n');
     let unreviewed = evaluator_for_contexts(&unreviewed_packs, &trusted_contexts);
     let source = "docker --context acme exec app acme-inspect";
-    // Baseline 0.21.3 refuses unclassified commands where earlier candidates
-    // ask; a reviewed trusted context yields either fallback.
-    let unclassified = if baseline_version == "0.21.3" {
-        "deny"
-    } else {
-        "ask"
-    };
+    // Baselines 0.21.3 and 0.21.4 deny unclassified commands by default.
+    let denies_unclassified = matches!(baseline_version, "0.21.3" | "0.21.4");
+    let unclassified = if denies_unclassified { "deny" } else { "ask" };
     for (policy, expected) in [
         (&evaluator, unclassified),
         (&trusted, "allow"),
@@ -5323,11 +5417,43 @@ packs:
             "{result}"
         );
     }
-    if baseline_version == "0.21.3" {
+    if denies_unclassified {
         // Trust yields only the catch-all; an explicit Deny still applies.
         let source = "docker --context acme exec app tail -5F /app/acme.log";
         let result = analyze(source, Dialect::Posix, cwd, cwd, &trusted).unwrap();
         assert_eq!(result["decision"], "deny", "{result}");
+    }
+    if baseline_version == "0.21.4" {
+        // 0.21.4's `read-ls` admits `-T` and a `-D` value; container evidence
+        // still requires the parser's bounded, nonrecursive reading.
+        let cases = [
+            (
+                "docker --context acme exec app ls -la /etc",
+                "allow",
+                Some("read-ls"),
+            ),
+            (
+                "docker --context acme exec app ls -lT /etc",
+                "allow",
+                Some("read-ls"),
+            ),
+            (
+                "docker --context acme exec app ls -lD -- /etc",
+                "deny",
+                None,
+            ),
+            (
+                "docker --context acme exec app ls -D -- -R /etc",
+                "deny",
+                None,
+            ),
+            (
+                "docker --context acme exec app ls -D fmt /etc",
+                "deny",
+                None,
+            ),
+        ];
+        assert_container_rule_decisions(&evaluator, cwd, baseline_version, &cases);
     }
     assert_docker_grep_reads(
         &evaluator,

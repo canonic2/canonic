@@ -22,6 +22,51 @@ fn container_ls_accepts_only_nonrecursive_reads() {
     assert!(container_read("ls", &["-la".into()]));
     assert!(!container_read("ls", &["-R".into()]));
     assert!(container_read("ls", &["--".into(), "-R".into()]));
+    // BSD takes a dash word after `-D` as its format, then parses other
+    // options and operands than GNU does.
+    for format in ["--", "-", "-D", "-R", "-T"] {
+        let args = ["-D", format, "dir"].map(String::from);
+        assert!(!container_read("ls", &args), "{args:?}");
+    }
+    // After an operand, BSD lists `-D` and `--` as paths.
+    let args = ["dir", "-D", "--", "x"].map(String::from);
+    assert!(!container_read("ls", &args));
+}
+
+#[cfg(test)]
+#[test]
+fn ls_d_format_keeps_both_readings_of_later_words() {
+    let cwd = assert_fs::TempDir::new().unwrap();
+    let read = |args: &[&str]| {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        read_operands("ls", &args, Some(cwd.path())).complete
+    };
+    // Only the first `D` in a word takes a format, so `.` is an operand.
+    assert!(read(&["-DD", ".", "-a"]));
+    // A plain format word is checked, then later dash words are path-checked:
+    // GNU with POSIXLY_CORRECT lists them.
+    assert!(read(&["-D", "fmt", "-a", "dir"]));
+    fs::write(cwd.path().join("-a"), "").unwrap();
+    assert!(!read(&["-DD", ".", "-a"]));
+    assert!(!read(&["-D", "fmt", "-a", "dir"]));
+    fs::write(cwd.path().join("fmt"), "").unwrap();
+    assert!(!read(&["-D", "fmt", "dir"]));
+}
+
+#[cfg(test)]
+#[test]
+fn ls_t_keeps_gnu_tab_size_cwd_listing() {
+    let check = |args: &[&str], expected: &[&str]| {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let read = read_operands("ls", &args, None);
+        assert_eq!(read.operands.as_slice(), expected, "{args:?}");
+    };
+    // BSD lists `8`; GNU takes it as the tab size and lists cwd.
+    check(&["-RT", "8"], &["8", "."]);
+    check(&["-T", "8", "dir"], &["8", "dir", "."]);
+    // An attached tab size consumes nothing, and a trailing `-T` has no value.
+    check(&["-T1", "dir"], &["dir"]);
+    check(&["dir", "-lT"], &["dir"]);
 }
 
 /// The bare name, or the name under `/bin/` or `/usr/bin/`.
@@ -324,7 +369,7 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
         "cat" => ("benstuvET", false),
         "head" | "tail" => ("qv", true),
         "wc" => ("clmw", false),
-        "ls" => ("aAdFhilmnpqrRsStT1", false),
+        "ls" => ("aAdDFhilmnpqrRsStT1", false),
         _ => ("", false),
     };
     // GNU readers move options written after operands to the front; BSD and
@@ -338,6 +383,7 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
     let mut options = true;
     let mut complete = true;
     let mut position = 0;
+    let mut gnu_tab_width = false;
     while position < arguments.len() {
         let argument = &arguments[position];
         let late = seen_operand && options && argument.starts_with('-') && argument != "-";
@@ -374,31 +420,41 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
                         count.is_some_and(|v| !v.is_empty() && v.iter().all(u8::is_ascii_digit));
                     break;
                 }
-                // BSD and macOS `ls -D FORMAT` only formats times. GNU's `-D` is
-                // the value-less --dired and parses what follows as it would
-                // anywhere else, so check the union of both readings: an
-                // attached rest is read as more flags (`-lDR` recurses on
-                // GNU), a separate word starting with `-` stays an option word,
-                // and any other separate value must name no path GNU would list.
-                if leaf == "ls" && flag == b'D' {
-                    if short.as_slice().is_empty() {
-                        match arguments.get(position + 1) {
-                            Some(value) if value.starts_with('-') => {}
-                            value => {
-                                complete &=
-                                    !late && value.is_some_and(|value| !names_a_path(cwd, value));
-                                position += 1;
-                            }
-                        }
-                    }
-                    continue;
-                }
                 complete &= flags.as_bytes().contains(&flag);
                 // `-d` stops Apple's ls from recursing in either order, but GNU's
                 // ordering is unverified, so `-dR` stays a recursive read: it
                 // can only deny more than ls reads, never less.
                 recursive |= flag == b'R';
                 hidden |= b"aA".contains(&flag);
+            }
+            // BSD `-D FORMAT` changes time output: the first `D` in a word
+            // takes the rest of the word, or else the next word, as its
+            // format. GNU `-D` takes no value, so attached letters are still
+            // parsed as flags above. A separate format must be a plain word
+            // that names no existing path GNU would list; a dash word there is
+            // an option to GNU but a format to BSD, which then parses
+            // different options and operands, so it is unchecked. GNU with
+            // POSIXLY_CORRECT stops at the format word, so later dash words
+            // are path-checked like options after an operand.
+            if leaf == "ls" && argument.find('D') == Some(argument.len() - 1) {
+                match arguments.get(position + 1) {
+                    Some(value) if !value.starts_with('-') => {
+                        complete &= !late && !names_a_path(cwd, value);
+                        seen_operand = true;
+                        position += 1;
+                    }
+                    _ => complete = false,
+                }
+            }
+            // GNU `-T COLS` takes the next word as a tab size when the word's
+            // first `T` ends it, while BSD `-T` takes none. Keep BSD's reading
+            // of that word and add GNU's cwd listing, which follows when the
+            // tab size was its only apparent operand.
+            if leaf == "ls"
+                && argument.find('T') == Some(argument.len() - 1)
+                && position + 1 < arguments.len()
+            {
+                gnu_tab_width = true;
             }
         } else {
             seen_operand = true;
@@ -408,7 +464,7 @@ fn read_operands<'a>(leaf: &str, arguments: &'a [String], cwd: Option<&Path>) ->
         }
         position += 1;
     }
-    if leaf == "ls" && operands.is_empty() {
+    if leaf == "ls" && (operands.is_empty() || gnu_tab_width) && !operands.contains(&".") {
         operands.push(".");
     }
     ReadOperands {
