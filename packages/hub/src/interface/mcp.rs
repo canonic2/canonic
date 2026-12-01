@@ -651,6 +651,21 @@ impl Server {
                         pending_prompt: invocation.pending_prompt,
                         request_id: arguments["request_id"].as_str(),
                     },
+                    || {
+                        let state = workspaces::storage::Store::snapshot(root)?;
+                        let checkout = &state
+                            .workspaces
+                            .get(&workspace)
+                            .ok_or_else(|| {
+                                workspaces::Error::new(
+                                    "workspace_missing",
+                                    "the selected workspace is no longer registered",
+                                )
+                            })?
+                            .checkout
+                            .path;
+                        crate::features::agents::require_published(root, checkout, kind)
+                    },
                     || context.check().is_err(),
                 );
                 if let Some(watcher) = &*self

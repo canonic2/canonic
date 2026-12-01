@@ -247,7 +247,14 @@ impl Sessions {
         }))
     }
 
-    pub(crate) fn start(&self, launch: &Launch<'_>, cancelled: impl Fn() -> bool) -> Result<Value> {
+    /// Starts the terminal once `ready` accepts it. A replay of a started
+    /// request returns its result without asking `ready` again.
+    pub(crate) fn start(
+        &self,
+        launch: &Launch<'_>,
+        ready: impl FnOnce() -> Result<()>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Value> {
         let Launch {
             root,
             workspace,
@@ -285,6 +292,7 @@ impl Sessions {
                 "terminal request was cancelled",
             ));
         }
+        ready()?;
         let mut argv = argv.to_vec();
         argv[0] = installed_program(&argv[0])?;
         let output_scope =

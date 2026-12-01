@@ -2077,37 +2077,62 @@ pub(crate) fn owned_entries(root: &Root) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Native file texts read once per destination while comparing receipts.
+type Texts<'a> = BTreeMap<&'a str, std::result::Result<Option<String>, ()>>;
+
+/// How `receipt`'s native entry compares with what Hub wrote.
+fn drift<'a>(root: &Root, receipt: &'a state::Receipt, texts: &mut Texts<'a>) -> &'static str {
+    let text = texts
+        .entry(receipt.destination.as_str())
+        .or_insert_with(|| {
+            files::read(
+                &root.path.join(&receipt.destination),
+                receipt.key.is_empty(),
+            )
+            .map_err(|_| ())
+        });
+    match text {
+        Err(()) => "unreadable",
+        Ok(text) => match observed(
+            text.as_deref(),
+            receipt.format,
+            &receipt.key,
+            &receipt.alias,
+            receipt.list,
+            &receipt.destination,
+        ) {
+            Ok(Some(value)) if receipt.value == value => "in_sync",
+            Ok(Some(_)) => "edited",
+            Ok(None) => "missing",
+            Err(_) => "unreadable",
+        },
+    }
+}
+
+/// Whether the publication in `root` is unfinished for `surface`: an
+/// unresolved operation, or one of its native entries missing or unreadable.
+pub(crate) fn incomplete(root: &Root, receipts: &state::Receipts, surface: &str) -> Result<bool> {
+    if state::operations(root)?
+        .iter()
+        .any(|operation| !operation.state.terminal())
+    {
+        return Ok(true);
+    }
+    let mut texts = BTreeMap::new();
+    Ok(receipts
+        .entries
+        .values()
+        .filter(|receipt| receipt.surfaces.iter().any(|s| s == surface))
+        .any(|receipt| matches!(drift(root, receipt, &mut texts), "missing" | "unreadable")))
+}
+
 /// Receipts, their drift from native files, and unfinished operations.
 pub(crate) fn status(root: &Root) -> Result<Value> {
     let (_, receipts) = state::receipts(root)?;
     let mut entries = Vec::new();
     let mut texts = BTreeMap::new();
     for receipt in receipts.entries.values() {
-        let text = texts
-            .entry(receipt.destination.as_str())
-            .or_insert_with(|| {
-                files::read(
-                    &root.path.join(&receipt.destination),
-                    receipt.key.is_empty(),
-                )
-                .map_err(|_| ())
-            });
-        let drift = match text {
-            Err(()) => "unreadable",
-            Ok(text) => match observed(
-                text.as_deref(),
-                receipt.format,
-                &receipt.key,
-                &receipt.alias,
-                receipt.list,
-                &receipt.destination,
-            ) {
-                Ok(Some(value)) if receipt.value == value => "in_sync",
-                Ok(Some(_)) => "edited",
-                Ok(None) => "missing",
-                Err(_) => "unreadable",
-            },
-        };
+        let drift = drift(root, receipt, &mut texts);
         entries.push(json!({
             "server": receipt.server,
             "destination": receipt.destination,

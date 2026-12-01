@@ -133,6 +133,39 @@ shell. With `--json`, the result carries `terminal_command`, `prompt` and
 Starting refuses while the workspace is preparing, closing or removed, and
 when its task is complete or cancelled.
 
+### When the checkout isn't set up yet
+
+Codex and Claude Code get Hub's tools and the project's hooks from the agent
+configuration that [`hub setup`](agent-configuration.md) publishes into the
+checkout. In a project with agent configuration, Hub starts them only in a
+checkout where that configuration is published for the kind you asked for.
+Otherwise nothing starts, and the CLI and `agent_start` refuse with
+`workspace_not_ready`. The CLI prints the setup command to run; the `error`
+in a `--json` or MCP result carries it as `next`:
+
+```json
+{"code": "workspace_not_ready", "context": {
+  "kind": "claude",
+  "reason": "project_review_required",
+  "next": {"tool": "setup", "arguments": {"project": "/work/acme-api"},
+           "command": "hub --project /work/acme-api setup"},
+  "project_review": {"tool": "setup", "arguments": {"project": "/work/acme"},
+                     "command": "hub --project /work/acme setup"}}}
+```
+
+Run `next` to set up this checkout, then retry the same start. `reason`
+says what is missing:
+
+| `reason` | Meaning |
+| --- | --- |
+| `project_review_required` | The project's setup hasn't approved configuration for new workspaces. `project_review` runs that review at the project root, so later workspaces are set up when they're created |
+| `checkout_review_required` | This checkout needs its own setup review |
+| `publication_failed` | Setup in this checkout didn't finish, or a file it wrote is missing |
+
+Other agent kinds, such as `gemini`, start as before without this check. So
+does a kind the setup selection leaves out, and any agent in a project or
+checkout without agent configuration.
+
 ## See the agents in a workspace
 
 ```sh
