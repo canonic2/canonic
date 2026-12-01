@@ -26,6 +26,7 @@ use crate::workspaces::{Error, Result};
 pub(crate) trait AgentAdapter: Sync {
     fn id(&self) -> &'static str;
     fn capabilities(&self, connected: bool) -> model::Capabilities;
+    #[cfg(unix)]
     fn connect(&self, _host: &str) -> Result<Box<dyn protocol::Backend>> {
         Err(Error::new(
             "agent_capability",

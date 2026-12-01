@@ -11,10 +11,15 @@
 //! lives, so a cleared outside condition settles without a command: a newer
 //! Hub build's client cannot send this manager one.
 
+#[cfg(unix)]
 use super::engine::{Engine, lock};
+#[cfg(unix)]
 use super::manager::admission::Pin;
+#[cfg(unix)]
 use super::model::{Action, Result, RuntimeState, now};
+#[cfg(unix)]
 use serde_json::Value;
+#[cfg(unix)]
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
     time::{Duration, Instant},
@@ -22,14 +27,20 @@ use std::{
 
 /// Passes before unchanged records count as blocked. With the doubling
 /// delay this spans about half a minute, past the guard's TERM-then-KILL window.
+#[cfg(unix)]
 const PASSES: u32 = 10;
+#[cfg(unix)]
 const FIRST_DELAY: Duration = Duration::from_millis(50);
+#[cfg(unix)]
 const LAST_DELAY: Duration = Duration::from_secs(4);
 /// How long one pass waits for the runtime recovery workers it started.
+#[cfg(unix)]
 const WORKER_WAIT: Duration = Duration::from_secs(30);
 /// Delay before the first timed retry of blocked records; it doubles up to
 /// [`BLOCKED_LAST`] while they stay blocked.
+#[cfg(unix)]
 const BLOCKED_FIRST: Duration = Duration::from_secs(15);
+#[cfg(unix)]
 const BLOCKED_LAST: Duration = Duration::from_mins(5);
 
 /// The owner's timed retry of blocked records.
@@ -37,9 +48,11 @@ const BLOCKED_LAST: Duration = Duration::from_mins(5);
 pub(crate) struct Retry {
     pub(crate) scheduled_at: Option<u64>,
     /// The last scheduled delay; cleared once nothing is blocked.
+    #[cfg(unix)]
     delay: Option<Duration>,
 }
 
+#[cfg(unix)]
 impl Retry {
     /// The next delay, or `None` when a retry is already scheduled.
     fn schedule(&mut self) -> Option<Duration> {
@@ -56,6 +69,7 @@ impl Retry {
 }
 
 /// How a run of passes ended.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Settled,
@@ -63,6 +77,7 @@ enum Outcome {
 }
 
 /// One planned recovery: the operation, its generation and the generations it waits for.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Step {
     operation: String,
@@ -70,6 +85,7 @@ struct Step {
     depends_on: Vec<String>,
 }
 
+#[cfg(unix)]
 impl Engine {
     /// Starts settling unsettled records in the background unless a pass is
     /// already running; the owner stays pinned until it ends.

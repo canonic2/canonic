@@ -235,6 +235,10 @@ pub(crate) fn run(cli: &Cli, command: &ProxyCommand) -> Result<Value> {
     if let ProxyCommand::Projects { controller } = command {
         return call(&open(controller)?, &Method::GET, "/api/v1/projects", None);
     }
+    #[cfg_attr(
+        not(unix),
+        expect(clippy::manual_let_else, reason = "the Unix arm list includes Connect")
+    )]
     let selection = match command {
         ProxyCommand::Status(selection)
         | ProxyCommand::Deliveries { selection, .. }

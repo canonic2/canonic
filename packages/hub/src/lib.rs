@@ -76,6 +76,7 @@ static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 // Keep manager replacement policy independent from replaceable MCP workers.
 pub(crate) static MCP_MANAGER_IMAGE: std::sync::OnceLock<(String, std::path::PathBuf)> =
     std::sync::OnceLock::new();
+#[cfg(unix)]
 pub(crate) fn mcp_manager_image() -> Option<(&'static str, &'static std::path::Path)> {
     MCP_MANAGER_IMAGE
         .get()

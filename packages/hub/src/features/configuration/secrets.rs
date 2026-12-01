@@ -143,6 +143,7 @@ impl Target {
             }))
     }
 
+    #[cfg(unix)]
     pub(crate) fn has_inputs(&self) -> bool {
         self.inputs().next().is_some() || self.files().next().is_some()
     }
@@ -447,6 +448,7 @@ fn check_inputs(base: &Value, overlay: &Value, field: &str) -> Result<(), Error>
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn environment<'a>(
     recipe: &'a Recipe,
     names: &[String],

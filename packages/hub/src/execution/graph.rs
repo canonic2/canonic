@@ -4,14 +4,21 @@
 mod model;
 pub(crate) use crate::execution::graph::model::*;
 
-use crate::features::configuration::graph::{Selection, TargetKind};
+#[cfg(unix)]
+use crate::features::configuration::graph::Selection;
+use crate::features::configuration::graph::TargetKind;
+#[cfg(unix)]
 use crate::features::configuration::model::Condition;
 use crate::workspaces::model::{Error, Result, Tag};
+#[cfg(unix)]
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(unix)]
 pub(crate) const MAX_EXECUTIONS: usize = 8;
+#[cfg(unix)]
 pub(crate) const MAX_INSTANCES: usize = 256;
 
+#[cfg(unix)]
 pub(crate) struct Admission<'a> {
     pub(crate) id: &'a str,
     pub(crate) operation_id: &'a str,
@@ -26,6 +33,7 @@ pub(crate) struct Admission<'a> {
     pub(crate) generations: &'a BTreeMap<String, String>,
 }
 
+#[cfg(unix)]
 pub(crate) struct CommandAdmission<'a> {
     pub(crate) id: &'a str,
     pub(crate) operation_id: &'a str,
@@ -41,6 +49,7 @@ pub(crate) struct CommandAdmission<'a> {
 impl Book {
     /// Checks the current book without constructing a candidate book. None is
     /// an already admitted retry; a new command returns its exact references.
+    #[cfg(unix)]
     pub(crate) fn check_command(
         &self,
         input: &CommandAdmission<'_>,
@@ -102,6 +111,7 @@ impl Book {
     }
 
     /// Admits a command into this book in place, adding only its own records.
+    #[cfg(unix)]
     pub(crate) fn admit_command_into(&mut self, input: &CommandAdmission<'_>) -> Result<()> {
         let Some(services) = self.check_command(input)? else {
             return Ok(());
@@ -182,6 +192,7 @@ impl Book {
     /// Admits an execution in place. A refusal can leave references partly
     /// acquired, so callers admit inside a change that a refusal reverts
     /// (`Store::update`).
+    #[cfg(unix)]
     pub(crate) fn admit_into(&mut self, input: &Admission<'_>) -> Result<()> {
         if let Some(previous) = self.executions.get(input.id) {
             if previous.request_digest == input.request_digest
@@ -291,6 +302,7 @@ impl Book {
             .collect()
     }
 
+    #[cfg(unix)]
     pub(crate) fn startup_ready(&self, execution: &str) -> bool {
         self.executions[execution].nodes.iter().all(|generation| {
             let instance = &self.instances[generation];
@@ -322,6 +334,7 @@ impl Book {
 
     /// No service is eligible while a live dependent retains it, including
     /// dependents whose graceful shutdown or recovery has not completed.
+    #[cfg(unix)]
     pub(crate) fn unreferenced_services(&self) -> Vec<String> {
         self.instances
             .live()
@@ -338,6 +351,7 @@ impl Book {
             .collect()
     }
 
+    #[cfg(unix)]
     pub(crate) fn runnable(&self) -> Vec<String> {
         self.instances
             .live()
@@ -384,6 +398,7 @@ impl Book {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub(crate) fn cancel_workspace(&mut self, workspace: &str) -> Result<Vec<String>> {
         let executions: Vec<_> = self
             .executions
@@ -402,6 +417,7 @@ impl Book {
         Ok(executions)
     }
 
+    #[cfg(unix)]
     pub(crate) fn claim_launch(&mut self, generation: &str) -> Result<()> {
         if !self.runnable().iter().any(|id| id == generation) {
             return Err(Error::new(
@@ -443,6 +459,7 @@ impl Book {
     /// nodes, service references and dependencies, stopped ones included.
     /// Callers name the live records; settled history outside that closure is
     /// neither copied nor visited.
+    #[cfg(unix)]
     pub(crate) fn working<'a>(
         &'a self,
         executions: impl IntoIterator<Item = &'a String>,
@@ -500,6 +517,7 @@ impl Book {
 
     /// The instance `observe` (test builds only) would record, computed without
     /// changing the book, so callers can compare it with the saved record first.
+    #[cfg(unix)]
     pub(crate) fn observed(
         &self,
         generation: &str,
@@ -567,6 +585,7 @@ impl Book {
 
     /// Advances only domain state; adapters persist this state before signaling
     /// any guard or releasing a port. Repeating this operation is idempotent.
+    #[cfg(unix)]
     pub(crate) fn advance(&mut self) {
         let active: Vec<_> = self
             .executions
@@ -645,6 +664,7 @@ impl Book {
         });
     }
 
+    #[cfg(unix)]
     fn check_execution_capacity(&self, workspace: &str) -> Result<()> {
         if self.draining_workspaces.contains(workspace) {
             return Err(Error::new(
@@ -668,6 +688,7 @@ impl Book {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn command_services(&self, input: &CommandAdmission<'_>) -> Result<BTreeSet<String>> {
         let services = if let Some(binding) = input.binding {
             let execution = self.executions.get(binding).ok_or_else(|| {
@@ -705,6 +726,7 @@ impl Book {
         Ok(services)
     }
 
+    #[cfg(unix)]
     fn bind_services(&self, input: &Admission<'_>) -> Result<BTreeMap<String, String>> {
         // Resolve compatible services before creating commands. Reused services
         // satisfy their saved initialization subtree, never a global job cache.
@@ -793,6 +815,7 @@ impl Book {
         Ok(bindings)
     }
 
+    #[cfg(unix)]
     fn service_conflict(
         &self,
         instance: &Instance,
@@ -830,6 +853,7 @@ impl Book {
         error
     }
 
+    #[cfg(unix)]
     fn create_instances(
         &mut self,
         input: &Admission<'_>,
@@ -898,6 +922,7 @@ impl Book {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn close_executions(&mut self) {
         let closing: Vec<_> = self
             .executions
@@ -967,6 +992,7 @@ impl Book {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn commands_to_cancel(&self) -> Vec<String> {
         self.instances
             .values()
@@ -984,6 +1010,7 @@ impl Book {
             .collect()
     }
 
+    #[cfg(unix)]
     pub(crate) fn wanted(&self, generation: &str) -> bool {
         self.executions
             .values()
@@ -999,6 +1026,7 @@ impl Book {
             })
     }
 
+    #[cfg(unix)]
     fn depends_on(&self, generation: &str, dependency: &str) -> bool {
         let mut pending = vec![generation];
         let mut visited = BTreeSet::new();
@@ -1018,6 +1046,7 @@ impl Book {
         false
     }
 
+    #[cfg(unix)]
     pub(crate) fn initialization_clean(&self, generation: &str) -> bool {
         self.instances
             .values()
@@ -1028,6 +1057,7 @@ impl Book {
     }
 }
 
+#[cfg(unix)]
 fn collect_needed(
     name: &str,
     selection: &Selection,

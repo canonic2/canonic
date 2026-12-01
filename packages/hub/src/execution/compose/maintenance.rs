@@ -1,8 +1,10 @@
 //! Finite commands on exact owned containers, serialized with group cleanup.
 
+#[cfg(unix)]
 use super::{Command, Error, Object, Plan, Receipt, Report, Result, process, resources, storage};
 use crate::features::configuration::model::ComposeStep as ConfiguredStep;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -54,6 +56,7 @@ impl From<&ConfiguredStep> for Step {
     }
 }
 
+#[cfg(unix)]
 impl Request {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.target.is_empty() || self.steps.is_empty() || self.steps.len() > 32 {
@@ -99,6 +102,7 @@ impl Request {
 
 /// Written before remote launch. Retained until remote process-group absence is
 /// verified, including after a lost Docker response or a killed Hub guard.
+#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Remote {
@@ -107,6 +111,7 @@ struct Remote {
 }
 
 /// Engine identity for a direct exec, written before sending its start request.
+#[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Direct {
@@ -114,6 +119,7 @@ struct Direct {
     id: String,
 }
 
+#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ContainerOperation {
@@ -121,9 +127,11 @@ enum ContainerOperation {
     Direct(Direct),
 }
 
+#[cfg(unix)]
 const CONTAINER_OPERATION: &str = "container-operation.json";
 pub(crate) const DIRECT_EXEC_FALLBACK: &str = "compose_direct_exec_fallback";
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Restart {
@@ -131,6 +139,7 @@ struct Restart {
     started_at: serde_json::Value,
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PauseIntent {
@@ -138,6 +147,7 @@ struct PauseIntent {
     paused: bool,
 }
 
+#[cfg(unix)]
 struct Group {
     plan: Plan,
     command: Command,
@@ -147,6 +157,7 @@ struct Group {
     probe: Option<crate::execution::process::model::Probe>,
 }
 
+#[cfg(unix)]
 impl Maintenance {
     /// Whether a group control affects `service`: the selected member, or every
     /// long-running member when none is selected.
@@ -217,6 +228,7 @@ impl Maintenance {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn lock_group(directory: &Path, cancelled: &impl Fn() -> bool) -> Result<File> {
     let path = directory.join("maintenance.lock");
     let file = storage::options()
@@ -241,6 +253,7 @@ pub(super) fn lock_group(directory: &Path, cancelled: &impl Fn() -> bool) -> Res
     }
 }
 
+#[cfg(unix)]
 pub(super) fn pending(directory: &Path) -> Result<()> {
     if std::fs::read_dir(directory)?.any(|entry| {
         entry.map_or(true, |entry| {
@@ -258,6 +271,7 @@ pub(super) fn pending(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn blocker(group: &Group, directory: &Path) -> PathBuf {
     group.directory.join(format!(
         "maintenance-owner-{}",
@@ -269,6 +283,7 @@ fn blocker(group: &Group, directory: &Path) -> PathBuf {
     ))
 }
 
+#[cfg(unix)]
 fn retire_local(group: &Group, directory: &Path, receipt: &Path) -> Result<()> {
     for path in [blocker(group, directory), receipt.to_path_buf()] {
         match std::fs::remove_file(path) {
@@ -280,6 +295,7 @@ fn retire_local(group: &Group, directory: &Path, receipt: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 impl Group {
     fn stopping(&self) -> bool {
         storage::read(&self.directory.join("report.json"))
@@ -346,6 +362,7 @@ impl Group {
 }
 
 /// One Docker call's timeout: what remains of `deadline`, at most ten seconds.
+#[cfg(unix)]
 fn call(deadline: Instant) -> Result<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -360,10 +377,12 @@ fn call(deadline: Instant) -> Result<Duration> {
 /// Settling a known completion and recovering an unknown one may run past the
 /// operation's deadline, with a fresh bounded budget per Docker call and no
 /// cancellation, so remote effects are always reconciled.
+#[cfg(unix)]
 fn recovery() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
+#[cfg(unix)]
 pub(crate) fn run_maintenance(
     operation: &Maintenance,
     directory: &Path,
@@ -468,6 +487,7 @@ pub(crate) fn run_maintenance(
     save(directory, report)
 }
 
+#[cfg(unix)]
 fn perform_steps(
     group: &Group,
     container: &Object,
@@ -589,6 +609,7 @@ fn direct_unverified(error: &Error) -> Error {
 
 /// Checks the deadline before cancellation, because the operation's
 /// cancellation also reports an expired deadline.
+#[cfg(unix)]
 fn interrupted(deadline: Instant, cancelled: &impl Fn() -> bool, operation: &str) -> Result<()> {
     if Instant::now() >= deadline {
         return Err(Error::new(
@@ -606,6 +627,7 @@ fn interrupted(deadline: Instant, cancelled: &impl Fn() -> bool, operation: &str
 }
 
 /// Polls start at 250 ms and double up to 5 s while the observation is unchanged.
+#[cfg(unix)]
 fn backoff(interval: Duration, changed: bool) -> Duration {
     if changed {
         Duration::from_millis(250)
@@ -616,6 +638,7 @@ fn backoff(interval: Duration, changed: bool) -> Duration {
 
 /// Waits `interval`, returning early at the deadline or on cancellation, which
 /// is checked every 250 ms.
+#[cfg(unix)]
 fn pause(interval: Duration, deadline: Instant, cancelled: &impl Fn() -> bool) {
     let until = (Instant::now() + interval).min(deadline);
     loop {
@@ -627,6 +650,7 @@ fn pause(interval: Duration, deadline: Instant, cancelled: &impl Fn() -> bool) {
     }
 }
 
+#[cfg(unix)]
 fn save(directory: &Path, report: &Report) -> Result<()> {
     super::verify_directory(directory)?;
     storage::atomic(&directory.join("report.json"), &storage::encode(report)?)
@@ -638,6 +662,7 @@ fn save(directory: &Path, report: &Report) -> Result<()> {
     clippy::too_many_lines,
     reason = "One group control preflights the entire selection before journaling and settling each exact-container effect"
 )]
+#[cfg(unix)]
 fn control(
     group: &Group,
     operation: &Maintenance,
@@ -791,6 +816,7 @@ fn control(
 /// How long a settled pause/resume waits for the group's monitor to save it.
 /// The monitor answers a request within one Docker observation; this bound only
 /// covers a monitor that stopped answering, whose own failure path reports it.
+#[cfg(unix)]
 const OBSERVATION_WAIT: Duration = Duration::from_secs(10);
 
 /// Asks the group's monitor for a fresh observation and waits until its saved
@@ -799,6 +825,7 @@ const OBSERVATION_WAIT: Duration = Duration::from_secs(10);
 /// already changed: a monitor that stops, cannot be asked, or does not answer in
 /// time, and a saved report that cannot be read, leave the result to the
 /// monitor's next observation instead of failing the operation.
+#[cfg(unix)]
 fn await_observation(
     group: &Group,
     operation: &Maintenance,
@@ -832,6 +859,7 @@ fn await_observation(
     }
 }
 
+#[cfg(unix)]
 fn source_ready(group: &Group, deadline: Instant) -> Result<bool> {
     use crate::execution::process::{model::Probe, probes};
     let (receipt, healthy) = resources::inspect_until(&group.plan, &group.command, deadline)?;
@@ -862,6 +890,7 @@ fn source_ready(group: &Group, deadline: Instant) -> Result<bool> {
     })
 }
 
+#[cfg(unix)]
 fn restart(
     group: &Group,
     container: &Object,
@@ -932,10 +961,12 @@ fn restart(
     }
 }
 
+#[cfg(unix)]
 const PREREQUISITES: &str = r#"for tool in setsid timeout cat head mkfifo mkdir mv date touch rm sleep; do command -v "$tool" >/dev/null || { printf '%s' "$tool"; exit 0; }; done
 case "$(timeout --version 2>/dev/null)" in *'GNU coreutils'*) ;; *) printf '%s' 'GNU timeout'; exit 0;; esac
 test -r /proc/self/stat || printf '%s' '/proc/self/stat'"#;
 
+#[cfg(unix)]
 fn check_prerequisites(
     group: &Group,
     container: &Object,
@@ -999,6 +1030,7 @@ fn check_prerequisites(
     Ok(())
 }
 
+#[cfg(unix)]
 fn missing_prerequisite(name: &str) -> Error {
     Error::new(
         "exec_prerequisite_missing",
@@ -1006,6 +1038,7 @@ fn missing_prerequisite(name: &str) -> Error {
     )
 }
 
+#[cfg(unix)]
 fn missing_shell(stderr: &[u8]) -> bool {
     let stderr = String::from_utf8_lossy(stderr);
     (stderr.contains("exec: \"/bin/sh\"") || stderr.contains("exec /bin/sh:"))
@@ -1013,6 +1046,7 @@ fn missing_shell(stderr: &[u8]) -> bool {
             || stderr.contains("executable file not found"))
 }
 
+#[cfg(unix)]
 fn execute(
     group: &Group,
     container: &Object,
@@ -1105,6 +1139,7 @@ fn execute(
     Ok(code)
 }
 
+#[cfg(unix)]
 fn remote_status(
     group: &Group,
     remote: &Remote,
@@ -1129,6 +1164,7 @@ fn remote_status(
         .map_err(|_| Error::new("compose_output", "invalid container operation status"))
 }
 
+#[cfg(unix)]
 fn capture(group: &Group, remote: &Remote, directory: &Path) -> Result<()> {
     for stream in ["stdout", "stderr"] {
         let bytes = group.exec(
@@ -1142,6 +1178,7 @@ fn capture(group: &Group, remote: &Remote, directory: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn save_output(directory: &Path, stream: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let path = directory.join(format!("{stream}.log"));
@@ -1154,6 +1191,7 @@ fn save_output(directory: &Path, stream: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn retire(group: &Group, remote: &Remote, directory: &Path) -> Result<()> {
     // Keep the remote cancellation tombstone: an unacknowledged detached exec
     // can arrive late. Its wrapper must still see cancellation before launch.
@@ -1172,6 +1210,7 @@ fn retire(group: &Group, remote: &Remote, directory: &Path) -> Result<()> {
     retire_local(group, directory, &directory.join(CONTAINER_OPERATION))
 }
 
+#[cfg(unix)]
 fn recover_pause(group: &Group, directory: &Path) -> Result<()> {
     let pause = directory.join("pause-operation.json");
     if pause.exists() {
@@ -1202,6 +1241,7 @@ fn recover_pause(group: &Group, directory: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn recover_maintenance(operation: &Maintenance, directory: &Path) -> Result<()> {
     let restart = directory.join("restart-operation.json");
     let path = directory.join(CONTAINER_OPERATION);
@@ -1312,14 +1352,6 @@ fn recover_direct(group: &Group, directory: &Path, path: &Path, direct: &Direct)
         }
     }
     retire_local(group, directory, path)
-}
-
-#[cfg(not(unix))]
-fn recover_direct(_: &Group, _: &Path, _: &Path, _: &Direct) -> Result<()> {
-    Err(Error::new(
-        "runtime_platform",
-        "direct Docker exec recovery requires a Unix socket",
-    ))
 }
 
 #[cfg(all(test, target_os = "macos"))]

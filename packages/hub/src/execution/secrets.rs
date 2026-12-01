@@ -12,10 +12,9 @@ use crate::features::configuration::{
     secrets::{DEVELOPMENT, Destination as GrantDestination, Source, Suggestions, Target},
 };
 use crate::integrations::mcp_auth::{Home, Overrides};
-use crate::workspaces::{
-    model::{Binding, Error, Result},
-    storage,
-};
+use crate::workspaces::model::{Error, Result};
+#[cfg(unix)]
+use crate::workspaces::{model::Binding, storage};
 pub(crate) use dotenv::ignored as ignored_project_path;
 pub(crate) use providers::{
     ADAPTERS as PROVIDER_PLUGINS, Adapter as ProviderPlugin, adapter as provider_plugin,
@@ -143,7 +142,9 @@ impl Drop for RenderedFile {
 pub(crate) struct Prepared {
     pub(crate) values: Resolved,
     pub(crate) sources: BTreeMap<String, String>,
+    #[cfg(unix)]
     pub(crate) authority: String,
+    #[cfg(unix)]
     approved_revision: Option<String>,
 }
 
@@ -406,11 +407,14 @@ impl<'a> Resolver<'a> {
             });
         }
         check()?;
+        #[cfg(unix)]
         let authority = super::process::digest(&(&self.environment, &sources, grants))?;
         Ok(Prepared {
             values,
             sources,
+            #[cfg(unix)]
             authority,
+            #[cfg(unix)]
             approved_revision: self.approved_revision.clone(),
         })
     }
@@ -492,6 +496,7 @@ impl Drop for Resolver<'_> {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn preflight(
     config: &configuration::Configuration,
     environment: &str,
@@ -538,6 +543,7 @@ pub(crate) fn preflight(
 
 /// A protected launch uses the account's paths or checked-in project settings.
 /// The requesting shell cannot change executable search or redirect tool setup.
+#[cfg(unix)]
 pub(crate) fn protected_environment() -> Result<BTreeMap<String, String>> {
     let home = crate::integrations::mcp_auth::account_home()
         .ok()
@@ -557,6 +563,7 @@ pub(crate) fn protected_environment() -> Result<BTreeMap<String, String>> {
     ]))
 }
 
+#[cfg(unix)]
 pub(crate) fn check_destinations(
     service: &super::process::model::Service,
     target: &str,
@@ -604,10 +611,12 @@ pub(crate) fn check_destinations(
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn compose_file_path(name: &str, path: Option<&str>) -> String {
     path.map_or_else(|| format!("/run/secrets/{name}"), str::to_owned)
 }
 
+#[cfg(unix)]
 pub(crate) fn check_checkout_files(
     checkout: &crate::workspaces::model::Binding,
     declaration: &Target,
@@ -622,6 +631,7 @@ pub(crate) fn check_checkout_files(
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn check_compose_file(
     model: &serde_json::Value,
     member: &str,
@@ -665,6 +675,7 @@ pub(crate) fn check_compose_file(
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn check_environment_size(
     service: &super::process::model::Service,
     values: &Resolved,
@@ -707,6 +718,7 @@ fn rejected_revision() -> Error {
     )
 }
 
+#[cfg(unix)]
 fn clean_revision(git: &Git, checkout: &Path) -> Option<String> {
     if git
         .text(checkout, &["rev-parse", "--show-toplevel"])
@@ -737,6 +749,7 @@ fn clean_revision(git: &Git, checkout: &Path) -> Option<String> {
         })
 }
 
+#[cfg(unix)]
 fn verify_delivery_revision(checkout: &Binding, revision: &str) -> Result<()> {
     let git = Git::installed().map_err(|_| rejected_revision())?;
     storage::verify(checkout).map_err(|_| rejected_revision())?;

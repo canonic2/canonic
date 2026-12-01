@@ -6,7 +6,9 @@
 //! with the planned executable, keeping its PID, birth identity and `argv[0]`.
 
 use super::model::{Sandbox, Writable};
-use crate::features::configuration::model::{Sandbox as Declared, SandboxMode};
+use crate::features::configuration::model::Sandbox as Declared;
+#[cfg(unix)]
+use crate::features::configuration::model::SandboxMode;
 use crate::workspaces::model::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +19,7 @@ mod tests;
 
 /// Setuid tools that macOS refuses to start inside a profile. They run
 /// unconfined: read-only process inspection that package installers call.
+#[cfg(unix)]
 const UNCONFINED: &[&str] = &["/bin/ps", "/usr/bin/top"];
 
 /// The user's own `/private/var/folders/<xx>/<id>` folder, holding the
@@ -207,6 +210,7 @@ fn git_metadata(checkout: &Path, provider_entries: &[PathBuf]) -> Vec<Writable> 
 
 /// The Seatbelt profile for a frozen sandbox. Later rules win, so the denial of
 /// every write comes first and the allowed roots follow.
+#[cfg(unix)]
 pub(crate) fn profile(sandbox: &Sandbox) -> String {
     use std::fmt::Write;
     let SandboxMode::WriteGuard = sandbox.mode;
@@ -232,10 +236,12 @@ pub(crate) fn profile(sandbox: &Sandbox) -> String {
     text
 }
 
+#[cfg(unix)]
 fn quote(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+#[cfg(unix)]
 fn regex(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {

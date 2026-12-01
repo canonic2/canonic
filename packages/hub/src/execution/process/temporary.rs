@@ -2,9 +2,12 @@
 
 #[cfg(target_os = "macos")]
 use crate::workspaces::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 /// The path commands see: the short alias on macOS, otherwise the storage itself.
+#[cfg(unix)]
 pub(crate) fn path(generation: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     if let Some(alias) = alias(generation) {
@@ -14,6 +17,7 @@ pub(crate) fn path(generation: &Path) -> PathBuf {
 }
 
 /// The generation's private temporary storage, which sandboxes grant and the alias names.
+#[cfg(unix)]
 pub(crate) fn storage(generation: &Path) -> PathBuf {
     generation.join(".tmp")
 }

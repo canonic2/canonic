@@ -378,6 +378,7 @@ impl Plan {
     }
 
     /// Builds pending route records from the plan's routed services and leases.
+    #[cfg(unix)]
     pub(crate) fn routes(&self) -> BTreeMap<String, Route> {
         self.services
             .iter()

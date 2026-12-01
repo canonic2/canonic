@@ -17,6 +17,7 @@ pub(crate) const STATE: &str = ".hub/local/state";
 const LINK: &str = ".hub/local/workspace.json";
 const LINK_VERSION: u32 = 1;
 /// Characters of the project ID in its endpoint directory name.
+#[cfg(unix)]
 const ENDPOINT_ID: usize = 16;
 
 /// The project a command uses and where its state lives.
@@ -245,6 +246,7 @@ pub(crate) fn link_owner(checkout: &Path) -> Result<Option<(String, String)>> {
 }
 
 /// Refuses a checkout whose link names a project other than `project_root`.
+#[cfg(unix)]
 pub(crate) fn ensure_unlinked_elsewhere(checkout: &Path, project_root: &Path) -> Result<()> {
     let Ok(bytes) = storage::read(&checkout.join(LINK)) else {
         return Ok(());
@@ -288,6 +290,7 @@ pub(crate) fn unlink(checkout: &Path, workspace_id: &str) -> Result<()> {
 /// `state`, named by a digest of its canonical path. It exists before the
 /// state does, so the first writer and the manager agree on it, and a moved or
 /// copied project never shares another folder's manager.
+#[cfg(unix)]
 pub(crate) fn endpoints(state: &Path) -> Result<PathBuf> {
     // A fixture state folder outside any project keeps its endpoints inside it.
     if !state.ends_with(STATE) {

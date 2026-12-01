@@ -1,11 +1,13 @@
 //! Process launch plans, native supervision and bounded readiness/log adapters.
 
+#[cfg(unix)]
 pub(crate) mod controller;
 pub(crate) mod model;
 pub(crate) mod native;
 #[cfg(target_os = "macos")]
 pub(crate) mod ownership;
 pub(crate) mod plan;
+#[cfg(unix)]
 pub(crate) mod probes;
 pub(crate) mod sandbox;
 #[cfg(unix)]

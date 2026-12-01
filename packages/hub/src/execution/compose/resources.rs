@@ -1,10 +1,12 @@
 //! Docker object inspection and deletion authorized by exact generation receipts.
 
-use super::{
-    Command, Error, GENERATION, OWNER, Object, PROJECT_LABEL, Plan, Receipt, Result, Value,
-};
+use super::{Command, Error, Object, Plan, Result, Value};
+#[cfg(unix)]
+use super::{GENERATION, OWNER, PROJECT_LABEL, Receipt};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,8 +15,10 @@ const OBSERVATION_CALL: Duration = Duration::from_secs(10);
 /// One cleanup pass shares this deadline. An engine stopping and removing a
 /// large group answers slowly, so a short per-call limit would report a busy
 /// engine as unavailable while its removals still complete.
+#[cfg(unix)]
 const CLEANUP_BUDGET: Duration = Duration::from_mins(3);
 /// Longest single Docker call within a cleanup pass.
+#[cfg(unix)]
 const CLEANUP_CALL: Duration = Duration::from_mins(1);
 
 /// How long Docker calls may take: an optional shared deadline and a limit per call.
@@ -23,27 +27,18 @@ pub(super) struct Budget<'a> {
     deadline: Option<Instant>,
     call: Duration,
     cancelled: &'a dyn Fn() -> bool,
+    #[cfg(unix)]
     startup: bool,
 }
 
+#[cfg(unix)]
 impl<'a> Budget<'a> {
-    const OBSERVATION: Self = Self {
-        deadline: None,
-        call: OBSERVATION_CALL,
-        cancelled: &|| false,
-        startup: false,
-    };
-
     fn startup(cancelled: &'a dyn Fn() -> bool) -> Self {
         Self {
             cancelled,
             startup: true,
             ..Self::OBSERVATION
         }
-    }
-
-    fn until(deadline: Instant) -> Self {
-        Self::planning(deadline, &|| false)
     }
 
     pub(super) fn planning(deadline: Instant, cancelled: &'a dyn Fn() -> bool) -> Self {
@@ -53,7 +48,23 @@ impl<'a> Budget<'a> {
             ..Self::OBSERVATION
         }
     }
+}
 
+impl Budget<'_> {
+    const OBSERVATION: Self = Self {
+        deadline: None,
+        call: OBSERVATION_CALL,
+        cancelled: &|| false,
+        #[cfg(unix)]
+        startup: false,
+    };
+
+    #[cfg(unix)]
+    fn until(deadline: Instant) -> Self {
+        Self::planning(deadline, &|| false)
+    }
+
+    #[cfg(unix)]
     fn cleanup() -> Self {
         Self {
             deadline: Some(Instant::now() + CLEANUP_BUDGET),
@@ -75,6 +86,7 @@ impl<'a> Budget<'a> {
         Ok(timeout)
     }
 
+    #[cfg(unix)]
     fn verify_engine(self, plan: &Plan, command: &Command) -> Result<()> {
         let mut timeout = self.remaining()?;
         if self.startup {
@@ -84,6 +96,7 @@ impl<'a> Budget<'a> {
     }
 }
 
+#[cfg(unix)]
 fn inventory_until(
     plan: &Plan,
     command: &Command,
@@ -154,6 +167,7 @@ fn inventory_until(
 /// Objects per `docker <kind> inspect` call. One call covers an ordinary group's
 /// whole kind; the 256-resource inventory cap needs at most four, which keeps a
 /// single call's output well inside the 4 MiB stream bound.
+#[cfg(unix)]
 pub(super) const INSPECT_BATCH: usize = 64;
 
 /// Inspects several listed objects of one kind in one Docker call and returns
@@ -248,6 +262,7 @@ fn object(value: &Value, kind: &str) -> Result<Object> {
     })
 }
 
+#[cfg(unix)]
 fn owned(plan: &Plan, object: &Object, persistent: bool) -> Result<()> {
     if object.labels.get(OWNER) != Some(&plan.owner)
         || object.labels.get(PROJECT_LABEL) != Some(&plan.project)
@@ -261,10 +276,12 @@ fn owned(plan: &Plan, object: &Object, persistent: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(super) fn inspect(plan: &Plan, command: &Command) -> Result<(Receipt, bool)> {
     inspect_inner(plan, command, Budget::OBSERVATION, Inspection::Readiness)
 }
 
+#[cfg(unix)]
 pub(super) fn inspect_startup(
     plan: &Plan,
     command: &Command,
@@ -277,6 +294,7 @@ pub(super) fn inspect_startup(
     inspect_objects(plan, command, budget, Inspection::Readiness)
 }
 
+#[cfg(unix)]
 pub(super) fn inspect_until(
     plan: &Plan,
     command: &Command,
@@ -290,12 +308,14 @@ pub(super) fn inspect_until(
     )
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Inspection {
     Readiness,
     Ownership,
 }
 
+#[cfg(unix)]
 fn inspect_inner(
     plan: &Plan,
     command: &Command,
@@ -310,6 +330,7 @@ fn inspect_inner(
     clippy::too_many_lines,
     reason = "One inventory verifies containers, network membership and volumes against the same readiness receipt"
 )]
+#[cfg(unix)]
 fn inspect_objects(
     plan: &Plan,
     command: &Command,
@@ -438,6 +459,7 @@ fn inspect_objects(
     Ok((receipt, healthy))
 }
 
+#[cfg(unix)]
 fn verify_shared_memory(member: &str, size: &Value, container: &Value) -> Result<()> {
     let Some(expected) = super::resolve::resolved_bytes(size).filter(|bytes| *bytes > 0) else {
         return Ok(());
@@ -467,6 +489,7 @@ fn verify_shared_memory(member: &str, size: &Value, container: &Value) -> Result
     ))
 }
 
+#[cfg(unix)]
 fn verify_hardening(member: &str, spec: &Value, host: &Value) -> Result<()> {
     use super::resolve::{capabilities, no_new_privileges};
 
@@ -506,6 +529,7 @@ fn verify_hardening(member: &str, spec: &Value, host: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn replica_status(service: &str, count: u16, number: u16) -> String {
     if count == 1 {
         service.to_owned()
@@ -514,6 +538,7 @@ fn replica_status(service: &str, count: u16, number: u16) -> String {
     }
 }
 
+#[cfg(unix)]
 fn container_status(object: &Object, value: &Value) -> super::ContainerStatus {
     let state = &value["State"];
     super::ContainerStatus {
@@ -527,6 +552,7 @@ fn container_status(object: &Object, value: &Value) -> super::ContainerStatus {
     }
 }
 
+#[cfg(unix)]
 fn pending(value: &Value, completed: bool, require_health: bool) -> Option<String> {
     let state = &value["State"];
     if state["Paused"] == true {
@@ -549,6 +575,7 @@ fn pending(value: &Value, completed: bool, require_health: bool) -> Option<Strin
     })
 }
 
+#[cfg(unix)]
 pub(super) fn state_summary(state: &Value) -> String {
     format!(
         "state={}, exit_code={}, health={}",
@@ -561,6 +588,7 @@ pub(super) fn state_summary(state: &Value) -> String {
 }
 
 /// Rechecks exact identities before reading private application output.
+#[cfg(unix)]
 pub(super) fn diagnostic_containers(
     plan: &Plan,
     command: &Command,
@@ -584,6 +612,7 @@ pub(super) fn diagnostic_containers(
         .collect())
 }
 
+#[cfg(unix)]
 fn verify_network_effects(plan: &Plan, object: &Object, value: &Value) -> Result<()> {
     if !resource_names(&plan.model["networks"]).contains(&object.name)
         || value["Driver"] != "bridge"
@@ -612,6 +641,7 @@ fn verify_network_effects(plan: &Plan, object: &Object, value: &Value) -> Result
     Ok(())
 }
 
+#[cfg(unix)]
 fn verify_networks(plan: &Plan, service: &str, value: &Value) -> Result<()> {
     let spec = &plan.model["services"][service];
     let host = spec["network_mode"] == "host";
@@ -640,6 +670,7 @@ fn verify_networks(plan: &Plan, service: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn publication_range(text: &str) -> Option<std::ops::RangeInclusive<u16>> {
     let (first, last) = text.split_once('-').unwrap_or((text, text));
     let first = first.parse::<u16>().ok()?;
@@ -647,12 +678,14 @@ fn publication_range(text: &str) -> Option<std::ops::RangeInclusive<u16>> {
     (first != 0 && last >= first && last - first < 16).then_some(first..=last)
 }
 
+#[cfg(unix)]
 struct Publication<'a> {
     range: std::ops::RangeInclusive<u16>,
     bind: &'a str,
     matched: bool,
 }
 
+#[cfg(unix)]
 fn verify_ports(member: &str, expected: &Value, container: &Value) -> Result<BTreeSet<u16>> {
     let paused = container["State"]["Paused"] == true;
     let active = &container["NetworkSettings"]["Ports"];
@@ -759,6 +792,7 @@ fn verify_ports(member: &str, expected: &Value, container: &Value) -> Result<BTr
     Ok(ports)
 }
 
+#[cfg(unix)]
 fn resource_names(value: &Value) -> BTreeSet<String> {
     value
         .as_object()
@@ -769,6 +803,7 @@ fn resource_names(value: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+#[cfg(unix)]
 pub(super) fn preflight(
     plan: &Plan,
     command: &Command,
@@ -854,6 +889,7 @@ fn named_exists(
     Ok(rows(&bytes)?.iter().any(|row| row["Name"] == name))
 }
 
+#[cfg(unix)]
 fn external_resources(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value
         .as_object()
@@ -863,6 +899,7 @@ fn external_resources(value: &Value) -> impl Iterator<Item = (&String, &Value)> 
 }
 
 /// Inspect only volume state. A running generation may still serve during this check.
+#[cfg(unix)]
 pub(super) fn volume_assessment(
     plan: &Plan,
     command: &Command,
@@ -942,11 +979,13 @@ pub(super) fn volume_assessment(
     Ok(assessment)
 }
 
+#[cfg(unix)]
 pub(super) fn check_volumes(plan: &Plan, command: &Command, budget: Budget<'_>) -> Result<()> {
     let assessment = volume_assessment(plan, command, budget)?;
     require_volumes(assessment.iter())
 }
 
+#[cfg(unix)]
 pub(super) fn require_volumes<'a>(assessment: impl Iterator<Item = &'a Value>) -> Result<()> {
     let blockers = assessment
         .filter(|row| row["blocker"] == true)
@@ -983,6 +1022,7 @@ pub(super) fn require_volumes<'a>(assessment: impl Iterator<Item = &'a Value>) -
     Err(error)
 }
 
+#[cfg(unix)]
 fn volume_matches(plan: &Plan, object: &Object, value: &Value) -> bool {
     let config = plan.model["volumes"]
         .as_object()
@@ -1007,6 +1047,7 @@ fn volume_has_driver(value: &Value, driver: &str) -> bool {
                 .is_some_and(serde_json::Map::is_empty))
 }
 
+#[cfg(unix)]
 pub(super) fn consistent(saved: &Receipt, live: &Receipt) -> Result<()> {
     if saved.engine != live.engine
         || (saved.sealed
@@ -1041,6 +1082,7 @@ pub(super) fn consistent(saved: &Receipt, live: &Receipt) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(super) fn covers(plan: &Plan, receipt: &Receipt) -> bool {
     let containers: BTreeSet<_> = receipt
         .containers
@@ -1062,6 +1104,7 @@ pub(super) fn covers(plan: &Plan, receipt: &Receipt) -> bool {
             .all(|name| receipt.volumes.values().any(|object| &object.name == name))
 }
 
+#[cfg(unix)]
 fn subset(saved: &BTreeMap<String, Object>, live: &BTreeMap<String, Object>) -> bool {
     saved
         .iter()
@@ -1071,6 +1114,7 @@ fn subset(saved: &BTreeMap<String, Object>, live: &BTreeMap<String, Object>) -> 
 #[cfg(test)]
 mod tests;
 
+#[cfg(unix)]
 pub(super) fn cleanup(
     plan: &Plan,
     command: &Command,
@@ -1181,7 +1225,7 @@ pub(super) fn recovery_command<'a>(
         executable,
         ..command.clone()
     };
-    if super::resolve::endpoint(&command, &plan.context, &|| false)? != plan.endpoint {
+    if super::engine::endpoint(&command, &plan.context, &|| false)? != plan.endpoint {
         return Err(Error::new(
             "compose_engine_changed",
             "Docker context now selects a different endpoint. Restore the recorded context before retrying.",
@@ -1278,6 +1322,7 @@ fn rows(bytes: &[u8]) -> Result<Vec<Value>> {
 
 /// Stops and removes one receipted container within the cleanup pass's
 /// `budget`; [`cleanup`] verified the engine before the pass.
+#[cfg(unix)]
 fn remove_container(
     plan: &Plan,
     command: &Command,
@@ -1316,6 +1361,7 @@ fn remove_container(
 }
 
 /// Removes one receipted network within the cleanup pass's `budget`.
+#[cfg(unix)]
 fn remove_network(
     plan: &Plan,
     command: &Command,

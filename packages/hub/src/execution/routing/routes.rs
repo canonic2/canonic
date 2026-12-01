@@ -1,8 +1,12 @@
 //! Gateway enablement, URL discovery and generation-bound route synchronization.
 
 use super::gateway::worker::Upstream;
-use crate::execution::process::model::{Plan, Route, Run};
-use crate::execution::{compose, coordination::select_workspace};
+#[cfg(unix)]
+use crate::execution::compose;
+use crate::execution::coordination::select_workspace;
+#[cfg(unix)]
+use crate::execution::process::model::Plan;
+use crate::execution::process::model::{Route, Run};
 use crate::workspaces::engine::{Engine, lock};
 use crate::workspaces::model::{Error, Registry, Result, RuntimeState, Workspace};
 use serde_json::{Value, json};
@@ -224,6 +228,7 @@ impl Engine {
     }
 
     /// Registers a new generation's routes as known but unavailable.
+    #[cfg(unix)]
     pub(crate) fn reserve_routes(&self, run: &Run) {
         for route in run.routes.values() {
             if let Err(error) = self
@@ -236,6 +241,7 @@ impl Engine {
     }
 
     /// Publishes only ready services with verified endpoints, and suspends the rest.
+    #[cfg(unix)]
     pub(crate) fn sync_routes(&self, plan: &Plan, run: &mut Run, stopping: bool) {
         if stopping || run.state == RuntimeState::Stopping {
             self.withdraw_routes(run);
@@ -311,6 +317,7 @@ fn route_endpoint(route: &Route, endpoint: Option<&str>, delegated: bool) -> Opt
     }
 }
 
+#[cfg(unix)]
 fn member_ready(observation: &crate::execution::process::model::Observation, member: &str) -> bool {
     observation.report.as_ref().is_some_and(|report| {
         compose::guard_running(report)
@@ -323,6 +330,7 @@ fn member_ready(observation: &crate::execution::process::model::Observation, mem
 }
 
 /// A route stays published only while its service and whole dependency closure are healthy.
+#[cfg(unix)]
 fn healthy(
     plan: &Plan,
     services: &std::collections::BTreeMap<String, crate::execution::process::model::Observation>,
@@ -352,6 +360,7 @@ fn healthy(
     true
 }
 
+#[cfg(unix)]
 impl Engine {
     /// Withdraws an exact generation's routes before its leases can be released.
     pub(crate) fn withdraw_routes(&self, run: &mut Run) {

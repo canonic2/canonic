@@ -185,6 +185,7 @@ impl Record {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn admit(state: &Registry, workspace: &str) -> Result<()> {
     if state.closures.get(workspace).is_some_and(Record::barrier) {
         return Err(Error::new(

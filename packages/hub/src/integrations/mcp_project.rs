@@ -61,6 +61,7 @@ pub(crate) fn lock_entries(root: &Path) -> Result<EntriesLock> {
 /// Directory locking is unavailable on non-Unix hosts. Publication still checks
 /// reviewed file contents, but concurrent MCP writers are not serialized there.
 #[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "matches the Unix signature")]
 pub(crate) fn lock_entries(_root: &Path) -> Result<EntriesLock> {
     Ok(EntriesLock(None))
 }

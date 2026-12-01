@@ -49,6 +49,7 @@ const LINGER: Duration = Duration::from_secs(2);
 const STACK: usize = 256 * 1024;
 
 /// Returns a workspace service's stable browser host name.
+#[cfg(unix)]
 pub(crate) fn host(service: &str, workspace_id: &str) -> String {
     format!("{service}.s{}.localhost", &workspace_id[..12])
 }
@@ -61,6 +62,7 @@ struct Entry {
 }
 
 impl Entry {
+    #[cfg(unix)]
     fn close(&mut self) {
         for close in std::mem::take(&mut self.connections).into_values() {
             close();
@@ -104,6 +106,7 @@ enum Target {
 }
 
 impl Relay {
+    #[cfg(unix)]
     pub(crate) fn snapshot(&self) -> Result<worker::Snapshot> {
         // Same lock order as status/listen; connection membership is deliberately
         // excluded because forwarding continues while route authority is fenced.
@@ -129,6 +132,7 @@ impl Relay {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn command(self: &Arc<Self>, value: Value) -> Result<Value> {
         use worker::Command;
         let command: Command = serde_json::from_value(value)
@@ -235,11 +239,13 @@ impl Relay {
     }
 
     /// Registers a known host that is not ready yet; requests receive 503.
+    #[cfg(unix)]
     pub(crate) fn reserve(&self, host: &str, workspace: &str, generation: &str) -> Result<()> {
         self.set(host, workspace, generation, None)
     }
 
     /// Publishes a verified upstream for an exact workspace generation.
+    #[cfg(unix)]
     pub(crate) fn publish(
         &self,
         host: &str,
@@ -250,6 +256,7 @@ impl Relay {
         self.set(host, workspace, generation, Some(upstream.into()))
     }
 
+    #[cfg(unix)]
     fn set(
         &self,
         host: &str,
@@ -288,6 +295,7 @@ impl Relay {
     }
 
     /// Marks an exact generation's route unavailable and ends its proxied connections.
+    #[cfg(unix)]
     pub(crate) fn suspend(&self, host: &str, generation: &str) -> Result<()> {
         let mut routes = guard(&self.routes)?;
         if let Some(entry) = routes.get_mut(host)
@@ -300,6 +308,7 @@ impl Relay {
     }
 
     /// Removes every route of one generation; a replacement generation's routes remain.
+    #[cfg(unix)]
     pub(crate) fn withdraw(&self, generation: &str) -> Result<()> {
         let mut routes = guard(&self.routes)?;
         let mut checks = guard(&self.checks)?;

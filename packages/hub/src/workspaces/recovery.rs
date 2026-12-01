@@ -1,6 +1,7 @@
 //! Read-only plan of the unsettled records automatic reconciliation settles,
 //! in dependency order; diagnostics show the same steps.
 
+#[cfg(unix)]
 use super::model::Error;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -120,6 +121,7 @@ pub(crate) fn steps(pending: &Value, workspace: Option<&str>) -> Vec<Value> {
 
 /// An execution whose generations are still settling: reconciliation retries
 /// it once they stop.
+#[cfg(unix)]
 pub(crate) fn generations_pending(plan: Value) -> Error {
     let mut error = Error::new(
         "generations_pending",

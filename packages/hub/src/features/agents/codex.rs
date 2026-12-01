@@ -4,6 +4,7 @@ use super::{AgentAdapter, model::Capability};
 
 pub(super) struct Codex;
 
+#[cfg(unix)]
 pub(crate) mod bridge;
 pub(crate) mod trust;
 
@@ -11,6 +12,7 @@ impl AgentAdapter for Codex {
     fn id(&self) -> &'static str {
         "codex"
     }
+    #[cfg(unix)]
     fn connect(&self, host: &str) -> crate::workspaces::Result<Box<dyn super::protocol::Backend>> {
         Ok(Box::new(bridge::CodexHost::connect(host)?))
     }

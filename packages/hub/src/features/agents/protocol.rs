@@ -3,6 +3,7 @@
 use super::model::{HostInfo, Observation};
 use crate::workspaces::{Error, Result};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::{
     io::{BufRead, BufReader, Read, Write},
     path::Path,
@@ -12,6 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only Unix host backends read requests")
+)]
 pub(crate) enum Request {
     Inspect {
         thread_id: String,
@@ -36,6 +41,10 @@ pub(crate) enum Request {
     },
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only Unix host backends produce these replies")
+)]
 pub(crate) enum Reply {
     TurnFound {
         thread_id: String,
@@ -72,6 +81,7 @@ pub(crate) trait Backend {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FailureEvidence {
     NotSent,
+    #[cfg(unix)]
     Rejected,
 }
 
@@ -125,6 +135,7 @@ impl Backend for Owned<'_> {
     }
 }
 
+#[cfg(unix)]
 pub(crate) struct Proxy {
     child: Child,
     input: Option<ChildStdin>,
@@ -133,19 +144,16 @@ pub(crate) struct Proxy {
     sequence: u64,
 }
 
+#[cfg(unix)]
 impl Proxy {
     pub(crate) fn codex(socket: &Path) -> Result<Self> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{FileTypeExt, MetadataExt};
-            let metadata = std::fs::symlink_metadata(socket)?;
-            if !metadata.file_type().is_socket() || metadata.uid() != nix::unistd::getuid().as_raw()
-            {
-                return Err(Error::new(
-                    "agent_unavailable",
-                    "select an existing current-user Codex control socket",
-                ));
-            }
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let metadata = std::fs::symlink_metadata(socket)?;
+        if !metadata.file_type().is_socket() || metadata.uid() != nix::unistd::getuid().as_raw() {
+            return Err(Error::new(
+                "agent_unavailable",
+                "select an existing current-user Codex control socket",
+            ));
         }
         let mut child = Command::new("codex")
             .args(["app-server", "proxy", "--sock"])
@@ -161,7 +169,6 @@ impl Proxy {
                 )
             })?;
         let input = child.stdin.take();
-        #[cfg(unix)]
         if let Some(input) = &input
             && nix::fcntl::fcntl(
                 input,
@@ -262,26 +269,18 @@ impl Proxy {
                 }
                 Ok(count) => written += count,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::fd::AsFd;
-                        let mut fds = [nix::poll::PollFd::new(
-                            input.as_fd(),
-                            nix::poll::PollFlags::POLLOUT,
-                        )];
-                        nix::poll::poll(
-                            &mut fds,
-                            u16::try_from(remaining.as_millis().min(100)).unwrap_or(100),
-                        )
-                        .map_err(|_| {
-                            Error::new("agent_outcome_unknown", "host input readiness failed")
-                        })?;
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = remaining;
-                        return Err(error.into());
-                    }
+                    use std::os::fd::AsFd;
+                    let mut fds = [nix::poll::PollFd::new(
+                        input.as_fd(),
+                        nix::poll::PollFlags::POLLOUT,
+                    )];
+                    nix::poll::poll(
+                        &mut fds,
+                        u16::try_from(remaining.as_millis().min(100)).unwrap_or(100),
+                    )
+                    .map_err(|_| {
+                        Error::new("agent_outcome_unknown", "host input readiness failed")
+                    })?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error.into()),
@@ -367,6 +366,7 @@ impl Proxy {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.input.take();

@@ -2,11 +2,13 @@
 //! the registry or workspace mutex, so task edits remain responsive, and agent
 //! changes never raise the task revision.
 
+use crate::features::agents;
 use crate::features::agents::model::{Input, Operation, Phase, State, Status, Verification};
 use crate::features::agents::protocol::{Backend, Reply, Request};
 use crate::features::agents::{capabilities, operations, read, state};
+#[cfg(unix)]
+use crate::features::task;
 use crate::features::task::model::Document;
-use crate::features::{agents, task};
 use crate::workspaces::engine::{Engine, lock};
 use crate::workspaces::model::{Origin, RuntimeState, Workspace};
 use crate::workspaces::storage::Store;
@@ -39,6 +41,7 @@ fn closing_directly(root: &std::path::Path, workspace: &str) -> Result<bool> {
 
 /// Only Unix hosts run direct closures.
 #[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "matches the Unix signature")]
 fn closing_directly(_root: &std::path::Path, _workspace: &str) -> Result<bool> {
     Ok(false)
 }
@@ -70,6 +73,7 @@ fn with_fallback(mut error: Error, command: Option<String>) -> Error {
 
 // Startup recovery has exclusive ownership of Store before Engine exposes its
 // mutex to requests. Live requests use Content::publish instead.
+#[cfg(unix)]
 fn publish(store: &mut Store, doc: &Document, next: &Document) -> Result<()> {
     if next == doc {
         return Ok(());
@@ -980,6 +984,7 @@ impl Engine {
 /// keeps its state unchanged and is returned with its error, so one
 /// workspace's unreadable state never stops the project from opening; the next
 /// manager start retries it.
+#[cfg(unix)]
 pub(crate) fn recover(store: &mut Store) -> std::collections::BTreeMap<String, Error> {
     let workspaces: Vec<_> = store
         .state
@@ -997,6 +1002,7 @@ pub(crate) fn recover(store: &mut Store) -> std::collections::BTreeMap<String, E
     failed
 }
 
+#[cfg(unix)]
 fn recover_workspace(store: &mut Store, workspace: &Workspace) -> Result<()> {
     if let Some(reference) = store.state.planning.get(&workspace.id) {
         agents::outbox::recover(reference)?;

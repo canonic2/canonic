@@ -4,16 +4,24 @@
 //! sends its attach token first, then data and resize frames; the guard sends data.
 
 use crate::workspaces::model::{Error, Result};
+#[cfg(unix)]
 use std::io::{self, Read, Write};
 
+#[cfg(unix)]
 pub(crate) const TOKEN: u8 = 0;
+#[cfg(unix)]
 pub(crate) const DATA: u8 = 1;
+#[cfg(unix)]
 pub(crate) const RESIZE: u8 = 2;
+#[cfg(unix)]
 pub(crate) const STDERR: u8 = 3;
+#[cfg(unix)]
 pub(crate) const INPUT_END: u8 = 4;
 /// Largest frame payload in either direction.
+#[cfg(unix)]
 pub(crate) const MAX_FRAME: usize = 64 * 1024;
 
+#[cfg(unix)]
 pub(crate) fn write_frame(mut writer: impl Write, kind: u8, payload: &[u8]) -> io::Result<()> {
     let length = u32::try_from(payload.len())
         .ok()
@@ -27,6 +35,7 @@ pub(crate) fn write_frame(mut writer: impl Write, kind: u8, payload: &[u8]) -> i
 }
 
 /// Reads one frame; `None` means the peer closed the connection between frames.
+#[cfg(unix)]
 pub(crate) fn read_frame(mut reader: impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut header = [0; 5];
     match reader.read_exact(&mut header[..1]) {
@@ -46,6 +55,7 @@ pub(crate) fn read_frame(mut reader: impl Read) -> io::Result<Option<(u8, Vec<u8
     Ok(Some((header[0], payload)))
 }
 
+#[cfg(unix)]
 pub(crate) fn resize(rows: u16, cols: u16) -> [u8; 4] {
     let [a, b] = rows.to_be_bytes();
     let [c, d] = cols.to_be_bytes();

@@ -2,25 +2,34 @@
 
 #[cfg(unix)]
 mod check;
+#[cfg(unix)]
 mod diagnostics;
 #[cfg(unix)]
 mod direct_exec;
+mod engine;
+#[cfg(unix)]
 mod inputs;
 mod inspection;
 pub(crate) mod listeners;
+#[cfg(unix)]
 mod literals;
 mod maintenance;
 mod process;
 #[cfg(unix)]
 pub(crate) use check::check_configuration;
+#[cfg(unix)]
 mod provision;
+#[cfg(unix)]
 mod resolve;
 mod resources;
 #[cfg(test)]
 mod tests;
+#[cfg(unix)]
 pub(super) mod tmpfs;
 
-use super::process::model::{Command, Report};
+use super::process::model::Command;
+#[cfg(unix)]
+use super::process::model::Report;
 #[cfg(unix)]
 use crate::workspaces::model::Binding;
 use crate::workspaces::{
@@ -30,20 +39,25 @@ use crate::workspaces::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(unix)]
+use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::Receiver,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Duration,
 };
 
+pub(crate) use crate::execution::compose::engine::probe;
 #[cfg(unix)]
 pub(crate) use crate::execution::compose::inputs::Pending as PendingInputs;
+#[cfg(unix)]
+pub(crate) use crate::execution::compose::resolve::freeze;
+#[cfg(unix)]
 use crate::execution::compose::resolve::resolve;
-pub(crate) use crate::execution::compose::resolve::{freeze, probe};
 pub(crate) use inspection::{Query, Selection, select as select_target};
 pub(crate) use maintenance::{
     DIRECT_EXEC_FALLBACK, Maintenance, Request as MemberRequest, Step as MemberStep,
@@ -198,8 +212,11 @@ pub(crate) fn unreleased_volumes<'a>(
     })
 }
 
+#[cfg(unix)]
 const OWNER: &str = "io.canonic.hub.owner";
+#[cfg(unix)]
 const GENERATION: &str = "io.canonic.hub.generation";
+#[cfg(unix)]
 const PROJECT_LABEL: &str = "com.docker.compose.project";
 
 fn default_require_health() -> bool {
@@ -207,14 +224,17 @@ fn default_require_health() -> bool {
 }
 
 impl Plan {
+    #[cfg(unix)]
     pub(crate) fn check_managed_file(&self, member: &str, path: &str) -> Result<()> {
         super::secrets::check_compose_file(&self.model, member, path)
     }
+    #[cfg(unix)]
     pub(crate) fn member_has_env(&self, member: &str, key: &str) -> Option<bool> {
         let service = self.model["services"].get(member)?;
         Some(service["environment"].get(key).is_some())
     }
 
+    #[cfg(unix)]
     pub(crate) fn fingerprint(&self, value: &mut Value) {
         if let Some(binding) = &self.snapshots {
             value
@@ -312,10 +332,12 @@ impl Plan {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn json(&self, command: &Command, args: &[&str]) -> Result<Value> {
         self.json_with_timeout(command, args, Duration::from_secs(10))
     }
 
+    #[cfg(unix)]
     fn json_with_timeout(
         &self,
         command: &Command,
@@ -342,35 +364,27 @@ impl Plan {
         .map_err(|_| Error::new("compose_output", "Docker returned invalid JSON"))
     }
 
+    #[cfg(unix)]
     fn verify_inputs(&self) -> Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            for input in &self.inputs {
-                let metadata = std::fs::symlink_metadata(&input.path)?;
-                if metadata.file_type().is_symlink()
-                    || metadata.dev() != input.device
-                    || metadata.ino() != input.inode
-                {
-                    return Err(Error::new(
-                        "compose_input_changed",
-                        "Compose input identity changed before startup",
-                    ));
-                }
+        use std::os::unix::fs::MetadataExt;
+        for input in &self.inputs {
+            let metadata = std::fs::symlink_metadata(&input.path)?;
+            if metadata.file_type().is_symlink()
+                || metadata.dev() != input.device
+                || metadata.ino() != input.inode
+            {
+                return Err(Error::new(
+                    "compose_input_changed",
+                    "Compose input identity changed before startup",
+                ));
             }
-        }
-        #[cfg(not(unix))]
-        if !self.inputs.is_empty() {
-            return Err(Error::new(
-                "runtime_platform",
-                "native Compose input identity is unsupported on this host",
-            ));
         }
         Ok(())
     }
 }
 
 /// No launch or Docker effect remains when this is called for unstarted nodes.
+#[cfg(unix)]
 pub(crate) fn cleanup_inputs(plan: &super::process::model::Plan, project: &Path) -> Result<()> {
     if let Some(secrets) = &plan.secrets {
         secrets.cleanup(project)?;
@@ -694,8 +708,10 @@ fn record_issue(report: &mut Report, phase: &str, error: Error) {
 }
 
 /// The guard publishes this phase for startup `docker info`, including its retry.
+#[cfg(unix)]
 pub(super) const STARTUP_ENGINE_PROBE_PHASE: &str = "checking_docker_engine";
 
+#[cfg(unix)]
 pub(crate) fn guard_running(report: &Report) -> bool {
     matches!(
         report.phase.as_str(),
@@ -706,6 +722,7 @@ pub(crate) fn guard_running(report: &Report) -> bool {
 /// A file in the group directory that wakes its monitor for an immediate Docker
 /// observation. Container operations write it after changing a member and wait
 /// for the saved receipt, so their results never show the state from before.
+#[cfg(unix)]
 pub(super) const OBSERVE_REQUEST: &str = "observe-request";
 
 /// Docker observation interval while a group starts, and after any change.
@@ -780,6 +797,7 @@ fn pause(interval: Duration, stopped: &impl Fn() -> bool) {
     }
 }
 
+#[cfg(unix)]
 fn retain(current: &mut Receipt, previous: &Receipt) -> Result<()> {
     resources::consistent(previous, current)?;
     for (live, saved) in [
@@ -798,6 +816,7 @@ fn retain(current: &mut Receipt, previous: &Receipt) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn retain_report(current: &mut Report, previous: Option<&Report>) -> Result<()> {
     if let Some(previous) = previous.and_then(|r| r.compose.as_ref()) {
         let current = current.compose.get_or_insert_with(|| Receipt {
@@ -812,6 +831,7 @@ pub(crate) fn retain_report(current: &mut Report, previous: Option<&Report>) -> 
 /// Removes a generation's exact Compose objects after manager or guard loss.
 /// `settle` is the explicit resolution of `compose_creation_unknown`: once every
 /// labeled object is removed and a fresh inventory is empty, creation is settled.
+#[cfg(unix)]
 pub(crate) fn recover(
     plan: &Plan,
     command: &Command,
@@ -903,6 +923,7 @@ pub(crate) fn engine(plan: &Plan) -> &str {
     &plan.engine
 }
 
+#[cfg(unix)]
 pub(crate) fn retain_volumes<'a>(
     plan: &mut super::process::model::Plan,
     runs: impl Iterator<Item = &'a super::process::model::Run>,
@@ -955,6 +976,7 @@ pub(crate) fn retain_volumes<'a>(
     Err(error)
 }
 
+#[cfg(unix)]
 pub(crate) fn check_planned_volumes(
     plan: &super::process::model::Plan,
     deadline: std::time::Instant,
@@ -978,6 +1000,7 @@ pub(crate) fn check_planned_volumes(
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn planned_volume_inventory(
     plan: &super::process::model::Plan,
     deadline: std::time::Instant,
@@ -999,6 +1022,7 @@ pub(crate) fn planned_volume_inventory(
         .collect()
 }
 
+#[cfg(unix)]
 pub(crate) fn same_replacement_engine(current: &Plan, incoming: &Plan) -> Result<()> {
     if current.engine != incoming.engine || current.endpoint != incoming.endpoint {
         return Err(Error::new(
@@ -1009,6 +1033,7 @@ pub(crate) fn same_replacement_engine(current: &Plan, incoming: &Plan) -> Result
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn require_replacement(assessment: &Value) -> Result<()> {
     resources::require_volumes(
         assessment["groups"]
@@ -1026,6 +1051,7 @@ pub(crate) fn require_replacement(assessment: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn resolve_generation(
     plan: &mut super::process::model::Plan,
     cancelled: &impl Fn() -> bool,

@@ -23,14 +23,13 @@ use crate::workspaces::model::Phase;
 use crate::workspaces::model::{
     Error, Operation, Registry, Result, RuntimeState, Workspace, id, now,
 };
+#[cfg(unix)]
 use crate::workspaces::storage;
 use serde_json::{Value, json};
 
 #[cfg(not(unix))]
 impl Engine {
-    fn runtime_error(&self, _generation: &str, error: &Error) -> Result<()> {
-        Err(error.clone())
-    }
+    #[expect(clippy::unused_self, reason = "keeps the Unix recovery signature")]
     pub(crate) fn recover_runtime(
         &self,
         _operation: &str,
@@ -43,7 +42,9 @@ impl Engine {
         ))
     }
 }
-use std::{collections::BTreeMap, sync::Arc};
+#[cfg(unix)]
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The in-flight claim on a generation's cleanup. A completed recovery stores
 /// its final observation on the existing operation receipt.
@@ -112,6 +113,7 @@ pub(crate) fn select_workspace(
 
 /// The checkout's version 2 recipe for exec and shell, from `file` when given,
 /// or an empty one without project configuration.
+#[cfg(unix)]
 pub(crate) fn command_recipe(
     workspace: &Workspace,
     file: Option<&std::path::Path>,
@@ -135,6 +137,7 @@ pub(crate) fn command_recipe(
 }
 
 /// Verifies a workspace's checkout against its provider receipt before a command runs.
+#[cfg(unix)]
 pub(crate) fn verify_checkout(
     workspace: &Workspace,
     operation: &crate::workspaces::model::Operation,
@@ -323,16 +326,19 @@ impl Engine {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn runtime_checkout(&self, workspace: &Workspace) -> Result<()> {
         let operation = lock(&self.store)?.state.operations[&workspace.operation_id].clone();
         verify_checkout(workspace, &operation)
     }
 
+    #[cfg(unix)]
     pub(crate) fn runtime_workspace(&self, selector: &str) -> Result<Workspace> {
         select_workspace(&lock(&self.store)?.state, selector)
     }
 
     /// Revalidate a previously selected identity without interpreting it as a name.
+    #[cfg(unix)]
     pub(crate) fn runtime_workspace_by_id(&self, id: &str) -> Result<Workspace> {
         let store = lock(&self.store)?;
         crate::workspaces::closure::admit(&store.state, id)?;

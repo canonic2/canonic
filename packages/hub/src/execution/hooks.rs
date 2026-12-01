@@ -58,6 +58,7 @@ impl Command {
 
 pub(crate) type Commands = BTreeMap<Event, Vec<Command>>;
 
+#[cfg(unix)]
 pub(crate) fn target_commands(recipe: &Recipe, target: &str, approved: bool) -> Commands {
     if !approved {
         return Commands::new();
@@ -93,6 +94,7 @@ pub(crate) enum Outcome {
 
 pub(crate) type Outcomes = BTreeMap<Event, Vec<Outcome>>;
 
+#[cfg(unix)]
 pub(crate) fn interrupt(outcomes: &mut Outcomes) {
     for outcome in outcomes.values_mut().flatten() {
         if let Outcome::Running { id } = outcome {

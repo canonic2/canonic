@@ -40,6 +40,7 @@ fn read(root: &Path, relative: &str, path: &Path) -> Result<BTreeMap<String, Str
     parse(std::str::from_utf8(&raw).expect("validated UTF-8"))
 }
 
+#[cfg(unix)]
 pub(crate) fn environment(root: &Path, relative: &str) -> Result<BTreeMap<String, String>> {
     read(root, relative, &root.join(relative))
 }
