@@ -313,7 +313,7 @@ fn resolution_message(
     } else {
         format!(" (variables: {})", variables.join(", "))
     };
-    format!("invalid policy: {selection}entry {entry} field {field}{variables}: {reason}")
+    format!("invalid policy: {selection}entry {entry} field {field}: {reason}{variables}")
 }
 
 fn binding_message(selection: &str, variable: &str, reason: &str) -> String {
@@ -330,7 +330,7 @@ fn mcp_defaults_message(integration: &str, variables: &[String], reason: &str) -
     } else {
         format!(" (variables: {})", variables.join(", "))
     };
-    format!("invalid policy: MCP integration {integration} defaults{variables}: {reason}")
+    format!("invalid policy: MCP integration {integration} defaults: {reason}{variables}")
 }
 
 /// A validated permission pack. Loading it does not establish trust or activate it.

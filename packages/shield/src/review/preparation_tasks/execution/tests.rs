@@ -165,10 +165,13 @@ fn preparation_tasks_reject_oversize_publication_and_changed_capture_without_aut
         .unwrap()
         .unwrap();
     runtime.join();
-    assert_eq!(
-        runtime.store().unwrap().get(&record.id).unwrap().status,
-        "failed"
+    let failed = runtime.store().unwrap().get(&record.id).unwrap();
+    assert_eq!(failed.status, "failed");
+    assert!(
+        failed.code.is_none(),
+        "the default code needs no result file"
     );
+    assert!(failed.message.contains("bound"), "{}", failed.message);
     assert!(
         !runtime
             .store()
@@ -296,6 +299,7 @@ fn preparation_tasks_recover_interrupted_owners_without_replaying_or_creating_pr
     let reopened = Runtime::new(&context);
     let failed = reopened.store().unwrap().get(&record.id).unwrap();
     assert_eq!(failed.status, "failed");
+    assert_eq!(failed.code.as_deref(), Some("interrupted"));
     assert_eq!(failed.id, record.id);
     assert!(
         storage::Store::open(root.path())
@@ -357,15 +361,18 @@ fn preparation_tasks_cancel_intent_wins_late_completion_and_terminal_rewrites_re
         .settle(
             &record.id,
             "completed",
+            None,
             "late completion",
             Some(("a".repeat(64), "b".repeat(64))),
         )
         .unwrap();
-    assert_eq!(store.get(&record.id).unwrap().status, "cancelled");
+    let cancelled = store.get(&record.id).unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.code.as_deref(), Some("cancelled"));
     let path = store.directory(&record.id).unwrap().join("record.json");
     let before = std::fs::read(&path).unwrap();
     store
-        .settle(&record.id, "failed", "late failure", None)
+        .settle(&record.id, "failed", None, "late failure", None)
         .unwrap();
     store.cancel(&record.id, &|| Ok(())).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -376,6 +383,111 @@ fn preparation_tasks_cancel_intent_wins_late_completion_and_terminal_rewrites_re
             .unwrap()
             .proposals
             .is_empty()
+    );
+}
+
+/// The schema-1 record as engines before failure codes decode it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(dead_code, reason = "decoding is the contract under test")]
+struct SchemaOneRecord {
+    schema: u8,
+    tool: String,
+    id: String,
+    project: String,
+    engine: String,
+    key: String,
+    request_digest: String,
+    base_binding: String,
+    created: u64,
+    ttl_ms: u64,
+    updated: u64,
+    status: String,
+    message: String,
+    cancel_requested: bool,
+    capture_digest: Option<String>,
+    result_digest: Option<String>,
+}
+
+#[test]
+fn preparation_tasks_failure_codes_stay_readable_by_schema_one_engines() {
+    let (_root, _, runtime) = fixture();
+    let store = runtime.store().unwrap();
+    let (record, owner) = store
+        .reserve(&input("acme-coded-failure"), &|| Ok(()))
+        .unwrap()
+        .unwrap();
+    store
+        .settle(
+            &record.id,
+            "failed",
+            Some("invalid_input"),
+            "Invalid input: acme",
+            None,
+        )
+        .unwrap();
+    let directory = store.directory(&record.id).unwrap();
+    let path = directory.join("record.json");
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let older: SchemaOneRecord = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(older.status, "failed");
+    let failed = store.get(&record.id).unwrap();
+    assert_eq!(failed.code.as_deref(), Some("invalid_input"));
+    let observed = store.observe(&record.id, true, &|| Ok(())).unwrap();
+    assert_eq!(observed.record.code.as_deref(), Some("invalid_input"));
+    assert!(observed.result.is_none());
+
+    // A record written without a code, and one from a build that kept the
+    // code in record.json, both decode.
+    let mut uncoded = stored;
+    uncoded["result_digest"] = Value::Null;
+    std::fs::write(&path, uncoded.to_string()).unwrap();
+    assert_eq!(store.get(&record.id).unwrap().code, None);
+    uncoded["code"] = json!("interrupted");
+    std::fs::write(&path, uncoded.to_string()).unwrap();
+    assert_eq!(
+        store.get(&record.id).unwrap().code.as_deref(),
+        Some("interrupted")
+    );
+    drop(owner);
+    let mut expired = failed;
+    expired.created = clock::now_ms().unwrap() - TTL_MS - 1;
+    expired.updated = expired.created;
+    store.save(&expired).unwrap();
+    let stored = files::read(&path, super::super::META_BYTES).unwrap();
+    assert!(serde_json::from_value::<SchemaOneRecord>(stored).is_ok());
+    store
+        .reserve(&input("acme-after-expiry"), &|| Ok(()))
+        .unwrap();
+    assert!(!directory.exists());
+}
+
+#[test]
+fn preparation_failure_messages_keep_their_bound_at_a_character_boundary() {
+    let message = format!("{}é tail", "a".repeat(MESSAGE_BYTES - 4));
+    let cut = bounded(&message, MESSAGE_BYTES);
+    assert!(cut.len() <= MESSAGE_BYTES);
+    assert!(cut.ends_with('…'), "{cut}");
+    assert!(message.starts_with(cut.trim_end_matches('…')));
+    assert_eq!(bounded("short", MESSAGE_BYTES), "short");
+}
+
+#[test]
+fn preparation_failure_keeps_the_cause_and_recovery_for_long_diagnostics() {
+    let (_root, context, _) = fixture();
+    let variables = (0..64)
+        .map(|number| format!("{}_{number:02}", "acme".repeat(15)))
+        .collect();
+    let reason = "invalid transport URL";
+    let error = crate::policy::Error::mcp_defaults("acme", &variables, reason);
+    assert!(error.to_string().len() > MESSAGE_BYTES);
+    let (code, message) = preparation_failure(&context, &error.into());
+    assert_eq!(code, "invalid_input");
+    assert!(message.len() <= MESSAGE_BYTES);
+    assert!(message.contains(reason), "{message}");
+    assert!(
+        message.ends_with(&format!("… {TASK_RECOVERY}")),
+        "{message}"
     );
 }
 
@@ -399,10 +511,10 @@ fn preparation_tasks_reserve_execution_and_record_capacity_before_acceptance() {
     );
     assert_eq!(store.entries().unwrap().len(), 2);
     store
-        .settle(&first.id, "failed", "fixture completion", None)
+        .settle(&first.id, "failed", None, "fixture completion", None)
         .unwrap();
     store
-        .settle(&second.id, "failed", "fixture completion", None)
+        .settle(&second.id, "failed", None, "fixture completion", None)
         .unwrap();
     drop((one, two));
     for index in 2..MAX_RECORDS {
@@ -411,7 +523,7 @@ fn preparation_tasks_reserve_execution_and_record_capacity_before_acceptance() {
             .unwrap()
             .unwrap();
         store
-            .settle(&record.id, "failed", "fixture completion", None)
+            .settle(&record.id, "failed", None, "fixture completion", None)
             .unwrap();
         drop(owner);
     }

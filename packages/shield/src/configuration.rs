@@ -238,21 +238,31 @@ impl AccessPaths {
         for paths in [&self.read, &self.write] {
             let mut seen = BTreeSet::new();
             for path in paths {
-                if path.len() > 4096 {
-                    return Err(Error::Limit);
-                }
-                if !std::path::Path::new(path).is_absolute()
-                    || path.contains('\0')
-                    || path
-                        .split(std::path::is_separator)
-                        .any(|part| matches!(part, "." | ".."))
-                    || !seen.insert(path)
-                {
+                Self::validate_root(path)?;
+                if !seen.insert(path) {
                     return Err(Error::Contract(
                         "access paths require unique absolute roots without traversal",
                     ));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// One access root on its own: bounded, absolute and without traversal.
+    pub(crate) fn validate_root(path: &str) -> Result<(), Error> {
+        if path.len() > 4096 {
+            return Err(Error::Limit);
+        }
+        if !std::path::Path::new(path).is_absolute()
+            || path.contains('\0')
+            || path
+                .split(std::path::is_separator)
+                .any(|part| matches!(part, "." | ".."))
+        {
+            return Err(Error::Contract(
+                "access paths require unique absolute roots without traversal",
+            ));
         }
         Ok(())
     }

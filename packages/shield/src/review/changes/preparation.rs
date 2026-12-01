@@ -1,7 +1,7 @@
 //! Durable captures contain no live proposal or approval authority.
 use super::{
     Change, Input, Prepared, compare_prefixes, historical, prepare_all, prepared_binding,
-    validate_input,
+    validate_changes, validate_input,
 };
 use crate::{
     configuration,
@@ -21,14 +21,16 @@ pub(in crate::review) struct Capture {
     pub(in crate::review) prepared: Prepared,
 }
 
-pub(in crate::review) fn eligible(arguments: &Value) -> Result<bool, Error> {
+/// Whether a call can prepare in the background. Input that is invalid on its
+/// own is refused here, before any task exists.
+pub(in crate::review) fn eligible(context: &Context, arguments: &Value) -> Result<bool, Error> {
     if arguments.get("preparation_task_id").is_some() {
         return Ok(false);
     }
     let input: Input = serde_json::from_value(arguments.clone())
         .map_err(|_| Error::Invalid("invalid preparation arguments"))?;
     validate_input(&input)?;
-    input.changes()?;
+    validate_changes(context, &input.changes()?)?;
     Ok(true)
 }
 
@@ -37,7 +39,7 @@ pub(in crate::review) fn capture(
     arguments: &Value,
     checkpoint: Checkpoint<'_>,
 ) -> Result<Capture, Error> {
-    if !eligible(arguments)? {
+    if !eligible(context, arguments)? {
         return Err(Error::Invalid("this change requires synchronous review"));
     }
     let input: Input = serde_json::from_value(arguments.clone())

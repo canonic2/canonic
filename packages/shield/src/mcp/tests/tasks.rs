@@ -35,10 +35,8 @@ fn completed_task(
     let task = created["result"]["taskId"].clone();
     assert!(task.is_string());
     jobs.join();
-    assert_eq!(
-        get(transport, id + 1, &task)["result"]["status"],
-        "completed"
-    );
+    let observed = get(transport, id + 1, &task);
+    assert_eq!(observed["result"]["status"], "completed", "{observed}");
     task
 }
 
@@ -211,10 +209,102 @@ fn preparation_tasks_failed_execution_is_a_product_failure_not_an_internal_error
     let failed = get(&transport, 3, &id);
     assert_eq!(failed["result"]["status"], "failed", "{failed}");
     assert_eq!(failed["result"]["error"]["code"], -32000, "{failed}");
-    assert_eq!(
-        failed["result"]["error"]["data"]["code"],
-        "preparation_failed"
+    // The task reports the cause the synchronous call would, not a generic failure.
+    let sync = transport.call(
+        json!(4),
+        "policy_propose",
+        &json!({"change":{"kind":"pack_add","reference":"unknown-registry/acme/missing"}}),
     );
+    let expected = &sync["result"]["structuredContent"]["error"];
+    assert!(expected["code"].is_string(), "{sync}");
+    assert_eq!(failed["result"]["error"]["data"]["code"], expected["code"]);
+    // A retry with the same arguments returns this retained task, so the
+    // message adds the task's recovery to the synchronous one.
+    let message = failed["result"]["error"]["message"].as_str().unwrap();
+    let recovery = message
+        .strip_prefix(expected["message"].as_str().unwrap())
+        .unwrap_or_else(|| panic!("{failed}"));
+    assert!(recovery.contains("new idempotency_key"), "{failed}");
+    assert_eq!(failed["result"]["error"]["data"]["policy_changed"], false);
+}
+
+#[test]
+fn preparation_tasks_refuse_invalid_rules_before_creating_a_task() {
+    let (server, project) = fixture(Some("claude"));
+    let transport = connect(server);
+    let rule = json!({"id":"acme-trusted","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
+            "arguments":{"kind":"sequence","prefix":[{"regex":"^scripts/[a-z]+\\.mjs$"}],"rest":{"kind":"any"}}}});
+    for (id, change, reason) in [
+        (
+            2,
+            json!({"kind":"rule_add","rule":rule}),
+            "trust_execution requires an Allow argv rule",
+        ),
+        (
+            3,
+            json!({"kind":"access_path_add","access":"read","path":"../acme-sibling","layer":"local"}),
+            "access paths require unique absolute roots",
+        ),
+        (
+            4,
+            json!({"kind":"rule_edit","rule_id":"acme-old","rule":{"id":"acme-new","decision":"allow",
+                "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}}),
+            "rule edit cannot change identity",
+        ),
+        (
+            5,
+            json!({"kind":"rule_add","rule":{"id":"acme-regex","decision":"allow",
+                "conditions":{"domain":"argv","executable":"acme",
+                    "arguments":{"kind":"sequence","prefix":[{"regex":"("}],"rest":{"kind":"any"}}}}}),
+            "invalid regex",
+        ),
+    ] {
+        let arguments = json!({"change":change,"idempotency_key":format!("acme-invalid-{id}")});
+        let refused = transport.request(&modern(
+            id,
+            "tools/call",
+            json!({"name":"policy_propose","arguments":arguments}),
+        ));
+        assert_eq!(refused["result"]["resultType"], "complete", "{refused}");
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let error = &refused["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{refused}");
+        assert!(
+            error["message"].as_str().unwrap().contains(reason),
+            "{refused}"
+        );
+        // The refusal is the one the synchronous call returns.
+        let sync = transport.call(json!(id + 100), "policy_propose", &arguments);
+        assert_eq!(
+            sync["result"]["structuredContent"]["error"], *error,
+            "{sync}"
+        );
+    }
+    assert!(
+        !std::path::Path::new(&project.review.project_root)
+            .join(".shield/state/preparation-tasks")
+            .exists()
+    );
+}
+
+#[test]
+fn preparation_tasks_prepare_a_minimal_local_access_path() {
+    let (server, project) = fixture(Some("claude"));
+    let jobs = server.preparations.clone();
+    let transport = connect(server);
+    let revision = project.revision();
+    let sibling = std::path::Path::new(&project.review.project_root)
+        .parent()
+        .unwrap()
+        .join("acme-sibling");
+    let args = json!({"change":{"kind":"access_path_add","access":"read","path":sibling,"layer":"local"},
+        "idempotency_key":"acme-local-read"});
+    let task = completed_task(&transport, &jobs, 2, &args);
+    accept_task_review(&transport, &task, 4, || {
+        assert_eq!(project.revision(), revision);
+    });
+    assert_ne!(project.revision(), revision);
 }
 
 #[test]
