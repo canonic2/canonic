@@ -96,7 +96,9 @@ Hub can start supported local CLI agents in a terminal. For login, trust,
 approval, or a returned `pending_prompt`, read `agent_terminal_read` and use
 the attach command it returns. Terminal capture stays paused after the user
 detaches until they resume it locally. If Hub returns
-`outcome: "requires_terminal"`, use its launch command and prompt.
+`outcome: "requires_terminal"`, use its launch command and prompt. If it
+refuses with `workspace_not_ready`, run the `setup` in its `next`, then
+retry.
 `agent_message` can send a follow-up prompt to a Claude Code terminal the
 session started while it waits for input. Agents report back with
 `agent_report`; subscribe to `hub://agents/reports` to be notified.

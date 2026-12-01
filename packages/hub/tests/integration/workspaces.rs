@@ -181,11 +181,14 @@ fn shell_hub(root: &Path) -> String {
     command
 }
 
-/// Hub run inside `root`'s project, with test-owned per-user endpoints.
+/// Hub run inside `root`'s project, with test-owned per-user endpoints. A
+/// suite run from a Hub terminal must not hand fixture managers to that
+/// terminal's session owner.
 fn command(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_hub"));
     command
         .current_dir(project_of(root))
+        .env_remove("_HUB_SESSION_OWNER")
         .envs(scope_env(root))
         .arg("--json");
     command

@@ -1090,6 +1090,175 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     assert!(!checkout.join(".codex/config.toml").exists());
 }
 
+/// A supported agent starts only where Hub published its configuration, from
+/// the current publication rather than the outcome recorded at creation.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one refusal-to-retry story across the CLI and MCP routes"
+)]
+fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
+    let mut manager = Manager::new();
+    let home = manager.project.with_file_name("home");
+    let tools = manager.project.with_file_name("tools");
+    let launched = manager.project.with_file_name("claude-launched");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&tools).unwrap();
+    // A fixture agent that records its launch; no real agent ever starts.
+    for name in ["claude", "gemini"] {
+        let path = tools.join(name);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ntouch '{}-{name}'\nprintf 'fixture %s\\n' {name}\nwhile IFS= read -r line; do :; done\n",
+                launched.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    manager.stop();
+    manager.home = Some(home.clone());
+    manager.start();
+    let project = manager.project.clone();
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    fs::write(
+        project.join(".hub/mcp/acme.yml"),
+        "schema_version: 1\nconnection: {transport: stdio, command: acme-guard}\n",
+    )
+    .unwrap();
+    fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+    initialize(&manager);
+    let created = invoke(&manager, &args(&manager, "unready", &fresh_id()));
+    assert_eq!(
+        created["data"]["workspace"]["agent_setup"]["status"], "project_review_required",
+        "{created}"
+    );
+    let checkout = project.with_file_name("unready");
+    let hub = |arguments: &[&str]| {
+        let output = command(&manager.root)
+            .env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .args(arguments)
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), value["ok"] == true, "{value}");
+        value
+    };
+    let assert_not_ready = |refused: &Value| {
+        let error = &refused["error"];
+        assert_eq!(error["code"], "workspace_not_ready", "{refused}");
+        assert_eq!(
+            error["context"]["reason"], "project_review_required",
+            "{refused}"
+        );
+        assert_eq!(
+            error["context"]["next"]["arguments"]["project"],
+            json!(checkout),
+            "{refused}"
+        );
+        assert_eq!(
+            error["context"]["project_review"]["arguments"]["project"],
+            json!(project),
+            "{refused}"
+        );
+    };
+
+    // The CLI refuses before its terminal handoff, and the managed route
+    // before connecting to a host; neither records an agent.
+    assert_not_ready(&hub(&["agent", "start", "claude", "-w", "unready"]));
+    let missing_host = format!("unix://{}", home.join("missing.sock").display());
+    assert_not_ready(&hub(&[
+        "agent",
+        "start",
+        "codex",
+        "-w",
+        "unready",
+        "--host",
+        &missing_host,
+    ]));
+    // A person at a terminal sees the setup command to run.
+    let human = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .current_dir(&project)
+        .env_remove("_HUB_SESSION_OWNER")
+        .envs(scope_env(&manager.root))
+        .args(["agent", "start", "claude", "-w", "unready"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(!human.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!("hub --project {} setup", checkout.display())),
+        "{stderr}"
+    );
+    let agents = hub(&["agent", "list", "-w", "unready"]);
+    assert_eq!(agents["data"]["agents"], json!([]), "{agents}");
+    let generic = hub(&["agent", "start", "gemini", "-w", "unready"]);
+    assert_eq!(generic["data"]["outcome"], "requires_terminal", "{generic}");
+
+    // The MCP route refuses before any terminal starts; generic shells start.
+    #[cfg(target_os = "macos")]
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    #[cfg(target_os = "macos")]
+    let mut client =
+        super::mcp::Client::start_with_env(&manager.root, &checkout, &[("PATH", &path)]);
+    #[cfg(not(target_os = "macos"))]
+    let mut client = super::mcp::Client::start(&manager.root, &checkout, json!({}));
+    let request = json!({"kind":"claude","request_id":"00000000000000000000000000000124"});
+    assert_not_ready(&client.call("agent_start", request.clone()));
+    assert!(!launched.with_file_name("claude-launched-claude").exists());
+    #[cfg(target_os = "macos")]
+    {
+        let generic = client.call("agent_start", json!({"kind":"gemini"}));
+        assert_eq!(generic["data"]["outcome"], "terminal_started", "{generic}");
+    }
+
+    // Setup in the checkout settles it, though creation recorded a review.
+    let setup = hub(&[
+        "--project",
+        checkout.to_str().unwrap(),
+        "setup",
+        "--agent",
+        "claude",
+        "--yes",
+    ]);
+    assert_eq!(setup["data"]["applied"], true, "{setup}");
+    let shown = hub(&["workspace", "show", "-w", "unready"]);
+    assert_eq!(
+        shown["data"]["agent_setup"]["status"], "project_review_required",
+        "{shown}"
+    );
+    let handoff = hub(&["agent", "start", "claude", "-w", "unready"]);
+    assert_eq!(handoff["data"]["outcome"], "requires_terminal", "{handoff}");
+    let started = client.call("agent_start", request.clone());
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !launched.with_file_name("claude-launched-claude").exists() {
+            assert!(Instant::now() < deadline, "fixture claude never launched");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Once the published entry goes missing, a replay still returns the
+        // started terminal while a new request is refused.
+        fs::remove_file(checkout.join(".mcp.json")).unwrap();
+        assert_eq!(client.call("agent_start", request), started);
+        let fresh = client.call("agent_start", json!({"kind":"claude"}));
+        assert_eq!(fresh["error"]["code"], "workspace_not_ready", "{fresh}");
+        assert_eq!(
+            fresh["error"]["context"]["reason"], "publication_failed",
+            "{fresh}"
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(started["data"]["outcome"], "requires_terminal", "{started}");
+    assert!(client.close().success());
+}
+
 #[test]
 fn checkout_deletion_confirmed_from_inside_waits_for_the_session_and_keeps_later_work() {
     let mut manager = Manager::new();

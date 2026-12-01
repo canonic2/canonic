@@ -98,6 +98,7 @@ pub(crate) fn start_fallback(root: &Path, input: &Input) -> Result<Option<Value>
     };
     let state = Store::snapshot(root)?;
     let workspace = task::storage::selected(&state, &input.workspace)?;
+    super::require_published(root, &workspace.checkout.path, kind)?;
     let doc = task::storage::load(root, &state, workspace)?;
     requires_terminal(
         root,

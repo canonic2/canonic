@@ -100,6 +100,53 @@ pub(crate) fn adapter(kind: &str) -> Result<&'static dyn AgentAdapter> {
     Err(error)
 }
 
+/// Refuses with `workspace_not_ready` unless Hub's agent configuration for
+/// `kind` is published in `checkout`, naming the setup that settles it. `root`
+/// is the project's state root. Generic shells, and kinds Hub publishes
+/// nothing for, start as before.
+pub(crate) fn require_published(
+    root: &std::path::Path,
+    checkout: &std::path::Path,
+    kind: &str,
+) -> Result<()> {
+    use crate::integrations::agent_config::publication::checkout::{
+        Outcome, readiness, setup_action,
+    };
+    if !ADAPTERS.iter().any(|adapter| adapter.id() == kind) {
+        return Ok(());
+    }
+    let project = crate::workspaces::project::root_of(root);
+    let Some(reason) = readiness(project, checkout, kind) else {
+        return Ok(());
+    };
+    let mut error = Error::new(
+        "workspace_not_ready",
+        format!(
+            "{}: {kind} would start without Hub's tools and hooks. Run setup in this checkout, then retry{}.",
+            reason
+                .message()
+                .unwrap_or("Finish agent setup for this checkout"),
+            if reason == Outcome::ProjectReviewRequired {
+                "; review setup at the project root too so new workspaces are set up automatically"
+            } else {
+                ""
+            }
+        ),
+    );
+    error.context.insert("kind".into(), kind.into());
+    error
+        .context
+        .insert("reason".into(), serde_json::json!(reason));
+    // `next` is the step human output prints under the message.
+    error.context.insert("next".into(), setup_action(checkout));
+    if reason == Outcome::ProjectReviewRequired {
+        error
+            .context
+            .insert("project_review".into(), setup_action(project));
+    }
+    Err(error)
+}
+
 /// Client identity is self-reported and selects presentation, never authority.
 pub(crate) fn resolve(client_name: &str) -> &'static dyn AgentAdapter {
     ADAPTERS

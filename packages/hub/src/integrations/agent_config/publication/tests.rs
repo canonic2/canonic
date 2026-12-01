@@ -4043,3 +4043,43 @@ fn the_personal_baseline_publishes_to_user_files_and_honors_agent_homes() {
             .is_none()
     );
 }
+
+/// Readiness reads the current publication: the checkout's own selection when
+/// it has one, else the project's, and native entries that went missing.
+#[test]
+fn agent_readiness_follows_the_current_checkout_publication() {
+    use checkout::{Outcome, readiness};
+    let source = [
+        (".hub/config.yml", "schema_version: 1\n"),
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-guard}\n",
+        ),
+    ];
+    let project = Project::new(&source).choosing(&["codex"]);
+    let checkout = Project::new(&source).choosing(&["claude"]);
+    let ready = |kind| readiness(&project.root().path, &checkout.root().path, kind);
+    assert_eq!(ready("claude"), Some(Outcome::ProjectReviewRequired));
+
+    // The project's selection without workspace approval decides an
+    // unconfigured checkout; kinds it leaves out start without publication.
+    project.sync().unwrap();
+    assert_eq!(ready("codex"), Some(Outcome::ProjectReviewRequired));
+    assert_eq!(ready("claude"), None);
+
+    // Once the checkout is set up, its own selection decides.
+    checkout.sync().unwrap();
+    assert_eq!(ready("claude"), None);
+    assert_eq!(ready("codex"), None);
+    fs::remove_file(checkout.temp.path().join(".mcp.json")).unwrap();
+    assert_eq!(ready("claude"), Some(Outcome::PublicationFailed));
+
+    // Hub publishes nothing where the project or the checkout has no agent
+    // configuration, such as a branch older than the project's `.hub/`.
+    let bare = TempDir::new().unwrap();
+    assert_eq!(
+        readiness(bare.path(), &checkout.root().path, "claude"),
+        None
+    );
+    assert_eq!(readiness(&project.root().path, bare.path(), "codex"), None);
+}
