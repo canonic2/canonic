@@ -33,11 +33,18 @@ then:
 Issues waiting on `needs-info` get a reminder after 14 days and close 7 days
 later if nothing changes. Reply or reopen with the details at any time.
 
+`in progress` means a maintainer has picked up the issue. Follow the linked
+pull request for its review status.
+
 ## Pull requests
 
 Outside pull requests aren't accepted. To propose a change, open an issue that
 describes the problem and, if you like, the fix. Patches pasted into issues
 may still be read for the idea, but we write the change ourselves.
+
+Pull requests start as drafts. Once ready, they move through `in review` and
+either `changes requested` or `review passed`. `fixes verified` means the fixes
+are ready for an independent review of the updated commit.
 
 ## AI tools
 

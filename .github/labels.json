@@ -14,6 +14,12 @@
     {"name": "needs-decision", "color": "b6a3e8", "description": "Real issue; the approach is not decided yet"},
     {"name": "blocked", "color": "3e2a73", "description": "Waiting on another issue or an upstream change"},
 
+    {"name": "in progress", "color": "1d76db", "description": "Implementation or requested fixes are in progress"},
+    {"name": "in review", "color": "5319e7", "description": "A reviewer is working on the current pull request head"},
+    {"name": "changes requested", "color": "d93f0b", "description": "Review found changes that need to be addressed"},
+    {"name": "fixes verified", "color": "0e8a16", "description": "Requested fixes were verified and are ready for independent re-review"},
+    {"name": "review passed", "color": "0e8a16", "description": "Independent review passed on the recorded pull request head"},
+
     {"name": "P0", "color": "b60205", "description": "Critical: breaks a security or approval guarantee, loses data, or breaks a release"},
     {"name": "P1", "color": "d93f0b", "description": "High: blocks a core workflow or misleads a review; fix in the next cycle"},
     {"name": "P2", "color": "fbca04", "description": "Normal: planned; real friction with a workaround"},
