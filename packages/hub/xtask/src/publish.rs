@@ -772,6 +772,12 @@ mod tests {
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, expected_assets(VERSION));
+        for windows in [
+            "hub-1.2.3-aarch64-pc-windows-msvc.zip",
+            "hub-1.2.3-x86_64-pc-windows-msvc.zip",
+        ] {
+            assert!(names.contains(windows), "{names:?}");
+        }
         assert_eq!(sign.len(), 2);
         assert!(
             sign.iter()
@@ -797,7 +803,8 @@ mod tests {
 
         fs::remove_dir_all(root.path().join("hub-x86_64-apple-darwin")).unwrap();
         let error = candidate_files(root.path(), VERSION, &commit()).unwrap_err();
-        assert!(error.contains("Expected exactly 4"), "{error}");
+        let expected = format!("Expected exactly {} platform artifacts", TARGETS.len());
+        assert!(error.contains(&expected), "{error}");
     }
 
     #[test]

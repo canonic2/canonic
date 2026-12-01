@@ -1,5 +1,5 @@
-//! Release archives: SHA-256 digests, normalized tar.gz packaging, and
-//! bounded extraction of regular files and folders only.
+//! Release archives: SHA-256 digests, normalized tar.gz and zip packaging,
+//! and bounded extraction of regular files and folders only.
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -169,6 +169,34 @@ pub fn write_tar_gz(stage: &Path, root: &str, archive: &Path) -> Result<()> {
         .map_err(fail)
 }
 
+/// Writes the files of `stage` as a deflated zip under the single folder
+/// `root`, in sorted order.
+pub fn write_zip(stage: &Path, root: &str, archive: &Path) -> Result<()> {
+    let output = File::create_new(archive)
+        .map_err(|error| format!("cannot create {}: {error}", archive.display()))?;
+    let fail =
+        |error: &dyn std::fmt::Display| format!("cannot write {}: {error}", archive.display());
+    let mut writer = zip::ZipWriter::new(output);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for relative in entries(stage)? {
+        let path = stage.join(&relative);
+        if !path.is_file() {
+            continue;
+        }
+        writer
+            .start_file(format!("{root}/{}", slash_path(&relative)), options)
+            .map_err(|error| fail(&error))?;
+        io::copy(
+            &mut File::open(&path).map_err(|error| fail(&error))?,
+            &mut writer,
+        )
+        .map_err(|error| fail(&error))?;
+    }
+    writer.finish().map_err(|error| fail(&error))?;
+    Ok(())
+}
+
 /// Admission for one archive member: a relative path without `..`,
 /// backslashes or repetition, within the entry and size limits.
 struct Admission<'a> {
@@ -181,8 +209,11 @@ impl Admission<'_> {
     fn admit(&mut self, name: &str, length: u64) -> Result<PathBuf> {
         let trimmed = name.trim_end_matches('/');
         let relative = Path::new(trimmed);
+        // Windows reads `C:x` as a drive prefix once it is pushed as its own
+        // component, which would replace the destination, and `file:stream`
+        // names an NTFS stream, so no member name may contain a colon.
         let normal = !trimmed.is_empty()
-            && !name.contains('\\')
+            && !name.contains(['\\', ':'])
             && relative
                 .components()
                 .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
@@ -222,8 +253,8 @@ fn write_member(path: &Path, stream: &mut impl Read, mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// Extracts only regular files and folders of a tar.gz into the new folder
-/// `destination`.
+/// Extracts only regular files and folders of a `.zip`, or otherwise of a
+/// tar.gz, into the new folder `destination`.
 pub fn unpack(artifact: &Path, destination: &Path) -> Result<()> {
     fs::create_dir(destination)
         .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
@@ -236,6 +267,28 @@ pub fn unpack(artifact: &Path, destination: &Path) -> Result<()> {
         .map_err(|error| format!("cannot read {}: {error}", artifact.display()))?;
     let fail =
         |error: &dyn std::fmt::Display| format!("cannot read {}: {error}", artifact.display());
+    if artifact
+        .extension()
+        .is_some_and(|extension| extension == "zip")
+    {
+        let mut archive = zip::ZipArchive::new(source).map_err(|error| fail(&error))?;
+        for index in 0..archive.len() {
+            let mut member = archive.by_index(index).map_err(|error| fail(&error))?;
+            let name = member.name().map_err(|error| fail(&error))?;
+            let mode = member.unix_mode().unwrap_or(0);
+            if !matches!(mode & 0o170_000, 0 | 0o040_000 | 0o100_000) {
+                return Err(format!("Unsupported zip member {name:?}"));
+            }
+            let path = admission.admit(&name, member.size())?;
+            if member.is_dir() {
+                fs::create_dir_all(&path)
+                    .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+            } else {
+                write_member(&path, &mut member, mode)?;
+            }
+        }
+        return Ok(());
+    }
     let mut archive = tar::Archive::new(GzDecoder::new(source));
     for member in archive.entries().map_err(|error| fail(&error))? {
         let mut member = member.map_err(|error| fail(&error))?;
@@ -320,5 +373,94 @@ mod tests {
         builder.into_inner().unwrap().finish().unwrap();
         let error = unpack(&linked, &root.path().join("linked")).unwrap_err();
         assert!(error.contains("Unsupported tar member"), "{error}");
+    }
+
+    #[test]
+    fn zip_round_trip_keeps_files_under_the_root_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        fs::create_dir_all(stage.join("licenses/acme-1.0.0")).unwrap();
+        fs::write(stage.join("hub.exe"), b"app").unwrap();
+        fs::write(stage.join("licenses/acme-1.0.0/LICENSE"), b"Acme").unwrap();
+        let archive = root.path().join("hub.zip");
+        write_zip(&stage, "hub-1.2.3", &archive).unwrap();
+
+        let names: Vec<String> = {
+            let reader = zip::ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+            reader
+                .file_names()
+                .map(|name| name.unwrap().into_owned())
+                .collect()
+        };
+        assert!(
+            names.iter().all(|name| name.starts_with("hub-1.2.3/")),
+            "{names:?}"
+        );
+        unpack(&archive, &root.path().join("out")).unwrap();
+        assert_eq!(
+            fs::read(root.path().join("out/hub-1.2.3/hub.exe")).unwrap(),
+            b"app"
+        );
+        assert_eq!(
+            fs::read(
+                root.path()
+                    .join("out/hub-1.2.3/licenses/acme-1.0.0/LICENSE")
+            )
+            .unwrap(),
+            b"Acme"
+        );
+    }
+
+    #[test]
+    fn zip_extraction_refuses_paths_outside_the_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let zipped = root.path().join("escape.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zipped).unwrap());
+        writer
+            .start_file("../escape", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+        let error = unpack(&zipped, &root.path().join("bad")).unwrap_err();
+        assert!(
+            error.contains("Invalid or duplicate archive member"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn extraction_refuses_drive_and_stream_names() {
+        for name in ["hub/C:evil", "hub/file:stream"] {
+            let root = tempfile::tempdir().unwrap();
+            let zipped = root.path().join("colon.zip");
+            let mut writer = zip::ZipWriter::new(File::create(&zipped).unwrap());
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"x").unwrap();
+            writer.finish().unwrap();
+            let error = unpack(&zipped, &root.path().join("out")).unwrap_err();
+            assert!(
+                error.contains("Invalid or duplicate archive member"),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn zip_extraction_refuses_links() {
+        let root = tempfile::tempdir().unwrap();
+        let zipped = root.path().join("link.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zipped).unwrap());
+        writer
+            .add_symlink(
+                "pkg/link",
+                "/etc/passwd",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        let error = unpack(&zipped, &root.path().join("linked")).unwrap_err();
+        assert!(error.contains("Unsupported zip member"), "{error}");
     }
 }
