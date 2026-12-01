@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 const INSPECTION: &str = "hub setup --dry-run --details";
-pub(super) const DEFERRED_NOTICE_PREFIX: &str = "Allow not published; ";
 
 fn strings(value: &Value) -> impl Iterator<Item = &str> {
     value
@@ -159,14 +158,6 @@ pub(crate) fn compact(review: &Value) -> Value {
         })
         .take(3)
         .collect();
-    let deferred_shown = notices
-        .iter()
-        .filter(|notice| {
-            notice
-                .split_once(": ")
-                .is_some_and(|(_, message)| message.starts_with(DEFERRED_NOTICE_PREFIX))
-        })
-        .count();
     let mut compact = json!({"root":review["root"], "scope":review["scope"], "agents":review["agents"],
         "changed":review["changed"] != false, "applied":review["applied"] == true, "changes":changes,
         "onboarding":review["onboarding"], "agents_skipped":review["agents_skipped"],
@@ -174,9 +165,6 @@ pub(crate) fn compact(review: &Value) -> Value {
         "enforcement_notices":review["enforcement_notices"],
         "permission_notices":notices,
         "permission_notices_total":permission_notices_total,
-        // Entries and their next actions stay in the detailed review.
-        "deferred_allowances_total":review["deferred_allowances_total"],
-        "deferred_allowances_shown":deferred_shown,
         "reload_required":review["applied"] == true && (!integrations.is_empty() || approval_writes),
         "inspection":INSPECTION});
     if diagnostics.is_array() {
@@ -253,22 +241,6 @@ pub(crate) fn human(review: &Value) -> String {
         .as_u64()
         .unwrap_or(0)
         .saturating_sub(notices_shown);
-    let deferred_shown = value["deferred_allowances_shown"].as_u64().unwrap_or(0);
-    let deferred_hidden = value["deferred_allowances_total"]
-        .as_u64()
-        .unwrap_or(0)
-        .saturating_sub(deferred_shown);
-    if deferred_hidden > 0 {
-        let more = if deferred_shown > 0 { " more" } else { "" };
-        let integrations = if deferred_hidden == 1 {
-            "integration"
-        } else {
-            "integrations"
-        };
-        lines.push(format!(
-            "Allow not published for {deferred_hidden}{more} {integrations} without a tool catalog; agents still ask for those tools. See details."
-        ));
-    }
     if more_notices > 0 {
         lines.push(format!(
             "{more_notices} more permission notices. See details."
@@ -335,48 +307,5 @@ mod tests {
             review["applied"] = json!(true);
             assert_eq!(compact(&review)["reload_required"], writes);
         }
-    }
-
-    #[test]
-    fn a_different_notice_for_the_same_server_does_not_count_as_a_shown_deferral() {
-        let review = json!({
-            "deferred_allowances_total": 1,
-            "deferred_allowances": [{"server":"acme"}],
-            "permission_notices": [
-                "acme: A separate permission notice",
-                "acme: Another permission notice",
-                "acme: Additional permission notice",
-                format!("acme: {DEFERRED_NOTICE_PREFIX}agents still ask")
-            ]
-        });
-        let compact = compact(&review);
-        assert_eq!(compact["deferred_allowances_shown"], 0);
-        assert!(human(&compact).contains("Allow not published for 1 integration"));
-    }
-
-    #[test]
-    fn shown_deferrals_count_even_when_the_detailed_entry_list_is_capped() {
-        let servers: Vec<_> = (0..18)
-            .map(|number| format!("server-{number:02}"))
-            .collect();
-        let entries: Vec<_> = servers
-            .iter()
-            .enumerate()
-            .map(|(index, server)| {
-                json!({"server":server,"action":if index < 16 { "unchanged" } else { "add" }})
-            })
-            .collect();
-        let notices: Vec<_> = servers
-            .iter()
-            .map(|server| format!("{server}: {DEFERRED_NOTICE_PREFIX}agents still ask"))
-            .collect();
-        let compact = compact(&json!({
-            "entries": entries,
-            "deferred_allowances_total": 18,
-            "deferred_allowances": &entries[..16],
-            "permission_notices": notices,
-        }));
-        assert_eq!(compact["deferred_allowances_shown"], 2);
-        assert!(human(&compact).contains("Allow not published for 16 more integrations"));
     }
 }

@@ -75,12 +75,6 @@ pub(crate) struct Desired {
     pub(crate) notes: Vec<String>,
 }
 
-impl Desired {
-    pub(super) fn catalog_key(&self) -> super::catalog::Key<'_> {
-        (&self.server, self.catalog_agent)
-    }
-}
-
 /// The selection a publication covers.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Selection {
@@ -107,7 +101,6 @@ pub(crate) fn project(
     bridge_project: Option<&str>,
     agent_homes: &BTreeMap<String, PathBuf>,
     auth_settings: Option<&Path>,
-    deferred: &super::Deferred<'_>,
 ) -> Result<BTreeMap<EntryKey, Desired>> {
     let root = &effective.snapshot.root;
     let port = std::cell::LazyCell::new(|| {
@@ -152,9 +145,6 @@ pub(crate) fn project(
             .iter()
             .filter(|h| selection.agent(h))
         {
-            let server = deferred
-                .get(&super::catalog::key(server, host))
-                .unwrap_or(server);
             match entries(
                 root,
                 server,

@@ -1,11 +1,18 @@
 //! Private evidence from a complete MCP tools/list exchange. Import records
-//! what a server advertised at discovery time. Setup never contacts it.
+//! what a server advertised at discovery time. Setup never contacts it, and
+//! publishes tool permissions as written with or without this evidence; it
+//! only binds Hub-managed HTTP routes' drift guard to it.
 
 mod probe;
-pub(crate) use probe::{CLOSE_LIMIT, Client, Probe, ToolReply, probeable, recovery};
+pub(crate) use probe::{CLOSE_LIMIT, Client, Probe, ToolReply, recovery};
 
 use super::{
-    Error, Result, layout::Root, model::Connection, resolve, resolve::Server, sources::Snapshot,
+    Error, Result,
+    layout::Root,
+    model::{Connection, Decision, DefaultDecision},
+    permissions, resolve,
+    resolve::Server,
+    sources::Snapshot,
 };
 use crate::{
     integrations::{agent_setup::Scope, mcp_project},
@@ -118,29 +125,32 @@ pub(crate) fn tools_from_pages(pages: Vec<Page>) -> Result<BTreeMap<String, Valu
 }
 
 impl Catalog {
-    pub(super) fn decisions(
-        &self,
+    /// Recorded fingerprints for approved tools on the matching connection.
+    /// Only Hub-managed HTTP routes use this, so the record is never
+    /// agent-specific.
+    pub(super) fn approved_tools(
+        mut self,
         root: &Root,
         server: &Server,
-        agent: Option<&str>,
     ) -> Result<BTreeMap<String, String>> {
-        let target = target_name(server, agent);
-        if self.connection != connection(root, server, agent) {
+        if self.connection != connection(root, server, None) {
             return Err(Error::Stale(format!(
-                "{target}: the connection changed after catalog discovery. Capture it again with `{}`",
-                recovery(root, server, agent)
+                "the connection changed after catalog discovery. Capture it again with `{}`",
+                recovery(root, server, None)
             )));
         }
-        let exact = server.permissions.tools.keys()
-            .chain(server.exposure.value.tools.iter().flatten())
-            .map(|name| self.tools.get(name).map(|hash| (name.clone(), hash.clone())).ok_or_else(|| {
-                Error::CapabilityUnavailable(format!("{target}: tool {name} is absent from the recorded catalog; update the permission or refresh the catalog"))
-            })).collect::<Result<BTreeMap<_, _>>>()?;
-        if server.permissions.default.value == super::model::DefaultDecision::Allow {
-            Ok(self.tools.clone())
-        } else {
-            Ok(exact)
+        if server.permissions.default.value == DefaultDecision::Allow {
+            self.tools
+                .retain(|name, _| permissions::decision(server, name) == Decision::Allow);
+            return Ok(self.tools);
         }
+        Ok(server
+            .permissions
+            .tools
+            .iter()
+            .filter(|(_, decision)| decision.value == Decision::Allow)
+            .filter_map(|(name, _)| self.tools.remove_entry(name))
+            .collect())
     }
 }
 
@@ -158,13 +168,7 @@ pub(super) fn uses_agent(server: &Server) -> bool {
     matches!(&server.connection, Connection::Stdio(launch) if launch.uses_agent())
 }
 
-pub(super) type Key<'a> = (&'a str, Option<&'a str>);
-
-pub(super) fn key<'a>(server: &'a Server, host: &'a str) -> Key<'a> {
-    (&server.id, uses_agent(server).then_some(host))
-}
-
-pub(super) fn target_name(server: &Server, agent: Option<&str>) -> String {
+fn target_name(server: &Server, agent: Option<&str>) -> String {
     agent.map_or_else(
         || server.id.clone(),
         |agent| format!("{} on {agent}", server.id),
@@ -209,7 +213,7 @@ fn select_agent<'a>(
 }
 
 /// Only the canonical Hub launch can use the inventory built into this binary.
-pub(super) fn standard_hub(root: &Root, server: &Server) -> bool {
+fn standard_hub(root: &Root, server: &Server) -> bool {
     use super::{
         layout::Scope,
         model::{Argument, Connection, Cwd},
@@ -230,7 +234,7 @@ pub(super) fn standard_hub(root: &Root, server: &Server) -> bool {
         }
 }
 
-pub(super) fn bundled(root: &Root, server: &Server) -> Result<Option<Catalog>> {
+fn bundled(root: &Root, server: &Server) -> Result<Option<Catalog>> {
     if !standard_hub(root, server) {
         return Ok(None);
     }
@@ -272,18 +276,17 @@ pub(super) fn path_for(root: &Root, id: &str, agent: Option<&str>) -> PathBuf {
 }
 
 /// Copies the project's recorded evidence into a checkout Hub just created, so
-/// it derives the tool reviews the project approved. Publication into the
-/// checkout still requires every derived review to equal the project's
+/// it derives the managed route grants the project approved. Publication into
+/// the checkout still requires every derived grant to equal the project's
 /// receipts. Returns the copied paths.
 ///
 /// Only servers the checkout resolves are read, by ID, so retired evidence in
 /// the project never crowds out a current server. Only evidence recorded for
 /// the checkout's own connection is copied: a branch that changed a server's
-/// connection under the same ID needs its own catalog review, which a copied
-/// stale record would turn into a publication failure. Evidence the checkout
-/// already has is kept. Evidence that cannot be read, decoded or written
-/// safely is skipped, so creation still succeeds and setup reports the
-/// review the checkout needs, as it would without evidence.
+/// connection under the same ID needs its own catalog, and a copied stale
+/// record would only be ignored. Evidence the checkout already has is kept.
+/// Evidence that cannot be read, decoded or written safely is skipped, so
+/// creation still succeeds, as it would without evidence.
 pub(super) fn seed(project: &Root, destination: &Root) -> Vec<PathBuf> {
     let Ok(effective) =
         Snapshot::capture(destination).and_then(|snapshot| resolve::resolve(snapshot.with_hub()))

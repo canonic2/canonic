@@ -50,11 +50,15 @@ fn workspace_mcp_probes_a_transparent_route_for_private_permission_evidence() {
             ],
         )
     };
+    // The definition's Allow is published with or without the evidence.
+    let allows = |review: &Value| {
+        review["entries"].as_array().unwrap().iter().any(|entry| {
+            entry["destination"] == ".claude/settings.local.json"
+                && entry["alias"] == "mcp__acme-local__inspect"
+        })
+    };
     let before = preview();
-    assert_eq!(
-        before["deferred_allowances"][0]["next"]["tool"], "mcp_catalog_probe",
-        "{before}"
-    );
+    assert!(allows(&before), "{before}");
     fixture.probe_catalog(&checkout, &home);
     let catalog = fixture.call(&checkout, &["mcp", "catalog", "show", "acme-local"]);
     assert_eq!(catalog["evidence"], "recorded", "{catalog}");
@@ -65,7 +69,7 @@ fn workspace_mcp_probes_a_transparent_route_for_private_permission_evidence() {
         "0"
     );
     let after = preview();
-    assert_eq!(after["deferred_allowances"], json!([]), "{after}");
+    assert!(allows(&after), "{after}");
     assert!(!checkout.join(".hub/mcp/acme-local.catalog.json").exists());
     assert!(!checkout.join(".mcp.json").exists());
     assert!(!checkout.join("calls").exists());

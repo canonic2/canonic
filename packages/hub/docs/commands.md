@@ -125,8 +125,10 @@ Use `hub mcp catalog show NAME` to inspect recorded tool names offline.
 Use `hub mcp catalog probe NAME` to discover a configured stdio server, which
 Hub starts and stops, or an anonymous HTTP server, after confirming the launch
 or endpoint. To save a complete `tools/list` capture made
-by another client, run `hub mcp catalog import NAME --from FILE`. Review any
-resulting tool grants with `hub setup --server NAME`.
+by another client, run `hub mcp catalog import NAME --from FILE`. Recording
+is optional: `hub setup` publishes the tool permissions in `.hub/mcp/` as
+written. For HTTP connections Hub forwards, rerun `hub setup --server NAME`
+after recording so Hub pauses approvals when the server's tools change.
 Hub's own standard MCP launch uses its bundled tool catalog.
 When a stdio launch passes `{agent}`, include `--agent NAME` with
 `show`, `probe`, or `import`. Hub keeps a separate catalog for each agent.

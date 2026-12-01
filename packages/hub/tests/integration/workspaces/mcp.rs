@@ -670,7 +670,7 @@ fn setup_confirms_an_added_alias_in_a_large_published_configuration() {
     );
     assert_eq!(
         servers["existing-0-integration"]["default_tools_approval_mode"].as_str(),
-        Some("prompt")
+        Some("approve")
     );
     assert!(client.close().success());
 }
@@ -703,15 +703,16 @@ fn import_setup_catalog(
 
 fn assert_large_setup_preview(preview: &Value) {
     assert_eq!(preview["ok"], true, "{preview}");
-    let deferred: Vec<_> = preview["data"]["permission_notices"]
+    // Every definition's `default: allow` is published as written.
+    let whole: Vec<_> = preview["data"]["permission_notices"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
-        .filter(|note| note.contains("Allow not published"))
+        .filter(|note| note.contains("run every tool without asking"))
         .collect();
-    assert_eq!(deferred.len(), 127);
-    assert!(deferred.iter().map(|note| note.len()).sum::<usize>() > 16 * 1024);
+    assert_eq!(whole.len(), 128);
+    assert!(whole.iter().map(|note| note.len()).sum::<usize>() > 16 * 1024);
     assert!(
         preview["data"]["notes"]
             .as_array()

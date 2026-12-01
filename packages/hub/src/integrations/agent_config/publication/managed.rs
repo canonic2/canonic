@@ -6,9 +6,10 @@ use super::{
 use crate::{
     integrations::{
         agent_config::{
+            layout::Root,
             managed_catalog::{Grant, PREFIX, Route},
-            model::{Auth, Authority, Connection, Decision, DefaultDecision, HttpUrl},
-            permissions,
+            model::{Auth, Authority, Connection, Decision, DefaultDecision, Http, HttpUrl},
+            resolve::Server,
         },
         mcp_auth::passthrough::Address,
         workspace_mcp,
@@ -17,7 +18,7 @@ use crate::{
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::PathBuf,
 };
 
@@ -25,13 +26,144 @@ use std::{
 pub(super) struct Managed {
     pub(super) grants: BTreeMap<EntryKey, Grant>,
     pub(super) review: bool,
+    /// Pause records, relative to the root, for new generations that replace
+    /// a paused one. Publication writes them before the receipts name the
+    /// new generation, so the relay never sees it unpaused.
+    pub(super) pauses: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+/// Approved tool fingerprints and the captured bytes used to derive them.
+/// Without a usable catalog, the entry is published as written without a guard.
+fn evidence<'a>(
+    root: &Root,
+    server: &Server,
+    inputs: &'a mut BTreeMap<PathBuf, Option<Vec<u8>>>,
+    notices: &mut BTreeSet<String>,
+) -> Option<(BTreeMap<String, String>, &'a [u8])> {
+    let unguarded = |notices: &mut BTreeSet<String>, error: &dyn std::fmt::Display| {
+        notices.insert(format!(
+            "{}: managed MCP approvals are not guarded against catalog drift: {error}",
+            server.id
+        ));
+    };
+    let input = match inputs.entry(catalog::path(root, &server.id)) {
+        Entry::Occupied(input) => input.into_mut(),
+        // Catalog evidence is optional and never blocks publication. An
+        // unsafe file (linked, oversized, not regular) is still never
+        // followed or read; it only counts as no evidence. It is left out of
+        // the inputs, so apply does not refuse when the file stays unsafe.
+        Entry::Vacant(input) => match catalog::read(root, input.key()) {
+            Ok(bytes) => input.insert(bytes),
+            Err(error) => {
+                unguarded(notices, &error);
+                return None;
+            }
+        },
+    };
+    let bytes = input.as_deref()?;
+    match catalog::decode(bytes).and_then(|catalog| catalog.approved_tools(root, server)) {
+        Ok(approved) => Some((approved, bytes)),
+        Err(error) => {
+            unguarded(notices, &error);
+            None
+        }
+    }
+}
+
+/// Dropping an existing guard, possibly a paused one, resumes its approvals
+/// without drift checks, even when the YAML and native permissions are
+/// unchanged, so the review must ask first.
+fn lose_guard(
+    managed: &mut Managed,
+    notices: &mut BTreeSet<String>,
+    root: &Root,
+    entry: &str,
+    server: &Server,
+    previous: &Grant,
+    reason: &str,
+) {
+    managed.review = true;
+    notices.insert(format!(
+        "{}: managed MCP approvals lose their catalog drift guard because {reason}. {}",
+        server.id,
+        Route::new(root, entry, previous).recovery(&server.id)
+    ));
+}
+
+/// A refreshed catalog that no longer lists some tools the previous grant
+/// guarded shrinks the guard while the YAML and native permissions stay the
+/// same. Those tools keep their published Allow but lose drift checks, which
+/// is the same loss `lose_guard` reviews for the whole route, so it asks too.
+/// Without this, `--yes` and routine setup would drop the guard silently.
+fn shrink_guard(
+    managed: &mut Managed,
+    notices: &mut BTreeSet<String>,
+    server: &Server,
+    previous: &Grant,
+    grant: &Grant,
+) {
+    if grant.default_allow {
+        // A whole-server grant still covers tools absent from the catalog.
+        return;
+    }
+    let dropped = previous
+        .approved
+        .keys()
+        .filter(|name| !grant.approved.contains_key(*name))
+        .filter(|name| {
+            server
+                .permissions
+                .tools
+                .get(*name)
+                .is_some_and(|decision| decision.value == Decision::Allow)
+        })
+        .count();
+    if dropped == 0 {
+        return;
+    }
+    managed.review = true;
+    let (tools, verb, pronoun) = if dropped == 1 {
+        ("tool", "loses its", "it")
+    } else {
+        ("tools", "lose their", "them")
+    };
+    notices.insert(format!(
+        "{}: {dropped} allowed {tools} {verb} catalog drift guard because the recorded catalog no longer lists {pronoun}",
+        server.id
+    ));
+}
+
+/// The server and connection of a native entry Hub forwards (a Hub OAuth
+/// login or a workspace route) whose definition allows at least one tool on
+/// that entry's agents. Only these can carry a managed grant.
+fn guardable<'a>(effective: &'a Effective, item: &Desired) -> Option<(&'a Server, &'a Http)> {
+    // Skill entries name no server.
+    let server = effective.servers.get(&item.server)?;
+    let Connection::Http(http) = &server.connection else {
+        return None;
+    };
+    let permissions = &server.permissions;
+    let forwarded =
+        matches!(http.auth, Auth::HubOAuth { .. }) || matches!(http.url, HttpUrl::Route(_));
+    let allows = permissions.default.value == DefaultDecision::Allow
+        || permissions
+            .tools
+            .values()
+            .any(|decision| decision.value == Decision::Allow);
+    (forwarded
+        && allows
+        && is_server_entry(item, &effective.snapshot.root)
+        && permissions
+            .agents
+            .as_ref()
+            .is_none_or(|agents| agents.iter().any(|agent| item.surfaces.contains(agent))))
+    .then_some((server, http))
 }
 
 pub(super) fn bind(
     effective: &Effective,
     desired: &mut BTreeMap<EntryKey, Desired>,
     receipts: &Receipts,
-    evidence: &BTreeMap<String, BTreeMap<String, String>>,
     operation: &str,
     inputs: &mut BTreeMap<PathBuf, Option<Vec<u8>>>,
     notices: &mut BTreeSet<String>,
@@ -42,33 +174,40 @@ pub(super) fn bind(
         return Ok(managed);
     }
     for (key, item) in desired {
-        let Some(names) = evidence.get(&item.server) else {
-            continue;
-        };
-        let server = &effective.servers[&item.server];
-        let Connection::Http(http) = &server.connection else {
+        let Some((server, http)) = guardable(effective, item) else {
             continue;
         };
         let oauth = matches!(http.auth, Auth::HubOAuth { .. });
-        if (!oauth && !matches!(http.url, HttpUrl::Route(_)))
-            || !is_server_entry(item, root)
-            || server
-                .permissions
-                .agents
-                .as_ref()
-                .is_some_and(|agents| !agents.iter().any(|agent| item.surfaces.contains(agent)))
-        {
-            continue;
-        }
         let default_allow = server.permissions.default.value == DefaultDecision::Allow;
-        let approved: BTreeMap<_, _> = names
-            .iter()
-            .filter(|(name, _)| permissions::decision(server, name) == Decision::Allow)
-            .map(|(name, hash)| (name.clone(), hash.clone()))
-            .collect();
-        if !default_allow && approved.is_empty() {
-            continue;
-        }
+        let entry = key.id();
+        let previous = receipts
+            .entries
+            .get(&entry)
+            .and_then(|receipt| receipt.managed_grant.as_ref());
+        let found = match evidence(root, server, inputs, notices) {
+            Some((approved, _)) if !default_allow && approved.is_empty() => {
+                Err("the recorded catalog lists none of the allowed tools")
+            }
+            Some(found) => Ok(found),
+            None => Err("no usable catalog is recorded"),
+        };
+        let (approved, recorded) = match found {
+            Ok(found) => found,
+            Err(reason) => {
+                if let Some(previous) = previous {
+                    lose_guard(
+                        &mut managed,
+                        notices,
+                        root,
+                        &entry,
+                        server,
+                        previous,
+                        reason,
+                    );
+                }
+                continue;
+            }
+        };
         let mut grant = Grant {
             generation: operation.into(),
             approved,
@@ -81,10 +220,10 @@ pub(super) fn bind(
                 .map(|(name, _)| name.clone())
                 .collect(),
         };
-        let entry = key.id();
         if let Some(receipt) = receipts.entries.get(&entry)
             && let Some(previous) = &receipt.managed_grant
         {
+            shrink_guard(&mut managed, notices, server, previous, &grant);
             let unchanged = receipt.identity == item.identity
                 && previous.approved == grant.approved
                 && previous.default_allow == grant.default_allow
@@ -92,18 +231,24 @@ pub(super) fn bind(
             let previous_route = Route::new(root, &entry, previous);
             let revoked = previous_route.revocation().map_err(Error::Other)?;
             if let Some(observed) = &revoked {
-                let recorded = inputs[&catalog::path(root, &server.id)].as_deref();
-                if observed == digest(recorded.unwrap_or_default()).as_bytes() {
-                    let message = format!(
+                if observed == digest(recorded).as_bytes() {
+                    notices.insert(format!(
                         "{}: managed MCP approvals are paused after catalog drift. {}",
                         server.id,
                         previous_route.recovery(&server.id)
-                    );
-                    if !unchanged {
-                        return Err(Error::Stale(message));
+                    ));
+                    if unchanged {
+                        grant.generation.clone_from(&previous.generation);
+                    } else {
+                        // A changed grant never reuses the paused generation:
+                        // the relay checks the pause only for tools the
+                        // current grant covers, so an agent still on the old
+                        // URL could call a tool the new grant no longer
+                        // allows. The new generation retires the old URL and
+                        // starts paused on the same catalog evidence.
+                        let route = Route::new(root, &entry, &grant);
+                        managed.pauses.insert(route.marker(), observed.clone());
                     }
-                    notices.insert(message);
-                    grant.generation.clone_from(&previous.generation);
                 } else {
                     managed.review = true;
                     notices.insert(format!(

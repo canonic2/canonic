@@ -179,30 +179,6 @@ impl Project {
         .unwrap();
     }
 
-    fn record_search_catalog_for(&self, server: &str, agent: &str) {
-        use crate::{integrations::agent_setup::Scope as CatalogScope, interface::cli::Cli};
-        use clap::Parser;
-
-        let root = self.root();
-        let cli = Cli::try_parse_from([
-            "hub",
-            "--project",
-            root.path.to_str().unwrap(),
-            "mcp",
-            "catalog",
-            "show",
-            server,
-        ])
-        .unwrap();
-        let capture = root.path.join("tools.json");
-        fs::write(
-            &capture,
-            r#"[{"tools":[{"name":"search","inputSchema":{"type":"object"}}]}]"#,
-        )
-        .unwrap();
-        catalog::record(&cli, CatalogScope::Project, server, Some(agent), &capture).unwrap();
-    }
-
     fn read(&self, path: &str) -> String {
         fs::read_to_string(self.temp.path().join(path)).unwrap_or_default()
     }
@@ -475,7 +451,6 @@ fn shared_registration_cannot_move_a_claude_allow_to_another_agent_launch() {
     let definition = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {agents: [claude], tools: {search: allow}}\n";
     let project =
         Project::new(&[CONFIG, (source, definition)]).choosing(&["claude", "copilot-cli"]);
-    project.record_search_catalog_for("acme", "claude");
     let selection = |agent: &str| Selection {
         agents: vec![agent.into()],
         servers: vec!["acme".into()],
@@ -525,11 +500,10 @@ fn shared_registration_cannot_move_a_claude_allow_to_another_agent_launch() {
 }
 
 #[test]
-fn shared_registration_refuses_explicit_ask_on_copilot_before_catalog_review() {
+fn shared_registration_refuses_explicit_ask_on_copilot() {
     let definition = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {tools: {search: ask}}\n";
     let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", definition)])
         .choosing(&["claude", "copilot-cli"]);
-    project.record_search_catalog_for("acme", "claude");
     let selection = |agent: &str| Selection {
         agents: vec![agent.into()],
         servers: vec!["acme".into()],
@@ -541,7 +515,6 @@ fn shared_registration_refuses_explicit_ask_on_copilot_before_catalog_review() {
         .unwrap();
     let (_, receipts) = state::receipts(&project.root()).unwrap();
     let registration = claude_approvals::registration(&receipts, "acme").unwrap();
-    assert!(registration.tool_review.is_some());
     assert_eq!(registration.surfaces, ["claude", "copilot-cli"]);
     let native = project.read(".mcp.json");
     let settings = project.read(CLAUDE_LOCAL);
@@ -2260,41 +2233,42 @@ fn inherited_codex_permissions_do_not_silently_broaden_tool_access() {
     );
 }
 
+fn codex_server(project: &Project, server: &str) -> toml_edit::Item {
+    let codex: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    codex["mcp_servers"][server].clone()
+}
+
 #[test]
-fn fresh_setup_defers_third_party_grants_until_catalog_review() {
-    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  default: allow\n  tools: {search: allow, delete: deny}\n";
+fn fresh_setup_publishes_allowances_as_written_without_a_catalog() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  tools: {search: allow, delete: deny}\n";
     let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]);
-    let review = project.sync().unwrap();
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    // The new allowance still goes through the ordinary review.
+    assert!(plan.requires_confirmation());
+    let review = plan.review();
+    assert!(review.get("deferred_allowances").is_none(), "{review}");
     assert!(
         review["permission_notices"]
             .to_string()
-            .contains("acme: Allow not published; claude, codex still ask"),
+            .contains("acme: confirm Allow for 1 named tool"),
         "{review}"
     );
-    // Stdio launches can be discovered directly, so setup names the probe.
-    let deferred = &review["deferred_allowances"][0];
-    assert_eq!(deferred["server"], "acme", "{review}");
-    assert_eq!(deferred["agents"], json!(["claude", "codex"]));
-    assert_eq!(deferred["requested"]["default"], "allow");
-    assert_eq!(deferred["requested"]["allowed_tools"], json!(["search"]));
-    assert_eq!(deferred["published"], "ask");
-    assert_eq!(deferred["reason"], "catalog_missing");
-    let root = project.root();
-    let quote = crate::interface::output::shell_quote;
+    plan.apply(&project.environment()).unwrap();
+    let claude = &project.json(CLAUDE_LOCAL)["permissions"];
+    assert_eq!(claude["allow"], json!(["mcp__acme__search"]));
+    assert_eq!(claude["deny"], json!(["mcp__acme__delete"]));
+    assert!(claude.get("ask").is_none(), "{claude}");
+    let codex = codex_server(&project, "acme");
     assert_eq!(
-        deferred["next"]["command"],
-        format!(
-            "hub --project {} --agent-config {} mcp catalog probe acme",
-            quote(&root.path.to_string_lossy()),
-            quote(&root.path.join(root.config()).to_string_lossy())
-        )
+        codex["tools"]["search"]["approval_mode"].as_str(),
+        Some("approve")
     );
-    assert_eq!(deferred["next"]["tool"], "mcp_catalog_probe");
-    let native = project.read(".codex/config.toml");
-    assert!(!native.contains("\"approve\""), "{native}");
-    assert!(
-        native.contains("disabled_tools") && native.contains("delete"),
-        "{native}"
+    assert_eq!(
+        codex["disabled_tools"]
+            .as_array()
+            .and_then(|tools| tools.get(0))
+            .and_then(toml_edit::Value::as_str),
+        Some("delete")
     );
     assert!(
         !project
@@ -2303,99 +2277,83 @@ fn fresh_setup_defers_third_party_grants_until_catalog_review() {
             .changes()
     );
     assert_eq!(project.read(".hub/mcp/acme.yml"), source);
-    project.record_catalog("acme", &["search", "delete"]);
+}
+
+#[test]
+fn default_ask_tools_still_ask_without_a_catalog() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  tools: {search: allow, delete: ask}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]);
+    project.sync().unwrap();
+    // Only the tool the definition asks about gets an explicit Ask rule;
+    // unlisted tools are left to the host's own prompting.
+    let claude = &project.json(CLAUDE_LOCAL)["permissions"];
+    assert_eq!(claude["allow"], json!(["mcp__acme__search"]));
+    assert_eq!(claude["ask"], json!(["mcp__acme__delete"]));
+    let codex = codex_server(&project, "acme");
+    assert_eq!(
+        codex["default_tools_approval_mode"].as_str(),
+        Some("prompt")
+    );
+    assert_eq!(
+        codex["tools"]["delete"]["approval_mode"].as_str(),
+        Some("prompt")
+    );
+}
+
+#[test]
+fn default_allow_publishes_whole_server_approval_without_a_catalog() {
+    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  default: allow\n  tools: {delete: ask}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]);
     let plan = project.plan(&Selection::default(), false).unwrap();
     assert!(plan.requires_confirmation());
-    plan.apply(&project.environment()).unwrap();
-    assert!(project.read(".codex/config.toml").contains("\"approve\""));
-}
-
-#[test]
-fn deferred_catalog_recovery_selects_the_reviewed_source_for_probe_and_import() {
-    let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {default: allow}\n";
-    let project = Project::new(&[
-        CONFIG,
-        (".hub/mcp/probe.yml", source),
-        ("alternate config/config.yml", "schema_version: 1\n"),
-        ("alternate config/mcp/probe.yml", source),
-        (
-            "alternate config/mcp/import.yml",
-            "schema_version: 1\nconnection: {transport: http, url: 'https://example.com/mcp', headers: {X-Acme: fixture}}\npermissions: {default: allow}\n",
-        ),
-    ]);
-    let root = Root {
-        source: "alternate config".into(),
-        ..project.root()
-    };
-    let mut snapshot = Snapshot::capture(&root).unwrap();
-    snapshot.agents.clone_from(&project.agents);
-    let effective = resolve::resolve(snapshot).unwrap();
-    let review = plan(
-        &effective,
-        &Selection::default(),
-        false,
-        &project.environment(),
-    )
-    .unwrap()
-    .review();
-    let marker = root.path.join(root.config());
-    let quote = crate::interface::output::shell_quote;
-    let prefix = format!(
-        "hub --project {} --agent-config {} mcp catalog",
-        quote(&root.path.to_string_lossy()),
-        quote(&marker.to_string_lossy())
-    );
-    let entries = review["deferred_allowances"].as_array().unwrap();
-    for (server, command) in [
-        ("probe", "probe probe"),
-        ("import", "import import --from FILE"),
-    ] {
-        let next = &entries
-            .iter()
-            .find(|entry| entry["server"] == server)
-            .unwrap()["next"];
-        assert_eq!(next["command"], format!("{prefix} {command}"));
-        assert_eq!(
-            next["arguments"],
-            json!({"server":server,"project":root.path,"agent_config":marker})
-        );
-    }
-}
-
-#[test]
-fn legacy_unscoped_evidence_does_not_authorize_a_templated_launch() {
-    let project = Project::new(&[
-        CONFIG,
-        (
-            ".hub/mcp/acme.yml",
-            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {default: allow}\n",
-        ),
-    ]);
-    // Reproduce the old import format for the same template.
-    project.record_catalog("acme", &["search"]);
-    let review = project.sync().unwrap();
-    let deferred = review["deferred_allowances"].as_array().unwrap();
-    assert_eq!(deferred.len(), 2, "{review}");
-    for (entry, agent) in deferred.iter().zip(["claude", "codex"]) {
-        assert_eq!(entry["agents"], json!([agent]));
-        assert_eq!(entry["next"]["arguments"]["agent"], agent);
-        assert!(
-            entry["next"]["command"]
-                .as_str()
-                .unwrap()
-                .ends_with(&format!("probe acme --agent {agent}"))
-        );
-    }
     assert!(
-        !project
-            .read(".claude/settings.local.json")
-            .contains("mcp__acme")
+        plan.review()["notes"]
+            .to_string()
+            .contains("acme: claude, codex default to Allow with exact tool exceptions")
     );
-    assert!(!project.read(".codex/config.toml").contains("\"approve\""));
+    plan.apply(&project.environment()).unwrap();
+    let claude = &project.json(CLAUDE_LOCAL)["permissions"];
+    assert_eq!(claude["allow"], json!(["mcp__acme"]));
+    assert_eq!(claude["ask"], json!(["mcp__acme__delete"]));
+    let codex = codex_server(&project, "acme");
+    assert_eq!(
+        codex["default_tools_approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        codex["tools"]["delete"]["approval_mode"].as_str(),
+        Some("prompt")
+    );
 }
 
+/// A definition that launches with `{agent}`, as Shield's does, publishes its
+/// allowances as written without a catalog for any agent.
 #[test]
-fn reviewed_legacy_catalog_recovery_names_each_missing_agent_capture() {
+fn agent_launch_definitions_publish_their_allowances() {
+    let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-guard\n  args: [mcp, serve, --agent, \"{agent}\"]\npermissions:\n  tools: {status: allow, request_approve: ask}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme-guard.yml", source)]);
+    project.sync().unwrap();
+    let claude = &project.json(CLAUDE_LOCAL)["permissions"];
+    assert_eq!(claude["allow"], json!(["mcp__acme-guard__status"]));
+    assert_eq!(claude["ask"], json!(["mcp__acme-guard__request_approve"]));
+    let codex = codex_server(&project, "acme-guard");
+    assert_eq!(
+        codex["tools"]["status"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        codex["args"]
+            .as_array()
+            .and_then(|args| args.get(3))
+            .and_then(toml_edit::Value::as_str),
+        Some("codex")
+    );
+}
+
+/// An unscoped catalog recorded for a templated launch before Hub kept one
+/// per agent neither gates nor blocks publication, and stays in place.
+#[test]
+fn legacy_unscoped_catalog_does_not_block_a_templated_launch() {
     let project = Project::new(&[
         CONFIG,
         (
@@ -2404,67 +2362,79 @@ fn reviewed_legacy_catalog_recovery_names_each_missing_agent_capture() {
         ),
     ]);
     let root = project.root();
-    let agents = ["claude", "codex"];
     project.record_catalog("acme", &["search"]);
-    for agent in agents {
-        project.record_search_catalog_for("acme", agent);
-    }
-    project.sync().unwrap();
-    // Recreate the pre-upgrade state: the same native grants and tool-review
-    // receipts, but only the unscoped catalog that used to support both.
-    for agent in agents {
-        fs::remove_file(
-            root.path
-                .join(catalog::path_for(&root, "acme", Some(agent))),
-        )
-        .unwrap();
-    }
-    let (receipts_before, receipts) = state::receipts(&root).unwrap();
-    let reviewed = receipts
-        .entries
-        .values()
-        .filter(|receipt| receipt.tool_review.is_some());
-    assert_eq!(reviewed.count(), 2);
+    let legacy_path = root.path.join(catalog::path(&root, "acme"));
+    let legacy = fs::read(&legacy_path).unwrap();
+    let review = project.sync().unwrap();
+    assert!(review.get("deferred_allowances").is_none(), "{review}");
     assert_eq!(
         project.json(CLAUDE_LOCAL)["permissions"]["allow"],
         json!(["mcp__acme__search"])
     );
-    let codex = project.read(".codex/config.toml");
-    assert!(codex.contains("\"approve\""));
-    let claude = project.read(CLAUDE_LOCAL);
-    let legacy_path = catalog::path(&root, "acme");
-    let legacy = fs::read(root.path.join(&legacy_path)).unwrap();
-    let server = &resolve::resolve(Snapshot::capture(&root).unwrap())
-        .unwrap()
-        .servers["acme"];
-    let error = project.sync().unwrap_err();
-    assert_eq!(error.code(), "candidate_stale");
-    let message = error.to_string();
-    assert!(
-        message.contains("unscoped") && message.contains("ineligible"),
-        "{message}"
+    assert_eq!(
+        codex_server(&project, "acme")["tools"]["search"]["approval_mode"].as_str(),
+        Some("approve")
     );
     assert!(
-        message.contains(&*legacy_path.to_string_lossy()),
-        "{message}"
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
     );
-    for agent in agents {
-        assert!(
-            message.contains(&catalog::recovery(&root, server, Some(agent))),
-            "{message}"
-        );
-    }
-    assert_eq!(state::receipts(&root).unwrap().0, receipts_before);
-    assert_eq!(project.read(CLAUDE_LOCAL), claude);
-    assert_eq!(project.read(".codex/config.toml"), codex);
+    assert_eq!(fs::read(legacy_path).unwrap(), legacy);
+}
 
-    project.record_search_catalog_for("acme", "claude");
-    let error = project.sync().unwrap_err().to_string();
-    assert!(error.contains("probe acme --agent codex"), "{error}");
-    assert!(!error.contains("probe acme --agent claude"), "{error}");
-    project.record_search_catalog_for("acme", "codex");
+/// The first setup after an upgrade, for a templated launch whose Claude and
+/// Codex grants an earlier version published over a reviewed catalog that
+/// only survives as the unscoped file, keeps the grants without asking.
+#[test]
+fn an_upgraded_templated_launch_keeps_its_reviewed_grants_with_a_legacy_catalog() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {tools: {search: allow}}\n",
+        ),
+    ]);
     project.sync().unwrap();
-    assert_eq!(fs::read(root.path.join(legacy_path)).unwrap(), legacy);
+    let root = project.root();
+    let receipts_path = root.path.join(root.state()).join("receipts.json");
+    let mut receipts: Value = serde_json::from_slice(&fs::read(&receipts_path).unwrap()).unwrap();
+    for entry in receipts["entries"].as_object_mut().unwrap().values_mut() {
+        entry["tool_review"] = json!("a".repeat(64));
+    }
+    let earlier: state::Receipts = serde_json::from_value(receipts.clone()).unwrap();
+    receipts["workspace_approval"] = json!(earlier.workspace_digest().unwrap());
+    let receipt_bytes = serde_json::to_vec(&receipts).unwrap();
+    fs::write(&receipts_path, &receipt_bytes).unwrap();
+    project.record_catalog("acme", &["search"]);
+    let legacy_path = root.path.join(catalog::path(&root, "acme"));
+    let legacy = fs::read(&legacy_path).unwrap();
+    let native = [CLAUDE_LOCAL, ".codex/config.toml"].map(|file| project.read(file));
+
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(!plan.changes() && !plan.requires_confirmation());
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["permissions"]["allow"],
+        json!(["mcp__acme__search"])
+    );
+    assert_eq!(
+        codex_server(&project, "acme")["tools"]["search"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        [CLAUDE_LOCAL, ".codex/config.toml"].map(|file| project.read(file)),
+        native
+    );
+    assert_eq!(fs::read(&receipts_path).unwrap(), receipt_bytes);
+    assert_eq!(fs::read(&legacy_path).unwrap(), legacy);
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
 }
 
 #[test]
@@ -2738,7 +2708,7 @@ fn deny_default_and_exposure_limit_keep_only_the_named_codex_exceptions() {
 }
 
 #[test]
-fn catalog_drift_requires_review_even_when_native_rules_stay_the_same() {
+fn catalog_changes_do_not_require_a_new_review() {
     let source = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions:\n  tools: {read: allow}\n";
     let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
     let root = project.root();
@@ -2759,34 +2729,23 @@ fn catalog_drift_requires_review_even_when_native_rules_stay_the_same() {
     capture("Read a record", false);
     project.sync().unwrap();
     let original = project.read(".codex/config.toml");
-    capture("Read a record", true);
-    assert!(
-        !project
-            .plan(&Selection::default(), false)
-            .unwrap()
-            .requires_confirmation()
-    );
-    capture("Read a different kind of record", true);
-    let changed = project.plan(&Selection::default(), false).unwrap();
-    assert!(changed.requires_confirmation());
-    assert!(
-        changed.review()["permission_notices"]
-            .to_string()
-            .contains("updated MCP catalog")
-    );
-    capture("Read data from a third source", true);
-    assert_eq!(
-        changed.apply(&project.environment()).unwrap_err().code(),
-        "candidate_stale"
-    );
-    assert_eq!(project.read(".codex/config.toml"), original);
+    // The definition is the policy: new or changed advertised tools change
+    // nothing Hub publishes and need no new review.
+    for (description, extra) in [
+        ("Read a record", true),
+        ("Read a different kind of record", true),
+    ] {
+        capture(description, extra);
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        assert!(!plan.requires_confirmation() && !plan.changes());
+        assert!(
+            !plan.review()["permission_notices"]
+                .to_string()
+                .contains("catalog")
+        );
+    }
     project.sync().unwrap();
-    assert!(
-        !project
-            .plan(&Selection::default(), false)
-            .unwrap()
-            .requires_confirmation()
-    );
+    assert_eq!(project.read(".codex/config.toml"), original);
 }
 
 #[test]
@@ -2845,7 +2804,246 @@ fn managed_catalog_drift_requires_fresh_evidence_and_retires_the_old_route() {
 }
 
 #[test]
-fn a_reviewed_grant_refuses_republication_when_its_catalog_is_lost() {
+fn a_paused_managed_route_publishes_a_changed_grant_without_resuming() {
+    use crate::integrations::{
+        agent_config::managed_catalog::Route, mcp_auth::passthrough::Address,
+    };
+
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    let address =
+        || Address::from_url(codex_server(&project, "acme")["url"].as_str().unwrap()).unwrap();
+    let route = || Route::decode(address().managed.as_deref().unwrap()).unwrap();
+    project.record_catalog("acme", &["echo", "list"]);
+    project.sync().unwrap();
+    let paused = route();
+    paused.revoke("acme").unwrap();
+
+    // A changed grant is published under a new generation that starts
+    // paused, until a fresh catalog is reviewed.
+    project.edit(
+        ".hub/mcp/acme.yml",
+        &source.replace("{echo: allow}", "{echo: allow, list: allow}"),
+    );
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    assert!(
+        plan.review()["permission_notices"]
+            .to_string()
+            .contains("approvals are paused")
+    );
+    let old_path = address().path();
+    plan.apply(&project.environment()).unwrap();
+    assert_eq!(
+        codex_server(&project, "acme")["tools"]["list"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    let widened = route();
+    assert_ne!(widened, paused);
+    assert!(paused.accepted(&old_path).is_err());
+    assert!(widened.revoked().unwrap());
+    let (_, grant) = widened.accepted(&address().path()).unwrap();
+    assert!(grant.covers("list"));
+
+    // Narrowing the grant must not let an agent still using the earlier
+    // settings call the tool it no longer allows: the relay refuses the
+    // earlier generation, and the new one is paused as well.
+    project.edit(
+        ".hub/mcp/acme.yml",
+        &source.replace("{echo: allow}", "{echo: allow, list: ask}"),
+    );
+    let old_path = address().path();
+    project
+        .plan(&Selection::default(), false)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert!(widened.accepted(&old_path).is_err());
+    let narrowed = route();
+    assert!(narrowed.revoked().unwrap());
+    let (_, grant) = narrowed.accepted(&address().path()).unwrap();
+    assert!(grant.covers("echo") && !grant.covers("list"));
+
+    // With nothing changed, setup keeps the paused generation.
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+}
+
+#[test]
+fn a_catalog_without_the_allowed_tools_drops_the_guard_through_review() {
+    use crate::integrations::mcp_auth::passthrough::Address;
+
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    let managed = || {
+        Address::from_url(codex_server(&project, "acme")["url"].as_str().unwrap())
+            .unwrap()
+            .managed
+    };
+    project.record_catalog("acme", &["echo"]);
+    project.sync().unwrap();
+    let route = crate::integrations::agent_config::managed_catalog::Route::decode(
+        managed().as_deref().unwrap(),
+    )
+    .unwrap();
+    route.revoke("acme").unwrap();
+
+    // A fresh capture no longer lists the only allowed tool. The YAML is
+    // unchanged, so only the review can stop the guard from silently going.
+    project.record_catalog("acme", &["other"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    let notices = plan.review()["permission_notices"].to_string();
+    assert!(
+        notices.contains("acme: managed MCP approvals lose their catalog drift guard"),
+        "{notices}"
+    );
+    plan.apply(&project.environment()).unwrap();
+    assert!(managed().is_none());
+}
+
+#[test]
+fn a_catalog_that_drops_some_allowed_tools_shrinks_the_guard_through_review() {
+    use crate::integrations::{
+        agent_config::managed_catalog::Route, mcp_auth::passthrough::Address,
+    };
+
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow, list: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    let address =
+        || Address::from_url(codex_server(&project, "acme")["url"].as_str().unwrap()).unwrap();
+    project.record_catalog("acme", &["echo", "list"]);
+    project.sync().unwrap();
+
+    // A fresh capture lists only one of the two allowed tools. The YAML and
+    // native permissions are unchanged, so only the review can stop `list`
+    // from silently losing its drift guard.
+    project.record_catalog("acme", &["echo"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    let notices = plan.review()["permission_notices"].to_string();
+    assert!(
+        notices.contains("acme: 1 allowed tool loses its catalog drift guard"),
+        "{notices}"
+    );
+    plan.apply(&project.environment()).unwrap();
+    let route = Route::decode(address().managed.as_deref().unwrap()).unwrap();
+    let (_, grant) = route.accepted(&address().path()).unwrap();
+    assert!(grant.covers("echo") && !grant.covers("list"));
+    // The permission is still published as written.
+    assert_eq!(
+        codex_server(&project, "acme")["tools"]["list"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    // Repeating setup asks nothing more.
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    assert!(!repeat.changes() && !repeat.requires_confirmation());
+}
+
+#[test]
+fn a_catalog_made_unsafe_after_review_refuses_as_stale() {
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    project.record_catalog("acme", &["echo"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let root = project.root();
+    let oversized = vec![b' '; usize::try_from(catalog::MAX_BYTES).unwrap() + 1];
+    fs::write(root.path.join(catalog::path(&root, "acme")), oversized).unwrap();
+    let error = plan.apply(&project.environment()).unwrap_err();
+    assert_eq!(error.code(), "candidate_stale");
+    assert!(
+        error
+            .to_string()
+            .contains("The MCP tool catalog changed after review"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_unsafe_catalog_is_unavailable_evidence_rather_than_a_refusal() {
+    use crate::integrations::mcp_auth::passthrough::Address;
+
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    let managed = || {
+        Address::from_url(codex_server(&project, "acme")["url"].as_str().unwrap())
+            .unwrap()
+            .managed
+    };
+    project.record_catalog("acme", &["echo"]);
+    project.sync().unwrap();
+    assert!(managed().is_some());
+
+    // An oversized catalog is never read, and the guard it held is dropped
+    // only through the review.
+    let root = project.root();
+    let oversized = vec![b' '; usize::try_from(catalog::MAX_BYTES).unwrap() + 1];
+    fs::write(root.path.join(catalog::path(&root, "acme")), oversized).unwrap();
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    let notices = plan.review()["permission_notices"].to_string();
+    assert!(
+        notices.contains("acme: managed MCP approvals lose their catalog drift guard"),
+        "{notices}"
+    );
+    plan.apply(&project.environment()).unwrap();
+    assert!(managed().is_none());
+    assert_eq!(
+        codex_server(&project, "acme")["tools"]["echo"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+    // Repeating setup with the same unusable catalog changes nothing.
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    assert!(!repeat.changes() && !repeat.requires_confirmation());
+}
+
+#[test]
+fn a_stale_catalog_leaves_a_managed_route_unguarded_rather_than_refusing() {
+    use crate::integrations::mcp_auth::passthrough::Address;
+
+    let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow, absent: allow}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
+    // A tool missing from the catalog is only left out of the drift guard.
+    project.record_catalog("acme", &["echo"]);
+    project.sync().unwrap();
+    let managed = || {
+        Address::from_url(codex_server(&project, "acme")["url"].as_str().unwrap())
+            .unwrap()
+            .managed
+    };
+    assert!(managed().is_some());
+
+    // Evidence for another connection is ignored with a notice. Dropping the
+    // existing guard goes through the review.
+    project.edit(
+        ".hub/mcp/acme.yml",
+        &source.replace("mcp.example.com/mcp", "mcp.example.com/v2/mcp"),
+    );
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    let notices = plan.review()["permission_notices"].to_string();
+    assert!(
+        notices.contains("acme: managed MCP approvals are not guarded against catalog drift"),
+        "{notices}"
+    );
+    assert!(
+        notices.contains("acme: managed MCP approvals lose their catalog drift guard"),
+        "{notices}"
+    );
+    plan.apply(&project.environment()).unwrap();
+    assert!(managed().is_none());
+    assert_eq!(
+        codex_server(&project, "acme")["tools"]["echo"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+}
+
+#[test]
+fn a_lost_catalog_does_not_block_republication() {
     let project = Project::new(&[
         CONFIG,
         (
@@ -2864,14 +3062,9 @@ fn a_reviewed_grant_refuses_republication_when_its_catalog_is_lost() {
     .map(|file| project.read(file));
     fs::remove_file(root.path.join(catalog::path(&root, "acme"))).unwrap();
 
-    let error = project.plan(&Selection::default(), false).err().unwrap();
-    assert_eq!(error.code(), "candidate_stale");
-    assert!(
-        error
-            .to_string()
-            .contains("the reviewed tool catalog is missing"),
-        "{error}"
-    );
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    assert!(!plan.changes() && !plan.requires_confirmation());
+    project.sync().unwrap();
     assert_eq!(
         [
             ".mcp.json",
@@ -2881,6 +3074,65 @@ fn a_reviewed_grant_refuses_republication_when_its_catalog_is_lost() {
         .map(|file| project.read(file)),
         before
     );
+}
+
+/// Receipts from earlier versions carry the digest of a reviewed catalog.
+/// They still load, compare equal to current ones and are not rewritten.
+#[test]
+fn earlier_receipts_with_a_tool_review_still_load() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {lookup: allow}}\n",
+        ),
+    ]);
+    project.sync().unwrap();
+    let root = project.root();
+    let path = root.path.join(root.state()).join("receipts.json");
+    let mut receipts: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for entry in receipts["entries"].as_object_mut().unwrap().values_mut() {
+        entry["tool_review"] = json!("a".repeat(64));
+    }
+    // The workspace approval an earlier version recorded over those receipts,
+    // in the current digest form and in the form used through Hub 0.68.0.
+    let earlier: state::Receipts = serde_json::from_value(receipts.clone()).unwrap();
+    let full = serde_json::to_vec(&(&earlier.agents, &earlier.entries)).unwrap();
+    for approval in [
+        earlier.workspace_digest().unwrap(),
+        crate::interface::hash::digest(&full),
+    ] {
+        receipts["workspace_approval"] = json!(approval);
+        let bytes = serde_json::to_vec(&receipts).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(
+            state::receipts(&root)
+                .unwrap()
+                .1
+                .approves_workspaces()
+                .unwrap()
+        );
+
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        assert!(!plan.changes() && !plan.requires_confirmation());
+        project.sync().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    // A later publication never adds the field to the entries it writes.
+    project.edit(
+        ".hub/mcp/acme.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {lookup: allow, find: allow}}\n",
+    );
+    project.sync().unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let find = written["entries"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|entry| entry["alias"] == "mcp__acme__find")
+        .unwrap();
+    assert!(find.get("tool_review").is_none(), "{find}");
 }
 
 #[test]

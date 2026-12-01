@@ -73,15 +73,17 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
         )
         .unwrap();
     };
-    let publish = || {
+    // A changed catalog alone needs no new review; resuming a paused route
+    // from a fresh capture does.
+    let publish = |confirms: bool| {
         let plan =
             publication::plan(&effective, &Selection::default(), false, &environment).unwrap();
-        assert!(plan.requires_confirmation());
+        assert_eq!(plan.requires_confirmation(), confirms);
         plan.apply(&environment).unwrap();
         Address::from_url(&published_url(&root)).unwrap()
     };
     record(None);
-    let address = publish();
+    let address = publish(true);
     let admission = Admission::new();
     let sessions = fixture.sessions_with(Settings::default(), admission.clone());
     let key = fixture.login(&sessions, &address.key());
@@ -139,7 +141,7 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     // A different catalog accepted by setup still has to match what the
     // active server advertises. Its tools/list response uses streaming SSE.
     record(Some("Echo an input"));
-    let mismatched = publish();
+    let mismatched = publish(false);
     assert_eq!(call(&bridge, &address, "echo").status, 503);
     assert!(body(send(&bridge, &mismatched, Some(list()))).contains("echo"));
     assert!(body(call(&bridge, &mismatched, "echo")).contains("catalog_review_required"));
@@ -156,7 +158,7 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     assert!(body(call(&restarted, &mismatched, "echo")).contains("catalog_review_required"));
     assert_eq!(forwards(), 2);
     record(None);
-    let refreshed = publish();
+    let refreshed = publish(true);
     assert!(body(call(&restarted, &refreshed, "echo")).contains("result"));
     assert_eq!(forwards(), 3);
 
@@ -185,7 +187,7 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     // Removal is only apparent after the final page. A call after the first
     // page still reaches the provider.
     record(None);
-    let paged = publish();
+    let paged = publish(true);
     fixture.mcp.catalog_pages(vec![
         json!({"tools":[{"name":"prompted","inputSchema":{}}],"nextCursor":"next"}),
         json!({"tools":[]}),
@@ -198,7 +200,7 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     assert_eq!(forwards(), 4);
 
     record(None);
-    let resumed = publish();
+    let resumed = publish(true);
     for (event, changed) in [("list-stable", false), ("list-changed", true)] {
         let mut tool = json!({"name":"echo","inputSchema":{"type":"object"}});
         if changed {

@@ -371,15 +371,9 @@ fn refusal(
         servers: servers.to_vec(),
     };
     let stand_in = "00000000-0000-4000-8000-000000000000";
-    let outcome = publication::projection::project(
-        effective,
-        &selection,
-        Some(stand_in),
-        homes,
-        None,
-        &std::collections::BTreeMap::new(),
-    )
-    .and_then(|_| super::skills::project(effective, &selection, homes));
+    let outcome =
+        publication::projection::project(effective, &selection, Some(stand_in), homes, None)
+            .and_then(|_| super::skills::project(effective, &selection, homes));
     match outcome {
         Ok(_) => Ok(None),
         Err(Error::CapabilityUnavailable(reason)) => Ok(Some(

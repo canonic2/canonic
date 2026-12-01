@@ -35,6 +35,29 @@ impl<'de> Deserialize<'de> for RetiredPrivate {
     }
 }
 
+/// The `tool_review` digest that receipts written by earlier Hub versions
+/// carry. Publication does not depend on catalog evidence: Hub never sets the
+/// field, and it takes no part in comparing receipts. An unchanged receipt
+/// keeps the value it was read with, so a workspace approval recorded over
+/// it keeps its digest.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(crate) struct RetiredToolReview(Option<String>);
+
+impl RetiredToolReview {
+    fn is_absent(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl PartialEq for RetiredToolReview {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RetiredToolReview {}
+
 /// Hub's ownership of one native entry.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -58,9 +81,12 @@ pub(crate) struct Receipt {
     pub(crate) value: Value,
     pub(crate) identity: String,
     pub(crate) catalog: String,
-    /// Hash of the exact reviewed tools' advertised metadata, when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) tool_review: Option<String>,
+    #[serde(
+        default,
+        rename = "tool_review",
+        skip_serializing_if = "RetiredToolReview::is_absent"
+    )]
+    pub(crate) retired_tool_review: RetiredToolReview,
     /// Approved generation for a route forwarded through Hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) managed_grant: Option<super::super::managed_catalog::Grant>,
@@ -612,5 +638,33 @@ mod tests {
             .workspace_approval
             .clone_from(&rewritten.workspace_approval);
         assert!(!changed.approves_workspaces().unwrap());
+    }
+
+    /// A receipt written before `tool_review` was retired keeps the approval
+    /// digests that version recorded over it. The expected digests hash fixed
+    /// bytes in that version's encoding, not this version's encoder output, so
+    /// dropping the field on read or changing how it is written fails here.
+    #[test]
+    fn approvals_recorded_over_a_tool_review_receipt_stay_valid() {
+        use crate::interface::hash::digest;
+        let review = "a".repeat(64);
+        let entry = |catalog: &str, operation: &str| {
+            format!(
+                r#"{{"destination":".codex/config.toml","format":"toml","key":["mcp_servers","acme"],"alias":"acme","list":false,"server":"acme","surfaces":["codex"],"value":{{"command":"acme"}},"identity":"","catalog":"{catalog}","tool_review":"{review}","operation":"{operation}"}}"#
+            )
+        };
+        let historical = entry("1", "a");
+        // The complete receipts, as approvals through Hub 0.68.0 hashed them,
+        // and the reviewed content later versions hash.
+        let legacy = digest(format!(r#"[["codex"],{{"entry":{historical}}}]"#).as_bytes());
+        let reviewed = digest(format!(r#"[["codex"],{{"entry":{}}}]"#, entry("", "")).as_bytes());
+        for approval in [legacy, reviewed] {
+            let file = format!(
+                r#"{{"schema_version":1,"next_sequence":1,"agents":["codex"],"workspace_approval":"{approval}","entries":{{"entry":{historical}}}}}"#
+            );
+            let receipts: Receipts = serde_json::from_str(&file).unwrap();
+            assert!(receipts.approves_workspaces().unwrap(), "{approval}");
+            assert_eq!(serde_json::to_string(&receipts).unwrap(), file);
+        }
     }
 }
