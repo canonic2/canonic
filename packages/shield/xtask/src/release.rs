@@ -67,14 +67,21 @@ fn declares(manifest: &str, version: &str) -> Result<bool> {
     })
 }
 
+/// Refuses anything but a stable MAJOR.MINOR.PATCH version.
+pub fn check_version(version: &str) -> Result<()> {
+    let stable = Regex::new(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
+        .expect("valid version pattern");
+    if stable.is_match(version) {
+        Ok(())
+    } else {
+        Err("Expected a stable version (MAJOR.MINOR.PATCH)".into())
+    }
+}
+
 /// Checks that Cargo.toml, Cargo.lock and CHANGELOG.md are prepared for
 /// `version`, and returns its release notes.
 pub fn prepared_release(package: &Path, version: &str) -> Result<String> {
-    let stable = Regex::new(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
-        .expect("valid version pattern");
-    if !stable.is_match(version) {
-        return Err("Expected a stable version (MAJOR.MINOR.PATCH)".into());
-    }
+    check_version(version)?;
     for manifest in ["Cargo.toml", "Cargo.lock"] {
         let text = fs::read_to_string(package.join(manifest))
             .map_err(|error| format!("cannot read {manifest}: {error}"))?;
@@ -87,14 +94,14 @@ pub fn prepared_release(package: &Path, version: &str) -> Result<String> {
     release_notes(&changelog, version)
 }
 
-pub fn initialize_request() -> Value {
+fn initialize_request() -> Value {
     json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "release-smoke", "version": "1"},
     }})
 }
 
-pub fn initialized(reply: &Value) -> bool {
+fn initialized(reply: &Value) -> bool {
     reply["id"] == 1
         && reply["result"]["serverInfo"]["name"]
             .as_str()
@@ -392,9 +399,15 @@ fn native_system(target: &str) -> &'static str {
     }
 }
 
-/// The candidate record. `scripts/release_cli.py` compares it with exactly
+/// The candidate record. `cargo xtask release` compares it with exactly
 /// these five keys, so adding or renaming one fails the release.
-fn candidate(version: &str, target: &str, commit: &str, archive: &Path, checksum: &str) -> Value {
+pub fn candidate(
+    version: &str,
+    target: &str,
+    commit: &str,
+    archive: &Path,
+    checksum: &str,
+) -> Value {
     json!({"version": version, "target": target, "commit": commit,
         "archive": archive.file_name().expect("archive name").to_string_lossy(), "sha256": checksum})
 }

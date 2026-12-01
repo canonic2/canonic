@@ -99,10 +99,10 @@ the executable checksum, versioned glibc symbol requirements and a conservative
 minimum glibc baseline at least as new as the selected compiler's target libc.
 The task locates `libc.so.6` through that compiler, checks its architecture
 and reads its release version without executing it. The release gate rejects
-glibc requirements newer than 2.35. The builder also compiles the xtask for the
-target, and the verifier runs it in a separate Ubuntu 22.04 image to check
-dependencies and run Shield's version command and skills-only MCP
-initialization from the packaged bytes.
+glibc requirements newer than 2.35. Both images come from the shared recipe in
+`tools/docker/linux-release/`. Its Node verifier runs in a separate Ubuntu 22.04
+image, checks the archive's dependencies and runs Shield's version command and
+skills-only MCP initialization from the packaged bytes.
 These are workspace candidates without source-revision attestation.
 
 ### Linux installation and compatibility
