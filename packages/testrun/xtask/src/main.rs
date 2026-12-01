@@ -1,12 +1,30 @@
-//! Testrun's development tasks for local installation and installed acceptance.
+//! Testrun's development tasks for local installation, installed acceptance,
+//! and building, signing and publishing releases.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+mod archive;
+mod candidate;
+mod linux;
+mod process;
+mod publish;
+mod signing;
+
+type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str = "\
 Usage: cargo xtask <task>
 
 Tasks:
+  {release}
+  release-build VERSION TARGET --output DIR
+      Build, package and check one release candidate for TARGET on its
+      native runner: the archive, its .sha256 and candidate.json in DIR. It
+      uses ANDROID_HOME when it has Platform 36 and Build Tools 36.0.0, or
+      installs them. A GNU/Linux candidate builds in the shared container of
+      tools/docker/linux-release and adds the verifier's .linux.json.
+  {sign}
   install [--prefix DIR] [-- CARGO_ARGS...]
       Install testrun into DIR/bin, default ~/.local/bin, ad-hoc signed on
       macOS, and the iOS runner sources, license and notices into
@@ -41,22 +59,35 @@ const NOTICES: [(&str, &str); 7] = [
     ),
 ];
 
+fn usage() -> String {
+    USAGE
+        .replace("  {release}", publish::USAGE)
+        .replace("  {sign}", signing::USAGE)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
-        Some("install") => install(&args[1..]),
-        Some("stage-release") => stage_release(&args[1..]),
+        Some("release") => {
+            Options::parse(rest, &["only", "run-id"]).and_then(|options| publish::main(&options))
+        }
+        Some("release-build") => release_build(rest),
+        Some("linux-sign") => Options::parse(rest, &["sha256"])
+            .and_then(|options| signing::main(&options.positional, &options)),
+        Some("install") => install(rest),
+        Some("stage-release") => stage_release(rest),
         Some("browser-session-checkpoint") => {
-            browser_checkpoint(&args[1..], "installed_browser_session_checkpoint")
+            browser_checkpoint(rest, "installed_browser_session_checkpoint")
         }
         Some("browser-feature-checkpoint") => {
-            browser_checkpoint(&args[1..], "installed_browser_feature_checkpoint")
+            browser_checkpoint(rest, "installed_browser_feature_checkpoint")
         }
         Some("-h" | "--help") => {
-            println!("{USAGE}");
+            println!("{}", usage());
             return ExitCode::SUCCESS;
         }
-        _ => Err(format!("unknown or missing task\n\n{USAGE}")),
+        _ => Err(format!("unknown or missing task\n\n{}", usage())),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,7 +106,70 @@ fn package_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn run(command: &mut Command) -> Result<(), String> {
+/// The repository checkout that holds packages/testrun.
+fn workspace_root() -> Result<PathBuf> {
+    package_root()
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "Testrun lives in packages/testrun".into())
+}
+
+/// Options of the form `--name value`, and positional arguments.
+struct Options {
+    values: Vec<(String, String)>,
+    positional: Vec<String>,
+}
+
+impl Options {
+    fn parse(args: &[String], names: &[&str]) -> Result<Self> {
+        let mut options = Self {
+            values: Vec::new(),
+            positional: Vec::new(),
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if let Some(name) = arg.strip_prefix("--").filter(|name| names.contains(name)) {
+                let value = args
+                    .next()
+                    .filter(|value| !value.starts_with('-'))
+                    .ok_or_else(|| format!("--{name} needs a value"))?;
+                options.values.push((name.to_owned(), value.clone()));
+            } else if arg.starts_with('-') {
+                return Err(format!("unknown option {arg}\n\n{}", usage()));
+            } else {
+                options.positional.push(arg.clone());
+            }
+        }
+        Ok(options)
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+fn release_build(args: &[String]) -> Result<()> {
+    let options = Options::parse(args, &["output"])?;
+    let [version, target] = &options.positional[..] else {
+        return Err(format!(
+            "release-build needs VERSION and TARGET\n\n{}",
+            usage()
+        ));
+    };
+    let output = options
+        .get("output")
+        .ok_or_else(|| format!("--output is required\n\n{}", usage()))?;
+    let output =
+        std::path::absolute(output).map_err(|error| format!("cannot resolve --output: {error}"))?;
+    candidate::release_build(version, target, &output)
+}
+
+fn run(command: &mut Command) -> Result<()> {
     let status = command
         .status()
         .map_err(|error| format!("cannot start {command:?}: {error}"))?;
@@ -86,15 +180,15 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-fn browser_checkpoint(args: &[String], filter: &str) -> Result<(), String> {
+fn browser_checkpoint(args: &[String], filter: &str) -> Result<()> {
     if !cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         return Err("Installed browser checkpoints require an Intel macOS host".into());
     }
     let [installed_flag, installed, cache_flag, cache] = args else {
-        return Err(USAGE.into());
+        return Err(usage());
     };
     if installed_flag != "--installed" || cache_flag != "--cache" {
-        return Err(USAGE.into());
+        return Err(usage());
     }
     let installed = Path::new(installed);
     let cache = Path::new(cache);
@@ -124,7 +218,7 @@ fn browser_checkpoint(args: &[String], filter: &str) -> Result<(), String> {
         ]))
 }
 
-fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
     std::fs::copy(from, to).map(drop).map_err(|error| {
         format!(
             "cannot copy {} to {}: {error}",
@@ -135,7 +229,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Copies a directory tree, preserving file permissions.
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)
         .map_err(|error| format!("cannot create {}: {error}", to.display()))?;
     let entries = std::fs::read_dir(from)
@@ -160,7 +254,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn install(args: &[String]) -> Result<(), String> {
+fn install(args: &[String]) -> Result<()> {
     let mut prefix = None;
     let mut extra: Vec<OsString> = Vec::new();
     let mut args = args.iter();
@@ -172,7 +266,7 @@ fn install(args: &[String]) -> Result<(), String> {
                 ));
             }
             "--" => extra.extend(args.by_ref().map(OsString::from)),
-            other => return Err(format!("unknown install option {other}\n\n{USAGE}")),
+            other => return Err(format!("unknown install option {other}\n\n{}", usage())),
         }
     }
     let prefix = match prefix {
@@ -203,11 +297,17 @@ fn install(args: &[String]) -> Result<(), String> {
     install_resources(&root, &prefix)
 }
 
-fn stage_release(args: &[String]) -> Result<(), String> {
+fn stage_release(args: &[String]) -> Result<()> {
     let [binary, prefix] = args else {
-        return Err(USAGE.into());
+        return Err(usage());
     };
-    let prefix = Path::new(prefix);
+    let name = format!("testrun{}", std::env::consts::EXE_SUFFIX);
+    stage_package(Path::new(binary), Path::new(prefix), &name)
+}
+
+/// Copies a built executable into the new PREFIX/bin as `name`, and its
+/// runner sources, license and notices into PREFIX/share/testrun.
+fn stage_package(binary: &Path, prefix: &Path, name: &str) -> Result<()> {
     let bin = prefix.join("bin");
     std::fs::create_dir(prefix)
         .and_then(|()| std::fs::create_dir(&bin))
@@ -217,14 +317,11 @@ fn stage_release(args: &[String]) -> Result<(), String> {
                 prefix.display()
             )
         })?;
-    copy_file(
-        Path::new(binary),
-        &bin.join(format!("testrun{}", std::env::consts::EXE_SUFFIX)),
-    )?;
+    copy_file(binary, &bin.join(name))?;
     install_resources(&package_root(), prefix)
 }
 
-fn install_resources(root: &Path, prefix: &Path) -> Result<(), String> {
+fn install_resources(root: &Path, prefix: &Path) -> Result<()> {
     let share = prefix.join("share/testrun");
     copy_tree(&root.join("runner/ios"), &share.join("runner/ios"))?;
     copy_file(&root.join("LICENSE"), &share.join("LICENSE"))?;

@@ -1,0 +1,2 @@
+# Tests may unwrap; release tasks return errors.
+allow-unwrap-in-tests = true
