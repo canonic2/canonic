@@ -198,11 +198,16 @@ device and returns a screenshot. `app_list` can connect a named device under
 its existing approval.
 
 The three read-only documentation tools share these defaults. When an existing
-install has saved approvals, setup preserves that selection; newly added tools
-start unmarked rather than extending it automatically. Re-run `testrun mcp setup --tool-permissions`
-and mark the documentation tools to approve them without asking, then reload the
-host. Existing broader host permission rules still apply. No approval migration
-runs when the binary starts.
+install has saved approvals, setup keeps the tools you unmarked, also when a
+release drops one and a later release offers it again, and approves tools
+added to Testrun since, after you review the change. Re-run
+`testrun mcp setup` after an update, then reload the host. Hub, Box and
+Claude Code approvals saved by a release that did not record its offered
+tools keep every unmarked tool until you choose once with `--tool-permissions`
+or `--reset-tool-permissions`; Codex approvals from any release approve the
+added tools after review.
+Existing broader host permission rules still apply. Starting the binary
+changes no approvals.
 
 Setup validates Testrun's installed tool catalog without acquiring a target or
 starting the device manager. It does not choose devices or change signing preferences.

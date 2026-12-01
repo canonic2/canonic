@@ -460,15 +460,20 @@ pub(crate) fn prepare_inputs(
         ));
     }
     validate_policy(options, policy)?;
-    let approvals: BTreeMap<_, _> = agents::APPROVALS
+    let mut approvals = BTreeMap::new();
+    // Read even for an empty catalog, which still records them.
+    let mut remembered = BTreeMap::new();
+    for agent in agents::APPROVALS
         .iter()
-        .filter(|_| !context.tools.is_empty())
         .filter_map(|id| options.agents.iter().find(|agent| agent.as_str() == *id))
-        .map(|agent| {
-            let (tools, _) = approved(context, options, std::slice::from_ref(agent), inputs);
-            (agent.clone(), tools)
-        })
-        .collect();
+    {
+        let selection = approved(context, options, std::slice::from_ref(agent), inputs);
+        if !context.tools.is_empty() {
+            approvals.insert(agent.clone(), selection.approved);
+        }
+        remembered.insert(agent.clone(), selection.remembered);
+    }
+    let remembered = |id: &str| remembered.get(id).map_or(&[][..], Vec::as_slice);
     let mut plan = Plan {
         context: context.clone(),
         scope: options.scope,
@@ -490,6 +495,7 @@ pub(crate) fn prepare_inputs(
                 context,
                 options,
                 plan.approvals.get(id).map_or(&[], Vec::as_slice),
+                remembered(id),
                 inputs,
             )?);
             continue;
@@ -498,11 +504,12 @@ pub(crate) fn prepare_inputs(
         if policy.project_directory && options.scope == Scope::Project {
             agents::project_directory(&mut destination.entry, id, context);
         }
-        if id == "codex" && !context.tools.is_empty() {
+        if id == "codex" && !(context.tools.is_empty() && remembered(id).is_empty()) {
             agents::codex_approvals(
                 &mut destination.entry,
                 &context.tools,
-                plan.approvals[id].as_slice(),
+                plan.approvals.get(id).map_or(&[], Vec::as_slice),
+                remembered(id),
             );
         }
         plan.other_scopes
@@ -530,7 +537,8 @@ pub(crate) fn prepare_inputs(
             claude_other_rules(context, options, claude, inputs)?;
     }
     if options.agents.iter().any(|id| id == "claude")
-        && let Some(change) = claude_approvals(context, options, claude, inputs)?
+        && let Some(change) =
+            claude_approvals(context, options, claude, remembered("claude"), inputs)?
     {
         plan.changes.push(change);
     }
@@ -649,12 +657,14 @@ fn server_change(
 
 /// The change to the product's Hub or Box definition: a whole file setup owns,
 /// or `None` when removing one that is absent and unowned. An unowned file with
-/// exactly the desired text is taken over; any other unowned file refuses.
+/// exactly the desired text, or exactly what an older release wrote, is taken
+/// over; any other unowned file refuses.
 fn definition_change(
     host: &agents::ConfigHost,
     context: &Context,
     options: &Options,
     approved: &[String],
+    remembered: &[String],
     inputs: &Inputs,
 ) -> Result<Option<Change>> {
     let path = agents::definition_path(host, context, options.scope, options.remove)?;
@@ -666,7 +676,29 @@ fn definition_change(
     let after = if options.remove {
         None
     } else {
-        Some(agents::definition(host, context, options.scope, approved)?)
+        let render = |record_offered| {
+            agents::definition(
+                host,
+                context,
+                options.scope,
+                approved,
+                remembered,
+                record_offered,
+            )
+        };
+        // Keep a legacy definition's shape until the user chooses approvals
+        // again. Without a ledger, a file byte-identical to the legacy
+        // rendering (a teammate's shared checkout) is adopted as it is rather
+        // than refused as unowned; any other unowned text still refuses below.
+        let legacy = match &owned {
+            Some(record) => record
+                .desired
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|text| agents::definition_unapproved(text).is_none()),
+            None => before.is_some() && before == Some(render(false)?),
+        };
+        Some(render(chooses_approvals(options) || !legacy)?)
     };
     let desired = after.clone().map(Value::String);
     match &owned {
@@ -830,26 +862,81 @@ fn ownership(
 /// Return approved tool names in catalog order and whether an explicit or saved
 /// selection was found, including an empty selection. Explicit choices win;
 /// otherwise reuse saved approvals unless resetting, then use catalog defaults.
+/// A saved selection keeps the tools it left unapproved; tools it never offered
+/// take their catalog default.
 fn approved(
     context: &Context,
     options: &Options,
     selected_agents: &[String],
     inputs: &Inputs,
-) -> (Vec<String>, bool) {
-    let saved = if options.approved.is_none() && !options.reset_tool_permissions {
-        current_approvals(context, options, selected_agents, inputs)
-    } else {
-        None
-    };
-    let selected = options.approved.as_ref().or(saved.as_ref());
+) -> Approvals {
+    let saved = (!options.reset_tool_permissions)
+        .then(|| current_approvals(context, options, selected_agents, inputs))
+        .flatten();
     // Catalog order, so the review reads the same however the set was found.
     let approved = context
         .tools
         .iter()
-        .filter(|t| selected.map_or(t.approved, |s| s.contains(&t.name)))
+        .filter(|tool| match (&options.approved, &saved) {
+            (Some(explicit), _) => explicit.contains(&tool.name),
+            (None, Some(saved)) => {
+                saved.approved.contains(&tool.name)
+                    || (tool.approved
+                        && saved
+                            .offered
+                            .as_ref()
+                            .is_some_and(|offered| !offered.contains(&tool.name)))
+            }
+            (None, None) => tool.approved,
+        })
         .map(|t| t.name.clone())
         .collect();
-    (approved, selected.is_some())
+    // Unapproved tools a saved selection offered that left the catalog. Each
+    // format records them as offered and never approved, so a tool that
+    // returns in a later release keeps the user's unapproval instead of
+    // looking new and taking its default. Only a reset forgets them; the
+    // picker shows only the current catalog, so choosing there keeps them.
+    let remembered = saved
+        .as_ref()
+        .and_then(|saved| saved.offered.as_ref().map(|offered| (saved, offered)))
+        .map_or_else(Vec::new, |(saved, offered)| {
+            let mut remembered: Vec<String> = Vec::new();
+            for name in offered {
+                if !saved.approved.contains(name)
+                    && !context.tools.iter().any(|tool| tool.name == *name)
+                    && !remembered.contains(name)
+                {
+                    remembered.push(name.clone());
+                }
+            }
+            remembered
+        });
+    Approvals {
+        approved,
+        remembered,
+        saved: options.approved.is_some() || saved.is_some(),
+    }
+}
+
+/// The tools a setup approves, the absent tools it keeps unapproved, and
+/// whether an explicit or saved selection was found.
+struct Approvals {
+    approved: Vec<String>,
+    remembered: Vec<String>,
+    saved: bool,
+}
+
+/// Whether this setup chooses approvals rather than reusing a saved selection.
+fn chooses_approvals(options: &Options) -> bool {
+    options.approved.is_some() || options.reset_tool_permissions
+}
+
+/// A selection an earlier setup saved: the tools it approved and, when it
+/// recorded them, every tool it offered. Selections saved before setup recorded
+/// its offered tools have none, so every unapproved tool stays unapproved.
+struct Saved {
+    approved: Vec<String>,
+    offered: Option<Vec<String>>,
 }
 
 /// Approvals an earlier setup left in a publisher definition, Codex entry or Claude settings.
@@ -858,33 +945,29 @@ fn current_approvals(
     options: &Options,
     selected_agents: &[String],
     inputs: &Inputs,
-) -> Option<Vec<String>> {
+) -> Option<Saved> {
     if let Some(host) = selected_agents.iter().find_map(|a| agents::config_host(a))
         && let Ok(path) = agents::definition_path(host, context, options.scope, options.remove)
         && let Some(source) = saved_entry(context, &path, inputs)
         && let Some(source) = source.as_str()
     {
-        // Setup's own format: one `    "tool": allow` line per approved tool.
-        return Some(
-            source
-                .lines()
-                .filter_map(|line| line.strip_prefix("    ")?.strip_suffix(": allow"))
-                .filter_map(|name| serde_json::from_str(name).ok())
-                .collect(),
-        );
+        let (approved, offered) = agents::definition_approvals(source);
+        return Some(Saved { approved, offered });
     }
     if selected_agents.iter().any(|a| a == "codex")
         && let Ok(destination) = agents::destination(context, "codex", options.scope)
         && let Some(entry) = saved_entry(context, &destination.path, inputs)
         && let Some(tools) = entry["tools"].as_object()
     {
-        return Some(
-            tools
+        // The owned entry names every offered tool, approved or prompting.
+        return Some(Saved {
+            approved: tools
                 .iter()
                 .filter(|(_, t)| t["approval_mode"] == "approve")
                 .map(|(name, _)| name.clone())
                 .collect(),
-        );
+            offered: Some(tools.keys().cloned().collect()),
+        });
     }
     if selected_agents.iter().any(|a| a == "claude") {
         let path = agents::claude_settings(context, options.scope);
@@ -907,14 +990,20 @@ fn current_approvals(
         } else {
             setting_rules(record.desired.as_ref())
         };
-        return Some(
-            context
+        let offered = offered_tools(record.desired.as_ref());
+        // Offered tools too, so one approved before it left the catalog is not
+        // remembered as unapproved.
+        return Some(Saved {
+            approved: context
                 .tools
                 .iter()
-                .filter(|t| rules.contains(&agents::claude_rule(&context.product, &t.name)))
-                .map(|t| t.name.clone())
+                .map(|t| &t.name)
+                .chain(offered.iter().flatten())
+                .filter(|name| rules.contains(&agents::claude_rule(&context.product, name)))
+                .cloned()
                 .collect(),
-        );
+            offered,
+        });
     }
     None
 }
@@ -978,6 +1067,7 @@ fn claude_approvals(
     context: &Context,
     options: &Options,
     approved: &[String],
+    remembered: &[String],
     inputs: &Inputs,
 ) -> Result<Option<Change>> {
     let path = agents::claude_settings(context, options.scope);
@@ -1039,22 +1129,36 @@ fn claude_approvals(
     // Preserve an empty selection for a known catalog. Settings that only
     // managed a hook leave the first future catalog free to propose defaults.
     let recorded_selection = owned_sides(record.as_ref()).any(records_permission_selection);
-    let settings = |rules: &[String], hook: Option<Value>, selection| match hook {
-        Some(hook) if selection => json!({"permission_rules":rules,"prompt_hook":hook}),
-        Some(hook) => json!({"prompt_hook":hook}),
-        None if selection => json!(rules),
-        None => json!({}),
+    // A selection also records the tools it offered, so a later setup can
+    // approve tools added since by default. A selection saved without them
+    // keeps its shape until the user chooses approvals again.
+    let recorded_offered = record
+        .as_ref()
+        .and_then(|r| offered_tools(r.desired.as_ref()));
+    let previous_selection = match (recorded_selection, recorded_offered) {
+        (false, _) => Selection::None,
+        (true, None) => Selection::Unrecorded,
+        (true, Some(offered)) => Selection::Offered(offered),
     };
     let desired = (!options.remove).then(|| {
-        settings(
-            &now_owned,
-            hook.owned,
-            recorded_selection || !context.tools.is_empty(),
-        )
+        let selection = match &previous_selection {
+            Selection::None if context.tools.is_empty() => Selection::None,
+            Selection::Unrecorded if !chooses_approvals(options) => Selection::Unrecorded,
+            // Remembered tools left the catalog unapproved and get no rule.
+            _ => Selection::Offered(
+                context
+                    .tools
+                    .iter()
+                    .map(|t| t.name.clone())
+                    .chain(remembered.iter().cloned())
+                    .collect(),
+            ),
+        };
+        settings_record(&now_owned, hook.owned, selection)
     });
     let previous = record
         .as_ref()
-        .map(|_| settings(&owned, hook.observed, recorded_selection));
+        .map(|_| settings_record(&owned, hook.observed, previous_selection));
     let (record, ownership) = next_record(context, &path, record.as_ref(), previous, desired);
     Ok(Some(Change {
         kind: Kind::Approvals,
@@ -1070,8 +1174,37 @@ fn claude_approvals(
     }))
 }
 
+/// What a Claude settings record says about tool approvals.
+enum Selection {
+    /// No saved selection; the record only tracks a hook, if any.
+    None,
+    /// A selection saved without the tools it offered.
+    Unrecorded,
+    /// A selection with every tool it offered.
+    Offered(Vec<String>),
+}
+
+/// The owned Claude settings value for a selection and any hook.
+fn settings_record(rules: &[String], hook: Option<Value>, selection: Selection) -> Value {
+    let mut value = match selection {
+        Selection::None => json!({}),
+        Selection::Unrecorded if hook.is_none() => return json!(rules),
+        Selection::Unrecorded => json!({"permission_rules":rules}),
+        Selection::Offered(offered) => json!({"permission_rules":rules,"tools":offered}),
+    };
+    if let Some(hook) = hook {
+        value["prompt_hook"] = hook;
+    }
+    value
+}
+
 fn records_permission_selection(value: &Value) -> bool {
     value.is_array() || value.get("permission_rules").is_some()
+}
+
+/// The tools a Claude settings record offered, absent from older records.
+fn offered_tools(value: Option<&Value>) -> Option<Vec<String>> {
+    serde_json::from_value(value?.get("tools")?.clone()).ok()
 }
 
 fn setting_rules(value: Option<&Value>) -> Vec<String> {
@@ -1358,7 +1491,11 @@ fn permissions(
     options: &Options,
     inputs: &Inputs,
 ) -> Result<Option<Vec<String>>> {
-    let (marked, saved) = approved(context, options, &options.agents, inputs);
+    let Approvals {
+        approved: marked,
+        saved,
+        ..
+    } = approved(context, options, &options.agents, inputs);
     let source = if saved {
         "Saved selection. Use --reset-tool-permissions to restore current defaults."
     } else {
