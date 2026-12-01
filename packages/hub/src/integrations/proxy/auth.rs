@@ -177,6 +177,7 @@ impl Controller {
         send(&new_access)
     }
 
+    #[cfg(unix)]
     pub(super) fn connector_secret(
         &self,
         project: &str,

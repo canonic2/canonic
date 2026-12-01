@@ -1,6 +1,8 @@
 //! Descriptor-relative journal and snapshot I/O for the current writer.
 
-use super::{Error, Identity, Result};
+#[cfg(unix)]
+use super::Identity;
+use super::{Error, Result};
 use std::path::Path;
 
 #[cfg(unix)]
@@ -210,32 +212,36 @@ pub(super) use unix::Directory;
 #[cfg(not(unix))]
 pub(super) struct Directory;
 
+// Each stub keeps the Unix method's receiver, so each carries its own
+// expectation: a new method with an unused receiver still warns.
 #[cfg(not(unix))]
 impl Directory {
-    pub(super) fn open(_root: &Path, _identity: &Identity, _path: &Path) -> Result<Self> {
-        Err(unsupported())
-    }
-
+    #[expect(clippy::unused_self, reason = "matches the Unix signature")]
     pub(super) fn append(&self, _path: &Path, _bytes: &[u8]) -> Result<()> {
         Err(unsupported())
     }
 
+    #[expect(clippy::unused_self, reason = "matches the Unix signature")]
     pub(super) fn read(&self, _path: &Path) -> Result<Vec<u8>> {
         Err(unsupported())
     }
 
+    #[expect(clippy::unused_self, reason = "matches the Unix signature")]
     pub(super) fn atomic(&self, _path: &Path, _bytes: &[u8]) -> Result<()> {
         Err(unsupported())
     }
 
+    #[expect(clippy::unused_self, reason = "matches the Unix signature")]
     pub(super) fn replace(&self, _path: &Path, _bytes: &[u8]) -> Result<()> {
         Err(unsupported())
     }
 
+    #[expect(clippy::unused_self, reason = "matches the Unix signature")]
     pub(super) fn sync_directory(&self) -> Result<()> {
         Err(unsupported())
     }
 
+    #[expect(clippy::unused_self, reason = "matches the Unix signature")]
     pub(super) fn keep_segment(&self, _path: &Path) -> Result<()> {
         Err(unsupported())
     }

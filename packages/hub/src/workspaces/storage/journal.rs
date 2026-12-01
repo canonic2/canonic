@@ -77,6 +77,7 @@ fn state_digest(root: &str, previous: &str, digest: &str, state: &Registry) -> R
     ))?))
 }
 
+#[cfg(unix)]
 pub(super) fn checkpoint(entry: &Entry) -> Result<Vec<u8>> {
     checkpoint_version(
         entry.version,
@@ -577,6 +578,13 @@ pub(super) fn replay(root: &str, snapshot: &Entry, bytes: &[u8]) -> Result<Entry
 pub(super) struct Replay {
     pub(super) entry: Entry,
     /// Bytes of the journal's opening checkpoint.
+    #[cfg_attr(
+        not(unix),
+        expect(
+            dead_code,
+            reason = "only the Unix writer compacts against the checkpoint"
+        )
+    )]
     pub(super) checkpoint_bytes: usize,
 }
 
@@ -599,6 +607,7 @@ struct MarkState {
 }
 
 /// Replays the current format against the snapshot file's bytes.
+#[cfg(unix)]
 pub(super) fn replay_for_write(root: &str, snapshot: &[u8], bytes: &[u8]) -> Result<Replay> {
     let mark = {
         let _traced = crate::interface::trace::span("journal.snapshot_mark");

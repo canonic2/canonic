@@ -1,26 +1,34 @@
 //! A generation's private delivery material. Plans retain only a binding, digest and provenance.
 
 #[cfg(unix)]
-use super::Prepared;
-use super::{Resolved, files, private_bytes};
+use super::{Prepared, Resolved, files, private_bytes};
+#[cfg(unix)]
 use crate::integrations::mcp_auth::{Home, Overrides};
+use crate::workspaces::model::Identity;
+#[cfg(unix)]
 use crate::workspaces::{
-    model::{Binding, Error, Identity, Result},
+    model::{Binding, Error, Result},
     storage,
 };
+#[cfg(unix)]
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use serde_json::Value;
+use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 #[cfg(unix)]
-use std::{collections::BTreeSet, io::Write};
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
 const LIMIT: usize = 2 * 1024 * 1024;
+#[cfg(unix)]
 const KEY_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,6 +53,7 @@ enum LaunchAuthority {
     ProtectedRevision(String),
 }
 
+#[cfg(unix)]
 impl Snapshot {
     fn directory(&self, project: &Path) -> Result<Option<Binding>> {
         if self.project_identity.is_unset()
@@ -212,6 +221,7 @@ impl Snapshot {
     }
 }
 
+#[cfg(unix)]
 fn mount_compose_file(
     model: &mut Value,
     member: &str,
@@ -241,6 +251,7 @@ fn mount_compose_file(
     Ok(())
 }
 
+#[cfg(unix)]
 fn compose_model(
     model: &Value,
     members: &BTreeMap<String, BTreeMap<String, String>>,
@@ -264,12 +275,14 @@ fn compose_model(
     Ok(model)
 }
 
+#[cfg(unix)]
 fn home() -> Result<(Home, PathBuf)> {
     let home = Home::locate(&Overrides::from_environment()).map_err(|_| unavailable())?;
     let path = home.dir().join("state/process-secrets");
     Ok((home, path))
 }
 
+#[cfg(unix)]
 fn unavailable() -> Error {
     Error::new(
         "secret_delivery",
@@ -277,6 +290,7 @@ fn unavailable() -> Error {
     )
 }
 
+#[cfg(unix)]
 fn load_key(directory: &Path) -> Result<ring::hmac::Key> {
     let path = directory.with_extension("key");
     let key = private_bytes(&path, KEY_BYTES).map_err(|_| unavailable())?;
@@ -307,6 +321,7 @@ fn stage_key(directory: &Path) -> Result<ring::hmac::Key> {
     load_key(directory)
 }
 
+#[cfg(unix)]
 fn remove(binding: &Binding) -> Result<()> {
     match fs::symlink_metadata(&binding.path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

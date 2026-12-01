@@ -13,7 +13,9 @@ use super::{History, drop_references, remove_history};
 use crate::execution::compose;
 use crate::execution::graph::{Execution, InstancePhase};
 use crate::execution::process::model::GenerationReceipt;
-use crate::workspaces::model::{HistoryKind, Registry, Result, RuntimeState, Tag, valid_id};
+#[cfg(unix)]
+use crate::workspaces::model::valid_id;
+use crate::workspaces::model::{HistoryKind, Registry, Result, RuntimeState, Tag};
 use crate::workspaces::storage::{self, history};
 use std::{
     collections::BTreeSet,
@@ -21,14 +23,17 @@ use std::{
 };
 
 /// Finished commands each workspace keeps.
+#[cfg(unix)]
 pub(crate) const KEPT: usize = 32;
 
 /// Finished service executions each workspace keeps, with their stopped
 /// service generations.
+#[cfg(unix)]
 pub(crate) const KEPT_SERVICES: usize = 8;
 
 /// Settled executions, and settled stops, each workspace keeps in the
 /// registry before history: the ones its clients still poll and retry.
+#[cfg(unix)]
 pub(crate) const RECENT: usize = 4;
 
 /// Allowances in history: finished commands, finished service executions
@@ -41,6 +46,7 @@ type Kept = [usize; 3];
 /// records without a stamp sort oldest. Returns the retired generations'
 /// folders; delete them with [`delete_folders`] once the commit carrying
 /// this state has succeeded. `root` is the state folder.
+#[cfg(unix)]
 pub(crate) fn retire(state: &mut Registry, root: &Path, workspace: &str) -> Vec<Retired> {
     move_settled(state, root, workspace, RECENT);
     let kept = in_history(state, workspace, [KEPT, KEPT_SERVICES, KEPT]);
@@ -48,6 +54,7 @@ pub(crate) fn retire(state: &mut Registry, root: &Path, workspace: &str) -> Vec<
 }
 
 /// Moves settled work during format conversion without retiring any history.
+#[cfg(unix)]
 pub(crate) fn archive_for_migration(state: &mut Registry, root: &Path) {
     let workspaces: Vec<String> = state.workspaces.keys().cloned().collect();
     for workspace in &workspaces {
@@ -56,6 +63,7 @@ pub(crate) fn archive_for_migration(state: &mut Registry, root: &Path) {
 }
 
 /// [`retire`] that retires only settled stops beyond their allowance.
+#[cfg(unix)]
 pub(crate) fn retire_stops(state: &mut Registry, root: &Path, workspace: &str) {
     move_settled(state, root, workspace, RECENT);
     let kept = in_history(state, workspace, [usize::MAX, usize::MAX, KEPT]);
@@ -64,6 +72,7 @@ pub(crate) fn retire_stops(state: &mut Registry, root: &Path, workspace: &str) {
 
 /// The allowances left for history once the registry's recent settled work
 /// of each class is counted: the allowances cover both.
+#[cfg(unix)]
 fn in_history(state: &Registry, workspace: &str, allowances: Kept) -> Kept {
     let (executions, stops) = settled_in_registry(state, workspace);
     let commands = executions
@@ -79,6 +88,7 @@ fn in_history(state: &Registry, workspace: &str, allowances: Kept) -> Kept {
 }
 
 /// A finite command execution: every node is a command instance it created.
+#[cfg(unix)]
 fn command(state: &Registry, execution: &Execution) -> bool {
     execution.finite_command(|id| state.executions.instances.get(id))
 }
@@ -137,6 +147,7 @@ fn settled_in_registry(state: &Registry, workspace: &str) -> (Vec<String>, Vec<S
 
 /// Whether `workspace` has more settled work in the registry than it keeps
 /// there, so a commit should move some to history.
+#[cfg(unix)]
 pub(crate) fn movable(state: &Registry, workspace: &str) -> bool {
     let (executions, stops) = settled_in_registry(state, workspace);
     executions.len() > RECENT || stops.len() > RECENT
@@ -437,6 +448,7 @@ fn owned_generation(path: &Path, root_id: Option<&str>, workspace: &str, generat
 /// folder whose `owner.json` names this project state, workspace and generation is
 /// deleted, and only in a workspace that is not removed or being cleaned up,
 /// whose data folder is still the one recorded.
+#[cfg(unix)]
 pub(crate) fn delete_unrecorded_folders(root_id: &str, root: &Path, state: &Registry) {
     for workspace in state.workspaces.values().filter(|workspace| {
         workspace.removal.is_none() && !super::pending_cleanup(state, &workspace.id, None)

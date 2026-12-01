@@ -231,16 +231,21 @@ pub(crate) fn inspect_selected(cli: &crate::interface::cli::Cli, execution: Opti
     let mut report = inspect(cli);
     if let Some(execution) = execution {
         #[cfg(unix)]
-        let result = workspaces::state_root(cli).and_then(|root| {
-            workspaces::check_compose_replacement(&root, execution, cli.config.as_deref())
-        });
+        let outcome = workspaces::state_root(cli)
+            .and_then(|root| {
+                workspaces::check_compose_replacement(&root, execution, cli.config.as_deref())
+            })
+            .unwrap_or_else(|error| json!({"execution":execution,"ok":false,"error":error}));
         #[cfg(not(unix))]
-        let result: workspaces::Result<Value> = Err(workspaces::Error::new(
-            "unsupported_platform",
-            "Compose replacement checks require a Unix host",
-        ));
-        report["compose_replacement"] =
-            result.unwrap_or_else(|error| json!({"execution":execution,"ok":false,"error":error}));
+        let outcome = json!({
+            "execution": execution,
+            "ok": false,
+            "error": workspaces::Error::new(
+                "unsupported_platform",
+                "Compose replacement checks require a Unix host",
+            ),
+        });
+        report["compose_replacement"] = outcome;
     }
     report
 }

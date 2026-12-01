@@ -1714,6 +1714,7 @@ pub(crate) fn running_work(state: &Registry, id: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
 pub(crate) fn validate_reviewed_stops(
     actual: &[String],
     reviewed: Option<&[String]>,
@@ -1740,6 +1741,7 @@ pub(crate) fn removable(state: &Registry, id: &str) -> Result<()> {
 /// before that work is stopped. Runs and executions still running are left
 /// to the stop, judged against the manager that owns the workspace's live runs;
 /// Cleanup admission or the confirmed preview checks again once they stopped.
+#[cfg(unix)]
 pub(crate) fn removable_once_stopped(state: &Registry, id: &str, destructive: bool) -> Result<()> {
     let manager = state
         .runs

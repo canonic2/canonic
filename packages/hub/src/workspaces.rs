@@ -1072,6 +1072,7 @@ fn stop_before_removal(
 }
 
 #[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "matches the Unix signature")]
 fn stop_before_removal(
     _: &Path,
     _: &str,
@@ -1542,6 +1543,7 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
     }
 }
 
+#[cfg(unix)]
 fn container_selection(
     root: &Path,
     selection: &crate::interface::cli::ContainerSelection,

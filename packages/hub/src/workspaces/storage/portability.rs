@@ -3,7 +3,9 @@
 //! it as `../name`, and nothing records a native identity. Opaque payloads and
 //! frozen plans retain their original bytes.
 
-use super::{Entry, Error, Format, Path, PathBuf, Registry, Result, VERSION};
+#[cfg(unix)]
+use super::{Entry, Format, VERSION};
+use super::{Error, Path, PathBuf, Registry, Result};
 use crate::execution::process::model::Plan;
 use crate::workspaces::model::Binding;
 use std::{path::Component, sync::Arc};
@@ -306,6 +308,7 @@ pub(super) fn view(root: &Path, state: &mut Registry) -> Result<()> {
 /// their portable form, drops native identities, and the format header drops
 /// the state folder's identity. Returns whether anything was converted.
 /// Earlier operations retired as `copied_instance` remain failed history.
+#[cfg(unix)]
 pub(super) fn migrate(root: &Path, format: &mut Format, entry: &mut Entry) -> Result<bool> {
     if format.version == VERSION {
         return Ok(false);
@@ -337,6 +340,7 @@ pub(super) fn migrate(root: &Path, format: &mut Format, entry: &mut Entry) -> Re
 /// Rewrites the links of live workspaces outside the project in their
 /// relative form after a conversion. A link Hub may not write, or one naming
 /// another workspace, stays as it is; discovery still follows it.
+#[cfg(unix)]
 pub(super) fn relink(root: &Path, root_id: &str, state: &Registry) {
     let location = crate::workspaces::project::Location {
         root: super::super::project::root_of(root).to_owned(),

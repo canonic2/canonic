@@ -328,6 +328,7 @@ pub(crate) fn capture_endpoint(
 
 pub(crate) struct Target {
     pub(crate) project: PathBuf,
+    #[cfg(unix)]
     pub(crate) workspace: String,
     pub(crate) address: String,
     pub(crate) name: String,
@@ -363,6 +364,7 @@ impl Target {
         let (name, startup) = startup_identity(&binding.checkout, route)?;
         Ok(Self {
             project: checkout.project,
+            #[cfg(unix)]
             workspace: workspace.into(),
             address,
             name,
@@ -371,6 +373,10 @@ impl Target {
         })
     }
 
+    #[cfg_attr(
+        not(unix),
+        expect(clippy::unused_self, reason = "only Unix starts workspace MCP targets")
+    )]
     pub(crate) fn start(&self) -> Result<String> {
         #[cfg(unix)]
         return Ok(workspaces::start_workspace_mcp_target(

@@ -40,6 +40,7 @@ fn conflict() -> Error {
     )
 }
 
+#[cfg(unix)]
 pub(super) fn vacant(checkout: &Binding, path: &str) -> Result<PathBuf> {
     let path = destination(checkout, path)?;
     match path.symlink_metadata() {
@@ -130,6 +131,7 @@ fn prepare(
     ))
 }
 
+#[cfg(unix)]
 pub(super) fn launch(
     checkout: &Binding,
     path: &str,
@@ -147,6 +149,7 @@ pub(super) fn launch(
     Ok(target)
 }
 
+#[cfg(unix)]
 pub(super) fn cleanup(record: &Path) -> Result<()> {
     let receipt: Receipt = storage::decode(&storage::read(record)?)?;
     // A moved project, replaced checkout, changed ignore rules, or developer

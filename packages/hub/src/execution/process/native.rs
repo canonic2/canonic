@@ -7,6 +7,7 @@ use crate::workspaces::model::{Error, Result};
 /// hint: callers observe each process again, so a reused or vanished ID, or a
 /// kernel queue that cannot be created, costs at most the interval.
 /// Returns whether an exit, rather than the interval, ended the wait.
+#[cfg(unix)]
 pub(crate) fn wait_exit(pids: &[u32], interval: std::time::Duration) -> bool {
     #[cfg(not(target_os = "macos"))]
     let _ = pids;
@@ -79,9 +80,10 @@ pub(crate) struct DirectoryWatch {
 }
 
 /// Other hosts have no directory watch, so callers always poll there.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) enum DirectoryWatch {}
 
+#[cfg(unix)]
 impl DirectoryWatch {
     /// `None` when the directory cannot be watched; callers then poll.
     pub(crate) fn new(directory: &std::path::Path) -> Option<Self> {
@@ -225,6 +227,7 @@ fn member_info(pid: u32) -> Result<Option<libproc::bsd_info::BSDInfo>> {
 }
 
 /// `pid N (program)` for diagnostics; the name is omitted when unavailable.
+#[cfg(unix)]
 pub(crate) fn describe(pid: u32) -> String {
     #[cfg(target_os = "macos")]
     if let Ok(raw) = i32::try_from(pid)
@@ -315,6 +318,7 @@ pub(crate) fn matches(saved: &Native) -> Result<bool> {
 }
 
 /// A caller's birth-checked ancestry, nearest first.
+#[cfg(unix)]
 pub(crate) struct Ancestry {
     /// Every process verified so far; each is an ancestor of the start.
     pub(crate) processes: Vec<Native>,
@@ -327,6 +331,7 @@ pub(crate) struct Ancestry {
 /// Birth-checked ancestry, nearest first, bounded independently of the process
 /// table. A walk that cannot continue keeps the processes it already verified:
 /// they remain ancestors whatever lies above them.
+#[cfg(unix)]
 pub(crate) fn ancestry(start: &Native) -> Ancestry {
     let mut processes = Vec::new();
     let stopped = walk(start, &mut processes).err();
@@ -334,6 +339,7 @@ pub(crate) fn ancestry(start: &Native) -> Ancestry {
 }
 
 /// Pushes each verified ancestor of `start` onto `result`, nearest first.
+#[cfg(unix)]
 fn walk(start: &Native, result: &mut Vec<Native>) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -452,6 +458,7 @@ pub(crate) fn observe(saved: &Native) -> Result<Observation> {
 /// verified. A member that macOS now refuses to describe, because it started
 /// a setuid program, is not; callers that must not lose sight of it use
 /// [`observe`]. Use [`running`] where an unreadable process must remain an error.
+#[cfg(unix)]
 pub(crate) fn member_running(saved: &Native) -> Result<bool> {
     Ok(observe(saved)? == Observation::Running)
 }
@@ -487,6 +494,7 @@ pub(crate) fn unverified_children(parent: &Native) -> Result<Vec<Native>> {
 }
 
 /// One native snapshot distinguishes live membership from exit/PID reuse.
+#[cfg(unix)]
 pub(crate) fn group_membership(saved: &Native, group: u32) -> Result<Option<bool>> {
     #[cfg(target_os = "macos")]
     return Ok(living(saved, info(saved.pid)?).map(|i| i.pbi_pgid == group));
@@ -500,6 +508,7 @@ pub(crate) fn group_membership(saved: &Native, group: u32) -> Result<Option<bool
 
 /// [`group_membership`] for a supervised member, with `None` when macOS now
 /// refuses to describe it, as for [`member_running`].
+#[cfg(unix)]
 pub(crate) fn member_group_membership(saved: &Native, group: u32) -> Result<Option<bool>> {
     #[cfg(target_os = "macos")]
     return Ok(living(saved, member_info(saved.pid)?).map(|i| i.pbi_pgid == group));
@@ -507,6 +516,7 @@ pub(crate) fn member_group_membership(saved: &Native, group: u32) -> Result<Opti
     group_membership(saved, group)
 }
 
+#[cfg(unix)]
 pub(crate) fn group(pid: u32) -> Result<Vec<Native>> {
     #[cfg(target_os = "macos")]
     {
@@ -554,6 +564,7 @@ pub(crate) fn group(pid: u32) -> Result<Vec<Native>> {
 ///
 /// A shell's background jobs keep their terminal after the shell exits and they
 /// are reparented, so a private PTY's device attributes them to that shell.
+#[cfg(unix)]
 pub(crate) fn on_terminal(device: u32) -> Result<Vec<Native>> {
     #[cfg(target_os = "macos")]
     {
@@ -599,6 +610,7 @@ pub(crate) fn on_terminal(device: u32) -> Result<Vec<Native>> {
 /// When a terminal's session leader exits, macOS revokes the terminal and its
 /// background jobs are reparented, but they keep their session ID, which is not
 /// reused while the session has members.
+#[cfg(unix)]
 pub(crate) fn session(leader: u32) -> Result<Vec<Native>> {
     #[cfg(target_os = "macos")]
     {
@@ -688,6 +700,7 @@ pub(crate) fn children(parent: &Native) -> Result<Vec<Native>> {
 enum Delivery {
     Terminate,
     Kill,
+    #[cfg(unix)]
     Hangup,
 }
 
@@ -706,6 +719,7 @@ pub(crate) fn signal(saved: &Native, force: bool, whole_group: bool) -> Result<(
 /// Whether this exact birth is running as a terminal session leader: it leads
 /// its own session and group and holds a controlling terminal, as the shell
 /// Hub's terminal helper starts does. A guard's ordinary service never does.
+#[cfg(unix)]
 pub(crate) fn leads_terminal_session(saved: &Native) -> Result<bool> {
     #[cfg(target_os = "macos")]
     {
@@ -725,6 +739,7 @@ pub(crate) fn leads_terminal_session(saved: &Native) -> Result<bool> {
 }
 
 /// Hangs up a verified terminal session leader's process group, as a closed terminal does.
+#[cfg(unix)]
 pub(crate) fn hangup(saved: &Native) -> Result<()> {
     deliver(saved, Delivery::Hangup, true)
 }

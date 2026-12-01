@@ -46,6 +46,7 @@ impl Hooks {
         ]
     }
 
+    #[cfg(unix)]
     pub(crate) fn target_events(&self) -> impl Iterator<Item = (Event, &[Hook])> {
         self.events()
             .into_iter()

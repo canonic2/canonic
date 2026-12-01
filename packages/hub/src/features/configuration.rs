@@ -12,6 +12,7 @@ pub(crate) mod secrets;
 mod shorthand;
 pub(crate) mod tokens;
 mod validation;
+#[cfg(unix)]
 pub(crate) use validation::reserved as reserved_environment;
 pub(crate) use validation::variable as variable_name;
 
@@ -104,6 +105,7 @@ impl ValidatedRecipe {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn into_recipe(self) -> Recipe {
         self.recipe
     }
@@ -425,9 +427,11 @@ fn check_kinds(base: &Value, overlay: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+pub(crate) use validation::docker_label;
 #[cfg(test)]
 pub(crate) use validation::validate_compose_command;
-pub(crate) use validation::{docker_label, validate_compose_argv, validate_compose_service};
+#[cfg(unix)]
+pub(crate) use validation::{validate_compose_argv, validate_compose_service};
 
 fn clear_provenance(provenance: &mut BTreeMap<String, String>, path: &str) {
     let prefix = format!("{path}/");

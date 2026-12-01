@@ -227,6 +227,7 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    #[cfg(unix)]
     pub(crate) fn queued(&self) -> bool {
         self.writer.is_some()
     }

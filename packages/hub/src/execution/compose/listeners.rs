@@ -1,10 +1,14 @@
 //! Read-only listener evidence for a process that delegates publication to Docker.
 
-use super::{Command, Error, Result, process, resolve};
+use super::Command;
+#[cfg(unix)]
+use super::{Error, Result, engine, process};
 use crate::features::configuration::model::DockerLabels;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     time::{Duration, Instant},
 };
 
@@ -26,6 +30,7 @@ pub(crate) enum Selector {
 }
 
 impl Selector {
+    #[cfg(unix)]
     pub(crate) fn new(
         labels: &DockerLabels,
         expand: &impl Fn(&str) -> Result<String>,
@@ -45,6 +50,7 @@ impl Selector {
         }))
     }
 
+    #[cfg(unix)]
     fn valid(&self) -> bool {
         match self {
             Self::Exact(label) => crate::features::configuration::docker_label(label),
@@ -52,6 +58,7 @@ impl Selector {
         }
     }
 
+    #[cfg(unix)]
     fn filter(&self) -> Option<&str> {
         match self {
             Self::Exact(label) => Some(label),
@@ -64,6 +71,7 @@ impl Selector {
         }
     }
 
+    #[cfg(any(unix, test))]
     fn matches(&self, labels: &BTreeMap<String, String>) -> bool {
         let matches = |expression: &str, prefix: bool| {
             expression.split_once('=').is_some_and(|(key, value)| {
@@ -101,6 +109,7 @@ impl Plan {
         self.ports.contains_key(&port)
     }
 
+    #[cfg(unix)]
     pub(crate) fn new(
         command: Command,
         context: String,
@@ -120,16 +129,18 @@ impl Plan {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn resolve(&mut self, cancelled: &impl Fn() -> bool) -> Result<bool> {
         if self.engine.is_some() {
             return Ok(false);
         }
-        let endpoint = resolve::endpoint(&self.command, &self.context, cancelled)?;
+        let endpoint = engine::endpoint(&self.command, &self.context, cancelled)?;
         let id = self.engine_id(&endpoint, Duration::from_secs(10), cancelled)?;
         self.engine = Some(Engine { endpoint, id });
         Ok(true)
     }
 
+    #[cfg(unix)]
     fn engine_id(
         &self,
         endpoint: &str,
@@ -149,6 +160,7 @@ impl Plan {
             .ok_or_else(|| Error::new("docker_listener", "Docker engine identity missing"))
     }
 
+    #[cfg(unix)]
     fn inspect(
         &self,
         deadline: Instant,
@@ -237,6 +249,7 @@ impl Plan {
     }
 }
 
+#[cfg(any(unix, test))]
 #[derive(Deserialize)]
 struct Container {
     labels: Option<BTreeMap<String, String>>,
@@ -245,6 +258,7 @@ struct Container {
     ports: Option<BTreeMap<String, Option<Vec<Binding>>>>,
 }
 
+#[cfg(any(unix, test))]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Binding {
@@ -252,6 +266,7 @@ struct Binding {
     host_port: String,
 }
 
+#[cfg(any(unix, test))]
 fn status(port: u16, selector: &Selector, containers: &[Container]) -> &'static str {
     let mut matches = 0;
     let mut ipv4 = false;

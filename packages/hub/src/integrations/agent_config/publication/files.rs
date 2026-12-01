@@ -147,6 +147,10 @@ pub(crate) fn read(path: &Path, whole: bool) -> Result<Option<String>> {
         .transpose()
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only Unix reads permission bits")
+)]
 pub(super) fn needs_owner_only(path: &Path) -> Result<bool> {
     #[cfg(unix)]
     {

@@ -34,6 +34,7 @@ use std::{
 };
 
 /// The project state's private record of the last background manager start's output.
+#[cfg(unix)]
 pub(super) const STARTUP_LOG: &str = "manager-start.log";
 
 pub(crate) fn identity(path: &Path) -> Result<Identity> {
@@ -157,6 +158,7 @@ pub(crate) fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn prepare(path: &Path) -> Result<PathBuf> {
     // Project state sits in the project's private, Git-ignored `.hub/local/`.
     if path.ends_with(super::project::STATE)
@@ -332,6 +334,7 @@ const CAPABILITY: &str = "manager.capability";
 /// Expected owner from the small format header and the capability the current
 /// writer wrote, without registry replay. A state no writer of this build has
 /// opened requires a capability no manager holds.
+#[cfg(unix)]
 pub(crate) fn manager_binding(root: &Path) -> Result<Option<super::model::StateBinding>> {
     if !root.join("format.json").try_exists()? {
         return Ok(None);
@@ -359,6 +362,7 @@ fn read_capability(root: &Path) -> Result<String> {
 
 /// A new capability for the writer that now owns `root`, so a client never
 /// reaches a manager that opened this state before or another state.
+#[cfg(unix)]
 fn claim_capability(root: &Path) -> Result<String> {
     let _traced = crate::interface::trace::span("manager.capability");
     let capability = format!("hub-state-{}", id()?);
@@ -452,6 +456,7 @@ struct Saved<'a> {
     digest: &'a str,
 }
 
+#[cfg(unix)]
 fn digest(root: &str, previous: &str, state: &Registry) -> Result<String> {
     digest_version(VERSION, root, previous, state)
 }
@@ -523,6 +528,7 @@ fn compaction_due(journal: usize, checkpoint: usize, state: &Registry) -> bool {
 
 /// The journal segment compaction replaced, kept beside the journal for
 /// inspection and never read: `journal.jsonl` keeps `journal.previous.jsonl`.
+#[cfg(unix)]
 fn previous_segment(journal: &Path) -> PathBuf {
     journal.with_extension("previous.jsonl")
 }
@@ -693,6 +699,13 @@ impl Versions {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "only the Unix workspace manager serves as an owner"
+    )
+)]
 pub(crate) enum OwnerMode {
     InProcess,
     Manager,
@@ -736,6 +749,7 @@ pub(super) fn run_holds_owner(
 
 /// Refuses project state whose format this build cannot serve, before a
 /// manager is started for it; missing state is initialized by the manager.
+#[cfg(unix)]
 pub(crate) fn check_format(root: &Path) -> Result<()> {
     match fs::symlink_metadata(root.join("format.json")) {
         Ok(_) => format_at(root).map(|_| ()),
@@ -861,6 +875,7 @@ impl Store {
 
     /// Opens project state for an in-process owner, which takes the project's
     /// kernel lease itself and keeps it until the store drops.
+    #[cfg(unix)]
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let root = prepare(path)?;
         let lease = super::manager::admission::acquire(&root)?;
@@ -869,6 +884,7 @@ impl Store {
 
     /// Opens project state for a manager whose process holds `lease`; the
     /// manager's driver releases it after every obligation settles.
+    #[cfg(unix)]
     pub(crate) fn open_leased(path: &Path, lease: &Arc<Lease>) -> Result<Self> {
         Self::open_with(&prepare(path)?, Arc::clone(lease), OwnerMode::Manager)
     }
@@ -877,6 +893,7 @@ impl Store {
         clippy::too_many_lines,
         reason = "Writer locks, replay, transfer admission and capability publication form one ordered startup boundary"
     )]
+    #[cfg(unix)]
     fn open_with(root: &Path, lease: Arc<Lease>, owner_mode: OwnerMode) -> Result<Self> {
         let _traced = crate::interface::trace::span("state.open");
         let root = root.to_owned();
@@ -1014,6 +1031,7 @@ impl Store {
 
     /// Keeps `pins` holding the manager while the committed state has
     /// unfinished work that `manager` owns; every later commit updates it.
+    #[cfg(unix)]
     pub(crate) fn pin_owned_work(&mut self, pins: &Arc<Pins>, manager: String) -> Result<()> {
         let owned = owns_work(&self.state, &manager, self.owner_mode);
         self.owner = Some((Arc::clone(pins), manager));
@@ -1147,6 +1165,7 @@ impl Store {
         atomic(&self.root.join("handover-history.json"), bytes)
     }
 
+    #[cfg(unix)]
     pub(crate) fn commit_handover(
         &mut self,
         record: super::manager::handover::Record,
@@ -1174,6 +1193,7 @@ impl Store {
     }
 
     /// Retained frozen stores cannot publish or retain either writer lock.
+    #[cfg(unix)]
     pub(crate) fn release_handover_writer(&mut self) -> Result<()> {
         if !self.handover_fenced {
             return Err(Error::new("handover_state", "writer is not fenced"));
@@ -1374,6 +1394,7 @@ fn checkpoint_boundary(step: u8) -> Result<()> {
 
 /// Stage a compacted pair before atomically switching the existing format
 /// selector. Old registry and journal files remain intact across interruption.
+#[cfg(unix)]
 fn checkpoint_set(root: &Path, old: &Format, entry: &Entry, journal: &[u8]) -> Result<Format> {
     // Two owned slots bound interrupted staging and repeated legacy upgrades.
     // Always stage into the slot that the format selector does not name.
@@ -1464,6 +1485,7 @@ fn checkpoint_set(root: &Path, old: &Format, entry: &Entry, journal: &[u8]) -> R
 }
 
 /// Whether a staging slot's owner record carries an earlier format's identity.
+#[cfg(unix)]
 fn owner_has_identity(path: &Path) -> Result<bool> {
     let owner: serde_json::Value = decode(&read(path)?)?;
     Ok(owner.get("identity").is_some())
@@ -1471,6 +1493,7 @@ fn owner_has_identity(path: &Path) -> Result<bool> {
 
 /// Collect all admissible leftovers before removing any. An unclaimed staging
 /// directory can contain only temporaries from its first owner publication.
+#[cfg(unix)]
 fn checkpoint_temporaries(folder: &Path, owned: bool) -> Result<Vec<PathBuf>> {
     let mut pending = Vec::new();
     for item in fs::read_dir(folder)? {
@@ -1500,6 +1523,7 @@ fn checkpoint_temporaries(folder: &Path, owned: bool) -> Result<Vec<PathBuf>> {
 /// profile root: `atomic`'s `journal.<id>.pending` and `registry.<id>.pending`
 /// copies and compaction's `journal.previous.<id>.pending` link. Only the
 /// writer creates them, and it holds the lease while this runs.
+#[cfg(unix)]
 fn remove_interrupted_writes(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -1538,6 +1562,7 @@ fn transient_identity(path: &Path) -> Result<Identity> {
     ))
 }
 
+#[cfg(unix)]
 fn initialize(root: &Path) -> Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -1578,6 +1603,7 @@ fn initialize(root: &Path) -> Result<()> {
 
 /// Validates an administrative rewrite before it is committed, since replay
 /// would otherwise refuse the profile; unchanged records are not checked again.
+#[cfg(any(unix, debug_assertions))]
 pub(crate) fn check_rewrite(state: &Registry, previous: &Registry) -> Result<()> {
     validate_after(state, Some(previous))
 }

@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use serde_json::{Value, json};
 
+#[cfg(unix)]
 pub(crate) const VERSION: u32 = 2;
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {

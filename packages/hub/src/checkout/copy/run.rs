@@ -150,7 +150,7 @@ pub(crate) fn rename_noreplace(staged: &Path, target: &Path) -> std::io::Result<
     renameat_with(CWD, staged, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
 }
 
-/// Windows persistence uses MoveFileExW without MOVEFILE_REPLACE_EXISTING.
+/// Windows persistence uses `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`.
 #[cfg(windows)]
 pub(crate) fn rename_noreplace(staged: &Path, target: &Path) -> std::io::Result<()> {
     tempfile::TempPath::try_from_path(staged)?

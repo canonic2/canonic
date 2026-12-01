@@ -21,6 +21,13 @@ use std::{
     },
 };
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "only the Unix workspace manager opens and runs an engine"
+    )
+)]
 pub(crate) struct Engine {
     pub(crate) state_binding: super::model::StateBinding,
     pub(crate) store: Mutex<Store>,
@@ -129,6 +136,7 @@ pub(crate) struct Wake {
 }
 
 impl Wake {
+    #[cfg(unix)]
     pub(crate) fn current(&self) -> u64 {
         self.count.lock().map_or(0, |count| *count)
     }
@@ -142,6 +150,7 @@ impl Wake {
 
     /// Returns once the count differs from `seen` or `interval` has passed,
     /// and whether a change ended the wait.
+    #[cfg(unix)]
     pub(crate) fn wait(&self, seen: u64, interval: std::time::Duration) -> bool {
         let Ok(count) = self.count.lock() else {
             std::thread::sleep(interval);
@@ -254,6 +263,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
 }
 
 /// The `manager_busy` refusal for a busy report from [`Engine::blockers`].
+#[cfg(unix)]
 pub(crate) fn busy_error(blockers: &Value) -> Error {
     let mut error = Error::new(
         "manager_busy",
@@ -272,6 +282,7 @@ impl Engine {
     /// The owned work that keeps this owner running, as a refused retirement
     /// and `manager status` report it. Holds, not this report, decide whether
     /// the manager may exit; the report names what those holds stand for.
+    #[cfg(unix)]
     pub(crate) fn blockers(&self) -> Result<Value> {
         let store = lock(&self.store)?;
         let pending: Vec<_> = store
@@ -354,6 +365,7 @@ impl Engine {
 
     /// Opens project state in this process, which takes the project's lease and
     /// admits requests at once; no endpoint is bound.
+    #[cfg(unix)]
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let admission = canonic_process_kit::core::Admission::new();
         admission.ready();
@@ -362,6 +374,7 @@ impl Engine {
 
     /// Opens project state for a manager holding `lease`, as incarnation
     /// `manager_id`; its driver opens admission once endpoints are bound.
+    #[cfg(unix)]
     pub(crate) fn open_manager(
         path: &Path,
         lease: &Arc<canonic_process_kit::endpoint::Lease>,
@@ -374,6 +387,7 @@ impl Engine {
     /// Startup replay under the lease: a lost manager's unfinished work is
     /// marked interrupted before this owner admits anything; the owner's
     /// [`Engine::settle_interrupted`] then settles it.
+    #[cfg(unix)]
     fn start(
         mut store: Store,
         manager_id: String,
@@ -539,6 +553,7 @@ impl Engine {
     }
 
     /// Binds the project's enabled gateway at manager startup; a refusal stays visible in status.
+    #[cfg(unix)]
     pub(crate) fn start_gateway(&self) -> Result<()> {
         if let Some(port) = lock(&self.store)?.state.gateway_port
             && let Err(error) = self.gateway.listen(port)

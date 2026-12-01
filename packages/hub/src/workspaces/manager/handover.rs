@@ -2,12 +2,14 @@
 use crate::execution::process::model::Native;
 use crate::workspaces::model::{Error, Registry, Result, valid_id};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::time::Instant;
 use std::{
     path::Path,
     sync::{Condvar, Mutex},
-    time::Instant,
 };
 
+#[cfg(unix)]
 pub(crate) mod checkpoint;
 #[cfg(unix)]
 mod endpoints;
@@ -429,6 +431,7 @@ pub(crate) fn validate_after(state: &Registry, previous: Option<&Record>) -> Res
 
 /// Gate before capability publication, migration or orphan cleanup. Only the
 /// actual named candidate may enter adoption; another owner waits while it lives.
+#[cfg(unix)]
 pub(crate) fn writer_admission(_root: &Path, state: &Registry) -> Result<()> {
     match state.handover.as_ref().filter(|r| r.pending()) {
         Some(record) => pending_writer_admission(record),
@@ -464,7 +467,7 @@ fn pending_writer_admission(record: &Record) -> Result<()> {
 }
 
 /// Without native process identities, a pending transfer cannot be reconciled.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn pending_writer_admission(_record: &Record) -> Result<()> {
     Err(Error::new(
         "handover_pending",
@@ -473,17 +476,27 @@ fn pending_writer_admission(_record: &Record) -> Result<()> {
 }
 
 #[derive(Default)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only the Unix workspace manager hands over")
+)]
 struct State {
     paused: bool,
     retired: bool,
     active: usize,
 }
 #[derive(Default)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only the Unix workspace manager hands over")
+)]
 pub(crate) struct Gate {
     state: Mutex<State>,
     changed: Condvar,
 }
+#[cfg(unix)]
 pub(crate) struct Pass<'a>(&'a Gate);
+#[cfg(unix)]
 impl Drop for Pass<'_> {
     fn drop(&mut self) {
         let mut state = self
@@ -495,6 +508,7 @@ impl Drop for Pass<'_> {
         self.0.changed.notify_all();
     }
 }
+#[cfg(unix)]
 impl Gate {
     pub(crate) fn enter(&self) -> Option<Pass<'_>> {
         let mut state = self

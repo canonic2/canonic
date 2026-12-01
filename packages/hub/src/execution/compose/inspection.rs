@@ -1,9 +1,14 @@
 //! Explicit bounded reads of receipted containers; ordinary status never spawns Docker.
 
-use super::{Command, Error, Object, Plan, Receipt, Result, process, resources};
+#[cfg(unix)]
+use super::{Command, Object, Plan, Receipt, process, resources};
+use super::{Error, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use serde_json::{Value, json};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -212,6 +217,7 @@ impl crate::workspaces::engine::Engine {
     }
 }
 
+#[cfg(unix)]
 fn budget(deadline: Instant) -> Result<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -223,6 +229,7 @@ fn budget(deadline: Instant) -> Result<Duration> {
     Ok(remaining.min(Duration::from_secs(10)))
 }
 
+#[cfg(unix)]
 fn verify(plan: &Plan, command: &Command, objects: &[&Object], deadline: Instant) -> Result<()> {
     plan.engine_with_timeout(command, budget(deadline)?)?;
     for batch in objects.chunks(resources::INSPECT_BATCH) {
@@ -231,6 +238,7 @@ fn verify(plan: &Plan, command: &Command, objects: &[&Object], deadline: Instant
     Ok(())
 }
 
+#[cfg(unix)]
 fn stats(plan: &Plan, command: &Command, objects: &[&Object], deadline: Instant) -> Result<Value> {
     let mut args = vec![
         "container",
@@ -245,6 +253,7 @@ fn stats(plan: &Plan, command: &Command, objects: &[&Object], deadline: Instant)
     stats_rows(&bytes, objects)
 }
 
+#[cfg(unix)]
 fn stats_rows(bytes: &[u8], objects: &[&Object]) -> Result<Value> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| Error::new("compose_output", "stats are not UTF-8"))?;
@@ -284,6 +293,7 @@ fn stats_rows(bytes: &[u8], objects: &[&Object]) -> Result<Value> {
     )
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 struct LogRequest<'a> {
     since: Option<&'a str>,
@@ -296,6 +306,7 @@ struct LogRequest<'a> {
 /// A timestamp bucket and the prefix already delivered from that bucket. Docker
 /// timestamps can repeat; the prefix digest detects retention/rotation instead
 /// of silently skipping bytes. Page limits may split a line or UTF-8 character.
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 struct LogPosition {
     at: String,
@@ -303,6 +314,7 @@ struct LogPosition {
     prefix: [u8; 32],
 }
 
+#[cfg(unix)]
 impl LogPosition {
     fn key(&self) -> Vec<u8> {
         [
@@ -339,6 +351,7 @@ impl LogPosition {
     }
 }
 
+#[cfg(unix)]
 fn logs(
     plan: &Plan,
     command: &Command,
@@ -445,6 +458,7 @@ fn logs(
     )
 }
 
+#[cfg(unix)]
 fn log_bytes(
     plan: &Plan,
     command: &Command,
@@ -472,6 +486,7 @@ fn log_bytes(
     Ok(if stream == "stdout" { stdout } else { stderr })
 }
 
+#[cfg(unix)]
 fn timestamp_bucket<'a>(bytes: &'a [u8], at: &str) -> &'a [u8] {
     let end = bytes
         .split_inclusive(|b| *b == b'\n')
@@ -481,6 +496,7 @@ fn timestamp_bucket<'a>(bytes: &'a [u8], at: &str) -> &'a [u8] {
     &bytes[..end]
 }
 
+#[cfg(unix)]
 fn lookback(since: Option<&str>) -> Result<String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -519,6 +535,7 @@ fn lookback(since: Option<&str>) -> Result<String> {
     ))
 }
 
+#[cfg(unix)]
 fn timestamp(line: &[u8]) -> Option<&str> {
     let end = line.iter().position(|b| *b == b' ').unwrap_or(line.len());
     let text = std::str::from_utf8(&line[..end]).ok()?;
@@ -581,6 +598,7 @@ pub(super) fn utc_time(value: &str) -> Option<Duration> {
     ))
 }
 
+#[cfg(unix)]
 fn log_page(
     bytes: &[u8],
     position: Option<&LogPosition>,

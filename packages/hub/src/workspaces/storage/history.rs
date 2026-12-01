@@ -621,6 +621,7 @@ pub(crate) fn compact(state: &Registry, root: &Path, workspace: &str) -> Result<
 
 /// Deletes segments whose workspace the registry no longer has, as a
 /// forgotten workspace leaves behind. Run when the writer opens.
+#[cfg(unix)]
 pub(crate) fn delete_orphans(root: &Path, state: &Registry) {
     let Ok(entries) = std::fs::read_dir(root.join("history")) else {
         return;

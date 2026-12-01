@@ -45,6 +45,7 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    #[cfg(unix)]
     pub(crate) fn ready_dependencies<'a>(&'a self, target: &str) -> impl Iterator<Item = &'a str> {
         let ready = move |name: &str| {
             self.nodes[name]
@@ -67,6 +68,7 @@ impl Selection {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn borrowed_env(
         &self,
         recipe: &Recipe,
@@ -226,6 +228,7 @@ impl Graph {
         Ok(graph)
     }
 
+    #[cfg(unix)]
     pub(crate) fn contains_target(&self, target: &str) -> bool {
         self.nodes.contains_key(target)
     }
@@ -306,6 +309,7 @@ impl Graph {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn visible_ports(&self, name: &str) -> Result<&BTreeSet<String>, Error> {
         self.visible_ports
             .get(name)

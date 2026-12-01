@@ -2,24 +2,32 @@
 //! background runtime's admission, plus the owner's empty-grace exit policy.
 
 use crate::workspaces::model::{Error, Result};
+use canonic_process_kit::core::{Admission, Hold};
+#[cfg(unix)]
 use canonic_process_kit::{
     Error as RuntimeError,
-    core::{Admission, ExitPolicy, Hold, Permit},
+    core::{ExitPolicy, Permit},
     endpoint::{Lease, Root},
 };
+#[cfg(unix)]
 use serde_json::json;
 use std::{
     collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError, atomic::AtomicU64},
+};
+#[cfg(unix)]
+use std::{
     path::Path,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
 /// One kind of owned work that keeps the manager alive until it settles.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only the Unix workspace manager pins owned work")
+)]
 pub(crate) enum Pin {
     /// Committed unfinished operations and live generations this owner owns.
     State,
@@ -43,6 +51,10 @@ pub(crate) enum Pin {
 }
 
 /// The owner's admission and one hold per [`Pin`].
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only the Unix workspace manager admits requests")
+)]
 pub(crate) struct Pins {
     admission: Admission,
     held: Mutex<BTreeMap<Pin, Hold>>,
@@ -50,11 +62,13 @@ pub(crate) struct Pins {
 }
 
 /// An admitted request's obligation, held in [`Pins`] until dropped.
+#[cfg(unix)]
 pub(crate) struct RequestPin<'a> {
     pins: &'a Pins,
     pin: Pin,
 }
 
+#[cfg(unix)]
 impl Drop for RequestPin<'_> {
     fn drop(&mut self) {
         self.pins.unpin(&self.pin);
@@ -73,6 +87,7 @@ impl Pins {
     /// Moves an admitted request's obligation into a hold for its dispatch,
     /// so work it commits while a drain closes admission can still be pinned.
     /// Pass only requests that may change state: a hold renews the idle grace.
+    #[cfg(unix)]
     pub(crate) fn admit(&self, permit: &Permit) -> Result<RequestPin<'_>> {
         let hold = permit.hold().map_err(|error| runtime_error(&error))?;
         let pin = Pin::Request(self.requests.fetch_add(1, Ordering::Relaxed));
@@ -83,10 +98,12 @@ impl Pins {
         Ok(RequestPin { pins: self, pin })
     }
 
+    #[cfg(unix)]
     pub(crate) fn admission(&self) -> &Admission {
         &self.admission
     }
 
+    #[cfg(unix)]
     pub(crate) fn handover_blocked(&self, schedulers: &std::collections::BTreeSet<String>) -> bool {
         self.held
             .lock()
@@ -139,6 +156,7 @@ impl Pins {
     }
 
     /// Whether any request, reply or owned work is outstanding.
+    #[cfg(unix)]
     pub(crate) fn busy(&self) -> bool {
         let snapshot = self.admission.snapshot();
         snapshot.work > 0 || snapshot.held > 0
@@ -147,6 +165,7 @@ impl Pins {
 
 /// The owner-private folder holding the manager endpoints of project state
 /// `root`, created when missing.
+#[cfg(unix)]
 pub(crate) fn endpoint_root(root: &Path) -> Result<Root> {
     let endpoints = crate::workspaces::project::endpoints(root)?;
     let root = Root::explicit(&endpoints).map_err(|error| runtime_error(&error))?;
@@ -156,6 +175,7 @@ pub(crate) fn endpoint_root(root: &Path) -> Result<Root> {
 
 /// Takes the kernel lease of project state `root` without waiting; another
 /// owner holding it is `manager_busy`.
+#[cfg(unix)]
 pub(crate) fn acquire(root: &Path) -> Result<Lease> {
     let root = endpoint_root(root)?;
     Lease::acquire(&root, Duration::ZERO).map_err(|error| match error {
@@ -167,6 +187,7 @@ pub(crate) fn acquire(root: &Path) -> Result<Lease> {
 }
 
 /// Hub's error for a runtime failure outside a request exchange.
+#[cfg(unix)]
 pub(crate) fn runtime_error(error: &RuntimeError) -> Error {
     let (code, message) = match error {
         RuntimeError::Absent | RuntimeError::Starting => (
@@ -212,11 +233,13 @@ pub(crate) fn runtime_error(error: &RuntimeError) -> Error {
 }
 
 /// The default empty grace before an owner with no work exits.
+#[cfg(unix)]
 pub(crate) const EMPTY_GRACE: Duration = Duration::from_secs(30);
 
 /// Exits after an empty grace. It records the current idle deadline for
 /// manager status, and lets `observe` persist lifecycle evidence as the
 /// driver evaluates the policy.
+#[cfg(unix)]
 pub(crate) struct Grace<F: Fn() + Send + Sync> {
     pub(crate) period: Duration,
     pub(crate) deadline: Arc<Mutex<Option<Instant>>>,
@@ -229,6 +252,7 @@ pub(crate) struct Grace<F: Fn() + Send + Sync> {
     pub(crate) opened: crate::workspaces::model::Identity,
 }
 
+#[cfg(unix)]
 impl<F: Fn() + Send + Sync> Grace<F> {
     fn left(&self) -> bool {
         !self.state.join("format.json").exists()
@@ -237,6 +261,7 @@ impl<F: Fn() + Send + Sync> Grace<F> {
     }
 }
 
+#[cfg(unix)]
 impl<F: Fn() + Send + Sync> ExitPolicy for Grace<F> {
     fn exit(&self, idle: Duration) -> bool {
         (self.observe)();

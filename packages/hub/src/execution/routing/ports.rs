@@ -1,15 +1,21 @@
 //! Host-scoped durable IPv4/TCP leases; these records never authorize process signals.
 
+#[cfg(unix)]
 use crate::execution::process::model::PortLease;
+#[cfg(unix)]
 use crate::features::configuration::model::{Port, Recipe};
+#[cfg(unix)]
 use crate::workspaces::model::{Binding, Error, Result, id, valid_id};
+#[cfg(unix)]
 use crate::workspaces::storage;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener},
+    net::TcpListener,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -24,29 +30,25 @@ pub(crate) fn verified_loopback(status: &str) -> Option<IpAddr> {
     }
 }
 
+#[cfg(unix)]
 pub(crate) struct Selection {
     pub(crate) leases: BTreeMap<String, PortLease>,
     probes: Vec<TcpListener>,
 }
 
+#[cfg(unix)]
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "unsupported hosts return a typed refusal"
+    reason = "host leases share the allocator's fallible interface"
 )]
 fn host_directory() -> Result<PathBuf> {
-    #[cfg(unix)]
-    return Ok(PathBuf::from("/tmp").join(format!("canonic-hub-ports-{}", nix::unistd::geteuid())));
-    #[cfg(not(unix))]
-    Err(Error::new(
-        "runtime_platform",
-        "host port leases require native Unix acceptance",
-    ))
+    Ok(PathBuf::from("/tmp").join(format!("canonic-hub-ports-{}", nix::unistd::geteuid())))
 }
 
+#[cfg(unix)]
 fn locked(directory: &Path) -> Result<(Binding, File)> {
     storage::directory(directory)?;
     let directory = storage::binding(directory)?;
-    #[cfg(unix)]
     if fs::metadata(&directory.path)?.uid() != nix::unistd::geteuid().as_raw() {
         return Err(Error::new(
             "port_lease_owner",
@@ -81,6 +83,7 @@ fn locked(directory: &Path) -> Result<(Binding, File)> {
     }
 }
 
+#[cfg(unix)]
 fn path(lease: &PortLease) -> PathBuf {
     lease
         .directory
@@ -88,6 +91,7 @@ fn path(lease: &PortLease) -> PathBuf {
         .join(format!("tcp-127.0.0.1-{}.json", lease.port))
 }
 
+#[cfg(unix)]
 impl Selection {
     pub(crate) fn allocate_node(
         recipe: &Recipe,
@@ -262,6 +266,7 @@ impl Selection {
     }
 }
 
+#[cfg(unix)]
 fn unavailable(name: &str, port: u16, error: &std::io::Error) -> Error {
     let holders = if port > 0 && error.kind() == std::io::ErrorKind::AddrInUse {
         crate::execution::process::probes::holders(port)
@@ -300,6 +305,7 @@ pub(crate) fn released(leases: &BTreeMap<String, PortLease>) -> Result<bool> {
 }
 
 /// Missing markers are an idempotent release. Replacements are preserved.
+#[cfg(unix)]
 pub(crate) fn release(leases: &BTreeMap<String, PortLease>) -> Vec<String> {
     release_markers(leases, false)
 }
@@ -310,6 +316,7 @@ pub(crate) fn release_confirmed(leases: &BTreeMap<String, PortLease>) -> Vec<Str
     release_markers(leases, true)
 }
 
+#[cfg(unix)]
 fn release_markers(leases: &BTreeMap<String, PortLease>, confirmed: bool) -> Vec<String> {
     let mut errors = Vec::new();
     for lease in leases.values() {

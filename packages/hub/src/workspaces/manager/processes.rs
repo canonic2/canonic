@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 /// Processes listed per generation; more are counted in `processes_total`.
 const LISTED: usize = 32;
 /// Unfinished executions listed; more are counted in `total`.
+#[cfg(unix)]
 const EXECUTIONS: usize = 64;
 
 /// The generation's private report for `service`, which records members
@@ -159,6 +160,7 @@ fn checkout_missing(workspace: &crate::workspaces::model::Workspace) -> bool {
 
 /// The unfinished executions in `state`, each with its workspace address,
 /// whether its checkout is missing, and its generations' live processes.
+#[cfg(unix)]
 pub(crate) fn waiting(state: &Registry) -> Value {
     let unfinished: Vec<_> = state
         .executions

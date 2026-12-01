@@ -445,6 +445,7 @@ impl<V: Clone + Indexed> Records<V> {
 
     /// Keeps the records `keep` accepts; only removed records count as
     /// touched. A scan: commit paths remove records by key instead.
+    #[cfg(unix)]
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&String, &V) -> bool) {
         self.settle();
         let removed: Vec<String> = self
@@ -522,6 +523,7 @@ impl<V: Clone + Indexed> Records<V> {
         self.index = Index::default();
     }
 
+    #[cfg(unix)]
     pub(crate) fn extend(&mut self, records: impl IntoIterator<Item = (String, V)>) {
         for (key, value) in records {
             self.insert(key, value);

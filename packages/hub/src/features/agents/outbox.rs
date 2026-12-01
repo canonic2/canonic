@@ -53,6 +53,7 @@ pub(crate) fn retire(reference: &Reference, operation: &str) -> Result<()> {
 }
 
 /// Retires every outbox a previous owner left; none is ever resent.
+#[cfg(unix)]
 pub(crate) fn recover(reference: &Reference) -> Result<()> {
     storage::verify(&reference.directory)?;
     for entry in std::fs::read_dir(&reference.directory.path)? {

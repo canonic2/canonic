@@ -427,6 +427,13 @@ pub enum WorkspaceCommand {
 
 /// Hub's available commands.
 #[derive(Debug, Clone, Subcommand)]
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::large_enum_variant,
+        reason = "Unix-only variants keep the sizes close; parsed once per process"
+    )
+)]
 pub enum Command {
     /// Private implementation worker; requires a verified frontend bootstrap.
     #[command(hide = true, name = "__mcp-worker")]

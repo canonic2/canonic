@@ -54,6 +54,7 @@ pub(super) fn run_for_admission(
 }
 
 /// Separately bounded application stdout/stderr for explicit live log reads.
+#[cfg(unix)]
 pub(super) fn streams(
     command: &Command,
     endpoint: &str,
@@ -66,6 +67,7 @@ pub(super) fn streams(
 /// Like [`run`], but the outer `Err` is a refusal before Docker was spawned,
 /// so the call had no effect; the inner result belongs to a launched call
 /// whose effect may have reached the daemon.
+#[cfg(unix)]
 pub(super) fn launched(
     command: &Command,
     endpoint: &str,
@@ -77,6 +79,7 @@ pub(super) fn launched(
     Ok(finish(child, traced, args, timeout, cancelled, None, false).map(|(stdout, _, _)| stdout))
 }
 
+#[cfg(unix)]
 pub(super) fn logged(
     command: &Command,
     endpoint: &str,
@@ -98,6 +101,7 @@ pub(super) fn logged(
 }
 
 /// Append a bounded container snapshot without replacing lifecycle output.
+#[cfg(unix)]
 pub(super) fn capture_logs(
     command: &Command,
     endpoint: &str,

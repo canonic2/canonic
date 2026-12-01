@@ -68,6 +68,30 @@ jobs:
         working-directory: packages/hub/scripts
         run: python3 -B -m unittest test_release_build
 
+  windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    name: Hub on ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    defaults:
+      run:
+        working-directory: packages/hub
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the release binary
+        run: cargo build --release --locked --bin hub --target ${{ matrix.target }}
+      - name: Lint and type-check the library and binaries
+        run: cargo clippy --locked --lib --bins --target ${{ matrix.target }}
+
   recovery-macos:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}

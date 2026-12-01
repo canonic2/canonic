@@ -671,6 +671,7 @@ fn verify_observation(intent: &Intent, receipt: &Receipt, value: &Value) -> Resu
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn inspect_runtime(intent: &Intent, receipt: &Receipt) -> Result<()> {
     storage::verify(&receipt.location)?;
     let value = observe(&intent.executable, receipt, true)?;
@@ -714,6 +715,7 @@ pub(crate) fn decorate(
 }
 
 /// Retained older Hub records may contain opaque legacy policy bytes.
+#[cfg(unix)]
 pub(crate) fn public_view(value: &mut Value) {
     match value {
         Value::Object(fields) => {

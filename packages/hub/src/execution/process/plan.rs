@@ -1,15 +1,20 @@
 //! Recipe resolution into a private executable plan without running project code.
 
-use super::model::{
-    Command, Executable, GenerationReceipt, Inputs, Plan, PortLease, Probe, Service,
-};
+use super::model::{Command, Executable, GenerationReceipt, Plan};
+#[cfg(unix)]
+use super::model::{Inputs, PortLease, Probe, Service};
+#[cfg(unix)]
 use crate::features::configuration;
+#[cfg(unix)]
 use crate::features::configuration::model::{Kind, Recipe};
+#[cfg(unix)]
 use crate::interface::hash;
 use crate::workspaces::model::{Binding, Error, Result};
 use crate::workspaces::storage;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -44,6 +49,7 @@ pub(crate) const TERMINAL: &[&str] = &[
     "CLICOLOR_FORCE",
 ];
 
+#[cfg(unix)]
 pub(crate) struct Context {
     pub(crate) root_id: String,
     pub(crate) project_id: String,
@@ -81,6 +87,7 @@ pub(crate) fn owned_paths(data: &Path) -> Result<BTreeMap<String, Binding>> {
 
 /// The project holding the generation whose plan is at `plan`:
 /// `<state>/workspaces/<id>/generations/<id>/plan.json`.
+#[cfg(unix)]
 pub(crate) fn project_of(plan: &Path) -> Result<PathBuf> {
     let root = plan
         .ancestors()
@@ -91,6 +98,7 @@ pub(crate) fn project_of(plan: &Path) -> Result<PathBuf> {
 
 /// `document` as written to disk: project paths become placeholders and
 /// folder identities are dropped, so the file holds no absolute project path.
+#[cfg(unix)]
 pub(crate) fn frozen<T: serde::Serialize + serde::de::DeserializeOwned>(
     document: &T,
     project: &Path,
@@ -119,11 +127,13 @@ fn thawed<T: serde::Serialize + serde::de::DeserializeOwned>(
 
 /// The digest a run records for `plan`: over its stored form, so it is the
 /// same wherever the project is.
+#[cfg(unix)]
 pub(crate) fn digest(plan: &Plan, project: &Path) -> Result<String> {
     Ok(hash::digest(&encode_plan(plan, project)?))
 }
 
 /// Publishes the exact stored plan admitted by the manager.
+#[cfg(unix)]
 pub(crate) fn write(path: &Path, plan: &Plan, admitted_digest: &str) -> Result<()> {
     let bytes = encode_plan(plan, &project_of(path)?)?;
     if hash::digest(&bytes) != admitted_digest {
@@ -135,11 +145,13 @@ pub(crate) fn write(path: &Path, plan: &Plan, admitted_digest: &str) -> Result<(
     storage::atomic(path, &bytes)
 }
 
+#[cfg(unix)]
 fn encode_plan(plan: &Plan, project: &Path) -> Result<Vec<u8>> {
     storage::encode(&frozen(plan, project, Some(&plan.checkout.path))?)
 }
 
 /// Writes a generation's owner receipt in its stored form.
+#[cfg(unix)]
 pub(crate) fn write_receipt(plan: &Path, receipt: &GenerationReceipt) -> Result<()> {
     let parent = plan
         .parent()
@@ -270,6 +282,7 @@ pub(crate) fn load_verified(
     Ok((plan, receipt))
 }
 
+#[cfg(unix)]
 fn environment_keys(recipe: &Recipe) -> BTreeSet<String> {
     BASELINE
         .iter()
@@ -302,6 +315,7 @@ pub(crate) fn build(
 
 /// Dependency endpoints are borrowed from exact frozen service generations;
 /// only `owned` leases enter the returned plan's cleanup authority.
+#[cfg(unix)]
 pub(crate) struct NodeBindings<'a> {
     pub(crate) hooks_approved: bool,
     pub(crate) target: &'a str,
@@ -312,6 +326,7 @@ pub(crate) struct NodeBindings<'a> {
     pub(crate) resolved_port_env: BTreeMap<String, String>,
 }
 
+#[cfg(unix)]
 pub(crate) fn build_node(
     context: Context,
     recipe: &configuration::ValidatedRecipe,
@@ -360,6 +375,7 @@ pub(crate) fn build_node(
     clippy::too_many_lines,
     reason = "Resolution freezes one or all declared nodes while preserving native launch and cleanup authority"
 )]
+#[cfg(unix)]
 fn build_selected(
     context: Context,
     recipe: &Recipe,
@@ -749,6 +765,7 @@ fn build_selected(
 }
 
 /// Generation values shared by every command environment in one plan.
+#[cfg(unix)]
 struct Bindings<'a> {
     project_id: &'a str,
     workspace: &'a str,
@@ -762,6 +779,7 @@ struct Bindings<'a> {
     resolved_port_env: Option<&'a BTreeMap<String, String>>,
 }
 
+#[cfg(unix)]
 impl Bindings<'_> {
     #[expect(
         clippy::too_many_lines,
@@ -902,11 +920,13 @@ impl Bindings<'_> {
 }
 
 /// Full inheritance is opt-in and excludes process-control keys owned by Hub.
+#[cfg(unix)]
 pub(crate) fn inheritable(key: &str) -> bool {
     !key.is_empty() && !key.contains(['=', '\0']) && !configuration::reserved_environment(key)
 }
 
 /// What a command, exec or shell command generation runs.
+#[cfg(unix)]
 pub(crate) struct CommandSpec {
     pub(crate) command: Vec<String>,
     pub(crate) cwd: String,
@@ -921,6 +941,7 @@ pub(crate) struct CommandSpec {
 }
 
 /// Freezes a declared sandbox for one command's checkout, workspace paths and HOME.
+#[cfg(unix)]
 fn confine(
     declared: Option<configuration::model::Sandbox>,
     roots: (&Path, &Path, &Path, &[PathBuf]),
@@ -950,6 +971,7 @@ fn confine(
 /// A bound command sees the runtime generation's ports, IDs and workspace paths and
 /// gets its own temporary directory. A transient command has no ports, so port
 /// tokens refuse instead of reusing an old generation's numbers.
+#[cfg(unix)]
 #[expect(
     clippy::too_many_lines,
     reason = "Command resolution validates every launch input before any process effect"

@@ -36,6 +36,7 @@ impl Upstream {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn matches_proof(self, status: &str) -> bool {
         match self {
             Self::Ipv4(_) => status == "verified",
@@ -74,6 +75,7 @@ pub(crate) struct Inventory {
     pub(crate) snapshot: Snapshot,
 }
 
+#[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {

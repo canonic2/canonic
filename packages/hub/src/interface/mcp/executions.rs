@@ -30,8 +30,10 @@ const POLL: Duration = Duration::from_millis(50);
 /// The longest wait between observations while the manager answers offline.
 const OFFLINE_POLL: Duration = Duration::from_secs(1);
 /// The default `process_run` readiness wait.
+#[cfg(unix)]
 pub(super) const DEFAULT_WAIT_MS: u64 = 120_000;
 /// The default `process_exec` command deadline.
+#[cfg(unix)]
 pub(super) const DEFAULT_EXEC_TIMEOUT_MS: u64 = 600_000;
 #[cfg(unix)]
 const DEFAULT_OUTPUT_BYTES: u64 = 16_384;

@@ -1,7 +1,10 @@
 //! Bounded lifecycle evidence; timers never write on each poll.
 
+#[cfg(unix)]
 use crate::workspaces::engine::{Engine, lock};
-use crate::workspaces::model::{Binding, Error, Result, now, valid_id};
+#[cfg(unix)]
+use crate::workspaces::model::now;
+use crate::workspaces::model::{Binding, Error, Result, valid_id};
 use crate::workspaces::storage;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +39,13 @@ struct Record {
     events: Vec<Event>,
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "only the Unix workspace manager records lifecycle events"
+    )
+)]
 pub(crate) struct Log {
     root: Binding,
     record: Record,
@@ -70,6 +80,7 @@ impl Log {
         Ok(Self { root, record })
     }
 
+    #[cfg(unix)]
     fn record(&mut self, manager: &str, event: EventKind, reason: &str) -> Result<()> {
         storage::verify(&self.root)?;
         if self.record.events.len() == 64 {
@@ -87,11 +98,13 @@ impl Log {
         )
     }
 
+    #[cfg(unix)]
     pub(crate) fn view(&self) -> serde_json::Value {
         serde_json::json!(self.record.events)
     }
 }
 
+#[cfg(unix)]
 impl Engine {
     /// Persists the runtime's lifecycle transitions since the last call. The
     /// log stays locked while events are taken, so concurrent callers persist

@@ -65,6 +65,7 @@ pub(crate) enum SandboxMode {
 }
 
 impl Recipe {
+    #[cfg(unix)]
     pub(crate) fn inherits_all(&self) -> bool {
         self.inherit_env.all()
             || self
@@ -79,6 +80,7 @@ impl Recipe {
 
     /// The sandbox for one entry: the recipe's, with the entry's paths added,
     /// or the entry's own when the recipe has none.
+    #[cfg(unix)]
     pub(crate) fn sandbox_for(&self, entry: Option<&Sandbox>) -> Option<Sandbox> {
         match (&self.sandbox, entry) {
             (None, None) => None,
@@ -124,11 +126,13 @@ impl InheritEnv {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn all(&self) -> bool {
         matches!(self, Self::Mode(InheritMode::All))
     }
 
     /// The keys a client sends, with `*` requesting full inheritance.
+    #[cfg(unix)]
     pub(crate) fn requested(&self) -> impl Iterator<Item = String> + '_ {
         self.iter()
             .cloned()
@@ -347,6 +351,7 @@ pub(crate) struct NamedCommand {
 
 impl NamedCommand {
     /// A finite node's process definition; graph edges stay with its execution.
+    #[cfg(unix)]
     pub(crate) fn node_service(&self) -> Service {
         Service {
             kind: Kind::Process,
@@ -409,6 +414,7 @@ pub(crate) enum ComposeEffect {
 }
 
 impl ComposeEffect {
+    #[cfg(unix)]
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Privileged => "privileged",
@@ -551,6 +557,7 @@ impl Ports {
         matches!(self, Self::Auto(_) | Self::WithAuto { auto: true, .. })
     }
 
+    #[cfg(unix)]
     pub(crate) fn named_mut(&mut self) -> &mut BTreeMap<String, Port> {
         if matches!(self, Self::Auto(_)) {
             *self = Self::WithAuto {

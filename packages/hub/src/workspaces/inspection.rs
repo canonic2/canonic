@@ -30,6 +30,7 @@ pub(crate) fn execution_record(execution: &crate::execution::graph::Execution) -
     value
 }
 
+#[cfg(unix)]
 pub(crate) fn execution_failure(result: &Value, root: &Path, state: &Registry) -> Option<Value> {
     let execution = &result["execution"];
     let phase = execution["phase"].as_str()?;
@@ -318,6 +319,7 @@ pub(super) fn listener_warnings(
         .collect()
 }
 
+#[cfg(unix)]
 pub(crate) fn supports(action: &Action) -> bool {
     matches!(
         action,
