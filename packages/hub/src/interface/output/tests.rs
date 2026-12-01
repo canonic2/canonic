@@ -867,6 +867,29 @@ fn creation_reports_the_root_outcome_in_every_operation_phase() {
 }
 
 #[test]
+fn creation_counts_and_lists_a_path_several_patterns_match_once() {
+    let row = |pattern: &str, path: Option<&str>, outcome: &str| json!({"pattern": pattern, "path": path, "outcome": outcome, "message": "boom"});
+    let data = json!({
+        "operation": {"phase": "succeeded"},
+        "workspace": {"address": "acme#feature", "copies": [
+            row("deps/*", Some("deps/left"), "copied"),
+            row("deps/*", Some("deps/right"), "failed"),
+            row("deps/left", Some("deps/left"), "copied"),
+            row("deps/right", Some("deps/right"), "failed"),
+            row("missing/*", None, "missing"),
+        ]}
+    });
+    let (output, _) = render(&create_command(), &data, Style::plain(false));
+    assert!(output.contains("1 of 3 paths"), "{output}");
+    assert_eq!(
+        output.matches("deps/right: failed: boom").count(),
+        1,
+        "{output}"
+    );
+    assert!(output.contains("missing/*: missing"), "{output}");
+}
+
+#[test]
 fn operations_lead_with_one_result_line() {
     let start = create_command();
     let workspace = json!({"address": "acme#feature", "runtime": running()["runtime"], "urls": running()["urls"]});
