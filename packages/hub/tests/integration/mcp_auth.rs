@@ -1640,6 +1640,95 @@ fn the_helper_refuses_a_port_another_program_holds() {
     );
 }
 
+/// A stopped manager with an `auth-handover.json` the strict reader rejects:
+/// the helper still starts the manager, whose cold start moves the record
+/// aside with its bytes intact.
+#[cfg(unix)]
+#[test]
+fn the_helper_recovers_from_unusable_handover_records() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let harness = Harness::new();
+    let user = harness.user_dir();
+    let run = user.join("run");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&run)
+        .expect("create the run directory");
+    let binding = serde_json::to_value(
+        canonic_process_kit::endpoint::Root::explicit(&user)
+            .expect("user root")
+            .identity()
+            .expect("user root identity"),
+    )
+    .expect("binding");
+    let own_home = user.canonicalize().expect("user directory");
+    let records = [
+        ("foreign", harness.dir.join("previous-home")),
+        ("invalid", own_home),
+    ];
+    let path = run.join("auth-handover.json");
+    for (kind, home) in records {
+        let record = json!({
+            "version": 1,
+            "home": home,
+            "binding": binding,
+            "phase": "failed",
+            "digest": "short",
+        });
+        let published = record.to_string().into_bytes();
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut file| file.write_all(&published))
+            .expect("write the handover record");
+        harness.headers();
+        assert!(!path.exists(), "{kind} record left in place");
+        let prefix = format!("auth-handover.{kind}-");
+        let archived = fs::read_dir(&run)
+            .expect("list the run directory")
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .unwrap_or_else(|| panic!("no preserved {kind} record"));
+        assert_eq!(fs::read(archived.path()).expect("archived"), published);
+        harness.stop_manager().expect("stop the manager");
+    }
+}
+
+/// A running manager and an `auth-handover.json` the strict reader rejects:
+/// the helper attaches normally and leaves the record for cold startup.
+#[cfg(unix)]
+#[test]
+fn the_helper_attaches_to_a_running_manager_beside_an_unusable_handover_record() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let harness = Harness::new();
+    harness.headers();
+    let user = harness.user_dir();
+    let record = json!({
+        "version": 1,
+        "home": user.canonicalize().expect("user directory"),
+        "binding": canonic_process_kit::endpoint::Root::explicit(&user)
+            .expect("user root")
+            .identity()
+            .expect("user root identity"),
+        "phase": "failed",
+        "digest": "short",
+    });
+    let published = record.to_string().into_bytes();
+    let path = user.join("run").join("auth-handover.json");
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut file| file.write_all(&published))
+        .expect("write the handover record");
+    harness.headers();
+    assert_eq!(fs::read(&path).expect("record left in place"), published);
+    harness.stop_manager().expect("stop the manager");
+}
+
 #[test]
 fn drain_stops_a_manager_with_stored_sessions() {
     let harness = Harness::new();

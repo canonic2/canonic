@@ -13,6 +13,12 @@ use std::{
 pub(super) const LIMIT: usize = 1024 * 1024;
 
 pub(super) fn read<T: DeserializeOwned>(home: &Home, path: &Path) -> Result<T> {
+    serde_json::from_slice(&read_bytes(home, path)?)
+        .map_err(|_| anyhow::anyhow!("Invalid auth control metadata schema"))
+}
+
+/// The bounded bytes of a private, user-owned regular file, before any schema.
+pub(super) fn read_bytes(home: &Home, path: &Path) -> Result<Vec<u8>> {
     home.private_dir(
         path.parent()
             .ok_or_else(|| anyhow::anyhow!("Missing private parent"))?,
@@ -46,8 +52,7 @@ pub(super) fn read<T: DeserializeOwned>(home: &Home, path: &Path) -> Result<T> {
         bytes.len() <= LIMIT,
         "Auth control metadata exceeds capacity"
     );
-    serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("Invalid auth control metadata schema"))
+    Ok(bytes)
 }
 
 pub(super) fn write<T: Serialize>(home: &Home, path: &Path, value: &T) -> Result<()> {
