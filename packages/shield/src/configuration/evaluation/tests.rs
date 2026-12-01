@@ -374,7 +374,7 @@ fn approved_roots_bind_reads_removals_exclusions_and_compiled_requests() {
 fn recursive_ls_checks_the_descendants_it_lists() {
     let dir = assert_fs::TempDir::new().unwrap();
     let project = dir.path().join("project");
-    for folder in ["src", ".ssh", "keys", "docs/.ssh"] {
+    for folder in ["src", "8", ".ssh", "keys", "docs/.ssh"] {
         std::fs::create_dir_all(project.join(folder)).unwrap();
         std::fs::write(project.join(folder).join("item"), "Acme").unwrap();
     }
@@ -406,6 +406,10 @@ fn recursive_ls_checks_the_descendants_it_lists() {
         (&["-lDR", "."], Decision::Deny),
         (&["-l", "-D", "-R", "."], Decision::Deny),
         (&["-l", "-D", "%Y", "src"], Decision::Allow),
+        // BSD lists `8`; GNU takes it as the tab size and lists cwd.
+        (&["-RT", "8"], Decision::Deny),
+        (&["-R", "-T", "8"], Decision::Deny),
+        (&["-lT", "8"], Decision::Allow),
     ];
     let mut request = Request {
         executable: "ls".into(),

@@ -9,30 +9,41 @@ const BASELINE_0_16_0: &str = "f59a663e1bd6e3670148dea221bfa5128e73bfaa1084a1af8
 const BASELINE_0_17_0: &str = "d87872dff6ceab06a2c08b947c141a028b9aa7e34fecce5a64ad30d1935aec64";
 const BASELINE_0_21_1: &str = "2eaa65c7b911fc224c548079014be51a1598a346ea3cd045c926f8cb308538d1";
 const BASELINE_0_21_2: &str = "21b7740720a64555d9b964afaf0c38faedaaac5688538b4890798b15480e593b";
-// The registry release suite verifies these candidate bytes with Shield before signing.
 const BASELINE_0_21_3: &str = "a05798fe2bba16dc505bf0dbbe01760f3d0172c411f8fc3ffe964bbf5732e841";
+// 0.21.4 is 0.21.3 plus `ls -T`/`-D`, tar archive and digest rules; its
+// reader, grep, find and `wc` rules and its catch-all are unchanged.
+const BASELINE_0_21_4: &str = "4d56d76910838487be6ef76a4ce8b16b1f8e52ee03dbd99505b2cb9cbd18c9fb";
 
 pub(super) const CONTAINER_FETCH_BASELINES: [&str; 2] = [BASELINE_0_16_0, BASELINE_0_17_0];
-pub(super) const CONTAINER_READ_BASELINES: [&str; 5] = [
+// Container reads and host reader globs. 0.21.4's wider `read-ls` grammar is
+// safe here because `location::container_read` still decides which `ls`
+// invocations count as bounded reads.
+pub(super) const CONTAINER_READ_BASELINES: [&str; 6] = [
     BASELINE_0_16_0,
     BASELINE_0_17_0,
     BASELINE_0_21_1,
     BASELINE_0_21_2,
     BASELINE_0_21_3,
+    BASELINE_0_21_4,
 ];
 
-pub(super) const CONTAINER_GREP_BASELINES: [&str; 3] =
-    [BASELINE_0_21_1, BASELINE_0_21_2, BASELINE_0_21_3];
+pub(super) const CONTAINER_GREP_BASELINES: [&str; 4] = [
+    BASELINE_0_21_1,
+    BASELINE_0_21_2,
+    BASELINE_0_21_3,
+    BASELINE_0_21_4,
+];
 
 // Baselines whose `unclassified-argv` fallback refuses commands no rule classifies.
-pub(super) const UNCLASSIFIED_DENY_BASELINES: [&str; 1] = [BASELINE_0_21_3];
+pub(super) const UNCLASSIFIED_DENY_BASELINES: [&str; 2] = [BASELINE_0_21_3, BASELINE_0_21_4];
 
-pub(super) const FIND_EXEC_BASELINES: [&str; 5] = [
+pub(super) const FIND_EXEC_BASELINES: [&str; 6] = [
     "d7c07a902abc67d5474ebcb9ffbb81ae4fede1214b9931b82b4b78f0c2c867e7", // 0.20.0
     "4d16327eef075b060f26907914c9ed670643ec250d7ebfaabcf33407ece146d0", // 0.21.0
     BASELINE_0_21_1,
     BASELINE_0_21_2,
     BASELINE_0_21_3,
+    BASELINE_0_21_4,
 ];
 
 #[cfg(test)]
