@@ -185,6 +185,12 @@ pub(crate) enum Argument {
     Port(PortReference),
 }
 
+impl Argument {
+    fn is_agent(&self) -> bool {
+        matches!(self, Self::Literal(value) if value == "{agent}")
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PortReference {
@@ -397,6 +403,24 @@ pub(crate) struct Stdio {
     pub(crate) cwd: Cwd,
     pub(crate) env: BTreeMap<String, EnvValue>,
     pub(crate) inherit_env: bool,
+}
+
+impl Stdio {
+    pub(crate) fn uses_agent(&self) -> bool {
+        self.args.iter().any(Argument::is_agent)
+    }
+
+    pub(crate) fn for_agent(&self, agent: Option<&str>) -> std::borrow::Cow<'_, Self> {
+        if let Some(agent) = agent.filter(|_| self.uses_agent()) {
+            let mut launch = self.clone();
+            for arg in launch.args.iter_mut().filter(|arg| arg.is_agent()) {
+                *arg = Argument::Literal(agent.to_owned());
+            }
+            std::borrow::Cow::Owned(launch)
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
+    }
 }
 
 /// A stdio server's working directory policy.

@@ -468,15 +468,27 @@ fn execute(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
     {
         use integrations::agent_config::catalog::{self, Probe};
         let result = match command {
-            cli::CatalogCommand::Import { server, from } => {
-                catalog::record(cli, *scope, server, from)
+            cli::CatalogCommand::Import {
+                server,
+                agent,
+                from,
+            } => catalog::record(cli, *scope, server, agent.as_deref(), from),
+            cli::CatalogCommand::Probe { server, agent } => {
+                Probe::prepare(cli, *scope, server, agent.as_deref())
+                    .and_then(|probe| probe.run_cli(cli.json))
             }
-            cli::CatalogCommand::Probe { server } => {
-                Probe::prepare(cli, *scope, server).and_then(|probe| probe.run_cli(cli.json))
-            }
-            cli::CatalogCommand::Show { server, page } => {
-                catalog::inspect(cli, *scope, server, page.cursor.as_deref(), page.limit)
-            }
+            cli::CatalogCommand::Show {
+                server,
+                agent,
+                page,
+            } => catalog::inspect(
+                cli,
+                *scope,
+                server,
+                agent.as_deref(),
+                page.cursor.as_deref(),
+                page.limit,
+            ),
         }
         .map_err(|error| workspaces::Error::new(error.code(), error.to_string()))?;
         return Ok((result, None));

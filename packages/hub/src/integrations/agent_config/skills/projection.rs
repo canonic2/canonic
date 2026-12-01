@@ -203,6 +203,7 @@ fn instance(
                 .to_string_lossy()
                 .into_owned();
             Ok(Desired {
+                catalog_agent: None,
                 hook_template: None,
                 bundle_root: Some(
                     base.strip_prefix(&root.path)

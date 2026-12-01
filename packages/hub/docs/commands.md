@@ -128,6 +128,8 @@ or endpoint. To save a complete `tools/list` capture made
 by another client, run `hub mcp catalog import NAME --from FILE`. Review any
 resulting tool grants with `hub setup --server NAME`.
 Hub's own standard MCP launch uses its bundled tool catalog.
+When a stdio launch passes `{agent}`, include `--agent NAME` with
+`show`, `probe`, or `import`. Hub keeps a separate catalog for each agent.
 
 ## Exec
 

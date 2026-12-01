@@ -185,27 +185,30 @@ fn explicit_marker(cli: &Cli) -> Result<(Root, Option<init::Plan>)> {
 /// scope cannot configure, refuses.
 fn known_agents(root: &Root, agents: &[String]) -> Result<Vec<String>> {
     for agent in agents {
-        let Some(surface) = hosts::get(agent) else {
-            return Err(Error::InvalidSelection(format!(
-                "Unknown agent {agent}; choose one of: {}",
-                hosts::SURFACES
-                    .iter()
-                    .map(|surface| surface.id)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        };
-        if let Err(reason) = surface.file(root.scope.into()) {
-            return Err(Error::InvalidSelection(format!(
-                "{agent} cannot be set up at this scope: {reason}"
-            )));
-        }
+        known_agent(root, agent)?;
     }
     Ok(hosts::SURFACES
         .iter()
         .filter(|surface| agents.iter().any(|agent| agent == surface.id))
         .map(|surface| surface.id.to_owned())
         .collect())
+}
+
+pub(super) fn known_agent(root: &Root, agent: &str) -> Result<()> {
+    let Some(surface) = hosts::get(agent) else {
+        return Err(Error::InvalidSelection(format!(
+            "Unknown agent {agent}; choose one of: {}",
+            hosts::SURFACES
+                .iter()
+                .map(|surface| surface.id)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    };
+    surface.file(root.scope.into()).map_err(|reason| {
+        Error::InvalidSelection(format!("{agent} cannot be set up at this scope: {reason}"))
+    })?;
+    Ok(())
 }
 
 /// PATH hints that can select a host automatically, and why others cannot.
@@ -368,9 +371,15 @@ fn refusal(
         servers: servers.to_vec(),
     };
     let stand_in = "00000000-0000-4000-8000-000000000000";
-    let outcome =
-        publication::projection::project(effective, &selection, Some(stand_in), homes, None)
-            .and_then(|_| super::skills::project(effective, &selection, homes));
+    let outcome = publication::projection::project(
+        effective,
+        &selection,
+        Some(stand_in),
+        homes,
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .and_then(|_| super::skills::project(effective, &selection, homes));
     match outcome {
         Ok(_) => Ok(None),
         Err(Error::CapabilityUnavailable(reason)) => Ok(Some(

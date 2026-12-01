@@ -96,8 +96,13 @@ impl CatalogProbe {
         let id = arguments["server"]
             .as_str()
             .ok_or_else(|| envelopes::failure(2, "invocation", "Specify an MCP server ID"))?;
-        let probe = agent_config::catalog::Probe::prepare(cli, scope(arguments), id)
-            .map_err(|error| envelopes::failure(2, error.code(), &error.to_string()))?;
+        let probe = agent_config::catalog::Probe::prepare(
+            cli,
+            scope(arguments),
+            id,
+            arguments["agent"].as_str(),
+        )
+        .map_err(|error| envelopes::failure(2, error.code(), &error.to_string()))?;
         let terminal_command = probe.recovery_command();
         Ok(Self {
             probe,
@@ -149,6 +154,7 @@ pub(super) fn catalog_show(cli: &Cli, arguments: &Value) -> Value {
             cli,
             scope(arguments),
             server,
+            arguments["agent"].as_str(),
             arguments["cursor"].as_str(),
             arguments["limit"].as_u64(),
         )),

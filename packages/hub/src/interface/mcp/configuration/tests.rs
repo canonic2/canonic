@@ -1439,6 +1439,7 @@ fn catalog_inspection_pages_the_same_evidence_and_rejects_stale_cursors() {
         &p.cli,
         crate::integrations::agent_setup::Scope::Project,
         "acme",
+        None,
         Some(cursor),
         Some(1),
     )
@@ -1599,7 +1600,136 @@ read line
         panic!("a per-agent launch cannot stand for every agent");
     };
     assert!(
-        refused.to_string().contains("catalog import catalog-demo"),
+        refused.to_string().contains("--agent <name> (MCP: agent)"),
+        "{refused}"
+    );
+}
+
+#[cfg(unix)]
+fn write_agent_catalog_fixture(p: &Project) -> std::path::PathBuf {
+    let fixture = p.cli.root.join("catalog-server.sh");
+    fs::write(
+        &fixture,
+        r#"case "$1" in
+  claude) schema='{"type":"object","properties":{"query":{"type":"string"}}}';;
+  codex) schema='{"type":"object","properties":{"query":{"type":"number"}}}';;
+  *) exit 7;;
+esac
+read line
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}'
+read line
+read line
+printf '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search","inputSchema":%s},{"name":"%s_only","inputSchema":{"type":"object"}}]}}\n' "$schema" "$1"
+read line
+"#,
+    )
+    .unwrap();
+    let definition = p.cli.root.join(".hub/mcp/agent-tools.yml");
+    let source = format!(
+        "schema_version: 1\nagents: [claude, codex]\nconnection: {{transport: stdio, command: /bin/sh, args: ['{}', '{{agent}}']}}\npermissions: {{agents: [claude, codex], tools: {{search: allow}}}}\n",
+        fixture.display()
+    );
+    fs::write(definition, source).unwrap();
+    fixture
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_stdio_catalog_probe_keeps_each_agents_evidence_and_review() {
+    let p = Project::new();
+    let fixture = write_agent_catalog_fixture(&p);
+    let args = |agent| json!({"server":"agent-tools","agent":agent,"limit":1});
+    for (agent, diagnostic) in [
+        ("unknown", "Unknown agent unknown"),
+        ("gemini", "outside this server's configured agent targets"),
+    ] {
+        let Err(refused) = CatalogProbe::prepare(&p.cli, &args(agent)) else {
+            panic!("{agent} must be refused before confirmation");
+        };
+        assert!(refused.to_string().contains(diagnostic), "{refused}");
+    }
+    let claude = args("claude");
+    let codex = args("codex");
+    let probe = || CatalogProbe::prepare(&p.cli, &claude).unwrap();
+    let launch = format!("/bin/sh {} claude", fixture.display());
+    assert!(probe().probe.message().contains(&launch));
+    let unavailable = probe().decide(Decision::Unavailable);
+    assert!(unavailable.to_string().contains("--agent claude"));
+    assert_eq!(probe().decide(Decision::Declined)["ok"], false);
+    assert_eq!(catalog_show(&p.cli, &claude)["data"]["evidence"], "missing");
+
+    let record = |args| {
+        let result = CatalogProbe::prepare(&p.cli, args)
+            .unwrap()
+            .decide(Decision::Accepted);
+        assert_eq!(result["data"]["agent"], args["agent"], "{result}");
+        assert_eq!(result["data"]["tools"], 2, "{result}");
+    };
+    record(&claude);
+    let first = catalog_show(&p.cli, &claude);
+    assert_eq!(first["data"]["items"], json!(["claude_only"]));
+    let plan = p.plan(&["claude", "codex"]);
+    let review = plan.review();
+    assert_eq!(review["deferred_allowances"][0]["agents"], json!(["codex"]));
+    assert_eq!(
+        review["deferred_allowances"][0]["next"]["arguments"]["agent"],
+        "codex"
+    );
+    assert!(plan.requires_confirmation());
+    plan.apply(&p.environment).unwrap();
+    assert!(
+        p.read(".claude/settings.local.json")
+            .contains("mcp__agent-tools__search")
+    );
+    assert!(!p.read(".codex/config.toml").contains("\"approve\""));
+    assert!(p.read(".codex/config.toml").contains("codex"));
+
+    record(&codex);
+    let cursor = &first["data"]["next_cursor"];
+    assert!(cursor.is_string(), "{first}");
+    let crossed = catalog_show(
+        &p.cli,
+        &json!({"server":"agent-tools","agent":"codex","cursor":cursor}),
+    );
+    assert_eq!(crossed["ok"], false, "{crossed}");
+    let plan = p.plan(&["claude", "codex"]);
+    let notices = plan.review()["permission_notices"].to_string();
+    assert!(
+        notices.contains("agent-tools on codex: tool decisions use the updated MCP catalog"),
+        "{notices}"
+    );
+    assert!(
+        !notices.contains("agent-tools on claude: tool decisions use the updated MCP catalog"),
+        "{notices}"
+    );
+    assert!(plan.requires_confirmation());
+    plan.apply(&p.environment).unwrap();
+    assert!(p.read(".codex/config.toml").contains("\"approve\""));
+
+    let codex_before = catalog_show(&p.cli, &codex);
+    assert_eq!(codex_before["data"]["items"], json!(["codex_only"]));
+    record(&claude);
+    assert_eq!(catalog_show(&p.cli, &codex), codex_before);
+    let plan = p.plan(&["claude", "codex"]);
+    assert!(!plan.requires_confirmation());
+    assert!(!plan.changes());
+
+    let root = p.root();
+    let catalog = |agent| {
+        root.path
+            .join(root.state())
+            .join("tool-catalogs")
+            .join(format!("agent-tools.{agent}.json"))
+    };
+    fs::copy(catalog("claude"), catalog("codex")).unwrap();
+    assert_eq!(catalog_show(&p.cli, &codex)["data"]["evidence"], "stale");
+    let Step::Done(refused) = p.step(&json!({"servers":["agent-tools"],"dry_run":true})) else {
+        panic!("mismatched evidence must refuse before confirmation");
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("probe agent-tools --agent codex"),
         "{refused}"
     );
 }

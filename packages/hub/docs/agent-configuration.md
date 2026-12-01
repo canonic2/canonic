@@ -295,7 +295,15 @@ to publish the allowances.
   for launches that use Hub ports. Discovery shares a 60-second deadline across
   reads and writes. Hub then closes input and stops the Unix process group or
   Windows job. If discovery fails and the server exits on its own, Hub reports
-  its unsuccessful exit status. Hub cannot probe a launch that passes `{agent}`.
+  its unsuccessful exit status.
+- If a stdio launch passes `{agent}` as an argument, use
+  `hub mcp catalog probe acme-search --agent claude` or pass `agent: "claude"`
+  to `mcp_catalog_probe`. Choose a supported agent within the server's
+  configured targets. The review identifies that agent and shows the expanded
+  arguments for shared launches. Each agent has its own evidence, so run
+  discovery for each agent you want to review in setup.
+  Claude Code and Copilot CLI share a project MCP file. Give them distinct
+  target aliases when publishing different launches from the same template.
 - For an anonymous Streamable HTTP server, Hub supports HTTPS and literal
   loopback HTTP endpoints without custom headers.
 - For a project workspace route without custom headers, Hub uses the configured
@@ -306,13 +314,15 @@ to publish the allowances.
   shared catalog under `.hub/mcp/`.
 
 Discovery follows every tool page and records the catalog after receiving the
-whole list. Until a catalog is recorded, setup publishes Ask for the tools you
-allowed. It names each such server in a notice such as
+whole list. Setup defers new allowances to Ask for agents whose launch has
+no recorded catalog. It names each such server in a notice such as
 `acme-search: Allow not published; claude, codex still ask before each of its tools …`.
 Use `hub setup --dry-run --details --json` to inspect `deferred_allowances`
 and the catalog recovery command for each entry. Compact JSON shows counts
 and notices. Each project recovery command selects the reviewed project and
-agent configuration marker.
+agent configuration marker. For an agent-specific launch, the command also
+selects the agent. A previously reviewed launch with missing or stale
+evidence needs a fresh capture.
 
 For other connections, import a complete `tools/list` capture before reviewing
 permission changes:
@@ -330,8 +340,15 @@ The file is a JSON array of response pages. Each page has `tools`, an optional
 ```
 
 The import reports the server, scope and number of recorded tools. Hub records
-names and fingerprints privately. New third-party allowances use
-Ask until evidence is available. Hub's standard launch uses its bundled catalog.
+names and fingerprints privately. For a stdio launch that passes `{agent}`,
+import with `--agent` set to the agent used to obtain the capture. Hub retains
+older unscoped catalog files. Those files lack the identity of the agent that
+produced the capture. On upgrade, setup refuses to publish when a previously
+reviewed allowance lacks its agent-specific capture. Existing native settings stay in
+effect until publication succeeds. Run the agent-specific probe commands in the
+error, or import a fresh capture for each named agent, then run setup again.
+New third-party allowances use Ask until evidence is available. Hub's standard
+launch uses its bundled catalog.
 Changes to a reviewed tool's advertised metadata require another
 review. Setup uses the local record and never contacts the server. Granting or
 relaxing access needs terminal or MCP confirmation. Use `--yes` for routine setup
@@ -344,6 +361,8 @@ returns the terminal command for reviewing and applying the same changes.
 
 `hub mcp catalog show acme-search` and `mcp_catalog_show` inspect the recorded names
 without contacting the server. Use the returned cursor to read more names.
+For a launch that passes `{agent}`, supply `--agent` or the MCP `agent` argument
+to inspect that agent's record.
 
 For HTTP connections Hub forwards, including Hub-owned OAuth and workspace
 HTTP routes, a tool list that differs from the accepted approvals or a server

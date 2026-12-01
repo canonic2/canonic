@@ -859,14 +859,25 @@ pub enum CatalogCommand {
     /// Inspect recorded tool names without connecting to the server.
     Show {
         server: String,
+        /// Agent ID for a stdio launch that passes {agent}.
+        #[arg(long, value_name = "NAME")]
+        agent: Option<String>,
         #[command(flatten)]
         page: crate::features::pagination::Arguments,
     },
     /// Start a configured stdio server, or contact an anonymous HTTP one, and record its tool catalog after confirmation.
-    Probe { server: String },
+    Probe {
+        server: String,
+        /// Agent ID to substitute for {agent} in the stdio launch.
+        #[arg(long, value_name = "NAME")]
+        agent: Option<String>,
+    },
     /// Record a complete tool catalog captured by another client.
     Import {
         server: String,
+        /// Agent ID used to obtain this stdio capture.
+        #[arg(long, value_name = "NAME")]
+        agent: Option<String>,
         /// JSON file containing every tools/list page in order.
         #[arg(long, value_name = "FILE")]
         from: PathBuf,

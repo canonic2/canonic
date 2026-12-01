@@ -179,6 +179,30 @@ impl Project {
         .unwrap();
     }
 
+    fn record_search_catalog_for(&self, server: &str, agent: &str) {
+        use crate::{integrations::agent_setup::Scope as CatalogScope, interface::cli::Cli};
+        use clap::Parser;
+
+        let root = self.root();
+        let cli = Cli::try_parse_from([
+            "hub",
+            "--project",
+            root.path.to_str().unwrap(),
+            "mcp",
+            "catalog",
+            "show",
+            server,
+        ])
+        .unwrap();
+        let capture = root.path.join("tools.json");
+        fs::write(
+            &capture,
+            r#"[{"tools":[{"name":"search","inputSchema":{"type":"object"}}]}]"#,
+        )
+        .unwrap();
+        catalog::record(&cli, CatalogScope::Project, server, Some(agent), &capture).unwrap();
+    }
+
     fn read(&self, path: &str) -> String {
         fs::read_to_string(self.temp.path().join(path)).unwrap_or_default()
     }
@@ -443,6 +467,97 @@ fn claude_connection_approval_follows_shared_registration_withdrawal() {
             .is_none()
     );
     assert_eq!(project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS], json!([]));
+}
+
+#[test]
+fn shared_registration_cannot_move_a_claude_allow_to_another_agent_launch() {
+    let source = ".hub/mcp/acme.yml";
+    let definition = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {agents: [claude], tools: {search: allow}}\n";
+    let project =
+        Project::new(&[CONFIG, (source, definition)]).choosing(&["claude", "copilot-cli"]);
+    project.record_search_catalog_for("acme", "claude");
+    let selection = |agent: &str| Selection {
+        agents: vec![agent.into()],
+        servers: vec!["acme".into()],
+    };
+    project
+        .plan(&selection("claude"), false)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    let registration = project.json(".mcp.json");
+    let settings = project.json(CLAUDE_LOCAL);
+    assert_eq!(
+        registration["mcpServers"]["acme"]["args"],
+        json!(["claude"])
+    );
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!(["mcp__acme__search"])
+    );
+
+    let error = project
+        .plan(&selection("copilot-cli"), false)
+        .err()
+        .expect("the shared alias has a Claude allowance for a different launch");
+    assert!(error.to_string().contains("distinct alias"), "{error}");
+    assert_eq!(project.json(".mcp.json"), registration);
+    assert_eq!(project.json(CLAUDE_LOCAL), settings);
+
+    project.edit(
+        source,
+        &format!("{definition}targets: {{copilot-cli: {{alias: acme-copilot}}}}\n"),
+    );
+    project.sync().unwrap();
+    let registrations = project.json(".mcp.json");
+    assert_eq!(
+        registrations["mcpServers"]["acme"]["args"],
+        json!(["claude"])
+    );
+    assert_eq!(
+        registrations["mcpServers"]["acme-copilot"]["args"],
+        json!(["copilot-cli"])
+    );
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["permissions"]["allow"],
+        json!(["mcp__acme__search"])
+    );
+}
+
+#[test]
+fn shared_registration_refuses_explicit_ask_on_copilot_before_catalog_review() {
+    let definition = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {tools: {search: ask}}\n";
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", definition)])
+        .choosing(&["claude", "copilot-cli"]);
+    project.record_search_catalog_for("acme", "claude");
+    let selection = |agent: &str| Selection {
+        agents: vec![agent.into()],
+        servers: vec!["acme".into()],
+    };
+    project
+        .plan(&selection("claude"), false)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    let registration = claude_approvals::registration(&receipts, "acme").unwrap();
+    assert!(registration.tool_review.is_some());
+    assert_eq!(registration.surfaces, ["claude", "copilot-cli"]);
+    let native = project.read(".mcp.json");
+    let settings = project.read(CLAUDE_LOCAL);
+    let error = project
+        .plan(&selection("copilot-cli"), false)
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "capability_unavailable", "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot make an exact tool ask for approval"),
+        "{error}"
+    );
+    assert_eq!(project.read(".mcp.json"), native);
+    assert_eq!(project.read(CLAUDE_LOCAL), settings);
 }
 
 #[test]
@@ -2205,7 +2320,7 @@ fn deferred_catalog_recovery_selects_the_reviewed_source_for_probe_and_import() 
         ("alternate config/mcp/probe.yml", source),
         (
             "alternate config/mcp/import.yml",
-            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {default: allow}\n",
+            "schema_version: 1\nconnection: {transport: http, url: 'https://example.com/mcp', headers: {X-Acme: fixture}}\npermissions: {default: allow}\n",
         ),
     ]);
     let root = Root {
@@ -2245,6 +2360,111 @@ fn deferred_catalog_recovery_selects_the_reviewed_source_for_probe_and_import() 
             json!({"server":server,"project":root.path,"agent_config":marker})
         );
     }
+}
+
+#[test]
+fn legacy_unscoped_evidence_does_not_authorize_a_templated_launch() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {default: allow}\n",
+        ),
+    ]);
+    // Reproduce the old import format for the same template.
+    project.record_catalog("acme", &["search"]);
+    let review = project.sync().unwrap();
+    let deferred = review["deferred_allowances"].as_array().unwrap();
+    assert_eq!(deferred.len(), 2, "{review}");
+    for (entry, agent) in deferred.iter().zip(["claude", "codex"]) {
+        assert_eq!(entry["agents"], json!([agent]));
+        assert_eq!(entry["next"]["arguments"]["agent"], agent);
+        assert!(
+            entry["next"]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("probe acme --agent {agent}"))
+        );
+    }
+    assert!(
+        !project
+            .read(".claude/settings.local.json")
+            .contains("mcp__acme")
+    );
+    assert!(!project.read(".codex/config.toml").contains("\"approve\""));
+}
+
+#[test]
+fn reviewed_legacy_catalog_recovery_names_each_missing_agent_capture() {
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp, args: ['{agent}']}\npermissions: {tools: {search: allow}}\n",
+        ),
+    ]);
+    let root = project.root();
+    let agents = ["claude", "codex"];
+    project.record_catalog("acme", &["search"]);
+    for agent in agents {
+        project.record_search_catalog_for("acme", agent);
+    }
+    project.sync().unwrap();
+    // Recreate the pre-upgrade state: the same native grants and tool-review
+    // receipts, but only the unscoped catalog that used to support both.
+    for agent in agents {
+        fs::remove_file(
+            root.path
+                .join(catalog::path_for(&root, "acme", Some(agent))),
+        )
+        .unwrap();
+    }
+    let (receipts_before, receipts) = state::receipts(&root).unwrap();
+    let reviewed = receipts
+        .entries
+        .values()
+        .filter(|receipt| receipt.tool_review.is_some());
+    assert_eq!(reviewed.count(), 2);
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["permissions"]["allow"],
+        json!(["mcp__acme__search"])
+    );
+    let codex = project.read(".codex/config.toml");
+    assert!(codex.contains("\"approve\""));
+    let claude = project.read(CLAUDE_LOCAL);
+    let legacy_path = catalog::path(&root, "acme");
+    let legacy = fs::read(root.path.join(&legacy_path)).unwrap();
+    let server = &resolve::resolve(Snapshot::capture(&root).unwrap())
+        .unwrap()
+        .servers["acme"];
+    let error = project.sync().unwrap_err();
+    assert_eq!(error.code(), "candidate_stale");
+    let message = error.to_string();
+    assert!(
+        message.contains("unscoped") && message.contains("ineligible"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&*legacy_path.to_string_lossy()),
+        "{message}"
+    );
+    for agent in agents {
+        assert!(
+            message.contains(&catalog::recovery(&root, server, Some(agent))),
+            "{message}"
+        );
+    }
+    assert_eq!(state::receipts(&root).unwrap().0, receipts_before);
+    assert_eq!(project.read(CLAUDE_LOCAL), claude);
+    assert_eq!(project.read(".codex/config.toml"), codex);
+
+    project.record_search_catalog_for("acme", "claude");
+    let error = project.sync().unwrap_err().to_string();
+    assert!(error.contains("probe acme --agent codex"), "{error}");
+    assert!(!error.contains("probe acme --agent claude"), "{error}");
+    project.record_search_catalog_for("acme", "codex");
+    project.sync().unwrap();
+    assert_eq!(fs::read(root.path.join(legacy_path)).unwrap(), legacy);
 }
 
 #[test]
