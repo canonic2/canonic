@@ -97,17 +97,23 @@ impl Receipts {
     }
 
     /// The publisher must derive the same entries in the destination. Journal
-    /// IDs and revisions of the host adapter catalog are bookkeeping.
+    /// IDs and revisions of the host adapter catalog are bookkeeping, as is
+    /// the checkout's own generation of a workspace catalog grant.
     pub(super) fn matches_checkout(&self, checkout: &Self) -> bool {
         self.agents == checkout.agents
             && self.entries.len() == checkout.entries.len()
             && self.entries.iter().all(|(key, received)| {
-                checkout.entries.get(key).is_some_and(|entry| {
-                    let mut entry = entry.clone();
-                    entry.operation.clone_from(&received.operation);
-                    entry.catalog.clone_from(&received.catalog);
-                    &entry == received
-                })
+                let Some(mut entry) = checkout.entries.get(key).cloned() else {
+                    return false;
+                };
+                if let Some(grant) = &received.managed_grant
+                    && super::managed::set_generation(&mut entry, &grant.generation).is_none()
+                {
+                    return false;
+                }
+                entry.operation.clone_from(&received.operation);
+                entry.catalog.clone_from(&received.catalog);
+                &entry == received
             })
     }
 }

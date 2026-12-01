@@ -1259,6 +1259,233 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     assert!(client.close().success());
 }
 
+/// A workspace-routed `catalog: true` server whose `tools` Allow decisions
+/// apply to Codex.
+fn managed_grant_definition(tools: &str) -> String {
+    format!(
+        "schema_version: 1\nagents: [claude, codex]\nconnection:\n  transport: http\n  url: {{owner: hub, route: db, path: /mcp, catalog: true}}\npermissions:\n  agents: [codex]\n  default: ask\n  tools: {{{tools}}}\n"
+    )
+}
+
+/// Writes the routed service, the server definition, its shared catalog and a
+/// tool capture for `hub mcp catalog import`; returns the capture's path.
+fn write_managed_grant_project(project: &Path) -> PathBuf {
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    fs::write(
+        project.join("hub.yml"),
+        "version: 2\nservices:\n  db:\n    kind: process\n    command: [/bin/sleep, '300']\n    ports: {DB_PORT: {protocol: tcp}}\n    ready: {http: {url: 'http://127.0.0.1:${hub.ports.DB_PORT}/'}}\n    route: {port: DB_PORT}\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".hub/mcp/acme-db.yml"),
+        managed_grant_definition("list_tables: allow"),
+    )
+    .unwrap();
+    let tool = |name: &str| json!({"name": name, "inputSchema": {"type": "object"}});
+    let describe_table = tool("describe_table");
+    let list_tables = tool("list_tables");
+    let tools = json!({"describe_table": describe_table, "list_tables": list_tables});
+    fs::write(
+        project.join(".hub/mcp/acme-db.catalog.json"),
+        format!(
+            "{}\n",
+            json!({"version": 1, "server": "acme-db", "route": {"owner": "hub", "route": "db", "path": "/mcp", "catalog": true}, "tools": tools})
+        ),
+    )
+    .unwrap();
+    let capture = project.with_file_name("acme-db-tools.json");
+    fs::write(
+        &capture,
+        json!([{"tools": [describe_table, list_tables], "nextCursor": null}]).to_string(),
+    )
+    .unwrap();
+    capture
+}
+
+/// Commits the reviewed grant on route `db-v2` instead of `db`, under the same
+/// server ID, with its shared catalog and service moved along.
+fn move_managed_grant_route(project: &Path) {
+    let reroute = |relative: &str, from: &str, to: &str| {
+        let path = project.join(relative);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{relative}: {text}");
+        fs::write(&path, text.replace(from, to)).unwrap();
+    };
+    fs::write(
+        project.join(".hub/mcp/acme-db.yml"),
+        managed_grant_definition("list_tables: allow"),
+    )
+    .unwrap();
+    reroute(".hub/mcp/acme-db.yml", "route: db,", "route: db-v2,");
+    reroute(
+        ".hub/mcp/acme-db.catalog.json",
+        "\"route\":\"db\"",
+        "\"route\":\"db-v2\"",
+    );
+    reroute("hub.yml", "  db:\n", "  db-v2:\n");
+    git(project, &["add", "hub.yml", ".hub/mcp"]);
+    git(project, &["commit", "-m", "Move the database route"]);
+}
+
+/// Entry IDs and their managed grants from a checkout's publication receipts.
+fn managed_grants(root: &Path) -> impl Iterator<Item = (String, Value)> {
+    let mut receipts: Value = serde_json::from_slice(
+        &fs::read(root.join(".hub/local/agent-config/receipts.json")).unwrap(),
+    )
+    .unwrap();
+    std::mem::take(receipts["entries"].as_object_mut().unwrap())
+        .into_iter()
+        .filter_map(|(entry, mut receipt)| {
+            let grant = receipt.as_object_mut()?.remove("managed_grant")?;
+            Some((entry, grant))
+        })
+}
+
+/// Records catalog drift for the project's managed grant, as the relay does:
+/// an owner-only marker named for the entry and generation. Returns its path.
+#[cfg(unix)]
+fn pause_managed_grant(project: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use std::{fmt::Write as _, os::unix::fs::PermissionsExt};
+    let hex = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |mut text, byte| {
+                write!(text, "{byte:02x}").unwrap();
+                text
+            })
+    };
+    let (entry, grant) = managed_grants(project).next().unwrap();
+    let generation = grant["generation"].as_str().unwrap();
+    let folder = project.join(".hub/local/agent-config/catalog-drift");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = folder.join(hex(format!("{entry}\0{generation}").as_bytes()));
+    fs::write(&marker, hex(b"drifted catalog")).unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    marker
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
+    let mut manager = Manager::new();
+    let home = manager.project.with_file_name("home");
+    fs::create_dir(&home).unwrap();
+    manager.stop();
+    manager.home = Some(home.clone());
+    manager.start();
+    let project = &manager.project;
+    let capture = write_managed_grant_project(project);
+    initialize(&manager);
+    let imported = command(&manager.root)
+        .env("HOME", &home)
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("CODEX_HOME", home.join(".codex"))
+        .arg("--project")
+        .arg(project)
+        .args(["mcp", "catalog", "import", "acme-db", "--from"])
+        .arg(&capture)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&imported.stdout),
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    serde_json::from_slice::<Value>(&imported.stdout).unwrap();
+    // Tool approvals need the developer's terminal confirmation.
+    let (status, output) = crate::setup::confirm_path_in_terminal_with(
+        project,
+        &home,
+        "\\x1b[B\\r",
+        &["setup", "--agent", "codex", "--agent", "claude"],
+        "Set up these agents?",
+        |command| {
+            command.envs(scope_env(&manager.root));
+        },
+    );
+    assert_eq!(status, 0, "{output}");
+    let only_grant = |root: &Path| {
+        let mut grants = managed_grants(root);
+        let (_, grant) = grants.next().expect("expected one managed grant");
+        assert!(grants.next().is_none(), "expected only one managed grant");
+        grant
+    };
+    let mut approved = only_grant(project);
+    let codex = |root: &Path| fs::read_to_string(root.join(".codex/config.toml")).unwrap();
+
+    // The project's review covers the identical grant in a new checkout.
+    let created = invoke(&manager, &args(&manager, "granted", &fresh_id()));
+    let checkout = project.with_file_name("granted");
+    assert_eq!(
+        created["data"]["workspace"]["agent_setup"]["status"], "configured",
+        "{created}"
+    );
+    // The checkout holds the same approvals under its own generation, which
+    // keeps its clients from falling back to the project's receipts.
+    let mut granted = only_grant(&checkout);
+    let take_generation =
+        |grant: &mut Value| grant.as_object_mut().unwrap().remove("generation").unwrap();
+    assert_ne!(
+        take_generation(&mut granted),
+        take_generation(&mut approved)
+    );
+    assert_eq!(granted, approved);
+    assert!(codex(&checkout).contains("[mcp_servers.acme-db]"));
+
+    // Approvals the project paused after catalog drift stay paused: a new
+    // checkout waits for the project's review instead of resuming them.
+    let marker = pause_managed_grant(project);
+    let paused = invoke(&manager, &args(&manager, "paused", &fresh_id()));
+    assert_eq!(
+        paused["data"]["workspace"]["agent_setup"]["status"], "project_review_required",
+        "{paused}"
+    );
+    assert!(
+        !project
+            .with_file_name("paused")
+            .join(".codex/config.toml")
+            .exists()
+    );
+    fs::remove_file(&marker).unwrap();
+
+    // A grant the project did not review still needs the checkout's own review.
+    fs::write(
+        project.join(".hub/mcp/acme-db.yml"),
+        managed_grant_definition("list_tables: allow, describe_table: allow"),
+    )
+    .unwrap();
+    git(project, &["add", ".hub/mcp/acme-db.yml"]);
+    git(project, &["commit", "-m", "Allow another tool"]);
+    let widened = invoke(&manager, &args(&manager, "widened", &fresh_id()));
+    let checkout = project.with_file_name("widened");
+    assert_eq!(
+        widened["data"]["workspace"]["agent_setup"]["status"], "checkout_review_required",
+        "{widened}"
+    );
+    assert!(!checkout.join(".codex/config.toml").exists());
+
+    // A branch that moves the server to another route under the same ID needs
+    // its own review: the project's evidence for the old route is not seeded.
+    move_managed_grant_route(project);
+    let moved = invoke(&manager, &args(&manager, "moved", &fresh_id()));
+    let checkout = project.with_file_name("moved");
+    assert_eq!(
+        moved["data"]["workspace"]["agent_setup"]["status"], "checkout_review_required",
+        "{moved}"
+    );
+    assert!(
+        !checkout
+            .join(".hub/local/agent-config/tool-catalogs/acme-db.json")
+            .exists()
+    );
+    assert!(!checkout.join(".codex/config.toml").exists());
+}
+
 #[test]
 fn checkout_deletion_confirmed_from_inside_waits_for_the_session_and_keeps_later_work() {
     let mut manager = Manager::new();

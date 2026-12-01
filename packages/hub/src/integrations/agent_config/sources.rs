@@ -209,10 +209,11 @@ impl Snapshot {
 }
 
 /// Copies the project's private configuration layer (`local/config.yml` and
-/// `local/mcp/*.yml` of its selected source tree) into the same source tree of
-/// a workspace checkout Hub just created, so it resolves the same
-/// configuration. A file the checkout already has, such as one committed to
-/// it, is kept; publication state is never copied. Returns the copied paths.
+/// `local/mcp/*.yml` of its selected source tree) and its recorded MCP tool
+/// catalogs into a workspace checkout Hub just created, so it resolves the
+/// same configuration and permission evidence. A file the checkout already
+/// has, such as one committed to it, is kept; publication receipts and
+/// journals are never copied. Returns the copied paths.
 pub(crate) fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathBuf>> {
     let checkout = destination.path.as_path();
     let from = |relative: &Path| {
@@ -245,6 +246,7 @@ pub(crate) fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathB
             })?;
         copied.push(relative);
     }
+    copied.extend(super::catalog::seed(project, destination));
     Ok(copied)
 }
 
@@ -397,6 +399,7 @@ mod tests {
             "schema_version: 1\n# project\n",
         );
         private_file(&project, ".hub/local/mcp/docs.yml", "schema_version: 1\n");
+        private_file(&project, ".hub/local/agent-config/receipts.json", "{}");
         private_file(
             &checkout,
             ".hub/local/mcp/acme.yml",
@@ -409,8 +412,14 @@ mod tests {
             copied,
             [
                 PathBuf::from(".hub/local/config.yml"),
-                PathBuf::from(".hub/local/mcp/docs.yml")
+                PathBuf::from(".hub/local/mcp/docs.yml"),
             ]
+        );
+        // Publication receipts stay where they are.
+        assert!(
+            !checkout
+                .join(".hub/local/agent-config/receipts.json")
+                .exists()
         );
         let text = |relative: &str| {
             String::from_utf8(read(&checkout, Path::new(relative)).unwrap().unwrap().bytes).unwrap()
@@ -537,6 +546,102 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    /// Project definitions for `ids`, and the checkout's view of them:
+    /// `moved` keeps its ID with another connection, `retired` is gone.
+    fn catalog_projects(temp: &Path) -> (Root, Root) {
+        use crate::integrations::agent_config::{catalog, resolve, resolve::tests::write};
+        let stdio = |command: &str| {
+            format!("schema_version: 1\nconnection: {{transport: stdio, command: {command}}}\n")
+        };
+        let (project, checkout) = (temp.join("acme"), temp.join("acme-a"));
+        let shared = |root: &Path, moved: &str, retired: bool| {
+            let mut files = vec![
+                (
+                    ".hub/config.yml".to_owned(),
+                    "schema_version: 1\n".to_owned(),
+                ),
+                (".hub/mcp/acme.yml".to_owned(), stdio("acme-mcp")),
+                (".hub/mcp/docs.yml".to_owned(), stdio("docs-mcp")),
+                (".hub/mcp/moved.yml".to_owned(), stdio(moved)),
+            ];
+            if retired {
+                files.push((".hub/mcp/retired.yml".to_owned(), stdio("retired-mcp")));
+            }
+            let files: Vec<_> = files
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            write(root, &files);
+        };
+        shared(&project, "moved-mcp", true);
+        shared(&checkout, "moved-v2-mcp", false);
+        let root = |path: &Path| Root::new(path.canonicalize().unwrap(), layout::Scope::Project);
+        let (project, checkout) = (root(&project), root(&checkout));
+        let tools = br#"[{"tools":[{"name":"read","inputSchema":{"type":"object"}}]}]"#;
+        let servers = resolve::resolve(Snapshot::capture(&project).unwrap())
+            .unwrap()
+            .servers;
+        for id in ["acme", "docs", "moved", "retired"] {
+            catalog::save(&project, &servers[id], tools).unwrap();
+        }
+        (project, checkout)
+    }
+
+    #[test]
+    fn seeding_copies_catalogs_recorded_for_the_checkout_s_own_connections() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, checkout) = catalog_projects(temp.path());
+        let catalog = |id: &str| format!(".hub/local/agent-config/tool-catalogs/{id}.json");
+        private_file(&checkout.path, &catalog("acme"), "{\"checkout\":true}");
+        private_file(&project.path, ".hub/local/agent-config/receipts.json", "{}");
+
+        // `acme` is the checkout's own; `moved` was recorded for another
+        // connection; `retired` is not a server of the checkout.
+        assert_eq!(
+            seed_local(&project, &checkout).unwrap(),
+            [PathBuf::from(catalog("docs"))]
+        );
+        let text = |relative: &str| {
+            String::from_utf8(
+                read(&checkout.path, Path::new(relative))
+                    .unwrap()
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap()
+        };
+        assert_eq!(text(&catalog("acme")), "{\"checkout\":true}");
+        for absent in [catalog("moved"), catalog("retired")] {
+            assert!(!checkout.path.join(absent).exists());
+        }
+        assert!(
+            !checkout
+                .path
+                .join(".hub/local/agent-config/receipts.json")
+                .exists()
+        );
+        assert_eq!(seed_local(&project, &checkout).unwrap(), [] as [PathBuf; 0]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn seeding_skips_catalogs_it_cannot_read_or_write_safely() {
+        let temp = tempfile::tempdir().unwrap();
+        let (project, checkout) = catalog_projects(temp.path());
+        let folder = ".hub/local/agent-config/tool-catalogs";
+        // A FIFO in place of a server's evidence must not block creation.
+        let fifo = project.path.join(folder).join("docs.json");
+        std::fs::remove_file(&fifo).unwrap();
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        // A linked destination folder is refused, and creation goes on.
+        mcp_project::prepare_local(&checkout.path).unwrap();
+        std::fs::create_dir_all(checkout.path.join(".hub/local/agent-config")).unwrap();
+        std::os::unix::fs::symlink(temp.path(), checkout.path.join(folder)).unwrap();
+
+        assert_eq!(seed_local(&project, &checkout).unwrap(), [] as [PathBuf; 0]);
+        assert!(!temp.path().join("acme.json").exists());
     }
 
     fn fs_folders(folders: &[&Path]) {
