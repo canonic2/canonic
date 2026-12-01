@@ -1301,6 +1301,8 @@ fn prepare(
         hooks_changed = true;
         requires_confirmation = true;
     }
+    let approved_workspace_digest = receipts.approved_workspace_digest()?;
+    let workspace_approved_before = approved_workspace_digest.is_some();
     // The choice is recorded with the receipts, so it changes exactly when a
     // publication is applied.
     if remove {
@@ -1308,6 +1310,11 @@ fn prepare(
         receipts_after.workspace_approval = None;
     } else {
         receipts_after.agents.clone_from(&effective.snapshot.agents);
+        if let Some(digest) = approved_workspace_digest {
+            // Keep a legacy approval tied to the content it approved, even
+            // after this publication changes its receipts.
+            receipts_after.workspace_approval = Some(digest);
+        }
     }
     if rows.is_empty() && receipts_after.agents == receipts.agents {
         return Err(Error::SelectionEmpty(if remove {
@@ -1507,7 +1514,7 @@ fn prepare(
             hooks: hooks_changed,
             approvals: approvals_changed,
         },
-        workspace_approved_before: receipts.approves_workspaces()?,
+        workspace_approved_before,
         receipts_after,
         receipts_changed,
         documents,

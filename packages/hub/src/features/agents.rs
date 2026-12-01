@@ -122,7 +122,7 @@ pub(crate) fn require_published(
     let mut error = Error::new(
         "workspace_not_ready",
         format!(
-            "{}: {kind} would start without Hub's tools and hooks. Run setup in this checkout, then retry{}.",
+            "{}. {kind} would start without Hub's tools and hooks. Run setup in this checkout, then retry{}.",
             reason
                 .message()
                 .unwrap_or("Finish agent setup for this checkout"),

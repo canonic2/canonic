@@ -57,6 +57,16 @@ impl Route {
         .then_some(route)
     }
 
+    /// The encoded route with its folder and generation cleared, which is
+    /// what stays the same when another folder publishes the same grant.
+    /// `None` unless `encoded` is a valid route for `generation`.
+    pub(crate) fn detached(encoded: &str, generation: &str) -> Option<String> {
+        let mut route = Self::decode(encoded).filter(|route| route.generation == generation)?;
+        route.root = PathBuf::new();
+        route.generation = String::new();
+        crate::integrations::workspace_mcp::pack(&route).ok()
+    }
+
     fn root(&self) -> Root {
         Root::new(self.root.clone(), self.scope)
     }

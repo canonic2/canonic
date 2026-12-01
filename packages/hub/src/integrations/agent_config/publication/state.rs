@@ -75,47 +75,80 @@ pub(crate) struct Receipts {
     /// The agents this checkout is set up for, chosen by the last `hub setup`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) agents: Vec<String>,
-    /// The exact project setup the operator approved for future checkouts.
+    /// The digest of the project setup the operator approved for future
+    /// checkouts; see [`Receipts::workspace_digest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workspace_approval: Option<String>,
     /// Keyed by the physical entry ID.
     pub(crate) entries: BTreeMap<String, Receipt>,
 }
 
+impl Receipt {
+    /// The entry as a review approves it. Journal IDs and revisions of the
+    /// host adapter catalog are bookkeeping, as are a managed grant's
+    /// generation and the locator of the receipts holding it, which each
+    /// folder derives for itself. The flag is false when a managed grant's
+    /// entry cannot carry another folder's generation; it keeps both.
+    fn reviewed(&self) -> (Self, bool) {
+        let mut entry = self.clone();
+        entry.operation.clear();
+        entry.catalog.clear();
+        let portable =
+            entry.managed_grant.is_none() || super::managed::detach(&mut entry).is_some();
+        (entry, portable)
+    }
+}
+
 impl Receipts {
+    /// The digest a project-root review records to approve future managed
+    /// checkouts: the agent choice and each entry's reviewed content.
     pub(super) fn workspace_digest(&self) -> Result<String> {
-        let bytes = serde_json::to_vec(&(&self.agents, &self.entries))
-            .map_err(|error| other(error.into()))?;
-        Ok(crate::interface::hash::digest(&bytes))
+        let entries: BTreeMap<&String, Receipt> = self
+            .entries
+            .iter()
+            .map(|(key, receipt)| (key, receipt.reviewed().0))
+            .collect();
+        digest(&(&self.agents, &entries))
+    }
+
+    /// Through Hub 0.68.0 the approval was the digest of the complete
+    /// receipts; it stays valid while they are unchanged, and the next
+    /// publication records the current form of the content it approved
+    /// (`prepare` in publication.rs).
+    fn legacy_workspace_digest(&self) -> Result<String> {
+        digest(&(&self.agents, &self.entries))
     }
 
     pub(super) fn approves_workspaces(&self) -> Result<bool> {
-        let Some(approved) = &self.workspace_approval else {
-            return Ok(false);
-        };
-        Ok(*approved == self.workspace_digest()?)
+        Ok(self.approved_workspace_digest()?.is_some())
     }
 
-    /// The publisher must derive the same entries in the destination. Journal
-    /// IDs and revisions of the host adapter catalog are bookkeeping, as is
-    /// the checkout's own generation of a workspace catalog grant.
+    /// Returns the digest of the reviewed content if the stored approval is valid.
+    pub(super) fn approved_workspace_digest(&self) -> Result<Option<String>> {
+        let Some(approved) = &self.workspace_approval else {
+            return Ok(None);
+        };
+        let digest = self.workspace_digest()?;
+        Ok((*approved == digest || *approved == self.legacy_workspace_digest()?).then_some(digest))
+    }
+
+    /// The publisher must derive the same reviewed entries in the destination.
     pub(super) fn matches_checkout(&self, checkout: &Self) -> bool {
         self.agents == checkout.agents
             && self.entries.len() == checkout.entries.len()
-            && self.entries.iter().all(|(key, received)| {
-                let Some(mut entry) = checkout.entries.get(key).cloned() else {
-                    return false;
-                };
-                if let Some(grant) = &received.managed_grant
-                    && super::managed::set_generation(&mut entry, &grant.generation).is_none()
-                {
-                    return false;
-                }
-                entry.operation.clone_from(&received.operation);
-                entry.catalog.clone_from(&received.catalog);
-                &entry == received
+            && self.entries.iter().all(|(key, approved)| {
+                checkout.entries.get(key).is_some_and(|entry| {
+                    let (approved, portable) = approved.reviewed();
+                    let (entry, published) = entry.reviewed();
+                    portable && published && entry == approved
+                })
             })
     }
+}
+
+fn digest(value: &impl Serialize) -> Result<String> {
+    let bytes = serde_json::to_vec(value).map_err(|error| other(error.into()))?;
+    Ok(crate::interface::hash::digest(&bytes))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -529,4 +562,55 @@ fn completed(root: &Root) -> Result<Vec<PathBuf>> {
     }
     paths.sort();
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Receipts;
+
+    fn receipts(operation: &str, command: &str) -> Receipts {
+        serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "next_sequence": 1,
+            "agents": ["codex"],
+            "entries": {"entry": {
+                "destination": ".codex/config.toml",
+                "format": "toml",
+                "key": ["mcp_servers", "acme"],
+                "alias": "acme",
+                "server": "acme",
+                "surfaces": ["codex"],
+                "value": {"command": command},
+                "identity": "",
+                "catalog": "1",
+                "operation": operation,
+            }},
+        }))
+        .unwrap()
+    }
+
+    /// An approval Hub 0.68 recorded over the complete receipts stays valid
+    /// while they are unchanged; the current form survives new bookkeeping
+    /// and neither survives a reviewed change.
+    #[test]
+    fn approvals_bind_reviewed_content_and_accept_the_legacy_form() {
+        let mut legacy = receipts("a", "acme");
+        legacy.workspace_approval = Some(legacy.legacy_workspace_digest().unwrap());
+        assert!(legacy.approves_workspaces().unwrap());
+
+        let mut rewritten = receipts("b", "acme");
+        rewritten
+            .workspace_approval
+            .clone_from(&legacy.workspace_approval);
+        assert!(!rewritten.approves_workspaces().unwrap());
+
+        rewritten.workspace_approval = Some(legacy.workspace_digest().unwrap());
+        assert!(rewritten.approves_workspaces().unwrap());
+
+        let mut changed = receipts("b", "other");
+        changed
+            .workspace_approval
+            .clone_from(&rewritten.workspace_approval);
+        assert!(!changed.approves_workspaces().unwrap());
+    }
 }

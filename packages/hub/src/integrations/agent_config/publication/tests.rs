@@ -4083,3 +4083,172 @@ fn agent_readiness_follows_the_current_checkout_publication() {
     );
     assert_eq!(readiness(&project.root().path, bare.path(), "codex"), None);
 }
+
+/// `hub setup` at the project root, with Hub's built-in server as setup adds
+/// it; `approve` also approves future managed checkouts, as a full setup does.
+fn setup_root(project: &Project, approve: bool) {
+    let mut snapshot = Snapshot::capture(&project.root()).unwrap().with_hub();
+    snapshot.agents.clone_from(&project.agents);
+    let effective = resolve::resolve(snapshot).unwrap();
+    let mut plan = plan(
+        &effective,
+        &Selection::default(),
+        false,
+        &project.environment(),
+    )
+    .unwrap();
+    if approve {
+        plan.approve_workspaces().unwrap();
+    }
+    plan.apply(&project.environment()).unwrap();
+}
+
+/// Publication at the creation of `checkout`, after creation seeded it.
+fn create_checkout(project: &Project, checkout: &Project) -> Option<checkout::Outcome> {
+    let (project, checkout_root) = (project.root().path, checkout.root().path);
+    crate::integrations::agent_config::sources::seed_checkout(&project, &checkout_root).unwrap();
+    checkout::configure_with(&project, &checkout_root, || Ok(checkout.environment()))
+}
+
+const GUARD: (&str, &str) = (
+    ".hub/mcp/acme.yml",
+    "schema_version: 1\nconnection: {transport: stdio, command: acme-guard}\n",
+);
+const NOTES: (&str, &str) = (
+    ".hub/mcp/acme-notes.yml",
+    "schema_version: 1\nconnection: {transport: stdio, command: acme-notes}\n",
+);
+
+/// A publication outside the root review that leaves the reviewed content as
+/// it was keeps the approval; a material change still needs the root review.
+#[test]
+fn bookkeeping_only_republication_keeps_the_workspace_approval() {
+    use checkout::Outcome;
+    let project = Project::new(&[CONFIG, GUARD, NOTES]);
+    setup_root(&project, true);
+    assert_eq!(
+        create_checkout(&project, &Project::new(&[CONFIG, GUARD, NOTES])),
+        Some(Outcome::Configured)
+    );
+
+    // Withdrawing a server and publishing it again rewrites its receipt under
+    // a new operation; nothing a person reviews changed.
+    project.edit(
+        NOTES.0,
+        "schema_version: 1\nenabled: false\nconnection: {transport: stdio, command: acme-notes}\n",
+    );
+    setup_root(&project, false);
+    project.edit(NOTES.0, NOTES.1);
+    setup_root(&project, false);
+    assert_eq!(
+        create_checkout(&project, &Project::new(&[CONFIG, GUARD, NOTES])),
+        Some(Outcome::Configured)
+    );
+
+    let changed = (
+        GUARD.0,
+        "schema_version: 1\nconnection: {transport: stdio, command: other-guard}\n",
+    );
+    project.edit(changed.0, changed.1);
+    setup_root(&project, false);
+    assert_eq!(
+        create_checkout(&project, &Project::new(&[CONFIG, changed, NOTES])),
+        Some(Outcome::ProjectReviewRequired)
+    );
+}
+
+/// Records the project's approval as Hub 0.68.0 did: the digest of the
+/// complete receipts, bookkeeping included.
+fn with_legacy_approval(project: &Project) {
+    const PATH: &str = ".hub/local/agent-config/receipts.json";
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    let complete = serde_json::to_vec(&(&receipts.agents, &receipts.entries)).unwrap();
+    let mut stored = project.json(PATH);
+    stored["workspace_approval"] = json!(crate::interface::hash::digest(&complete));
+    project.edit(PATH, &stored.to_string());
+}
+
+/// An approval in the earlier form keeps working, and the next root
+/// publication converts it to the content it approved, so withdrawing a
+/// server and publishing it again unchanged keeps new checkouts set up.
+#[test]
+fn a_legacy_workspace_approval_converts_on_the_next_publication() {
+    use checkout::Outcome;
+    let files = [CONFIG, GUARD, NOTES];
+    let project = Project::new(&files);
+    setup_root(&project, true);
+    with_legacy_approval(&project);
+    assert_eq!(
+        create_checkout(&project, &Project::new(&files)),
+        Some(Outcome::Configured)
+    );
+
+    project.edit(
+        NOTES.0,
+        "schema_version: 1\nenabled: false\nconnection: {transport: stdio, command: acme-notes}\n",
+    );
+    setup_root(&project, false);
+    assert_eq!(
+        create_checkout(&project, &Project::new(&[CONFIG, GUARD])),
+        Some(Outcome::ProjectReviewRequired)
+    );
+    project.edit(NOTES.0, NOTES.1);
+    setup_root(&project, false);
+    assert_eq!(
+        create_checkout(&project, &Project::new(&files)),
+        Some(Outcome::Configured)
+    );
+
+    // A changed connection still needs the root review.
+    let changed = (
+        GUARD.0,
+        "schema_version: 1\nconnection: {transport: stdio, command: other-guard}\n",
+    );
+    project.edit(changed.0, changed.1);
+    setup_root(&project, false);
+    assert_eq!(
+        create_checkout(&project, &Project::new(&[CONFIG, changed, NOTES])),
+        Some(Outcome::ProjectReviewRequired)
+    );
+}
+
+/// A Hub-held login with an approved tool routes through a grant locator
+/// naming the checkout's own receipts; the project's review covers it.
+#[test]
+fn a_checkout_publishes_the_projects_reviewed_hub_login_grant() {
+    use checkout::Outcome;
+    let files = [
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow}\n",
+        ),
+    ];
+    let project = Project::new(&files).choosing(&["codex"]);
+    project.record_catalog("acme", &["echo"]);
+    setup_root(&project, true);
+    let checkout = Project::new(&files);
+    checkout.link_to(&project);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(Outcome::Configured)
+    );
+    assert!(
+        checkout
+            .read(".codex/config.toml")
+            .contains("[mcp_servers.acme]")
+    );
+
+    // A checkout whose own definition decides its tools differently needs
+    // its own review.
+    let other = (
+        files[1].0,
+        "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: ask}\n",
+    );
+    let checkout = Project::new(&[CONFIG, other]);
+    checkout.link_to(&project);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(Outcome::CheckoutReviewRequired)
+    );
+}
