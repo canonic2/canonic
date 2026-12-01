@@ -30,9 +30,49 @@ fn onboarding_change(onboarding: &Value) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn compact(review: &Value) -> Value {
+/// Append Claude Code connection-approval changes and report any native writes.
+fn claude_connection_approval_changes(review: &Value, changes: &mut Vec<String>) -> bool {
+    let (mut added, mut withdrawn, mut adopted, mut forgotten) = (0, 0, 0, 0);
+    for entry in review["entries"].as_array().into_iter().flatten() {
+        if entry["connection_approval"] != true {
+            continue;
+        }
+        match entry["action"].as_str() {
+            Some("add") => added += 1,
+            Some("remove") => withdrawn += 1,
+            Some("adopt") => adopted += 1,
+            Some("forget") => forgotten += 1,
+            _ => {}
+        }
+    }
+    if added > 0 {
+        let servers = if added == 1 { "server" } else { "servers" };
+        changes.push(format!(
+            "Approve {added} published MCP {servers} for Claude Code"
+        ));
+    }
+    for (count, verb) in [
+        (withdrawn, "Withdraw"),
+        (adopted, "Take ownership of"),
+        (forgotten, "Forget"),
+    ] {
+        if count > 0 {
+            let approvals = if count == 1 { "approval" } else { "approvals" };
+            changes.push(format!(
+                "{verb} {count} MCP connection {approvals} for Claude Code"
+            ));
+        }
+    }
+    added > 0 || withdrawn > 0
+}
+
+fn integration_changes(review: &Value) -> BTreeMap<&str, BTreeSet<&str>> {
     let mut integrations: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for entry in review["entries"].as_array().into_iter().flatten() {
+        // A connection approval can change while the integration remains published.
+        if entry["connection_approval"] == true {
+            continue;
+        }
         let verb = match entry["action"].as_str() {
             Some("unchanged" | "exact_match_unowned") => continue,
             Some("remove") => "Remove",
@@ -43,9 +83,18 @@ pub(crate) fn compact(review: &Value) -> Value {
             integrations.entry(verb).or_default().insert(server);
         }
     }
+    integrations
+}
+
+pub(crate) fn compact(review: &Value) -> Value {
+    let integrations = integration_changes(review);
     let mut changes = Vec::new();
+    let diagnostics = &review["unfinished_publication"]["diagnostics"];
     if review.get("entries").is_none() {
         match review["unfinished_publication"]["action"].as_str() {
+            Some("discard") if diagnostics.is_array() => {
+                changes.push("Keep current settings and retire the unfinished publication".into());
+            }
             Some("discard") => changes.push(
                 "Keep independently edited entries and retire the unfinished publication"
                     .to_owned(),
@@ -88,6 +137,7 @@ pub(crate) fn compact(review: &Value) -> Value {
     if review["hooks_changed"] == true || review["approvals_changed"] == true {
         changes.push("Update integration hooks or host approval settings".into());
     }
+    let approval_writes = claude_connection_approval_changes(review, &mut changes);
     let permission_notices_total = review["permission_notices"].as_array().map_or(0, Vec::len);
     let listed_servers: BTreeSet<_> = review["entries"]
         .as_array()
@@ -117,7 +167,7 @@ pub(crate) fn compact(review: &Value) -> Value {
                 .is_some_and(|(_, message)| message.starts_with(DEFERRED_NOTICE_PREFIX))
         })
         .count();
-    json!({"root":review["root"], "scope":review["scope"], "agents":review["agents"],
+    let mut compact = json!({"root":review["root"], "scope":review["scope"], "agents":review["agents"],
         "changed":review["changed"] != false, "applied":review["applied"] == true, "changes":changes,
         "onboarding":review["onboarding"], "agents_skipped":review["agents_skipped"],
         "selected_servers":review["selected_servers"], "selected_agents":review["selected_agents"],
@@ -127,20 +177,35 @@ pub(crate) fn compact(review: &Value) -> Value {
         // Entries and their next actions stay in the detailed review.
         "deferred_allowances_total":review["deferred_allowances_total"],
         "deferred_allowances_shown":deferred_shown,
-        "reload_required":review["applied"] == true && !integrations.is_empty(),
-        "inspection":INSPECTION})
+        "reload_required":review["applied"] == true && (!integrations.is_empty() || approval_writes),
+        "inspection":INSPECTION});
+    if diagnostics.is_array() {
+        compact["recovery_diagnostics"] = diagnostics.clone();
+    }
+    compact
+}
+
+fn discard_review(review: &Value) -> String {
+    let pending = &review["unfinished_publication"];
+    let inspection = review["inspection"].as_str().unwrap_or(INSPECTION);
+    if pending["diagnostics"].is_array() {
+        let diagnostics = strings(&pending["diagnostics"])
+            .collect::<Vec<_>>()
+            .join("\n");
+        return format!(
+            "An earlier setup was interrupted.\n{diagnostics}\nKeep current settings and retire the unfinished changes.\nDetails: {inspection}"
+        );
+    }
+    let edited = pending["changed"].as_array().map_or(0, Vec::len);
+    let label = if edited == 1 { "entry" } else { "entries" };
+    format!(
+        "An earlier setup was interrupted.\nKeep {edited} edited {label} and retire the unfinished changes.\nDetails: {inspection}"
+    )
 }
 
 pub(crate) fn human(review: &Value) -> String {
     if review["unfinished_publication"]["action"] == "discard" {
-        let edited = review["unfinished_publication"]["changed"]
-            .as_array()
-            .map_or(0, Vec::len);
-        let label = if edited == 1 { "entry" } else { "entries" };
-        let inspection = review["inspection"].as_str().unwrap_or(INSPECTION);
-        return format!(
-            "An earlier setup was interrupted.\nKeep {edited} edited {label} and retire the unfinished changes.\nDetails: {inspection}"
-        );
+        return discard_review(review);
     }
     let value = if review.get("changes").is_some() {
         review.clone()
@@ -174,6 +239,7 @@ pub(crate) fn human(review: &Value) -> String {
         }
     } else {
         lines.extend(strings(&value["changes"]).map(|change| format!("  {change}")));
+        lines.extend(strings(&value["recovery_diagnostics"]).map(str::to_owned));
         if value["changes"].as_array().is_some_and(Vec::is_empty) {
             lines.push("Already configured.".into());
         }
@@ -230,6 +296,46 @@ pub(crate) fn human(review: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_connection_approval_writes_are_reported_separately_from_integrations() {
+        for (action, writes, message) in [
+            (
+                "remove",
+                true,
+                "Withdraw 1 MCP connection approval for Claude Code",
+            ),
+            (
+                "add",
+                true,
+                "Approve 1 published MCP server for Claude Code",
+            ),
+            (
+                "adopt",
+                false,
+                "Take ownership of 1 MCP connection approval for Claude Code",
+            ),
+            (
+                "forget",
+                false,
+                "Forget 1 MCP connection approval for Claude Code",
+            ),
+        ] {
+            let mut review = json!({
+                "agents": ["claude"],
+                "entries": [
+                    {"server": "acme", "action": "unchanged"},
+                    {"server": "acme", "action": action, "connection_approval": true},
+                ],
+            });
+            let changes = compact(&review);
+            assert_eq!(changes["changes"], json!([message]));
+            assert_eq!(changes["reload_required"], false);
+
+            review["applied"] = json!(true);
+            assert_eq!(compact(&review)["reload_required"], writes);
+        }
+    }
 
     #[test]
     fn a_different_notice_for_the_same_server_does_not_count_as_a_shown_deferral() {

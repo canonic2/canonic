@@ -96,7 +96,9 @@ fn source_edit_recovers_after_the_definition_write() {
     let accepted = state::load(&project.root(), &id).unwrap();
     assert_eq!(accepted.state, OperationState::Accepted);
     assert_eq!(accepted.source_edit.as_ref().unwrap().before, direct);
-    let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+    let pending = unfinished::assess(&project.root(), Some(&environment))
+        .unwrap()
+        .unwrap();
     assert_eq!(pending.review()["action"], "finish");
     assert!(!pending.review().to_string().contains("mcp.example.com"));
     assert_eq!(pending.finish(&environment).unwrap()["state"], "complete");
@@ -222,6 +224,329 @@ fn actions(review: &Value) -> Vec<(String, String)> {
 }
 
 const CONFIG: (&str, &str) = (".hub/config.yml", "schema_version: 1\n");
+
+const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
+const APPROVED_CONNECTIONS: &str = projection::CLAUDE_CONNECTION_APPROVALS;
+const STDIO_SERVER: &str = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\n";
+
+#[test]
+fn claude_connection_approvals_review_the_published_aliases_and_preserve_manual_entries() {
+    let project = Project::new(&[
+        (
+            CONFIG.0,
+            "schema_version: 1\npermissions: {authority: shield}\n",
+        ),
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\ntargets: {claude: {alias: acme-native}}\n",
+        ),
+        (".hub/mcp/rejected.yml", STDIO_SERVER),
+        (".hub/mcp/manual.yml", STDIO_SERVER),
+        (".hub/mcp/second.yml", STDIO_SERVER),
+        (".mcp.json", r#"{"mcpServers":{"unrelated":{"command":"existing"}}}"#),
+        (
+            CLAUDE_LOCAL,
+            r#"{"enabledMcpjsonServers":["manual","unrelated"],"disabledMcpjsonServers":["rejected"],"permissions":{"ask":["Read"]}}"#,
+        ),
+    ])
+    .choosing(&["claude"]);
+    let before = project.read(CLAUDE_LOCAL);
+    let candidate = project.plan(&Selection::default(), false).unwrap();
+    assert!(candidate.requires_confirmation());
+    let review = candidate.review();
+    assert_eq!(review["approvals_changed"], false);
+    let human = crate::integrations::agent_config::summary::human(&review);
+    assert!(human.contains("Approve 2 published MCP servers for Claude Code"));
+    assert_eq!(project.read(CLAUDE_LOCAL), before);
+    candidate.apply(&project.environment()).unwrap();
+
+    let settings = project.json(CLAUDE_LOCAL);
+    assert_eq!(
+        settings,
+        json!({
+            "enabledMcpjsonServers": ["manual", "unrelated", "acme-native", "second"],
+            "disabledMcpjsonServers": ["rejected"],
+            "permissions": {"ask": ["Read"]}
+        })
+    );
+    let native = project.json(".mcp.json");
+    assert_eq!(native["mcpServers"]["acme-native"]["command"], "acme-mcp");
+    assert_eq!(native["mcpServers"]["rejected"]["command"], "acme-mcp");
+    assert!(native["mcpServers"].get("acme").is_none());
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    assert!(!repeat.requires_confirmation());
+    assert!(!repeat.changes());
+    let review = repeat.review();
+    assert!(
+        review["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["connection_approval"] != true || entry["action"] != "add"),
+        "{review}"
+    );
+
+    let effective = resolve::resolve(Snapshot::capture(&project.root()).unwrap()).unwrap();
+    removal(&effective, &project.environment())
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["manual", "unrelated"])
+    );
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["disabledMcpjsonServers"],
+        json!(["rejected"])
+    );
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"],
+        json!({"unrelated":{"command":"existing"}})
+    );
+}
+
+#[test]
+fn claude_connection_approvals_follow_server_and_agent_selection() {
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme.yml", STDIO_SERVER),
+        (".hub/mcp/second.yml", STDIO_SERVER),
+        (
+            ".hub/mcp/codex-only.yml",
+            "schema_version: 1\nagents: [codex]\nconnection: {transport: stdio, command: other-mcp}\n",
+        ),
+    ]);
+    let selection = |host: &str| Selection {
+        agents: vec![host.into()],
+        servers: vec!["acme".into()],
+    };
+    project
+        .plan(&selection("codex"), false)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert!(!project.temp.path().join(CLAUDE_LOCAL).exists());
+    let scoped = project.plan(&selection("claude"), false).unwrap();
+    assert!(scoped.requires_confirmation());
+    let review = crate::integrations::agent_config::summary::compact(&scoped.review());
+    assert!(
+        review["changes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Approve 1 published MCP server for Claude Code")),
+        "{review}"
+    );
+    scoped.apply(&project.environment()).unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme"])
+    );
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme", "second"])
+    );
+
+    fs::remove_file(project.temp.path().join(".hub/mcp/acme.yml")).unwrap();
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["second"])
+    );
+    let project = project.choosing(&["codex"]);
+    project.sync().unwrap();
+    assert_eq!(project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS], json!([]));
+}
+
+#[test]
+fn missing_owned_claude_connection_approval_offers_adoption_and_explicit_rejection() {
+    let definition = format!("{STDIO_SERVER}targets: {{claude: {{alias: acme-native}}}}\n");
+    let missing = r#"{"enabledMcpjsonServers":["manual"]}"#;
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/mcp/acme.yml", &definition),
+        (CLAUDE_LOCAL, missing),
+    ])
+    .choosing(&["claude"]);
+    project.sync().unwrap();
+    let registration = project.read(".mcp.json");
+    let root = project.root();
+    let receipts = state::receipts(&root).unwrap().0;
+    project.edit(CLAUDE_LOCAL, missing);
+
+    let error = project.sync().unwrap_err();
+    assert_eq!(error.code(), "ownership_conflict");
+    let message = error.to_string();
+    assert!(message.contains("--adopt"), "{message}");
+    assert!(
+        message.contains("add `acme-native` to `disabledMcpjsonServers`"),
+        "{message}"
+    );
+    assert_eq!(project.read(CLAUDE_LOCAL), missing);
+    assert_eq!(project.read(".mcp.json"), registration);
+    assert_eq!(state::receipts(&root).unwrap().0, receipts);
+
+    let adopt = project.plan(&Selection::default(), true).unwrap();
+    assert!(adopt.requires_confirmation());
+    adopt.apply(&project.environment()).unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["manual", "acme-native"])
+    );
+
+    let rejected =
+        r#"{"enabledMcpjsonServers":["manual"],"disabledMcpjsonServers":["acme-native"]}"#;
+    project.edit(CLAUDE_LOCAL, rejected);
+    project.sync().unwrap();
+    assert_eq!(project.read(CLAUDE_LOCAL), rejected);
+    assert_eq!(project.read(".mcp.json"), registration);
+    assert!(
+        !state::receipts(&root)
+            .unwrap()
+            .1
+            .entries
+            .values()
+            .any(|receipt| receipt.key == [APPROVED_CONNECTIONS])
+    );
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+}
+
+#[test]
+fn claude_connection_approval_follows_shared_registration_withdrawal() {
+    let source = ".hub/mcp/acme.yml";
+    let project =
+        Project::new(&[CONFIG, (source, STDIO_SERVER)]).choosing(&["claude", "copilot-cli"]);
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme"])
+    );
+
+    project.edit(source, &format!("{STDIO_SERVER}enabled: false\n"));
+    let selection = Selection {
+        agents: vec!["copilot-cli".into()],
+        servers: vec!["acme".into()],
+    };
+    project
+        .plan(&selection, false)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert!(
+        project.json(".mcp.json")["mcpServers"]
+            .get("acme")
+            .is_none()
+    );
+    assert_eq!(project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS], json!([]));
+}
+
+#[test]
+fn claude_connection_approval_is_withdrawn_when_connection_update_renames_registration() {
+    let source = ".hub/mcp/acme.yml";
+    let definition =
+        "schema_version: 1\nconnection: {transport: http, url: 'https://mcp.example.com/mcp'}\n";
+    let project = Project::new(&[CONFIG, (source, definition)]).choosing(&["claude"]);
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme"])
+    );
+
+    project.edit(
+        source,
+        &format!("{definition}targets: {{claude: {{alias: acme-renamed}}}}\n"),
+    );
+    let effective = resolve::resolve(Snapshot::capture(&project.root()).unwrap()).unwrap();
+    let selection = Selection {
+        agents: vec!["claude".into()],
+        servers: vec!["acme".into()],
+    };
+    plan_connection_update(&effective, &selection, &project.environment())
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    let registrations = &project.json(".mcp.json")["mcpServers"];
+    assert!(registrations.get("acme").is_none());
+    assert_eq!(
+        registrations["acme-renamed"]["url"],
+        "https://mcp.example.com/mcp"
+    );
+    assert_eq!(project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS], json!([]));
+}
+
+#[test]
+fn claude_connection_approvals_revalidate_rejections_and_withdraw_owned_approvals() {
+    let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]);
+    let candidate = project.plan(&Selection::default(), false).unwrap();
+    project.edit(CLAUDE_LOCAL, r#"{"disabledMcpjsonServers":["acme"]}"#);
+    assert_eq!(
+        candidate.apply(&project.environment()).unwrap_err().code(),
+        "candidate_stale"
+    );
+    assert!(!project.temp.path().join(".mcp.json").exists());
+    project.sync().unwrap();
+    assert!(
+        project
+            .json(CLAUDE_LOCAL)
+            .get(APPROVED_CONNECTIONS)
+            .is_none()
+    );
+
+    project.edit(CLAUDE_LOCAL, "{}");
+    project.sync().unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme"])
+    );
+    project.edit(
+        ".claude/settings.json",
+        r#"{"disabledMcpjsonServers":["acme"]}"#,
+    );
+    project.sync().unwrap();
+    assert_eq!(project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS], json!([]));
+    assert_eq!(
+        project.json(".claude/settings.json")["disabledMcpjsonServers"],
+        json!(["acme"])
+    );
+    assert!(
+        !project
+            .plan(&Selection::default(), false)
+            .unwrap()
+            .changes()
+    );
+}
+
+#[test]
+fn connection_updates_leave_claude_connection_approvals_to_setup() {
+    let project =
+        Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["claude"]);
+    let update = || {
+        let mut snapshot = Snapshot::capture(&project.root()).unwrap();
+        snapshot.agents.clone_from(&project.agents);
+        let effective = resolve::resolve(snapshot).unwrap();
+        plan_connection_update(&effective, &Selection::default(), &project.environment())
+            .unwrap()
+            .apply(&project.environment())
+            .unwrap();
+    };
+    update();
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme"]["command"],
+        "acme-mcp"
+    );
+    assert!(!project.temp.path().join(CLAUDE_LOCAL).exists());
+    project.sync().unwrap();
+    update();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme"])
+    );
+}
 
 #[test]
 fn shield_authority_review_reports_unverified_enforcement_without_falling_back() {
@@ -451,6 +776,7 @@ fn portable_publication_is_identical_in_independent_project_locations() {
 #[test]
 fn inherited_hook_repair_keeps_two_current_callbacks_and_is_unchanged_on_repeat() {
     let p = inherited_hooks_project(&json!({"type":"command","command":"lint"}));
+    p.edit(".hub/mcp/acme.yml", STDIO_SERVER);
     let mut snapshot = Snapshot::capture(&p.root()).unwrap();
     snapshot.agents.clone_from(&p.agents);
     let effective = resolve::resolve(snapshot).unwrap();
@@ -458,10 +784,22 @@ fn inherited_hook_repair_keeps_two_current_callbacks_and_is_unchanged_on_repeat(
         .into_iter()
         .map(|file| (file, p.json(file)["hooks"]["PreToolUse"].clone()))
         .collect();
-    plan_repair_hooks(&effective, &Selection::default(), false, &p.environment())
-        .unwrap()
-        .apply(&p.environment())
-        .unwrap();
+    let repair =
+        plan_repair_hooks(&effective, &Selection::default(), false, &p.environment()).unwrap();
+    assert!(repair.requires_confirmation());
+    let review = crate::integrations::agent_config::summary::compact(&repair.review());
+    assert!(
+        review["changes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Approve 1 published MCP server for Claude Code")),
+        "{review}"
+    );
+    repair.apply(&p.environment()).unwrap();
+    assert_eq!(
+        p.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme-guard", "acme"])
+    );
     for (file, original) in before {
         let groups = p.json(file)["hooks"]["PreToolUse"].clone();
         assert_eq!(groups[0], original[0]);
@@ -1751,6 +2089,7 @@ fn removal_withdraws_every_owned_entry_and_forgets_the_choice() {
                 ".codex/config.toml:acme-docs".to_owned()
             ),
             ("remove".to_owned(), ".mcp.json:acme-docs".to_owned()),
+            ("remove".to_owned(), format!("{CLAUDE_LOCAL}:acme-docs")),
         ]
     );
     plan.apply(&project.environment()).unwrap();
@@ -2083,7 +2422,7 @@ fn tool_approvals_reach_each_agent_and_are_withdrawn_with_their_decision() {
         assert!(error.to_string().contains("on claude"), "{error}");
     }
 
-    // Under Shield authority Hub writes no approvals.
+    // Under Shield authority Hub writes no tool approvals.
     let delegated = Project::new(&[
         (
             ".hub/config.yml",
@@ -2093,12 +2432,9 @@ fn tool_approvals_reach_each_agent_and_are_withdrawn_with_their_decision() {
     ]);
     delegated.sync().unwrap();
     assert!(!delegated.read(".codex/config.toml").contains("approval"));
-    assert!(
-        !delegated
-            .temp
-            .path()
-            .join(".claude/settings.local.json")
-            .exists()
+    assert_eq!(
+        delegated.json(CLAUDE_LOCAL),
+        json!({"enabledMcpjsonServers": ["acme-search"]})
     );
 }
 
@@ -2421,7 +2757,7 @@ fn default_allow_approves_the_whole_server_on_each_agent() {
         Some("prompt")
     );
 
-    // Under Shield authority Hub writes no approvals, so the review claims none.
+    // Under Shield authority the review claims no tool approvals.
     let delegated = Project::new(&[
         (
             ".hub/config.yml",
@@ -2761,6 +3097,8 @@ fn remote_sources_publish_native_and_bridge_entries() {
             ("add".into(), ".codex/config.toml:acme-docs".into()),
             ("add".into(), ".mcp.json:acme-docs".into()),
             ("add".into(), ".mcp.json:acme-tracker".into()),
+            ("add".into(), format!("{CLAUDE_LOCAL}:acme-docs")),
+            ("add".into(), format!("{CLAUDE_LOCAL}:acme-tracker")),
         ]
     );
     // A review writes nothing.
@@ -2813,7 +3151,9 @@ fn setup_review_reports_added_and_removed_integrations_separately() {
         changes["changes"],
         json!([
             "Configure 1 integration: acme-tracker",
-            "Remove 1 integration: acme-docs"
+            "Remove 1 integration: acme-docs",
+            "Approve 1 published MCP server for Claude Code",
+            "Withdraw 1 MCP connection approval for Claude Code",
         ])
     );
     let human = crate::integrations::agent_config::summary::human(&review);
@@ -2834,10 +3174,13 @@ fn edits_disablement_and_external_changes_follow_the_ownership_table() {
         &NATIVE.1.replace("docs.example.com", "docs2.example.com"),
     );
     let review = project.sync().unwrap();
-    assert!(
-        actions(&review)
-            .iter()
-            .all(|(action, _)| action == "update")
+    assert_eq!(
+        actions(&review),
+        [
+            ("update".into(), ".codex/config.toml:acme-docs".into()),
+            ("update".into(), ".mcp.json:acme-docs".into()),
+            ("unchanged".into(), format!("{CLAUDE_LOCAL}:acme-docs")),
+        ]
     );
     assert_eq!(
         project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
@@ -2855,7 +3198,7 @@ fn edits_disablement_and_external_changes_follow_the_ownership_table() {
         "https://edited.example.com/mcp"
     );
 
-    // Restoring Hub's value lets disablement withdraw both owned entries.
+    // Restoring Hub's value lets disablement withdraw the owned entries.
     claude["mcpServers"]["acme-docs"]["url"] = json!("https://docs2.example.com/mcp");
     project.edit(".mcp.json", &claude.to_string());
     project.edit(
@@ -2892,6 +3235,7 @@ fn unowned_entries_are_matched_adopted_or_preserved() {
         Project::new(&[CONFIG, NATIVE, (".mcp.json", existing.as_str())]).choosing(&["claude"]);
     let review = project.sync().unwrap();
     assert_eq!(actions(&review)[0].0, "exact_match_unowned");
+    assert!(!project.temp.path().join(CLAUDE_LOCAL).exists());
     assert!(
         !project
             .read(".hub/local/agent-config/receipts.json")
@@ -2903,6 +3247,10 @@ fn unowned_entries_are_matched_adopted_or_preserved() {
         .apply(&project.environment())
         .unwrap();
     assert_eq!(actions(&review)[0].0, "adopt");
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme-docs"])
+    );
     assert!(
         project
             .read(".hub/local/agent-config/receipts.json")
@@ -3031,8 +3379,11 @@ fn local_overrides_go_straight_into_the_agent_files() {
             .read(".codex/config.toml")
             .contains("https://private.example.com/mcp")
     );
-    // No separate private file or user-level entry is involved.
-    assert!(!project.temp.path().join(".claude").exists());
+    // The connection approval contains only the native server name.
+    assert_eq!(
+        project.json(CLAUDE_LOCAL),
+        json!({"enabledMcpjsonServers": ["acme-docs"]})
+    );
 
     // A server disabled locally is withdrawn from the agent files, and
     // removing the local change publishes the shared value again.
@@ -3470,6 +3821,96 @@ fn interrupt(project: &Project, plan: &Plan) -> String {
 }
 
 #[test]
+fn recovery_does_not_approve_an_alias_with_a_conflicting_registration() {
+    let project =
+        Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["claude"]);
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&project, &plan);
+    project.edit(
+        ".mcp.json",
+        r#"{"mcpServers":{"acme":{"command":"foreign"}}}"#,
+    );
+    assert!(finish_operation(&project.root(), &id, &project.environment()).is_err());
+    assert!(!project.temp.path().join(CLAUDE_LOCAL).exists());
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme"]["command"],
+        "foreign"
+    );
+}
+
+#[test]
+fn recovery_rechecks_an_unchanged_registration_before_finalizing_its_approval() {
+    for written in [false, true] {
+        let project =
+            Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["claude"]);
+        let root = project.root();
+        let mut snapshot = Snapshot::capture(&root).unwrap();
+        snapshot.agents.clone_from(&project.agents);
+        let effective = resolve::resolve(snapshot).unwrap();
+        let environment = project.environment();
+        plan_connection_update(&effective, &Selection::default(), &environment)
+            .unwrap()
+            .apply(&environment)
+            .unwrap();
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        assert_eq!(plan.effects.len(), 1);
+        let id = interrupt(&project, &plan);
+        if written {
+            let mut operation = state::load(&root, &id).unwrap();
+            operation.effects[0].done = true;
+            state::save(&root, &operation).unwrap();
+        }
+        project.edit(CLAUDE_LOCAL, r#"{"enabledMcpjsonServers":["acme"]}"#);
+        project.edit(
+            ".mcp.json",
+            r#"{"mcpServers":{"acme":{"command":"foreign"}}}"#,
+        );
+        let pending = unfinished::assess(&root, Some(&environment))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.review()["action"], "discard");
+        assert!(finish_operation(&root, &id, &environment).is_err());
+        let pending = unfinished::assess(&root, Some(&environment))
+            .unwrap()
+            .unwrap();
+        pending.discard(&environment).unwrap();
+        assert_eq!(
+            project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+            json!(["acme"])
+        );
+        let (_, receipts) = state::receipts(&root).unwrap();
+        assert_eq!(
+            receipts
+                .entries
+                .values()
+                .any(|receipt| receipt.list && receipt.key == [APPROVED_CONNECTIONS]),
+            written
+        );
+    }
+}
+
+#[test]
+fn recovery_does_not_add_claude_connection_approvals_rejected_after_acceptance() {
+    for settings in [CLAUDE_LOCAL, ".claude/settings.json", "user/settings.json"] {
+        let mut project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]);
+        project
+            .agent_homes
+            .insert("claude".into(), project.root().path.join("user"));
+        let plan = project.plan(&Selection::default(), false).unwrap();
+        let id = interrupt(&project, &plan);
+        let rejection = r#"{"disabledMcpjsonServers":["acme"]}"#;
+        project.edit(settings, rejection);
+        let pending = unfinished::assess(&project.root(), Some(&project.environment()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.review()["action"], "discard");
+        assert!(finish_operation(&project.root(), &id, &project.environment()).is_err());
+        assert_eq!(project.read(settings), rejection);
+        assert!(!project.read(CLAUDE_LOCAL).contains(APPROVED_CONNECTIONS));
+    }
+}
+
+#[test]
 fn publication_state_larger_than_a_source_remains_readable_and_repairable() {
     let definition = format!(
         "{}  headers:\n    X-Acme-Payload: {}\n",
@@ -3481,7 +3922,7 @@ fn publication_state_larger_than_a_source_remains_readable_and_repairable() {
     let id = result["operation"].as_str().unwrap();
     let (bytes, receipts) = state::receipts(&project.root()).unwrap();
     assert!(bytes.unwrap().len() > 1024 * 1024);
-    assert_eq!(receipts.entries.len(), 2);
+    assert_eq!(receipts.entries.len(), 3);
     assert!(
         state::load(&project.root(), id)
             .unwrap()
@@ -3727,7 +4168,9 @@ fn an_edited_entry_of_an_interrupted_publication_is_discarded_and_no_longer_bloc
         "recovery_required"
     );
 
-    let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+    let pending = unfinished::assess(&project.root(), Some(&project.environment()))
+        .unwrap()
+        .unwrap();
     assert!(!pending.finishable());
     let review = pending.review();
     assert_eq!(review["action"], "discard");
@@ -3745,7 +4188,11 @@ fn an_edited_entry_of_an_interrupted_publication_is_discarded_and_no_longer_bloc
     // Nothing native changed; the operation is terminal.
     assert_eq!(project.read(".mcp.json"), edited);
     assert_eq!(project.read(".codex/config.toml"), codex);
-    assert!(unfinished::assess(&project.root()).unwrap().is_none());
+    assert!(
+        unfinished::assess(&project.root(), Some(&project.environment()))
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         state::load(&project.root(), &id).unwrap().state,
         OperationState::Discarded
@@ -3781,21 +4228,34 @@ fn an_interrupted_publication_with_unchanged_entries_is_finished_as_accepted() {
     let claude = &plan.documents[".mcp.json"];
     fs::write(&claude.path, claude.after.as_deref().unwrap()).unwrap();
     let id = interrupt(&project, &plan);
-    let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+    let pending = unfinished::assess(&project.root(), Some(&project.environment()))
+        .unwrap()
+        .unwrap();
     assert!(pending.finishable());
     let review = pending.review();
     assert_eq!(review["action"], "finish");
     assert_eq!(review["operation"], id);
     assert_eq!(
         review["writes"],
-        json!([{"destination": ".codex/config.toml", "alias": "acme-docs"}])
+        json!([
+            {"destination": ".codex/config.toml", "alias": "acme-docs"},
+            {"destination": CLAUDE_LOCAL, "alias": "acme-docs"}
+        ])
     );
     assert_eq!(
         pending.finish(&project.environment()).unwrap()["state"],
         "complete"
     );
     assert!(project.read(".codex/config.toml").contains("acme-docs"));
-    assert!(unfinished::assess(&project.root()).unwrap().is_none());
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme-docs"])
+    );
+    assert!(
+        unfinished::assess(&project.root(), Some(&project.environment()))
+            .unwrap()
+            .is_none()
+    );
     assert!(project.sync().unwrap().get("operation").is_none());
 }
 
@@ -3805,7 +4265,9 @@ fn discarding_refuses_changes_since_review() {
         let project = Project::new(&[CONFIG, NATIVE]);
         let plan = project.plan(&Selection::default(), false).unwrap();
         let id = interrupt(&project, &plan);
-        let pending = unfinished::assess(&project.root()).unwrap().unwrap();
+        let pending = unfinished::assess(&project.root(), Some(&project.environment()))
+            .unwrap()
+            .unwrap();
         match changed {
             "native" => project.edit(".mcp.json", "{\"other\":true}"),
             "operation" => {

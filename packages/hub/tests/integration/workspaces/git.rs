@@ -1071,8 +1071,12 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     let codex = fs::read_to_string(checkout.join(".codex/config.toml")).unwrap();
     let claude: Value =
         serde_json::from_slice(&fs::read(checkout.join(".mcp.json")).unwrap()).unwrap();
+    let settings: Value =
+        serde_json::from_slice(&fs::read(checkout.join(".claude/settings.local.json")).unwrap())
+            .unwrap();
     assert!(codex.contains("[mcp_servers.acme]"), "{codex}");
     assert_eq!(claude["mcpServers"]["acme"]["command"], "acme-guard");
+    assert_eq!(settings, json!({"enabledMcpjsonServers":["acme","hub"]}));
     assert!(checkout.join(".codex/hooks.json").is_file());
     assert!(
         checkout

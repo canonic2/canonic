@@ -5,6 +5,7 @@
 //! finishing or discarding an interrupted publication in the next setup.
 
 pub(crate) mod checkout;
+mod claude_approvals;
 mod credentials;
 pub(crate) mod files;
 pub(crate) mod hooks;
@@ -61,13 +62,7 @@ impl Environment {
             "codex".into(),
             crate::integrations::agent_setup::codex_home(&agent_homes, &home),
         );
-        agent_homes.insert(
-            "claude".into(),
-            std::env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
-                .filter(|dir| dir.is_absolute())
-                .unwrap_or_else(|| home.join(".claude")),
-        );
+        agent_homes.insert("claude".into(), claude_approvals::config_dir(|| Ok(home))?);
         Ok(Self {
             lock_dir,
             agent_homes,
@@ -112,6 +107,8 @@ pub(crate) struct Row {
     pub(crate) surfaces: Vec<String>,
     /// A local override shaped this entry; its values are redacted.
     pub(crate) private: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) connection_approval: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) entry: Option<Value>,
 }
@@ -282,6 +279,22 @@ fn empty_document(format: Format) -> &'static str {
 
 fn codec(error: &crate::integrations::agent_setup::Error, path: &str) -> Error {
     Error::OwnershipConflict(format!("{path}: {error}; fix the file, then review again"))
+}
+
+fn inherited_text(
+    inputs: &mut BTreeMap<PathBuf, Option<String>>,
+    path: PathBuf,
+) -> Result<Option<&str>> {
+    use std::collections::btree_map::Entry;
+
+    Ok(match inputs.entry(path) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            let before = files::read(entry.key(), false)?;
+            entry.insert(before)
+        }
+    }
+    .as_deref())
 }
 
 /// Whether `item` was in the list at `key`, and the text with it present or
@@ -539,9 +552,7 @@ fn inherited_claude_rules(
         let source = if let Some(document) = documents.get(&file) {
             document.after.as_deref()
         } else {
-            let path = root.path.join(&file);
-            let before = files::read(&path, false)?;
-            inputs.entry(path).or_insert(before).as_deref()
+            inherited_text(inputs, root.path.join(&file))?
         };
         let Some(text) = source else {
             continue;
@@ -703,7 +714,23 @@ pub(crate) fn plan(
     adopt: bool,
     environment: &Environment,
 ) -> Result<Plan> {
-    prepare(effective, selection, adopt, false, false, environment)
+    prepare(effective, selection, adopt, Purpose::Setup, environment)
+}
+
+/// Publish a native entry for a connection-specific operation. Connection
+/// approvals are reviewed through setup and kept as they are here.
+pub(crate) fn plan_connection_update(
+    effective: &Effective,
+    selection: &Selection,
+    environment: &Environment,
+) -> Result<Plan> {
+    prepare(
+        effective,
+        selection,
+        false,
+        Purpose::ConnectionUpdate,
+        environment,
+    )
 }
 
 pub(crate) fn plan_repair_hooks(
@@ -712,7 +739,13 @@ pub(crate) fn plan_repair_hooks(
     adopt: bool,
     environment: &Environment,
 ) -> Result<Plan> {
-    prepare(effective, selection, adopt, false, true, environment)
+    prepare(
+        effective,
+        selection,
+        adopt,
+        Purpose::RepairHooks,
+        environment,
+    )
 }
 
 /// Prepare the explicit withdrawal of every entry Hub owns at this scope,
@@ -722,10 +755,17 @@ pub(crate) fn removal(effective: &Effective, environment: &Environment) -> Resul
         effective,
         &Selection::default(),
         false,
-        true,
-        false,
+        Purpose::Remove,
         environment,
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Setup,
+    RepairHooks,
+    Remove,
+    ConnectionUpdate,
 }
 
 /// An uncatalogued request cannot grant access. On a fresh setup, publish
@@ -828,10 +868,11 @@ fn prepare(
     effective: &Effective,
     selection: &Selection,
     adopt: bool,
-    remove: bool,
-    repair_hooks: bool,
+    purpose: Purpose,
     environment: &Environment,
 ) -> Result<Plan> {
+    let remove = purpose == Purpose::Remove;
+    let repair_hooks = purpose == Purpose::RepairHooks;
     let root = effective.snapshot.root.clone();
     unresolved(&root)?;
     // Without chosen agents nothing is wanted, so every owned entry would be
@@ -894,6 +935,16 @@ fn prepare(
     }
 
     files::admit_paths(&root, &desired, &receipts)?;
+    let mut inherited_inputs = BTreeMap::new();
+    if purpose == Purpose::ConnectionUpdate {
+        desired.retain(|key, _| !key.is_claude_connection_approval());
+    } else if desired.keys().any(EntryKey::is_claude_connection_approval) {
+        let rejected =
+            claude_approvals::rejections(&root, &mut inherited_inputs, &environment.agent_homes)?;
+        desired.retain(|key, _| {
+            !key.is_claude_connection_approval() || !rejected.contains(&key.alias)
+        });
+    }
 
     // Owned entries the selection covers but no longer wants are withdrawn,
     // in the file and format their receipt recorded.
@@ -984,6 +1035,9 @@ fn prepare(
             (item.format, Some(item), receipts.entries.get(&key.id())),
         );
     }
+    let selected_receipt = |receipt: &Receipt| {
+        selection.server(&receipt.server) && receipt.surfaces.iter().any(|s| selection.agent(s))
+    };
     for receipt in receipts.entries.values() {
         let key = EntryKey {
             destination: receipt.destination.clone(),
@@ -992,14 +1046,38 @@ fn prepare(
             list: receipt.list,
         };
         if keys.contains_key(&key)
-            || !selection.server(&receipt.server)
-            || !receipt.surfaces.iter().any(|s| selection.agent(s))
+            || (!key.is_claude_connection_approval() && !selected_receipt(receipt))
         {
             continue;
         }
         keys.insert(key, (receipt.format, None, Some(receipt)));
     }
-    for (key, (format, item, receipt)) in &keys {
+    // Establish registration ownership before considering per-alias approvals.
+    let (approvals, registrations): (Vec<_>, Vec<_>) = keys
+        .iter()
+        .partition(|(key, _)| key.is_claude_connection_approval());
+    for (key, (format, item, receipt)) in registrations.into_iter().chain(approvals) {
+        let connection_approval = key.is_claude_connection_approval();
+        let registered = |entries: &Receipts, server: &str| {
+            claude_approvals::registration(entries, &key.alias)
+                .is_some_and(|registration| registration.server == server)
+        };
+        // Claude and Copilot can share the same registration. An operation
+        // that removes it also withdraws its approval, even outside the
+        // operation's host selection. Only setup can add a new approval.
+        if connection_approval
+            && let Some(receipt) = receipt
+            && (purpose == Purpose::ConnectionUpdate || !selected_receipt(receipt))
+            && (!registered(&receipts, &receipt.server)
+                || registered(&receipts_after, &receipt.server))
+        {
+            continue;
+        }
+        let item =
+            item.filter(|item| !connection_approval || registered(&receipts_after, &item.server));
+        if item.is_none() && receipt.is_none() {
+            continue;
+        }
         let mut tool_review = None;
         if let Some(server) =
             item.and_then(|item| permission_catalog_server(effective, selection, item))
@@ -1027,7 +1105,10 @@ fn prepare(
         }
         if !documents.contains_key(&key.destination) {
             let path = root.path.join(&key.destination);
-            let before = files::read(&path, key.key.is_empty())?;
+            let before = match inherited_inputs.remove(&path) {
+                Some(before) => before,
+                None => files::read(&path, key.key.is_empty())?,
+            };
             documents.insert(
                 key.destination.clone(),
                 Document {
@@ -1084,6 +1165,13 @@ fn prepare(
                     if key.list && key.key.first().is_some_and(|key| key == "hooks") {
                         missing_hook_files.insert(key.destination.as_str());
                         missing_hook_count += 1;
+                    } else if connection_approval {
+                        // A missing entry is ambiguous until the user
+                        // reviews restoration or records a rejection.
+                        conflicts.push(format!(
+                            "Hub-owned Claude Code approval `{0}` is missing from {1}. Rerun with `--adopt` to restore it, or add `{0}` to `disabledMcpjsonServers` in that file to record a rejection",
+                            key.alias, key.destination
+                        ));
                     } else {
                         conflicts.push(format!(
                             "{} in {} was published by Hub and removed outside Hub; rerun with --adopt to recreate it",
@@ -1169,6 +1257,7 @@ fn prepare(
             approvals_changed |= approval || permission_entry;
             requires_confirmation |= hook
                 || approval
+                || (action == Action::Add && connection_approval)
                 || (matches!(action, Action::Remove) && !permission_entry)
                 || (!permission_entry
                     && item.is_some_and(|item| {
@@ -1257,6 +1346,7 @@ fn prepare(
                 |item| item.surfaces.clone(),
             ),
             private: item.is_some_and(|item| item.review.is_some()),
+            connection_approval,
             entry: item.map(|item| {
                 item.review.clone().unwrap_or_else(|| {
                     if document.whole {
@@ -1417,7 +1507,6 @@ fn prepare(
     for note in host_notes {
         notes.push(ReviewNote::publication(note.into()));
     }
-    let mut inherited_inputs = BTreeMap::new();
     let mut named_allowances = BTreeMap::new();
     if !remove {
         for id in allowance_servers {
@@ -1573,7 +1662,7 @@ impl Plan {
         for (path, before) in &self.inherited_inputs {
             if files::read(path, false)? != *before {
                 return Err(Error::Stale(
-                    "Native permission settings changed after review; review setup again".into(),
+                    "Native settings changed after review; review setup again".into(),
                 ));
             }
         }
@@ -1781,7 +1870,6 @@ impl Plan {
         } else {
             self.validate(None)?;
         }
-        let groups = effect_groups(&operation.effects);
         state::save(&self.root, &operation)?;
         let outcome = (|| -> Result<()> {
             if let Some(source) = &operation.source_edit {
@@ -1790,25 +1878,39 @@ impl Plan {
                 tests::after_source_write();
                 self.snapshot.revalidate_with_marker(None)?;
             }
-            for (name, document) in &self.documents {
-                let indices = groups.get(name).map_or(&[][..], Vec::as_slice);
-                let owner_only = indices
-                    .iter()
-                    .any(|&index| operation.effects[index].owner_only);
-                if document.before == document.after && !owner_only {
-                    continue;
-                }
-                files::write(
-                    &document.path,
-                    document.whole,
-                    document.after.as_deref(),
-                    document.before.as_deref(),
-                    owner_only,
+            if operation.effects.iter().any(claude_approvals::is_approval) {
+                // Follow the same ordering as recovery when approval and
+                // registration effects share a transaction.
+                replay_effects(
+                    &self.root,
+                    &mut operation,
+                    environment,
+                    Some(&self.documents),
                 )?;
-                for &index in indices {
-                    operation.effects[index].done = true;
+            } else {
+                let groups = effect_groups(&operation.effects);
+                for (name, document) in &self.documents {
+                    let indices = groups
+                        .get(&(EffectOrder::Native, name.clone()))
+                        .map_or(&[][..], Vec::as_slice);
+                    let owner_only = indices
+                        .iter()
+                        .any(|&index| operation.effects[index].owner_only);
+                    if document.before == document.after && !owner_only {
+                        continue;
+                    }
+                    files::write(
+                        &document.path,
+                        document.whole,
+                        document.after.as_deref(),
+                        document.before.as_deref(),
+                        owner_only,
+                    )?;
+                    for &index in indices {
+                        operation.effects[index].done = true;
+                    }
+                    state::save(&self.root, &operation)?;
                 }
-                state::save(&self.root, &operation)?;
             }
             files::prune(&self.root, &operation.effects)?;
             verify(&self.root, &operation)
@@ -1844,11 +1946,25 @@ impl Plan {
     }
 }
 
-fn effect_groups(effects: &[Effect]) -> BTreeMap<String, Vec<usize>> {
-    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+#[derive(PartialOrd, Ord, PartialEq, Eq)]
+enum EffectOrder {
+    WithdrawConnectionApproval,
+    Native,
+    AddConnectionApproval,
+}
+
+fn effect_groups(effects: &[Effect]) -> BTreeMap<(EffectOrder, String), Vec<usize>> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (index, effect) in effects.iter().enumerate() {
+        let order = if !claude_approvals::is_approval(effect) {
+            EffectOrder::Native
+        } else if effect.desired.is_none() {
+            EffectOrder::WithdrawConnectionApproval
+        } else {
+            EffectOrder::AddConnectionApproval
+        };
         groups
-            .entry(effect.destination.clone())
+            .entry((order, effect.destination.clone()))
             .or_default()
             .push(index);
     }
@@ -1978,8 +2094,17 @@ pub(crate) fn finish_operation(root: &Root, id: &str, environment: &Environment)
     if operation.state.terminal() {
         return Ok(json!({"operation": operation.id, "state": operation.state, "applied": false}));
     }
-    let destinations: BTreeSet<String> = operation.destinations().map(str::to_owned).collect();
-    let paths: Vec<PathBuf> = destinations.iter().map(|d| root.path.join(d)).collect();
+    let mut paths: Vec<_> = operation
+        .destinations()
+        .map(|d| root.path.join(d))
+        .collect();
+    if operation
+        .effects
+        .iter()
+        .any(claude_approvals::adds_approval)
+    {
+        paths.extend(claude_approvals::read_paths(root, &environment.agent_homes));
+    }
     let source = operation
         .source_edit
         .as_ref()
@@ -1997,76 +2122,117 @@ pub(crate) fn finish_operation(root: &Root, id: &str, environment: &Environment)
             "The operation changed while waiting for its locks; inspect it again".into(),
         ));
     }
-    let groups = effect_groups(&operation_fresh.effects);
     let outcome = (|| -> Result<()> {
         if let Some(source) = &operation_fresh.source_edit {
             source.apply(root)?;
         }
-        for destination in &destinations {
-            let indices = &groups[destination];
-            let path = root.path.join(destination);
-            let whole = indices
-                .iter()
-                .any(|&index| operation_fresh.effects[index].key.is_empty());
-            let owner_only = indices
-                .iter()
-                .any(|&index| operation_fresh.effects[index].owner_only);
-            let before = files::read(&path, whole)?;
-            let mut text = before.clone();
-            for &index in indices {
-                let effect = &mut operation_fresh.effects[index];
-                effect.done = false;
-                let current = observed(
-                    text.as_deref(),
-                    effect.format,
-                    &effect.key,
-                    &effect.alias,
-                    effect.list,
-                    destination,
-                )?;
-                if files::same(whole, effect.desired.as_ref(), current.as_ref()) {
-                    if whole && effect.owner_only && files::needs_owner_only(&path)? {
-                        text = effect.desired.as_ref().map(Value::to_string);
-                    }
-                    effect.done = true;
-                    continue;
-                }
-                if effect.before.as_ref() != current.as_ref() {
-                    return Err(Error::OwnershipConflict(format!(
-                        "{} in {destination} changed outside Hub during the interrupted publication; run `{}` to review discarding it",
-                        effect.alias,
-                        setup_command(root)
-                    )));
-                }
-                text = if whole {
-                    effect.desired.as_ref().map(Value::to_string)
-                } else {
-                    Some(written(
-                        text.as_deref()
-                            .unwrap_or_else(|| empty_document(effect.format)),
-                        effect.format,
-                        &effect.key,
-                        &effect.alias,
-                        effect.list,
-                        effect.desired.as_ref(),
-                        destination,
-                    )?)
-                };
-            }
-            if text != before {
-                files::write(&path, whole, text.as_deref(), before.as_deref(), owner_only)?;
-                for &index in indices {
-                    operation_fresh.effects[index].done = true;
-                }
-            }
-            state::save(root, &operation_fresh)?;
-        }
+        replay_effects(root, &mut operation_fresh, environment, None)?;
         files::prune(root, &operation_fresh.effects)?;
         verify(root, &operation_fresh)
     })();
     finish(root, &mut operation_fresh, outcome)?;
     operation = operation_fresh;
     Ok(json!({"operation": operation.id, "state": operation.state, "applied": true}))
+}
+
+/// Apply each journaled group after accepting only exact prior or desired
+/// values. Approval withdrawals precede native writes, and new approvals
+/// follow the verified registration. A file can participate in both phases.
+fn replay_effects(
+    root: &Root,
+    operation: &mut Operation,
+    environment: &Environment,
+    reviewed: Option<&BTreeMap<String, Document>>,
+) -> Result<()> {
+    let mut written_documents = BTreeMap::new();
+    for ((order, destination), indices) in effect_groups(&operation.effects) {
+        let path = root.path.join(&destination);
+        let whole = indices
+            .iter()
+            .any(|&index| operation.effects[index].key.is_empty());
+        let owner_only = indices
+            .iter()
+            .any(|&index| operation.effects[index].owner_only);
+        let before = files::read(&path, whole)?;
+        if let Some(reviewed) = reviewed
+            && written_documents
+                .get(&destination)
+                .unwrap_or(&reviewed[&destination].before)
+                != &before
+        {
+            return Err(Error::Stale(format!("{destination} changed after review")));
+        }
+        let approvals = (order == EffectOrder::AddConnectionApproval)
+            .then(|| claude_approvals::Inputs::read(root, &environment.agent_homes))
+            .transpose()?;
+        let mut text = before.clone();
+        for &index in &indices {
+            let effect = &operation.effects[index];
+            let current = observed(
+                text.as_deref(),
+                effect.format,
+                &effect.key,
+                &effect.alias,
+                effect.list,
+                &destination,
+            )?;
+            let at_desired = files::same(whole, effect.desired.as_ref(), current.as_ref());
+            if let Some(approvals) = &approvals {
+                let valid = if at_desired {
+                    approvals.registration_matches(operation, effect, false)?
+                } else {
+                    approvals.permits(operation, effect, false)?
+                };
+                if !valid {
+                    return Err(Error::OwnershipConflict(format!(
+                        "Claude Code's connection approval for {} no longer matches the reviewed settings or registration; run `{}` to review discarding it",
+                        effect.alias,
+                        setup_command(root)
+                    )));
+                }
+            }
+            let effect = &mut operation.effects[index];
+            effect.done = at_desired;
+            if at_desired {
+                if whole && effect.owner_only && files::needs_owner_only(&path)? {
+                    text = effect.desired.as_ref().map(Value::to_string);
+                }
+                continue;
+            }
+            if effect.before.as_ref() != current.as_ref() {
+                return Err(Error::OwnershipConflict(format!(
+                    "{} in {destination} changed outside Hub during publication; run `{}` to review discarding it",
+                    effect.alias,
+                    setup_command(root)
+                )));
+            }
+            text = if whole {
+                effect.desired.as_ref().map(Value::to_string)
+            } else {
+                Some(written(
+                    text.as_deref()
+                        .unwrap_or_else(|| empty_document(effect.format)),
+                    effect.format,
+                    &effect.key,
+                    &effect.alias,
+                    effect.list,
+                    effect.desired.as_ref(),
+                    &destination,
+                )?)
+            };
+        }
+        if text != before {
+            files::write(&path, whole, text.as_deref(), before.as_deref(), owner_only)?;
+        }
+        if reviewed.is_some() {
+            written_documents.insert(destination, text);
+        }
+        for index in indices {
+            operation.effects[index].done = true;
+        }
+        state::save(root, operation)?;
+    }
+    Ok(())
 }
 
 /// `<surface>:<alias>` for every entry configuration publication owns.

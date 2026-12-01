@@ -21,6 +21,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) const CLAUDE_CONNECTION_APPROVALS: &str = "enabledMcpjsonServers";
+
 /// One physical entry: a server key in one native document, or one item of
 /// a string list there.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
@@ -44,6 +46,10 @@ impl EntryKey {
             self.alias,
             if self.list { "|list" } else { "" }
         )
+    }
+
+    pub(super) fn is_claude_connection_approval(&self) -> bool {
+        self.list && self.key == [CLAUDE_CONNECTION_APPROVALS]
     }
 }
 
@@ -277,15 +283,21 @@ fn entries(
             )]
         },
     }];
-    if !rules.is_empty() {
+    let connection_approval = (root.scope == Scope::Project && host == "claude")
+        .then(|| (vec![CLAUDE_CONNECTION_APPROVALS.into()], alias));
+    if connection_approval.is_some() || !rules.is_empty() {
         let settings = claude_settings(root, agent_homes);
-        items.extend(rules.into_iter().map(|rule| Desired {
+        let tool_rules = rules
+            .into_iter()
+            .map(|rule| (vec!["permissions".into(), rule.decision.into()], rule.name));
+        let approvals = connection_approval.into_iter().chain(tool_rules);
+        items.extend(approvals.map(|(key, alias)| Desired {
             bundle_root: None,
             hook_template: None,
             entry: EntryKey {
                 destination: settings.clone(),
-                key: vec!["permissions".into(), rule.decision.into()],
-                alias: rule.name,
+                key,
+                alias,
                 list: true,
             },
             format: Format::Json,
@@ -301,7 +313,7 @@ fn entries(
     Ok(items)
 }
 
-/// Claude Code's settings file for permission rules: the personal, uncommitted
+/// Claude Code's settings file: the personal, uncommitted
 /// local settings in a project, else the user settings in its config folder.
 pub(crate) fn claude_settings(root: &Root, agent_homes: &BTreeMap<String, PathBuf>) -> String {
     match root.scope {

@@ -104,6 +104,39 @@ fn json(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("one JSON result")
 }
 
+fn assert_setup_rows(entries: &[Value], servers: &[&str], registration_destinations: &[&str]) {
+    assert_eq!(
+        entries.len(),
+        servers.len() * (registration_destinations.len() + 1),
+        "{entries:?}"
+    );
+    assert!(entries.iter().all(|entry| entry["action"] == "add"));
+    for &server in servers {
+        for &destination in registration_destinations {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry["destination"] == destination
+                        && entry["server"] == server
+                        && entry["alias"] == server
+                        && entry["connection_approval"].is_null()),
+                "missing {server} registration in {destination}: {entries:?}"
+            );
+        }
+        assert!(
+            entries.iter().any(
+                |entry| entry["destination"] == ".claude/settings.local.json"
+                    && entry["server"] == server
+                    && entry["alias"] == server
+                    && entry["surfaces"] == json!(["claude"])
+                    && entry["connection_approval"] == true
+                    && entry["entry"] == true
+            ),
+            "missing Claude Code connection approval for {server}: {entries:?}"
+        );
+    }
+}
+
 fn isolated_command(root: &TestProject, home: &TempDir, args: &[&str]) -> Command {
     let mut command = raw_command(root, args);
     command.env("HOME", home.path());
@@ -161,8 +194,11 @@ fn setup_dry_run_reviews_passthrough_entries_without_writing_or_starting_a_manag
     assert_eq!(preview["data"]["local_layer"], "absent");
     assert_eq!(preview["data"]["agent_choice"], "recorded");
     let entries = preview["data"]["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 4);
-    assert!(entries.iter().all(|entry| entry["action"] == "add"));
+    assert_setup_rows(
+        entries,
+        &["acme", "hub"],
+        &[".mcp.json", ".codex/config.toml"],
+    );
     let claude = entries
         .iter()
         .find(|entry| entry["destination"] == ".mcp.json" && entry["server"] == "acme")
@@ -176,6 +212,8 @@ fn setup_dry_run_reviews_passthrough_entries_without_writing_or_starting_a_manag
             .starts_with("http://127.0.0.1:4850/p/")
     );
     assert!(!root.path().join(".mcp.json").exists());
+    assert!(!root.path().join(".codex/config.toml").exists());
+    assert!(!root.path().join(".claude/settings.local.json").exists());
     assert_eq!(fs::read(state.join("receipts.json")).unwrap(), receipts);
     assert!(!state.join("operations").exists());
     assert!(!root.path().join("user").exists());
@@ -190,6 +228,8 @@ fn setup_reads_the_grouped_or_selected_source_tree_and_keeps_receipts_in_place()
     fs::write(grouped.join("mcp/acme.yml"), SOURCE).unwrap();
     // Publication receipts stay under .hub/local whatever tree holds sources.
     choose(&root, &["claude"]);
+    let receipts_path = root.path().join(".hub/local/agent-config/receipts.json");
+    let receipts = fs::read(&receipts_path).unwrap();
     let preview = command(&root, &["setup", "--dry-run", "--json"])
         .assert()
         .success();
@@ -199,7 +239,8 @@ fn setup_reads_the_grouped_or_selected_source_tree_and_keeps_receipts_in_place()
         preview["data"]["sources"],
         json!({"marker":".config/hub/config.yml","shadowed":[]})
     );
-    assert_eq!(preview["data"]["entries"].as_array().unwrap().len(), 2);
+    let entries = preview["data"]["entries"].as_array().unwrap();
+    assert_setup_rows(entries, &["acme", "hub"], &[".mcp.json"]);
 
     // An explicit marker replaces both defaults; another tree is never merged.
     let other = root.path().join("agents");
@@ -220,21 +261,15 @@ fn setup_reads_the_grouped_or_selected_source_tree_and_keeps_receipts_in_place()
     .assert()
     .success();
     let preview = json(preview.get_output());
+    assert_eq!(preview["data"]["agent_choice"], "recorded");
     assert_eq!(preview["data"]["sources"]["marker"], "agents/config.yml");
     assert_eq!(
         preview["data"]["sources"]["shadowed"],
         json!([".config/hub/config.yml"])
     );
     let entries = preview["data"]["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
-    assert!(
-        entries.iter().any(|entry| entry["server"] == "docs"),
-        "{entries:?}"
-    );
-    assert!(
-        !entries.iter().any(|entry| entry["server"] == "acme"),
-        "{entries:?}"
-    );
+    assert_setup_rows(entries, &["docs", "hub"], &[".mcp.json"]);
+    assert_eq!(fs::read(&receipts_path).unwrap(), receipts);
 
     // A malformed selected marker refuses rather than using a default tree.
     fs::write(&marker, "schema_version: [").unwrap();

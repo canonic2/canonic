@@ -157,6 +157,42 @@ fn setup_requires_host_confirmation_and_preserves_the_exact_review() {
 }
 
 #[test]
+fn setup_reviews_claude_connection_approvals_before_writing_them() {
+    let p = Fresh::new();
+    let options = SetupArgs {
+        agents: vec!["claude".into()],
+        ..Default::default()
+    };
+    let prepare = || setup_with(&p.cli, &options, p.environment.clone(), no_agents, false);
+    let settings = p.root.path.join(".claude/settings.local.json");
+    let Step::Ask { message, setup } = prepare() else {
+        panic!("Claude connection approvals need a decision");
+    };
+    assert!(
+        message.contains("Approve 2 published MCP servers for Claude Code"),
+        "{message}"
+    );
+    assert!(!settings.exists());
+    assert_eq!(
+        setup.decide(Decision::Declined)["data"]["cancelled_by_user"],
+        true
+    );
+    assert!(!settings.exists());
+
+    let Step::Ask { setup, .. } = prepare() else {
+        panic!("declined setup must ask again");
+    };
+    let result = setup.decide(Decision::Accepted);
+    assert_eq!(result["ok"], true, "{result}");
+    let settings: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+    assert_eq!(settings, json!({"enabledMcpjsonServers":["acme","hub"]}));
+    let Step::Done(repeat) = prepare() else {
+        panic!("unchanged setup must not ask again");
+    };
+    assert_eq!(repeat["data"]["changes"], json!([]));
+}
+
+#[test]
 fn setup_initializes_and_registers_only_the_selected_project() {
     let p = Project::new();
     let server_directory = tempfile::tempdir().unwrap();
@@ -408,6 +444,60 @@ fn setup_offers_to_discard_an_interrupted_publication_with_an_edited_entry() {
         "{conflict}"
     );
     assert!(p.read(".mcp.json").contains("edited-by-hand"));
+}
+
+#[test]
+fn setup_explains_malformed_settings_that_block_connection_approval_recovery() {
+    let p = Fresh::new();
+    let mut snapshot = Snapshot::capture(&p.root).unwrap();
+    snapshot.agents = vec!["claude".into()];
+    let effective = resolve::resolve(snapshot).unwrap();
+    let plan = publication::plan(
+        &effective,
+        &publication::projection::Selection::default(),
+        false,
+        &p.environment,
+    )
+    .unwrap();
+    plan.interrupt();
+    let settings = p.root.path.join(".claude/settings.json");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    let malformed = r#"{"disabledMcpjsonServers":"fixture-private-value"}"#;
+    fs::write(&settings, malformed).unwrap();
+    let step = |arguments: &Value| {
+        setup_with(
+            &p.cli,
+            &args(arguments),
+            p.environment.clone(),
+            no_agents,
+            false,
+        )
+    };
+    let diagnostic = ".claude/settings.json: disabledMcpjsonServers must be a list of strings; fix the file, then review again";
+    let Step::Done(detailed) = step(&json!({"dry_run":true,"details":true})) else {
+        panic!("expected a detailed preview");
+    };
+    let pending = &detailed["data"]["unfinished_publication"];
+    assert_eq!(pending["action"], "discard");
+    assert_eq!(pending["diagnostics"], json!([diagnostic]));
+    assert!(!detailed.to_string().contains("fixture-private-value"));
+    let Step::Done(compact) = step(&json!({"dry_run":true})) else {
+        panic!("expected a compact preview");
+    };
+    assert_eq!(compact["data"]["recovery_diagnostics"], json!([diagnostic]));
+    let Step::Ask { message, setup } = step(&json!({})) else {
+        panic!("discard still needs confirmation");
+    };
+    assert!(message.contains(diagnostic), "{message}");
+    assert!(!message.contains("fixture-private-value"));
+    let discarded = setup.decide(Decision::Accepted);
+    assert_eq!(
+        discarded["data"]["unfinished_publication"]["state"],
+        "discarded"
+    );
+    assert!(!p.root.path.join(".claude/settings.local.json").exists());
+    assert!(!p.root.path.join(".mcp.json").exists());
+    assert_eq!(fs::read_to_string(settings).unwrap(), malformed);
 }
 
 #[test]
@@ -841,7 +931,19 @@ fn setup_summarizes_a_large_catalog_in_a_small_host_form() {
         panic!("new approvals need a decision");
     };
     assert!(message.len() < 2000, "{} bytes", message.len());
-    assert!(message.lines().count() <= 10, "{message}");
+    let approval_line = "  Approve 1 published MCP server for Claude Code";
+    assert!(
+        message.lines().any(|line| line == approval_line),
+        "{message}"
+    );
+    assert!(
+        message
+            .lines()
+            .filter(|line| *line != approval_line)
+            .count()
+            <= 10,
+        "{message}"
+    );
     assert!(message.contains("2 integrations"), "{message}");
     assert!(message.contains("approval settings"), "{message}");
     assert!(!message.contains("acme_tool_"));

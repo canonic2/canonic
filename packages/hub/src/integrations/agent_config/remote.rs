@@ -164,7 +164,7 @@ impl RemoteSource {
         };
         Ok((
             previous,
-            publication::plan(&effective, &selection, false, environment)?,
+            publication::plan_connection_update(&effective, &selection, environment)?,
         ))
     }
 
@@ -224,6 +224,6 @@ pub(crate) fn publish(
         agents: agents.to_vec(),
         servers: vec![id.to_owned()],
     };
-    publication::plan(&effective, &selection, false, environment)?
+    publication::plan_connection_update(&effective, &selection, environment)?
         .apply_holding(environment, Some(held))
 }

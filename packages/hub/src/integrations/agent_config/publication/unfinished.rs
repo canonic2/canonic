@@ -7,11 +7,11 @@
 //! the operation is recorded as discarded.
 
 use super::{
-    Environment, Error, Operation, OperationState, Result, Root, finish_operation, lock, observed,
-    projection::EntryKey, state,
+    Environment, Error, Operation, OperationState, Result, Root, claude_approvals,
+    finish_operation, lock, observed, projection::EntryKey, state,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What one accepted effect's entry holds now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,15 @@ enum Observation {
     /// Another value, or a file Hub cannot read: the publication cannot be
     /// finished as accepted.
     Changed,
+    /// The approval is present but its registration no longer matches. A
+    /// journaled write still holds ownership if the operation is discarded.
+    UnverifiedApproval { written: bool },
+}
+
+impl Observation {
+    fn conflicts(self) -> bool {
+        matches!(self, Self::Changed | Self::UnverifiedApproval { .. })
+    }
 }
 
 /// The one unfinished publication at a scope, with its effects observed.
@@ -33,11 +42,13 @@ pub(crate) struct Unfinished {
     documents: BTreeMap<String, Option<String>>,
     observations: Vec<Observation>,
     source: Option<(Option<String>, Observation)>,
+    diagnostics: BTreeSet<String>,
 }
 
 impl Unfinished {
     pub(crate) fn retained_bytes(&self, limit: usize) -> usize {
         let inputs = self.receipts.as_ref().map_or(0, Vec::len)
+            + self.diagnostics.iter().map(String::len).sum::<usize>()
             + self
                 .documents
                 .values()
@@ -58,14 +69,57 @@ impl Unfinished {
     }
 }
 
+fn pending_approval_inputs(
+    root: &Root,
+    operation: &Operation,
+    environment: Option<&Environment>,
+) -> Result<Option<claude_approvals::Inputs>> {
+    if operation
+        .effects
+        .iter()
+        .any(claude_approvals::adds_approval)
+    {
+        match environment {
+            Some(environment) => claude_approvals::Inputs::read(root, &environment.agent_homes),
+            None => claude_approvals::Inputs::read_native(root),
+        }
+        .map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// The unfinished publication at this scope, if any. Reads its journal, the
-/// receipts and its destinations once; writes nothing.
-pub(crate) fn assess(root: &Root) -> Result<Option<Unfinished>> {
+/// receipts, destinations and pending approval inputs; writes nothing.
+pub(crate) fn assess(root: &Root, environment: Option<&Environment>) -> Result<Option<Unfinished>> {
     let Some(operation) = state::operations(root)?
         .into_iter()
         .find(|operation| !operation.state.terminal())
     else {
         return Ok(None);
+    };
+    let mut diagnostics = BTreeSet::new();
+    let approvals =
+        pending_approval_inputs(root, &operation, environment).unwrap_or_else(|error| {
+            diagnostics.insert(error.to_string());
+            None
+        });
+    let mut approval_matches = |effect, present| {
+        let Some(inputs) = &approvals else {
+            return false;
+        };
+        let checked = if present {
+            inputs.registration_matches(&operation, effect, false)
+        } else {
+            inputs.permits(&operation, effect, true)
+        };
+        match checked {
+            Ok(matches) => matches,
+            Err(error) => {
+                diagnostics.insert(error.to_string());
+                false
+            }
+        }
     };
     let mut documents: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut observations = Vec::new();
@@ -94,9 +148,21 @@ pub(crate) fn assess(root: &Root) -> Result<Option<Unfinished>> {
                     value.as_ref(),
                 ) =>
             {
-                Observation::Desired
+                if claude_approvals::adds_approval(effect) && !approval_matches(effect, true) {
+                    Observation::UnverifiedApproval {
+                        written: effect.done,
+                    }
+                } else {
+                    Observation::Desired
+                }
             }
-            Ok(value) if effect.before.as_ref() == value.as_ref() => Observation::Before,
+            Ok(value) if effect.before.as_ref() == value.as_ref() => {
+                if claude_approvals::adds_approval(effect) && !approval_matches(effect, false) {
+                    Observation::Changed
+                } else {
+                    Observation::Before
+                }
+            }
             _ => Observation::Changed,
         });
     }
@@ -116,6 +182,7 @@ pub(crate) fn assess(root: &Root) -> Result<Option<Unfinished>> {
         documents,
         observations,
         source,
+        diagnostics,
     }))
 }
 
@@ -130,7 +197,7 @@ impl Unfinished {
 
     /// Whether the publication can be finished exactly as accepted.
     pub(crate) fn finishable(&self) -> bool {
-        !self.observations.contains(&Observation::Changed)
+        !self.observations.iter().any(|seen| seen.conflicts())
             && self
                 .source
                 .as_ref()
@@ -150,7 +217,9 @@ impl Unfinished {
             .effects
             .iter()
             .zip(&self.observations)
-            .filter(|(_, seen)| **seen == observation)
+            .filter(|(_, seen)| {
+                **seen == observation || observation == Observation::Changed && seen.conflicts()
+            })
             .map(|(effect, _)| json!({"destination": effect.destination, "alias": effect.alias}));
         source.chain(entries).collect()
     }
@@ -166,12 +235,16 @@ impl Unfinished {
                 "message": "An interrupted publication is finished exactly as it was accepted; it needs no new confirmation.",
             })
         } else {
-            json!({
+            let mut review = json!({
                 "operation": self.operation.id,
                 "action": "discard",
                 "changed": self.entries(Observation::Changed),
                 "message": "Reviewed configuration changed after an interrupted publication, so it cannot be finished as accepted. Discarding it keeps current values and drops unwritten changes. Setup then reviews the publication again.",
-            })
+            });
+            if !self.diagnostics.is_empty() {
+                review["diagnostics"] = json!(self.diagnostics);
+            }
+            review
         }
     }
 
@@ -241,7 +314,10 @@ impl Unfinished {
             )));
         }
         for (effect, seen) in self.operation.effects.iter().zip(&self.observations) {
-            if *seen != Observation::Desired {
+            if !matches!(
+                seen,
+                Observation::Desired | Observation::UnverifiedApproval { written: true }
+            ) {
                 continue;
             }
             let id = EntryKey {
