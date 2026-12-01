@@ -872,16 +872,13 @@ fn check_commands(
             context,
             &json!({"input":check.input,"context":check.context}),
         )?;
-        let Input::Argv {
-            executable,
-            arguments,
-            ..
-        } = &input
-        else {
+        if !matches!(&input, Input::Argv { .. })
+            && !matches!(&input, Input::Shell { dialect, .. } if matches!(dialect.as_str(), "bash" | "posix"))
+        {
             return Err(Error::Invalid(
-                "command_checks requires normalized argv examples",
+                "command_checks requires normalized argv, Bash or POSIX shell examples",
             ));
-        };
+        }
         let resolved = diagnostics::resolve(&input, &ctx);
         let evaluate = |plan: &configuration::Evaluator| {
             plan.evaluate_normalized_report(
@@ -892,28 +889,50 @@ fn check_commands(
                 &now,
                 checkpoint,
             )
-            .map(|evaluation| evaluation.decision)
         };
         let before = evaluate(before)?;
         let after = evaluate(after)?;
-        if after != check.expected {
+        if after.decision != check.expected {
             return Err(Error::CommandCoverage {
                 index: index + 1,
                 expected: check.expected,
-                actual: after,
+                actual: after.decision,
             });
-        }
-        if after == Decision::Allow {
-            positive.insert(arguments.clone());
-        } else {
-            negative = true;
         }
         let cwd = Path::new(&ctx.cwd)
             .strip_prefix(&context.project_root)
             .ok()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut example = json!({"executable":executable,"arguments":arguments,"cwd":cwd,"before":before,"after":after});
+        let mut example = json!({"cwd":cwd,"before":before.decision,"after":after.decision});
+        let arguments = match &input {
+            Input::Argv {
+                executable,
+                arguments,
+                ..
+            } => {
+                example["executable"] = json!(executable);
+                example["arguments"] = json!(arguments);
+                Some(arguments.as_slice())
+            }
+            Input::Shell {
+                source, dialect, ..
+            } => {
+                let private =
+                    !before.sensitive_sources().is_empty() || !after.sensitive_sources().is_empty();
+                example["source"] = json!(if private { "[REDACTED]" } else { source });
+                example["dialect"] = json!(dialect);
+                after.command_environment_arguments()
+            }
+            _ => return Err(Error::Invalid("unsupported command check input")),
+        };
+        if after.decision == Decision::Allow {
+            if let Some(arguments) = arguments {
+                positive.insert(arguments.to_vec());
+            }
+        } else {
+            negative = true;
+        }
         super::model::redact(&mut example);
         examples.push(example);
     }

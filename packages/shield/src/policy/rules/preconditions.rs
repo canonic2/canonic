@@ -251,6 +251,7 @@ impl Precondition {
             guidance: self.on_unmet.guidance(),
             exact_request: false,
             trust_execution: false,
+            covers_command_environment: false,
             legacy: false,
             fallback: false,
             precondition: true,

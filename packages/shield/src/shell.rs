@@ -457,8 +457,13 @@ impl Analysis<'_> {
             return self.visit(tree, state, 0);
         };
         self.standalone_argv = Some(StandaloneArgv::ReaderGlob);
-        let mut decision =
-            self.literal_command(arguments.span, &arguments.words, state, 0, false)?;
+        let mut decision = self.literal_command(
+            arguments.span,
+            &arguments.words,
+            state,
+            0,
+            LiteralLaunch::default(),
+        )?;
         if decision == Decision::Allow
             && arguments.order_can_vary
             && !self.evaluator.reader_glob_order_invariant(
@@ -513,7 +518,6 @@ impl Analysis<'_> {
             .take_while(|word| assignment(&word.raw))
             .count();
         if prefix > 0 {
-            self.complete = false;
             let expansions = self.expansions(&words[..prefix], state, depth)?;
             // A variable the environment already exports reaches every later
             // child, and zsh ties names such as `path` to PATH. Only a literal
@@ -525,6 +529,7 @@ impl Analysis<'_> {
             } else {
                 Coverage::ComputedAssignment
             };
+            let assignment_operation = self.operations.len();
             self.record(
                 Operation::new(
                     coverage,
@@ -536,6 +541,7 @@ impl Analysis<'_> {
                 .at(span),
             )?;
             if prefix == words.len() {
+                self.complete = false;
                 state.environment_unknown = true;
                 bindings::assignments(words, state, self.dialect, false)?;
                 return Ok(expansions.max(redirects).max(Decision::Ask));
@@ -547,7 +553,18 @@ impl Analysis<'_> {
             // Operand expansion uses the parent values. Temporary assignment
             // bindings are then visible to a called function's body.
             bindings::assignments(&words[..prefix], &mut launch, self.dialect, true)?;
-            let decision = self.command(span, &operands, &mut launch, depth, false, Some(state))?;
+            let mut assignments = AssignmentReview::literal(&words[..prefix]);
+            let decision = self.command(
+                span,
+                &operands,
+                &mut launch,
+                depth,
+                CommandContext {
+                    operand_state: Some(state),
+                    assignments: assignments.as_mut(),
+                    ..Default::default()
+                },
+            )?;
             if self.dialect == Dialect::Bash
                 && operands
                     .first()
@@ -563,10 +580,26 @@ impl Analysis<'_> {
             {
                 state.join(&launch);
             }
-            return Ok(decision.max(expansions).max(redirects).max(Decision::Ask));
+            // The temporary bindings end with the launch, while its filesystem
+            // effects can invalidate observations used by subsequent commands.
+            if launch.filesystem_unknown {
+                state.filesystem_mutation();
+            }
+            let assignment_decision = if assignments.is_some_and(|review| review.allowed) {
+                self.operations[assignment_operation].coverage = Coverage::CheckedCommandEnvironment;
+                self.operations[assignment_operation].decision = Decision::Allow;
+                Decision::Allow
+            } else {
+                self.complete = false;
+                Decision::Ask
+            };
+            return Ok(decision
+                .max(expansions)
+                .max(redirects)
+                .max(assignment_decision));
         }
         Ok(self
-            .command(span, words, state, depth, false, None)?
+            .command(span, words, state, depth, CommandContext::default())?
             .max(redirects))
     }
 
@@ -849,14 +882,17 @@ impl Analysis<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one shell operation orders expansion, wrapper and function evaluation before argv"
+    )]
     fn command(
         &mut self,
         span: structure::Span,
         words: &[structure::Word],
         state: &mut State,
         depth: usize,
-        bypass_functions: bool,
-        operand_state: Option<&State>,
+        context: CommandContext<'_, '_>,
     ) -> Result<Decision, Error> {
         (self.checkpoint)()?;
         if depth > 32 {
@@ -865,7 +901,8 @@ impl Analysis<'_> {
         // Only this command reads the pipe; wrapped, nested and function
         // launches analyzed from here are treated as reading their own input.
         let piped = std::mem::take(&mut state.stdin_pipe);
-        let resolved = positional_words(words, state, self.dialect, self.checkpoint)?;
+        let written = words;
+        let resolved = positional_words(written, state, self.dialect, self.checkpoint)?;
         let words = resolved.as_slice();
         if words.is_empty() {
             self.complete = false;
@@ -874,7 +911,7 @@ impl Analysis<'_> {
         }
         let wrapper = wrapper_offset(words).filter(|_| {
             (words[0].literal.as_deref() != Some("builtin") || self.dialect == Dialect::Bash)
-                && (bypass_functions
+                && (context.bypass_functions
                     || !words[0]
                         .literal
                         .as_ref()
@@ -886,12 +923,37 @@ impl Analysis<'_> {
             state,
             depth,
         )?;
-        if let Some(offset) = wrapper {
-            expansions =
-                expansions.max(self.wrapper(span, words, state, offset, depth, operand_state)?);
+        let mut env_wrapper_allowed = false;
+        if let Some(wrapper) = wrapper {
+            let mut assignments = wrapper.env_assignments(written, &words[wrapper.offset]);
+            expansions = expansions.max(self.wrapper(
+                span,
+                words,
+                state,
+                wrapper,
+                depth,
+                CommandContext {
+                    operand_state: context.operand_state,
+                    assignments: assignments.as_mut(),
+                    ..Default::default()
+                },
+            )?);
+            env_wrapper_allowed = assignments.is_some_and(|review| review.allowed);
+            if env_wrapper_allowed {
+                self.record(
+                    Operation::new(
+                        Coverage::CheckedCommandEnvironment,
+                        Decision::Allow,
+                        Data::Assignments {
+                            assignments: words[1..wrapper.offset].to_vec(),
+                        },
+                    )
+                    .at(span),
+                )?;
+            }
         }
         if let Some(name) = words[0].literal.as_deref()
-            && !bypass_functions
+            && !context.bypass_functions
             && !(self.dialect == Dialect::Posix && control::special_builtin(name))
             && let Some(bindings) = state.functions.get(name).cloned()
         {
@@ -905,7 +967,7 @@ impl Analysis<'_> {
                 .at(span),
             )?;
             return Ok(self
-                .function_calls(words, bindings, state, depth, operand_state)?
+                .function_calls(words, bindings, state, depth, context.operand_state)?
                 .max(expansions));
         }
         let literal: Option<Vec<_>> = words.iter().map(|word| word.literal.clone()).collect();
@@ -918,7 +980,7 @@ impl Analysis<'_> {
                 // Prefix assignments affect the launch environment, not the
                 // already-expanded operands (including symbolic PID origins).
                 if let Some(targets) =
-                    provenance::kill_targets(words, operand_state.unwrap_or(state))
+                    provenance::kill_targets(words, context.operand_state.unwrap_or(state))
                 {
                     return Ok(expansions.max(self.background_kill(span, words, state, &targets)?));
                 }
@@ -946,8 +1008,21 @@ impl Analysis<'_> {
         };
         // A wrapper launches the real command itself, so the pipe is not
         // attributed to the wrapper's request.
+        let assignments = context
+            .assignments
+            .filter(|_| !resolved[0].resolved && !control::special_builtin(&words[0]));
         Ok(self
-            .literal_command(span, &words, state, depth, piped)?
+            .literal_command(
+                span,
+                &words,
+                state,
+                depth,
+                LiteralLaunch {
+                    piped,
+                    env_wrapper_allowed,
+                    assignments,
+                },
+            )?
             .max(expansions))
     }
 
@@ -1094,7 +1169,7 @@ impl Analysis<'_> {
         words: &[String],
         state: &mut State,
         depth: usize,
-        piped: bool,
+        launch: LiteralLaunch<'_, '_>,
     ) -> Result<Decision, Error> {
         let request = Request {
             executable: words[0].clone(),
@@ -1127,7 +1202,8 @@ impl Analysis<'_> {
             None
         };
         let resolved_directory = target_directory.is_some();
-        let syntax_check = !self.clients.node_preload
+        let syntax_check = launch.assignments.is_none()
+            && !self.clients.node_preload
             && crate::location::node_check_file(
                 &words[0],
                 &words[1..].iter().map(String::as_str).collect::<Vec<_>>(),
@@ -1146,7 +1222,20 @@ impl Analysis<'_> {
         // Cwd determines contextual rule eligibility. Submitted constructs and
         // unresolved operands have their own coverage checks.
         let unknown_context = state.cwd_unknown;
-        let (evaluation, policy_request) = self.contextual_evaluation(&request, state)?;
+        let (mut evaluation, policy_request) =
+            self.contextual_evaluation(&request, state, launch.assignments.as_deref())?;
+        if let Some(review) = launch.assignments {
+            review.allowed = evaluation.evaluation().allows_command_environment();
+        }
+        if launch.env_wrapper_allowed
+            && (evaluation.unmatched_ask()
+                || evaluation.decision == Decision::Deny && evaluation.unmatched_fallback())
+        {
+            evaluation.allow_checked_fallback(
+                "checked-command-environment",
+                "checked-command-environment",
+            );
+        }
         let trusted_node = self.direct_node == Some(span)
             && opaque
             && !unknown_context
@@ -1158,7 +1247,8 @@ impl Analysis<'_> {
             && policy_request.is_none()
             && bindings::script_interpreter(executable_name)
             && evaluation.evaluation().allows_trusted_execution();
-        let needs_review = opaque && !trusted_node && !trusted_execution;
+        let needs_review =
+            opaque && !trusted_node && !trusted_execution && !launch.env_wrapper_allowed;
         let interpreter_needs_review = needs_review
             && evaluation.decision == Decision::Allow
             && bindings::script_interpreter(executable_name);
@@ -1215,7 +1305,7 @@ impl Analysis<'_> {
                             .environment(!state.environment_unknown),
                         policy_request: policy_request.map(Box::new),
                         transition,
-                        stdin: piped.then_some("pipe"),
+                        stdin: launch.piped.then_some("pipe"),
                     }),
                 },
             )
@@ -1276,6 +1366,7 @@ impl Analysis<'_> {
         &self,
         request: &Request,
         state: &State,
+        assignments: Option<&AssignmentReview<'_>>,
     ) -> Result<CandidateEvaluation, Error> {
         let changed = (state.filesystem_unknown || state.environment_unknown).then(|| {
             let mut scope = self.working_files.cloned().unwrap_or_default();
@@ -1296,10 +1387,21 @@ impl Analysis<'_> {
             !state.cwd_unknown,
             changed.as_ref().or(self.working_files),
             environment,
+            assignments.map(
+                |review| crate::policy::rules::command_environment::Assignments {
+                    values: &review.values,
+                    launch_cwd: &request.cwd,
+                },
+            ),
         )
     }
 
-    fn contextual_evaluation(&self, request: &Request, state: &State) -> Result<Evaluated, Error> {
+    fn contextual_evaluation(
+        &self,
+        request: &Request,
+        state: &State,
+        assignments: Option<&AssignmentReview<'_>>,
+    ) -> Result<Evaluated, Error> {
         if self.trusted_container_script {
             return self.container_evaluation(
                 request,
@@ -1309,7 +1411,7 @@ impl Analysis<'_> {
                 },
             );
         }
-        let evaluation = self.contextual_argv(request, state)?;
+        let evaluation = self.contextual_argv(request, state, assignments)?;
         // The evaluator matched the command as run from the folder its declared
         // directory option chose; report that request beside the written one.
         if let Some(normalized) = evaluation.directory_request() {
@@ -1704,12 +1806,21 @@ impl Analysis<'_> {
                     &mut external,
                     wrapper,
                     depth,
-                    operand_state,
+                    CommandContext {
+                        operand_state,
+                        ..Default::default()
+                    },
                 )?);
             }
             let literal: Option<Vec<_>> = words.iter().map(|word| word.literal.clone()).collect();
             decision = decision.max(if let Some(literal) = literal {
-                self.literal_command(span, &literal, &mut external, depth + 1, false)?
+                self.literal_command(
+                    span,
+                    &literal,
+                    &mut external,
+                    depth + 1,
+                    LiteralLaunch::default(),
+                )?
             } else {
                 self.unknown_arguments(span, words, &external)?
             });
@@ -2004,9 +2115,8 @@ impl Analysis<'_> {
         state: &mut State,
         wrapper: Wrapper,
         depth: usize,
-        operand_state: Option<&State>,
+        mut context: CommandContext<'_, '_>,
     ) -> Result<Decision, Error> {
-        self.complete = false;
         let mut nested_state = state.clone();
         nested_state.environment_unknown = true;
         // command bypasses shell function lookup; other wrappers start a fresh
@@ -2035,8 +2145,11 @@ impl Analysis<'_> {
             &words[offset..],
             &mut nested_state,
             depth + 1,
-            true,
-            operand_state,
+            CommandContext {
+                assignments: context.assignments.as_deref_mut(),
+                bypass_functions: true,
+                ..context
+            },
         );
         if !parent_builtin {
             self.frames.pop();
@@ -2052,7 +2165,9 @@ impl Analysis<'_> {
         if parent_builtin {
             *state = nested_state;
         }
-        Ok(if unchanged_directory {
+        let reviewed = context.assignments.is_some_and(|review| review.allowed);
+        self.complete &= reviewed;
+        Ok(if unchanged_directory || reviewed {
             decision
         } else {
             decision.max(Decision::Ask)
@@ -2197,13 +2312,68 @@ fn stdin_shell(mut words: &[structure::Word], state: &State) -> Option<Dialect> 
     None
 }
 
-// Only explicit, bounded shapes are inspected. The wrapper retains ask and
-// the nested launch environment is uncertain. Unknown option arity is never
+// Only explicit, bounded shapes are inspected. Unknown option arity is never
 // guessed. In particular env -S and sudo shell options are not unwrapped.
 #[derive(Clone, Copy)]
 struct Wrapper {
     offset: usize,
     cwd_unknown: bool,
+}
+
+impl Wrapper {
+    fn env_assignments<'a>(
+        self,
+        words: &'a [structure::Word],
+        resolved_child: &structure::Word,
+    ) -> Option<AssignmentReview<'a>> {
+        let child = words.get(self.offset)?;
+        if words[0].resolved
+            || !matches!(words[0].literal.as_deref(), Some("env" | "/usr/bin/env"))
+            || child.span != resolved_child.span
+            || child.literal.as_deref()?.contains('=')
+        {
+            return None;
+        }
+        AssignmentReview::literal(&words[1..self.offset])
+    }
+}
+
+struct AssignmentReview<'a> {
+    values: Vec<(&'a str, &'a str)>,
+    allowed: bool,
+}
+
+impl<'a> AssignmentReview<'a> {
+    fn literal(words: &'a [structure::Word]) -> Option<Self> {
+        if words.is_empty() {
+            return None;
+        }
+        let values = words
+            .iter()
+            .map(|word| {
+                let (name, value) = word.literal.as_deref()?.split_once('=')?;
+                (!word.resolved && words::identifier(name)).then_some((name, value))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            values,
+            allowed: false,
+        })
+    }
+}
+
+#[derive(Default)]
+struct CommandContext<'a, 'b> {
+    bypass_functions: bool,
+    operand_state: Option<&'a State>,
+    assignments: Option<&'a mut AssignmentReview<'b>>,
+}
+
+#[derive(Default)]
+struct LiteralLaunch<'a, 'b> {
+    piped: bool,
+    env_wrapper_allowed: bool,
+    assignments: Option<&'a mut AssignmentReview<'b>>,
 }
 
 fn wrapper_offset(words: &[structure::Word]) -> Option<Wrapper> {

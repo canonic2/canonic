@@ -284,6 +284,7 @@ fn predicates(value: &Value, domain: &str, conditions: bool) -> String {
             "dialect_version" => format!("shell version: {}", text(value)),
             "recursive" => format!("recursive access: {}", text(value)),
             "environment" => format!("environment constraints: {}", text(value)),
+            "command_environment" => format!("explicit command environment: {}", text(value)),
             "possible_effects" => format!("possible effects: {}", text(value)),
             _ => format!(
                 "additional constraint {}: {}",

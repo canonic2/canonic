@@ -766,6 +766,7 @@ fn graphql_host_selection_uses_supplied_context_and_explicit_host_precedence() {
             now: "2026-11-06T00:00:00Z",
             known_cwd: true,
             known_arguments: true,
+            command_environment: None,
             locations: None,
             container_read: None,
             effects: None,

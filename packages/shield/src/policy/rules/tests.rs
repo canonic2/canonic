@@ -29,6 +29,50 @@ fn request(args: &[&str]) -> Request {
 }
 
 #[test]
+fn command_environment_requirement_admits_only_exact_values_and_read_roots() {
+    let mut row = rule(json!({"kind":"exact","values":["inspect"]}));
+    row["on_unmet"] = json!({"decision":"deny"});
+    row["requirements"] = json!({"command_environment":{
+        "ACME_MODE":{"exact":""},
+        "ACME_REGISTRY":{"within":{"root":"read"}}
+    }});
+    let source = document(std::slice::from_ref(&row)).unwrap();
+    for capability in ["command-environment-v1", "access-paths-v1", "location-v1"] {
+        assert!(
+            source["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(capability))
+        );
+    }
+    assert_eq!(
+        prepared(vec![row.clone()])
+            .evaluate(&request(&["inspect"]))
+            .unwrap()
+            .decision,
+        Decision::Allow
+    );
+    for invalid in [
+        json!({}),
+        json!({"": {"exact":"value"}}),
+        json!({"1ACME": {"exact":"value"}}),
+        json!({"ACME-MODE": {"exact":"value"}}),
+        json!({"ACME_MODE": {"exact":true}}),
+        json!({"ACME_MODE": {"exact":"value","within":{"root":"read"}}}),
+        json!({"ACME_MODE": {"glob":"*"}}),
+        json!({"ACME_REGISTRY": {"within":{"root":"write"}}}),
+        json!({"ACME_REGISTRY": {"within":{"root":"read","path":"fixtures"}}}),
+    ] {
+        let mut rejected = row.clone();
+        rejected["requirements"]["command_environment"] = invalid;
+        assert!(document(&[rejected.clone()]).is_err(), "{rejected}");
+    }
+    let requirements = row["requirements"].clone();
+    row["conditions"]["command_environment"] = requirements["command_environment"].clone();
+    assert!(document(&[row]).is_err());
+}
+
+#[test]
 fn prefix_leading_matches_operations_without_scanning_values_or_suffixes() {
     let row = json!({"id":"administration","decision":"deny","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["login"],"leading":{"flags":["-q"],"values":[{"name":"--format","match":{"one_of":["text","login"]},"repeat":"forbid"}]}}}});
     let source = document(std::slice::from_ref(&row)).unwrap();

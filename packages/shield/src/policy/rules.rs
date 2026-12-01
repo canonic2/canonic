@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 pub(crate) mod agent_outputs;
 pub(super) mod argument_rules;
+pub(crate) mod command_environment;
 pub(crate) mod directories;
 pub(crate) mod patterns;
 pub(crate) mod portability;
@@ -756,6 +757,13 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     }
                     continue;
                 }
+                if key == command_environment::KEY {
+                    result.insert(command_environment::CAPABILITY.into());
+                    if any_child_has_key(v, "within") {
+                        result.extend(["location-v1".into(), "access-paths-v1".into()]);
+                    }
+                    continue;
+                }
                 let capability = match key.as_str() {
                     "action" if domain == "web" && v == "request" => Some("local-http-requests-v1"),
                     "connection" if domain == "mcp" => Some("mcp-connection-facts-v1"),
@@ -856,6 +864,7 @@ pub(crate) struct Facts<'a> {
     pub(crate) now: &'a str,
     pub(crate) known_cwd: bool,
     pub(crate) known_arguments: bool,
+    pub(crate) command_environment: Option<command_environment::Assignments<'a>>,
     pub(crate) locations: Option<&'a dyn super::resources::Resources>,
     pub(crate) container_read: Option<&'a resources::ContainerRead<'a>>,
     pub(crate) effects: Option<&'a crate::effects::Hints>,
@@ -1023,6 +1032,7 @@ impl Rule {
                     guidance: None,
                     exact_request: self.conditions["domain"] == "exact_request",
                     trust_execution: false,
+                    covers_command_environment: false,
                     legacy: true,
                     fallback: false,
                     precondition: false,
@@ -1136,6 +1146,10 @@ impl Rule {
             trust_execution: self.trust_execution == Some(true)
                 && met
                 && decision == Decision::Allow,
+            covers_command_environment: met
+                && decision == Decision::Allow
+                && facts.command_environment.is_some()
+                && requirements.get(command_environment::KEY).is_some(),
             fallback: self.fallback == Some(true),
             precondition: false,
             decision_provenance: None,

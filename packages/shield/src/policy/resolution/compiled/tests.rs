@@ -365,6 +365,7 @@ fn environment_field_patterns_decide_alike_through_plans_and_sources() {
             now: &now,
             known_cwd: true,
             known_arguments: true,
+            command_environment: None,
             locations: Some(&policy::rules::resources::Unavailable),
             container_read: None,
             effects: None,

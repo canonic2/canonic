@@ -36,10 +36,24 @@ fn variant(kind: &str, mut properties: Value, required: &[&str]) -> Value {
     keys.extend_from_slice(required);
     object(properties, &keys)
 }
+fn argv_input() -> Value {
+    variant(
+        "argv",
+        json!({"executable":string(),"arguments":strings()}),
+        &["executable", "arguments"],
+    )
+}
+fn shell_input(dialects: &[&str]) -> Value {
+    variant(
+        "shell",
+        json!({"source":{"type":"string","maxLength":65536},"dialect":{"enum":dialects},"dialect_version":nullable(json!({"type":"string","minLength":1,"maxLength":64}))}),
+        &["source", "dialect"],
+    )
+}
 fn input() -> Value {
     json!({"oneOf":[
-        variant("argv",json!({"executable":string(),"arguments":strings()}),&["executable","arguments"]),
-        variant("shell",json!({"source":{"type":"string","maxLength":65536},"dialect":{"enum":["bash","posix","powershell","cmd","unsupported"]},"dialect_version":nullable(json!({"type":"string","minLength":1,"maxLength":64}))}),&["source","dialect"]),
+        argv_input(),
+        shell_input(&["bash","posix","powershell","cmd","unsupported"]),
         variant("file",json!({"action":{"enum":["read","write","copy","move","remove"]},"sources":strings(),"destination":nullable(string()),"recursive":{"type":"boolean"}}),&["action","sources","recursive"]),
         variant("web",json!({"action":{"enum":["search","fetch"]},"query":nullable(string()),"url":nullable(string()),"method":nullable(string()),"conditions":arbitrary()}),&["action","conditions"]),
         variant("mcp",json!({"server":string(),"tool":string(),"arguments":arbitrary()}),&["server","tool","arguments"]),
@@ -299,7 +313,7 @@ fn policy_propose() -> Definition {
 fn command_checks() -> Value {
     let check = object(
         json!({
-            "input":variant("argv",json!({"executable":string(),"arguments":strings()}),&["executable","arguments"]),
+            "input":{"oneOf":[argv_input(), shell_input(&["bash","posix"])]},
             "context":context(),"expected":{"enum":["allow","ask","deny"]}
         }),
         &["input", "context", "expected"],

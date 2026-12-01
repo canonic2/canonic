@@ -508,7 +508,7 @@ fn permissions(comparison: &Value) -> String {
             let _ = writeln!(
                 text,
                 "    {} in {}: {} → {}",
-                command_line(check),
+                check.get("source").map_or_else(|| command_line(check), label),
                 label(&check["cwd"]),
                 label(&check["before"]),
                 label(&check["after"])

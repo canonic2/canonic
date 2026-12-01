@@ -634,8 +634,9 @@ fn inspect_recorded(
             let named = named_files(&value["request"], cwd, guard);
             let output =
                 output_recorded(&value["request"], root, cwd, cwd_known, guard, restorations);
+            let assignments = checked_environment_paths(value, cwd, guard);
             strictest(
-                [named, output].into_iter().chain(
+                [named, output, assignments].into_iter().chain(
                     fields
                         .iter()
                         .filter(|(key, _)| {
@@ -703,6 +704,26 @@ fn inspect_recorded(
         Value::String(s) => inspect_path(s, cwd, guard, access),
         _ => (Protection::None, None),
     }
+}
+
+fn checked_environment_paths(operation: &Value, cwd: &Path, guard: Guard<'_>) -> Finding {
+    if operation["coverage"] != "checked-command-environment" {
+        return (Protection::None, None);
+    }
+    // A covered assignment can select a protected path. Inspect its decoded
+    // value at the launch cwd because the whole NAME=value word is not a path
+    // and the variable's name does not establish read-only access.
+    strictest(
+        operation["assignments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| {
+                let (_, value) = word["literal"].as_str()?.split_once('=')?;
+                Some(value)
+            })
+            .map(|path| inspect_path(path, cwd, guard, Access::Write)),
+    )
 }
 
 fn touch_request(

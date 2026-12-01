@@ -1,5 +1,6 @@
 use super::*;
 
+mod command_environment;
 mod trusted_execution;
 
 #[cfg(unix)]

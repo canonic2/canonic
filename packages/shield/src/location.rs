@@ -859,6 +859,22 @@ impl crate::policy::rules::resources::Resources for Observer {
                 .iter()
                 .any(|make| native_name(leaf, (*make).as_ref()))
     }
+    fn command_environment_path(
+        &self,
+        path: &str,
+        launch_cwd: &str,
+        predicate: &Value,
+        patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        if path.is_empty() || path == "-" || self.filesystem_unknown() {
+            return Ok(Some("evidence_unavailable"));
+        }
+        let absolute = Path::new(launch_cwd).join(path);
+        let Some(absolute) = absolute.to_str() else {
+            return Ok(Some("evidence_unavailable"));
+        };
+        self.argument_path(absolute, predicate, false, false, patterns)
+    }
     fn executable(&self, reference: &Value) -> Option<&'static str> {
         Self::executable(self, reference)
     }
