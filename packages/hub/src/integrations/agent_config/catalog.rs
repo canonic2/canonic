@@ -193,10 +193,52 @@ pub(super) fn bundled(root: &Root, server: &Server) -> Result<Option<Catalog>> {
     }))
 }
 
+fn folder(root: &Root) -> PathBuf {
+    root.state().join("tool-catalogs")
+}
+
 pub(super) fn path(root: &Root, id: &str) -> PathBuf {
-    root.state()
-        .join("tool-catalogs")
-        .join(format!("{id}.json"))
+    folder(root).join(format!("{id}.json"))
+}
+
+/// Copies the project's recorded evidence into a checkout Hub just created, so
+/// it derives the tool reviews the project approved. Publication into the
+/// checkout still requires every derived review to equal the project's
+/// receipts. Returns the copied paths.
+///
+/// Only servers the checkout resolves are read, by ID, so retired evidence in
+/// the project never crowds out a current server. Only evidence recorded for
+/// the checkout's own connection is copied: a branch that changed a server's
+/// connection under the same ID needs its own catalog review, which a copied
+/// stale record would turn into a publication failure. Evidence the checkout
+/// already has is kept. Evidence that cannot be read, decoded or written
+/// safely is skipped, so creation still succeeds and setup reports the
+/// review the checkout needs, as it would without evidence.
+pub(super) fn seed(project: &Root, destination: &Root) -> Vec<PathBuf> {
+    let Ok(effective) =
+        Snapshot::capture(destination).and_then(|snapshot| resolve::resolve(snapshot.with_hub()))
+    else {
+        return Vec::new();
+    };
+    effective
+        .servers
+        .iter()
+        .filter_map(|(id, server)| {
+            let relative = path(project, id);
+            let bytes = read(project, &relative).ok().flatten()?;
+            if decode(&bytes).ok()?.connection != connection(destination, server) {
+                return None;
+            }
+            let target = mcp_project::checked(&destination.path, &relative).ok()?;
+            if target.symlink_metadata().is_ok() {
+                return None;
+            }
+            super::publication::state::prepare(destination).ok()?;
+            mcp_project::publish_bounded(&destination.path, &relative, &bytes, false, MAX_BYTES)
+                .ok()?;
+            Some(relative)
+        })
+        .collect()
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Catalog> {

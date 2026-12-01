@@ -256,7 +256,16 @@ fn read_checked(
     private: bool,
 ) -> Result<Option<Vec<u8>>> {
     let path = checked(root, relative)?;
-    let file = match private_options().read(true).open(path) {
+    let mut options = private_options();
+    // Opening a FIFO for reading blocks until a writer appears; without
+    // O_NONBLOCK a FIFO in place of a source file hangs the caller before the
+    // regular-file check below can refuse it. Regular-file reads ignore it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    }
+    let file = match options.read(true).open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
