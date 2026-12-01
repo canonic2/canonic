@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - Setup records the tools it offered with each saved approval selection: Hub
   and Box definitions gain an `# Offered without approval:` comment and Claude
