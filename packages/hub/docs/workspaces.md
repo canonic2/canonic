@@ -47,7 +47,21 @@ checkout requires a different connection, hook, tool permission or other native
 setting, creation reports where to run `hub setup` for review. The checkout and
 its task remain available while agent setup is pending. In JSON, see
 `workspace.agent_setup` in the create result or `agent_setup` in workspace
-inspection. This is the outcome at creation time.
+inspection. This is the outcome at creation time. Its `status` is one of:
+
+| `status` | Meaning | What to do |
+| --- | --- | --- |
+| `configured` | Hub published the approved configuration into the checkout | Nothing |
+| `project_review_required` | The project's setup hasn't approved configuration for new workspaces, the configuration changed since that review, or the project paused an approved tool grant | Run `project_review` (setup at the project root) so later workspaces are set up when created, then `next_action` for this one |
+| `checkout_review_required` | The checkout's configuration differs from what the project approved, the checkout has its own setup choices, or publishing would change native agent files Hub doesn't own | Run `next_action` (setup in the checkout); `hub setup --dry-run` there shows what setup would do |
+| `publication_failed` | Setting up the checkout failed | Run `next_action` to inspect and finish it |
+
+The approval covers the project's configuration as you reviewed it. Republishing
+the same configuration at the project root, for example after turning a server
+off and on again, keeps it. While a connection, hook, tool permission or the
+agent selection differs from what you approved, new workspaces need the
+project-root review again.
+Projects without agent configuration report no `agent_setup`.
 
 Hub registers existing Git checkouts or non-Git directories and retains private
 workspace data across CLI exit and manager restart. Attachment does not read the

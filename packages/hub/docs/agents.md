@@ -158,8 +158,8 @@ says what is missing:
 
 | `reason` | Meaning |
 | --- | --- |
-| `project_review_required` | The project's setup hasn't approved configuration for new workspaces. `project_review` runs that review at the project root, so later workspaces are set up when they're created |
-| `checkout_review_required` | This checkout needs its own setup review |
+| `project_review_required` | The project's setup hasn't approved configuration for new workspaces, the configuration changed since that review, or the project paused an approved tool grant. `project_review` runs that review at the project root, so later workspaces are set up when they're created |
+| `checkout_review_required` | Hub hasn't set up this checkout: its configuration differs from what the project approved, it has its own setup choices, publishing would change native agent files Hub doesn't own, or it was created before the project's approval. `hub setup --dry-run` in the checkout shows what setup would do |
 | `publication_failed` | Setup in this checkout didn't finish, or a file it wrote is missing |
 
 Other agent kinds, such as `gemini`, start as before without this check. So

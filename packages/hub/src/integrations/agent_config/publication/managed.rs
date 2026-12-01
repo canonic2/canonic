@@ -148,6 +148,39 @@ pub(super) fn set_generation(receipt: &mut Receipt, generation: &str) -> Option<
     Some(())
 }
 
+/// Clears what each folder derives for itself from a receipt's managed grant:
+/// its generation, and for a route the locator of the receipts approving it.
+/// Everything else in the address and grant stays for comparison. Returns
+/// `None`, leaving the receipt as it was, if its address carries no locator
+/// for the grant's generation.
+pub(super) fn detach(receipt: &mut Receipt) -> Option<()> {
+    if set_generation(receipt, "").is_some() {
+        return Some(());
+    }
+    let grant = receipt.managed_grant.as_mut()?;
+    let url = receipt.value["url"].as_str()?;
+    let marker = format!("/{PREFIX}");
+    let (start, end, detached) = if let Ok(address) = Address::from_url(url) {
+        // A login route follows the OAuth client in the passthrough
+        // address, and a client ID may itself be spelled like the prefix.
+        let encoded = address.managed?;
+        let start = url.find(&format!("{marker}{encoded}/"))? + marker.len();
+        let detached = Route::detached(&encoded, &grant.generation)?;
+        (start, start + encoded.len(), detached)
+    } else {
+        url.match_indices(&marker).find_map(|(at, _)| {
+            let start = at + marker.len();
+            let end = url[start..]
+                .find('/')
+                .map_or(url.len(), |length| start + length);
+            Route::detached(&url[start..end], &grant.generation).map(|route| (start, end, route))
+        })?
+    };
+    receipt.value["url"] = json!(format!("{}{detached}{}", &url[..start], &url[end..]));
+    grant.generation.clear();
+    Some(())
+}
+
 fn bind_workspace_catalog(item: &mut Desired, entry: &str, grant: &Grant) -> Result<()> {
     use workspace_mcp::catalog::{Address, Approval, PREFIX as CATALOG};
     let url = item.value["url"].as_str().expect("projected workspace URL");
@@ -272,5 +305,94 @@ mod tests {
         let mut ungranted = receipt("b", Some(address("b", None)));
         ungranted.managed_grant = None;
         assert!(set_generation(&mut ungranted, "a").is_none());
+    }
+
+    const GENERATION_A: &str = "00000000-0000-4000-8000-00000000000a";
+    const GENERATION_B: &str = "00000000-0000-4000-8000-00000000000b";
+
+    /// A route receipt published in `root` whose locator names `located`.
+    fn route_receipt(
+        root: &str,
+        scope: crate::integrations::agent_config::layout::Scope,
+        entry: &str,
+        grant: &str,
+        located: &str,
+    ) -> Receipt {
+        use crate::integrations::agent_config::layout::Root;
+        let mut receipt = receipt(grant, None);
+        let mut locator = receipt.managed_grant.clone().unwrap();
+        locator.generation = located.into();
+        let route = Route::new(&Root::new(root.into(), scope), entry, &locator);
+        receipt.value["url"] = json!(format!(
+            "http://127.0.0.1:1/{PREFIX}{}/mcp",
+            workspace_mcp::pack(&route).unwrap()
+        ));
+        receipt
+    }
+
+    /// Only the receipts locator's folder and generation are another folder's
+    /// own; scope, entry and the grant still compare.
+    #[test]
+    fn detaching_a_route_keeps_everything_but_the_locator() {
+        use crate::integrations::agent_config::layout::Scope::{Project, User};
+        let detached = |mut receipt: Receipt| {
+            detach(&mut receipt).unwrap();
+            receipt.operation.clear();
+            receipt
+        };
+        let project = detached(route_receipt(
+            "/acme",
+            Project,
+            "e",
+            GENERATION_A,
+            GENERATION_A,
+        ));
+        let checkout = route_receipt("/acme-a", Project, "e", GENERATION_B, GENERATION_B);
+        assert_eq!(detached(checkout.clone()), project);
+
+        let other_entry = route_receipt("/acme-a", Project, "f", GENERATION_B, GENERATION_B);
+        assert_ne!(detached(other_entry), project);
+        let user = route_receipt("/acme-a", User, "e", GENERATION_B, GENERATION_B);
+        assert_ne!(detached(user), project);
+        let mut widened = checkout;
+        widened.managed_grant.as_mut().unwrap().default_allow = true;
+        assert_ne!(detached(widened), project);
+
+        // A locator naming another generation than its grant is not portable.
+        let mut stale = route_receipt("/acme-a", Project, "e", GENERATION_B, GENERATION_A);
+        let before = stale.clone();
+        assert!(detach(&mut stale).is_none());
+        assert_eq!(stale, before);
+    }
+
+    /// A Hub login route sits in the passthrough address after the OAuth
+    /// client, which may itself be spelled like the route prefix.
+    #[test]
+    fn detaching_a_login_route_finds_its_locator_after_any_client_id() {
+        use crate::integrations::agent_config::layout::{Root, Scope::Project};
+        let login = |root: &str, generation: &str, client: &str| {
+            let mut receipt = receipt(generation, None);
+            let grant = receipt.managed_grant.clone().unwrap();
+            let route = Route::new(&Root::new(root.into(), Project), "e", &grant);
+            let mut address = Address::new(
+                Some("3f9c2a7e-5b1d-4e8a-9c64-0d2f71b8a913"),
+                "https://mcp.example.com/mcp",
+            )
+            .unwrap()
+            .with_client(client)
+            .unwrap();
+            address.managed = Some(workspace_mcp::pack(&route).unwrap());
+            receipt.value["url"] = json!(address.url(1));
+            detach(&mut receipt).unwrap();
+            receipt.operation.clear();
+            receipt
+        };
+        for client in ["acme-client", "g", "g.g"] {
+            assert_eq!(
+                login("/acme-a", GENERATION_B, client),
+                login("/acme", GENERATION_A, client),
+                "{client}"
+            );
+        }
     }
 }

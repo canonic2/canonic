@@ -26,13 +26,17 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
-    /// What setup must still settle for the checkout; `None` once configured.
+    /// What setup must still settle for the checkout, and why; `None` once
+    /// configured.
     pub(crate) fn message(self) -> Option<&'static str> {
         match self {
             Self::Configured => None,
-            Self::ProjectReviewRequired | Self::CheckoutReviewRequired => {
-                Some("Review agent configuration for this checkout")
-            }
+            Self::ProjectReviewRequired => Some(
+                "Review agent configuration for this checkout: the project's setup hasn't approved it for new workspaces, it changed since, or an approved tool grant is paused",
+            ),
+            Self::CheckoutReviewRequired => Some(
+                "Review agent configuration for this checkout: Hub didn't set it up because it differs from what the project approved, has its own setup choices, would change native files Hub doesn't own, or was created before the project's approval",
+            ),
             Self::PublicationFailed => Some("Inspect and finish agent setup for this checkout"),
         }
     }
@@ -46,7 +50,16 @@ pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
 }
 
 pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Outcome> {
-    publish(project, checkout).unwrap_or(Some(Outcome::PublicationFailed))
+    configure_with(project, checkout, Environment::native)
+}
+
+/// [`configure`] with the agents' homes and lock folder `environment` names.
+pub(super) fn configure_with(
+    project: &Path,
+    checkout: &Path,
+    environment: impl FnOnce() -> Result<Environment>,
+) -> Option<Outcome> {
+    publish(project, checkout, environment).unwrap_or(Some(Outcome::PublicationFailed))
 }
 
 /// What setup must settle before an agent of `kind` starts in `checkout`, from
@@ -91,7 +104,11 @@ fn ready(project: &Path, checkout: &Path, kind: &str) -> Result<Option<Outcome>>
     }))
 }
 
-fn publish(project: &Path, checkout: &Path) -> Result<Option<Outcome>> {
+fn publish(
+    project: &Path,
+    checkout: &Path,
+    environment: impl FnOnce() -> Result<Environment>,
+) -> Result<Option<Outcome>> {
     let Some(project) = discovery::classify(project)?.project_root(project) else {
         return Ok(None);
     };
@@ -108,7 +125,7 @@ fn publish(project: &Path, checkout: &Path) -> Result<Option<Outcome>> {
     let Some(checkout) = discovery::classify(checkout)?.project_root(checkout) else {
         return Ok(Some(Outcome::CheckoutReviewRequired));
     };
-    let environment = Environment::native()?;
+    let environment = environment()?;
     let mut snapshot = Snapshot::capture(&checkout)?.with_hub();
     if !snapshot.recorded {
         snapshot.agents.clone_from(&approved.agents);
