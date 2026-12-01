@@ -65,24 +65,7 @@ impl Book {
                 "execution request arguments differ",
             ));
         }
-        if self.draining_workspaces.contains(input.workspace) {
-            return Err(Error::new(
-                "workspace_draining",
-                "workspace-wide stop is still cleaning its executions",
-            ));
-        }
-        if self
-            .executions
-            .live()
-            .filter(|(_, execution)| !execution.phase.terminal())
-            .count()
-            >= MAX_EXECUTIONS
-        {
-            return Err(Error::new(
-                "execution_capacity",
-                "eight executions are already active",
-            ));
-        }
+        self.check_execution_capacity(input.workspace)?;
         if self.instances.live().count() >= MAX_INSTANCES {
             return Err(Error::new(
                 "instance_capacity",
@@ -664,6 +647,9 @@ impl Book {
         });
     }
 
+    /// Refuses a workspace that is draining, or any admission while every
+    /// project-wide execution slot is held. The `execution_capacity` refusal
+    /// lists the holders in `executions`; terminal executions hold no slot.
     #[cfg(unix)]
     fn check_execution_capacity(&self, workspace: &str) -> Result<()> {
         if self.draining_workspaces.contains(workspace) {
@@ -672,19 +658,31 @@ impl Book {
                 "workspace-wide stop is still cleaning its executions",
             ));
         }
-        if self
+        let active = self
             .executions
             .live()
-            .filter(|(_, execution)| !execution.phase.terminal())
-            .count()
-            >= MAX_EXECUTIONS
-        {
-            return Err(Error::new(
+            .map(|(_, execution)| execution)
+            .filter(|execution| !execution.phase.terminal())
+            .take(MAX_EXECUTIONS);
+        if active.clone().count() >= MAX_EXECUTIONS {
+            let holders: Vec<_> = active
+                .map(|execution| {
+                    serde_json::json!({
+                        "execution_id": execution.id,
+                        "workspace_id": execution.workspace_id,
+                        "kind": execution.command_kind.as_deref().unwrap_or("run"),
+                        "phase": execution.phase,
+                        "detached": execution.detached,
+                    })
+                })
+                .collect();
+            let mut error = Error::new(
                 "execution_capacity",
-                "eight executions are already active",
-            ));
+                "eight executions are already active in this project",
+            );
+            error.context.insert("executions".into(), holders.into());
+            return Err(error);
         }
-
         Ok(())
     }
 

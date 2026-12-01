@@ -1,8 +1,61 @@
-//! Diagnostics for service reuse refusals, using the same frozen inputs as admission.
+//! Diagnostics for admission refusals: execution capacity holders and service
+//! reuse conflicts, using the same frozen inputs as admission.
 
 use super::{Error, Path, Plan, Registry, TargetPlans, fingerprint_inputs, json, project};
 use crate::features::configuration::graph::TargetKind;
 use std::fmt::Write as _;
+
+/// Names each execution holding a slot in an `execution_capacity` refusal,
+/// with its workspace name and the commands that end it. Other errors pass
+/// through unchanged.
+pub(super) fn capacity(mut error: Error, state: &Registry, root: &Path) -> Error {
+    if error.code != "execution_capacity" {
+        return error;
+    }
+    let Some(serde_json::Value::Array(holders)) = error.context.get_mut("executions") else {
+        return error;
+    };
+    let stop = project::command(root, "process stop --execution");
+    let attach = project::command(root, "agent attach");
+    // MCP calls resolve their own project, so a stop route without `project`
+    // would select the server's project instead of the refusing one.
+    let project_root = project::root_of(root);
+    let mut listed = Vec::with_capacity(holders.len());
+    for holder in holders.iter_mut() {
+        let id = holder["execution_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let kind = holder["kind"].as_str().unwrap_or_default().to_owned();
+        let workspace = state
+            .workspaces
+            .get(holder["workspace_id"].as_str().unwrap_or_default())
+            .map(|workspace| workspace.name.as_str());
+        listed.push(format!(
+            "{id} ({}, {kind})",
+            workspace.unwrap_or("unknown workspace")
+        ));
+        holder["workspace"] = json!(workspace);
+        holder["stop_command"] = format!("{stop} {id}").into();
+        holder["stop_tool"] =
+            json!({"tool":"process_stop","arguments":{"project":project_root,"execution":id}});
+        if kind == "shell" {
+            holder["attach_command"] = format!("{attach} {id}").into();
+        }
+    }
+    write!(
+        error.message,
+        ": {}. End one you started, or one the user approves, then retry: `{stop} ID` \
+         (MCP: process_stop with `project` {} and `execution` ID, as in each holder's \
+         `stop_tool`). For an agent terminal (kind shell) whose \
+         MCP connection is still open, the user can instead run `{attach} ID` in a terminal and exit \
+         the agent. A stopping execution frees its slot when cleanup finishes.",
+        listed.join(", "),
+        project_root.display(),
+    )
+    .expect("writing to a string");
+    error
+}
 
 pub(super) fn describe(
     mut error: Error,
@@ -11,6 +64,9 @@ pub(super) fn describe(
     root: &Path,
     file: Option<&Path>,
 ) -> Error {
+    if error.code == "execution_capacity" {
+        return capacity(error, state, root);
+    }
     if error.code != "service_conflict" {
         return error;
     }

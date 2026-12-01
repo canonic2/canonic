@@ -101,7 +101,13 @@ impl Engine {
         // Admission changes the committed registry in place: only the new
         // records and the ones they update are copied, compared and encoded.
         let admitted = store.update_pending(|state| {
-            state.executions.admit_command_into(&admission)?;
+            // Capacity can fill between the read-locked preflight and this
+            // write. This is the same `capacity` call the preflight path's
+            // test covers; the race isn't deterministically testable.
+            state
+                .executions
+                .admit_command_into(&admission)
+                .map_err(|error| super::conflicts::capacity(error, state, &root))?;
             super::register_node(
                 state,
                 super::NodeRegistration {
@@ -210,7 +216,12 @@ impl Engine {
                 "finish registration or cleanup before executing commands",
             ));
         }
-        let Some(services) = store.state.executions.check_command(admission)? else {
+        let Some(services) = store
+            .state
+            .executions
+            .check_command(admission)
+            .map_err(|error| super::conflicts::capacity(error, &store.state, &store.root))?
+        else {
             return Ok(None);
         };
         let mut ports = BTreeMap::new();

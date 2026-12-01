@@ -208,6 +208,109 @@ fn durable_closure_wins_over_waiting_target_and_ad_hoc_admission() {
 }
 
 #[test]
+fn execution_capacity_refusals_name_every_holder_and_how_to_end_it() {
+    let f = Fixture::new();
+    let workspace = f.engine.runtime_workspace("acme").unwrap();
+    // Admission reads the manager's in-memory book; the holders are never
+    // committed, so the refusals below must leave saved state untouched.
+    let before = storage::Store::snapshot(&f.root).unwrap();
+    let mut store = lock(&f.engine.store).unwrap();
+    let state = &mut store.state;
+    // One more than the bound: the refusal lists only the first eight.
+    for number in 0..=crate::execution::graph::MAX_EXECUTIONS {
+        let execution = format!("{number:032x}");
+        state.executions.executions.insert(
+            execution.clone(),
+            crate::execution::graph::Execution {
+                id: execution.clone(),
+                operation_id: execution,
+                workspace_id: if number == 2 {
+                    "missing".into()
+                } else {
+                    workspace.id.clone()
+                },
+                manager_id: f.engine.manager_id.clone(),
+                request_digest: "fixture".into(),
+                detached: number == 1,
+                phase: ExecutionPhase::Accepted,
+                roots: BTreeMap::new(),
+                nodes: BTreeSet::new(),
+                service_references: BTreeSet::new(),
+                references_released: false,
+                reason: None,
+                failure: None,
+                configuration_digest: None,
+                command_kind: (number == 0).then(|| "shell".into()),
+                timeout_ms: None,
+                binding: None,
+                finished: None,
+            },
+        );
+    }
+    let held = store.state.clone();
+    drop(store);
+    let command = crate::workspaces::model::AdHoc {
+        codex_hook_review: false,
+        secret_profile: None,
+        compose: None,
+        workspace: "acme".into(),
+        request_id: id().unwrap(),
+        kind: "exec".into(),
+        argv: vec!["/usr/bin/true".into()],
+        timeout_ms: None,
+        execution: None,
+        environment: BTreeMap::new(),
+        terminal: None,
+        config: None,
+    };
+    for refused in [
+        f.admit(&id().unwrap(), "worker").unwrap_err(),
+        f.engine.start_ad_hoc(&command).unwrap_err(),
+    ] {
+        assert_eq!(refused.code, "execution_capacity", "{refused:?}");
+        let holders = refused.context["executions"].as_array().unwrap();
+        assert_eq!(holders.len(), crate::execution::graph::MAX_EXECUTIONS);
+        let shell = &holders[0];
+        let id = shell["execution_id"].as_str().unwrap();
+        assert_eq!(shell["workspace"], "acme");
+        assert_eq!(shell["workspace_id"], json!(workspace.id));
+        assert_eq!(shell["kind"], "shell");
+        assert_eq!(shell["phase"], "accepted");
+        assert!(
+            shell["stop_command"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("process stop --execution {id}"))
+        );
+        assert!(
+            shell["attach_command"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("agent attach {id}"))
+        );
+        // MCP calls resolve their own project, so the stop route names it.
+        let project_root = crate::workspaces::project::root_of(&f.root)
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(shell["stop_tool"]["tool"], "process_stop");
+        assert_eq!(shell["stop_tool"]["arguments"]["execution"], id);
+        assert_eq!(shell["stop_tool"]["arguments"]["project"], project_root);
+        assert!(refused.message.contains(&project_root));
+        assert_eq!(holders[1]["kind"], "run");
+        assert_eq!(holders[1]["detached"], true);
+        assert!(holders[1].get("attach_command").is_none());
+        assert_eq!(holders[2]["workspace"], Value::Null);
+        assert!(refused.message.contains(&format!("{id} (acme, shell)")));
+        assert!(refused.message.contains("(unknown workspace, run)"));
+        // Human output shows only the message, so it carries the stop command.
+        assert!(refused.message.contains("process stop --execution ID"));
+        assert!(refused.message.contains("process_stop"));
+    }
+    assert_eq!(lock(&f.engine.store).unwrap().state, held);
+    assert_eq!(storage::Store::snapshot(&f.root).unwrap(), before);
+}
+
+#[test]
 fn target_inputs_return_only_selected_environment_keys_and_preserve_refusals() {
     let f = Fixture::new();
     fs::write(f.checkout.join("hub.yml"), serde_json::to_vec(&serde_json::json!({
@@ -616,7 +719,9 @@ fn offline_controls_derive_cleanup_outcomes_without_restarting_or_repairing_stat
 
 impl Fixture {
     fn new() -> Self {
-        let temp = assert_fs::TempDir::new().expect("runtime fixture invariant");
+        // Keep the fixture folder short so the manager's Unix socket path
+        // fits whatever TMPDIR is.
+        let temp = assert_fs::TempDir::new_in("/private/tmp").expect("runtime fixture invariant");
         let root = temp.path().join("state");
         let checkout = temp.path().join("checkout");
         fs::create_dir(&checkout).expect("runtime fixture invariant");

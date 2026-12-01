@@ -187,11 +187,16 @@ fn ad_hoc_admission_refuses_invalid_bindings_and_exhausted_capacity_without_chan
         book.executions.insert(execution.id.clone(), execution);
     }
     let before = book.clone();
+    let refused = book.admit_command(&input).unwrap_err();
+    assert_eq!(refused.code, "execution_capacity");
     assert_eq!(
-        book.admit_command(&input).unwrap_err().code,
-        "execution_capacity"
+        refused.context["executions"][0],
+        json!({"execution_id":"execution-0","workspace_id":"workspace","kind":"exec","phase":"accepted","detached":false})
     );
     assert_eq!(book, before);
+    // Terminal executions hold no slot.
+    book.executions.get_mut("execution-0").unwrap().phase = ExecutionPhase::Cancelled;
+    assert_eq!(book.check_command(&input).unwrap(), Some(BTreeSet::new()));
     book.executions.clear();
     for n in 0..MAX_INSTANCES {
         let mut instance = template.instances["command"].clone();
@@ -394,11 +399,13 @@ fn execution_instance_and_finite_launch_bounds_refuse_without_partial_acquisitio
         )
         .unwrap();
     }
+    let refused = admit(&profile, "overflow", "another-workspace", &["database"]).unwrap_err();
+    assert_eq!(refused.code, "execution_capacity");
+    let holders = refused.context["executions"].as_array().unwrap();
+    assert_eq!(holders.len(), MAX_EXECUTIONS);
     assert_eq!(
-        admit(&profile, "overflow", "another-workspace", &["database"])
-            .unwrap_err()
-            .code,
-        "execution_capacity"
+        holders[7],
+        json!({"execution_id":"execution-7","workspace_id":"workspace-7","kind":"run","phase":"accepted","detached":false})
     );
 
     let services: BTreeMap<_, _> = (0..128).map(|number| (format!("service-{number}"), json!({"kind":"process","command":["service"],"depends_on":BTreeMap::from([(format!("command-{number}"), "completed")])}))).collect();

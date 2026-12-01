@@ -595,4 +595,6 @@ A project bounds active executions at eight, active/unresolved node instances at
 count of retained runs or outcomes refuses new work. Each workspace
 keeps its newest 32 finished commands and 8 finished service runs; older finished
 work is deleted with its logs (see [Workspaces](workspaces.md)). Capacity refusal
-preserves existing resources and history.
+preserves existing resources and history. An `execution_capacity` refusal lists
+the eight executions holding the slots and how to end them; see
+[Eight executions are already active](troubleshooting.md#eight-executions-are-already-active).
