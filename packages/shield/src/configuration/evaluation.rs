@@ -2,6 +2,7 @@
 
 use super::{Effective, Snapshot, compose};
 use crate::effects::{DockerExecTarget, Hints, NestedExecution};
+use crate::policy::rules::command_environment::Assignments;
 use crate::policy::rules::directories::{self, DirectoryOption};
 use crate::policy::rules::resources::{ContainerRead, Resources};
 use crate::policy::{
@@ -19,9 +20,9 @@ mod tests;
 pub(crate) use normalized::Evaluation as NormalizedEvaluation;
 
 #[derive(Clone, Copy)]
-enum ArgvOrigin {
+enum ArgvOrigin<'a> {
     Direct,
-    Shell,
+    Shell(Option<Assignments<'a>>),
     PartialShell,
 }
 
@@ -243,6 +244,7 @@ impl Evaluator {
             now: &now,
             known_cwd: true,
             known_arguments: true,
+            command_environment: None,
             locations: Some(&observer),
             container_read: None,
             effects: None,
@@ -439,6 +441,7 @@ impl Evaluator {
             now,
             known_cwd: true,
             known_arguments: true,
+            command_environment: None,
             locations: None,
             container_read: None,
             effects: None,
@@ -694,6 +697,10 @@ impl Evaluator {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shell observations keep written assignments separate from reported environment"
+    )]
     pub(crate) fn evaluate_shell_argv(
         &self,
         request: &Request,
@@ -701,12 +708,13 @@ impl Evaluator {
         known_cwd: bool,
         working_files: Option<&crate::location::WorkingFiles>,
         environment: Option<&BTreeMap<String, String>>,
+        assignments: Option<Assignments<'_>>,
     ) -> Result<CandidateEvaluation, Error> {
         self.evaluate_known(
             request,
             checkpoint,
             known_cwd,
-            ArgvOrigin::Shell,
+            ArgvOrigin::Shell(assignments),
             working_files,
             environment,
         )
@@ -731,7 +739,7 @@ impl Evaluator {
             request,
             checkpoint,
             false,
-            ArgvOrigin::Shell,
+            ArgvOrigin::Shell(None),
             &context,
             container_scope,
         )
@@ -758,7 +766,7 @@ impl Evaluator {
         request: &Request,
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
-        origin: ArgvOrigin,
+        origin: ArgvOrigin<'_>,
         working_files: Option<&crate::location::WorkingFiles>,
         environment: Option<&BTreeMap<String, String>>,
     ) -> Result<CandidateEvaluation, Error> {
@@ -790,7 +798,7 @@ impl Evaluator {
         request: &Request,
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
-        origin: ArgvOrigin,
+        origin: ArgvOrigin<'_>,
         context: &Context,
         container_scope: Option<ContainerScope<'_>>,
     ) -> Result<CandidateEvaluation, Error> {
@@ -840,6 +848,10 @@ impl Evaluator {
             now: &now,
             known_cwd,
             known_arguments: !matches!(origin, ArgvOrigin::PartialShell),
+            command_environment: match origin {
+                ArgvOrigin::Shell(assignments) => assignments,
+                _ => None,
+            },
             locations,
             container_read: (grep_read
                 || approved_container

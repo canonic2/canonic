@@ -1,5 +1,5 @@
 //! Source predicate admission, domain inventory and path-reference syntax.
-use super::{Error, argument_rules, selectors};
+use super::{Error, argument_rules, command_environment, selectors};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 #[expect(
@@ -38,7 +38,11 @@ pub(super) fn validate_predicates(
     let mut allowed = vec!["cwd", "environment"];
     allowed.extend_from_slice(predicates);
     if requirements && domain == "argv" {
-        allowed.extend(["docker_isolated_bind", "supabase_test_db"]);
+        allowed.extend([
+            "docker_isolated_bind",
+            "supabase_test_db",
+            command_environment::KEY,
+        ]);
     }
     if !requirements {
         allowed.push("domain");
@@ -90,6 +94,7 @@ pub(super) fn validate_predicates(
             }
             "fields" | "request_fields" | "connection" => selectors::field_map(operand)?,
             "environment" => environment(operand)?,
+            command_environment::KEY => command_environment::validate(operand)?,
             "cwd" | "destination" => path_predicate(operand)?,
             "sources" => quantified(operand, allow)?,
             "targets" => targets(operand, allow)?,

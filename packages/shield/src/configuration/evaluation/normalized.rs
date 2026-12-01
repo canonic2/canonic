@@ -51,6 +51,21 @@ impl CoverageReport {
 }
 
 impl Evaluation {
+    pub(crate) fn command_environment_arguments(&self) -> Option<&[String]> {
+        let CoverageReport::Shell(report) = &self.analysis_coverage else {
+            return None;
+        };
+        let mut requests = report.operations.iter().filter_map(|operation| {
+            if operation.evaluation()?.evaluation().allows_command_environment() {
+                operation.request()
+            } else {
+                None
+            }
+        });
+        let request = requests.next()?;
+        requests.next().is_none().then_some(request.arguments.as_slice())
+    }
+
     pub(crate) fn sensitive_sources(&self) -> Vec<&str> {
         match &self.analysis_coverage {
             CoverageReport::Shell(report) => report.sensitive_sources(),

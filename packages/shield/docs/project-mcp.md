@@ -871,13 +871,17 @@ checkout. Cover the operation's reviewed variants with one rule:
 }
 ```
 
-Shield evaluates 3–33 normalized argv samples within 16 KiB against both the
-active policy and the proposal. Use at least two different allowed argument
-vectors and one Ask or Deny boundary. For each linked command family with
-multiple observed variants, include two of those variants as Allow checks.
-A failed expectation stops the proposal before confirmation.
-Successful checks appear in the review. To check shell syntax and compound
-requests, also preview them through `policy_evaluate` with `after_candidate_id`.
+Shield evaluates 3–33 normalized argv or Bash and POSIX shell samples within
+16 KiB against both the active policy and the proposal. Use at least two
+different allowed argument vectors and one Ask or Deny boundary. A shell sample
+contributes its child argument vector when one command's assignments are
+covered by a [command environment rule](policy-rules.md#allow-explicit-environment-assignments).
+Use `input.kind: shell` with `source`, `dialect` and `original_input` to test
+both literal prefix assignments and optionless `env` launches. For each linked
+command family with multiple observed variants, include two of its observed
+argv variants as Allow checks.
+A failed expectation stops the proposal before confirmation, and successful
+checks appear in the review.
 Copy the returned `apply_arguments` unchanged into `policy_apply` for approval.
 
 Project rules must work across checkouts. `policy_propose`, `shield rule add`,

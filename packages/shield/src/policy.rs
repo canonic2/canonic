@@ -55,6 +55,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "trust-execution-v1",
     "argument-path-file-kind-v1",
     "environment-unset-or-empty-v1",
+    rules::command_environment::CAPABILITY,
     "project-node-tests-v1",
     "project-node-scripts-v1",
     "structured-rules-v1",
@@ -376,7 +377,7 @@ pub struct Request {
 #[derive(Clone, Debug)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent evidence flags, each serialized under its own name"
+    reason = "independent rule evidence and resolution flags"
 )]
 pub struct Match {
     pub(crate) source: String,
@@ -392,6 +393,7 @@ pub struct Match {
     guidance: Option<rules::Guidance>,
     exact_request: bool,
     trust_execution: bool,
+    covers_command_environment: bool,
     legacy: bool,
     fallback: bool,
     /// A failed pack precondition, deciding its pack before rules compete.
@@ -455,6 +457,13 @@ pub(crate) enum DockerRuntime {
 }
 
 impl Evaluation {
+    pub(crate) fn allows_command_environment(&self) -> bool {
+        self.decision == Decision::Allow
+            && self.matches.iter().any(|matched| {
+                matched.applied && matched.covers_command_environment
+            })
+    }
+
     pub(crate) fn allows_trusted_execution(&self) -> bool {
         self.decision == Decision::Allow
             && self.matches.iter().any(|matched| {
@@ -1295,6 +1304,7 @@ impl CustomRules {
             now: &now,
             known_cwd: true,
             known_arguments: true,
+            command_environment: None,
             locations: Some(&observer),
             container_read: None,
             effects: None,
@@ -1527,6 +1537,7 @@ fn evaluate_evidence(
         now: &now,
         known_cwd: known.cwd,
         known_arguments: known.arguments,
+        command_environment: None,
         locations: Some(&resources::Unavailable),
         container_read: None,
         effects: None,

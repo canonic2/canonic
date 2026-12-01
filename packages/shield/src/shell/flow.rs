@@ -1,8 +1,8 @@
 //! Conservative control-flow traversal, scope joins and bounded loop evaluation.
 use super::structure::Node;
 use super::{
-    Analysis, Coverage, Data, Decision, Dialect, Error, Operation, State, bindings, control,
-    positional_words, structure, taint,
+    Analysis, Coverage, Data, Decision, Dialect, Error, LiteralLaunch, Operation, State, bindings,
+    control, positional_words, structure, taint,
 };
 
 impl Analysis<'_> {
@@ -107,7 +107,7 @@ impl Analysis<'_> {
                         .map(|word| word.literal.clone())
                         .collect::<Option<Vec<_>>>()
                         .ok_or(Error::Contract("unresolved PowerShell native argument"))?;
-                    self.literal_command(*span, &words, state, depth, false)?
+                    self.literal_command(*span, &words, state, depth, LiteralLaunch::default())?
                 } else {
                     self.simple_command(*span, words, redirections, state, depth)?
                 };

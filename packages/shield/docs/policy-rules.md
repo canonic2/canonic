@@ -331,6 +331,7 @@ Choose the check according to what you need to establish:
 | `cwd` | Where does this command start? |
 | `targets` | Are the affected paths that Shield can model inside an allowed location? |
 | `argument_paths` | Do the explicit path arguments satisfy the declared restrictions? |
+| `command_environment` | Do explicit environment assignments name declared variables and use permitted values? |
 
 For example, a command started inside the project can still name
 `/path/to/another-project/file.txt`. A cwd check alone does not constrain that
@@ -556,8 +557,8 @@ unwrapped, and rules decide the command they launch. An inline script run by
 shell source and each command in it is decided. A Deny inside the script blocks
 the whole request: with a rule that denies `sudo`,
 `nohup zsh -lc 'make docs; sudo true'` is denied. The wrapper or
-child shell itself still asks, because it changes how the command runs, so a
-wrapped request never reaches Allow.
+child shell has its own review. An optionless `env` launch with declared
+assignments can satisfy that review through the inner command's rule.
 
 Unknown options leave a child shell's script unread, and an unread script asks.
 zsh accepts only `-c`, `-e`, `-u`, `-v`, `-x`, `-l` and `-f`. Its script is read
@@ -566,6 +567,49 @@ differently: `$`, backticks, `*`, `?`, `[`, `]`, `{`, `}`, `(`, `)`, `~`, `^`,
 `#`, `!`, `%`, a word starting with `=`, `&>`, `|&`, `&|`, `<<<`, or `>&` and
 `<&` followed by anything but a descriptor number or `-`. These characters
 count even inside quotes.
+
+### Allow explicit environment assignments
+
+Add `command_environment` to an argv rule's `requirements` to cover
+`NAME=value COMMAND` and `env NAME=value COMMAND` in Bash and POSIX shell
+requests. Each variable name maps to one constraint. Use `exact` for a literal
+value, including the empty string, or `within: {root: read}` for a path within
+the [approved read roots](project-review.md#additional-access-paths).
+
+```yaml
+id: run-acme-fixture
+decision: allow
+conditions:
+  domain: argv
+  executable: acme
+  arguments: {kind: exact, values: [test, catalog]}
+requirements:
+  command_environment:
+    ACME_MODE: {exact: fixture}
+    ACME_REGISTRY: {within: {root: read}}
+on_unmet:
+  decision: ask
+```
+
+The same rule covers `ACME_MODE=fixture ACME_REGISTRY=./fixtures acme test catalog`
+and `env ACME_MODE=fixture ACME_REGISTRY=./fixtures acme test catalog` when the
+path is within the approved roots. Relative paths start at the launch working
+directory. Shield follows symlinks when checking containment, and native
+hooks keep their protected-path checks.
+
+The rule that supplies the Allow must cover every submitted assignment,
+including repeated variable names. Declared variables are optional, so the
+rule can also cover `acme test catalog`. An undeclared name or a disallowed
+literal value uses `on_unmet` when Shield can inspect the launch. Expansions,
+unsupported `env` options, and other shell effects keep their own review.
+The separate `environment` predicate still requires available environment
+evidence. A submitted assignment alone cannot satisfy it.
+
+When writing a policy document directly, include `command-environment-v1` and
+`requirements-v1` in its capabilities. The read-root form also uses
+`location-v1` and `access-paths-v1`.
+
+### Other rule domains
 
 Rules also cover `shell`, `file`, `web`, `mcp` and completely bound
 `exact_request` inputs. File rules permit SDK reads, for example:

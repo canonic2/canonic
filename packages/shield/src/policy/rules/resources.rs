@@ -46,6 +46,15 @@ pub(crate) trait Resources {
     ) -> Result<Option<&'static str>, Error> {
         Ok(Some("evidence_unavailable"))
     }
+    fn command_environment_path(
+        &self,
+        _path: &str,
+        _launch_cwd: &str,
+        _predicate: &Value,
+        _patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        Ok(Some("evidence_unavailable"))
+    }
     /// Whether the observed tool resolves this option against earlier directory switches.
     fn chains_argument_directory(&self, _name: &str) -> bool {
         false

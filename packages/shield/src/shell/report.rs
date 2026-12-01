@@ -59,7 +59,11 @@ impl Report {
         } else if matches!(operations.as_slice(), [op] if op.coverage == Coverage::ProjectReaderGlob)
         {
             ReportCoverage::ProjectReaderGlob
-        } else if matches!(structure, structure::Node::Command { .. }) {
+        } else if matches!(structure, structure::Node::Command { .. })
+            && !operations
+                .iter()
+                .any(|op| op.coverage == Coverage::CheckedCommandEnvironment)
+        {
             ReportCoverage::SingleLiteralInvocation
         } else {
             ReportCoverage::StructuredLiteralOperations
@@ -334,6 +338,7 @@ pub(super) struct Parent {
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Coverage {
     AssignmentPrefix,
+    CheckedCommandEnvironment,
     ShellAssignment,
     ComputedAssignment,
     FunctionDefinition,

@@ -424,6 +424,9 @@ fn brief(change: &Value) -> String {
 }
 
 fn command(request: &Value) -> String {
+    if let Some(source) = request.get("source") {
+        return text(source);
+    }
     let mut words = vec![text(&request["executable"])];
     words.extend(
         request["arguments"]

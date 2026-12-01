@@ -181,6 +181,13 @@ path operands without claiming a complete model of the tool's effects.
 See [path restrictions and supported operations](policy-rules.md#restrict-paths)
 and [web rules](policy-rules.md#allow-searches-and-documentation-fetches).
 
+An argv rule can declare literal shell assignments under
+`requirements.command_environment`. Each value constraint is either
+`{exact: VALUE}` or `{within: {root: read}}`. The rule that supplies the
+Allow must cover every assignment. The read-root form uses both
+`location-v1` and `access-paths-v1`. See the
+[worked rule](policy-rules.md#allow-explicit-environment-assignments).
+
 ### MCP servers
 
 For a custom rule with `domain: mcp`, set `conditions.server` to the server
@@ -512,6 +519,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `structured-rules-v1` | Every document. |
 | `argument-rules-v1` | Argument selectors in argv rules. |
 | `argument-paths-v1` | Explicit argument-path checks. |
+| `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |
 | `supabase-test-db-v1` | A `supabase_test_db` requirement verifies a reviewed local Docker database for `supabase test db`. |
 | `local-http-requests-v1` | The web `request` action selects a method and URL for a supported loopback HTTP request. |

@@ -683,6 +683,7 @@ impl Plan {
             now: &now,
             known_cwd,
             known_arguments,
+            command_environment: None,
             locations: Some(&crate::policy::rules::resources::Unavailable),
             container_read: None,
             effects: None,

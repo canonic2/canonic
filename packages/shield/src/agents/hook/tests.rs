@@ -5839,6 +5839,53 @@ fn interpreter_review_explains_why_an_allowed_argv_still_asks() {
 }
 
 #[test]
+fn command_environment_passes_native_hooks_and_keeps_protected_state() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rules = crate::policy::rules::document(&[json!({
+        "id":"fixture-command","decision":"allow",
+        "conditions":{"domain":"argv","executable":"acme",
+            "arguments":{"kind":"exact","values":["inspect"]}},
+        "requirements":{"command_environment":{
+            "ACME_MODE":{"exact":"fixture"},
+            "ACME_REGISTRY":{"within":{"root":"read"}}
+        }},
+        "on_unmet":{"decision":"ask"}
+    })])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(root.path(), &bundle);
+    fs::create_dir(root.path().join("fixtures")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(".shield/config.yml", root.path().join("linked")).unwrap();
+    for agent in ["claude", "codex"] {
+        for launcher in ["", "env "] {
+            let source = format!("{launcher}ACME_MODE=fixture ACME_REGISTRY=fixtures acme inspect");
+            assert_permitted(&call(root.path(), agent, &source), agent);
+            let protected = format!("{source} > .shield/config.yml");
+            let reply = call(root.path(), agent, &protected);
+            assert_eq!(denial_decision(&reply), "deny", "{reply}");
+            assert!(reason(&reply).contains("protected path"), "{reply}");
+            for path in [
+                ".shield/config.yml",
+                #[cfg(unix)]
+                "linked",
+            ] {
+                let protected = format!("{launcher}ACME_REGISTRY={path} acme inspect");
+                let reply = call(root.path(), agent, &protected);
+                assert_eq!(denial_decision(&reply), "deny", "{protected}: {reply}");
+                assert!(reason(&reply).contains("protected path"), "{reply}");
+            }
+        }
+    }
+}
+
+#[test]
 fn trusted_execution_passes_the_native_hooks_without_publishing_a_prefix() {
     let root = assert_fs::TempDir::new().unwrap();
     let rules = crate::policy::rules::document(&[json!({

@@ -3,6 +3,7 @@
 //! annotations carry no constraints. Admission adds semantic checks, including
 //! expiry timestamps, unique list members, rule
 //! identifiers and method names.
+use crate::policy::rules::command_environment;
 use serde_json::{Value, json};
 
 fn reference(name: &str) -> Value {
@@ -266,6 +267,16 @@ fn domains() -> Value {
         let mut req = object(fields.clone(), &[]);
         if domain == "argv" {
             req["properties"]["supabase_test_db"] = nonempty(4096);
+            req["properties"][command_environment::KEY] = json!({
+                "type":"object",
+                "minProperties":1,
+                "maxProperties":command_environment::MAX_ASSIGNMENTS,
+                "propertyNames":{"pattern":"^[A-Za-z_][A-Za-z_0-9]*$","maxLength":command_environment::MAX_NAME_LENGTH},
+                "additionalProperties":one_of(vec![
+                    object(json!({"exact":string(4096)}), &["exact"]),
+                    object(json!({"within":object(json!({"root":{"const":"read"}}), &["root"])}), &["within"]),
+                ]),
+            });
             req["properties"]["docker_isolated_bind"] = object(
                 json!({"context":nonempty(128),"image":nonempty(4096),"command":list(nonempty(4096),1),"source":reference("path"),"target":nonempty(4096),"environment":list(nonempty(4096),1)}),
                 &["context", "image", "command", "source", "target"],
@@ -314,6 +325,10 @@ fn rule() -> Value {
     rule["if"] = json!({"required":["historical_normalized"]});
     rule["then"] = json!({"properties":{"conditions":reference("historical_conditions")},"not":{"anyOf":[{"required":["historical_matcher"]},{"required":["requirements"]},{"required":["on_unmet"]},{"required":["guidance"]},{"required":["agents"]}]}});
     rule["else"] = json!({"properties":{"conditions":reference("conditions"),"reason":nonempty(4096),"expires_at":{"type":"string","format":"date-time"}}});
+    rule["allOf"] = json!([{
+        "if":{"required":["requirements"],"properties":{"requirements":{"required":[command_environment::KEY]}}},
+        "then":{"required":["on_unmet"],"properties":{"conditions":{"properties":{"domain":{"const":"argv"}},"required":["domain"]}}}
+    }]);
     json!({"guidance":guidance,"rule_custom":rule})
 }
 

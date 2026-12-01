@@ -2,6 +2,91 @@
 use super::*;
 
 #[test]
+fn policy_propose_checks_command_environment_in_both_shell_forms() {
+    let (root, context, connection) = fixture();
+    std::fs::create_dir(root.path().join("fixtures")).unwrap();
+    let checkpoint = || Store::open(root.path()).unwrap().read_checkpoint().unwrap();
+    let before = checkpoint().policy_revision;
+    let rule = json!({
+        "id":"checked-fixture-command","decision":"allow",
+        "conditions":{"domain":"argv","executable":"acme",
+            "arguments":{"kind":"sequence","prefix":[{"one_of":["test","verify"]}],"rest":{"kind":"none"}}},
+        "requirements":{"command_environment":{
+            "ACME_MODE":{"exact":"fixture"},
+            "ACME_REGISTRY":{"within":{"root":"read"}}
+        }},
+        "on_unmet":{"decision":"ask"}
+    });
+    let mut checks = Vec::new();
+    for launcher in ["", "env "] {
+        for (command, expected) in [
+            (
+                "ACME_MODE=fixture ACME_REGISTRY=fixtures acme test",
+                "allow",
+            ),
+            (
+                "ACME_MODE=fixture ACME_REGISTRY=fixtures acme verify",
+                "allow",
+            ),
+            ("ACME_MODE=fixture ACME_REGISTRY=../ acme test", "ask"),
+            ("ACME_MODE=other acme test", "ask"),
+            ("ACME_MODE=fixture OTHER=1 acme test", "ask"),
+            ("ACME_TOKEN=private-marker acme test", "ask"),
+        ] {
+            let source = format!("{launcher}{command}");
+            checks.push(json!({"input":{"kind":"shell","source":source,"dialect":"bash",
+                "original_input":{"command":source}},"context":{"cwd":root.path()},"expected":expected}));
+        }
+    }
+    let input = json!({"change":{"kind":"rule_add","rule":rule},"command_checks":checks});
+    let schemas = tools();
+    let schema = &schemas["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "policy_propose")
+        .unwrap()["inputSchema"];
+    canonic_mcp_kit::schema::validate(schema, &input).unwrap();
+    let mut invalid = input.clone();
+    invalid["change"]["rule"]["requirements"]["command_environment"]["ACME_REGISTRY"]["within"]["root"] =
+        json!("write");
+    assert!(canonic_mcp_kit::schema::validate(schema, &invalid).is_err());
+    let mut invalid = input.clone();
+    invalid["change"]["rule"]["conditions"] =
+        json!({"domain":"file","action":"read","sources":{"all":{"within":{"root":"project"}}}});
+    assert!(canonic_mcp_kit::schema::validate(schema, &invalid).is_err());
+
+    let mut mismatch = input.clone();
+    mismatch["command_checks"][0]["expected"] = json!("deny");
+    let refused = invoke(&context, &connection, "policy_propose", mismatch);
+    assert!(refused["error"].is_object(), "{refused}");
+    let mut duplicate = input.clone();
+    duplicate["command_checks"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|check| !check["input"]["source"].as_str().unwrap().ends_with("acme verify"));
+    let refused = invoke(&context, &connection, "policy_propose", duplicate);
+    assert!(refused["error"].is_object(), "{refused}");
+
+    let proposed = invoke(&context, &connection, "policy_propose", input);
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    let reviewed = proposed["data"]["comparison"]["command_checks"]
+        .as_array()
+        .unwrap();
+    assert_eq!(reviewed.len(), 12);
+    assert_eq!(
+        reviewed[0]["source"],
+        "ACME_MODE=fixture ACME_REGISTRY=fixtures acme test"
+    );
+    assert_eq!(
+        reviewed[6]["source"],
+        "env ACME_MODE=fixture ACME_REGISTRY=fixtures acme test"
+    );
+    assert!(!proposed.to_string().contains("private-marker"));
+    assert_eq!(checkpoint().policy_revision, before);
+}
+
+#[test]
 fn development_watch_proposal_and_replay_complete_within_default_deadline() {
     // YAML exercises the installed registry format rather than the faster JSON
     // fixture path. Keep the fixture independent of a registry or user's project.

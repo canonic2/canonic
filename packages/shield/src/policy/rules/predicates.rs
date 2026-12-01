@@ -1,5 +1,5 @@
 //! Stateless domain/predicate checks over current request facts; no policy authority.
-use super::{Error, Facts, Input, Provider, argument_rules, selectors};
+use super::{Error, Facts, Input, Provider, argument_rules, command_environment, selectors};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -70,6 +70,7 @@ fn supabase_test_db_requires_request_path_before_observing_the_container() {
             now: "",
             known_cwd: true,
             known_arguments: true,
+            command_environment: None,
             locations: Some(&Fixture),
             container_read: None,
             effects: None,
@@ -180,6 +181,9 @@ fn predicate_codes(
             _ => codes.push("evidence_unavailable"),
         },
         "argument_paths" => codes.extend(argument_paths(predicate, facts, patterns)?),
+        command_environment::KEY => {
+            codes.extend(command_environment::check(predicate, facts, patterns)?)
+        }
         "docker_isolated_bind" => {
             codes.extend(docker_isolated_bind(predicate, facts, patterns)?);
         }
