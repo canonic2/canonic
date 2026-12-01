@@ -476,14 +476,15 @@ fn config_host_definition_round_trip(agent: &str, init: &str) {
     let path = folder.join("mcp/acme.yml");
     let text = fs::read_to_string(&path).unwrap();
     // The definition the host reads: the PATH command, its own arguments, the
-    // approved tool allowed and the other left to ask.
+    // approved tool allowed and the other left to ask, recorded as offered.
     assert_eq!(
         text,
         format!(
             "# Written by `acme mcp setup --agent {agent}`; rerun it to change this file.\n\
              schema_version: 1\n\
              connection:\n  transport: stdio\n  command: \"acme\"\n  args: [\"mcp\", \"serve\"]\n\
-             permissions:\n  tools:\n    \"observe\": allow\n"
+             permissions:\n  tools:\n    \"observe\": allow\n\
+             # Offered without approval: [\"app_uninstall\"]\n"
         )
     );
 
@@ -998,7 +999,10 @@ fn dropped_claude_prompt_hook_records_plain_rules_immediately() {
     let recorded = fs::read_to_string(&ledger).unwrap();
     let record: storage::Record = serde_json::from_str(&recorded).unwrap();
     // The settled shape on the first run, so the next run republishes nothing.
-    assert_eq!(record.desired, Some(json!(["mcp__acme__observe"])));
+    assert_eq!(
+        record.desired,
+        Some(json!({"permission_rules":["mcp__acme__observe"],"tools":["observe"]}))
+    );
     assert_eq!(record.previous, record.desired);
     let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(value["hooks"]["UserPromptSubmit"], json!([]));
@@ -1681,7 +1685,7 @@ fn with_tools(context: Context) -> Context {
 }
 
 #[test]
-fn documentation_defaults_reach_hosts_and_saved_approvals_keep_new_tools_unmarked() {
+fn documentation_defaults_reach_hosts_on_first_and_repeat_setup() {
     for existing in [false, true] {
         let (_temp, context) = fixture();
         let mut context = with_tools(context);
@@ -1701,10 +1705,10 @@ fn documentation_defaults_reach_hosts_and_saved_approvals_keep_new_tools_unmarke
         }));
         let plan = prepare(&context, &options(&["claude", "codex"])).unwrap();
         let review = plan.review();
+        // Tools added after a saved selection take their defaults too.
         for tool in &docs {
-            let field = if existing { "ask" } else { "approved" };
             assert!(
-                review["tool_approvals"][field]
+                review["tool_approvals"]["approved"]
                     .as_array()
                     .unwrap()
                     .contains(&tool["name"])
@@ -1721,9 +1725,9 @@ fn documentation_defaults_reach_hosts_and_saved_approvals_keep_new_tools_unmarke
             let name = tool["name"].as_str().unwrap();
             assert_eq!(
                 codex["mcp_servers"]["acme"]["tools"][name]["approval_mode"].as_str(),
-                Some(if existing { "prompt" } else { "approve" })
+                Some("approve")
             );
-            assert_eq!(rules.contains(&format!("mcp__acme__{name}")), !existing);
+            assert!(rules.contains(&format!("mcp__acme__{name}")));
         }
     }
 }
@@ -1971,13 +1975,320 @@ fn claude_remembers_an_explicit_empty_tool_selection() {
     let settings = agents::claude_settings(&context, Scope::Project);
     assert!(!settings.exists());
 
-    context.tools.push(Tool::new("act", "Change", true));
     let repeat = prepare(&context, &options).unwrap();
     assert!(!repeat.requires_confirmation());
     assert_eq!(repeat.review()["tool_approvals"]["approved"], json!([]));
     let result = repeat.apply().unwrap();
     assert_eq!(result["status"], "unchanged");
     assert!(!settings.exists());
+
+    // A tool added since the empty selection takes its default.
+    context.tools.push(Tool::new("act", "Change", true));
+    assert_eq!(
+        prepare(&context, &options).unwrap().review()["tool_approvals"]["approved"],
+        json!(["act"])
+    );
+}
+
+#[test]
+fn tools_added_after_a_saved_selection_take_their_defaults() {
+    for agent in ["hub", "box", "claude", "codex"] {
+        let (_temp, mut context) = fixture();
+        for host in [".hub", ".box"] {
+            fs::create_dir_all(context.root.join(host)).unwrap();
+            fs::write(
+                context.root.join(host).join("config.yml"),
+                "schema_version: 1\n",
+            )
+            .unwrap();
+        }
+        context.tools = vec![
+            Tool::new("observe", "Inspect", true),
+            Tool::new("act", "Change", true),
+        ];
+        let selected = options(&[agent]);
+        // The user unmarks a default-approved tool.
+        let saved = Options {
+            approved: Some(vec!["act".into()]),
+            ..selected.clone()
+        };
+        prepare(&context, &saved).unwrap().apply().unwrap();
+
+        context.tools.push(Tool::new("inspect", "Read more", true));
+        context.tools.push(Tool::new("drop", "Delete", false));
+        let repeat = prepare(&context, &selected).unwrap();
+        let approvals = &repeat.review()["tool_approvals"];
+        assert_eq!(approvals["approved"], json!(["act", "inspect"]), "{agent}");
+        assert_eq!(approvals["ask"], json!(["observe", "drop"]), "{agent}");
+        // Newly approved tools are a material change the user reviews.
+        assert!(repeat.requires_confirmation(), "{agent}");
+        repeat.apply().unwrap();
+
+        // The next setup keeps both outcomes and has nothing to write.
+        let settled = prepare(&context, &selected).unwrap();
+        assert_eq!(
+            settled.review()["tool_approvals"]["approved"],
+            json!(["act", "inspect"]),
+            "{agent}"
+        );
+        assert!(!settled.requires_confirmation(), "{agent}");
+        assert_eq!(settled.apply().unwrap()["status"], "unchanged", "{agent}");
+    }
+}
+
+#[test]
+fn claude_selection_saved_without_offered_tools_keeps_new_tools_unapproved() {
+    let (_temp, mut context) = fixture();
+    context.tools = vec![Tool::new("observe", "Inspect", true)];
+    let selected = options(&["claude"]);
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    // An older release recorded only its rules.
+    let settings = agents::claude_settings(&context, Scope::Project);
+    let ledger = context
+        .state
+        .join("acme")
+        .join(format!("{}.json", storage::identity(&settings)));
+    let rules = json!(["mcp__acme__observe"]);
+    let record = storage::Record {
+        version: 1,
+        path: settings,
+        product: "acme".into(),
+        previous: Some(rules.clone()),
+        desired: Some(rules),
+        pending: false,
+    };
+    fs::write(&ledger, serde_json::to_string(&record).unwrap()).unwrap();
+
+    assert_legacy_selection_until_chosen(&mut context, &selected);
+}
+
+#[test]
+fn definition_saved_without_offered_tools_keeps_new_tools_unapproved() {
+    for agent in ["hub", "box"] {
+        let (_temp, mut context) = fixture();
+        let folder = context.root.join(format!(".{agent}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
+        context.tools = vec![
+            Tool::new("observe", "Inspect", true),
+            Tool::new("drop", "Delete", false),
+        ];
+        let selected = options(&[agent]);
+        prepare(&context, &selected).unwrap().apply().unwrap();
+        // An older release wrote the same definition without the comment.
+        let path = folder.join("mcp/acme.yml");
+        let legacy: String = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("# Offered"))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        fs::write(&path, &legacy).unwrap();
+        let ledger = context
+            .state
+            .join("acme")
+            .join(format!("{}.json", storage::identity(&path)));
+        let record = storage::Record {
+            version: 1,
+            path: path.clone(),
+            product: "acme".into(),
+            previous: Some(json!(legacy)),
+            desired: Some(json!(legacy)),
+            pending: false,
+        };
+        fs::write(&ledger, serde_json::to_string(&record).unwrap()).unwrap();
+        assert_legacy_selection_until_chosen(&mut context, &selected);
+    }
+}
+
+/// A selection saved without its offered tools settles quietly and keeps
+/// added tools unapproved until the user chooses; then it records the catalog.
+fn assert_legacy_selection_until_chosen(context: &mut Context, selected: &Options) {
+    let repeat = prepare(context, selected).unwrap();
+    assert!(!repeat.requires_confirmation());
+    assert_eq!(repeat.apply().unwrap()["status"], "unchanged");
+
+    context.tools.push(Tool::new("act", "Change", true));
+    let upgrade = prepare(context, selected).unwrap();
+    assert_eq!(
+        upgrade.review()["tool_approvals"]["approved"],
+        json!(["observe"])
+    );
+    assert!(!upgrade.requires_confirmation());
+    assert_eq!(upgrade.apply().unwrap()["status"], "unchanged");
+
+    let reset = Options {
+        reset_tool_permissions: true,
+        ..selected.clone()
+    };
+    prepare(context, &reset).unwrap().apply().unwrap();
+    context.tools.push(Tool::new("inspect", "Read more", true));
+    assert_eq!(
+        prepare(context, selected).unwrap().review()["tool_approvals"]["approved"],
+        json!(["observe", "act", "inspect"])
+    );
+}
+
+#[test]
+fn claude_and_codex_each_keep_their_own_saved_selection() {
+    let (_temp, mut context) = fixture();
+    context.tools = vec![
+        Tool::new("observe", "Inspect", true),
+        Tool::new("act", "Change", true),
+    ];
+    let both = options(&["claude", "codex"]);
+    // The user unmarks a default-approved tool for both agents.
+    let chosen = Options {
+        approved: Some(vec!["observe".into()]),
+        ..both.clone()
+    };
+    prepare(&context, &chosen).unwrap().apply().unwrap();
+    // An older release recorded only Claude's rules; Codex entries have always
+    // named every offered tool.
+    let settings = agents::claude_settings(&context, Scope::Project);
+    let ledger = context
+        .state
+        .join("acme")
+        .join(format!("{}.json", storage::identity(&settings)));
+    let rules = json!(["mcp__acme__observe"]);
+    let record = storage::Record {
+        version: 1,
+        path: settings,
+        product: "acme".into(),
+        previous: Some(rules.clone()),
+        desired: Some(rules),
+        pending: false,
+    };
+    fs::write(&ledger, serde_json::to_string(&record).unwrap()).unwrap();
+
+    context.tools.push(Tool::new("inspect", "Read more", true));
+    let plan = prepare(&context, &both).unwrap();
+    let per_agent = plan.review()["tool_approvals"]["per_agent"].clone();
+    // Codex's entry never drives Claude's rules: the legacy Claude selection
+    // keeps every unmarked tool, and Codex approves only the added one.
+    assert_eq!(
+        per_agent,
+        json!([
+            {"agents":["claude"],"approved":["observe"],"ask":["act","inspect"],
+             "approved_by_other_rules":[],"other_rules":[]},
+            {"agents":["codex"],"approved":["observe","inspect"],"ask":["act"],
+             "approved_by_other_rules":[],"other_rules":[]}
+        ])
+    );
+    plan.apply().unwrap();
+    assert_eq!(claude_rules(&context), ["mcp__acme__observe"]);
+    let codex: toml_edit::DocumentMut = fs::read_to_string(context.root.join(".codex/config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let tools = &codex["mcp_servers"]["acme"]["tools"];
+    assert_eq!(tools["act"]["approval_mode"].as_str(), Some("prompt"));
+    assert_eq!(tools["inspect"]["approval_mode"].as_str(), Some("approve"));
+}
+
+#[test]
+fn unapproved_tools_stay_unapproved_after_leaving_and_returning() {
+    for agent in ["hub", "box", "claude", "codex"] {
+        // A tool leaves alone, or the whole catalog empties for a release.
+        for keep in [&["observe"][..], &[]] {
+            let (_temp, mut context) = fixture();
+            for host in [".hub", ".box"] {
+                fs::create_dir_all(context.root.join(host)).unwrap();
+                fs::write(
+                    context.root.join(host).join("config.yml"),
+                    "schema_version: 1\n",
+                )
+                .unwrap();
+            }
+            let catalog = vec![
+                Tool::new("observe", "Inspect", true),
+                Tool::new("act", "Change", true),
+            ];
+            context.tools.clone_from(&catalog);
+            let selected = options(&[agent]);
+            // The user unmarks a default-approved tool.
+            let chosen = Options {
+                approved: Some(vec!["observe".into()]),
+                ..selected.clone()
+            };
+            prepare(&context, &chosen).unwrap().apply().unwrap();
+
+            context.tools.retain(|tool| keep.contains(&tool.name.as_str()));
+            prepare(&context, &selected).unwrap().apply().unwrap();
+            // An absent tool is never approved on any host.
+            assert!(!approves_act(&context, agent), "{agent} {keep:?}");
+
+            context.tools = catalog;
+            let repeat = prepare(&context, &selected).unwrap();
+            let approvals = &repeat.review()["tool_approvals"];
+            assert_eq!(approvals["approved"], json!(["observe"]), "{agent} {keep:?}");
+            assert_eq!(approvals["ask"], json!(["act"]), "{agent} {keep:?}");
+            repeat.apply().unwrap();
+            assert!(!approves_act(&context, agent), "{agent} {keep:?}");
+        }
+    }
+}
+
+/// Whether the agent's written permission surface approves the `act` tool.
+fn approves_act(context: &Context, agent: &str) -> bool {
+    match agent {
+        "claude" => claude_rules(context).contains(&"mcp__acme__act".to_owned()),
+        "codex" => {
+            let codex: toml_edit::DocumentMut =
+                fs::read_to_string(context.root.join(".codex/config.toml"))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+            codex["mcp_servers"]["acme"]["tools"]["act"]["approval_mode"].as_str()
+                == Some("approve")
+        }
+        host => fs::read_to_string(context.root.join(format!(".{host}/mcp/acme.yml")))
+            .unwrap()
+            .contains("\"act\": allow"),
+    }
+}
+
+#[test]
+fn unowned_definitions_are_adopted_only_in_an_exact_generated_form() {
+    for agent in ["hub", "box"] {
+        let (_temp, mut context) = fixture();
+        let folder = context.root.join(format!(".{agent}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
+        context.tools = vec![
+            Tool::new("observe", "Inspect", true),
+            Tool::new("drop", "Delete", false),
+        ];
+        let host = agents::config_host(agent).unwrap();
+        let approved = ["observe".to_owned()];
+        // A teammate's checkout holds the definition an older release wrote,
+        // without a local ownership record.
+        let legacy =
+            agents::definition(host, &context, Scope::Project, &approved, &[], false).unwrap();
+        let path = folder.join("mcp/acme.yml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &legacy).unwrap();
+        let selected = options(&[agent]);
+        prepare(&context, &selected).unwrap().apply().unwrap();
+        // Adopted in its existing shape, and settled on the next run.
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy, "{agent}");
+        let repeat = prepare(&context, &selected).unwrap();
+        assert!(!repeat.requires_confirmation(), "{agent}");
+        assert_eq!(repeat.apply().unwrap()["status"], "unchanged", "{agent}");
+
+        // An edited legacy file is the user's.
+        let removal = Options {
+            remove: true,
+            ..selected.clone()
+        };
+        prepare(&context, &removal).unwrap().apply().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("{legacy}# mine\n")).unwrap();
+        assert!(
+            matches!(prepare(&context, &selected), Err(Error::Conflict(_))),
+            "{agent}"
+        );
+    }
 }
 
 #[test]

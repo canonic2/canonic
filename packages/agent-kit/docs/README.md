@@ -87,7 +87,14 @@ Writing a hook does not establish host approval or invocation.
 Project scope is the default; user scope is explicit. `Options` supports
 repeated agent IDs, removal, dry run and explicit `yes`. `--tool-permissions`
 opens the permissions picker before applying. Ordinary setup reuses each
-agent's saved approvals or the product defaults. `--reset-tool-permissions`
+agent's saved approvals or the product defaults. A saved selection keeps the
+tools the user left unmarked, also when a product release drops one and a
+later release offers it again; tools the product added since it was saved
+take their defaults, which setup reviews before writing. A Hub or Box
+definition or Claude Code selection saved by an Agent Kit release up to 0.8.0
+keeps every unmarked tool until the user chooses again with
+`--tool-permissions` or `--reset-tool-permissions`; a Codex selection from any
+release gives added tools their defaults. `--reset-tool-permissions`
 starts from the consumer's current tool defaults instead of configured approvals.
 It supports dry-run review, conflicts with removal and retains the normal
 publication authorization. Combine it with `--tool-permissions` to edit the

@@ -384,6 +384,8 @@ pub(crate) fn definition(
     context: &Context,
     scope: Scope,
     approved: &[String],
+    remembered: &[String],
+    record_offered: bool,
 ) -> Result<String> {
     let command = launch_command(context, scope)?;
     // JSON strings are YAML double-quoted scalars, so values need no YAML codec.
@@ -408,6 +410,23 @@ pub(crate) fn definition(
             text.push_str(": allow\n");
         }
     }
+    // Record the rest of the offered catalog, so a later setup can tell a
+    // tool the user left unapproved from one added since. Remembered tools
+    // left the catalog unapproved; a comment grants nothing.
+    if record_offered {
+        let unapproved: Vec<&str> = context
+            .tools
+            .iter()
+            .filter(|tool| !approved.contains(&tool.name))
+            .map(|tool| tool.name.as_str())
+            .chain(remembered.iter().map(String::as_str))
+            .collect();
+        text.push_str(UNAPPROVED);
+        text.push_str(
+            &serde_json::to_string(&unapproved).expect("serializing strings cannot fail"),
+        );
+        text.push('\n');
+    }
     if let Some(group) = &context.prompt_hook {
         let hooks = prompt_handlers(group)?;
         let mut portable = Vec::new();
@@ -430,6 +449,31 @@ pub(crate) fn definition(
         text.push('\n');
     }
     Ok(text)
+}
+
+/// The comment that lists the offered tools a definition leaves unapproved.
+const UNAPPROVED: &str = "# Offered without approval: ";
+
+/// The tools a definition this library wrote approves and, when it records
+/// them, every tool it offered. Reads only setup's own generated lines.
+pub(crate) fn definition_approvals(source: &str) -> (Vec<String>, Option<Vec<String>>) {
+    let approved: Vec<String> = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("    ")?.strip_suffix(": allow"))
+        .filter_map(|name| serde_json::from_str(name).ok())
+        .collect();
+    let offered = definition_unapproved(source).map(|mut offered| {
+        offered.extend(approved.iter().cloned());
+        offered
+    });
+    (approved, offered)
+}
+
+/// The recorded unapproved tools, absent from older definitions.
+pub(crate) fn definition_unapproved(source: &str) -> Option<Vec<String>> {
+    source
+        .lines()
+        .find_map(|line| serde_json::from_str(line.strip_prefix(UNAPPROVED)?).ok())
 }
 
 const HOST_HOOK_TOKENS: &[&str] = &["{project}", "{agent}", "{event}", "{command}"];
@@ -489,8 +533,16 @@ pub(crate) fn prompt_handlers(group: &Value) -> Result<&Vec<Value>> {
 /// Box in the definition each publishes.
 pub(crate) const APPROVALS: &[&str] = &[HUB.id, BOX.id, "claude", "codex"];
 
-/// Codex asks before every tool except those approved here.
-pub(crate) fn codex_approvals(entry: &mut Value, tools: &[Tool], approved: &[String]) {
+/// Codex asks before every tool except those approved here. The entry names
+/// every offered tool; remembered tools left the catalog unapproved and stay
+/// listed as `prompt`, which grants nothing and lets a later setup keep them
+/// unapproved if they return.
+pub(crate) fn codex_approvals(
+    entry: &mut Value,
+    tools: &[Tool],
+    approved: &[String],
+    remembered: &[String],
+) {
     entry["default_tools_approval_mode"] = json!("prompt");
     entry["tools"] = tools
         .iter()
@@ -502,6 +554,11 @@ pub(crate) fn codex_approvals(entry: &mut Value, tools: &[Tool], approved: &[Str
             };
             (tool.name.clone(), json!({"approval_mode":mode}))
         })
+        .chain(
+            remembered
+                .iter()
+                .map(|name| (name.clone(), json!({"approval_mode":"prompt"}))),
+        )
         .collect::<serde_json::Map<_, _>>()
         .into();
 }
