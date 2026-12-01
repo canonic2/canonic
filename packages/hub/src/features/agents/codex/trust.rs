@@ -53,14 +53,20 @@ pub(crate) fn arguments(codex_home: &Path, root: &Path, checkout: &Path) -> Vec<
     if !trusted || !listed(checkout).is_empty() {
         return Vec::new();
     }
-    let key = forms(checkout).pop().expect("at least the given path");
-    let mut trust = toml_edit::InlineTable::new();
-    trust.insert("trust_level", "trusted".into());
+    project_arguments(&[checkout])
+}
+
+pub(super) fn project_arguments(paths: &[&Path]) -> Vec<String> {
     let mut projects = toml_edit::InlineTable::new();
-    projects.insert(
-        key.to_string_lossy().as_ref(),
-        toml_edit::Value::InlineTable(trust),
-    );
+    for path in paths {
+        let key = forms(path).pop().expect("at least the given path");
+        let mut trust = toml_edit::InlineTable::new();
+        trust.insert("trust_level", "trusted".into());
+        projects.insert(
+            key.to_string_lossy().as_ref(),
+            toml_edit::Value::InlineTable(trust),
+        );
+    }
     vec!["-c".into(), format!("projects={projects}")]
 }
 

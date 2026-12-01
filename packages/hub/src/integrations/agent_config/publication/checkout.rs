@@ -7,6 +7,8 @@ use crate::integrations::{
     mcp_project,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -225,6 +227,109 @@ fn paused_grant(project: &Root, approved: &state::Receipts) -> bool {
     })
 }
 
+/// Native Codex hook identities, keyed by the published receipt ID.
+/// Each identity names the actual slot in the current native file.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct CodexHookSlots {
+    pub(crate) published: BTreeMap<String, String>,
+    pub(crate) corresponding: BTreeMap<String, String>,
+    pub(crate) can_inherit: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn codex_hook_slots(project: &Path, checkout: &Path) -> Result<CodexHookSlots> {
+    let Some(checkout) = discovery::classify(checkout)?.project_root(checkout) else {
+        return Ok(CodexHookSlots::default());
+    };
+    let (_, checkout_receipts) = state::receipts(&checkout)?;
+    let published = native_codex_hook_slots(&checkout.path, &checkout_receipts, true)?;
+    if published.is_empty() {
+        return Ok(CodexHookSlots::default());
+    }
+
+    // Linked Git worktrees can load hooks directly from the main checkout.
+    // Match those declarations even when Hub cannot transfer a new approval.
+    // Main-checkout drift must not hide the target's own native approvals.
+    let corresponding =
+        native_codex_hook_slots(project, &checkout_receipts, false).unwrap_or_default();
+    let can_inherit = !corresponding.is_empty()
+        && project_approves_hook_inheritance(project, &checkout_receipts).unwrap_or(false);
+    Ok(CodexHookSlots {
+        published,
+        corresponding,
+        can_inherit,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn project_approves_hook_inheritance(
+    project: &Path,
+    checkout_receipts: &state::Receipts,
+) -> Result<bool> {
+    let Some(project) = discovery::classify(project)?.project_root(project) else {
+        return Ok(false);
+    };
+    let (_, project_receipts) = state::receipts(&project)?;
+    Ok(project_receipts.approves_workspaces()?
+        && project_receipts.matches_checkout(checkout_receipts)
+        && unresolved(&project).is_ok()
+        && !paused_grant(&project, &project_receipts))
+}
+
+#[cfg(target_os = "macos")]
+fn native_codex_hook_slots(
+    root: &Path,
+    receipts: &state::Receipts,
+    require_all: bool,
+) -> Result<BTreeMap<String, String>> {
+    const DESTINATION: &str = ".codex/hooks.json";
+    let mut owned = receipts
+        .entries
+        .iter()
+        .filter(|(_, receipt)| receipt.destination == DESTINATION && receipt.list)
+        .peekable();
+    if owned.peek().is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let source = root.canonicalize()?.join(DESTINATION);
+    let invalid =
+        || super::Error::OwnershipConflict("A published Codex hook is missing or ambiguous".into());
+    let text = super::files::read(&source, false)?.ok_or_else(invalid)?;
+    let document: serde_json::Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+    let slot = |receipt: &state::Receipt| {
+        let [container, event] = receipt.key.as_slice() else {
+            return None;
+        };
+        let group: serde_json::Value = serde_json::from_str(&receipt.alias).ok()?;
+        let mut matches = document[container][event]
+            .as_array()?
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| **value == group);
+        let (index, _) = matches.next().filter(|_| matches.next().is_none())?;
+        // Codex indexes command handlers within each native event's matcher list.
+        // Hub publishes one handler per matcher group.
+        let mut key = String::new();
+        for (index, letter) in event.chars().enumerate() {
+            if index != 0 && letter.is_ascii_uppercase() {
+                key.push('_');
+            }
+            key.push(letter.to_ascii_lowercase());
+        }
+        Some(format!("{}:{key}:{index}:0", source.display()))
+    };
+    let mut slots = BTreeMap::new();
+    for (id, receipt) in owned {
+        if let Some(key) = slot(receipt) {
+            slots.insert(id.clone(), key);
+        } else if require_all {
+            return Err(invalid());
+        }
+    }
+    Ok(slots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +364,104 @@ mod tests {
     fn route(root: &Root, receipts: &state::Receipts) -> Route {
         let grant = receipts.entries["entry"].managed_grant.as_ref().unwrap();
         Route::new(root, "entry", grant)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verifies_checkout_hook_slots_independently_of_main_checkout() {
+        use serde_json::json;
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = |name: &str| {
+            let path = temp.path().join(name);
+            fs::create_dir_all(path.join(".hub")).unwrap();
+            fs::write(path.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+            fs::create_dir(path.join(".codex")).unwrap();
+            Root::new(path.canonicalize().unwrap(), Scope::Project)
+        };
+        let (project, checkout) = (root("acme"), root("acme-a"));
+        let check = json!({"hooks": [{"type": "command", "command": "acme check"}]});
+        let log = json!({"hooks": [{"type": "command", "command": "acme log"}]});
+        let other = json!({"hooks": [{"type": "command", "command": "acme other"}]});
+        let hook = |event: &str, group: &serde_json::Value| {
+            json!({
+                "destination": ".codex/hooks.json",
+                "format": "json",
+                "key": ["hooks", event],
+                "alias": group.to_string(),
+                "list": true,
+                "server": "acme",
+                "surfaces": ["codex"],
+                "value": group,
+                "identity": "",
+                "catalog": "",
+                "operation": "",
+            })
+        };
+        let checkout_receipts: state::Receipts = serde_json::from_value(json!({
+            "schema_version": 1,
+            "next_sequence": 1,
+            "agents": ["codex"],
+            "entries": {
+                "check": hook("PreToolUse", &check),
+                "log": hook("UserPromptSubmit", &log),
+            },
+        }))
+        .unwrap();
+        let mut project_receipts = checkout_receipts.clone();
+        project_receipts.workspace_approval = Some(project_receipts.workspace_digest().unwrap());
+        state::save_receipts(&project, &project_receipts).unwrap();
+        state::save_receipts(&checkout, &checkout_receipts).unwrap();
+        let write_hooks = |root: &Root, pre_tool_use| {
+            fs::write(
+                root.path.join(".codex/hooks.json"),
+                json!({"hooks": {"PreToolUse": pre_tool_use, "UserPromptSubmit": [&log]}})
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        write_hooks(&checkout, [&other, &check]);
+        write_hooks(&project, [&check, &other]);
+        let key = |root: &Root, event: &str, index| {
+            format!(
+                "{}:{event}:{index}:0",
+                root.path.join(".codex/hooks.json").display()
+            )
+        };
+        let slots = codex_hook_slots(&project.path, &checkout.path).unwrap();
+        assert_eq!(slots.published["check"], key(&checkout, "pre_tool_use", 1));
+        assert_eq!(
+            slots.corresponding["check"],
+            key(&project, "pre_tool_use", 0)
+        );
+        assert!(slots.can_inherit);
+
+        write_hooks(&project, [&check, &check]);
+        let slots = codex_hook_slots(&project.path, &checkout.path).unwrap();
+        assert_eq!(slots.published["check"], key(&checkout, "pre_tool_use", 1));
+        assert!(!slots.corresponding.contains_key("check"));
+        assert_eq!(
+            slots.corresponding["log"],
+            key(&project, "user_prompt_submit", 0)
+        );
+        assert!(slots.can_inherit);
+
+        project_receipts.entries.extend(receipts("a").entries);
+        project_receipts.workspace_approval = Some(project_receipts.workspace_digest().unwrap());
+        state::save_receipts(&project, &project_receipts).unwrap();
+        let slots = codex_hook_slots(&project.path, &checkout.path).unwrap();
+        assert_eq!(
+            slots.corresponding["log"],
+            key(&project, "user_prompt_submit", 0)
+        );
+        assert!(!slots.can_inherit);
+
+        write_hooks(&checkout, [&check, &check]);
+        assert!(matches!(
+            codex_hook_slots(&project.path, &checkout.path),
+            Err(super::super::Error::OwnershipConflict(_))
+        ));
     }
 
     /// The pause lands after the check before planning: accepting the

@@ -68,6 +68,11 @@ impl Engine {
             &generation,
             resources,
             timeout_ms,
+            &|| {
+                self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+                    || !lock(&self.execution_owners)
+                        .is_ok_and(|owners| owners.contains_key(&input.request_id))
+            },
         )?;
         // A single ready shell may claim its launch with admission. The claim,
         // its commit and the launch share one succession pass, entered before
@@ -294,6 +299,7 @@ fn prepare_command(
     generation: &str,
     resources: CommandResources,
     timeout_ms: u64,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<PreparedCommand> {
     let CommandResources {
         maintenance,
@@ -314,18 +320,7 @@ fn prepare_command(
     {
         return Err(Error::new("path_replaced", "managed paths were replaced"));
     }
-    let terminal = input
-        .terminal
-        .map(|size| -> Result<_> {
-            let token = id()?;
-            let plan = process::model::TerminalPlan {
-                size,
-                socket: super::super::driver::commands::terminal_socket(&root, generation)?,
-                token_digest: process::digest(&token)?,
-            };
-            Ok((plan, token))
-        })
-        .transpose()?;
+    let terminal = prepare_terminal(input.terminal, &root, generation)?;
     let borrowed_plan = Plan {
         version: 2,
         root_id: root_id.clone(),
@@ -369,6 +364,14 @@ fn prepare_command(
         },
     )?;
     command_environment(&mut plan, &input.request_id)?;
+    review_codex_hooks(
+        &mut plan,
+        &root,
+        workspace,
+        input,
+        maintenance.is_some(),
+        cancelled,
+    )?;
     let secret_inputs = stage_shell_secrets(
         &mut plan,
         recipe,
@@ -393,6 +396,74 @@ fn prepare_command(
         paths,
         terminal,
     })
+}
+
+fn prepare_terminal(
+    size: Option<process::model::Terminal>,
+    root: &std::path::Path,
+    generation: &str,
+) -> Result<Option<(process::model::TerminalPlan, String)>> {
+    let Some(size) = size else {
+        return Ok(None);
+    };
+    let token = id()?;
+    let plan = process::model::TerminalPlan {
+        size,
+        socket: super::super::driver::commands::terminal_socket(root, generation)?,
+        token_digest: process::digest(&token)?,
+    };
+    Ok(Some((plan, token)))
+}
+
+fn review_codex_hooks(
+    plan: &mut Plan,
+    root: &std::path::Path,
+    workspace: &crate::workspaces::model::Workspace,
+    input: &AdHoc,
+    maintenance: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    if !input.codex_hook_review {
+        return Ok(());
+    }
+    if cancelled() {
+        return Err(Error::new(
+            "request_cancelled",
+            "terminal request was cancelled",
+        ));
+    }
+    if input.terminal.is_none()
+        || maintenance
+        || input.secret_profile.is_some()
+        || !matches!(workspace.provider.as_str(), "git" | "gate")
+    {
+        return Err(Error::new(
+            "invocation",
+            "Codex hook review requires a managed workspace terminal",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::features::agents::codex::hook_review::prepare(
+            root,
+            &workspace.id,
+            &mut plan
+                .services
+                .get_mut("command")
+                .expect("ad hoc node")
+                .command,
+            &input.environment,
+            cancelled,
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (plan, root);
+        Err(Error::new(
+            "agent_capability",
+            "Codex terminal review requires macOS",
+        ))
+    }
 }
 
 fn stage_shell_secrets(
@@ -512,6 +583,9 @@ fn command_request_digest(
     );
     if let Some(compose) = &input.compose {
         return process::digest(&(request, compose, &input.config));
+    }
+    if input.codex_hook_review {
+        return process::digest(&(request, &input.config, "codex_hook_review"));
     }
     if let Some(profile) = &input.secret_profile {
         return process::digest(&(request, &input.config, profile));

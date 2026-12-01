@@ -1048,6 +1048,8 @@ impl Registry {
 pub(crate) struct AdHoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) compose: Option<crate::execution::compose::MemberRequest>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) codex_hook_review: bool,
     pub(crate) workspace: String,
     pub(crate) request_id: String,
     pub(crate) kind: String,

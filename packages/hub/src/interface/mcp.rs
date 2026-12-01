@@ -631,7 +631,7 @@ impl Server {
         arguments: &Value,
         context: &Context,
     ) -> Value {
-        use crate::workspaces::client::agent_terminal::Launch;
+        use crate::workspaces::client::agent_terminal::{Launch, installed_program};
         let get = Arguments(arguments);
         let result = match name {
             "agent_start" => (|| {
@@ -651,23 +651,27 @@ impl Server {
                         pending_prompt: invocation.pending_prompt,
                         request_id: arguments["request_id"].as_str(),
                     },
-                    || {
+                    |program| {
                         let state = workspaces::storage::Store::snapshot(root)?;
-                        let checkout = &state
-                            .workspaces
-                            .get(&workspace)
-                            .ok_or_else(|| {
-                                workspaces::Error::new(
-                                    "workspace_missing",
-                                    "the selected workspace is no longer registered",
-                                )
-                            })?
-                            .checkout
-                            .path;
+                        let workspace = state.workspaces.get(&workspace).ok_or_else(|| {
+                            workspaces::Error::new(
+                                "workspace_missing",
+                                "the selected workspace is no longer registered",
+                            )
+                        })?;
+                        let checkout = &workspace.checkout.path;
                         crate::features::agents::require_published(root, checkout, kind)?;
-                        Ok(crate::features::agents::capabilities::checkout_arguments(
-                            kind, root, checkout,
-                        ))
+                        let program = installed_program(program)?;
+                        let codex_hook_review = kind == "codex"
+                            && matches!(workspace.provider.as_str(), "gate" | "git");
+                        let arguments = if codex_hook_review {
+                            Vec::new()
+                        } else {
+                            crate::features::agents::capabilities::checkout_arguments(
+                                kind, root, checkout,
+                            )
+                        };
+                        Ok((program, arguments, codex_hook_review))
                     },
                     || context.check().is_err(),
                 );

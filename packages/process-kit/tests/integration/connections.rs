@@ -14,7 +14,7 @@ use std::{
     io::{Read, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -85,6 +85,37 @@ fn start(
             },
         )
     })
+}
+
+#[test]
+fn cancelling_a_pending_handoff_drops_the_connection_before_transfer() {
+    let (_temp, root) = root();
+    let gate = Admission::new();
+    let handler = Arc::new(Sessions::default());
+    let (resume, waiting) = std::sync::mpsc::channel();
+    *handler.resume.lock().unwrap() = Some(waiting);
+    let server = start(&root, &gate, &handler, 1);
+    ready(&root);
+    let cancelled = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            client::open_cancellable(
+                &root,
+                &request(json!("pending")),
+                &options(),
+                Some(&|| cancelled.load(Ordering::SeqCst)),
+            )
+        });
+        wait(|| (handler.opened.load(Ordering::SeqCst) == 1).then_some(()));
+        cancelled.store(true, Ordering::SeqCst);
+        let result = pending.join().unwrap();
+        resume.send(()).unwrap();
+        assert!(matches!(result, Err(Error::OutcomeUnknown(_))));
+    });
+    wait(|| (gate.snapshot().work == 0).then_some(()));
+    assert!(handler.state.lock().unwrap().1.is_empty());
+    let _ = gate.drain();
+    server.join().unwrap().unwrap();
 }
 
 #[test]

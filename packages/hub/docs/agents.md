@@ -89,6 +89,19 @@ option, so Codex does not ask about the folder. Hub reads `config.toml` in
 `CODEX_HOME` (or `~/.codex`) and never changes it. For a project you have not
 trusted, Codex asks as usual.
 
+For managed Git and Gate checkouts where Hub publishes Codex hooks, the macOS
+MCP launcher checks the hook inventory before starting a terminal. A hook
+reviewed and enabled in the main checkout can run in the new checkout when
+Hub's project setup approved the same configuration and Codex reports the
+same hook hash. That approval lasts for the launch.
+
+Hub checks the hooks with the terminal's workspace environment and write guard.
+If the recipe selects a different Codex profile, Hub uses that profile's own
+review decisions. An `agent_hook_review_required` refusal includes a command
+under `next` that opens Codex through Hub with the workspace environment. After
+reviewing the hooks, retry `agent_start`. If the installed Codex cannot
+provide an inventory, use the attended terminal or check the installation.
+
 If the agent needs login, workspace trust or approval, run the returned
 `hub agent attach EXECUTION` command in an interactive terminal. While you
 are attached, new output goes to your terminal. Press Ctrl+] to detach and leave

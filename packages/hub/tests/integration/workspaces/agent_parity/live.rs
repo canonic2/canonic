@@ -7,7 +7,12 @@ use nix::{
     unistd::Pid,
 };
 use rustix::process::{WaitId, WaitIdOptions, waitid};
-use std::{collections::BTreeMap, os::unix::process::CommandExt, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader},
+    os::unix::process::CommandExt,
+    sync::{LazyLock, mpsc},
+};
 
 const PROMPT: &str = "Join the word PARITY, an ASCII hyphen, and the word READY. Reply with only that result. Do not use any tools.";
 const RESPONSE: &str = "parity-ready";
@@ -35,6 +40,7 @@ fn workspace_agent_tool_parity_real_hosts() {
     project.initialize();
     project.setup();
     let main = project.manager.project.as_path();
+    review_native_hooks(&project, main);
     let checkout = project.create("configured", "configured");
     assert_publication_parity(main, &checkout);
 
@@ -57,6 +63,322 @@ fn workspace_agent_tool_parity_real_hosts() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "requires the installed macOS Codex CLI and a disposable profile"]
+fn workspace_codex_hook_review_real_host() {
+    codex_hook_review(false);
+}
+
+#[test]
+#[ignore = "requires the installed macOS Codex and Gate CLIs and a disposable profile"]
+fn workspace_codex_hook_review_real_gate() {
+    codex_hook_review(true);
+}
+
+#[test]
+#[ignore = "requires the installed macOS Codex CLI and a disposable profile"]
+fn workspace_codex_hook_review_uses_the_recipe_profile() {
+    let (project, _) = codex_hook_fixture(false);
+    let checkout = project.create("ready", "configured");
+    review_native_hooks(&project, &project.manager.project);
+    let default = project.home().join(".codex");
+    let selected = project.home().join("reviewed-profile");
+    fs::create_dir(&selected).unwrap();
+    let mut config = fs::read_to_string(default.join("config.toml"))
+        .unwrap()
+        .parse::<DocumentMut>()
+        .unwrap();
+    config["projects"][checkout.canonicalize().unwrap().to_str().unwrap()]["trust_level"] =
+        toml_edit::value("trusted");
+    fs::write(selected.join("config.toml"), config.to_string()).unwrap();
+    fs::copy(default.join("auth.json"), selected.join("auth.json")).unwrap();
+    fs::write(
+        checkout.join("hub.yml"),
+        format!("version: 2\nenv: {{CODEX_HOME: {}}}\n", json!(selected)),
+    )
+    .unwrap();
+
+    let mut client = project.mcp(&checkout);
+    let started = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let stopped = client.call(
+        "process_stop",
+        json!({"execution":started["data"]["execution"]}),
+    );
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert!(client.close().success());
+}
+
+#[test]
+fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
+    let mut project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
+    project.install_host_fixtures(["#!/bin/sh\nexit 1\n", "#!/usr/bin/env review-fixture\n"]);
+    project.initialize();
+    project.setup();
+    let checkout = project.create("guarded", "configured");
+    let interpreter = checkout.join("review-fixture");
+    let outside = project.home().join("outside-the-workspace");
+    fs::write(
+        &interpreter,
+        format!(
+            "#!/bin/sh\n/usr/bin/touch inventory-ran\n/usr/bin/touch '{}' 2>/dev/null\nexit 1\n",
+            outside.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        checkout.join("hub.yml"),
+        format!(
+            "version: 2\nenv: {{PATH: {}}}\nsandbox: {{mode: write_guard}}\n",
+            json!(format!("{}:/usr/bin:/bin", checkout.display())),
+        ),
+    )
+    .unwrap();
+
+    let mut client = project.mcp(&checkout);
+    let refused = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(
+        refused["error"]["code"], "agent_hook_review_required",
+        "{refused}"
+    );
+    assert!(
+        checkout.join("inventory-ran").exists(),
+        "inventory did not use the recipe PATH"
+    );
+    assert!(
+        !outside.exists(),
+        "inventory wrote outside the workspace write guard"
+    );
+    let processes = client.call("process_list", json!({}));
+    assert_eq!(processes["data"]["items"], json!([]), "{processes}");
+    assert!(client.close().success());
+}
+
+fn codex_hook_fixture(gate: bool) -> (Project, PathBuf) {
+    let recipe = if gate {
+        "version: 2\ncheckout: {provider: gate}\n"
+    } else {
+        "version: 2\n"
+    };
+    let mut project = Project::new(std::env::var_os("PATH").expect("PATH to Codex"), recipe);
+    if gate {
+        project.manager.stop();
+        let mut launcher = project.command(env!("CARGO_BIN_EXE_hub"));
+        launcher.current_dir(&project.manager.project).arg("--json");
+        project.manager.start_with_command(launcher, None);
+    }
+    let main = &project.manager.project;
+    let marker = project.home().join("hook-ran");
+    let definitions = main.join(format!(".hub/mcp/{SERVER}.yml"));
+    let source = fs::read_to_string(&definitions).unwrap();
+    fs::write(
+        &definitions,
+        format!("{source}  - agents: [codex]\n    events: [session_start]\n    command: '/usr/bin/touch {}'\n", marker.display()),
+    )
+    .unwrap();
+    let codex = project.home().join(".codex");
+    fs::create_dir(&codex).unwrap();
+    let root_key = json!(main.canonicalize().unwrap());
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "model = 'fixture-model'\nmodel_provider = 'fixture'\ncli_auth_credentials_store = 'file'\n[model_providers.fixture]\nname = 'Fixture'\nbase_url = 'http://127.0.0.1:9/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n[features]\nplugins = false\nremote_plugin = false\n[projects.{root_key}]\ntrust_level = 'trusted'\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        codex.join("auth.json"),
+        r#"{"OPENAI_API_KEY":"fixture-only-key"}"#,
+    )
+    .unwrap();
+    if gate {
+        fs::write(
+            main.join("gate.yml"),
+            "version: 2\nrepositories:\n  fixture:\n    exclude: []\n",
+        )
+        .unwrap();
+        for arguments in [
+            &["init"][..],
+            &["add", "-r", "fixture", "--all"],
+            &["commit", "-r", "fixture", "-m", "Fixture baseline"],
+        ] {
+            let output = project
+                .command("gate")
+                .current_dir(main)
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{arguments:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    } else {
+        project.initialize();
+    }
+    project.setup();
+    (project, marker)
+}
+
+fn codex_hook_review(gate: bool) {
+    let (project, marker) = codex_hook_fixture(gate);
+    let main = &project.manager.project;
+    let checkout = if gate {
+        project.create_from(
+            "ready",
+            "configured",
+            json!({"repo_from":{"fixture":"HEAD"}}),
+        )
+    } else {
+        project.create("ready", "configured")
+    };
+    let request = json!({"kind":"codex","prompt":"Reply with one word."});
+    let user_hook_marker = project.home().join("user-hook-ran");
+    if gate {
+        fs::write(
+            project.home().join(".codex/hooks.json"),
+            json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command",
+                "command":format!("/usr/bin/touch {}", user_hook_marker.display())}]}]}})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let mut client = project.mcp(&checkout);
+    let refused = client.call("agent_start", request.clone());
+    assert_eq!(
+        refused["error"]["code"], "agent_hook_review_required",
+        "{refused}"
+    );
+    let review = refused["error"]["context"]["next"]["command"]
+        .as_str()
+        .expect("a command to review the checkout's hooks");
+    assert!(
+        review.starts_with("hub --project ") && review.contains(" -- ") && review.contains("codex")
+    );
+    assert!(refused["data"]["execution"].is_null(), "{refused}");
+    let processes = client.call("process_list", json!({}));
+    assert_eq!(processes["data"]["items"], json!([]), "{processes}");
+    assert!(!marker.exists());
+    assert!(client.close().success());
+
+    review_native_hooks(&project, main);
+    let mut client = project.mcp(&checkout);
+    let started = client.call("agent_start", request.clone());
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap();
+    let deadline = Instant::now() + NATIVE_WAIT;
+    let mut cursor = Value::Null;
+    let mut output = String::new();
+    while !marker.exists() || (gate && !user_hook_marker.exists()) {
+        let mut request = json!({"execution":execution});
+        if !cursor.is_null() {
+            request["cursor"] = cursor.take();
+        }
+        let mut page = client.call("agent_terminal_read", request);
+        assert_eq!(page["ok"], true, "{page}");
+        let page = &mut page["data"];
+        output.push_str(page["output"].as_str().unwrap());
+        assert!(
+            page["closed"] == false
+                && Instant::now() < deadline
+                && !terminal_text(&output)
+                    .to_lowercase()
+                    .contains("hooks need review"),
+            "Codex never reached the approved hook: {}",
+            terminal_text(&output),
+        );
+        cursor = page["next_cursor"].take();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let stopped = client.call("process_stop", json!({"execution":execution}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let relative = ".codex/hooks.json";
+    let native = if gate { &checkout } else { main };
+    let mut hooks = read_json(native, relative);
+    hooks["hooks"]["SessionStart"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "hooks":[{"type":"command","command":"/usr/bin/false"}]
+        }));
+    fs::write(native.join(relative), hooks.to_string()).unwrap();
+    let refused = client.call("agent_start", request);
+    assert_eq!(
+        refused["error"]["code"], "agent_hook_review_required",
+        "{refused}"
+    );
+    assert!(refused["data"]["execution"].is_null(), "{refused}");
+    assert!(client.close().success());
+}
+
+/// Seed an exact native approval in the fixture profile after Codex has listed
+/// the fixture's hooks. The actual user's Codex profile is never consulted.
+fn review_native_hooks(project: &Project, checkout: &Path) {
+    let mut child = OwnedChild(
+        project
+            .command("codex")
+            .current_dir(checkout)
+            .args(["app-server", "--listen", "stdio://"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let output = child.0.stdout.take().unwrap();
+    let (sender, reader) = mpsc::channel();
+    let read = std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if sender
+                .send(serde_json::from_str::<Value>(&line).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let input = child.0.stdin.as_mut().unwrap();
+    writeln!(input, "{}", json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"hub-test","version":"0.1.0"}}})).unwrap();
+    let receive = |id| {
+        let deadline = Instant::now() + NATIVE_WAIT;
+        loop {
+            let reply = reader
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if reply["id"] == id {
+                assert!(reply["error"].is_null(), "{reply}");
+                return reply;
+            }
+        }
+    };
+    receive(1);
+    writeln!(input, "{}", json!({"method":"initialized"})).unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"id":2,"method":"hooks/list","params":{"cwds":[checkout]}})
+    )
+    .unwrap();
+    let reply = receive(2);
+    let hooks = reply["result"]["data"][0]["hooks"].as_array().unwrap();
+    assert!(!hooks.is_empty(), "{reply}");
+    let path = project.home().join(".codex/config.toml");
+    let mut config = fs::read_to_string(&path)
+        .unwrap()
+        .parse::<DocumentMut>()
+        .unwrap();
+    for hook in hooks {
+        config["hooks"]["state"][hook["key"].as_str().unwrap()]["trusted_hash"] =
+            toml_edit::value(hook["currentHash"].as_str().unwrap());
+    }
+    fs::write(path, config.to_string()).unwrap();
+    drop(child);
+    read.join().unwrap();
 }
 
 fn credential(name: &str) -> String {
@@ -84,7 +406,7 @@ fn provision(project: &Project, codex_key: &str) {
     fs::create_dir(&codex_home).unwrap();
     let config = format!(
         "cli_auth_credentials_store = 'file'\n[projects.{}]\ntrust_level = 'trusted'\n",
-        toml_edit::Key::new(main.to_str().unwrap())
+        json!(main)
     );
     fs::write(codex_home.join("config.toml"), config).unwrap();
     let mut login = project.command("codex");
