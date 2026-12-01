@@ -1,16 +1,10 @@
 //! Child processes for release tasks: checked runs, captured output and
-//! bounded line-delimited JSON replies from a started server.
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+//! deadlines.
+use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
 use crate::Result;
-
-const MAX_REPLY_BYTES: usize = 1024 * 1024;
 
 pub fn describe(command: &Command) -> String {
     std::iter::once(command.get_program())
@@ -135,93 +129,6 @@ pub fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// A server started in its own process group with piped standard streams,
-/// stopped with its group when dropped.
-pub struct Server {
-    child: Child,
-    replies: mpsc::Receiver<std::io::Result<String>>,
-}
-
-impl Server {
-    pub fn start(program: &Path, arguments: &[&str], cwd: &Path) -> Result<Self> {
-        let mut command = Command::new(program);
-        command
-            .args(arguments)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("cannot start {}: {error}", describe(&command)))?;
-        let stdout = child.stdout.take().expect("piped standard output");
-        let (sender, replies) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout.take(MAX_REPLY_BYTES as u64));
-            loop {
-                let mut line = String::new();
-                let read = reader.read_line(&mut line);
-                // Exhausting the byte budget ends the read early: report the
-                // limit instead of passing on a truncated line or treating the
-                // still-running server as exited.
-                let limited = reader.get_ref().limit() == 0 && !line.ends_with('\n');
-                let message = match read {
-                    Ok(_) if limited => Err(std::io::Error::other(format!(
-                        "the output limit of {MAX_REPLY_BYTES} bytes was reached"
-                    ))),
-                    Ok(0) => break,
-                    Ok(_) => Ok(line.trim_end_matches(['\n', '\r']).to_owned()),
-                    Err(error) => Err(error),
-                };
-                let failed = message.is_err();
-                if sender.send(message).is_err() || failed {
-                    break;
-                }
-            }
-        });
-        Ok(Self { child, replies })
-    }
-
-    pub fn send(&mut self, message: &Value) -> Result<()> {
-        let stdin = self.child.stdin.as_mut().expect("piped standard input");
-        writeln!(stdin, "{message}")
-            .and_then(|()| stdin.flush())
-            .map_err(|error| format!("cannot write the startup request: {error}"))
-    }
-
-    /// The first JSON object reply that satisfies `wanted`, within 20 seconds.
-    pub fn receive(&mut self, wanted: impl Fn(&Value) -> bool) -> Result<Value> {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.replies.recv_timeout(left) {
-                Ok(Ok(line)) => {
-                    let message: Value = serde_json::from_str(&line)
-                        .map_err(|error| format!("the executable printed invalid JSON: {error}"))?;
-                    if message.is_object() && wanted(&message) {
-                        return Ok(message);
-                    }
-                }
-                Ok(Err(error)) => return Err(format!("cannot read the startup reply: {error}")),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("Executable exited before its startup reply".into());
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err("Startup reply did not arrive within 20 seconds".into());
-                }
-            }
-        }
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        stop(&mut self.child);
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -236,21 +143,5 @@ mod tests {
         run_within(&mut Command::new("true"), Duration::from_secs(10)).unwrap();
         let error = run_within(&mut Command::new("false"), Duration::from_secs(10)).unwrap_err();
         assert!(error.contains("failed with"), "{error}");
-    }
-
-    #[test]
-    fn an_oversized_reply_reports_the_output_limit() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let script = root.path().join("flood");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\nhead -c 1100000 /dev/zero | tr '\\0' a\nexec sleep 30\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut server = Server::start(&script, &[], root.path()).unwrap();
-        let error = server.receive(|_| true).unwrap_err();
-        assert!(error.contains("output limit"), "{error}");
     }
 }

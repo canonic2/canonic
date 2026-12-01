@@ -1,43 +1,38 @@
 //! `cargo xtask linux-release`: build, package and check Shield's GNU/Linux
 //! archive in the pinned builder and verifier containers.
 //!
-//! The release runs on the host and starts both containers. Inside the
-//! builder, `_build` and `_package` compile and archive Shield, and the same
-//! build compiles this xtask for the target so the verifier can run
-//! `_verify` without a toolchain: it checks the archive's ELF files against
-//! the glibc 2.35 ceiling and smoke-tests the extracted executable.
-use std::collections::{BTreeMap, BTreeSet};
+//! The release runs on the host and starts both containers, built from the
+//! shared recipe in `tools/docker/linux-release`. Inside the builder, `_build`
+//! and `_package` compile and archive Shield. The verifier runs that folder's
+//! Node verifier, which checks the archive's ELF files against the glibc 2.35
+//! ceiling and smoke-tests the extracted executable.
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::archive::{self, digest, files_below, hex, lower_hex, slash_path};
-use crate::process::{Server, output, run, run_with_input};
-use crate::release::{
-    check_remapped, initialize_request, initialized, merge, publisher_mappings, remap_flags,
-    write_json,
-};
+use crate::archive::{self, digest, hex, lower_hex};
+use crate::process::{output, run};
+use crate::release::{check_remapped, merge, publisher_mappings, remap_flags, write_json};
 use crate::{Result, notices, package_root, signing, workspace_root};
 
 pub const BASE_IMAGE: &str = "docker.io/library/ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb";
 const GLIBC_LIMIT: [u64; 2] = [2, 35];
-const SYSTEM_LIBRARIES: &[&str] = &[
-    "libc.so.6",
-    "libm.so.6",
-    "libdl.so.2",
-    "libpthread.so.0",
-    "librt.so.1",
-    "libresolv.so.2",
-    "libutil.so.1",
-    "libgcc_s.so.1",
-    "libstdc++.so.6",
-    "libatomic.so.1",
+/// The shared container recipe, relative to the repository root, and the
+/// files whose contents key its image tags.
+const RECIPE: &str = "tools/docker/linux-release";
+const RECIPE_FILES: &[&str] = &[
+    "Dockerfile",
+    "package.json",
+    "verify.ts",
+    "elf.ts",
+    "archive.ts",
+    "smoke.ts",
 ];
 /// The packages Shield builds from, copied into the builder's source snapshot.
 const SOURCES: &[&str] = &[
@@ -152,38 +147,24 @@ fn elf64_for(bytes: &[u8], machine: u16) -> bool {
         && u16::from_le_bytes([bytes[18], bytes[19]]) == machine
 }
 
-/// The ELF type (2 executable, 3 shared object), or `None` for other files.
-fn elf_kind(path: &Path, machine: u16) -> Result<Option<u16>> {
-    let mut bytes = Vec::with_capacity(64);
-    fs::File::open(path)
-        .and_then(|file| file.take(64).read_to_end(&mut bytes))
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    if !bytes.starts_with(b"\x7fELF") {
-        return Ok(None);
-    }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    if !elf64_for(&bytes, machine) {
-        return Err(format!("{name}: wrong ELF architecture or header"));
-    }
-    let kind = u16::from_le_bytes([bytes[16], bytes[17]]);
-    if kind != 2 && kind != 3 {
-        return Err(format!(
-            "{name}: expected an ELF executable or shared library"
-        ));
-    }
-    Ok(Some(kind))
-}
-
+/// Refuses `path` unless it is an ELF64 executable or shared object for
+/// `machine`.
 fn check_image(path: &Path, machine: u16) -> Result<()> {
-    match elf_kind(path, machine) {
-        Ok(Some(_)) => Ok(()),
-        _ => Err("Executable does not match the requested Linux architecture".into()),
+    let mut bytes = Vec::with_capacity(64);
+    let read = fs::File::open(path).and_then(|file| file.take(64).read_to_end(&mut bytes));
+    let matches = read.is_ok()
+        && elf64_for(&bytes, machine)
+        && matches!(u16::from_le_bytes([bytes[16], bytes[17]]), 2 | 3);
+    if matches {
+        Ok(())
+    } else {
+        Err("Executable does not match the requested Linux architecture".into())
     }
 }
 
 /// The loader, libraries, search paths and glibc versions a `readelf
 /// --wide --program-headers --dynamic --version-info` report requires.
-pub fn elf_requirements(report: &str, interpreter: &str) -> Result<Value> {
+fn elf_requirements(report: &str, interpreter: &str) -> Result<Value> {
     let pattern = |text: &str| Regex::new(text).expect("valid readelf pattern");
     let loader = pattern(r"Requesting program interpreter:\s*([^\]]+)\]")
         .captures(report)
@@ -234,73 +215,6 @@ pub fn elf_requirements(report: &str, interpreter: &str) -> Result<Value> {
     )
 }
 
-/// Every ELF file below `root` with its requirements, refusing a wrong
-/// architecture, a glibc above the ceiling or an undeclared library.
-pub fn audit_tree(
-    root: &Path,
-    target: Target,
-    readelf: &dyn Fn(&Path) -> Result<String>,
-) -> Result<BTreeMap<String, Value>> {
-    let mut found = BTreeMap::new();
-    for path in files_below(root)? {
-        let name = slash_path(path.strip_prefix(root).unwrap_or(&path));
-        if elf_kind(&path, target.machine)
-            .map_err(|error| format!("{name}: {error}"))?
-            .is_none()
-        {
-            continue;
-        }
-        let mut record = readelf(&path)
-            .and_then(|report| elf_requirements(&report, target.interpreter))
-            .map_err(|error| format!("{name}: {error}"))?;
-        record["sha256"] = json!(digest(&path)?);
-        found.insert(name, record);
-    }
-    if found.is_empty() {
-        return Err("Package contains no Linux ELF executable".into());
-    }
-    let mut providers: BTreeSet<String> = SYSTEM_LIBRARIES
-        .iter()
-        .map(|name| (*name).to_owned())
-        .collect();
-    providers.insert(
-        Path::new(target.interpreter)
-            .file_name()
-            .expect("loader name")
-            .to_string_lossy()
-            .into_owned(),
-    );
-    for (name, row) in &found {
-        let own = row["soname"].as_str().map_or_else(
-            || {
-                Path::new(name)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            },
-            str::to_owned,
-        );
-        providers.insert(own);
-    }
-    for (name, row) in &found {
-        let missing: Vec<&str> = row["needed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|library| !providers.contains(*library))
-            .collect();
-        if !missing.is_empty() {
-            return Err(format!(
-                "{name}: undeclared runtime libraries {}",
-                missing.join(", ")
-            ));
-        }
-    }
-    Ok(found)
-}
-
 fn readelf(path: &Path) -> Result<String> {
     output(
         Command::new("readelf")
@@ -310,9 +224,17 @@ fn readelf(path: &Path) -> Result<String> {
     )
 }
 
+fn recipe() -> Result<PathBuf> {
+    Ok(workspace_root()?.join(RECIPE))
+}
+
 fn image_tag(stage: &str, target: Target) -> Result<String> {
-    let recipe = digest(&package_root().join("scripts/linux-release.Dockerfile"))?;
-    let key = hex(&Sha256::digest(format!("{BASE_IMAGE}:{recipe}").as_bytes()));
+    let folder = recipe()?;
+    let mut key = vec![BASE_IMAGE.to_owned()];
+    for name in RECIPE_FILES {
+        key.push(format!("{name}={}", digest(&folder.join(name))?));
+    }
+    let key = hex(&Sha256::digest(key.join(":").as_bytes()));
     Ok(format!(
         "canonic-linux-{stage}:{}-{}",
         target.name,
@@ -345,7 +267,7 @@ fn stage(name: &str) -> Result<&str> {
 /// Builds the pinned `stage` image for `architecture`.
 pub fn setup(stage_name: &str, architecture: &str) -> Result<()> {
     let (stage_name, target) = (stage(stage_name)?, target(architecture)?);
-    let scripts = package_root().join("scripts");
+    let folder = recipe()?;
     run(Command::new("docker")
         .args([
             "build",
@@ -357,8 +279,8 @@ pub fn setup(stage_name: &str, architecture: &str) -> Result<()> {
         .args(["--build-arg", &format!("BASE_IMAGE={BASE_IMAGE}")])
         .args(["--build-arg", &format!("TARGETARCH={}", target.docker)])
         .args(["--tag", &image_tag(stage_name, target)?, "--file"])
-        .arg(scripts.join("linux-release.Dockerfile"))
-        .arg(&scripts))?;
+        .arg(folder.join("Dockerfile"))
+        .arg(&folder))?;
     image(stage_name, target).map(drop)
 }
 
@@ -398,7 +320,6 @@ fn user() -> Result<String> {
 fn verify_arguments(
     target: Target,
     artifact: &Path,
-    verifier: &Path,
     verifier_image: &str,
     builder: &str,
     user: &str,
@@ -425,13 +346,12 @@ fn verify_arguments(
         .map(str::to_owned),
     );
     arguments.extend(mount(artifact, "/artifact", true)?);
-    arguments.extend(mount(verifier, "/verifier", true)?);
     arguments.extend(
         [
             verifier_image,
-            "/verifier",
-            "linux-release",
-            "_verify",
+            "node",
+            "/opt/canonic/linux-release/verify.ts",
+            "shield",
             target.name,
             "/artifact",
             builder,
@@ -441,102 +361,17 @@ fn verify_arguments(
     Ok(arguments)
 }
 
-/// Checks `artifact` in the verifier container with the xtask built for it.
-fn verify(target: Target, artifact: &Path, builder: &str, verifier: &Path) -> Result<Value> {
+/// Checks `artifact` with the shared verifier in the verifier container.
+fn verify(target: Target, artifact: &Path, builder: &str) -> Result<Value> {
     if !image_id(builder) {
         return Err("Expected the builder's immutable Docker image ID".into());
     }
     let verifier_image = image("verifier", target)?;
-    let arguments = verify_arguments(
-        target,
-        artifact,
-        verifier,
-        &verifier_image,
-        builder,
-        &user()?,
-    )?;
+    let arguments = verify_arguments(target, artifact, &verifier_image, builder, &user()?)?;
     let mut result: Value = serde_json::from_str(&output(Command::new("docker").args(arguments))?)
         .map_err(|error| format!("the verifier printed invalid JSON: {error}"))?;
     result["verifier_image"] = json!(verifier_image);
     Ok(result)
-}
-
-/// The startup checks of the extracted archive below `root`.
-fn smoke(root: &Path) -> Result<Vec<&'static str>> {
-    let project = root
-        .parent()
-        .ok_or("the package needs a parent folder")?
-        .join("empty-project");
-    fs::create_dir(&project)
-        .map_err(|error| format!("cannot create {}: {error}", project.display()))?;
-    let mut binaries = Vec::new();
-    for entry in
-        fs::read_dir(root).map_err(|error| format!("cannot list {}: {error}", root.display()))?
-    {
-        let path = entry
-            .map_err(|error| format!("cannot list {}: {error}", root.display()))?
-            .path()
-            .join("shield");
-        if path.is_file() {
-            binaries.push(path);
-        }
-    }
-    let [binary] = &binaries[..] else {
-        return Err("Expected one packaged shield executable".into());
-    };
-    run_with_input(
-        Command::new(binary).arg("--version").current_dir(&project),
-        "",
-        Duration::from_secs(15),
-    )?;
-    let mut server = Server::start(binary, &["mcp", "serve", "--skills-only"], &project)?;
-    server.send(&initialize_request())?;
-    let reply = server.receive(|message| message["id"] == 1)?;
-    if !initialized(&reply) {
-        return Err("shield did not initialize its MCP server".into());
-    }
-    Ok(vec![
-        "shield --version",
-        "shield skills-only MCP initialize",
-    ])
-}
-
-/// `_verify`, inside the verifier: audit and smoke-test the archive.
-fn verify_inside(target: Target, artifact: &Path, builder: &str) -> Result<Value> {
-    if host()?.name != target.name
-        || output(Command::new("getconf").arg("GNU_LIBC_VERSION"))? != "glibc 2.35"
-    {
-        return Err("Packaged checks require the target architecture and glibc 2.35".into());
-    }
-    let checksum = digest(artifact)?;
-    let work = tempfile::Builder::new()
-        .prefix("canonic-package-")
-        .tempdir()
-        .map_err(|error| format!("cannot create a work folder: {error}"))?;
-    let root = work.path().join("package");
-    archive::unpack(artifact, &root, false)?;
-    let files = audit_tree(&root, target, &readelf)?;
-    for (name, record) in &files {
-        if record["needed"]
-            .as_array()
-            .is_some_and(|needed| !needed.is_empty())
-        {
-            output(
-                Command::new(target.interpreter)
-                    .arg("--list")
-                    .arg(root.join(name)),
-            )?;
-        }
-    }
-    let checks = smoke(&root)?;
-    if digest(artifact)? != checksum {
-        return Err("Linux package changed during verification".into());
-    }
-    Ok(
-        json!({"product": "shield", "architecture": target.name, "base_image": BASE_IMAGE,
-        "builder_image": builder, "glibc_ceiling": "2.35", "artifact_sha256": checksum,
-        "elf": files, "startup_checks": checks}),
-    )
 }
 
 fn compiler_environment(target: Target) -> Vec<(String, String)> {
@@ -601,7 +436,6 @@ fn build_run(
     job: &Path,
     cache: &Path,
     target: Target,
-    package_archive: bool,
 ) -> Result<(String, PathBuf)> {
     let source = job.join("source");
     let out = job.join("out");
@@ -623,7 +457,7 @@ fn build_run(
         &user()?,
         target,
         mounts,
-        &builder_command(target, package_archive),
+        &builder_command(target),
     )))?;
     // Builder output is progress, never a result: send it to standard error
     // so `verify` keeps standard output to its single JSON record.
@@ -706,23 +540,13 @@ fn refuse_existing<'a>(destination: &Path, names: impl IntoIterator<Item = &'a s
     Ok(())
 }
 
-/// The builder command: the verifier xtask for `target` and, with
-/// `archive`, Shield's archive first.
-fn builder_command(target: Target, archive: bool) -> Vec<String> {
-    let build = if archive {
-        "cargo xtask linux-release _build \"$2\"; cargo xtask linux-release _package \"$2\" /out; "
-    } else {
-        ""
-    };
-    let script = format!(
-        "cd packages/shield; rustup target add \"$1\"; cargo fetch --locked; {build}\
-         cargo build --release --locked --package xtask --target \"$1\"; \
-         cp \"$CARGO_TARGET_DIR/$1/release/xtask\" /out/verifier"
-    );
+/// The builder command: compile and archive Shield for `target`.
+fn builder_command(target: Target) -> Vec<String> {
     [
         "bash",
         "-euc",
-        &script,
+        "cd packages/shield; rustup target add \"$1\"; cargo fetch --locked; \
+         cargo xtask linux-release _build \"$2\"; cargo xtask linux-release _package \"$2\" /out",
         "shield-linux-release",
         target.triple,
         target.name,
@@ -733,23 +557,8 @@ fn builder_command(target: Target, archive: bool) -> Vec<String> {
 
 /// `verify`: check an existing archive built by `builder`, printing the
 /// verification whose `artifact_sha256` the signer takes.
-fn verify_existing(
-    architecture: &str,
-    artifact: &Path,
-    builder: &str,
-    workspace: &Path,
-    cache: &Path,
-) -> Result<()> {
-    let target = target(architecture)?;
-    let job = tempfile::Builder::new()
-        .prefix("shield-linux-verify-")
-        .tempdir()
-        .map_err(|error| format!("cannot create a work folder: {error}"))?;
-    let (_, out) = build_run(workspace, job.path(), cache, target, false)?;
-    println!(
-        "{}",
-        verify(target, artifact, builder, &out.join("verifier"))?
-    );
+fn verify_existing(architecture: &str, artifact: &Path, builder: &str) -> Result<()> {
+    println!("{}", verify(target(architecture)?, artifact, builder)?);
     Ok(())
 }
 
@@ -770,7 +579,7 @@ pub fn release(
         .prefix(".linux-release-")
         .tempdir_in(destination)
         .map_err(|error| format!("cannot create a work folder: {error}"))?;
-    let (identifier, out) = build_run(workspace, job.path(), cache, target, true)?;
+    let (identifier, out) = build_run(workspace, job.path(), cache, target)?;
     let archives: Vec<PathBuf> = fs::read_dir(&out)
         .map_err(|error| format!("cannot list {}: {error}", out.display()))?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -779,7 +588,7 @@ pub fn release(
     let [archive] = &archives[..] else {
         return Err("The builder did not produce exactly one archive".into());
     };
-    let result = verify(target, archive, &identifier, &out.join("verifier"))?;
+    let result = verify(target, archive, &identifier)?;
     let name = archive
         .file_name()
         .expect("archive name")
@@ -1090,7 +899,7 @@ pub const USAGE: &str = "\
   linux-release release x64|arm64 --output DIR --cache DIR [--sign]
       Build, verify and publish Shield's GNU/Linux archive from this
       checkout; --sign also signs it with Cosign.
-  linux-release verify x64|arm64 ARCHIVE BUILDER_IMAGE_ID --cache DIR
+  linux-release verify x64|arm64 ARCHIVE BUILDER_IMAGE_ID
       Check an existing archive in the verifier and print the result whose
       artifact_sha256 linux-sign takes.";
 
@@ -1118,21 +927,9 @@ pub fn main(positional: &[String], values: &crate::Options, sign: bool) -> Resul
                 sign,
             )
         }
-        "verify" => verify_existing(
-            argument(1)?,
-            Path::new(argument(2)?),
-            argument(3)?,
-            &workspace_root()?,
-            Path::new(values.require("cache")?),
-        ),
+        "verify" => verify_existing(argument(1)?, Path::new(argument(2)?), argument(3)?),
         "_build" => build_candidate(target(argument(1)?)?),
         "_package" => package_candidate(target(argument(1)?)?, Path::new(argument(2)?)),
-        "_verify" => {
-            let result =
-                verify_inside(target(argument(1)?)?, Path::new(argument(2)?), argument(3)?)?;
-            println!("{result}");
-            Ok(())
-        }
         other => Err(format!("unknown linux-release action {other}\n\n{USAGE}")),
     }
 }
@@ -1162,6 +959,23 @@ Version needs section '.gnu.version_r' contains 1 entry:
         header[16..18].copy_from_slice(&3u16.to_le_bytes());
         header[18..20].copy_from_slice(&machine.to_le_bytes());
         header
+    }
+
+    #[test]
+    fn images_must_be_elf64_executables_for_the_target() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shield");
+        fs::write(&path, elf(62)).unwrap();
+        check_image(&path, 62).unwrap();
+        for bytes in [elf(183), b"not ELF".to_vec(), {
+            let mut relocatable = elf(62);
+            relocatable[16] = 1;
+            relocatable
+        }] {
+            fs::write(&path, bytes).unwrap();
+            assert!(check_image(&path, 62).is_err());
+        }
+        assert!(check_image(&root.path().join("missing"), 62).is_err());
     }
 
     #[test]
@@ -1195,36 +1009,6 @@ Version needs section '.gnu.version_r' contains 1 entry:
         ), LOADER)
         .unwrap_err();
         assert!(error.contains("Unsupported library search path"), "{error}");
-    }
-
-    #[test]
-    fn audit_walks_elf_libraries_and_refuses_wrong_abi() {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("app"), elf(62)).unwrap();
-        fs::create_dir(root.path().join("bundled")).unwrap();
-        let library = root.path().join("bundled/libexample.so");
-        fs::write(&library, elf(62)).unwrap();
-        fs::write(root.path().join("README.txt"), "not ELF").unwrap();
-        let report = REPORT.replace("libc.so.6", "libexample.so");
-        let reader = |_: &Path| Ok(report.clone());
-        let x64 = target("x64").unwrap();
-        let found = audit_tree(root.path(), x64, &reader).unwrap();
-        assert_eq!(
-            found.keys().collect::<Vec<_>>(),
-            ["app", "bundled/libexample.so"]
-        );
-        fs::write(&library, elf(183)).unwrap();
-        assert!(
-            audit_tree(root.path(), x64, &reader)
-                .unwrap_err()
-                .contains("wrong ELF architecture")
-        );
-        fs::remove_file(&library).unwrap();
-        assert!(
-            audit_tree(root.path(), x64, &reader)
-                .unwrap_err()
-                .contains("undeclared runtime libraries libexample.so")
-        );
     }
 
     #[test]
@@ -1270,9 +1054,8 @@ Version needs section '.gnu.version_r' contains 1 entry:
     #[test]
     fn verifier_runs_the_target_image_without_network() {
         let root = tempfile::tempdir().unwrap();
-        let (artifact, verifier) = (root.path().join("app.tar.gz"), root.path().join("verifier"));
+        let artifact = root.path().join("app.tar.gz");
         fs::write(&artifact, b"").unwrap();
-        fs::write(&verifier, b"").unwrap();
         let (builder, image) = (
             format!("sha256:{}", "1".repeat(64)),
             format!("sha256:{}", "2".repeat(64)),
@@ -1280,7 +1063,6 @@ Version needs section '.gnu.version_r' contains 1 entry:
         let arguments = verify_arguments(
             target("arm64").unwrap(),
             &artifact,
-            &verifier,
             &image,
             &builder,
             "41234:41235",
@@ -1302,9 +1084,9 @@ Version needs section '.gnu.version_r' contains 1 entry:
             arguments[arguments.len() - 7..],
             [
                 image.as_str(),
-                "/verifier",
-                "linux-release",
-                "_verify",
+                "node",
+                "/opt/canonic/linux-release/verify.ts",
+                "shield",
                 "arm64",
                 "/artifact",
                 builder.as_str()
@@ -1313,8 +1095,18 @@ Version needs section '.gnu.version_r' contains 1 entry:
         assert!(
             arguments
                 .iter()
-                .any(|argument| argument.ends_with("dst=/verifier,readonly"))
+                .any(|argument| argument.ends_with("dst=/artifact,readonly"))
         );
+    }
+
+    #[test]
+    fn image_tags_follow_the_shared_recipe() {
+        let folder = recipe().unwrap();
+        for name in RECIPE_FILES {
+            assert!(folder.join(name).is_file(), "{name}");
+        }
+        let tag = image_tag("verifier", target("arm64").unwrap()).unwrap();
+        assert!(tag.starts_with("canonic-linux-verifier:arm64-"), "{tag}");
     }
 
     #[test]

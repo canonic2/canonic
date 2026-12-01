@@ -1,5 +1,5 @@
 //! Shield's development tasks beyond single Cargo commands: installing the
-//! binary, building and signing release archives, and the Node adapter,
+//! binary, building, signing and publishing releases, and the Node adapter,
 //! native-host and history-volume runs that need a fresh build or test
 //! settings in their environment. Run them as `cargo xtask <task>` from
 //! packages/shield.
@@ -11,6 +11,7 @@ mod archive;
 mod linux;
 mod notices;
 mod process;
+mod publish;
 mod release;
 mod signing;
 
@@ -22,6 +23,7 @@ const USAGE: &str = "\
 Usage: cargo xtask <task>
 
 Tasks:
+  {release}
   release-build VERSION TARGET --output DIR
       Build, package and check one release candidate for TARGET on its
       native runner: the archive, its .sha256 and candidate.json in DIR.
@@ -45,15 +47,20 @@ Tasks:
       500000 measures volume. Reports go to DIR, default labs/history-volume.";
 
 fn usage() -> String {
+    // Each section's `\` continuation drops its first line's indent, so the
+    // template's placeholder indent stays in place.
     USAGE
-        .replace("  {linux}", linux::USAGE)
-        .replace("  {sign}", signing::USAGE)
+        .replace("{release}", publish::USAGE)
+        .replace("{linux}", linux::USAGE)
+        .replace("{sign}", signing::USAGE)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
+        Some("release") => Options::parse_with(rest, &["only", "run-id"], &[])
+            .and_then(|options| publish::main(&options)),
         Some("release-build") => release_build(rest),
         Some("linux-release") => Options::parse_with(rest, &["output", "cache"], &["sign"])
             .and_then(|options| linux::main(&options.positional, &options, options.flag("sign"))),
