@@ -12,3 +12,8 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = 'test(=workspaces::mcp::human_input::human_input_lifetime_hub_answers_after_the_former_five_minute_limit)'
 slow-timeout = { period = "60s", terminate-after = 7 }
+
+# The opt-in host campaign bounds two terminal sessions and five native CLI calls.
+[[profile.default.overrides]]
+filter = 'test(=workspaces::agent_parity::live::workspace_agent_tool_parity_real_hosts)'
+slow-timeout = { period = "60s", terminate-after = 5 }

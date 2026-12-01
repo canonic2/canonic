@@ -1,6 +1,8 @@
 //! Real manager processes, concurrent CLI clients and private Unix protocol acceptance.
 
 #[cfg(test)]
+mod agent_parity;
+#[cfg(test)]
 mod everyday;
 #[cfg(all(test, target_os = "macos"))]
 mod gate;
@@ -373,6 +375,10 @@ impl Manager {
     }
 
     fn new() -> Self {
+        Self::create(false)
+    }
+
+    fn create(isolate_home: bool) -> Self {
         let temp = TempDir::new_in(short_parent()).expect("create short-path fixture");
         let project = temp.path().join("project");
         let root = project_dir(&project);
@@ -388,6 +394,11 @@ impl Manager {
             .open(fixture_owner_path(&root))
             .expect("create fixture lifetime lease");
         fixture_owner.lock().expect("hold fixture lifetime lease");
+        let home = isolate_home.then(|| {
+            let home = temp.path().join("home");
+            fs::create_dir(&home).expect("create fixture home");
+            home
+        });
         let mut manager = Self {
             _temp: temp,
             root,
@@ -397,16 +408,29 @@ impl Manager {
             fixture_owner: Some(fixture_owner),
             path: None,
             git: None,
-            home: None,
+            home,
         };
-        manager.start();
+        if let Some(home) = &manager.home {
+            let mut launcher =
+                isolated_command(env!("CARGO_BIN_EXE_hub"), home, "/usr/bin:/bin".as_ref());
+            launcher
+                .current_dir(&manager.project)
+                .envs(scope_env(&manager.root))
+                .arg("--json");
+            manager.start_with_command(launcher, None);
+        } else {
+            manager.start();
+        }
         manager
     }
     fn start(&mut self) {
         self.start_with_trace(None);
     }
     fn start_with_trace(&mut self, trace: Option<&Path>) {
-        let mut manager = command(&self.root);
+        self.start_with_command(command(&self.root), trace);
+    }
+
+    fn start_with_command(&mut self, mut manager: Command, trace: Option<&Path>) {
         if let Some(path) = &self.path {
             manager.env("PATH", path);
         }
@@ -478,6 +502,23 @@ impl Manager {
             }
         }
     }
+}
+
+fn isolated_command(executable: &str, home: &Path, path: &std::ffi::OsStr) -> Command {
+    const GIT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/xdg/git");
+    let mut command = Command::new(executable);
+    command
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("CODEX_HOME", home.join(".codex"))
+        .env("TERM", "xterm-256color")
+        .env("HUB_GIT", Path::new(GIT_DIR).join("run.sh"))
+        .env("GIT_CONFIG_GLOBAL", Path::new(GIT_DIR).join("config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
 }
 
 impl Drop for Manager {
