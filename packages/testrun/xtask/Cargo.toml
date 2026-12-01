@@ -5,7 +5,21 @@ edition = "2024"
 rust-version = "1.102"
 publish = false
 license-file = "../LICENSE"
-description = "Testrun development tasks: cargo xtask install"
+description = "Testrun development tasks: cargo xtask install and releases"
+
+[dependencies]
+flate2 = "1.1"
+regex = "1.13.2"
+serde_json = "1.0"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+toml_edit = "0.25"
+ureq = { version = "~3.5.2", default-features = false, features = ["rustls"] }
+zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
 
 [lints.rust]
 unsafe_code = "deny"

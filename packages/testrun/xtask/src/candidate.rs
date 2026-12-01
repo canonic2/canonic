@@ -1,0 +1,470 @@
+//! `cargo xtask release-build VERSION TARGET --output DIR`: build, package
+//! and check one Testrun release candidate on its native runner. GNU/Linux
+//! candidates build in the shared builder container (see `linux`), where
+//! this task runs again to build natively.
+//!
+//! DIR receives the archive, its `.sha256`, `candidate.json` and, on Linux,
+//! the verifier's `.linux.json` record.
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::archive::{self, digest, lower_hex};
+use crate::process::{output, run_with_input, run_within};
+use crate::{Result, linux, package_root, publish, stage_package};
+
+pub const TARGETS: &[&str] = &[
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+];
+
+/// Android command-line tools from developer.android.com/studio, by host kind.
+const ANDROID_TOOLS: &[(&str, &str)] = &[
+    (
+        "linux",
+        "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583",
+    ),
+    (
+        "mac_arm64",
+        "835b62a26162b229b441d1f6d4680383815a270809eb33522c0d480fa5002c4e",
+    ),
+    (
+        "mac_x86_64",
+        "c5a6378ab5cf7e0d5701921405115befff13e9ff7417fb588389338f8bd050f3",
+    ),
+    (
+        "win",
+        "90ae805d20434428bffcb699c290860f19bb5f66a67e6b330067e3de801fb04a",
+    ),
+];
+
+pub fn archive_name(version: &str, target: &str) -> String {
+    let suffix = if target.ends_with("-msvc") {
+        ".zip"
+    } else {
+        ".tar.gz"
+    };
+    format!("testrun-{version}-{target}{suffix}")
+}
+
+pub fn write_json(path: &Path, value: &Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(value).expect("JSON values serialize");
+    fs::write(path, format!("{text}\n"))
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+pub fn home() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set".into())
+}
+
+/// The commit being built: Actions' `GITHUB_SHA`, which the builder
+/// container also receives, or else the checkout's `HEAD`.
+fn commit() -> Result<String> {
+    let commit = match std::env::var("GITHUB_SHA") {
+        Ok(commit) if !commit.is_empty() => commit,
+        _ => output(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(package_root()),
+        )?,
+    };
+    if lower_hex(&commit, 40) {
+        Ok(commit)
+    } else {
+        Err("Expected a full commit SHA in GITHUB_SHA or a Git checkout".into())
+    }
+}
+
+/// `cargo xtask release-build VERSION TARGET --output DIR`.
+pub fn release_build(version: &str, target: &str, out: &Path) -> Result<()> {
+    if !TARGETS.contains(&target) {
+        return Err(format!(
+            "unsupported release target {target}; expected one of {}",
+            TARGETS.join(", ")
+        ));
+    }
+    let commit = commit()?;
+    publish::prepared_release(&package_root(), version)?;
+    if out.exists() {
+        return Err(format!("Release output already exists: {}", out.display()));
+    }
+    let parent = out.parent().ok_or("the output needs a parent folder")?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    let work = tempfile::Builder::new()
+        .prefix("testrun-release-")
+        .tempdir_in(parent)
+        .map_err(|error| format!("cannot create a work folder: {error}"))?;
+    let sdk = android_sdk(target, work.path())?;
+    let in_builder = std::env::var_os("CANONIC_LINUX_BUILDER_IMAGE").is_some();
+    if target.ends_with("-linux-gnu") && !in_builder {
+        return linux::release_build(version, target, &commit, &sdk, out);
+    }
+    native(version, target, &commit, &sdk, work.path(), out)
+}
+
+/// The Android SDK with Platform 36 and Build Tools 36.0.0: `ANDROID_HOME`
+/// or `ANDROID_SDK_ROOT` when complete, or else one installed under `work`
+/// from the checksum-pinned command-line tools.
+fn android_sdk(target: &str, work: &Path) -> Result<PathBuf> {
+    let windows = target.ends_with("-msvc");
+    let mut required = vec![
+        "platforms/android-36/android.jar",
+        "build-tools/36.0.0/lib/d8.jar",
+    ];
+    if !windows {
+        required.push("build-tools/36.0.0/d8");
+    }
+    let complete = |sdk: &Path| required.iter().all(|member| sdk.join(member).is_file());
+    let configured = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .iter()
+        .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
+    if let Some(sdk) = configured.map(PathBuf::from).filter(|sdk| complete(sdk)) {
+        return sdk
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve the Android SDK: {error}"));
+    }
+    let kind = tools_kind(target);
+    let expected = ANDROID_TOOLS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, sha256)| *sha256)
+        .expect("every target has Android tools");
+    let tools = work.join("android-tools.zip");
+    download(
+        &format!(
+            "https://dl.google.com/android/repository/commandlinetools-{kind}-15859902_latest.zip"
+        ),
+        &tools,
+    )?;
+    if digest(&tools)? != expected {
+        return Err("Android command-line tools failed SHA-256 verification".into());
+    }
+    let extracted = work.join("android-tools");
+    archive::unpack(&tools, &extracted, true)?;
+    let manager = extracted.join("cmdline-tools/bin").join(if windows {
+        "sdkmanager.bat"
+    } else {
+        "sdkmanager"
+    });
+    // The archive may not record Unix modes, so make the launcher executable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&manager, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("cannot make sdkmanager executable: {error}"))?;
+    }
+    let sdk = work.join("android-sdk");
+    run_with_input(
+        Command::new(&manager)
+            .arg(format!("--sdk_root={}", sdk.display()))
+            .args(["platforms;android-36", "build-tools;36.0.0"]),
+        &"y\n".repeat(32),
+        Duration::from_mins(10),
+    )?;
+    if complete(&sdk) {
+        Ok(sdk)
+    } else {
+        Err("Android SDK Platform 36 or Build Tools 36.0.0 is missing".into())
+    }
+}
+
+/// The command-line tools download for the host that builds `target`.
+fn tools_kind(target: &str) -> &'static str {
+    if target.ends_with("-msvc") {
+        "win"
+    } else if target == "aarch64-apple-darwin" {
+        "mac_arm64"
+    } else if target.ends_with("-darwin") {
+        "mac_x86_64"
+    } else {
+        "linux"
+    }
+}
+
+fn download(url: &str, destination: &Path) -> Result<()> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_mins(10)))
+        .build()
+        .into();
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|error| format!("cannot download {url}: {error}"))?;
+    let mut file = fs::File::create_new(destination)
+        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
+    std::io::copy(&mut response.body_mut().as_reader(), &mut file)
+        .map(drop)
+        .map_err(|error| format!("cannot download {url}: {error}"))
+}
+
+/// Compiles Testrun for `target` on this host, stages it with its resources
+/// and notices, archives it and checks the extracted executable.
+fn native(
+    version: &str,
+    target: &str,
+    commit: &str,
+    sdk: &Path,
+    work: &Path,
+    out: &Path,
+) -> Result<()> {
+    let package = package_root();
+    let host = output(Command::new("rustc").arg("-vV").current_dir(&package))?;
+    if !host.lines().any(|line| line == format!("host: {target}")) {
+        return Err(format!("Select the native Rust toolchain for {target}"));
+    }
+    let windows = target.ends_with("-msvc");
+    let target_directory = work.join("target");
+    let mut build = Command::new("cargo");
+    build
+        .args([
+            "build",
+            "--locked",
+            "--release",
+            "--bin",
+            "testrun",
+            "--target",
+            target,
+        ])
+        .arg("--target-dir")
+        .arg(&target_directory)
+        .env("ANDROID_HOME", sdk)
+        .current_dir(&package);
+    if windows {
+        let key = target.to_uppercase().replace('-', "_");
+        build.env(
+            format!("CARGO_TARGET_{key}_RUSTFLAGS"),
+            "-C target-feature=+crt-static",
+        );
+    }
+    run_within(&mut build, Duration::from_mins(120))?;
+    let name = if windows { "testrun.exe" } else { "testrun" };
+    let binary = target_directory.join(target).join("release").join(name);
+    let root = format!("testrun-{version}-{target}");
+    let staged = work.join(&root);
+    let sysroot = PathBuf::from(output(
+        Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .current_dir(&package),
+    )?);
+    let mut record = json!({
+        "product": "testrun", "version": version, "target": target, "commit": commit,
+        "cargo_lock_sha256": digest(&package.join("Cargo.lock"))?,
+    });
+    if let Ok(builder) = std::env::var("CANONIC_LINUX_BUILDER_IMAGE") {
+        record["builder_image"] = json!(builder);
+        record["base_image"] = json!(linux::BASE_IMAGE);
+    }
+    stage(&package, &staged, &binary, name, record, &sysroot)?;
+    let pending = work.join("artifacts");
+    fs::create_dir(&pending)
+        .map_err(|error| format!("cannot create {}: {error}", pending.display()))?;
+    let archive = pending.join(archive_name(version, target));
+    let executable = package_candidate(&staged, &root, name, &archive, &work.join("extracted"))?;
+    smoke(&executable, version, work)?;
+    write_json(
+        &pending.join("candidate.json"),
+        &json!({"version": version, "target": target, "commit": commit,
+            "archive": archive.file_name().expect("archive name").to_string_lossy(),
+            "sha256": digest(&archive)?}),
+    )?;
+    fs::rename(&pending, out).map_err(|error| format!("cannot publish {}: {error}", out.display()))
+}
+
+/// Stages the executable and its resources (`stage-release`), the `QuickJS`
+/// and Rust standard library notices, and BUILD.json: `record` plus the
+/// staged executable's SHA-256.
+fn stage(
+    package: &Path,
+    staged: &Path,
+    binary: &Path,
+    name: &str,
+    mut record: Value,
+    sysroot: &Path,
+) -> Result<()> {
+    stage_package(binary, staged, name)?;
+    let share = staged.join("share/testrun");
+    copy(
+        &package.join("native/browser-regexp/vendor/LICENSE"),
+        &share.join("browser/QUICKJS-LICENSE"),
+    )?;
+    copy(
+        &sysroot.join("share/doc/rust/COPYRIGHT-library.html"),
+        &share.join("COPYRIGHT-rust-library.html"),
+    )?;
+    record["binary_sha256"] = json!(digest(&staged.join("bin").join(name))?);
+    write_json(&staged.join("BUILD.json"), &record)
+}
+
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    fs::copy(from, to)
+        .map(drop)
+        .map_err(|error| format!("cannot copy {}: {error}", from.display()))
+}
+
+/// Archives `staged` under `root` into `archive` with its `.sha256`,
+/// extracts it into `extracted` and returns the extracted executable after
+/// checking it matches the staged one.
+fn package_candidate(
+    staged: &Path,
+    root: &str,
+    name: &str,
+    archive: &Path,
+    extracted: &Path,
+) -> Result<PathBuf> {
+    let zip = archive.to_string_lossy().ends_with(".zip");
+    if zip {
+        archive::write_zip(staged, root, archive)?;
+    } else {
+        archive::write_tar_gz(staged, root, archive)?;
+    }
+    archive::unpack(archive, extracted, zip)?;
+    let executable = extracted.join(root).join("bin").join(name);
+    if digest(&executable)? != digest(&staged.join("bin").join(name))? {
+        return Err("Packaged executable differs from the build".into());
+    }
+    let sha256 = digest(archive)?;
+    let file = archive.file_name().expect("archive name").to_string_lossy();
+    fs::write(
+        archive.with_file_name(format!("{file}.sha256")),
+        format!("{sha256}  {file}\n"),
+    )
+    .map_err(|error| format!("cannot write the checksum: {error}"))?;
+    Ok(executable)
+}
+
+/// Requires the extracted executable to report `version` and pass its MCP
+/// catalog check, with its data under `work`.
+fn smoke(executable: &Path, version: &str, work: &Path) -> Result<()> {
+    let data = work.join("data");
+    let run = |arguments: &[&str]| {
+        run_with_input(
+            Command::new(executable)
+                .args(arguments)
+                .env("TESTRUN_DATA_ROOT", &data)
+                .current_dir(work),
+            "",
+            Duration::from_secs(30),
+        )
+    };
+    let reported = run(&["--version"])?;
+    if reported.trim() != format!("testrun {version}") {
+        return Err(format!(
+            "Unexpected executable version: {}",
+            reported.trim()
+        ));
+    }
+    let report: Value = serde_json::from_str(&run(&["--json", "mcp", "serve", "--check"])?)
+        .map_err(|_| "The packaged executable printed an invalid MCP catalog report")?;
+    if report["ok"] != true || report["server"] != "canonic-testrun" {
+        return Err("The packaged executable failed its MCP catalog check".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archives_are_unique_and_use_zip_only_for_windows() {
+        let names: std::collections::BTreeSet<String> = TARGETS
+            .iter()
+            .map(|target| archive_name("1.2.3", target))
+            .collect();
+        assert_eq!(names.len(), 6);
+        let zips: Vec<&String> = names
+            .iter()
+            .filter(|name| name.contains("-msvc."))
+            .collect();
+        assert_eq!(zips.len(), 2);
+        assert!(zips.iter().all(|name| {
+            Path::new(name.as_str())
+                .extension()
+                .is_some_and(|extension| extension == "zip")
+        }));
+        assert!(names.contains("testrun-1.2.3-aarch64-unknown-linux-gnu.tar.gz"));
+        assert_eq!(tools_kind("aarch64-apple-darwin"), "mac_arm64");
+        assert_eq!(tools_kind("x86_64-apple-darwin"), "mac_x86_64");
+        assert_eq!(tools_kind("aarch64-pc-windows-msvc"), "win");
+        assert_eq!(tools_kind("aarch64-unknown-linux-gnu"), "linux");
+    }
+
+    #[test]
+    fn a_candidate_keeps_testrun_its_resources_and_notices() {
+        let root = tempfile::tempdir().unwrap();
+        let package = package_root();
+        let binary = root.path().join("built");
+        fs::write(&binary, b"fixture executable").unwrap();
+        let sysroot = root.path().join("sysroot");
+        fs::create_dir_all(sysroot.join("share/doc/rust")).unwrap();
+        fs::write(
+            sysroot.join("share/doc/rust/COPYRIGHT-library.html"),
+            "Rust notices",
+        )
+        .unwrap();
+        for (target, name) in [
+            ("aarch64-apple-darwin", "testrun"),
+            ("aarch64-pc-windows-msvc", "testrun.exe"),
+        ] {
+            let folder = format!("testrun-1.2.3-{target}");
+            fs::create_dir(root.path().join(target)).unwrap();
+            let staged = root.path().join(target).join(&folder);
+            let record = json!({"product": "testrun", "version": "1.2.3", "target": target,
+                "commit": "b".repeat(40)});
+            stage(&package, &staged, &binary, name, record, &sysroot).unwrap();
+            let archive = root.path().join(target).join(archive_name("1.2.3", target));
+            let executable = package_candidate(
+                &staged,
+                &folder,
+                name,
+                &archive,
+                &root.path().join(target).join("extracted"),
+            )
+            .unwrap();
+
+            assert_eq!(fs::read(&executable).unwrap(), b"fixture executable");
+            let installed = executable.parent().unwrap().parent().unwrap();
+            for notice in [
+                "share/testrun/LICENSE",
+                "share/testrun/browser/QUICKJS-LICENSE",
+                "share/testrun/browser/PLAYWRIGHT-LICENSE",
+                "share/testrun/COPYRIGHT-rust-library.html",
+            ] {
+                assert!(installed.join(notice).is_file(), "{target}: {notice}");
+            }
+            let build: Value =
+                serde_json::from_str(&fs::read_to_string(installed.join("BUILD.json")).unwrap())
+                    .unwrap();
+            assert_eq!(build["binary_sha256"], json!(digest(&binary).unwrap()));
+            assert_eq!(build["commit"], json!("b".repeat(40)));
+            let file = archive.file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(
+                fs::read_to_string(archive.with_file_name(format!("{file}.sha256"))).unwrap(),
+                format!("{}  {file}\n", digest(&archive).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_targets_are_refused_before_building() {
+        let out = tempfile::tempdir().unwrap();
+        let error = release_build(
+            "1.2.3",
+            "riscv64gc-unknown-linux-gnu",
+            &out.path().join("out"),
+        )
+        .unwrap_err();
+        assert!(error.contains("unsupported release target"), "{error}");
+    }
+}
