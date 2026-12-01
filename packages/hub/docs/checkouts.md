@@ -264,6 +264,10 @@ The result lists each path as `cloned` or `copied`, or says why it was skipped:
 | `failed` | The copy failed; the message says why |
 | `cancelled` | The creation was cancelled before this path was copied |
 
+Patterns may overlap. A path that several patterns match, such as
+`apps/web/.env.local` under both `apps/*/.env*` and `apps/web/.env.local`, is
+copied once and listed under each pattern with the same outcome.
+
 A failed copy never fails creation. To review what happened later, run
 `hub workspace show -w WORKSPACE --json` and inspect `data.copies`.
 Copies reflect the source at creation time and can differ from the

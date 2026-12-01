@@ -2071,3 +2071,81 @@ fn batch_ignore_checks_include_directory_intent_and_keep_unassigned_paths() {
         [".env".into(), "deps".into()].into_iter().collect()
     );
 }
+
+#[test]
+fn a_path_several_copy_patterns_match_is_explained_once() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("deps")).unwrap();
+    // Gate answers each input line; a repeated path must not reach it twice.
+    let paths = vec![".env".into(), "deps".into(), ".env".into()];
+    assert_eq!(
+        gate::ignored_paths(&f.source, &paths, &f.source).unwrap(),
+        [".env".into(), "deps".into()].into_iter().collect()
+    );
+    // Unexpected and repeated answers still refuse.
+    let answer = |path| json!({"path": path, "owners": [], "ignored": false});
+    for answers in [
+        json!([answer(".env"), answer("other")]),
+        json!([answer(".env"), answer(".env")]),
+    ] {
+        f.state(|state| state["explain_override"] = answers.clone());
+        assert_eq!(
+            gate::ignored_paths(&f.source, &[".env".into()], &f.source)
+                .unwrap_err()
+                .code,
+            "gate_protocol",
+            "{answers}"
+        );
+    }
+}
+
+#[test]
+fn creation_copies_a_path_several_patterns_match_once() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("deps")).unwrap();
+    fs::write(f.source.join("deps/lib"), "dependency\n").unwrap();
+    let engine = Arc::new(Engine::open(&f.profile).unwrap());
+    let (op, _) = engine
+        .reserve_gate_with_content(
+            "review".into(),
+            &f.source,
+            &f.target,
+            "review",
+            &[format!("a={}", f.git.commit)],
+            &id().unwrap(),
+            None,
+            vec![".env".into(), ".env*".into(), "deps".into()],
+        )
+        .unwrap();
+    engine.work(&op.id, &op.generation_id, true).unwrap();
+    let workspace = lock(&engine.store).unwrap().state.workspaces[&op.workspace_id].clone();
+    let copies = workspace.copies.unwrap();
+    let rows: Vec<_> = copies
+        .iter()
+        .map(|copy| (copy.pattern.as_str(), copy.path.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (".env", Some(".env")),
+            (".env*", Some(".env")),
+            ("deps", Some("deps")),
+        ],
+        "{copies:?}"
+    );
+    for copy in &copies {
+        use crate::checkout::copy::run::Outcome;
+        assert!(
+            matches!(copy.outcome, Outcome::Cloned | Outcome::Copied),
+            "{copies:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(f.target.join(".env")).unwrap(),
+        "LOCAL=fixture\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.target.join("deps/lib")).unwrap(),
+        "dependency\n"
+    );
+}

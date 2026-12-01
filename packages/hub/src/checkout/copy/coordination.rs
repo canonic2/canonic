@@ -156,18 +156,21 @@ impl Engine {
             }
             self.copy_checkpoint(operation, workspace, &copies)?;
         }
+        // A path several patterns match is copied once, for its first row.
+        let earlier = first_rows(&copies);
+        let unfinished = copies.iter().any(|copy| !copy.outcome.finished());
         let total = copies
             .iter()
-            .filter(|copy| !copy.outcome.finished())
+            .zip(&earlier)
+            .filter(|(copy, first)| first.is_none() && !copy.outcome.finished())
             .count();
-        let unfinished = total > 0;
         let position = Position {
             engine: self,
             operation: &operation.id,
         };
         let mut done = 0;
         for index in 0..copies.len() {
-            if copies[index].outcome.finished() {
+            if copies[index].outcome.finished() || earlier[index].is_some() {
                 continue;
             }
             let path = copies[index].path.clone().expect("pending copy has a path");
@@ -183,8 +186,8 @@ impl Engine {
                 continue;
             }
             if self.copy_cancelled(&operation.id)? {
-                for copy in &mut copies[index..] {
-                    if !copy.outcome.finished() {
+                for (copy, earlier) in copies[index..].iter_mut().zip(&earlier[index..]) {
+                    if !copy.outcome.finished() && earlier.is_none() {
                         copy.outcome = Outcome::Cancelled;
                     }
                 }
@@ -196,6 +199,7 @@ impl Engine {
             }
         }
         drop(position);
+        settle_repeats(&mut copies, &earlier, &destination, &operation.id, resumed);
         if unfinished {
             self.copy_checkpoint(operation, workspace, &copies)?;
         }
@@ -222,6 +226,46 @@ impl Engine {
             Err(Stopped::Cancelled) => Ok(Outcome::Cancelled),
             Err(Stopped::Failed(message)) => Err(message),
         }
+    }
+}
+
+/// For each row, the earlier row with the same path, if any.
+fn first_rows(copies: &[Copy]) -> Vec<Option<usize>> {
+    let mut first = std::collections::BTreeMap::new();
+    copies
+        .iter()
+        .enumerate()
+        .map(|(index, copy)| {
+            let first = *first.entry(copy.path.as_deref()?).or_insert(index);
+            (first != index).then_some(first)
+        })
+        .collect()
+}
+
+/// Gives each unfinished later row of a shared path its first row's outcome.
+/// A resumed row first deletes a copy an older Hub may have staged for it.
+fn settle_repeats(
+    copies: &mut [Copy],
+    earlier: &[Option<usize>],
+    destination: &Path,
+    operation: &str,
+    resumed: bool,
+) {
+    for (index, first) in earlier.iter().enumerate() {
+        let Some(first) = *first else { continue };
+        let (head, tail) = copies.split_at_mut(index);
+        let row = &mut tail[0];
+        if row.outcome.finished() {
+            continue;
+        }
+        let path = row.path.as_deref().expect("a repeated row has a path");
+        let temporary = copy::run::temporary(path, operation, index);
+        if resumed && let Err(message) = recover(destination, &temporary) {
+            fail(row, message);
+            continue;
+        }
+        row.outcome = head[first].outcome;
+        row.message.clone_from(&head[first].message);
     }
 }
 
@@ -328,7 +372,8 @@ fn place(staged: &Path, target: &Path, outcome: Outcome) -> std::result::Result<
 /// Marks matches the source does not ignore, and unsupported file kinds;
 /// a path or classification error records `failed` for the matches it covers.
 fn classify(operation: &Operation, source: &Path, destination: &Path, copies: &mut [Copy]) {
-    let mut candidates = Vec::new();
+    // A path several patterns match is checked once.
+    let mut candidates = std::collections::BTreeSet::new();
     for copy in copies.iter_mut() {
         if copy.outcome.finished() {
             continue;
@@ -340,7 +385,7 @@ fn classify(operation: &Operation, source: &Path, destination: &Path, copies: &m
             Ok(metadata) => {
                 let kind = metadata.file_type();
                 if kind.is_file() || kind.is_dir() || kind.is_symlink() {
-                    candidates.push(path);
+                    candidates.insert(path);
                 } else {
                     copy.outcome = Outcome::UnsupportedKind;
                 }
@@ -351,6 +396,7 @@ fn classify(operation: &Operation, source: &Path, destination: &Path, copies: &m
     if candidates.is_empty() {
         return;
     }
+    let candidates: Vec<_> = candidates.into_iter().collect();
     let arguments = operation.attach();
     let eligible = (|| -> std::result::Result<std::collections::BTreeSet<String>, String> {
         let source_eligible = if let Some(intent) = &arguments.git {
@@ -538,6 +584,150 @@ mod tests {
         assert!(matches!(deps[0].outcome, Outcome::Cloned | Outcome::Copied));
         assert_eq!(copies.len(), MAX_MATCHES + 2);
         assert!(f.path("alpha").join("deps/left/lib").exists());
+    }
+
+    #[test]
+    fn a_path_several_patterns_match_is_copied_once_and_reported_for_each() {
+        use crate::checkout::git::tests::Fixture;
+        let f = Fixture::new();
+        for folder in ["deps/left", "deps/right"] {
+            fs::create_dir_all(f.source.join(folder)).unwrap();
+            fs::write(f.source.join(folder).join("lib"), "dependency").unwrap();
+        }
+        let engine =
+            std::sync::Arc::new(crate::workspaces::engine::Engine::open(&f.path("state")).unwrap());
+        let (op, _) = engine
+            .reserve_git_with_content(
+                "alpha".into(),
+                &f.source,
+                &f.path("alpha"),
+                "alpha",
+                true,
+                None,
+                &crate::workspaces::model::id().unwrap(),
+                None,
+                vec!["deps/*".into(), "deps/left".into()],
+            )
+            .unwrap();
+        let total = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let observed = std::rc::Rc::clone(&total);
+        let watched = std::sync::Arc::clone(&engine);
+        let operation = op.id.clone();
+        BEFORE_PLACE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                *observed.borrow_mut() = Some(
+                    watched
+                        .dispatch(crate::workspaces::model::Action::OperationProgress {
+                            operation: operation.clone(),
+                        })
+                        .unwrap()["copying"]["total"]
+                        .clone(),
+                );
+            }));
+        });
+        engine.work(&op.id, &op.generation_id, true).unwrap();
+        // Progress counts the distinct paths copied.
+        assert_eq!(total.borrow().clone(), Some(serde_json::json!(2)));
+        let workspace = lock(&engine.store).unwrap().state.workspaces[&op.workspace_id].clone();
+        let copies = workspace.copies.unwrap();
+        let rows: Vec<_> = copies
+            .iter()
+            .map(|copy| (copy.pattern.as_str(), copy.path.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("deps/*", Some("deps/left")),
+                ("deps/*", Some("deps/right")),
+                ("deps/left", Some("deps/left")),
+            ]
+        );
+        // A second copy of deps/left would find its destination and record
+        // destination_exists.
+        assert!(
+            copies
+                .iter()
+                .all(|copy| matches!(copy.outcome, Outcome::Cloned | Outcome::Copied)),
+            "{copies:?}"
+        );
+        assert_eq!(copies[0].outcome, copies[2].outcome);
+        for folder in ["deps/left", "deps/right"] {
+            assert!(f.path("alpha").join(folder).join("lib").exists());
+        }
+        assert!(
+            fs::read_dir(f.path("alpha").join("deps"))
+                .unwrap()
+                .all(|entry| !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".hub-copy-")),
+            "no staged copy remains"
+        );
+    }
+
+    #[test]
+    fn cancellation_keeps_the_outcome_of_a_path_an_earlier_pattern_copied() {
+        use crate::checkout::git::tests::Fixture;
+        let f = Fixture::new();
+        for folder in ["deps/left", "deps/right"] {
+            fs::create_dir_all(f.source.join(folder)).unwrap();
+            fs::write(f.source.join(folder).join("lib"), "dependency").unwrap();
+        }
+        let engine =
+            std::sync::Arc::new(crate::workspaces::engine::Engine::open(&f.path("state")).unwrap());
+        let (op, _) = engine
+            .reserve_git_with_content(
+                "alpha".into(),
+                &f.source,
+                &f.path("alpha"),
+                "alpha",
+                true,
+                None,
+                &crate::workspaces::model::id().unwrap(),
+                None,
+                vec!["deps/*".into(), "deps/left".into()],
+            )
+            .unwrap();
+        // Cancel while deps/left, the first match, is being placed.
+        let watched = std::sync::Arc::clone(&engine);
+        let operation = op.id.clone();
+        BEFORE_PLACE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                lock(&watched.store)
+                    .unwrap()
+                    .update(|state| {
+                        state
+                            .operations
+                            .get_mut(&operation)
+                            .unwrap()
+                            .cancellation_requested = true;
+                        Ok(())
+                    })
+                    .unwrap();
+            }));
+        });
+        engine.work(&op.id, &op.generation_id, true).unwrap();
+        let workspace = lock(&engine.store).unwrap().state.workspaces[&op.workspace_id].clone();
+        let copies = workspace.copies.unwrap();
+        let outcomes: Vec<_> = copies
+            .iter()
+            .map(|copy| (copy.path.as_deref(), copy.outcome))
+            .collect();
+        assert!(
+            matches!(copies[0].outcome, Outcome::Cloned | Outcome::Copied),
+            "{outcomes:?}"
+        );
+        assert_eq!(
+            outcomes[1..],
+            [
+                (Some("deps/right"), Outcome::Cancelled),
+                (Some("deps/left"), copies[0].outcome),
+            ],
+            "{outcomes:?}"
+        );
+        assert!(f.path("alpha").join("deps/left/lib").exists());
+        assert!(!f.path("alpha").join("deps/right").exists());
     }
 
     #[test]
