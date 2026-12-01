@@ -34,8 +34,9 @@ accepts `name`, `description`, `license`, `compatibility`, `metadata`,
 `disable-model-invocation` and `user-invocable`.
 
 Without a manifest, ordinary supporting files in the folder are included too.
-OS metadata files (`.DS_Store`, `Thumbs.db` and `desktop.ini`) are ignored during
-capture. Hidden files and paths are excluded from implicit publication.
+OS metadata files (`.DS_Store`, `Thumbs.db`, `desktop.ini` and AppleDouble `._*`
+files) are ignored during capture. Hidden files and paths are excluded from
+implicit publication.
 Keep scripts, references and images inside the bundle. Relative Markdown links
 must resolve to a published file or a folder containing published files.
 Symlinks and source control paths are refused.

@@ -16,7 +16,8 @@ pub(crate) enum State {
     Configured(PathBuf),
     /// A source folder with other content and no marker.
     Incomplete,
-    /// No agent configuration; runtime state and workflow-plugin selections may exist.
+    /// No agent configuration; runtime state, workflow-plugin selections and
+    /// regular OS metadata files may exist.
     Absent,
 }
 
@@ -53,7 +54,8 @@ fn refuse_link(path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
 }
 
 /// Classify `dir` without reading past its own markers: the root `.hub/`
-/// first, then `.config/hub/`. An incomplete root folder refuses even when a
+/// first, then `.config/hub/` when the root folder is absent or holds only
+/// runtime state and OS metadata. An incomplete root folder refuses even when a
 /// grouped marker exists, so the grouped tree cannot hide it; the two trees
 /// are never merged.
 pub(crate) fn classify(dir: &Path) -> Result<State> {
@@ -72,6 +74,12 @@ pub(crate) fn classify(dir: &Path) -> Result<State> {
     }
 }
 
+/// Whether `dir` holds a grouped source tree with content and no marker,
+/// which initialization completes in place instead of creating the root one.
+pub(crate) fn grouped_incomplete(dir: &Path) -> Result<bool> {
+    Ok(classify_source(dir, Path::new(layout::GROUPED_SOURCE), false)? == State::Incomplete)
+}
+
 /// `source` within `dir`. Only the root folder also holds runtime state and
 /// workflow-plugin selections, which alone are not agent configuration.
 fn classify_source(dir: &Path, source: &Path, runtime: bool) -> Result<State> {
@@ -85,16 +93,17 @@ fn classify_source(dir: &Path, source: &Path, runtime: bool) -> Result<State> {
         refuse_link(&marker, &metadata)?;
         return Ok(State::Configured(source.to_path_buf()));
     }
-    let mut entries = std::fs::read_dir(&folder)?;
-    let runtime_only = entries.all(|entry| {
-        entry.is_ok_and(|entry| {
-            runtime
-                && (entry.file_name() == "local"
-                    || entry.file_name() == "plugins"
-                        && entry.file_type().is_ok_and(|kind| kind.is_dir()))
+    let only_ignored_entries = std::fs::read_dir(&folder)?.all(|entry| {
+        entry.is_ok_and(|entry| match entry.file_name().to_str() {
+            Some("local") if runtime => entry.file_type().is_ok(),
+            Some("plugins") if runtime => entry.file_type().is_ok_and(|kind| kind.is_dir()),
+            Some(name) if layout::os_metadata(name) => {
+                entry.file_type().is_ok_and(|kind| kind.is_file())
+            }
+            _ => false,
         })
     });
-    Ok(if runtime_only {
+    Ok(if only_ignored_entries {
         State::Absent
     } else {
         State::Incomplete

@@ -298,7 +298,8 @@ fn read_with(root: &Path, relative: &Path, private: bool) -> Result<Option<Sourc
 }
 
 /// Definitions in one layer's folder, keyed by ID. Every entry must be a
-/// regular `<id>.yml` file; anything else refuses rather than being skipped.
+/// regular `<id>.yml` file; `.gitkeep` and regular OS metadata files are
+/// skipped, and anything else refuses.
 fn folder(root: &Root, layer: Layer, total: &mut usize) -> Result<BTreeMap<String, Source>> {
     let relative = root.mcp(layer);
     let relative = relative.as_path();
@@ -321,7 +322,7 @@ fn folder(root: &Root, layer: Layer, total: &mut usize) -> Result<BTreeMap<Strin
         let Some(file) = file.to_str() else {
             return Err(Error::invalid(&name, "", "file names must be UTF-8"));
         };
-        if file == ".gitkeep" {
+        if file == ".gitkeep" || (layout::os_metadata(file) && entry.file_type()?.is_file()) {
             continue;
         }
         if layer == Layer::Shared
@@ -474,6 +475,68 @@ mod tests {
                 .bytes,
             b"*\n"
         );
+    }
+
+    fn project_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        for (relative, text) in files {
+            let path = temp.path().join(relative);
+            fs_folders(&[path.parent().unwrap()]);
+            std::fs::write(path, text).unwrap();
+        }
+        temp
+    }
+
+    fn capture(path: &Path) -> Result<Snapshot> {
+        Snapshot::capture(&Root::new(path.to_path_buf(), layout::Scope::Project))
+    }
+
+    #[test]
+    fn os_metadata_beside_definitions_is_skipped_in_both_layers() {
+        let temp = project_with(&[
+            (".hub/config.yml", "schema_version: 1\n"),
+            (".hub/mcp/acme.yml", "schema_version: 1\n"),
+        ]);
+        private_file(
+            temp.path(),
+            ".hub/local/mcp/docs.yml",
+            "schema_version: 1\n",
+        );
+        for folder in [".hub/mcp", ".hub/local/mcp"] {
+            for name in [".DS_Store", "._acme.yml", "Thumbs.db", "desktop.ini"] {
+                std::fs::write(temp.path().join(folder).join(name), "metadata").unwrap();
+            }
+        }
+        let snapshot = capture(temp.path()).unwrap();
+        assert_eq!(snapshot.definitions.keys().collect::<Vec<_>>(), ["acme"]);
+        assert_eq!(
+            snapshot.local_definitions.keys().collect::<Vec<_>>(),
+            ["docs"]
+        );
+        // A metadata name that is not a regular file is still refused.
+        std::fs::remove_file(temp.path().join(".hub/mcp/.DS_Store")).unwrap();
+        fs_folders(&[&temp.path().join(".hub/mcp/.DS_Store")]);
+        let error = capture(temp.path()).unwrap_err().to_string();
+        assert!(error.contains(".hub/mcp/.DS_Store"), "{error}");
+    }
+
+    #[test]
+    fn misnamed_definitions_still_refuse() {
+        for name in ["Acme.yml", "acme.yaml"] {
+            let path = format!(".hub/mcp/{name}");
+            let temp = project_with(&[
+                (".hub/config.yml", "schema_version: 1\n"),
+                (&path, "schema_version: 1\n"),
+            ]);
+            let error = capture(temp.path()).unwrap_err().to_string();
+            assert!(error.contains(name), "{error}");
+            assert!(
+                error.contains(
+                    "expected `<id>.yml` with a lowercase ID of letters, digits and hyphens"
+                ),
+                "{error}"
+            );
+        }
     }
 
     fn fs_folders(folders: &[&Path]) {

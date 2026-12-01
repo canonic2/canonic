@@ -155,7 +155,11 @@ Use `--yes` for unattended removal, or `--dry-run --details` to inspect it.
 ## Define a server
 
 Each server is one file, `.hub/mcp/<id>.yml`, named by its ID (lowercase
-letters, digits and hyphens). A local process:
+letters, digits and hyphens). Hub skips `.gitkeep` and file-manager metadata
+(`.DS_Store`, `Thumbs.db`, `desktop.ini` and AppleDouble `._*` files) in the
+folder. Apart from the `<id>.catalog.json` tool catalogs Hub saves beside
+definitions, any other file, such as `Acme.yml` or `acme.yaml`, stops setup
+with an error naming it. A local process:
 
 ```yaml
 schema_version: 1

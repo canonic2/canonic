@@ -136,7 +136,7 @@ fn locate(
     let source = if scope == Scope::Project
         && !path.join(layout::SOURCE).join("mcp").exists()
         && !path.join(layout::SOURCE).join("skills").exists()
-        && path.join(layout::GROUPED_SOURCE).is_dir()
+        && discovery::grouped_incomplete(&path)?
     {
         layout::GROUPED_SOURCE
     } else {

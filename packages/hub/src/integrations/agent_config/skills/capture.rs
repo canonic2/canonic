@@ -2,19 +2,13 @@
 
 use super::{Bundle, File, invalid, valid_id};
 use crate::integrations::agent_config::Result;
-use crate::integrations::agent_config::layout::{Layer, Root};
+use crate::integrations::agent_config::layout::{Layer, Root, os_metadata};
 use crate::integrations::agent_setup::storage;
 use crate::integrations::mcp_project;
 use std::{collections::BTreeMap, path::Path};
 
 pub(crate) const FILE_LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) const TOTAL_LIMIT: usize = 128 * 1024 * 1024;
-
-fn os_metadata(name: &str) -> bool {
-    [".DS_Store", "Thumbs.db", "desktop.ini"]
-        .iter()
-        .any(|ignored| name.eq_ignore_ascii_case(ignored))
-}
 
 pub(crate) fn capture(root: &Root, local: bool) -> Result<BTreeMap<String, Bundle>> {
     let folder = root

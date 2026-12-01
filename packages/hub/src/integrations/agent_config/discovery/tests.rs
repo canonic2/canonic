@@ -80,6 +80,21 @@ fn runtime_state_alone_is_not_an_incomplete_configuration() {
     fs::create_dir_all(f.work.join(".hub/local/state")).unwrap();
     fs::write(f.work.join("hub.yml"), "").unwrap();
     assert_eq!(classify(&f.work).unwrap(), State::Absent);
+    let plugins = f.work.join(".hub/plugins");
+    fs::write(&plugins, "").unwrap();
+    assert_eq!(classify(&f.work).unwrap(), State::Incomplete);
+    fs::remove_file(&plugins).unwrap();
+    fs::create_dir(&plugins).unwrap();
+    assert_eq!(classify(&f.work).unwrap(), State::Absent);
+    // File-manager metadata is not configuration either, in either tree.
+    for name in [".DS_Store", "._local", "Thumbs.db", "desktop.ini"] {
+        fs::write(f.work.join(".hub").join(name), "").unwrap();
+    }
+    assert_eq!(classify(&f.work).unwrap(), State::Absent);
+    fs::create_dir_all(f.work.join(".config/hub")).unwrap();
+    fs::write(f.work.join(".config/hub/.DS_Store"), "").unwrap();
+    assert_eq!(classify(&f.work).unwrap(), State::Absent);
+    fs::remove_dir_all(f.work.join(".config")).unwrap();
     fs::write(f.work.join(".hub/notes.txt"), "").unwrap();
     assert_eq!(classify(&f.work).unwrap(), State::Incomplete);
     assert_eq!(
@@ -114,12 +129,20 @@ fn the_grouped_tree_is_used_without_a_root_marker_and_never_hides_one() {
         (f.work.as_path(), Path::new(".config/hub"))
     );
     assert_eq!(root.config(), Path::new(".config/hub/config.yml"));
-    // Runtime state alone in .hub/ leaves the grouped tree selected.
+    // Runtime state and OS metadata alone in .hub/ leave the grouped tree selected.
     fs::create_dir_all(f.work.join(".hub/local/state")).unwrap();
+    fs::write(f.work.join(".hub/.DS_Store"), "").unwrap();
     assert_eq!(
         discover_below(&f.work, false, &f.home).unwrap().source,
         Path::new(".config/hub")
     );
+    // A metadata name that is not a regular file is content.
+    fs::create_dir_all(f.work.join(".hub/Thumbs.db")).unwrap();
+    assert_eq!(
+        discover_below(&f.work, false, &f.home).unwrap_err().code(),
+        "configuration_incomplete"
+    );
+    fs::remove_dir(f.work.join(".hub/Thumbs.db")).unwrap();
     // An incomplete root tree refuses rather than falling back to the grouped one.
     fs::create_dir_all(f.work.join(".hub/mcp")).unwrap();
     assert_eq!(

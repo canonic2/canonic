@@ -146,6 +146,16 @@ impl Root {
     }
 }
 
+/// File-manager metadata that source folders skip when it is a regular file:
+/// `.DS_Store`, `Thumbs.db` and `desktop.ini` (case-insensitively) and macOS
+/// resource-fork (`._*`) files.
+pub(crate) fn os_metadata(name: &str) -> bool {
+    name.starts_with("._")
+        || [".DS_Store", "Thumbs.db", "desktop.ini"]
+            .iter()
+            .any(|ignored| name.eq_ignore_ascii_case(ignored))
+}
+
 /// Server IDs: 1–80 lowercase ASCII letters, digits or hyphens, starting
 /// with a letter or digit.
 pub(crate) fn valid_id(id: &str) -> bool {
