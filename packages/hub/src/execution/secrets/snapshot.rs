@@ -1,6 +1,8 @@
 //! A generation's private delivery material. Plans retain only a binding, digest and provenance.
 
-use super::{Prepared, Resolved, files, private_bytes};
+#[cfg(unix)]
+use super::Prepared;
+use super::{Resolved, files, private_bytes};
 use crate::integrations::mcp_auth::{Home, Overrides};
 use crate::workspaces::{
     model::{Binding, Error, Identity, Result},
@@ -10,11 +12,12 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
+use std::{collections::BTreeSet, io::Write};
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 2 * 1024 * 1024;
@@ -283,6 +286,7 @@ fn load_key(directory: &Path) -> Result<ring::hmac::Key> {
     Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key))
 }
 
+#[cfg(unix)]
 fn stage_key(directory: &Path) -> Result<ring::hmac::Key> {
     let path = directory.with_extension("key");
     if let Err(error) = path.symlink_metadata() {
@@ -314,11 +318,14 @@ fn remove(binding: &Binding) -> Result<()> {
     fs::remove_dir_all(&binding.path).map_err(|_| unavailable())
 }
 
+/// Staged inputs that Unix runtime admission keeps or removes.
+#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct Pending {
     directories: Vec<(String, Binding)>,
 }
 
+#[cfg(unix)]
 impl Pending {
     pub(crate) fn keep(&mut self) {
         self.directories.clear();
@@ -392,6 +399,7 @@ impl Pending {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Pending {
     fn drop(&mut self) {
         for (_, directory) in &self.directories {

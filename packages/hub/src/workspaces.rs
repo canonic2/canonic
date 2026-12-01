@@ -1291,10 +1291,10 @@ pub(crate) fn run_overrides(
     reason = "one match dispatches every streaming and terminal command"
 )]
 pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_json::Value, u8)> {
-    use crate::interface::cli::{Command, ProcessCommand};
     let root = state_root(cli)?;
     #[cfg(unix)]
     {
+        use crate::interface::cli::{Command, ProcessCommand};
         if let Command::Shell {
             workspace,
             execution,

@@ -164,6 +164,7 @@ fn engine_change_unavailability_and_remote_endpoints_refuse() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn docker_observation_backs_off_only_while_a_ready_group_stays_unchanged() {
     // Starting or unhealthy groups keep the fast interval.
@@ -196,6 +197,7 @@ fn backed_off_pause_returns_as_soon_as_stop_is_requested() {
     assert!(started.elapsed() < Duration::from_mins(1));
 }
 
+#[cfg(unix)]
 #[test]
 fn blocking_docker_calls_keep_serving_the_controller_until_they_return() {
     // The fake Docker call returns only after the guard has served its

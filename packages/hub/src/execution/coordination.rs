@@ -13,11 +13,15 @@ pub(crate) use executions::ReplacementEnvironment;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
-use crate::execution::process::model::{Plan, Run};
+#[cfg(unix)]
+use crate::execution::process::model::Plan;
+use crate::execution::process::model::Run;
 use crate::workspaces::engine::{Engine, lock};
 use crate::workspaces::manager::admission::Pin;
+#[cfg(unix)]
+use crate::workspaces::model::Phase;
 use crate::workspaces::model::{
-    Error, Operation, Phase, Registry, Result, RuntimeState, Workspace, id, now,
+    Error, Operation, Registry, Result, RuntimeState, Workspace, id, now,
 };
 use crate::workspaces::storage;
 use serde_json::{Value, json};

@@ -25,11 +25,22 @@ fn writable(root: &std::path::Path, workspace: &Workspace, closing: bool) -> Res
             "the workspace is preparing, closing or removed; its agents remain inspectable",
         ));
     }
-    #[cfg(unix)]
-    if crate::workspaces::direct::closing(root, &workspace.id)?.is_some() {
+    if closing_directly(root, &workspace.id)? {
         return Err(Error::new("cleanup_pending", "the workspace is closing"));
     }
     Ok(())
+}
+
+/// Whether a direct workspace closure is in progress.
+#[cfg(unix)]
+fn closing_directly(root: &std::path::Path, workspace: &str) -> Result<bool> {
+    Ok(crate::workspaces::direct::closing(root, workspace)?.is_some())
+}
+
+/// Only Unix hosts run direct closures.
+#[cfg(not(unix))]
+fn closing_directly(_root: &std::path::Path, _workspace: &str) -> Result<bool> {
+    Ok(false)
 }
 
 fn no_cleanup(store: &Store, workspace: &str) -> Result<()> {

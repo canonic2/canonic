@@ -129,9 +129,13 @@ pub(crate) fn sync(file: &File) -> std::io::Result<()> {
 }
 
 pub(crate) fn directory(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    builder.mode(0o700);
+    let builder = {
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
     match builder.create(path) {
         Ok(()) => {
             sync(&File::open(path.parent().ok_or_else(|| {
@@ -211,9 +215,13 @@ fn read_bounded(file: File) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn options() -> OpenOptions {
-    let mut options = OpenOptions::new();
+    let options = OpenOptions::new();
     #[cfg(unix)]
-    options.mode(0o600);
+    let options = {
+        let mut options = options;
+        options.mode(0o600);
+        options
+    };
     options
 }
 
@@ -1514,13 +1522,15 @@ fn remove_interrupted_writes(root: &Path) {
 /// Read stability does not require persistent-volume capability.
 fn transient_identity(path: &Path) -> Result<Identity> {
     private_directory(path)?;
-    let metadata = fs::symlink_metadata(path)?;
     #[cfg(unix)]
-    return Ok(Identity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        volume: None,
-    });
+    {
+        let metadata = fs::symlink_metadata(path)?;
+        Ok(Identity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            volume: None,
+        })
+    }
     #[cfg(not(unix))]
     Err(Error::new(
         "unsupported_platform",

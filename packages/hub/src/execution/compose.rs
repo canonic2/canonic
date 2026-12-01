@@ -21,30 +21,35 @@ mod tests;
 pub(super) mod tmpfs;
 
 use super::process::model::{Command, Report};
+#[cfg(unix)]
+use crate::workspaces::model::Binding;
 use crate::workspaces::{
-    model::{Binding, Error, Result},
+    model::{Error, Result},
     storage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(unix)]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::Receiver,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::Receiver,
-    },
     time::Duration,
 };
 
+#[cfg(unix)]
 pub(crate) use crate::execution::compose::inputs::Pending as PendingInputs;
 use crate::execution::compose::resolve::resolve;
 pub(crate) use crate::execution::compose::resolve::{freeze, probe};
 pub(crate) use inspection::{Query, Selection, select as select_target};
 pub(crate) use maintenance::{
     DIRECT_EXEC_FALLBACK, Maintenance, Request as MemberRequest, Step as MemberStep,
-    recover_maintenance, run_maintenance,
 };
+#[cfg(unix)]
+pub(crate) use maintenance::{recover_maintenance, run_maintenance};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -378,6 +383,8 @@ pub(crate) fn cleanup_inputs(plan: &super::process::model::Plan, project: &Path)
     Ok(())
 }
 
+/// The Unix guard's Compose lifecycle.
+#[cfg(unix)]
 #[expect(
     clippy::too_many_lines,
     reason = "One guard orders image provisioning, effect reconciliation, health and manager-loss cleanup"
@@ -680,6 +687,7 @@ pub(crate) fn run(
     }
 }
 
+#[cfg(unix)]
 fn record_issue(report: &mut Report, phase: &str, error: Error) {
     let detail = format!("{}: Compose {phase}: {}", error.code, error.message);
     report.issues.extend([error.code, detail]);
@@ -706,11 +714,13 @@ const POLL_FAST: Duration = Duration::from_millis(500);
 /// Five seconds keeps exit and health changes visible within a few status
 /// refreshes, below Docker's own 30-second default health-check interval,
 /// while an idle group costs a tenth of the fast observation rate.
+#[cfg(unix)]
 const POLL_IDLE: Duration = Duration::from_secs(5);
 
 /// The next Docker observation interval: fast until the group is healthy and
 /// again whenever an observation changed; doubling up to [`POLL_IDLE`] while a
 /// healthy group stays unchanged.
+#[cfg(unix)]
 fn next_poll(current: Duration, ready: bool, changed: bool) -> Duration {
     if !ready || changed {
         POLL_FAST
@@ -728,6 +738,7 @@ const CONTROL_POLL: Duration = Duration::from_millis(100);
 /// ten seconds; controller exchanges allow three, so a slow observation would
 /// otherwise fail a handover and leave a fenced guard to clean up its group.
 /// The worker can check cancellation while the guard polls its controller.
+#[cfg(unix)]
 fn serving<T: Send>(
     stopped: &impl Fn() -> bool,
     work: impl FnOnce(&dyn Fn() -> bool) -> T + Send,

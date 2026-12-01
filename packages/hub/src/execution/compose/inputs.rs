@@ -142,11 +142,14 @@ fn remove(binding: &crate::workspaces::model::Binding) -> Result<()> {
 }
 
 /// Keep prepared files only after their exact plan enters the durable registry.
+/// Only Unix runtime admission prepares them.
+#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct Pending {
     directories: Vec<crate::workspaces::model::Binding>,
 }
 
+#[cfg(unix)]
 impl Pending {
     pub(crate) fn track(&mut self, plan: &super::super::process::model::Plan) {
         self.directories
@@ -178,6 +181,7 @@ impl Pending {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Pending {
     fn drop(&mut self) {
         for binding in &self.directories {

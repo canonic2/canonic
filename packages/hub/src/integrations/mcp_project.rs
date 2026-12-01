@@ -3,7 +3,9 @@
 //! project view app provisioning uses.
 
 pub(crate) use crate::workspaces::storage::sync;
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{Result, bail, ensure};
 use fs2::FileExt;
 use std::{
     fs::{self, File, OpenOptions},
