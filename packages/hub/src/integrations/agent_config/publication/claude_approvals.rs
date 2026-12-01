@@ -44,6 +44,34 @@ pub(super) fn registration<'a>(receipts: &'a Receipts, alias: &str) -> Option<&'
     receipts.entries.get(&key.id())
 }
 
+pub(super) fn check_catalog_launch(item: &projection::Desired, receipts: &Receipts) -> Result<()> {
+    let Some(agent) = item.catalog_agent.filter(|agent| *agent != "claude") else {
+        return Ok(());
+    };
+    let file = native_file();
+    let entry = &item.entry;
+    if entry.destination != file.path || entry.key != [file.key] {
+        return Ok(());
+    }
+    // Claude reads this shared alias too. A native registration can be
+    // written before a rule is withdrawn, so check the existing ownership.
+    let has_allow = receipts.entries.values().any(|receipt| {
+        receipt.list
+            && receipt.key == ["permissions", "allow"]
+            && receipt.alias.strip_prefix("mcp__").is_some_and(|rule| {
+                let alias = rule.split_once("__").map_or(rule, |(alias, _)| alias);
+                alias == entry.alias
+            })
+    });
+    if has_allow {
+        return Err(Error::CapabilityUnavailable(format!(
+            "{} on {agent}: shared alias {} has a Hub-owned Claude Code tool allowance. Configure a distinct alias for {agent} or withdraw the allowance through Claude Code setup first",
+            item.server, entry.alias
+        )));
+    }
+    Ok(())
+}
+
 fn settings(
     root: &Root,
     homes: &BTreeMap<String, PathBuf>,

@@ -461,6 +461,10 @@ fn configuration() -> Vec<Tool> {
     let catalog_server = [
         ("server", text("Exact configured MCP definition ID.")),
         (
+            "agent",
+            text("Agent ID required for a stdio launch that passes {agent}."),
+        ),
+        (
             "scope",
             choice(
                 &["project", "user"],

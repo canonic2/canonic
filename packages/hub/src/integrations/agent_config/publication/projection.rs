@@ -63,6 +63,8 @@ pub(crate) struct Desired {
     pub(crate) entry: EntryKey,
     pub(crate) format: Format,
     pub(crate) server: String,
+    /// Agent whose ID the native stdio launch passes to the server.
+    pub(crate) catalog_agent: Option<&'static str>,
     /// Every surface reading this physical entry, selected or not.
     pub(crate) surfaces: Vec<String>,
     pub(crate) value: Value,
@@ -71,6 +73,12 @@ pub(crate) struct Desired {
     pub(crate) review: Option<Value>,
     pub(crate) identity: String,
     pub(crate) notes: Vec<String>,
+}
+
+impl Desired {
+    pub(super) fn catalog_key(&self) -> super::catalog::Key<'_> {
+        (&self.server, self.catalog_agent)
+    }
 }
 
 /// The selection a publication covers.
@@ -99,6 +107,7 @@ pub(crate) fn project(
     bridge_project: Option<&str>,
     agent_homes: &BTreeMap<String, PathBuf>,
     auth_settings: Option<&Path>,
+    deferred: &super::Deferred<'_>,
 ) -> Result<BTreeMap<EntryKey, Desired>> {
     let root = &effective.snapshot.root;
     let port = std::cell::LazyCell::new(|| {
@@ -143,6 +152,9 @@ pub(crate) fn project(
             .iter()
             .filter(|h| selection.agent(h))
         {
+            let server = deferred
+                .get(&super::catalog::key(server, host))
+                .unwrap_or(server);
             match entries(
                 root,
                 server,
@@ -260,6 +272,7 @@ fn entries(
         );
     }
     let identity = identity::connection(root, server, host);
+    let catalog_agent = super::catalog::uses_agent(server).then_some(surface.id);
     let mut items = vec![Desired {
         bundle_root: None,
         hook_template: None,
@@ -271,6 +284,7 @@ fn entries(
         },
         format,
         server: server.id.clone(),
+        catalog_agent,
         surfaces: surfaces.into_iter().collect(),
         value,
         review: server.private().then(|| privacy::connection(server)),
@@ -302,6 +316,7 @@ fn entries(
             },
             format: Format::Json,
             server: server.id.clone(),
+            catalog_agent,
             surfaces: vec![host.to_owned()],
             value: Value::Bool(true),
             review: None,
@@ -485,16 +500,13 @@ pub(super) fn hook_entries(
 ) -> Result<Vec<Desired>> {
     let refuse =
         |reason: String| Error::CapabilityUnavailable(format!("{} on {host}: {reason}", server.id));
-    let hooks: Vec<_> = server
-        .hooks
-        .iter()
-        .filter(|hook| {
-            hook.agents
-                .as_ref()
-                .is_none_or(|agents| agents.iter().any(|a| a == host))
-        })
-        .collect();
-    if hooks.is_empty() {
+    let targets_host = |hook: &&Hook| {
+        hook.agents
+            .as_ref()
+            .is_none_or(|agents| agents.iter().any(|a| a == host))
+    };
+    let mut hooks = server.hooks.iter().filter(targets_host).peekable();
+    if hooks.peek().is_none() {
         return Ok(Vec::new());
     }
     if let Some(reason) = hosts::get(host)
@@ -538,6 +550,7 @@ pub(super) fn hook_entries(
                 continue;
             }
             items.push(Desired {
+                catalog_agent: None,
                 bundle_root: None,
                 hook_template: Some(
                     hook.command
@@ -562,6 +575,7 @@ pub(super) fn hook_entries(
         if host == "agy" {
             for (field, value) in definition.as_object().expect("native hook definition") {
                 items.push(Desired {
+                    catalog_agent: None,
                     bundle_root: None,
                     hook_template: None,
                     entry: EntryKey {
@@ -630,16 +644,11 @@ fn stdio_entry(
     host: &str,
     alias: &str,
 ) -> Result<Value> {
+    let stdio = stdio.for_agent(Some(host));
     if stdio.uses_workspace_ports() {
         workspace_support(root, server, host)?;
-        let mut launch = stdio.clone();
-        for arg in &mut launch.args {
-            if matches!(arg, Argument::Literal(value) if value == "{agent}") {
-                *arg = Argument::Literal(host.to_owned());
-            }
-        }
-        let definition =
-            workspace_mcp::pack(&Connection::Stdio(launch).to_value()).map_err(Error::Other)?;
+        let definition = workspace_mcp::pack(&Connection::Stdio(stdio.into_owned()).to_value())
+            .map_err(Error::Other)?;
         return hosts::entry(
             host,
             alias,
@@ -691,7 +700,6 @@ fn stdio_entry(
             };
             match value.as_str() {
                 "{project}" => project_path(root, server, host).map(str::to_owned),
-                "{agent}" => Ok(host.to_owned()),
                 _ => Ok(value.clone()),
             }
         })

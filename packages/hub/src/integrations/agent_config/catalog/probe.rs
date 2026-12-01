@@ -6,7 +6,7 @@ mod stdio;
 
 use super::{
     MAX_BYTES, MAX_PAGES, Page, Server, check_capture_size, configured_server, save_reviewed,
-    tools_from_pages,
+    select_agent, target_name, tools_from_pages,
 };
 use crate::integrations::{
     agent_config::{
@@ -41,6 +41,7 @@ pub(crate) struct Probe {
     snapshot: Snapshot,
     server: Server,
     target: Target,
+    agent: Option<String>,
 }
 
 enum Target {
@@ -59,12 +60,7 @@ enum Kind {
 
 fn kind(root: &Root, server: &Server) -> Option<Kind> {
     match &server.connection {
-        // `{agent}` names one host, so one capture could not stand for all of them.
-        Connection::Stdio(launch) => (!launch
-            .args
-            .iter()
-            .any(|arg| matches!(arg, Argument::Literal(text) if text == "{agent}")))
-        .then_some(Kind::Stdio),
+        Connection::Stdio(_) => Some(Kind::Stdio),
         Connection::Http(http) if matches!(http.auth, Auth::None) && http.headers.is_empty() => {
             match &http.url {
                 HttpUrl::Literal(endpoint) => {
@@ -98,7 +94,7 @@ pub(crate) fn probeable(root: &Root, server: &Server) -> bool {
 
 /// The command that records this server's catalog: direct discovery where
 /// Hub can reach the connection, otherwise an imported capture.
-pub(crate) fn recovery(root: &Root, server: &Server) -> String {
+pub(crate) fn recovery(root: &Root, server: &Server, agent: Option<&str>) -> String {
     use crate::interface::output::shell_quote;
     let (verb, suffix) = if probeable(root, server) {
         ("probe", "")
@@ -106,19 +102,23 @@ pub(crate) fn recovery(root: &Root, server: &Server) -> String {
         ("import", " --from FILE")
     };
     let id = shell_quote(&server.id);
+    let agent = agent.map_or_else(String::new, |agent| {
+        format!(" --agent {}", shell_quote(agent))
+    });
     match root.scope {
         layout::Scope::Project => format!(
-            "hub --project {} --agent-config {} mcp catalog {verb} {id}{suffix}",
+            "hub --project {} --agent-config {} mcp catalog {verb} {id}{agent}{suffix}",
             shell_quote(&root.path.to_string_lossy()),
             shell_quote(&root.path.join(root.config()).to_string_lossy()),
         ),
-        layout::Scope::User => format!("hub mcp catalog {verb} {id} --scope user{suffix}"),
+        layout::Scope::User => format!("hub mcp catalog {verb} {id} --scope user{agent}{suffix}"),
     }
 }
 
 impl Probe {
-    pub(crate) fn prepare(cli: &Cli, scope: Scope, id: &str) -> Result<Self> {
+    pub(crate) fn prepare(cli: &Cli, scope: Scope, id: &str, agent: Option<&str>) -> Result<Self> {
         let (snapshot, server) = configured_server(cli, scope, id, "")?;
+        let agent = select_agent(&snapshot.root, &server, agent)?;
         let target = match kind(&snapshot.root, &server) {
             Some(Kind::Literal(url)) => Target::Literal(url),
             Some(Kind::Route) => Target::Route(
@@ -131,8 +131,8 @@ impl Probe {
             }),
             None => {
                 return Err(Error::CapabilityUnavailable(format!(
-                    "{id}: direct discovery needs a stdio launch without `{{agent}}`, an anonymous literal Streamable HTTP endpoint, or a project workspace route. HTTP probes require no custom headers. Record a complete capture with `{}`",
-                    recovery(&snapshot.root, &server)
+                    "{id}: direct discovery needs a stdio launch, an anonymous literal Streamable HTTP endpoint, or a project workspace route. HTTP probes require no custom headers. Record a complete capture with `{}`",
+                    recovery(&snapshot.root, &server, agent)
                 )));
             }
         };
@@ -140,6 +140,7 @@ impl Probe {
             snapshot,
             server,
             target,
+            agent: agent.map(str::to_owned),
         })
     }
 
@@ -178,8 +179,9 @@ impl Probe {
                 self.root().path.display()
             ),
             Target::Stdio(directory) => format!(
-                "Start {} to read the MCP tool catalog for {id}? Hub runs the configured command with its configured environment, stops it after discovery and records the complete catalog privately in {}. This action grants no tool access.",
+                "Start {} to read the MCP tool catalog for {}? Hub runs the configured command with its configured environment, stops it after discovery and records the complete catalog privately in {}. This action grants no tool access.",
                 self.launch_description(directory),
+                target_name(&self.server, self.agent.as_deref()),
                 self.root().path.display()
             ),
         }
@@ -195,6 +197,7 @@ impl Probe {
         if self.server.connection_from.is_local() {
             return format!("{}'s private local launch command", self.server.id);
         }
+        let launch = launch.for_agent(self.agent.as_deref());
         let line: Vec<_> = std::iter::once(shell_quote(&launch.command))
             .chain(launch.args.iter().map(|arg| match arg {
                 Argument::Literal(text) if text == "{project}" => {
@@ -232,7 +235,7 @@ impl Probe {
     }
 
     pub(crate) fn recovery_command(&self) -> String {
-        recovery(self.root(), &self.server)
+        recovery(self.root(), &self.server, self.agent.as_deref())
     }
 
     pub(crate) fn run_cli(self, machine: bool) -> Result<Value> {
@@ -243,7 +246,7 @@ impl Probe {
             )));
         }
         let message = self.message();
-        let context = if matches!(self.target, Target::Route(_)) {
+        let context = if matches!(self.target, Target::Route(_)) || self.agent.is_some() {
             // A picker displays only three lines of context.
             writeln!(io::stdout().lock(), "{}", crate::escape_controls(&message))?;
             "Confirm catalog discovery for the destination shown above."
@@ -270,8 +273,9 @@ impl Probe {
                 let Connection::Stdio(launch) = &self.server.connection else {
                     unreachable!("stdio target");
                 };
+                let launch = launch.for_agent(self.agent.as_deref());
                 let command =
-                    workspace_mcp::stdio_command(directory, launch).map_err(Error::Other)?;
+                    workspace_mcp::stdio_command(directory, &launch).map_err(Error::Other)?;
                 (stdio::collect(command)?, "stdio")
             }
             Target::Literal(url) => (Client::new(url.clone()).discover()?, "http"),
@@ -289,6 +293,7 @@ impl Probe {
         let mut report = save_reviewed(
             &self.snapshot,
             &self.server,
+            self.agent.as_deref(),
             || {
                 check_capture_size(size)?;
                 tools
@@ -849,6 +854,7 @@ read line
             snapshot: selected.snapshot,
             server: selected.servers.remove("acme").unwrap(),
             target: Target::Stdio(invocation),
+            agent: None,
         };
         assert_eq!(
             probe.recovery_command(),

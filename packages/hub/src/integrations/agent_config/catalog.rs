@@ -4,7 +4,9 @@
 mod probe;
 pub(crate) use probe::{CLOSE_LIMIT, Client, Probe, ToolReply, probeable, recovery};
 
-use super::{Error, Result, layout::Root, resolve, resolve::Server, sources::Snapshot};
+use super::{
+    Error, Result, layout::Root, model::Connection, resolve, resolve::Server, sources::Snapshot,
+};
 use crate::{
     integrations::{agent_setup::Scope, mcp_project},
     interface::{cli::Cli, hash::digest},
@@ -120,18 +122,19 @@ impl Catalog {
         &self,
         root: &Root,
         server: &Server,
+        agent: Option<&str>,
     ) -> Result<BTreeMap<String, String>> {
-        if self.connection != connection(root, server) {
+        let target = target_name(server, agent);
+        if self.connection != connection(root, server, agent) {
             return Err(Error::Stale(format!(
-                "{}: the connection changed after catalog discovery. Capture it again with `{}`",
-                server.id,
-                recovery(root, server)
+                "{target}: the connection changed after catalog discovery. Capture it again with `{}`",
+                recovery(root, server, agent)
             )));
         }
         let exact = server.permissions.tools.keys()
             .chain(server.exposure.value.tools.iter().flatten())
             .map(|name| self.tools.get(name).map(|hash| (name.clone(), hash.clone())).ok_or_else(|| {
-                Error::CapabilityUnavailable(format!("{}: tool {name} is absent from the recorded catalog; update the permission or refresh the catalog", server.id))
+                Error::CapabilityUnavailable(format!("{target}: tool {name} is absent from the recorded catalog; update the permission or refresh the catalog"))
             })).collect::<Result<BTreeMap<_, _>>>()?;
         if server.permissions.default.value == super::model::DefaultDecision::Allow {
             Ok(self.tools.clone())
@@ -141,10 +144,68 @@ impl Catalog {
     }
 }
 
-fn connection(root: &Root, server: &Server) -> String {
-    let value =
-        json!({"server":server.id, "scope":root.scope, "connection":server.connection.to_value()});
+fn connection(root: &Root, server: &Server, agent: Option<&str>) -> String {
+    let value = if let (Some(agent), Connection::Stdio(launch)) = (agent, &server.connection) {
+        let launch = Connection::Stdio(launch.for_agent(Some(agent)).into_owned());
+        json!({"server":server.id, "scope":root.scope, "agent":agent, "connection":launch.to_value()})
+    } else {
+        json!({"server":server.id, "scope":root.scope, "connection":server.connection.to_value()})
+    };
     digest(value.to_string().as_bytes())
+}
+
+pub(super) fn uses_agent(server: &Server) -> bool {
+    matches!(&server.connection, Connection::Stdio(launch) if launch.uses_agent())
+}
+
+pub(super) type Key<'a> = (&'a str, Option<&'a str>);
+
+pub(super) fn key<'a>(server: &'a Server, host: &'a str) -> Key<'a> {
+    (&server.id, uses_agent(server).then_some(host))
+}
+
+pub(super) fn target_name(server: &Server, agent: Option<&str>) -> String {
+    agent.map_or_else(
+        || server.id.clone(),
+        |agent| format!("{} on {agent}", server.id),
+    )
+}
+
+fn targets_agent(server: &Server, agent: &str) -> bool {
+    server
+        .agents
+        .requested
+        .value
+        .as_ref()
+        .is_none_or(|targets| targets.iter().any(|target| target == agent))
+}
+
+fn select_agent<'a>(
+    root: &Root,
+    server: &Server,
+    agent: Option<&'a str>,
+) -> Result<Option<&'a str>> {
+    match (uses_agent(server), agent) {
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(Error::InvalidSelection(format!(
+            "{}: use --agent (MCP: agent) only for stdio launches that pass `{{agent}}`",
+            server.id
+        ))),
+        (true, None) => Err(Error::InvalidSelection(format!(
+            "{}: this stdio launch passes `{{agent}}`. Specify --agent <name> (MCP: agent).",
+            server.id
+        ))),
+        (true, Some(agent)) => {
+            super::commands::known_agent(root, agent)?;
+            if !targets_agent(server, agent) {
+                return Err(Error::InvalidSelection(format!(
+                    "{}: {agent} is outside this server's configured agent targets",
+                    server.id
+                )));
+            }
+            Ok(Some(agent))
+        }
+    }
 }
 
 /// Only the canonical Hub launch can use the inventory built into this binary.
@@ -187,7 +248,7 @@ pub(super) fn bundled(root: &Root, server: &Server) -> Result<Option<Catalog>> {
         .collect::<Result<_>>()?;
     Ok(Some(Catalog {
         version: 1,
-        connection: connection(root, server),
+        connection: connection(root, server, None),
         capture: None,
         tools,
     }))
@@ -199,6 +260,15 @@ fn folder(root: &Root) -> PathBuf {
 
 pub(super) fn path(root: &Root, id: &str) -> PathBuf {
     folder(root).join(format!("{id}.json"))
+}
+
+pub(super) fn path_for(root: &Root, id: &str, agent: Option<&str>) -> PathBuf {
+    // Server IDs cannot contain dots, so scoped names cannot collide with
+    // another server's shared catalog. Agent IDs come from the host catalog.
+    agent.map_or_else(
+        || path(root, id),
+        |agent| folder(root).join(format!("{id}.{agent}.json")),
+    )
 }
 
 /// Copies the project's recorded evidence into a checkout Hub just created, so
@@ -223,20 +293,37 @@ pub(super) fn seed(project: &Root, destination: &Root) -> Vec<PathBuf> {
     effective
         .servers
         .iter()
-        .filter_map(|(id, server)| {
-            let relative = path(project, id);
-            let bytes = read(project, &relative).ok().flatten()?;
-            if decode(&bytes).ok()?.connection != connection(destination, server) {
-                return None;
-            }
-            let target = mcp_project::checked(&destination.path, &relative).ok()?;
-            if target.symlink_metadata().is_ok() {
-                return None;
-            }
-            super::publication::state::prepare(destination).ok()?;
-            mcp_project::publish_bounded(&destination.path, &relative, &bytes, false, MAX_BYTES)
+        .flat_map(|(id, server)| {
+            let agents = if uses_agent(server) {
+                crate::integrations::hosts::SURFACES
+                    .iter()
+                    .filter(|host| targets_agent(server, host.id))
+                    .map(|host| Some(host.id))
+                    .collect()
+            } else {
+                vec![None]
+            };
+            agents.into_iter().filter_map(move |agent| {
+                let relative = path_for(project, id, agent);
+                let bytes = read(project, &relative).ok().flatten()?;
+                if decode(&bytes).ok()?.connection != connection(destination, server, agent) {
+                    return None;
+                }
+                let target = mcp_project::checked(&destination.path, &relative).ok()?;
+                if target.symlink_metadata().is_ok() {
+                    return None;
+                }
+                super::publication::state::prepare(destination).ok()?;
+                mcp_project::publish_bounded(
+                    &destination.path,
+                    &relative,
+                    &bytes,
+                    false,
+                    MAX_BYTES,
+                )
                 .ok()?;
-            Some(relative)
+                Some(relative)
+            })
         })
         .collect()
 }
@@ -282,6 +369,7 @@ pub(crate) fn inspect(
     cli: &Cli,
     scope: Scope,
     id: &str,
+    agent: Option<&str>,
     cursor: Option<&str>,
     limit: Option<u64>,
 ) -> Result<Value> {
@@ -291,12 +379,13 @@ pub(crate) fn inspect(
     let limit = Limits::STANDARD.limit(limit).map_err(page_error)?.get();
     let (snapshot, server) = configured_server(cli, scope, id, "")?;
     let root = snapshot.root;
-    let captured = read(&root, &path(&root, id))?;
+    let agent = select_agent(&root, &server, agent)?;
+    let captured = read(&root, &path_for(&root, id, agent))?;
     let (catalog, evidence) = if let Some(catalog) = bundled(&root, &server)? {
         (Some(catalog), "bundled")
     } else if let Some(bytes) = &captured {
         let catalog = decode(bytes)?;
-        if catalog.connection == connection(&root, &server) {
+        if catalog.connection == connection(&root, &server, agent) {
             (Some(catalog), "recorded")
         } else {
             (None, "stale")
@@ -305,13 +394,20 @@ pub(crate) fn inspect(
         (None, "missing")
     };
     let mut report = json!({"server":id,"scope":root.scope,"evidence":evidence,"tools":null,"items":[],"next_cursor":null});
+    if let Some(agent) = &agent {
+        report["agent"] = json!(agent);
+    }
     let Some(catalog) = catalog else {
         if cursor.is_some() {
             return Err(page_error(canonic_mcp_kit::page::Error::InvalidCursor));
         }
         return Ok(report);
     };
-    let key = json!([root.path, root.source, root.scope, id]);
+    let key = if let Some(agent) = agent {
+        json!([root.path, root.source, root.scope, id, agent])
+    } else {
+        json!([root.path, root.source, root.scope, id])
+    };
     let manifest = serde_json::to_vec(&catalog).map_err(|error| Error::Other(error.into()))?;
     let scope = Scope::offset(
         "mcp_catalog_show",
@@ -346,13 +442,18 @@ pub(crate) fn inspect(
 /// This changes evidence only. Subsequent publication requires its own review.
 #[cfg(test)]
 pub(crate) fn save(root: &Root, server: &Server, bytes: &[u8]) -> Result<Value> {
-    save_tools(root, server, &read_tools(bytes)?)
+    save_tools(root, server, None, &read_tools(bytes)?)
 }
 
-fn save_tools(root: &Root, server: &Server, tools: &BTreeMap<String, Value>) -> Result<Value> {
+fn save_tools(
+    root: &Root,
+    server: &Server,
+    agent: Option<&str>,
+    tools: &BTreeMap<String, Value>,
+) -> Result<Value> {
     let catalog = Catalog {
         version: 1,
-        connection: connection(root, server),
+        connection: connection(root, server, agent),
         capture: Some(crate::integrations::mcp_config::bridge::new_project_id()?),
         tools: tools
             .iter()
@@ -363,21 +464,30 @@ fn save_tools(root: &Root, server: &Server, tools: &BTreeMap<String, Value>) -> 
     super::publication::state::prepare(root)?;
     mcp_project::publish_bounded(
         &root.path,
-        &path(root, &server.id),
+        &path_for(root, &server.id, agent),
         &payload,
         true,
         MAX_BYTES,
     )
     .map_err(Error::Other)?;
-    Ok(
-        json!({"server":server.id, "scope":root.scope, "tools":catalog.tools.len(), "catalog_recorded":true}),
-    )
+    let mut report = json!({"server":server.id, "scope":root.scope, "tools":catalog.tools.len(), "catalog_recorded":true});
+    if let Some(agent) = agent {
+        report["agent"] = json!(agent);
+    }
+    Ok(report)
 }
 
-pub(crate) fn record(cli: &Cli, scope: Scope, id: &str, from: &Path) -> Result<Value> {
+pub(crate) fn record(
+    cli: &Cli,
+    scope: Scope,
+    id: &str,
+    agent: Option<&str>,
+    from: &Path,
+) -> Result<Value> {
     use crate::integrations::agent_setup::storage;
 
     let (snapshot, server) = configured_server(cli, scope, id, " in this Hub configuration")?;
+    let agent = select_agent(&snapshot.root, &server, agent)?;
     let from = std::path::absolute(from)?;
     // Resolve OS aliases such as macOS /var for the containing directory.
     // Agent Kit still refuses a symlink at the selected file itself.
@@ -393,7 +503,7 @@ pub(crate) fn record(cli: &Cli, scope: Scope, id: &str, from: &Path) -> Result<V
         .ok_or_else(|| {
             Error::InvalidSelection("The selected catalog file does not exist".into())
         })?;
-    save_reviewed(&snapshot, &server, || read_tools(&bytes), None)
+    save_reviewed(&snapshot, &server, agent, || read_tools(&bytes), None)
 }
 
 pub(crate) fn human(data: &Value) -> String {
@@ -414,7 +524,10 @@ pub(crate) fn human(data: &Value) -> String {
             _ => "No catalog recorded".into(),
         }
     };
-    let mut output = format!("MCP catalog · {server} · {scope} scope\n{summary}");
+    let agent = data["agent"]
+        .as_str()
+        .map_or_else(String::new, |agent| format!(" · {agent}"));
+    let mut output = format!("MCP catalog · {server}{agent} · {scope} scope\n{summary}");
     for name in data["items"]
         .as_array()
         .into_iter()
@@ -429,11 +542,12 @@ pub(crate) fn human(data: &Value) -> String {
 fn save_reviewed(
     snapshot: &Snapshot,
     server: &Server,
+    agent: Option<&str>,
     tools: impl FnOnce() -> Result<BTreeMap<String, Value>>,
     shared: Option<&super::model::RouteReference>,
 ) -> Result<Value> {
     let root = &snapshot.root;
-    let destination = root.path.join(path(root, &server.id));
+    let destination = root.path.join(path_for(root, &server.id, agent));
     let shared_path = shared.map(|_| {
         root.path
             .join(crate::integrations::workspace_mcp::catalog::path(
@@ -450,7 +564,7 @@ fn save_reviewed(
     super::publication::unresolved(root)?;
     snapshot.revalidate()?;
     let tools = tools()?;
-    let mut report = save_tools(root, server, &tools)?;
+    let mut report = save_tools(root, server, agent, &tools)?;
     if let Some(route) = shared {
         let snapshot = crate::integrations::workspace_mcp::catalog::Snapshot::from_tools(
             &server.id, route, tools,

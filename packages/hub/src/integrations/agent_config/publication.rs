@@ -444,7 +444,11 @@ fn glob(pattern: &str, name: &str) -> bool {
 
 /// Review notes naming each published server whose agents run every tool
 /// without asking, so the confirmation shows that scope.
-fn whole_server_approvals(effective: &Effective, selection: &Selection) -> Vec<ReviewNote> {
+fn whole_server_approvals(
+    effective: &Effective,
+    selection: &Selection,
+    deferred: &Deferred<'_>,
+) -> Vec<ReviewNote> {
     use super::{
         model::{Authority, DefaultDecision},
         resolve::Activation,
@@ -461,7 +465,8 @@ fn whole_server_approvals(effective: &Effective, selection: &Selection) -> Vec<R
                 && server.permissions.default.value == DefaultDecision::Allow
         })
         .filter_map(|server| {
-            let hosts = approval_agents(server, selection);
+            let mut hosts = approval_agents(server, selection);
+            hosts.retain(|host| !deferred.contains_key(&catalog::key(server, host)));
             (!hosts.is_empty()).then(|| {
                 let all = server.permissions.tools.values().all(|tool| tool.value == super::model::Decision::Allow)
                     && server.exposure.value.tools.is_none();
@@ -503,6 +508,7 @@ fn inherited_claude_rules(
     documents: &BTreeMap<String, Document>,
     inputs: &mut BTreeMap<PathBuf, Option<String>>,
     agent_homes: &BTreeMap<String, PathBuf>,
+    deferred: &Deferred<'_>,
 ) -> Result<Vec<ReviewNote>> {
     use super::{model::Authority, resolve::Activation};
     let root = &effective.snapshot.root;
@@ -516,6 +522,11 @@ fn inherited_claude_rules(
             server.activation == Activation::Active
                 && selection.server(&server.id)
                 && approval_agents(server, selection).contains(&"claude")
+        })
+        .map(|server| {
+            deferred
+                .get(&catalog::key(server, "claude"))
+                .unwrap_or(server)
         })
         .collect();
     if servers.is_empty() {
@@ -660,7 +671,9 @@ fn permission_catalog_server<'a>(
             agents.iter().any(|id| {
                 selection.agent(id)
                     && server.agents.effective.contains(id)
-                    && item.surfaces.contains(id)
+                    && item
+                        .catalog_agent
+                        .map_or_else(|| item.surfaces.contains(id), |agent| agent == id)
             })
         });
     (decisions || server.exposure.value.tools.is_some()).then_some(server)
@@ -771,23 +784,25 @@ enum Purpose {
 /// An uncatalogued request cannot grant access. On a fresh setup, publish
 /// Ask for those tools and keep the original request in the source for a
 /// later review. Missing evidence for existing reviewed grants still refuses.
-fn defer_uncatalogued_grants(
-    effective: &Effective,
+pub(super) type Deferred<'a> = BTreeMap<catalog::Key<'a>, super::resolve::Server>;
+
+fn defer_uncatalogued_grants<'a>(
+    effective: &'a Effective,
     selection: &Selection,
     receipts: &Receipts,
     inputs: &mut BTreeMap<PathBuf, Option<Vec<u8>>>,
     notices: &mut BTreeSet<String>,
     deferred: &mut Vec<Value>,
-) -> Result<Option<Effective>> {
+) -> Result<Deferred<'a>> {
     use super::{
         model::{Authority, Decision, DefaultDecision},
         resolve::Activation,
     };
     if effective.authority.requested != Authority::Hub {
-        return Ok(None);
+        return Ok(BTreeMap::new());
     }
     let root = &effective.snapshot.root;
-    let mut projected = None;
+    let mut projected = BTreeMap::new();
     for (id, server) in &effective.servers {
         let permissions = &server.permissions;
         let agents = approval_agents(server, selection);
@@ -800,64 +815,97 @@ fn defer_uncatalogued_grants(
                     .values()
                     .any(|tool| tool.value == Decision::Allow))
             || catalog::standard_hub(root, server)
-            || receipts
-                .entries
-                .values()
-                .any(|receipt| receipt.server == *id && receipt.tool_review.is_some())
         {
             continue;
         }
-        let path = catalog::path(root, id);
-        let bytes = catalog::read(root, &path)?;
-        let missing = bytes.is_none();
-        inputs.insert(path, bytes);
-        if !missing {
-            continue;
+        let mut targets = BTreeMap::<_, Vec<_>>::new();
+        for host in agents {
+            targets
+                .entry(catalog::key(server, host))
+                .or_default()
+                .push(host);
         }
-        let allowed: Vec<&str> = permissions
-            .tools
-            .iter()
-            .filter(|(_, tool)| tool.value == Decision::Allow)
-            .map(|(name, _)| name.as_str())
-            .collect();
-        let recovery = catalog::recovery(root, server);
-        let probe = catalog::probeable(root, server);
-        notices.insert(format!(
-            "{id}: {DEFERRED_NOTICE_PREFIX}{} still ask before each of its tools because Hub has no tool catalog for it. Run `{recovery}`, then run setup again.",
-            agents.join(", ")
-        ));
-        deferred.push(json!({
-            "server": id,
-            "agents": agents,
-            "requested": {
-                "default": permissions.default.value,
-                "allowed_tools": allowed.iter().take(16).collect::<Vec<_>>(),
-                "allowed_tools_total": allowed.len(),
-            },
-            "published": "ask",
-            "reason": "catalog_missing",
-            "next": {
-                "command": recovery,
-                "tool": probe.then_some("mcp_catalog_probe"),
-                "arguments": if root.scope == Scope::User {
-                    json!({"server": id, "scope": "user"})
-                } else {
-                    json!({"server": id, "project": root.path, "agent_config": root.path.join(root.config())})
-                },
-            },
-        }));
-        let servers = &mut projected.get_or_insert_with(|| effective.clone()).servers;
-        let permissions = &mut servers.get_mut(id).expect("cloned server").permissions;
-        if permissions.default.value == DefaultDecision::Allow {
-            permissions.default.value = DefaultDecision::Ask;
-        }
-        for tool in permissions.tools.values_mut() {
-            if tool.value == Decision::Allow {
-                tool.value = Decision::Ask;
+        for (key @ (_, agent), hosts) in targets {
+            // Once this launch has a reviewed grant, missing evidence needs
+            // recovery. An unrelated agent's receipt does not block fallback.
+            if receipts.entries.values().any(|receipt| {
+                receipt.server == *id
+                    && receipt.tool_review.is_some()
+                    && agent
+                        .is_none_or(|host| receipt.surfaces.iter().any(|surface| surface == host))
+            }) {
+                continue;
+            }
+            let path = catalog::path_for(root, id, agent);
+            let bytes = catalog::read(root, &path)?;
+            let missing = bytes.is_none();
+            inputs.insert(path, bytes);
+            if missing {
+                note_deferred_grant(root, server, agent, &hosts, notices, deferred);
+                let mut fallback = server.clone();
+                let permissions = &mut fallback.permissions;
+                if permissions.default.value == DefaultDecision::Allow {
+                    permissions.default.value = DefaultDecision::Ask;
+                }
+                for tool in permissions.tools.values_mut() {
+                    if tool.value == Decision::Allow {
+                        tool.value = Decision::Ask;
+                    }
+                }
+                projected.insert(key, fallback);
             }
         }
     }
     Ok(projected)
+}
+
+fn note_deferred_grant(
+    root: &Root,
+    server: &super::resolve::Server,
+    agent: Option<&str>,
+    hosts: &[&str],
+    notices: &mut BTreeSet<String>,
+    deferred: &mut Vec<Value>,
+) {
+    use super::model::Decision;
+    let id = &server.id;
+    let permissions = &server.permissions;
+    let allowed: Vec<_> = permissions
+        .tools
+        .iter()
+        .filter(|(_, tool)| tool.value == Decision::Allow)
+        .map(|(name, _)| name)
+        .collect();
+    let recovery = catalog::recovery(root, server, agent);
+    let probe = catalog::probeable(root, server);
+    notices.insert(format!(
+        "{id}: {DEFERRED_NOTICE_PREFIX}{} still ask before each of its tools because Hub has no tool catalog for it. Run `{recovery}`, then run setup again.",
+        hosts.join(", ")
+    ));
+    let mut arguments = if root.scope == Scope::User {
+        json!({"server": id, "scope": "user"})
+    } else {
+        json!({"server": id, "project": root.path, "agent_config": root.path.join(root.config())})
+    };
+    if let Some(agent) = agent {
+        arguments["agent"] = json!(agent);
+    }
+    deferred.push(json!({
+        "server": id,
+        "agents": hosts,
+        "requested": {
+            "default": permissions.default.value,
+            "allowed_tools": allowed.iter().take(16).collect::<Vec<_>>(),
+            "allowed_tools_total": allowed.len(),
+        },
+        "published": "ask",
+        "reason": "catalog_missing",
+        "next": {
+            "command": recovery,
+            "tool": probe.then_some("mcp_catalog_probe"),
+            "arguments": arguments,
+        },
+    }));
 }
 
 #[expect(
@@ -887,7 +935,7 @@ fn prepare(
     let mut permission_notices = BTreeSet::new();
     let mut deferred_allowances = Vec::new();
     let deferred = if remove {
-        None
+        BTreeMap::new()
     } else {
         defer_uncatalogued_grants(
             effective,
@@ -898,7 +946,6 @@ fn prepare(
             &mut deferred_allowances,
         )?
     };
-    let effective = deferred.as_ref().unwrap_or(effective);
     // A personal baseline has no project, so its logins are user-scoped.
     let bridge_ids_before =
         if root.scope == Scope::Project && !remove && needs_project_bridge(effective) {
@@ -922,6 +969,7 @@ fn prepare(
             bridge.as_deref(),
             &environment.agent_homes,
             environment.auth_settings.as_deref(),
+            &deferred,
         )?
     };
     if !remove {
@@ -963,13 +1011,15 @@ fn prepare(
     let mut managed_evidence = BTreeMap::new();
     let mut allowance_servers = BTreeSet::new();
     for item in desired.values() {
+        claude_approvals::check_catalog_launch(item, &receipts)?;
         let Some(server) = permission_catalog_server(effective, selection, item) else {
             continue;
         };
-        if tool_reviews.contains_key(&server.id) {
+        let key @ (id, agent) = (server.id.as_str(), item.catalog_agent);
+        if tool_reviews.contains_key(&key) {
             continue;
         }
-        let relative = catalog::path(&root, &server.id);
+        let relative = catalog::path_for(&root, id, agent);
         if !catalog_inputs.contains_key(&relative) {
             let bytes = catalog::read(&root, &relative)?;
             catalog_inputs.insert(relative.clone(), bytes);
@@ -981,18 +1031,22 @@ fn prepare(
             catalog::bundled(&root, server)?
         };
         let review = if let Some(evidence) = evidence {
-            let names = evidence.decisions(&root, server)?;
+            let names = evidence.decisions(&root, server, agent)?;
             let encoded = serde_json::to_vec(&names).map_err(|error| Error::Other(error.into()))?;
-            managed_evidence.insert(server.id.clone(), names);
+            if agent.is_none() {
+                managed_evidence.insert(server.id.clone(), names);
+            }
             Some(crate::interface::hash::digest(&encoded))
         } else {
-            permission_notices.insert(format!(
-                "{}: tool decisions have no recorded MCP catalog",
-                server.id
-            ));
+            if !deferred.contains_key(&key) || !server.permissions.tools.is_empty() {
+                permission_notices.insert(format!(
+                    "{}: tool decisions have no recorded MCP catalog",
+                    catalog::target_name(server, agent)
+                ));
+            }
             None
         };
-        tool_reviews.insert(server.id.clone(), review);
+        tool_reviews.insert(key, review);
     }
     let managed = managed::bind(
         effective,
@@ -1079,16 +1133,48 @@ fn prepare(
             continue;
         }
         let mut tool_review = None;
-        if let Some(server) =
-            item.and_then(|item| permission_catalog_server(effective, selection, item))
+        if let Some(item) = item
+            && let Some(server) = permission_catalog_server(effective, selection, item)
         {
-            tool_review.clone_from(&tool_reviews[&server.id]);
+            let agent = item.catalog_agent;
+            let target = catalog::target_name(server, agent);
+            tool_review.clone_from(&tool_reviews[&item.catalog_key()]);
             let before = receipt.and_then(|receipt| receipt.tool_review.as_ref());
             if before.is_some() && tool_review.is_none() {
+                let legacy = catalog::path(&root, &server.id);
+                if agent.is_some()
+                    && mcp_project::checked(&root.path, &legacy)
+                        .is_ok_and(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+                {
+                    // The unscoped file has no agent provenance. Identify it
+                    // for recovery without reading it into any review.
+                    let missing: BTreeSet<_> = keys
+                        .values()
+                        .filter_map(|(_, candidate, prior)| {
+                            let candidate = (*candidate)?;
+                            let agent = candidate.catalog_agent?;
+                            (candidate.server == server.id
+                                && prior.is_some_and(|prior| prior.tool_review.is_some())
+                                && tool_reviews
+                                    .get(&candidate.catalog_key())
+                                    .is_some_and(Option::is_none))
+                            .then_some(agent)
+                        })
+                        .collect();
+                    let commands = missing
+                        .into_iter()
+                        .map(|agent| format!("`{}`", catalog::recovery(&root, server, Some(agent))))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(Error::Stale(format!(
+                        "{}: the legacy unscoped catalog {} is ineligible for agent-specific review. Record the missing catalogs with {commands}, then run setup again.",
+                        server.id,
+                        legacy.display()
+                    )));
+                }
                 return Err(Error::Stale(format!(
-                    "{}: the reviewed tool catalog is missing; record it again with `{}`",
-                    server.id,
-                    catalog::recovery(&root, server)
+                    "{target}: the reviewed tool catalog is missing; record it again with `{}`",
+                    catalog::recovery(&root, server, agent)
                 )));
             }
             if tool_review
@@ -1098,8 +1184,7 @@ fn prepare(
                 requires_confirmation = true;
                 approvals_changed = true;
                 permission_notices.insert(format!(
-                    "{}: tool decisions use the updated MCP catalog",
-                    server.id
+                    "{target}: tool decisions use the updated MCP catalog"
                 ));
             }
         }
@@ -1235,11 +1320,16 @@ fn prepare(
                     )
             });
         if grant && let Some(item) = item {
-            if tool_reviews.get(&item.server).is_none_or(Option::is_none) {
+            if tool_reviews
+                .get(&item.catalog_key())
+                .is_none_or(Option::is_none)
+            {
+                let server = &effective.servers[&item.server];
+                let agent = item.catalog_agent;
                 return Err(Error::CapabilityUnavailable(format!(
                     "{}: new tool allowances need a complete recorded catalog. Run `{}`, or use Ask for now.",
-                    item.server,
-                    catalog::recovery(&root, &effective.servers[&item.server])
+                    catalog::target_name(server, agent),
+                    catalog::recovery(&root, server, agent)
                 )));
             }
             allowance_servers.insert(item.server.as_str());
@@ -1521,7 +1611,7 @@ fn prepare(
                 named_allowances.insert(id.to_owned(), count);
             }
         }
-        let whole = whole_server_approvals(effective, selection);
+        let whole = whole_server_approvals(effective, selection, &deferred);
         permission_notices.extend(whole.iter().map(|note| note.message.clone()));
         notes.extend(whole);
         let mut inherited = inherited_claude_rules(
@@ -1531,6 +1621,7 @@ fn prepare(
             &documents,
             &mut inherited_inputs,
             &environment.agent_homes,
+            &deferred,
         )?;
         inherited.extend(inherited_codex_rules(
             &root,
