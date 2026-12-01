@@ -576,7 +576,7 @@ pub(crate) fn prepare(
     }
     let (root, marker) = locate(cli, args.scope)?;
     let mut finished = None;
-    if let Some(pending) = unfinished::assess(&root)? {
+    if let Some(pending) = unfinished::assess(&root, Some(environment))? {
         if args.dry_run {
             return Ok(Prepared::Report(json!({
                 "root": root.path,
@@ -821,9 +821,10 @@ pub(super) fn setup(cli: &Cli, args: &SetupArgs) -> Result<Value> {
     Ok(report(result))
 }
 
-/// `destination: alias` for each changed entry of a discard review.
+/// Changed destinations, aliases and relevant settings errors for a discard review.
 pub(crate) fn changed_entries(review: &Value) -> String {
-    review["unfinished_publication"]["changed"]
+    let pending = &review["unfinished_publication"];
+    pending["changed"]
         .as_array()
         .into_iter()
         .flatten()
@@ -834,13 +835,21 @@ pub(crate) fn changed_entries(review: &Value) -> String {
                 entry["destination"].as_str().unwrap_or_default()
             )
         })
+        .chain(
+            pending["diagnostics"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        )
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 /// Agent configuration state for `hub status`: an unfinished publication and
 /// the installed agents setup skips, at project and user scope. Reads
-/// recorded state and sources only; writes nothing.
+/// recorded state, sources and pending publication inputs. Writes nothing.
 pub(crate) fn status(cli: &Cli) -> Value {
     status_with(cli, crate::integrations::agent_setup::detection::installed)
 }
@@ -855,7 +864,7 @@ pub(crate) fn status_with(cli: &Cli, installed: Installed) -> Value {
             }
         };
         let read = || -> Result<Value> {
-            let pending = unfinished::assess(&root)?;
+            let pending = unfinished::assess(&root, None)?;
             let chosen = choose(&root, None, None, installed)?;
             Ok(json!({
                 "configured": true,

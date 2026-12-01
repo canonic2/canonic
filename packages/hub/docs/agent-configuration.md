@@ -95,6 +95,25 @@ ownership findings and hook conflicts. Private values remain redacted.
 The MCP `setup_preview` tool returns the same short summary. Set
 `details: true` on that call to see the full review.
 
+## Claude Code project connections
+
+When project setup publishes MCP servers for Claude Code, its review groups
+the new connection approvals. Applying setup adds each approved server's
+Claude Code name to `.claude/settings.local.json`. Keep that file out of
+version control. After you trust the checkout in Claude Code, later launches
+can connect to those servers without another connection approval prompt.
+Claude Code still applies explicit server rejections and its tool permission
+rules. User-scope setup uses Claude Code's personal server configuration.
+
+Hub withdraws the approvals it added when the corresponding publication is
+removed. Approvals you added yourself remain in place unless you use
+`hub setup --adopt` to give Hub ownership.
+
+If you remove a Hub-owned alias from `enabledMcpjsonServers`, setup reports an
+ownership conflict. To keep the server rejected, add its exact Claude Code
+alias to `disabledMcpjsonServers` in `.claude/settings.local.json` and rerun
+setup. To restore the approval, run `hub setup --adopt` and review the addition.
+
 ## Permissions
 
 Fresh setup leaves tool approvals to the host or Shield. There is no tool
@@ -668,6 +687,10 @@ written. Hub checks this pending publication before validating `hub.yml` for
 new onboarding.
 `hub setup --dry-run --details` then reports `unfinished_publication`, with
 `action: finish` and the entries it `writes`.
+
+If Hub cannot verify a pending Claude Code connection approval, the review
+offers to discard the interrupted publication. It names any settings file Hub
+could not read or validate so you can correct it and run setup again.
 
 When an entry or definition changed since, the review lists the changes under
 `changed`, by destination and name without their values, with

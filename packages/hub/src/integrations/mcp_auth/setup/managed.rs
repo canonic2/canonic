@@ -130,7 +130,7 @@ impl Plan {
             agents: Vec::new(),
             servers: vec![server.id.clone()],
         };
-        let publication = publication::plan(&desired, &selection, false, &environment)?;
+        let publication = publication::plan_connection_update(&desired, &selection, &environment)?;
         let changed = source.is_some() || publication.changes();
         let sign_in = super::sign_in(
             switch,
