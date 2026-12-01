@@ -31,6 +31,7 @@ with that ID.
 | A dotenv input or generated file blocks a run | Follow [A dotenv input or output is blocked](#a-dotenv-input-or-output-is-blocked). |
 | A browser URL disappeared | Check whether the target is still ready and look up the [route state](routing.md#route-states-and-errors). |
 | A run refuses with `process_cleanup_pending` or `recovery_required` | Follow [A previous execution is blocking startup](#a-previous-execution-is-blocking-startup). |
+| A run, command, shell or agent terminal refuses with `execution_capacity` | Follow [Eight executions are already active](#eight-executions-are-already-active). |
 | An agent cannot see Hub’s tools or updated integrations | Check [MCP troubleshooting](mcp.md#troubleshooting) and [publication recovery](agent-configuration.md#inspect-and-recover). |
 
 ## A target fails to start
@@ -63,6 +64,76 @@ can be a developer edit, a previously synced file, or a file from another
 run. Keep the existing file and choose a distinct destination if both files
 are needed. For refresh rules, see
 [Sync a file for tools outside Hub](process-secrets.md#sync-a-file-for-tools-outside-hub).
+
+## Eight executions are already active
+
+A project runs at most eight executions at once, across all of its
+workspaces. Service runs, commands, `hub process exec`, `hub shell` and
+agent terminals each hold one until they end. Agent terminals are the
+Hub-owned terminals that the MCP tool `agent_start` starts for local CLI
+agents on macOS. When all eight are held, the next one refuses with
+`execution_capacity` and starts nothing.
+
+The error lists the holders in `error.context.executions`:
+
+| Field | Meaning |
+| --- | --- |
+| `execution_id` | The execution to end. |
+| `workspace`, `workspace_id` | The workspace it runs in. `workspace` is null when the workspace record is gone. |
+| `kind` | `run` for `hub process run`; `exec`, `shell` or `compose` for an ad hoc command. Agent terminals and `hub shell` are both `shell`. |
+| `phase` | Its current phase, such as `accepted`, `waiting`, `running` or `stopping`. |
+| `detached` | Whether it was started with `--detach`. |
+| `stop_command` | The command that stops it. |
+| `stop_tool` | The MCP `process_stop` call that stops it, with `project` and `execution` arguments. |
+| `attach_command` | For a `shell`, the command that opens it if it is an agent terminal whose MCP connection is still open. |
+
+The message lists each holder as `ID (workspace, kind)` and includes the stop
+command, so it is usable without `--json`.
+
+```json
+{
+  "version": 2,
+  "ok": false,
+  "error": {
+    "code": "execution_capacity",
+    "context": {
+      "code": "execution_capacity",
+      "message": "eight executions are already active in this project: 6f1c… (feature, shell), …",
+      "executions": [
+        {
+          "execution_id": "6f1c…",
+          "workspace": "feature",
+          "workspace_id": "…",
+          "kind": "shell",
+          "phase": "running",
+          "detached": false,
+          "stop_command": "hub --project /work/acme process stop --execution 6f1c…",
+          "stop_tool": {
+            "tool": "process_stop",
+            "arguments": {"project": "/work/acme", "execution": "6f1c…"}
+          },
+          "attach_command": "hub --project /work/acme agent attach 6f1c…"
+        }
+      ]
+    }
+  }
+}
+```
+
+End one you no longer need, then retry:
+
+- Stop it with its `stop_command`, or call MCP `process_stop` with the
+  arguments in its `stop_tool`.
+- For an agent terminal, you can instead run its `attach_command` in an
+  interactive terminal and exit the agent, so its session ends cleanly.
+  This works only while the MCP connection that started the terminal is
+  open. Otherwise, or when the holder is a `hub shell` rather than an agent
+  terminal, it reports `terminal_missing`, and `stop_command` still works. A `hub shell` you opened yourself ends when you exit it.
+- A holder in `stopping` frees its slot when its cleanup finishes; retry
+  after that.
+
+Executions in other workspaces may belong to someone else's agent. Check
+with their owner before stopping them.
 
 ## A previous execution is blocking startup
 
