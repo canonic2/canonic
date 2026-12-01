@@ -160,15 +160,43 @@ impl Receipts {
 
     /// The publisher must derive the same reviewed entries in the destination.
     pub(super) fn matches_checkout(&self, checkout: &Self) -> bool {
-        self.agents == checkout.agents
-            && self.entries.len() == checkout.entries.len()
-            && self.entries.iter().all(|(key, approved)| {
-                checkout.entries.get(key).is_some_and(|entry| {
-                    let (approved, portable) = approved.reviewed();
-                    let (entry, published) = entry.reviewed();
-                    portable && published && entry == approved
-                })
-            })
+        self.matches_checkout_except(checkout, |_| false)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn matches_checkout_for_codex_hooks(&self, checkout: &Self) -> bool {
+        // A manually approved Claude connection in main can be Hub-owned
+        // after setup in the checkout. Its approval has no Codex effect.
+        self.matches_checkout_except(
+            checkout,
+            super::claude_approvals::is_project_connection_approval,
+        )
+    }
+
+    fn matches_checkout_except(
+        &self,
+        checkout: &Self,
+        excluded: impl Fn(&Receipt) -> bool,
+    ) -> bool {
+        if self.agents != checkout.agents {
+            return false;
+        }
+        let included = |(_, receipt): &(&String, &Receipt)| !excluded(receipt);
+        let mut published = checkout.entries.iter().filter(included);
+        for (key, approved) in self.entries.iter().filter(included) {
+            let Some((published_key, entry)) = published.next() else {
+                return false;
+            };
+            if key != published_key {
+                return false;
+            }
+            let (approved, approved_portable) = approved.reviewed();
+            let (entry, published_portable) = entry.reviewed();
+            if !approved_portable || !published_portable || entry != approved {
+                return false;
+            }
+        }
+        published.next().is_none()
     }
 }
 
@@ -665,6 +693,76 @@ mod tests {
             let receipts: Receipts = serde_json::from_str(&file).unwrap();
             assert!(receipts.approves_workspaces().unwrap(), "{approval}");
             assert_eq!(serde_json::to_string(&receipts).unwrap(), file);
+        }
+    }
+
+    /// Checkout comparison requires the same agents and reviewed entries; the
+    /// Codex hook comparison also ignores a Claude connection approval on
+    /// either side, and nothing else.
+    #[test]
+    fn checkout_comparison_ignores_only_claude_approvals_for_codex_hooks() {
+        let with_entry = |mut receipts: Receipts, id: &str, entry: serde_json::Value| {
+            receipts
+                .entries
+                .insert(id.to_owned(), serde_json::from_value(entry).unwrap());
+            receipts
+        };
+        let entry = |destination: &str, key: &str, value: serde_json::Value, surface: &str| {
+            serde_json::json!({
+                "destination": destination,
+                "format": "json",
+                "key": [key],
+                "alias": "acme",
+                "list": true,
+                "server": "acme",
+                "surfaces": [surface],
+                "value": value,
+                "identity": "",
+                "catalog": "1",
+                "operation": "c",
+            })
+        };
+        let approval = || {
+            entry(
+                ".claude/settings.local.json",
+                "enabledMcpjsonServers",
+                serde_json::json!(true),
+                "claude",
+            )
+        };
+        let unrelated = entry(".mcp.json", "servers", serde_json::json!(true), "claude");
+        let main = receipts("a", "acme");
+
+        assert!(main.matches_checkout(&receipts("b", "acme")));
+        assert!(!main.matches_checkout(&receipts("b", "other")));
+        let mut other_agents = receipts("b", "acme");
+        other_agents.agents.push("claude".to_owned());
+        assert!(!main.matches_checkout(&other_agents));
+
+        let approved = with_entry(receipts("b", "acme"), "approval", approval());
+        let extra = with_entry(receipts("b", "acme"), "extra", unrelated);
+        assert!(!main.matches_checkout(&approved));
+        assert!(!main.matches_checkout(&extra));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(main.matches_checkout_for_codex_hooks(&approved));
+            assert!(approved.matches_checkout_for_codex_hooks(&main));
+            assert!(!main.matches_checkout_for_codex_hooks(&extra));
+            assert!(!extra.matches_checkout_for_codex_hooks(&main));
+            assert!(!main.matches_checkout_for_codex_hooks(&receipts("b", "other")));
+            assert!(!main.matches_checkout_for_codex_hooks(&other_agents));
+
+            for (field, value) in [
+                ("surfaces", serde_json::json!(["codex"])),
+                ("destination", serde_json::json!(".claude/settings.json")),
+                ("key", serde_json::json!(["permissions", "allow"])),
+            ] {
+                let mut guarded_entry = approval();
+                guarded_entry[field] = value;
+                let changed = with_entry(receipts("b", "acme"), "approval", guarded_entry);
+                assert!(!main.matches_checkout_for_codex_hooks(&changed), "{field}");
+                assert!(!changed.matches_checkout_for_codex_hooks(&main), "{field}");
+            }
         }
     }
 }

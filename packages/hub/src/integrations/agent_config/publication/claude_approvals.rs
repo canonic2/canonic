@@ -23,6 +23,16 @@ pub(super) fn is_approval(effect: &Effect) -> bool {
     effect.list && effect.key == [projection::CLAUDE_CONNECTION_APPROVALS]
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn is_project_connection_approval(receipt: &Receipt) -> bool {
+    receipt.destination == projection::CLAUDE_PROJECT_SETTINGS
+        && receipt.format == hosts::Format::Json
+        && receipt.list
+        && receipt.key == [projection::CLAUDE_CONNECTION_APPROVALS]
+        && receipt.value == true
+        && receipt.surfaces == ["claude"]
+}
+
 pub(super) fn adds_approval(effect: &Effect) -> bool {
     is_approval(effect) && effect.before.is_none() && effect.desired.is_some()
 }
@@ -78,7 +88,7 @@ fn settings(
 ) -> impl Iterator<Item = (PathBuf, &'static str)> {
     let local = projection::claude_settings(root, homes);
     [
-        (root.path.join(local), ".claude/settings.local.json"),
+        (root.path.join(local), projection::CLAUDE_PROJECT_SETTINGS),
         (
             root.path.join(".claude/settings.json"),
             ".claude/settings.json",

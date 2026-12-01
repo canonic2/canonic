@@ -68,19 +68,25 @@ fn workspace_agent_tool_parity_real_hosts() {
 #[test]
 #[ignore = "requires the installed macOS Codex CLI and a disposable profile"]
 fn workspace_codex_hook_review_real_host() {
-    codex_hook_review(false);
+    codex_hook_review(CodexFixture::Git);
 }
 
 #[test]
 #[ignore = "requires the installed macOS Codex and Gate CLIs and a disposable profile"]
 fn workspace_codex_hook_review_real_gate() {
-    codex_hook_review(true);
+    codex_hook_review(CodexFixture::Gate);
+}
+
+#[test]
+#[ignore = "requires the installed macOS Codex and Gate CLIs and a disposable profile"]
+fn workspace_codex_hook_review_with_manual_claude_approval_in_main() {
+    codex_hook_review(CodexFixture::GateWithManualClaudeApproval);
 }
 
 #[test]
 #[ignore = "requires the installed macOS Codex CLI and a disposable profile"]
 fn workspace_codex_hook_review_uses_the_recipe_profile() {
-    let (project, _) = codex_hook_fixture(false);
+    let (project, _) = codex_hook_fixture(CodexFixture::Git);
     let checkout = project.create("ready", "configured");
     review_native_hooks(&project, &project.manager.project);
     let default = project.home().join(".codex");
@@ -157,28 +163,43 @@ fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
     assert!(client.close().success());
 }
 
-fn codex_hook_fixture(gate: bool) -> (Project, PathBuf) {
+#[derive(Clone, Copy)]
+enum CodexFixture {
+    Git,
+    Gate,
+    GateWithManualClaudeApproval,
+}
+
+impl CodexFixture {
+    fn gate(self) -> bool {
+        !matches!(self, Self::Git)
+    }
+}
+
+fn codex_hook_fixture(fixture: CodexFixture) -> (Project, PathBuf) {
+    let gate = fixture.gate();
     let recipe = if gate {
         "version: 2\ncheckout: {provider: gate}\n"
     } else {
         "version: 2\n"
     };
-    let mut project = Project::new(std::env::var_os("PATH").expect("PATH to Codex"), recipe);
-    if gate {
-        project.manager.stop();
-        let mut launcher = project.command(env!("CARGO_BIN_EXE_hub"));
-        launcher.current_dir(&project.manager.project).arg("--json");
-        project.manager.start_with_command(launcher, None);
-    }
+    let project = if gate {
+        gate_fixture(recipe)
+    } else {
+        Project::new(std::env::var_os("PATH").expect("PATH to Codex"), recipe)
+    };
     let main = &project.manager.project;
     let marker = project.home().join("hook-ran");
     let definitions = main.join(format!(".hub/mcp/{SERVER}.yml"));
     let source = fs::read_to_string(&definitions).unwrap();
-    fs::write(
-        &definitions,
-        format!("{source}  - agents: [codex]\n    events: [session_start]\n    command: '/usr/bin/touch {}'\n", marker.display()),
-    )
-    .unwrap();
+    let mut source = format!(
+        "{source}  - agents: [codex]\n    events: [session_start]\n    command: '/usr/bin/touch {}'\n",
+        marker.display()
+    );
+    if gate {
+        source.push_str("  - agents: [codex]\n    events: [post_tool_use, permission_request, user_prompt_submit, stop, session_end]\n    command: /usr/bin/true\n");
+    }
+    fs::write(&definitions, source).unwrap();
     let codex = project.home().join(".codex");
     fs::create_dir(&codex).unwrap();
     let root_key = json!(main.canonicalize().unwrap());
@@ -195,47 +216,98 @@ fn codex_hook_fixture(gate: bool) -> (Project, PathBuf) {
     )
     .unwrap();
     if gate {
-        fs::write(
-            main.join("gate.yml"),
-            "version: 2\nrepositories:\n  fixture:\n    exclude: []\n",
-        )
-        .unwrap();
-        for arguments in [
-            &["init"][..],
-            &["add", "-r", "fixture", "--all"],
-            &["commit", "-r", "fixture", "-m", "Fixture baseline"],
-        ] {
-            let output = project
-                .command("gate")
-                .current_dir(main)
-                .args(arguments)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{arguments:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+        initialize_gate(&project);
     } else {
         project.initialize();
+    }
+    if matches!(fixture, CodexFixture::GateWithManualClaudeApproval) {
+        fs::create_dir(main.join(".claude")).unwrap();
+        fs::write(
+            main.join(".claude/settings.local.json"),
+            json!({"enabledMcpjsonServers":[SERVER]}).to_string(),
+        )
+        .unwrap();
     }
     project.setup();
     (project, marker)
 }
 
-fn codex_hook_review(gate: bool) {
-    let (project, marker) = codex_hook_fixture(gate);
+fn gate_fixture(recipe: &str) -> Project {
+    let mut project = Project::new(
+        std::env::var_os("PATH").expect("PATH to the host CLIs"),
+        recipe,
+    );
+    project.manager.stop();
+    let mut launcher = project.command(env!("CARGO_BIN_EXE_hub"));
+    launcher.current_dir(&project.manager.project).arg("--json");
+    project.manager.start_with_command(launcher, None);
+    project
+}
+
+fn initialize_gate(project: &Project) {
     let main = &project.manager.project;
-    let checkout = if gate {
-        project.create_from(
-            "ready",
-            "configured",
-            json!({"repo_from":{"fixture":"HEAD"}}),
-        )
-    } else {
-        project.create("ready", "configured")
-    };
+    fs::write(
+        main.join("gate.yml"),
+        "version: 2\nrepositories:\n  fixture:\n    exclude: []\n",
+    )
+    .unwrap();
+    for arguments in [
+        &["init"][..],
+        &["add", "-r", "fixture", "--all"],
+        &["commit", "-r", "fixture", "-m", "Fixture baseline"],
+    ] {
+        let output = project
+            .command("gate")
+            .current_dir(main)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+fn codex_hook_checkout(project: &Project, fixture: CodexFixture) -> PathBuf {
+    if !fixture.gate() {
+        return project.create("ready", "configured");
+    }
+    let main = &project.manager.project;
+    let scoped = matches!(fixture, CodexFixture::GateWithManualClaudeApproval);
+    let checkout = project.create_from(
+        "ready",
+        if scoped {
+            "checkout_review_required"
+        } else {
+            "configured"
+        },
+        json!({"repo_from":{"fixture":"HEAD"}}),
+    );
+    if scoped {
+        project.setup_at(&checkout);
+        assert_publication_parity(main, &checkout);
+        let connection_is_owned = |root: &Path| {
+            read_json(root, ".hub/local/agent-config/receipts.json")["entries"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|receipt| receipt["key"] == json!(["enabledMcpjsonServers"]))
+        };
+        assert!(!connection_is_owned(main));
+        assert!(connection_is_owned(&checkout));
+    }
+    let published = read_json(&checkout, ".codex/hooks.json");
+    assert_eq!(published["hooks"].as_object().unwrap().len(), 7);
+    checkout
+}
+
+fn codex_hook_review(fixture: CodexFixture) {
+    let gate = fixture.gate();
+    let (project, marker) = codex_hook_fixture(fixture);
+    let main = &project.manager.project;
+    let checkout = codex_hook_checkout(&project, fixture);
     let request = json!({"kind":"codex","prompt":"Reply with one word."});
     let user_hook_marker = project.home().join("user-hook-ran");
     if gate {
@@ -289,7 +361,9 @@ fn codex_hook_review(gate: bool) {
                 && !terminal_text(&output)
                     .to_lowercase()
                     .contains("hooks need review"),
-            "Codex never reached the approved hook: {}",
+            "Codex startup did not run all expected hooks (project: {}, user: {}): {}",
+            marker.exists(),
+            user_hook_marker.exists(),
             terminal_text(&output),
         );
         cursor = page["next_cursor"].take();
@@ -297,6 +371,9 @@ fn codex_hook_review(gate: bool) {
     }
     let stopped = client.call("process_stop", json!({"execution":execution}));
     assert_eq!(stopped["ok"], true, "{stopped}");
+    if matches!(fixture, CodexFixture::Gate) {
+        scoped_setup_requires_native_hook_review(&project);
+    }
     let relative = ".codex/hooks.json";
     let native = if gate { &checkout } else { main };
     let mut hooks = read_json(native, relative);
@@ -310,6 +387,38 @@ fn codex_hook_review(gate: bool) {
     let refused = client.call("agent_start", request);
     assert_eq!(
         refused["error"]["code"], "agent_hook_review_required",
+        "{refused}"
+    );
+    assert!(refused["data"]["execution"].is_null(), "{refused}");
+    assert!(client.close().success());
+}
+
+fn scoped_setup_requires_native_hook_review(project: &Project) {
+    let checkout = project.create_from(
+        "scoped",
+        "configured",
+        json!({"repo_from":{"fixture":"HEAD"}}),
+    );
+    let hooks = fs::read(checkout.join(".codex/hooks.json")).unwrap();
+    fs::write(
+        checkout.join(".hub/mcp/checkout-only.yml"),
+        "schema_version: 1\nagents: [codex]\nconnection: {transport: stdio, command: /usr/bin/false}\n",
+    )
+    .unwrap();
+    project.setup_at(&checkout);
+    assert_eq!(fs::read(checkout.join(".codex/hooks.json")).unwrap(), hooks);
+
+    let mut client = project.mcp(&checkout);
+    let refused = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(
+        refused["error"]["code"], "agent_hook_review_required",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["context"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("new or changed hooks"),
         "{refused}"
     );
     assert!(refused["data"]["execution"].is_null(), "{refused}");
@@ -717,7 +826,34 @@ fi
 printf 'PARITY-READY\n'
 while IFS= read -r line; do :; done
 "#,
-        "#!/bin/sh\n[ -z \"$CLAUDE_CODE_OAUTH_TOKEN\" ] || exit 1\nprintf 'PARITY-READY\\n'\nwhile IFS= read -r line; do :; done\n",
+        r#"#!/usr/bin/python3
+import json
+import os
+from pathlib import Path
+import sys
+
+assert not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+if "app-server" in sys.argv:
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request["method"] == "initialize":
+            result = {}
+        elif request["method"] == "hooks/list":
+            result = {"data": [
+                {"cwd": cwd, "errors": [], "hooks": [{
+                    "key": str(Path(cwd) / ".codex/hooks.json") + ":pre_tool_use:0:0",
+                    "enabled": True, "currentHash": "sha256:" + "a" * 64, "trustStatus": "trusted"
+                }]}
+                for cwd in request["params"]["cwds"]
+            ]}
+        else:
+            continue
+        print(json.dumps({"id": request["id"], "result": result}), flush=True)
+else:
+    print("PARITY-READY", flush=True)
+    for line in sys.stdin:
+        pass
+"#,
     ]);
     project.initialize();
     project.setup();
