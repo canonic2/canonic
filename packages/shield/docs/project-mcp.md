@@ -985,8 +985,9 @@ host observations.
 
 This shows a tool call; pass the inner `arguments` object when your client
 already selects the tool by name. Replace the example cwd with an existing
-directory inside the registered project and supply the environment available
-for the request you are investigating. The result depends on that project's
+directory inside the registered project, or for a command inside an approved
+write access path outside it, where commands are decided as in the project.
+Supply the environment available for the request you are investigating. The result depends on that project's
 active policy; `git status` is not universally allowed.
 
 Read `data.decision` for the policy result and the returned matching-rule and

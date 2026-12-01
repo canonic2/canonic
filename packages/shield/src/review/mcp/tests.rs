@@ -1360,6 +1360,64 @@ fn effect_predicates_report_incomplete_coverage_and_cannot_establish_an_allowanc
 }
 
 #[test]
+fn diagnostics_decide_commands_in_an_approved_write_root_like_project_commands() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let project = parent.join("project");
+    let write = parent.join("acme-registry");
+    let read = parent.join("reference");
+    let other = parent.join("other");
+    for folder in [&project, &write, &read, &other] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let mut status = rule("status", "allow");
+    status["conditions"]["executable"] = json!("git");
+    status["conditions"]["arguments"] = json!({"kind":"exact","values":["status"]});
+    status["conditions"]["cwd"] = json!({"within":{"root":"project"}});
+    let source = crate::policy::rules::document(&[status])
+        .unwrap()
+        .to_string();
+    let config = json!({"schema_version":1,"packs":[],"rules":"rules.yml",
+        "access_paths":{"read":[read],"write":[write]}})
+    .to_string();
+    let bundle = Bundle::capture(&config, &[], Some(&source)).unwrap();
+    let context = initialize_fixture(&project, &bundle);
+    let connection = Connection::new("write-root".into());
+    let evaluate = |cwd: &Path| {
+        let mut args = request(&context);
+        args["input"]["executable"] = json!("git");
+        args["input"]["arguments"] = json!(["status"]);
+        args["context"]["cwd"] = json!(cwd);
+        invoke(&context, &connection, "policy_evaluate", args)
+    };
+    for cwd in [project.clone(), write.clone()] {
+        let result = evaluate(&cwd);
+        assert_eq!(result["error"], Value::Null, "{cwd:?}: {result}");
+        assert_eq!(result["data"]["decision"], "allow", "{cwd:?}: {result}");
+    }
+    // A write root is a command location only; file requests keep the project.
+    let mut file = request(&context);
+    file["input"] = json!({"kind":"file","action":"read","sources":["note.txt"],
+        "recursive":false,"destination":null,"original_input":{}});
+    file["context"]["cwd"] = json!(write);
+    let refused = invoke(&context, &connection, "policy_evaluate", file);
+    assert!(
+        refused["error"].to_string().contains("for a command"),
+        "{refused}"
+    );
+    // Read roots and unapproved folders grant no command location.
+    for cwd in [read, other] {
+        let result = evaluate(&cwd);
+        assert!(
+            result["error"]
+                .to_string()
+                .contains("approved write access path"),
+            "{cwd:?}: {result}"
+        );
+    }
+}
+
+#[test]
 fn a_cached_diagnostic_cannot_hide_changed_policy_files() {
     let (root, context, connection) = fixture();
     let evaluated = invoke(&context, &connection, "policy_evaluate", request(&context));

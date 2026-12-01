@@ -93,6 +93,55 @@ fn hub_allowing_presets_are_operator_routes_even_in_terminal_wrappers() {
 }
 
 #[test]
+fn a_refusal_names_an_approved_write_root_and_whether_running_there_can_help() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let project = parent.join("project");
+    let write = parent.join("acme-registry");
+    let read = parent.join("reference");
+    for folder in [&project, &write.join("scripts"), &read] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let paths = crate::configuration::AccessPaths {
+        read: vec![read.to_str().unwrap().into()],
+        write: vec![write.to_str().unwrap().into()],
+        deny_read: vec![],
+    };
+    let refused = |arguments: Value, cwd: &Path| {
+        json!({"_observation":{"request":{"arguments":arguments}},
+            "_shell_analysis":{"operations":[{"cwd":cwd,"request":{"arguments":arguments}}]}})
+    };
+    let named = |value: &Value, cwd: &Path| named_write_root(value, &project, cwd, None, &paths);
+    let expected = Some(write.to_str().unwrap().to_owned());
+    for words in [
+        json!(["-C", write, "status"]),
+        json!([format!("--prefix={}", write.display()), "test"]),
+        json!([write.join("scripts/build.mjs")]),
+    ] {
+        assert_eq!(
+            named(&refused(words.clone(), &project), &project),
+            expected,
+            "{words}"
+        );
+    }
+    // Working there already, naming a read root or naming the project names nothing.
+    assert_eq!(named(&refused(json!([write]), &write), &write), None);
+    assert_eq!(named(&refused(json!([read]), &project), &project), None);
+    assert_eq!(named(&refused(json!(["status"]), &project), &project), None);
+
+    let decided =
+        |matches: Value| json!({"_observation":{"evaluation":{"explanation":{"matches":matches}}}});
+    assert!(fallback_only(&decided(json!([
+        {"decision":"deny","applied":true,"fallback":true,"rule_id":"unclassified-argv"}
+    ]))));
+    assert!(!fallback_only(&decided(json!([
+        {"decision":"deny","applied":true,"fallback":true},
+        {"decision":"deny","applied":true,"rule_id":"deny-force-push"}
+    ]))));
+    assert!(!fallback_only(&decided(json!([]))));
+}
+
+#[test]
 fn unavailable_path_evidence_does_not_offer_another_folder_grant() {
     let dir = assert_fs::TempDir::new().unwrap();
     let root = dir.path().canonicalize().unwrap();

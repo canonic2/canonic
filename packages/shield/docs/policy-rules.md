@@ -350,6 +350,22 @@ For a command limited to the project root, use
 not a path string. Project rules use the portable `project` root rather than a
 machine's absolute checkout path; changing `exact` to `within` broadens the rule.
 
+A command whose working directory is inside an approved
+[write access path](project-review.md#additional-access-paths) outside the
+project is decided as the project would decide it: every `project` reference in
+its checks covers that write root as well as the project. `cwd: {within: {root:
+project}}` passes there, `outside` excludes it, trusted script operands may be
+files in it, and the project's own exclusions, such as `.shield`, still apply.
+Only the working directory selects the root. A command started in the project
+that names a file in the write root, such as `node /path/to/root/build.mjs`, is
+decided as an outside path; run it from that folder instead. Read access paths,
+agent temporary folders, a write root that contains the project and a root that
+overlaps Shield's own files or a protected agent folder grant no command
+location. Of nested write roots, the innermost holding the working directory is
+used. File, web and MCP tool requests still check `project` against the project
+alone, and session grants and `shield run` launches keep the project as their
+location.
+
 An Allow must cover all affected resource actions. Fixed native rm/rmdir/cp/mv
 forms and typed file operations account for source and effective destination
 paths. Bounded native `cat`, `head`, `tail`, `wc` and `ls` forms model
