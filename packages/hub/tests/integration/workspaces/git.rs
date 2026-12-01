@@ -3,7 +3,11 @@
 use super::*;
 
 pub(super) fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    git_using(Command::new("git"), root, args)
+}
+
+fn git_using(mut command: Command, root: &Path, args: &[&str]) -> String {
+    let output = command
         .current_dir(root)
         .args([
             "-c",
@@ -77,10 +81,14 @@ fn test_git_runs_without_automatic_maintenance() {
 }
 
 fn initialize(manager: &Manager) {
-    git(&manager.project, &["init", "-b", "main"]);
-    fs::write(manager.project.join("tracked"), "committed\n").expect("fixture initialize");
-    git(&manager.project, &["add", "."]);
-    git(&manager.project, &["commit", "-m", "fixture"]);
+    initialize_using(&manager.project, || Command::new("git"));
+}
+
+pub(super) fn initialize_using(project: &Path, command: impl Fn() -> Command) {
+    git_using(command(), project, &["init", "-b", "main"]);
+    fs::write(project.join("tracked"), "committed\n").expect("fixture initialize");
+    git_using(command(), project, &["add", "."]);
+    git_using(command(), project, &["commit", "-m", "fixture"]);
 }
 
 fn args(manager: &Manager, name: &str, request: &str) -> Vec<String> {

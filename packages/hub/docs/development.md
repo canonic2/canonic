@@ -78,12 +78,68 @@ Opt-in acceptance campaigns, each run on its own from this package:
 | Workspace MCP with a pre-0.48 manager | `cargo nextest run --locked --test integration --run-ignored only --config 'env.HUB_TEST_HANDOVER_PREDECESSOR="/path/to/older/target/debug/hub"' workspace_mcp_launches_setup_entries_with_a_pre_048_manager` |
 | MCP worker updates | `node scripts/check-mcp-updates.mjs` |
 | Long-lived MCP prompts | `cargo nextest run --locked --test integration --run-ignored only human_input_lifetime_hub_answers_after_the_former_five_minute_limit` |
+| Workspace agent parity with real hosts | [macOS Claude Code and Codex acceptance](#workspace-agent-parity) |
 | Format 18 to 19 handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade` |
 | Format 17 to 19 handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade-from-17` |
-| Coverage | `cargo llvm-cov nextest --locked --run-ignored all --test-threads 1 --fail-under-lines 90 --html -E 'all() - test(hub_proxy_connector_delivers_) - test(hub_proxy_reuses_) - test(hub_proxy_relays_) - test(workspaces::runtime::compose::proxy::managed::)'` |
+| Coverage | `cargo llvm-cov nextest --locked --run-ignored all --test-threads 1 --fail-under-lines 90 --html -E 'all() - test(hub_proxy_connector_delivers_) - test(hub_proxy_reuses_) - test(hub_proxy_relays_) - test(workspaces::runtime::compose::proxy::managed::) - test(=workspaces::agent_parity::live::workspace_agent_tool_parity_real_hosts)'` |
 
 Coverage requires at least 90% line coverage and writes the HTML report under
 `target/llvm-cov/html/`.
+
+## Workspace agent parity
+
+Run the deterministic check from `packages/hub/` on macOS or Linux. It uses a
+disposable Git project, a disposable home and Hub state, and fixture executables.
+
+```sh
+cargo nextest run --locked --test integration -E 'test(=workspaces::agent_parity::workspace_agent_tool_parity)'
+```
+
+The check uses `hub setup` at the project root and MCP `workspace_create`. It
+requires the fixture's single MCP server and its hook in the native files of
+both checkouts for Claude Code and Codex. It also checks that MCP `agent_start`
+returns `workspace_not_ready` for each kind in an unconfigured checkout with no
+launch. The fixture disables the default Hub MCP entry so the native listing
+commands probe only the local test server.
+
+Run real-host acceptance only after approval for the macOS host, the disposable
+test account, and the two model API accounts. Use a dedicated macOS test login
+or VM with no developer agent configuration or credentials in its keychain.
+Install Claude Code and Codex CLI on its `PATH` and make `/usr/bin/python3`
+available for the fixture MCP server. Supply `HUB_AGENT_PARITY_CLAUDE_TOKEN`
+with a Claude Code OAuth token provisioned for the test account and
+`HUB_AGENT_PARITY_CODEX_KEY` with an OpenAI API key provisioned for the test
+account. Inject the values through the runner's secret environment. Codex
+logs in through stdin and stores its credential in the fixture home. Claude
+Code receives the test token through its environment.
+
+```sh
+cargo nextest run --locked --test integration --no-capture --run-ignored only -E 'test(=workspaces::agent_parity::live::workspace_agent_tool_parity_real_hosts)'
+```
+
+The fixture marks Claude Code onboarding complete and records trust for the
+main checkout in both hosts. It leaves the fresh checkout's trust and both
+checkouts' project MCP approvals unset. The test starts each kind through MCP
+`agent_start`, requires a response to the startup prompt, and compares the
+native `claude mcp list` and `codex mcp list --json` results against the main
+checkout. It reports login, folder-trust and MCP-approval screens as failures
+and stops the terminals. If a host lists the script by its absolute path, the
+check resolves that difference against the checkout being inspected.
+
+The test prints the disposable fixture directory before provisioning
+credentials. Normal teardown removes that directory, including the project,
+home, Hub state, and `home/.codex/auth.json`. A forced stop, including a runner
+timeout that kills the test process, can skip teardown and leave the Codex
+test key in that file. After a forced stop, verify the fixture processes have
+exited, remove the printed directory, and rotate the Codex test key.
+
+The focused test selection `-E 'test(workspace_agent_tool_parity)'` exercises
+the native prompt and listing parsers on macOS without credentials or real
+agents. In particular, the Codex "Trust this folder?" screen from issue #98 and
+Claude Code's project MCP approval screen from issue #83 each fail the startup
+check. These fixtures verify detection independently of a real-host run.
+
+## Other acceptance campaigns
 
 The long-lived prompt fixture runs legacy and modern stdio sessions in
 disposable projects and waits once in parallel. Routine tests use controlled

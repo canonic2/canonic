@@ -54,7 +54,14 @@ impl Client {
     }
 
     fn launch(root: &Path, cwd: &Path, home: Option<&Path>) -> Self {
-        Self::launch_with_env(root, cwd, home, &[])
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hub"));
+        if let Some(home) = home {
+            command
+                .env("HOME", home)
+                .env("CODEX_HOME", home.join(".codex"))
+                .env("XDG_CONFIG_HOME", home.join("config"));
+        }
+        Self::launch_command(root, cwd, command)
     }
 
     #[cfg(target_os = "macos")]
@@ -63,30 +70,24 @@ impl Client {
         cwd: &Path,
         environment: &[(&str, &str)],
     ) -> Self {
-        let mut client = Self::launch_with_env(root, cwd, None, environment);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hub"));
+        command.envs(environment.iter().copied());
+        Self::start_command(root, cwd, command)
+    }
+
+    /// Starts an MCP client using the caller's prepared Hub command.
+    pub(super) fn start_command(root: &Path, cwd: &Path, command: Command) -> Self {
+        let mut client = Self::launch_command(root, cwd, command);
         client.initialize("2025-11-25", json!({}));
         client
     }
 
-    fn launch_with_env(
-        root: &Path,
-        cwd: &Path,
-        home: Option<&Path>,
-        environment: &[(&str, &str)],
-    ) -> Self {
+    fn launch_command(root: &Path, cwd: &Path, mut command: Command) -> Self {
         let user = if root.ends_with(".hub/local/state") {
             user_dir(root)
         } else {
             root.with_file_name("u")
         };
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hub"));
-        command.envs(environment.iter().copied());
-        if let Some(home) = home {
-            command
-                .env("HOME", home)
-                .env("CODEX_HOME", home.join(".codex"))
-                .env("XDG_CONFIG_HOME", home.join("config"));
-        }
         let mut child = command
             .env("HUB_TEST_USER_DIR", user)
             .args(["mcp", "serve"])
