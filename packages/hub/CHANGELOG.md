@@ -2,7 +2,7 @@
 
 ## 0.68.0
 
-Hub now ships CLI archives for Linux and Windows on x64 and ARM64 beside the macOS archives. The Linux archives carry Cosign signatures. Running services and commands with `hub process run` remains macOS only.
+Hub now ships CLI archives for Linux on x64 and ARM64, with Cosign signatures, beside the macOS archives. Running services and commands with `hub process run` remains macOS only.
 
 - Let workspace agents report progress, questions, blockers and completion back to the session that started them with `agent_report` and `hub agent report`. Reports appear in `hub task show --section messages` and notify the starting MCP connection.
 - Send a new prompt to a Claude Code terminal your MCP session started with `agent_message`. Hub delivers it only while the agent is waiting for input, and otherwise refuses with `agent_busy`.
