@@ -123,30 +123,78 @@ fn trusted_execution_needs_an_operation_beyond_the_option_terminator() {
 
 #[test]
 fn trusted_execution_rejects_unrestricted_positional_arguments() {
-    let rule = |arguments: Value| {
+    let rule = |executable: &str, arguments: &Value| {
         json!({"id":"python-suite","decision":"allow","trust_execution":true,
-            "conditions":{"domain":"argv","executable":"python3","cwd":{"within":{"root":"project"}},
+            "conditions":{"domain":"argv","executable":executable,"cwd":{"within":{"root":"project"}},
                 "arguments":arguments}})
     };
     for arguments in [
         json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],"operands":true}),
-        json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],
-            "operands":{"match":{"regex":".*"},"min":1,"max":1}}),
-        json!({"kind":"sequence","prefix":["-c"],
-            "rest":{"kind":"each","match":{"regex":".*"},"min":1,"max":1}}),
         json!({"kind":"sequence","prefix":["-c",{"regex":".*"}],"rest":{"kind":"none"}}),
     ] {
-        let result = crate::policy::rules::document(&[rule(arguments.clone())]);
+        let result = crate::policy::rules::document(&[rule("python3", &arguments)]);
         assert!(result.is_err(), "{arguments}");
     }
+    // After literal operation tokens, the rule author chooses the operand matcher.
     for arguments in [
-        json!({"kind":"options","prefix":["-m","unittest"],"flags":["-v"],"values":[],"operands":false}),
+        json!({"kind":"options","prefix":["-m","unittest"],"flags":["-v"],"values":[],
+            "operands":{"match":{"regex":"^suite_[a-z]+$"},"min":1,"max":2}}),
         json!({"kind":"sequence","prefix":["-m","unittest"],
-            "rest":{"kind":"each","match":{"one_of":["suite_a","suite_b"]},"min":1,"max":2}}),
+            "rest":{"kind":"each","match":{"regex":"^suite_[a-z]+$"},"min":1,"max":2}}),
+        json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],
+            "operands":{"match":{"one_of":["pass","print(1)"]},"min":1,"max":1}}),
     ] {
-        let result = crate::policy::rules::document(&[rule(arguments.clone())]);
+        let result = crate::policy::rules::document(&[rule("python3", &arguments)]);
         assert!(result.is_ok(), "{arguments}: {result:?}");
     }
+}
+
+#[test]
+fn trusted_execution_requires_an_operation_before_pattern_operands() {
+    let matcher = json!({"match":{"regex":".*"},"min":1,"max":1});
+    let inline_options = json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],"operands":matcher});
+    let cases = [
+        ("python3", inline_options.clone()),
+        (
+            "python3",
+            json!({"kind":"sequence","prefix":["-c"],
+                "rest":{"kind":"each","match":matcher["match"],"min":1,"max":1}}),
+        ),
+        ("bash", inline_options),
+        (
+            "node",
+            json!({"kind":"options","prefix":[{"one_of":["scripts/task.mjs","-e"]}],
+                "flags":[],"values":[],"operands":matcher}),
+        ),
+    ];
+    let accepted: Vec<_> = cases
+        .iter()
+        .filter(|(executable, arguments)| {
+            crate::policy::rules::document(&[
+                json!({"id":"project-task","decision":"allow","trust_execution":true,
+                    "conditions":{"domain":"argv","executable":executable,
+                        "cwd":{"within":{"root":"project"}},"arguments":arguments}}),
+            ])
+            .is_ok()
+        })
+        .collect();
+    assert!(accepted.is_empty(), "unexpectedly admitted {accepted:?}");
+}
+
+#[test]
+fn trusted_literal_operands_keep_an_independent_file_check() {
+    // Literal operands already bound the operation, so a file check with its
+    // own grammar is an extra requirement, not what admits trust.
+    let rule = json!({"id":"acme-check","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
+            "arguments":{"kind":"options","prefix":["scripts/check.mjs"],"flags":[],"values":[],
+                "operands":{"match":{"one_of":["fixtures/input.json"]},"min":1,"max":1}}},
+        "requirements":{"argument_paths":{
+            "grammar":{"kind":"options","prefix":[],"flags":[],"values":[],"operands":true},
+            "operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
+        "on_unmet":{"decision":"ask"}});
+    let result = crate::policy::rules::document(&[rule]);
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[test]

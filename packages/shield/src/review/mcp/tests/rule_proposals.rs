@@ -433,6 +433,66 @@ fn trusted_execution_proposal_checks_bounded_node_file_operands() {
 }
 
 #[test]
+fn trusted_script_rule_accepts_operands_its_author_bounds() {
+    let (_root, context, connection) = fixture();
+    let mut rule = json!({
+        "id":"acme-release","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node",
+            "cwd":{"exact":{"root":"project"}},
+            "arguments":{"kind":"options","prefix":["scripts/release.mjs"],"flags":["--preflight"],
+                "values":[{"name":"--shield","match":{"exact":"/opt/acme/shield"}}],
+                "operands":{"match":{"regex":r"^acme/[a-z]+@[0-9.]+$"},"min":0,"max":4}}},
+        "requirements":{"environment":{"unset_or_empty":["NODE_OPTIONS"]}},
+        "on_unmet":{"decision":"ask"}
+    });
+    let submit = |rule: &Value| {
+        invoke(
+            &context,
+            &connection,
+            "policy_propose",
+            json!({"change":{"kind":"rule_add","rule":rule}}),
+        )
+    };
+    let proposed = submit(&rule);
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    for (source, expected) in [
+        (
+            "node scripts/release.mjs acme/pack@1.2.3 --preflight",
+            "allow",
+        ),
+        (
+            "node scripts/release.mjs --shield /opt/acme/shield",
+            "allow",
+        ),
+        ("node scripts/release.mjs ../outside.mjs", "ask"),
+        ("node scripts/release.mjs --shield /tmp/shield", "ask"),
+        (
+            "node --import ./hook.mjs scripts/release.mjs acme/pack@1.2.3",
+            "ask",
+        ),
+    ] {
+        let result = invoke(
+            &context,
+            &connection,
+            "policy_evaluate",
+            json!({"candidate_id":proposed["data"]["after_candidate_id"],
+                "input":{"kind":"shell","source":source,"dialect":"bash","original_input":{}},
+                "context":{"cwd":context.project_root,"environment":{}}}),
+        );
+        assert_eq!(result["data"]["decision"], expected, "{source}: {result}");
+    }
+
+    // Without a literal script, an operand would choose the code that runs.
+    rule["conditions"]["arguments"]["prefix"] = json!([]);
+    let refused = submit(&rule);
+    assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("literal script or subcommand"), "{refused}");
+    assert!(message.contains("argument_paths"), "{refused}");
+    assert!(message.contains("operands.kind: file"), "{refused}");
+}
+
+#[test]
 fn proposed_make_rule_checks_repeated_directory_options_in_order() {
     let (root, context, connection) = fixture();
     let cwd = root.path().join("first/second");

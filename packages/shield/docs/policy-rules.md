@@ -646,13 +646,19 @@ processes. The rule needs a literal executable, a working directory inside the
 project, and an argument grammar that checks the complete command. A policy
 file using this field declares `trust-execution-v1`.
 
-Use literal arguments or finite choices for fixed tokens. An options grammar can
-also accept a bounded list of file operands when an `argument_paths` check
-requires each one to be an existing regular file in the project. Declare
-`kind: file` on the path operand selection. Use the same prefix and option
-parsing in both grammars. At the top level, omitting a parser setting is
-equivalent to supplying its default. The path grammar can use `operands: true`
-when the rule's argument grammar already sets the operand selector and count.
+Use literal arguments or finite choices for fixed tokens. To use a pattern
+matcher in a sequence tail or an options grammar's operands, include a fixed
+token such as a script or subcommand whose choices are all nonempty and start
+with a character other than `-`. The grammar's count limits still apply.
+
+An options grammar can also use a pattern matcher with an `argument_paths`
+check that requires every operand to be an existing regular file in the
+project. Declare `kind: file` on the path operand selection and use the same
+prefix and option parsing in both grammars. If the prefix is empty or only `--`,
+require at least one checked operand. At the top level, omitting a parser
+setting is equivalent to supplying its default. The path grammar can use
+`operands: true` when the rule's argument grammar already sets the operand
+selector and count.
 
 This rule trusts one project test operation. The same rule can cover multiple
 test files when its [argument and path checks](#check-paths-in-command-arguments)

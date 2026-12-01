@@ -1,5 +1,9 @@
 # Shield changelog
 
+## 0.67.0
+
+- Let a `trust_execution` rule use patterns for bounded operands after a literal script or subcommand. A rule for `node scripts/release.mjs` can match `acme/pack@1.2.3` with a regex, and `python3 -m unittest` can match suite names the same way. With an empty or option-only prefix, an options grammar still needs an `argument_paths` check for existing project files before its operands can use patterns.
+
 ## 0.66.1
 
 - Keep `git -C DIR --git-dir=… --work-tree=… log` working when a pack declares `--git-dir` and `--work-tree`. Shield applies leading `git -C` folder switches and keeps the options after them as written, so the Git pack's repository-path rules decide the command in `DIR`. A `--git-dir` or `--work-tree` before `-C` still keeps the command as written.

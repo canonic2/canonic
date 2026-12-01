@@ -337,31 +337,22 @@ impl Rule {
         let operands = &arguments["operands"];
         let cwd = &self.conditions["cwd"];
         let bounded_operands = arguments["kind"] == "options" && operands.is_object();
-        let project_file_operands = bounded_operands
-            && std::iter::once(&self.conditions)
-                .chain(self.requirements.as_ref())
-                .any(|predicates| {
-                    let paths = &predicates["argument_paths"];
-                    let operand = &paths["operands"];
-                    operand["kind"] == "file"
-                        && (operand["path"]["within"]["root"] == "project"
-                            || operand["path"]["exact"]["root"] == "project")
-                        && argument_rules::same_operand_layout(arguments, &paths["grammar"])
-                });
-        if bounded_operands
-            && !project_file_operands
-            && agent_outputs::literals(&operands["match"]).is_none()
-        {
-            return Err(Error::Contract(
-                "trust_execution with nonliteral operands requires argument_paths with the same prefix and option parsing, and operands.kind: file with a path inside the project",
-            ));
-        }
+        let file_layouts: Vec<bool> = std::iter::once(&self.conditions)
+            .chain(self.requirements.as_ref())
+            .filter_map(|predicates| {
+                let paths = &predicates["argument_paths"];
+                let operand = &paths["operands"];
+                (operand["kind"] == "file"
+                    && (operand["path"]["within"]["root"] == "project"
+                        || operand["path"]["exact"]["root"] == "project"))
+                    .then(|| argument_rules::same_operand_layout(arguments, &paths["grammar"]))
+            })
+            .collect();
+        let project_file_operands = bounded_operands && file_layouts.contains(&true);
         let operation = match arguments["kind"].as_str() {
             Some("exact") => arguments["values"].as_array(),
             Some("sequence")
-                if arguments["rest"]["kind"] == "none"
-                    || arguments["rest"]["kind"] == "each"
-                        && agent_outputs::literals(&arguments["rest"]["match"]).is_some() =>
+                if matches!(arguments["rest"]["kind"].as_str(), Some("none" | "each")) =>
             {
                 arguments["prefix"].as_array()
             }
@@ -373,6 +364,29 @@ impl Rule {
             }
             _ => None,
         };
+        let operand_matcher = operands
+            .get("match")
+            .or_else(|| arguments["rest"].get("match"));
+        // An option-only prefix such as -c can leave the code itself in the
+        // operand. Require a fixed operation token or check the operand as a project file.
+        // Only here does a file check's layout matter: a rule bounded some other
+        // way can keep a file check with its own grammar, as earlier versions allowed.
+        if let Some(tokens) = operation
+            && operand_matcher.is_some_and(|matcher| agent_outputs::literals(matcher).is_none())
+            && !project_file_operands
+            && !tokens.iter().filter_map(agent_outputs::literals).any(|names| {
+                !names.is_empty()
+                    && names
+                        .iter()
+                        .all(|name| !name.is_empty() && !name.starts_with('-'))
+            })
+        {
+            return Err(Error::Contract(if bounded_operands && !file_layouts.is_empty() {
+                "trust_execution argument_paths need the same prefix and option parsing as the rule's arguments"
+            } else {
+                "trust_execution with nonliteral operands needs a literal script or subcommand, or a matching argument_paths check with operands.kind: file and a path inside the project"
+            }));
+        }
         let names_operation = operation
             .and_then(|tokens| {
                 let (first, rest) = tokens.split_first()?;
