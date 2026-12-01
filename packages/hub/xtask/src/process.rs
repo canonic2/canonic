@@ -110,7 +110,8 @@ pub fn run_with_input(command: &mut Command, input: &str, timeout: Duration) -> 
     String::from_utf8(text).map_err(|_| format!("{name} printed non-UTF-8 output"))
 }
 
-/// Ends a started child and its process group.
+/// Ends a started child and, on Unix, its process group. On Windows only the
+/// child itself is killed; processes it started keep running until they exit.
 pub fn stop(child: &mut Child) {
     #[cfg(unix)]
     let group = rustix::process::Pid::from_child(child);
