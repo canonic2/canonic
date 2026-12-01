@@ -487,7 +487,10 @@ fn trusted_script_rule_accepts_operands_its_author_bounds() {
     let refused = submit(&rule);
     assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("literal script or subcommand"), "{refused}");
+    assert!(
+        message.contains("literal script or subcommand"),
+        "{refused}"
+    );
     assert!(message.contains("argument_paths"), "{refused}");
     assert!(message.contains("operands.kind: file"), "{refused}");
 }

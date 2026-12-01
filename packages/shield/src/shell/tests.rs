@@ -1240,7 +1240,7 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
     let observed = |source: &str, home: Option<&std::path::Path>| {
         let scope = crate::location::WorkingFiles {
             home: home.map(std::path::Path::to_path_buf),
-            http_environment: Some(false),
+            http_environment: Some(crate::http_client::Environment::default()),
             ..Default::default()
         };
         analyze_with_working_files(
@@ -1281,6 +1281,12 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
     .unwrap();
     assert_eq!(observed(wget, Some(&home)), "ask");
     assert_eq!(observed(without_netrc, Some(&home)), "allow");
+    // --no-config alone still reads ~/.netrc; only with --no-netrc too does
+    // wget read nothing in the home folder.
+    let no_config = "wget --no-config --no-hsts -qO- https://registry.example.com/";
+    let neither = "wget --no-config --no-netrc --no-hsts -qO- https://registry.example.com/";
+    assert_eq!(observed(no_config, Some(&home)), "ask");
+    assert_eq!(observed(neither, Some(&home)), "allow");
     assert_eq!(
         observed("curl -q -fsS https://registry.example.com/", Some(&home)),
         "allow"
@@ -1299,6 +1305,88 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
     assert_eq!(reported["decision"], "ask", "{reported}");
     std::fs::write(home.join(".wgetrc"), "post_data = x").unwrap();
     assert_eq!(observed(without_netrc, Some(&home)), "ask");
+}
+
+#[test]
+fn configuration_locations_change_only_the_client_that_reads_them() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let fetch: Value = serde_json::from_str(REGISTRY_FETCH).unwrap();
+    let evaluator = http_client_evaluator(&fetch, None);
+    let home = root.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let observed = |source: &str, variables: &[&str]| {
+        let scope = crate::location::WorkingFiles {
+            home: Some(home.clone()),
+            http_environment: Some(crate::http_client::Environment::from_entries(
+                variables.iter().map(|name| (*name, true)),
+            )),
+            ..Default::default()
+        };
+        analyze_with_working_files(
+            source,
+            Dialect::Posix,
+            cwd,
+            None,
+            cwd,
+            &evaluator,
+            &|| Ok(()),
+            Some(&scope),
+        )
+        .unwrap()["decision"]
+            .clone()
+    };
+    // curl's leading -q and wget's --no-config read no configuration, so a
+    // variable that only locates it cannot change them; proxies and NETRC can.
+    let download = "curl -fsS https://registry.example.com/";
+    let quiet = "curl -q -fsS https://registry.example.com/";
+    let wget_quiet = "wget --no-config --no-hsts --no-netrc -qO- https://registry.example.com/";
+    for (source, variables, expected) in [
+        (quiet, &["XDG_CONFIG_HOME", "CURL_HOME"][..], "allow"),
+        (download, &["XDG_CONFIG_HOME"], "ask"),
+        (download, &["CURL_HOME"], "ask"),
+        (download, &["WGETRC", "SYSTEM_WGETRC"], "allow"),
+        (quiet, &["HTTPS_PROXY"], "ask"),
+        (quiet, &["NETRC"], "ask"),
+        (wget_quiet, &["XDG_CONFIG_HOME", "WGETRC"], "allow"),
+        // Shield ignores a wget configuration location only when wget also
+        // skips ~/.netrc.
+        (
+            "wget --no-config --no-hsts -qO- https://registry.example.com/",
+            &["WGETRC"],
+            "ask",
+        ),
+        (
+            "wget --no-hsts --no-netrc -qO- https://registry.example.com/ --no-config",
+            &["WGETRC"],
+            "ask",
+        ),
+        (wget_quiet, &["https_proxy"], "ask"),
+    ] {
+        assert_eq!(
+            observed(source, variables),
+            expected,
+            "{source} with {variables:?}"
+        );
+    }
+    let reported = |source: &str| {
+        analyze_controlled(
+            source,
+            Dialect::Posix,
+            cwd,
+            Some(&BTreeMap::from([(
+                "XDG_CONFIG_HOME".to_owned(),
+                "/srv/acme/config".to_owned(),
+            )])),
+            cwd,
+            &evaluator,
+            &|| Ok(()),
+        )
+        .unwrap()["decision"]
+            .clone()
+    };
+    assert_eq!(reported(quiet), "allow");
+    assert_eq!(reported(download), "ask");
 }
 
 #[test]

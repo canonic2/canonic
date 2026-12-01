@@ -152,7 +152,8 @@ fn trusted_execution_rejects_unrestricted_positional_arguments() {
 #[test]
 fn trusted_execution_requires_an_operation_before_pattern_operands() {
     let matcher = json!({"match":{"regex":".*"},"min":1,"max":1});
-    let inline_options = json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],"operands":matcher});
+    let inline_options =
+        json!({"kind":"options","prefix":["-c"],"flags":[],"values":[],"operands":matcher});
     let cases = [
         ("python3", inline_options.clone()),
         (

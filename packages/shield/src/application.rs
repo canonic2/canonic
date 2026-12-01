@@ -158,7 +158,7 @@ pub(crate) fn test_pack(input: &crate::cli::PackTest) -> Result<(Value, u8), Err
         // Keep client configuration inside the fixture directory.
         working_files: Some(crate::location::WorkingFiles {
             home: Some(Path::new(&cwd).to_path_buf()),
-            http_environment: Some(false),
+            http_environment: Some(crate::http_client::Environment::default()),
             ..Default::default()
         }),
         cwd,

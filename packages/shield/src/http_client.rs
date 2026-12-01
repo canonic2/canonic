@@ -30,6 +30,12 @@ pub(crate) struct Fetch<'a> {
     pub(crate) reads_netrc: bool,
 }
 
+impl Fetch<'_> {
+    pub(crate) fn reads_config_or_netrc(&self) -> bool {
+        !self.skips_config || self.reads_netrc
+    }
+}
+
 pub(crate) struct Transfer<'a> {
     pub(crate) fetch: Option<Fetch<'a>>,
     pub(crate) local: Option<local::Request<'a>>,
@@ -84,28 +90,63 @@ fn client(executable: &str) -> Option<Client> {
     }
 }
 
-/// Whether reported environment values can change what a client requests:
-/// a proxy or a relocated configuration or credentials file.
-pub(crate) fn environment_changes_request(environment: &BTreeMap<String, String>) -> bool {
-    environment
-        .iter()
-        .any(|(name, value)| environment_entry_changes_request(name, !value.is_empty()))
+/// The environment variables that can change what a client requests, grouped
+/// by effect, for reported environments and native observations alike.
+/// Values are not retained: only whether a proxy value is nonempty matters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Environment {
+    /// A nonempty proxy variable or `NETRC`, which can change every fetch.
+    any_client: bool,
+    /// `CURL_HOME` or `XDG_CONFIG_HOME`, which locate curl's configuration.
+    curl_config: bool,
+    /// `WGETRC`, `SYSTEM_WGETRC` or `XDG_CONFIG_HOME`, which locate wget's.
+    wget_config: bool,
 }
 
-/// Shared effect predicate for reported environment and native observations.
-/// Values are not retained: only whether a proxy value is nonempty matters.
-pub(crate) fn environment_entry_changes_request(name: &str, nonempty: bool) -> bool {
-    let proxy = ["http_proxy", "https_proxy", "all_proxy", "no_proxy"]
-        .contains(&name.to_ascii_lowercase().as_str());
-    (proxy && nonempty)
-        || [
-            "CURL_HOME",
-            "XDG_CONFIG_HOME",
-            "WGETRC",
-            "SYSTEM_WGETRC",
-            "NETRC",
-        ]
-        .contains(&name)
+impl Environment {
+    pub(crate) fn reported(environment: &BTreeMap<String, String>) -> Self {
+        Self::from_entries(
+            environment
+                .iter()
+                .map(|(name, value)| (name, !value.is_empty())),
+        )
+    }
+
+    /// Builds the observation from variable names and whether each value is nonempty.
+    pub(crate) fn from_entries(entries: impl IntoIterator<Item = (impl AsRef<str>, bool)>) -> Self {
+        let mut environment = Self::default();
+        for (name, nonempty) in entries {
+            let name = name.as_ref();
+            match name {
+                "CURL_HOME" => environment.curl_config = true,
+                "WGETRC" | "SYSTEM_WGETRC" => environment.wget_config = true,
+                "XDG_CONFIG_HOME" => {
+                    environment.curl_config = true;
+                    environment.wget_config = true;
+                }
+                "NETRC" => environment.any_client = true,
+                _ => {
+                    environment.any_client |= nonempty
+                        && ["http_proxy", "https_proxy", "all_proxy", "no_proxy"]
+                            .iter()
+                            .any(|proxy| name.eq_ignore_ascii_case(proxy));
+                }
+            }
+        }
+        environment
+    }
+
+    /// Whether these variables can change this fetch. A proxy or credentials
+    /// location always can. A location of this client's configuration can
+    /// unless the client skips its configuration (curl's leading `-q`, wget's
+    /// `--no-config`) and reads no netrc.
+    pub(crate) fn changes(self, fetch: &Fetch<'_>) -> bool {
+        let config = match fetch.client {
+            Client::Curl => self.curl_config,
+            Client::Wget => self.wget_config,
+        };
+        self.any_client || (config && fetch.reads_config_or_netrc())
+    }
 }
 
 #[derive(Default)]
@@ -381,24 +422,25 @@ fn read_only_header(name: &str) -> bool {
 }
 
 fn wget<'a>(arguments: &[&'a str]) -> Option<Fetch<'a>> {
-    let mut url = None;
+    let mut arguments = arguments.iter().copied();
     let mut output = None;
     let mut spider = false;
     let mut follow = true;
     let mut no_hsts = false;
     let mut no_netrc = false;
     let mut skips_config = false;
-    let mut options = true;
-    let mut position = 0;
-    while position < arguments.len() {
-        let argument = arguments[position];
-        position += 1;
-        if !options || argument == "-" || !argument.starts_with('-') {
-            set_once(&mut url, argument)?;
-        } else if argument == "--" {
-            options = false;
-        } else if argument == "-nv" {
-        } else if let Some(option) = argument.strip_prefix("--") {
+    let url = loop {
+        let argument = arguments.next()?;
+        if argument == "--" {
+            break arguments.next()?;
+        }
+        if argument == "-" || !argument.starts_with('-') {
+            break argument;
+        }
+        if argument == "-nv" {
+            continue;
+        }
+        if let Some(option) = argument.strip_prefix("--") {
             let (name, attached) = option
                 .split_once('=')
                 .map_or((option, None), |(name, value)| (name, Some(value)));
@@ -412,8 +454,7 @@ fn wget<'a>(arguments: &[&'a str]) -> Option<Fetch<'a>> {
                     let value = if let Some(value) = attached {
                         value
                     } else {
-                        position += 1;
-                        *arguments.get(position - 1)?
+                        arguments.next()?
                     };
                     wget_value(name, value, &mut output, &mut follow)?;
                 }
@@ -426,8 +467,7 @@ fn wget<'a>(arguments: &[&'a str]) -> Option<Fetch<'a>> {
                     'O' | 'T' => {
                         let attached = &flags[index + 1..];
                         let value = if attached.is_empty() {
-                            position += 1;
-                            *arguments.get(position - 1)?
+                            arguments.next()?
                         } else {
                             attached
                         };
@@ -443,6 +483,11 @@ fn wget<'a>(arguments: &[&'a str]) -> Option<Fetch<'a>> {
                 }
             }
         }
+    };
+    // With POSIXLY_CORRECT, GNU Wget stops reading options at the first
+    // operand. Require the URL to be the last argument.
+    if arguments.next().is_some() {
+        return None;
     }
     // -O opens/truncates its output at startup, even with --spider. Keep the
     // combination outside this subset instead of discarding that write.
@@ -454,7 +499,6 @@ fn wget<'a>(arguments: &[&'a str]) -> Option<Fetch<'a>> {
     if (output.is_none() && !spider) || !no_hsts {
         return None;
     }
-    let url = url?;
     literal_url(url)?;
     Some(Fetch {
         client: Client::Wget,
@@ -786,6 +830,16 @@ mod tests {
         assert!(!pinned.skips_config);
         let no_config = format!("wget --no-config --no-hsts --no-netrc -O - {URL}");
         assert!(recognized(&no_config).unwrap().skips_config);
+        // With POSIXLY_CORRECT, GNU Wget stops reading options at the URL, so
+        // an option after it may not apply: the URL must come last.
+        for source in [
+            format!("wget --no-hsts --no-netrc -O - {URL} --no-config"),
+            format!("wget --no-config --no-hsts -O - {URL} --no-netrc"),
+            format!("wget {URL} --no-hsts --no-netrc -O -"),
+        ] {
+            assert!(recognized(&source).is_none(), "{source}");
+        }
+        assert!(recognized(&format!("wget --no-hsts --no-netrc -O - -- {URL}")).is_some());
         let spider = recognized(
             "/usr/bin/wget --no-hsts -nv --spider --tries 2 -T 5 https://registry.example.com/",
         )
@@ -837,19 +891,61 @@ mod tests {
 
     #[test]
     fn reported_proxies_and_configuration_locations_change_the_request() {
-        let report =
-            |name: &str, value: &str| BTreeMap::from([(name.to_owned(), value.to_owned())]);
+        let changes = |name: &str, value: &str, command: &[&str]| {
+            let environment =
+                Environment::reported(&BTreeMap::from([(name.to_owned(), value.to_owned())]));
+            environment.changes(&fetch(command[0], &command[1..]).unwrap())
+        };
+        let curl = ["curl", "-fsS", "https://registry.example.com/"];
+        let curl_quiet = ["curl", "-q", "-fsS", "https://registry.example.com/"];
+        let wget = ["wget", "--no-hsts", "-qO-", "https://registry.example.com/"];
+        let wget_quiet = [
+            "wget",
+            "--no-config",
+            "--no-hsts",
+            "--no-netrc",
+            "-qO-",
+            "https://registry.example.com/",
+        ];
         for (name, value) in [
             ("https_proxy", "http://proxy.example.com"),
             ("HTTPS_PROXY", "http://proxy.example.com"),
             ("ALL_PROXY", "socks5://proxy.example.com"),
-            ("CURL_HOME", "/srv/acme"),
-            ("WGETRC", "/srv/acme/wgetrc"),
             ("NETRC", "/srv/acme/netrc"),
         ] {
-            assert!(environment_changes_request(&report(name, value)), "{name}");
+            for command in [&curl[..], &curl_quiet, &wget, &wget_quiet] {
+                assert!(changes(name, value, command), "{name} {command:?}");
+            }
         }
-        assert!(!environment_changes_request(&report("https_proxy", "")));
-        assert!(!environment_changes_request(&report("HOME", "/home/acme")));
+        for (name, changed) in [
+            ("CURL_HOME", [true, false, false, false]),
+            ("XDG_CONFIG_HOME", [true, false, true, false]),
+            ("WGETRC", [false, false, true, false]),
+            ("SYSTEM_WGETRC", [false, false, true, false]),
+            ("HOME", [false; 4]),
+        ] {
+            for (command, expected) in [&curl[..], &curl_quiet, &wget, &wget_quiet]
+                .into_iter()
+                .zip(changed)
+            {
+                assert_eq!(
+                    changes(name, "/srv/acme", command),
+                    expected,
+                    "{name} {command:?}"
+                );
+            }
+        }
+        assert!(!changes("https_proxy", "", &curl));
+        // Shield ignores configuration locations only for a fetch that reads
+        // neither configuration nor ~/.netrc. wget reads ~/.netrc by default,
+        // so --no-config alone stays conservative.
+        let wget_netrc = [
+            "wget",
+            "--no-config",
+            "--no-hsts",
+            "-qO-",
+            "https://registry.example.com/",
+        ];
+        assert!(changes("XDG_CONFIG_HOME", "/srv/acme", &wget_netrc));
     }
 }

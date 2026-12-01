@@ -12,9 +12,9 @@ pub(crate) struct WorkingFiles {
     pub protected: Vec<PathBuf>,
     /// The user's home folder, where HTTP clients read their configuration.
     pub home: Option<PathBuf>,
-    /// Whether the native HTTP environment can change a literal fetch.
+    /// The native HTTP environment, which can change a literal fetch.
     /// Previews have no native observation, even when they have path scope.
-    pub http_environment: Option<bool>,
+    pub http_environment: Option<crate::http_client::Environment>,
     /// A native hook inherited Node options that can change test execution.
     pub node_options: bool,
     /// Names observed with nonempty values. Missing observation differs from an empty environment.
