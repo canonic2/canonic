@@ -148,7 +148,7 @@ fn isolated_command(root: &TestProject, home: &TempDir, args: &[&str]) -> Comman
 mod simple;
 
 #[test]
-fn setup_details_exposes_deferred_allowances_from_the_selected_configuration() {
+fn setup_details_publish_allowances_without_a_catalog() {
     let root = fixture();
     let folder = root.path().join("alternate config");
     let marker = folder.join("config.yml");
@@ -156,7 +156,7 @@ fn setup_details_exposes_deferred_allowances_from_the_selected_configuration() {
     fs::write(&marker, "schema_version: 1\n").unwrap();
     fs::write(
         folder.join("mcp/acme.yml"),
-        "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {default: allow}\n",
+        "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\npermissions: {tools: {search: allow}}\n",
     )
     .unwrap();
 
@@ -169,15 +169,24 @@ fn setup_details_exposes_deferred_allowances_from_the_selected_configuration() {
         json(command.assert().success().get_output())
     };
     let compact = setup(false);
-    assert_eq!(compact["data"]["deferred_allowances_total"], 1);
-    assert!(compact["data"].get("deferred_allowances").is_none());
-    let detailed = setup(true);
-    let entry = &detailed["data"]["deferred_allowances"][0];
-    assert_eq!(entry["server"], "acme", "{detailed}");
-    assert_eq!(
-        entry["next"]["arguments"],
-        json!({"server":"acme","project":root.path(),"agent_config":marker})
+    assert!(
+        compact["data"]["permission_notices"]
+            .to_string()
+            .contains("acme: confirm Allow for 1 named tool"),
+        "{compact}"
     );
+    assert!(compact["data"].get("deferred_allowances_total").is_none());
+    let detailed = setup(true);
+    let data = &detailed["data"];
+    assert!(data.get("deferred_allowances").is_none(), "{detailed}");
+    assert!(
+        data["entries"].as_array().unwrap().iter().any(|entry| {
+            entry["destination"] == ".claude/settings.local.json"
+                && entry["alias"] == "mcp__acme__search"
+        }),
+        "{detailed}"
+    );
+    assert!(data["files"].to_string().contains(".codex/config.toml"));
 }
 
 #[test]

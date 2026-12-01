@@ -1635,7 +1635,7 @@ read line
 
 #[cfg(unix)]
 #[test]
-fn agent_stdio_catalog_probe_keeps_each_agents_evidence_and_review() {
+fn agent_stdio_catalog_probe_keeps_each_agents_evidence_without_gating_setup() {
     let p = Project::new();
     let fixture = write_agent_catalog_fixture(&p);
     let args = |agent| json!({"server":"agent-tools","agent":agent,"limit":1});
@@ -1668,20 +1668,17 @@ fn agent_stdio_catalog_probe_keeps_each_agents_evidence_and_review() {
     record(&claude);
     let first = catalog_show(&p.cli, &claude);
     assert_eq!(first["data"]["items"], json!(["claude_only"]));
+    // Only one agent has evidence; setup publishes both agents' allowances
+    // as written, each with its own launch.
     let plan = p.plan(&["claude", "codex"]);
-    let review = plan.review();
-    assert_eq!(review["deferred_allowances"][0]["agents"], json!(["codex"]));
-    assert_eq!(
-        review["deferred_allowances"][0]["next"]["arguments"]["agent"],
-        "codex"
-    );
+    assert!(plan.review().get("deferred_allowances").is_none());
     assert!(plan.requires_confirmation());
     plan.apply(&p.environment).unwrap();
     assert!(
         p.read(".claude/settings.local.json")
             .contains("mcp__agent-tools__search")
     );
-    assert!(!p.read(".codex/config.toml").contains("\"approve\""));
+    assert!(p.read(".codex/config.toml").contains("\"approve\""));
     assert!(p.read(".codex/config.toml").contains("codex"));
 
     record(&codex);
@@ -1692,20 +1689,6 @@ fn agent_stdio_catalog_probe_keeps_each_agents_evidence_and_review() {
         &json!({"server":"agent-tools","agent":"codex","cursor":cursor}),
     );
     assert_eq!(crossed["ok"], false, "{crossed}");
-    let plan = p.plan(&["claude", "codex"]);
-    let notices = plan.review()["permission_notices"].to_string();
-    assert!(
-        notices.contains("agent-tools on codex: tool decisions use the updated MCP catalog"),
-        "{notices}"
-    );
-    assert!(
-        !notices.contains("agent-tools on claude: tool decisions use the updated MCP catalog"),
-        "{notices}"
-    );
-    assert!(plan.requires_confirmation());
-    plan.apply(&p.environment).unwrap();
-    assert!(p.read(".codex/config.toml").contains("\"approve\""));
-
     let codex_before = catalog_show(&p.cli, &codex);
     assert_eq!(codex_before["data"]["items"], json!(["codex_only"]));
     record(&claude);
@@ -1714,6 +1697,8 @@ fn agent_stdio_catalog_probe_keeps_each_agents_evidence_and_review() {
     assert!(!plan.requires_confirmation());
     assert!(!plan.changes());
 
+    // Evidence recorded for another launch is reported stale but never
+    // blocks publication.
     let root = p.root();
     let catalog = |agent| {
         root.path
@@ -1723,15 +1708,38 @@ fn agent_stdio_catalog_probe_keeps_each_agents_evidence_and_review() {
     };
     fs::copy(catalog("claude"), catalog("codex")).unwrap();
     assert_eq!(catalog_show(&p.cli, &codex)["data"]["evidence"], "stale");
-    let Step::Done(refused) = p.step(&json!({"servers":["agent-tools"],"dry_run":true})) else {
-        panic!("mismatched evidence must refuse before confirmation");
+    let plan = p.plan(&["claude", "codex"]);
+    assert!(!plan.changes());
+}
+
+/// An imported capture for a templated launch is that agent's evidence alone:
+/// importing for one agent never replaces the other agent's record.
+#[test]
+fn agent_stdio_catalog_import_keeps_each_agents_evidence() {
+    use crate::integrations::{agent_config::catalog::record, agent_setup::Scope};
+    let p = Project::new();
+    write_agent_catalog_fixture(&p);
+    let import = |agent: &str, tool: &str| {
+        let capture = p.root().path.join(format!("{agent}-tools.json"));
+        fs::write(
+            &capture,
+            json!([{"tools":[{"name":tool,"inputSchema":{"type":"object"}}]}]).to_string(),
+        )
+        .unwrap();
+        let report = record(&p.cli, Scope::Project, "agent-tools", Some(agent), &capture).unwrap();
+        assert_eq!(report["agent"], agent, "{report}");
     };
-    assert!(
-        refused
-            .to_string()
-            .contains("probe agent-tools --agent codex"),
-        "{refused}"
-    );
+    let show = |agent| catalog_show(&p.cli, &json!({"server":"agent-tools","agent":agent}));
+
+    import("claude", "claude_import");
+    assert_eq!(show("claude")["data"]["items"], json!(["claude_import"]));
+    assert_eq!(show("codex")["data"]["evidence"], "missing");
+    import("codex", "codex_import");
+    let codex = show("codex");
+    assert_eq!(codex["data"]["items"], json!(["codex_import"]));
+    import("claude", "claude_again");
+    assert_eq!(show("claude")["data"]["items"], json!(["claude_again"]));
+    assert_eq!(show("codex"), codex);
 }
 
 #[test]

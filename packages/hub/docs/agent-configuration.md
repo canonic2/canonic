@@ -280,10 +280,15 @@ decision. Use `permissions.use_default_tools: [TOOL]` to use the connection's
 default for that tool instead. The local layer accepts `ask` and `deny` as
 defaults.
 
-Record a server's tool catalog with `hub mcp catalog probe acme-search` in a
-terminal, then confirm. On an MCP host that supports confirmation, call
-`mcp_catalog_probe` with `server: "acme-search"`. Then run `hub setup` again
-to publish the allowances.
+Setup publishes the decisions in the server's file as written once you
+confirm the review. It does not need a record of the server's tools.
+
+Recording a tool catalog is optional. For HTTP connections Hub forwards, a
+recorded catalog lets Hub pause approvals when the server's tools change (see
+below), and `hub mcp catalog show` lists the recorded names. Record one with
+`hub mcp catalog probe acme-search` in a terminal, then confirm. On an MCP host
+that supports confirmation, call `mcp_catalog_probe` with
+`server: "acme-search"`. Then run `hub setup` again so forwarded routes use it.
 
 - For a stdio server, the review shows the command line, the folder it starts
   in and the names of its environment variables, never their values. A
@@ -300,8 +305,8 @@ to publish the allowances.
   `hub mcp catalog probe acme-search --agent claude` or pass `agent: "claude"`
   to `mcp_catalog_probe`. Choose a supported agent within the server's
   configured targets. The review identifies that agent and shows the expanded
-  arguments for shared launches. Each agent has its own evidence, so run
-  discovery for each agent you want to review in setup.
+  arguments for shared launches. Hub keeps a separate catalog for each agent,
+  so run discovery for each agent whose tools you want to record.
   Claude Code and Copilot CLI share a project MCP file. Give them distinct
   target aliases when publishing different launches from the same template.
 - For an anonymous Streamable HTTP server, Hub supports HTTPS and literal
@@ -309,23 +314,14 @@ to publish the allowances.
 - For a project workspace route without custom headers, Hub uses the configured
   route and MCP path for the selected checkout, or its configured root-checkout
   fallback. The confirmation shows the checkout, route, MCP path and applicable
-  fallback URL. Make the endpoint ready before probing. The probe records private
-  evidence for permission review. A route with `catalog: true` also writes the
-  shared catalog under `.hub/mcp/`.
+  fallback URL. Make the endpoint ready before probing. The probe records the
+  catalog privately. A route with `catalog: true` also writes the shared
+  catalog under `.hub/mcp/`.
 
 Discovery follows every tool page and records the catalog after receiving the
-whole list. Setup defers new allowances to Ask for agents whose launch has
-no recorded catalog. It names each such server in a notice such as
-`acme-search: Allow not published; claude, codex still ask before each of its tools …`.
-Use `hub setup --dry-run --details --json` to inspect `deferred_allowances`
-and the catalog recovery command for each entry. Compact JSON shows counts
-and notices. Each project recovery command selects the reviewed project and
-agent configuration marker. For an agent-specific launch, the command also
-selects the agent. A previously reviewed launch with missing or stale
-evidence needs a fresh capture.
+whole list.
 
-For other connections, import a complete `tools/list` capture before reviewing
-permission changes:
+For other connections, import a complete `tools/list` capture:
 
 ```bash
 hub mcp catalog import acme-search --from tools-list.json
@@ -341,18 +337,10 @@ The file is a JSON array of response pages. Each page has `tools`, an optional
 
 The import reports the server, scope and number of recorded tools. Hub records
 names and fingerprints privately. For a stdio launch that passes `{agent}`,
-import with `--agent` set to the agent used to obtain the capture. Hub retains
-older unscoped catalog files. Those files lack the identity of the agent that
-produced the capture. On upgrade, setup refuses to publish when a previously
-reviewed allowance lacks its agent-specific capture. Existing native settings stay in
-effect until publication succeeds. Run the agent-specific probe commands in the
-error, or import a fresh capture for each named agent, then run setup again.
-New third-party allowances use Ask until evidence is available. Hub's standard
-launch uses its bundled catalog.
-Changes to a reviewed tool's advertised metadata require another
-review. Setup uses the local record and never contacts the server. Granting or
-relaxing access needs terminal or MCP confirmation. Use `--yes` for routine setup
-that leaves access unchanged.
+import with `--agent` set to the agent used to obtain the capture. For Hub's
+own standard launch, `mcp catalog show` reads the catalog built into Hub.
+Setup never contacts the server. Granting or relaxing access needs terminal or
+MCP confirmation. Use `--yes` for routine setup that leaves access unchanged.
 
 Setup lists named Allow settings for confirmation and reports them as configured
 after it verifies publication to the agent's settings. Reload the agent to pick
@@ -365,12 +353,28 @@ For a launch that passes `{agent}`, supply `--agent` or the MCP `agent` argument
 to inspect that agent's record.
 
 For HTTP connections Hub forwards, including Hub-owned OAuth and workspace
-HTTP routes, a tool list that differs from the accepted approvals or a server
-tool-list change notification pauses that route's approvals. Hub rejects
-affected tool calls before they reach the server. Record a fresh complete
-catalog, review `hub setup --server acme-search`, then reconnect the server in
-your agent. Direct connections use the agent's native approvals and have no
-live catalog check in Hub.
+HTTP routes, setup guards the approved tools with the recorded catalog. A tool
+list that differs from it or a server tool-list change notification pauses
+that route's approvals, and Hub rejects affected tool calls before they reach
+the server. A tool you allow by name that is missing from the recorded catalog
+is not guarded. Under `default: allow` the guard covers every tool except your
+exceptions, so a tool that appears later pauses the route. Without a usable
+catalog (none recorded, one recorded for a different connection, or a catalog
+file Hub cannot read safely, such as a link or an oversized file), setup
+publishes the route without this guard and, for an unusable catalog, says the
+approvals are not guarded against catalog drift. When a route that had the
+guard loses it, including when a fresh catalog lists none of the tools you
+allow, setup asks for confirmation before publishing it unguarded. Without
+`default: allow`, setup also asks when a fresh catalog drops only some of the
+tools you allow by name; those tools stay allowed but are no longer guarded.
+Under `default: allow` the guard still covers such a tool, so setup does not
+ask. While
+approvals are paused, setup still publishes configuration changes and says the
+approvals stay paused; a changed tool selection gets a new route that starts
+paused, so agents using the earlier settings can no longer call through it. Record a
+fresh complete catalog, run `hub setup --server acme-search`, then reconnect
+the server in your agent. Direct connections use the agent's native approvals
+and have no live catalog check in Hub.
 
 Publish one configured integration with `hub setup --server acme-search`, or
 pass `servers: ["acme-search"]` to `setup`. Repeat `--server` for several
@@ -489,8 +493,8 @@ for targets that depend on a checkout-specific shell environment.
 
 The agent’s MCP session survives target restarts. If the live tool definitions
 change, Hub updates discovery and signals the agent to refresh its list.
-Changed tools and affected approvals need a fresh `hub mcp catalog probe`
-and reviewed setup. Reload the entry after that review. If the headers helper
+Paused approvals for changed tools resume after a fresh
+`hub mcp catalog probe` and setup. Reload the entry after setup. If the headers helper
 reports that the running passthrough predates catalog support, run
 `hub mcp auth manager drain` and reconnect the agent after the manager stops.
 If Hub reports that the gateway worker lacks generation checks, run
