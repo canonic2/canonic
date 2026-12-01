@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) const CLAUDE_PROJECT_SETTINGS: &str = ".claude/settings.local.json";
 pub(super) const CLAUDE_CONNECTION_APPROVALS: &str = "enabledMcpjsonServers";
 
 /// One physical entry: a server key in one native document, or one item of
@@ -322,7 +323,7 @@ fn entries(
 /// local settings in a project, else the user settings in its config folder.
 pub(crate) fn claude_settings(root: &Root, agent_homes: &BTreeMap<String, PathBuf>) -> String {
     match root.scope {
-        Scope::Project => ".claude/settings.local.json".into(),
+        Scope::Project => CLAUDE_PROJECT_SETTINGS.into(),
         Scope::User => {
             let path = agent_homes.get("claude").map_or_else(
                 || root.path.join(".claude/settings.json"),

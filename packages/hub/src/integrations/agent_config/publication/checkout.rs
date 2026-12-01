@@ -272,7 +272,7 @@ fn project_approves_hook_inheritance(
     };
     let (_, project_receipts) = state::receipts(&project)?;
     Ok(project_receipts.approves_workspaces()?
-        && project_receipts.matches_checkout(checkout_receipts)
+        && project_receipts.matches_checkout_for_codex_hooks(checkout_receipts)
         && unresolved(&project).is_ok()
         && !paused_grant(&project, &project_receipts))
 }

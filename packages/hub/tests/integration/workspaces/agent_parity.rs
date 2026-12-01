@@ -83,9 +83,13 @@ impl Project {
     }
 
     fn setup(&self) {
+        self.setup_at(&self.manager.project);
+    }
+
+    fn setup_at(&self, checkout: &Path) {
         let output = self
             .command(env!("CARGO_BIN_EXE_hub"))
-            .current_dir(&self.manager.project)
+            .current_dir(checkout)
             .args([
                 "--json", "setup", "--agent", "claude", "--agent", "codex", "--yes",
             ])

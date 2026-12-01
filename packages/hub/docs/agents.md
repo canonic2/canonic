@@ -93,7 +93,8 @@ For managed Git and Gate checkouts where Hub publishes Codex hooks, the macOS
 MCP launcher checks the hook inventory before starting a terminal. A hook
 reviewed and enabled in the main checkout can run in the new checkout when
 Hub's project setup approved the same configuration and Codex reports the
-same hook hash. That approval lasts for the launch.
+same hook hash. Differences in who approved Claude Code server connections
+have no effect on Codex hook approval. The approval lasts for the launch.
 
 Hub checks the hooks with the terminal's workspace environment and write guard.
 If the recipe selects a different Codex profile, Hub uses that profile's own
