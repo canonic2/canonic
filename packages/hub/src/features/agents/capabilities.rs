@@ -144,13 +144,26 @@ pub(crate) fn terminal_invocation<'a>(
     })
 }
 
-/// A quoted terminal command that runs `kind` in the workspace's checkout,
+/// Arguments a terminal launch of `kind` in the workspace `checkout` of the
+/// project at `root` adds after the program.
+pub(crate) fn checkout_arguments(kind: &str, root: &Path, checkout: &Path) -> Vec<String> {
+    match kind {
+        "codex" => super::codex::trust::launch_arguments(
+            crate::workspaces::project::root_of(root),
+            checkout,
+        ),
+        _ => Vec::new(),
+    }
+}
+
+/// A quoted terminal command that runs `kind` in the workspace's `checkout`,
 /// resuming `agent`'s verified host thread where the adapter supports it.
 /// The command never contains a prompt.
 pub(crate) fn terminal_command(
     kind: &str,
     address: &str,
     root: &Path,
+    checkout: &Path,
     agent: Option<&Agent>,
     model: Option<&str>,
 ) -> Result<String> {
@@ -160,14 +173,21 @@ pub(crate) fn terminal_command(
         shell(address)
     );
     let mut command = match kind {
-        "codex" => match agent.filter(|a| a.verification == Verification::Verified) {
-            Some(record) => format!(
-                "{prefix} -- codex resume -C {} {}",
-                shell(&record.checkout.path.to_string_lossy()),
-                shell(&record.thread_id)
-            ),
-            None => format!("{prefix} -- codex"),
-        },
+        "codex" => {
+            let mut codex = format!("{prefix} -- codex");
+            for argument in checkout_arguments(kind, root, checkout) {
+                codex.push(' ');
+                codex.push_str(&shell(&argument));
+            }
+            if let Some(record) = agent.filter(|a| a.verification == Verification::Verified) {
+                codex = format!(
+                    "{codex} resume -C {} {}",
+                    shell(&record.checkout.path.to_string_lossy()),
+                    shell(&record.thread_id)
+                );
+            }
+            codex
+        }
         "claude" => format!("{prefix} -- claude"),
         _ => prefix,
     };

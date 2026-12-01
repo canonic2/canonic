@@ -664,7 +664,10 @@ impl Server {
                             })?
                             .checkout
                             .path;
-                        crate::features::agents::require_published(root, checkout, kind)
+                        crate::features::agents::require_published(root, checkout, kind)?;
+                        Ok(crate::features::agents::capabilities::checkout_arguments(
+                            kind, root, checkout,
+                        ))
                     },
                     || context.check().is_err(),
                 );

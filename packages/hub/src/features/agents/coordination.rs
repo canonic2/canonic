@@ -213,7 +213,15 @@ impl Engine {
                 "No running host was selected with --host; run the terminal command, or name the host.",
             );
         };
-        let command = capabilities::terminal_command(kind, address, root, None, None).ok();
+        let command = capabilities::terminal_command(
+            kind,
+            address,
+            root,
+            &workspace.checkout.path,
+            None,
+            None,
+        )
+        .ok();
         let mut backend = read::connect(kind, host).map_err(|e| with_fallback(e, command))?;
         if !read::can_start(&backend.info().capabilities, prompt) {
             return fallback(
@@ -257,8 +265,15 @@ impl Engine {
             return Err(operations::sequence_conflict(agent));
         }
         let root = self.content_snapshot(&workspace.id)?.root;
-        let command =
-            capabilities::terminal_command(&agent.kind, address, &root, Some(agent), None).ok();
+        let command = capabilities::terminal_command(
+            &agent.kind,
+            address,
+            &root,
+            &agent.checkout.path,
+            Some(agent),
+            None,
+        )
+        .ok();
         // Starting or reaching a turn is chosen after inspection, so a message
         // needs one of them before anything is recorded.
         let reaches = |caps: &agents::model::Capabilities| {
@@ -365,7 +380,7 @@ impl Engine {
             "archived": false,
             "host_thread": "The host thread remains; close it in the host.",
             "agent": record,
-            "terminal_command": capabilities::terminal_command(&record.kind, address, &content.root, Some(&record), None).ok(),
+            "terminal_command": capabilities::terminal_command(&record.kind, address, &content.root, &record.checkout.path, Some(&record), None).ok(),
             "cache_error": cache_error,
         }))
     }
@@ -664,8 +679,15 @@ impl Engine {
             let address = lock(&self.store)?.state.address(&content.workspace);
             (
                 agent.clone(),
-                capabilities::terminal_command(kind, &address, &content.root, agent.as_ref(), None)
-                    .ok(),
+                capabilities::terminal_command(
+                    kind,
+                    &address,
+                    &content.root,
+                    &content.workspace.checkout.path,
+                    agent.as_ref(),
+                    None,
+                )
+                .ok(),
                 agents::outbox::retire(
                     content
                         .reference

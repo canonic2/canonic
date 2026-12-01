@@ -72,19 +72,20 @@ fn capability_matrix_never_claims_unaccepted_host_effects() {
 
 #[test]
 fn terminal_commands_never_contain_prompts_and_refuse_generic_models() {
+    use super::capabilities::terminal_command;
     let root = std::path::Path::new("/tmp/acme/.hub/local/state");
+    let checkout = std::path::Path::new("/tmp/acme-api");
     let command =
-        super::capabilities::terminal_command("claude", "acme#api", root, None, Some("opus"))
-            .unwrap();
+        terminal_command("claude", "acme#api", root, checkout, None, Some("opus")).unwrap();
     assert!(command.ends_with("-- claude --model 'opus'"), "{command}");
     assert_eq!(
-        super::capabilities::terminal_command("gemini", "acme#api", root, None, Some("x"))
+        terminal_command("gemini", "acme#api", root, checkout, None, Some("x"))
             .unwrap_err()
             .code,
         "agent_capability"
     );
     assert!(
-        super::capabilities::terminal_command("gemini", "acme#api", root, None, None)
+        terminal_command("gemini", "acme#api", root, checkout, None, None)
             .unwrap()
             .ends_with("-w 'acme#api'")
     );
@@ -96,6 +97,110 @@ fn terminal_commands_never_contain_prompts_and_refuse_generic_models() {
             "invocation"
         );
     }
+}
+
+/// The one project path the `-c projects={...}` override in `arguments`
+/// trusts, read back as Codex parses it.
+fn trusted_by(arguments: &[String]) -> String {
+    let [flag, value] = arguments else {
+        panic!("expected one override: {arguments:?}");
+    };
+    assert_eq!(flag, "-c");
+    let parsed: toml_edit::DocumentMut = value.parse().unwrap();
+    let projects = parsed["projects"].as_inline_table().unwrap();
+    let [(path, entry)] = projects.iter().collect::<Vec<_>>()[..] else {
+        panic!("expected one project: {value}");
+    };
+    assert_eq!(
+        entry.as_inline_table().unwrap()["trust_level"].as_str(),
+        Some("trusted")
+    );
+    path.to_owned()
+}
+
+#[test]
+fn codex_launches_trust_a_workspace_checkout_only_when_the_project_is_trusted() {
+    use super::codex::trust::arguments;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("acme");
+    let checkout = folder.path().join(r#"acme "api" 'b'"#);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&checkout).unwrap();
+    let home = folder.path().join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config = home.join("config.toml");
+    let write = |text: &str| std::fs::write(&config, text).unwrap();
+    let project = |path: &std::path::Path, level: &str| {
+        let mut table = toml_edit::Table::new();
+        table["trust_level"] = toml_edit::value(level);
+        let mut projects = toml_edit::Table::new();
+        projects.insert(&path.to_string_lossy(), toml_edit::Item::Table(table));
+        let mut doc = toml_edit::DocumentMut::new();
+        doc["model"] = toml_edit::value("example-model");
+        doc["projects"] = toml_edit::Item::Table(projects);
+        doc.to_string()
+    };
+    let resolved = checkout.canonicalize().unwrap();
+
+    // Codex records the resolved folder; Hub may name the project through a link.
+    let trusted = project(&root.canonicalize().unwrap(), "trusted");
+    write(&trusted);
+    let added = arguments(&home, &root, &checkout);
+    assert_eq!(trusted_by(&added), resolved.to_string_lossy());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), trusted);
+    // The literal path form also matches.
+    write(&project(&root, "trusted"));
+    assert_eq!(
+        trusted_by(&arguments(&home, &root, &checkout)),
+        resolved.to_string_lossy()
+    );
+
+    // Untrusted, absent, missing, malformed or relative configuration adds nothing.
+    for text in [
+        project(&root, "untrusted"),
+        project(&folder.path().join("other"), "trusted"),
+        "projects = 1\n".into(),
+        "[projects\n".into(),
+    ] {
+        write(&text);
+        assert_eq!(
+            arguments(&home, &root, &checkout),
+            Vec::<String>::new(),
+            "{text}"
+        );
+    }
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(arguments(&home, &root, &checkout), Vec::<String>::new());
+    assert_eq!(
+        arguments(std::path::Path::new("codex-home"), &root, &checkout),
+        Vec::<String>::new()
+    );
+
+    // A checkout the user already decided on keeps that decision.
+    let mut both: toml_edit::DocumentMut = project(&root, "trusted").parse().unwrap();
+    let mut untrusted = toml_edit::Table::new();
+    untrusted["trust_level"] = toml_edit::value("untrusted");
+    both["projects"].as_table_mut().unwrap().insert(
+        &resolved.to_string_lossy(),
+        toml_edit::Item::Table(untrusted),
+    );
+    write(&both.to_string());
+    assert_eq!(arguments(&home, &root, &checkout), Vec::<String>::new());
+}
+
+#[test]
+fn codex_home_follows_codex_home_overrides() {
+    use crate::integrations::agent_setup::codex_home;
+    let home = std::path::Path::new("/home/acme");
+    assert_eq!(
+        codex_home(&std::collections::BTreeMap::new(), home),
+        home.join(".codex")
+    );
+    let overridden = [("codex".to_owned(), "/srv/acme-codex".into())].into();
+    assert_eq!(
+        codex_home(&overridden, home),
+        std::path::Path::new("/srv/acme-codex")
+    );
 }
 
 #[cfg(unix)]

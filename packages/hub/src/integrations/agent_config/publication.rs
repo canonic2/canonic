@@ -57,9 +57,10 @@ impl Environment {
         .map_err(Error::Other)?
         .settings();
         let mut agent_homes = crate::integrations::agent_setup::agent_homes();
-        agent_homes
-            .entry("codex".into())
-            .or_insert_with(|| home.join(".codex"));
+        agent_homes.insert(
+            "codex".into(),
+            crate::integrations::agent_setup::codex_home(&agent_homes, &home),
+        );
         agent_homes.insert(
             "claude".into(),
             std::env::var_os("CLAUDE_CONFIG_DIR")
