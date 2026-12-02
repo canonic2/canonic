@@ -100,19 +100,18 @@ pub(crate) trait Resources {
 pub(in crate::policy) struct Unavailable;
 impl Resources for Unavailable {}
 
-type ContainerRuleAuthorization<'a> = &'a dyn Fn(&str, &str) -> bool;
-
 /// Evidence about container reads. Only reviewed stock reader rules may use
 /// the modeled read; other rules retain an unavailable filesystem scope.
 pub(crate) struct ContainerRead<'a> {
     pub(crate) target: Option<DockerExecTarget<'a>>,
-    pub(crate) authorizes_rule: Option<ContainerRuleAuthorization<'a>>,
+    /// The reviewed Baseline behavior a reader rule needs to use the read.
+    pub(crate) authorizes_rule: Option<crate::policy::baseline::Behaviors>,
 }
 
 impl ContainerRead<'_> {
-    pub(crate) fn authorizes(&self, source: &str, rule: &str) -> bool {
+    pub(crate) fn authorizes(&self, reviewed: crate::policy::baseline::Behaviors) -> bool {
         self.authorizes_rule
-            .is_some_and(|authorizes| authorizes(source, rule))
+            .is_some_and(|required| reviewed.contains(required))
     }
 }
 

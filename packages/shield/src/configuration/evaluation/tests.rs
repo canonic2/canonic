@@ -205,6 +205,86 @@ fn typed_previews_match_shell_for_declared_directory_options() {
     }
 }
 
+/// Shield yields the Baseline catch-all to directory options by what the rule
+/// is: a later release keeps it, whatever registry the project names, and a
+/// lookalike in another pack does not.
+#[test]
+fn reviewed_baseline_catch_all_yields_to_directory_options_in_later_releases() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let project = root.path().canonicalize().unwrap().join("acme");
+    std::fs::create_dir_all(project.join("packages")).unwrap();
+    let project = project.to_str().unwrap();
+    let catch_all = json!({"id":"unclassified-argv","conditions":{"domain":"argv",
+        "executable":{"not":{"one_of":["rm","/bin/rm"]}},"arguments":{"kind":"any"}},
+        "decision":"deny","fallback":true,
+        "reason":"No installed baseline rule established the effects of this command form."});
+    // An unrelated rule a later release adds, such as 0.21.5's `navigate-cd`.
+    let added = json!({"id":"navigate-cd","decision":"allow","reason":"Acme folder change",
+        "conditions":{"domain":"argv","executable":"cd","arguments":{"kind":"any"}}});
+    let git = policy::rules::document_with(
+        &[
+            json!({"id":"status","decision":"allow","conditions":{"domain":"argv",
+            "executable":"git","arguments":{"kind":"exact","values":["status"]},
+            "cwd":{"within":{"root":"project"}}}}),
+        ],
+        &[json!({"executable":"git","option":"-C","repeat":"chain","paths":"follow"})],
+    )
+    .unwrap()
+    .to_string();
+    let decide = |id: &str, registry: Option<&str>, version: &str, catch_all: &Value| {
+        let pack =
+            policy::baseline::tests::source(id, version, &[catch_all.clone(), added.clone()]);
+        let mut selection =
+            json!({"id":id,"version":version,"profile":"recommended","path":"baseline.yml"});
+        if let Some(registry) = registry {
+            selection["registry_identity"] = json!(registry);
+        }
+        let config = json!({"schema_version":1,"packs":[selection],"rules":"rules.yml"});
+        let snapshot = Candidate::from_yaml(&config.to_string())
+            .unwrap()
+            .capture(&[pack], Some(&git))
+            .unwrap();
+        let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+        let written = Request {
+            executable: "git".into(),
+            arguments: vec!["-C".into(), "packages".into(), "status".into()],
+            cwd: project.into(),
+            project: project.into(),
+        };
+        let result = evaluator.evaluate(&written).unwrap();
+        (result.decision, result.directory_request().is_some())
+    };
+    // A Baseline release Shield has never seen, under any selection identity,
+    // as the artifact digests applied whatever the selection was called.
+    for registry in [Some("main"), Some("example"), None] {
+        assert_eq!(
+            decide("canonic/baseline", registry, "0.21.5", &catch_all),
+            (Decision::Allow, true),
+            "{registry:?}"
+        );
+    }
+    for (id, registry, version) in [
+        // A lookalike `unclassified-argv` in a pack that is not Baseline.
+        ("acme/tools", Some("main"), "0.21.5"),
+        ("acme/tools", None, "0.21.5"),
+        // Before the catch-all was reviewed, it refuses the written form.
+        ("canonic/baseline", Some("main"), "0.21.2"),
+    ] {
+        assert_eq!(
+            decide(id, registry, version, &catch_all),
+            (Decision::Deny, false),
+            "{id} from {registry:?} at {version}"
+        );
+    }
+    let mut targeted = catch_all.clone();
+    targeted["conditions"]["executable"] = json!({"one_of":["git"]});
+    assert_eq!(
+        decide("canonic/baseline", Some("main"), "0.21.5", &targeted),
+        (Decision::Deny, false),
+        "a targeted refusal named like the catch-all"
+    );
+}
+
 fn approved_root_evaluator(dir: &assert_fs::TempDir) -> Evaluator {
     for name in ["project", "reference", "scratch", "outside"] {
         std::fs::create_dir(dir.path().join(name)).unwrap();
@@ -1049,6 +1129,10 @@ fn written_decisions(
 
 #[test]
 #[ignore = "requires the registry's public directory in SHIELD_BASELINE_TEST_REGISTRY"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over every published release checks Git directory options and find -exec"
+)]
 fn published_baselines_keep_git_directory_options_and_checked_find_exec() {
     use policy::resolution::normalized::{Context, Input};
     let public = std::path::PathBuf::from(
@@ -1137,15 +1221,40 @@ fn published_baselines_keep_git_directory_options_and_checked_find_exec() {
             find.to_string().contains("checked-find-exec"),
             "{version}: {find}"
         );
-        // A changed artifact keeps the catch-all refusal for the written form.
-        packs[0].push('\n');
-        let modified = candidate.capture(&packs, None).unwrap();
-        let modified = Evaluator::new(vec![(Scope::Project, modified)]).unwrap();
+        // Shield recognizes the reviewed rules, not the release bytes: an
+        // added unrelated rule keeps the yield, a changed catch-all loses it.
         let request = git_request(project_text, &["-C", "packages", "status"]);
+        let expected = evaluator.evaluate(&request).unwrap().decision;
+        let mut document: Value = serde_json::from_str(&packs[0]).unwrap();
+        document["rules"].as_array_mut().unwrap().push(json!({
+            "id":"acme-added","decision":"allow","reason":"Acme addition",
+            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}));
+        packs[0] = document.to_string();
+        let added = Evaluator::new(vec![(
+            Scope::Project,
+            candidate.capture(&packs, None).unwrap(),
+        )])
+        .unwrap();
         assert_eq!(
-            modified.evaluate(&request).unwrap().decision,
-            Decision::Deny,
-            "{version}: modified Baseline"
+            added.evaluate(&request).unwrap().decision,
+            expected,
+            "{version}: Baseline with an added rule"
         );
+        let catch_all = document["rules"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|rule| rule["id"] == "unclassified-argv");
+        if let Some(catch_all) = catch_all {
+            catch_all["conditions"]["cwd"] = json!({"within":{"root":"project"}});
+            packs[0] = document.to_string();
+            let changed = candidate.capture(&packs, None).unwrap();
+            let changed = Evaluator::new(vec![(Scope::Project, changed)]).unwrap();
+            assert_eq!(
+                changed.evaluate(&request).unwrap().decision,
+                Decision::Deny,
+                "{version}: changed catch-all"
+            );
+        }
     }
 }

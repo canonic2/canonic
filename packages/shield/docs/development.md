@@ -53,14 +53,18 @@ SHIELD_FIND_TEST_REGISTRY=/path/to/shield-registry cargo nextest run --locked --
 ```
 
 Shield yields Baseline's unclassified-command refusal to directory options,
-`cd`, checked reads and `find -exec` only for Baseline artifacts it lists by
-digest in `src/configuration/composition.rs`. This fixture runs every
-published Baseline from 0.21.3 on with the Git pack, and fails for a published
-release Shield does not list yet. Run it before releasing Shield and after a
-Baseline release.
+`cd`, checked reads and `find -exec` only for Baseline rules it has reviewed.
+`src/policy/baseline.rs` recognizes them by content in a pack that declares
+itself `canonic/baseline`, from the release that introduced each behavior on,
+so a Baseline release that keeps those rules needs no Shield change. The first fixture runs every published Baseline from 0.21.3 on with
+the Git pack. The second checks that each published release keeps exactly
+the behaviors Shield reviewed for it, and fails when a release changes a rule
+Shield relies on. Run both before releasing Shield and after a Baseline
+release.
 
 ```sh
 SHIELD_BASELINE_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_baselines_keep_git_directory_options_and_checked_find_exec
+SHIELD_BASELINE_TEST_REGISTRY=/path/to/shield-registry/public cargo nextest run --locked --lib --run-ignored only published_baselines_keep_exactly_their_reviewed_behaviors
 ```
 
 To check the in-place upgrade of a pre-continuity checkpoint written by a

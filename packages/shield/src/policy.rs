@@ -8,6 +8,7 @@
 //!   and resolver evidence feeding the Allow/Ask/Deny decision.
 //! - `dependencies`: pack dependencies and profiles as ordered levels.
 
+pub(crate) mod baseline;
 pub(crate) mod dependencies;
 pub(crate) mod docker;
 #[cfg(test)]
@@ -346,6 +347,7 @@ pub struct Pack {
     patterns: std::sync::Arc<patterns::Store>,
     resolution: Vec<resolution::Entry>,
     origins: BTreeMap<String, provenance::Original>,
+    baseline: baseline::Recognized,
 }
 
 /// Validated custom rules for a local preview; declared ownership is not authenticated.
@@ -405,6 +407,8 @@ pub struct Match {
     rule_ref: Option<diagnostics::RuleReference>,
     operation_family: Option<rules::OperationFamily>,
     private_input: bool,
+    /// What Shield reviewed this Baseline rule for; empty for other rules.
+    baseline: baseline::Behaviors,
 }
 
 impl Match {
@@ -415,6 +419,11 @@ impl Match {
                 .as_ref()
                 .is_some_and(provenance::Evidence::unchanged_default))
         .then_some(self.source.as_str())
+    }
+
+    /// An unchanged reviewed Baseline rule that Shield builds `behavior` on.
+    fn reviewed(&self, behavior: baseline::Behaviors) -> bool {
+        self.baseline.contains(behavior) && self.unchanged_pack_source().is_some()
     }
 }
 
@@ -585,39 +594,38 @@ impl Evaluation {
         runtime
     }
 
-    pub(crate) fn stock_fetch_review(&self, approved: impl Fn(&str) -> bool) -> bool {
+    pub(crate) fn stock_fetch_review(&self) -> bool {
         self.semantic_coverage.is_none()
             && !self.matches.is_empty()
             && self.fallback_only_ask()
             && self.matches.iter().all(|matched| {
                 matched.rule_id == "shared-review-curl"
                     && matched.decision == Decision::Ask
-                    && matched.unchanged_pack_source().is_some_and(&approved)
+                    && matched.reviewed(baseline::Behaviors::CONTAINER_FETCH)
             })
     }
 
     /// Review that trusted container execution can yield: fallback Asks, and
     /// the reviewed Baseline catch-all that refuses unclassified commands in
     /// place of the unmatched outcome. Explicit and overridden Denies remain.
-    pub(crate) fn trusted_exec_fallback(&self, approved: impl Fn(&str) -> bool) -> bool {
+    pub(crate) fn trusted_exec_fallback(&self) -> bool {
         self.fallback_only_ask()
             || self.decision == Decision::Deny
                 && self.matches.iter().all(|matched| {
                     matched.fallback
                         && !matched.precondition
                         && (matched.decision != Decision::Deny
-                            || matched.rule_id == "unclassified-argv"
-                                && matched.branch == "met"
-                                && matched.unchanged_pack_source().is_some_and(&approved))
+                            || matched.branch == "met"
+                                && matched.reviewed(baseline::Behaviors::UNMATCHED_DENY))
                 })
     }
 
-    pub(crate) fn stock_find_launch_review(&self, approved: impl Fn(&str) -> bool) -> bool {
+    pub(crate) fn stock_find_launch_review(&self) -> bool {
         self.decision == Decision::Ask
             && self.semantic_coverage.is_none()
             && self.matches.iter().any(|matched| matched.applied)
             && self.matches.iter().all(|matched| {
-                matched.unchanged_pack_source().is_some_and(&approved)
+                matched.reviewed(baseline::Behaviors::FIND_EXEC)
                     && match matched.rule_id.as_str() {
                         "review-find-actions" => matched.decision == Decision::Ask,
                         "read-find" => !matched.applied,
@@ -900,6 +908,7 @@ impl Pack {
             .collect();
         let mut digest = fingerprint(input.as_bytes());
         let origins = provenance::capture(&document, &binding.overrides);
+        let baseline = baseline::Recognized::of(&document, &origins);
         let mut entries = Vec::new();
         if resolution::dynamic(&document) || !binding.is_empty() {
             let _trace = crate::diagnostics::trace::span("pack.resolve");
@@ -952,6 +961,7 @@ impl Pack {
             patterns,
             resolution: entries,
             origins,
+            baseline,
         })
     }
 
@@ -977,6 +987,11 @@ impl Pack {
 
     pub(crate) fn bind_identity(&mut self, identity: &str) {
         self.document.id = identity.into();
+    }
+
+    /// Reviewed Baseline behaviors of this selection's unoverridden rule.
+    pub(crate) fn baseline(&self, rule: &str) -> baseline::Behaviors {
+        self.baseline.behaviors(rule)
     }
 
     pub(crate) fn executable_path_variables(&self) -> &[String] {
@@ -1748,12 +1763,12 @@ fn collect_pack_matches(
             }
             continue;
         }
+        let reviewed = pack.baseline(&rule.id);
         let read;
         let facts = if rule.id.starts_with("read-")
-            && !pack.origins.contains_key(&rule.id)
             && let Some(locations) = facts
                 .container_read
-                .filter(|read| read.authorizes(pack.id(), &rule.id))
+                .filter(|read| read.authorizes(reviewed))
         {
             read = rules::Facts {
                 locations: Some(locations),
@@ -1770,6 +1785,7 @@ fn collect_pack_matches(
                 matched.branch == "unmet",
                 matched.decision,
             ));
+            matched.baseline = reviewed;
             matches.push(matched);
         }
     }

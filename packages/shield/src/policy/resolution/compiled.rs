@@ -3,7 +3,9 @@ mod invocations;
 mod mcp;
 mod workspace;
 use crate::policy::{
-    CustomRules, Error, Pack, Profile, Request, model,
+    CustomRules, Error, Pack, Profile, Request,
+    baseline::Behaviors,
+    model,
     resolution::{index, normalized},
     rules::{
         Facts, Rule,
@@ -21,7 +23,7 @@ use std::{
 /// The plan format this engine writes and loads. Change it whenever compiled
 /// bytes would decide differently, such as how patterns are prepared, so
 /// plans written before the change are rebuilt instead of loaded.
-pub(crate) const FORMAT: &str = "SHPLAN19";
+pub(crate) const FORMAT: &str = "SHPLAN20";
 const MAGIC: &[u8] = FORMAT.as_bytes();
 const HEADER: usize = 16;
 const ENTRY: usize = 16;
@@ -93,6 +95,7 @@ struct PackMetadata {
     semantic: bool,
     profile: Profile,
     origins: BTreeMap<String, crate::policy::resolution::provenance::Original>,
+    baseline: crate::policy::baseline::Recognized,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -249,6 +252,7 @@ impl Plan {
                 semantic: pack.semantic,
                 profile,
                 origins: pack.origins,
+                baseline: pack.baseline,
             });
         }
         if let Some(custom) = custom {
@@ -482,13 +486,10 @@ impl Plan {
     pub(crate) fn find_batch_invariant(
         &self,
         executable: &str,
-        baseline_digests: &[&str],
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.argv_batch_invariant(executable, checkpoint, |rule, owner| {
-            if let Some((_, profile)) =
-                owner.filter(|(digest, _)| baseline_digests.contains(digest))
-            {
+        self.argv_batch_invariant(executable, checkpoint, |rule, reviewed, profile| {
+            if reviewed.contains(Behaviors::FIND_EXEC) {
                 match rule.id.as_str() {
                     // Every possible invocation includes explicit file operands:
                     // the child is wc -l with only non-option paths, and the
@@ -518,10 +519,9 @@ impl Plan {
         &self,
         executable: &str,
         first_glob: usize,
-        baseline_digests: &[&str],
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.argv_batch_invariant(executable, checkpoint, |rule, owner| {
+        self.argv_batch_invariant(executable, checkpoint, |rule, reviewed, _| {
             // Glob expansion already requires portable reader argv, and every
             // expanded path starts with its directory, never `-`, so the
             // indirect-effect guards cannot match one. The supplemental
@@ -531,7 +531,7 @@ impl Plan {
             // value options takes a number or keyword that the reader
             // rejects before opening any file. A rule whose value option
             // takes a path must not join this list.
-            if owner.is_some_and(|(digest, _)| baseline_digests.contains(&digest))
+            if reviewed.contains(Behaviors::CONTAINER_READ)
                 && matches!(
                     rule.id.as_str(),
                     "read-cat-checked-operands"
@@ -577,7 +577,7 @@ impl Plan {
         &self,
         executable: &str,
         checkpoint: &dyn Fn() -> Result<(), Error>,
-        invariant: impl Fn(&Rule, Option<(&str, Profile)>) -> bool,
+        invariant: impl Fn(&Rule, Behaviors, Profile) -> bool,
     ) -> Result<bool, Error> {
         use crate::policy::rules::directories::Executable;
         if self.semantic()
@@ -634,12 +634,15 @@ impl Plan {
                 if !self.could_match_executable(conditions, executable)? {
                     continue;
                 }
-                let owner = self
+                // Custom rules own the index after the packs.
+                let (reviewed, profile) = self
                     .metadata
                     .packs
                     .get(entry.owner)
-                    .map(|pack| (pack.digest.as_str(), pack.profile));
-                if !invariant(&rule, owner) {
+                    .map_or((Behaviors::default(), Profile::Recommended), |pack| {
+                        (pack.baseline.behaviors(&rule.id), pack.profile)
+                    });
+                if !invariant(&rule, reviewed, profile) {
                     return Ok(false);
                 }
             }
@@ -728,6 +731,7 @@ impl Plan {
                         patterns: Arc::default(),
                         resolution: Vec::new(),
                         origins: p.origins.clone(),
+                        baseline: p.baseline.clone(),
                     },
                     p.profile,
                 )
