@@ -112,6 +112,12 @@ not request approval for the read. Use Shield's `status` or `doctor` for
 integration information. If inspection of the file is essential, have the
 operator inspect it directly.
 
+### `project-read-denied`
+
+The request can read content covered by the project's
+[read exclusions](project-review.md#additional-access-paths). Use a request
+whose scope leaves that content out.
+
 ### `policy-file-unknown`
 
 Shield could not establish what the Git operation would change in the policy

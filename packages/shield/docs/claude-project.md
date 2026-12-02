@@ -273,10 +273,11 @@ The hook sees the initial URL, not later redirect destinations.
 
 ### Protected files and policy changes
 
-Claude can read and commit `.shield/config.yml`, `rules.yml`, and `shield.lock`,
-but cannot edit them or read `.shield/state/`. Reading agent settings or
-`.mcp.json` asks because they may hold credentials. `.shield/.gitignore` excludes
-private runtime state and cache files. To let the agent make one blocked change,
+Claude reads project files under active policy and the developer's
+[read exclusions](project-review.md#additional-access-paths), including
+agent settings and `.shield/state/`. Shared Shield policy files can be committed.
+Agents change them through reviewed proposals. `.shield/.gitignore` excludes
+runtime state and cache files. To let the agent make one blocked change,
 accept its [one-time request](project-review.md#allowing-one-blocked-request) in
 the conversation; change configurable protection with
 [`shield protection set`](project-review.md#protected-files).

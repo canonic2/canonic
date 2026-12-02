@@ -71,6 +71,7 @@ fn base64_option_paths_preserve_native_protection() {
                 cache: None,
                 allow: crate::review::path_access::PathAccess::default(),
                 working_files: None,
+                project_reads: None,
             },
             paths::Access::Write,
         );
@@ -142,6 +143,7 @@ fn grep_searches_and_auxiliary_reads_preserve_native_protection() {
                 cache: None,
                 allow: crate::review::path_access::PathAccess::default(),
                 working_files: None,
+                project_reads: None,
             },
             paths::Access::Write,
         );
@@ -150,6 +152,59 @@ fn grep_searches_and_auxiliary_reads_preserve_native_protection() {
             blocked,
             "{source}: {finding:?} {analysis}"
         );
+    }
+}
+
+#[test]
+fn shell_diff_checks_excluded_descendants_of_directory_operands() {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for directory in ["left", "right", "clear"] {
+        std::fs::create_dir(root.join(directory)).unwrap();
+        std::fs::write(root.join(directory).join("note"), "Acme").unwrap();
+    }
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"diff","decision":"allow","conditions":{"domain":"argv","executable":"diff","arguments":{"kind":"any"}}}),
+    ]).unwrap().to_string();
+    let snapshot = crate::configuration::Candidate::from_yaml(
+        "schema_version: 1\npacks: []\nrules: rules.yml\naccess_paths:\n  deny_read: [left/note]\n",
+    )
+    .unwrap()
+    .capture(&[], Some(&rules))
+    .unwrap();
+    let evaluator =
+        crate::configuration::Evaluator::new(vec![(crate::policy::Scope::Project, snapshot)])
+            .unwrap();
+    let excluded = [String::from("left/note")];
+    let reads = paths::ProjectReads::new(&root, &excluded);
+    for (source, protection) in [
+        ("diff right clear", paths::Protection::None),
+        ("diff right/note clear/note", paths::Protection::None),
+        ("diff left/note right/note", paths::Protection::DeniedRead),
+        ("diff left right", paths::Protection::DeniedRead),
+    ] {
+        let analysis = crate::shell::analyze(
+            source,
+            crate::shell::Dialect::Bash,
+            root.to_str().unwrap(),
+            root.to_str().unwrap(),
+            &evaluator,
+        )
+        .unwrap();
+        assert_eq!(analysis["decision"], "allow", "{source}: {analysis}");
+        let finding = paths::protection(
+            &analysis,
+            &root,
+            &root,
+            paths::Guard {
+                cache: None,
+                allow: crate::review::path_access::PathAccess::default(),
+                working_files: None,
+                project_reads: Some(&reads),
+            },
+            paths::Access::Write,
+        );
+        assert_eq!(finding.0, protection, "{source}: {finding:?}");
     }
 }
 
@@ -253,6 +308,7 @@ fn native_dialect_sequences_preserve_protected_access_and_opaque_refusals() {
                 cache: None,
                 allow: crate::review::path_access::PathAccess::default(),
                 working_files: None,
+                project_reads: None,
             },
             paths::Access::Write,
         );

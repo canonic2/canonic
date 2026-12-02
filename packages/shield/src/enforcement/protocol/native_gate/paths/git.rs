@@ -1,11 +1,5 @@
-//! Shared literal Git invocation parsing, named-path access, printed settings
-//! and protected writes. Content reach includes revision paths, patch output
-//! and searches, narrowed only by pathspecs Git is sure to use.
-//!
-//! Git output reaches tracked content, so review state and the cache, which
-//! `.shield/.gitignore` keeps out of Git, are not part of these footprints.
-//! Object IDs a command resolves itself, such as a tag naming a blob, are
-//! outside this literal model.
+//! Literal Git invocation parsing, named-path access, content reach and
+//! protected writes. Historical footprints include missing worktree paths.
 use super::{Access, Finding, Guard, Protection, absolute, classify, resolve_existing, strictest};
 mod restoration;
 mod writes;
@@ -16,23 +10,24 @@ pub(super) use writes::force_stage_paths;
 #[cfg(test)]
 use writes::policy_files;
 
-/// Subcommands that read the working tree and change only the repository.
-const RECORDS: &[&str] = &[
-    "add",
+/// Modeled index and repository writes whose named paths may be recorded.
+const RECORDS: &[&str] = &["add", "commit"];
+const READ_COMMANDS: &[&str] = &[
     "status",
     "diff",
     "log",
     "show",
     "blame",
-    "commit",
     "ls-files",
     "check-ignore",
     "grep",
     "shortlog",
+    "cat-file",
 ];
 /// Subcommands whose output can include file contents.
 const CONTENT: &[&str] = &[
     "show",
+    "blame",
     "log",
     "whatchanged",
     "reflog",
@@ -152,7 +147,10 @@ const VALUED: &[&str] = &[
     "--author",
     "--committer",
     "--grep",
+    "--file",
+    "--regexp",
     "--since",
+    "--since-as-filter",
     "--until",
     "--after",
     "--before",
@@ -184,6 +182,7 @@ const VALUED: &[&str] = &[
     "--prefix",
     "--add-file",
     "--ignore-matching-lines",
+    "--contents",
     "--inter-hunk-context",
     "--diff-algorithm",
     "--diff-merges",
@@ -395,9 +394,13 @@ pub(super) fn access(arguments: &[&str]) -> Access {
     if restoration::paths(&invocation).is_some() {
         return Access::Restore;
     }
+    if invocation.identity_lookup() {
+        return Access::Metadata;
+    }
     if invocation.execution_override
-        || invocation.elsewhere
-        || !RECORDS.contains(&invocation.subcommand)
+        || (invocation.elsewhere && invocation.explicit_layout().is_none())
+        || !(READ_COMMANDS.contains(&invocation.subcommand)
+            || (!invocation.elsewhere && RECORDS.contains(&invocation.subcommand)))
         || options(invocation.rest).any(|option| {
             let name = option_name(option);
             name.starts_with("--output") || (name.len() > 2 && "--output".starts_with(name))
@@ -409,10 +412,10 @@ pub(super) fn access(arguments: &[&str]) -> Access {
     match invocation.subcommand {
         "diff" if invocation.diff_inspection() => Access::Diff,
         "diff" if invocation.no_index() => Access::Read,
-        "ls-files" if !object_ids(rest) => Access::Metadata,
         "status" if !verbose(rest) => Access::Metadata,
-        "check-ignore" => Access::Metadata,
-        _ => Access::Index,
+        "check-ignore" | "ls-files" => Access::Metadata,
+        "add" | "commit" => Access::Index,
+        _ => Access::GitContent,
     }
 }
 
@@ -461,7 +464,7 @@ pub(super) fn inspected(
     let Some(invocation) = Invocation::parse(arguments) else {
         // An unmodeled global option hides where the subcommand starts.
         return super::Inspection::plain(strictest(
-            [Reach::everything(root, guard), writes::unknown(arguments)].into_iter(),
+            [Reach::opaque(root, guard), writes::unknown(arguments)].into_iter(),
         ));
     };
     let reach = invocation.reach(root, cwd, cwd_known, guard);
@@ -479,31 +482,57 @@ fn content(
     guard: Guard<'_>,
 ) -> Finding {
     let Some(invocation) = Invocation::parse(arguments) else {
-        return Reach::everything(root, guard);
+        return Reach::opaque(root, guard);
     };
     content_of(&invocation, &invocation.reach(root, cwd, cwd_known, guard))
 }
 
 fn content_of(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Finding {
+    // Auxiliary operands are content reads even for listings and filesystem
+    // comparisons, whose output checks can return early.
+    let auxiliary = strictest(
+        parsed_options(invocation.rest, invocation.subcommand)
+            .filter_map(|option| option.value)
+            .filter(|(option, _)| {
+                matches!(
+                    (invocation.subcommand, *option),
+                    ("grep", "-f" | "--file")
+                        | ("blame", "--contents")
+                        | ("ls-files", "-X" | "--exclude-from")
+                        | ("diff", "-O")
+                )
+            })
+            .map(|(_, value)| super::inspect_path(value, &reach.base, reach.guard, Access::Read)),
+    );
+    strictest([auxiliary, output_content(invocation, reach)].into_iter())
+}
+
+fn output_content(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Finding {
     if invocation.subcommand == "diff"
         && let Some(reads) = filesystem_diff_reads(invocation, reach)
     {
-        return strictest(std::iter::once(reads).chain(
-            (invocation.execution_override || invocation.diff_driver()).then(|| reach.repository()),
-        ));
+        return strictest(
+            std::iter::once(reads).chain(
+                (invocation.execution_override || invocation.diff_driver())
+                    .then(|| Reach::opaque(reach.root, reach.guard)),
+            ),
+        );
     }
     // Reviewing a diff is ordinary development, including when tracked agent
     // settings appear in it. Named state/cache paths and all output writes
     // retain their independent protections.
-    if invocation.diff_inspection() {
+    if invocation.diff_inspection() && !reach.guard.denies_reads() {
         return (Protection::None, None);
     }
-    if invocation.execution_override {
-        return reach.repository();
+    if invocation.execution_override || invocation.diff_driver() {
+        return Reach::opaque(reach.root, reach.guard);
+    }
+    if invocation.identity_lookup() {
+        return (Protection::None, None);
     }
     let rest = invocation.rest;
     if CONTENT.contains(&invocation.subcommand)
-        && options(rest).any(|option| consumes_next(option).is_none())
+        && parsed_options(rest, invocation.subcommand).any(|option| !option.known)
     {
         return reach.repository();
     }
@@ -515,65 +544,86 @@ fn content_of(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Finding {
         } else {
             (Protection::None, None)
         };
-    // A line-range log follows content Shield does not resolve.
-    if rest.iter().any(|word| word.starts_with("-L")) {
+    let patch_or_filter = patch(rest) || (reach.guard.denies_reads() && content_filter(rest));
+    // Line ranges read file contents. When output or filtering uses contents,
+    // rename following and expanded diffs can reach beyond a literal pathspec.
+    if options(rest).any(|option| option.starts_with("-L"))
+        || (patch_or_filter
+            && options(rest).any(|option| {
+                ["--full-diff", "--follow", "--find-copies-harder"].contains(&option)
+            }))
+    {
         return strictest([revisions, reach.repository()].into_iter());
     }
     let printed = match invocation.subcommand {
-        "show" => {
-            let revisions: Vec<&str> = before_separator(rest)
-                .filter(|word| !word.starts_with('-'))
-                .collect();
-            // A literal object ID can name a blob, whatever the options.
-            if revisions.iter().copied().any(object_id) {
-                reach.repository()
-            // Revision paths alone print their own blobs, not a commit patch.
-            } else if !revisions.is_empty()
-                && revisions.iter().all(|word| revision_path(word).is_some())
-            {
-                (Protection::None, None)
-            } else if patch(rest) || !summary(rest) {
-                reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Repository)
-            } else {
-                (Protection::None, None)
-            }
-        }
-        "diff" | "range-diff" | "difftool" if patch(rest) || !summary(rest) => {
-            reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Repository)
+        "show" => show_content(reach, rest, patch_or_filter),
+        "diff" | "range-diff" | "difftool" if patch_or_filter || !summary(rest) => {
+            reach.scoped(&reach.pathspecs(rest, false), Scope::Repository)
         }
         "log" | "whatchanged" | "reflog" | "diff-index" | "diff-files" | "diff-tree"
-            if patch(rest) =>
+            if patch_or_filter =>
         {
-            reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Repository)
+            reach.scoped(&reach.pathspecs(rest, false), Scope::Repository)
         }
         "stash" => match rest.split_first() {
             // stash.showPatch can turn a plain show into a patch.
-            Some((&"show", rest)) if patch(rest) || !summary(rest) => {
-                reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Repository)
+            Some((&"show", rest)) if patch_or_filter || !summary(rest) => {
+                reach.scoped(&reach.pathspecs(rest, false), Scope::Repository)
             }
-            Some((&"list", rest)) if patch(rest) => reach.repository(),
+            Some((&"list", _)) if patch_or_filter => reach.repository(),
             _ => (Protection::None, None),
         },
-        "status" if verbose(rest) => {
-            reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Repository)
+        "status" if verbose(rest) => reach.scoped(&reach.pathspecs(rest, false), Scope::Repository),
+        "ls-files"
+            if object_ids(rest)
+                && reach.guard.project_reads.is_none_or(|reads| {
+                    !reach
+                        .read_worktree()
+                        .unwrap_or(&reach.base)
+                        .starts_with(reads.root)
+                }) =>
+        {
+            reach.scoped(&reach.pathspecs(rest, false), Scope::Folder)
         }
-        "ls-files" if object_ids(rest) => {
-            reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Folder)
-        }
-        "grep" => reach.scoped(&pathspecs(rest, &reach.base, true), Scope::Folder),
+        "grep" => reach.scoped(&reach.pathspecs(rest, true), Scope::Folder),
+        "blame" => reach.scoped(&reach.pathspecs(rest, false), Scope::Repository),
         "cat-file" => cat_file(reach, rest),
         "archive" | "format-patch" | "fast-export" => {
-            reach.scoped(&pathspecs(rest, &reach.base, false), Scope::Repository)
+            reach.scoped(&reach.pathspecs(rest, false), Scope::Repository)
         }
         name if CONTENT.contains(&name)
             || RECORDS.contains(&name)
+            || READ_COMMANDS.contains(&name)
             || OTHER_BUILTINS.contains(&name) =>
         {
             (Protection::None, None)
         }
-        _ => reach.repository(),
+        _ => Reach::opaque(reach.root, reach.guard),
     };
     strictest([revisions, printed].into_iter())
+}
+
+fn show_content(reach: &Reach<'_>, rest: &[&str], patch_or_filter: bool) -> Finding {
+    let revisions: Vec<&str> = before_separator(rest)
+        .filter(|word| !word.starts_with('-'))
+        .collect();
+    // A literal object ID can name a blob, whatever the options.
+    if revisions.iter().copied().any(object_id)
+        || (reach.guard.denies_reads()
+            && revisions
+                .iter()
+                .any(|word| *word != "HEAD" && revision_path(word).is_none()))
+    {
+        return reach.repository();
+    }
+    // The caller checks revision paths separately. They print blobs or trees
+    // without reaching a commit patch.
+    if (!revisions.is_empty() && revisions.iter().all(|word| revision_path(word).is_some()))
+        || (!patch_or_filter && summary(rest))
+    {
+        return (Protection::None, None);
+    }
+    reach.scoped(&reach.pathspecs(rest, false), Scope::Repository)
 }
 
 fn filesystem_diff_reads(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Option<Finding> {
@@ -583,18 +633,30 @@ fn filesystem_diff_reads(invocation: &Invocation<'_>, reach: &Reach<'_>) -> Opti
         return None;
     }
     let reads = strictest(operands.iter().map(|word| {
-        // A raw directory comparison can descend into ignored state.
-        if resolved(word, &reach.base).is_dir() {
+        let path = resolved(word, &reach.base);
+        let directory = path.is_dir();
+        if directory
+            && reach
+                .guard
+                .project_reads
+                .is_none_or(|reads| !path.starts_with(reads.root))
+        {
             (Protection::Blocked, Some((*word).to_owned()))
         } else {
-            super::inspect_path(word, &reach.base, reach.guard, Access::Read)
+            strictest(
+                [
+                    super::denied_target(word, &reach.base, reach.guard, directory),
+                    super::inspect_path(word, &reach.base, reach.guard, Access::Read),
+                ]
+                .into_iter(),
+            )
         }
     }));
     // When both interpretations pass the read check, keep ordinary inspection
     // free of repository subprocesses.
     (explicit
         || (reads.0 != Protection::None
-            && reach.worktree().is_none_or(|root| {
+            && reach.read_worktree().is_none_or(|root| {
                 operands
                     .iter()
                     .any(|word| !resolved(word, &reach.base).starts_with(root))
@@ -647,9 +709,42 @@ struct Invocation<'a> {
     execution_override: bool,
     /// Only directory and output globals leave fixed Git inspection equivalent.
     ordinary: bool,
+    layout: Layout<'a>,
+}
+
+#[derive(Default)]
+struct Layout<'a> {
+    git_dir: Option<&'a str>,
+    work_tree: Option<&'a str>,
+    unverified: bool,
+}
+
+impl<'a> Layout<'a> {
+    /// Repeating either half of an explicit layout leaves its scope unverified.
+    fn record(&mut self, name: &str, value: &'a str) {
+        let slot = match name {
+            "--git-dir" => &mut self.git_dir,
+            "--work-tree" => &mut self.work_tree,
+            _ => return,
+        };
+        self.unverified |= slot.replace(value).is_some();
+    }
 }
 
 impl<'a> Invocation<'a> {
+    fn explicit_layout(&self) -> Option<(&'a str, &'a str)> {
+        let (git_dir, work_tree) = self.layout.git_dir.zip(self.layout.work_tree)?;
+        (!self.layout.unverified && !git_dir.is_empty() && !work_tree.is_empty())
+            .then_some((git_dir, work_tree))
+    }
+
+    fn identity_lookup(&self) -> bool {
+        !self.execution_override
+            && !self.layout.unverified
+            && self.subcommand == "var"
+            && matches!(self.rest, ["GIT_AUTHOR_IDENT" | "GIT_COMMITTER_IDENT"])
+    }
+
     fn no_index(&self) -> bool {
         options(self.rest).any(|option| long_prefix(option, "--no-index"))
     }
@@ -676,6 +771,7 @@ impl<'a> Invocation<'a> {
         let mut elsewhere = false;
         let mut execution_override = false;
         let mut ordinary = true;
+        let mut layout = Layout::default();
         let mut index = 0;
         loop {
             let word = *arguments.get(index)?;
@@ -685,17 +781,22 @@ impl<'a> Invocation<'a> {
                 index += 2;
             } else if word == "-c" || word == "--config-env" {
                 let config = arguments.get(index + 1)?;
+                let repository = overrides_repository(config);
                 execution_override |= overrides_execution(config);
-                elsewhere |= overrides_repository(config);
+                elsewhere |= repository;
+                layout.unverified |= repository;
                 ordinary &= word == "-c" && crate::location::git_noop_editor(config);
                 index += 2;
             } else if let Some(config) = word.strip_prefix("--config-env=") {
+                let repository = overrides_repository(config);
                 execution_override |= overrides_execution(config);
-                elsewhere |= overrides_repository(config);
+                elsewhere |= repository;
+                layout.unverified |= repository;
                 ordinary = false;
                 index += 1;
             } else if VALUED_GLOBALS.contains(&word) {
-                arguments.get(index + 1)?;
+                let value = *arguments.get(index + 1)?;
+                layout.record(word, value);
                 elsewhere |= ["--git-dir", "--work-tree"].contains(&word);
                 ordinary = false;
                 index += 2;
@@ -705,6 +806,11 @@ impl<'a> Invocation<'a> {
             {
                 elsewhere |= ["--git-dir", "--work-tree"].contains(&name);
                 elsewhere |= word == "--bare";
+                if let Some((_, value)) = word.split_once('=') {
+                    layout.record(name, value);
+                }
+                layout.unverified |=
+                    matches!(name, "--bare" | "--glob-pathspecs" | "--icase-pathspecs");
                 execution_override |= name == "--exec-path";
                 ordinary &= [
                     "--no-pager",
@@ -727,6 +833,7 @@ impl<'a> Invocation<'a> {
                     elsewhere,
                     execution_override,
                     ordinary,
+                    layout,
                 });
             }
         }
@@ -746,6 +853,9 @@ impl<'a> Invocation<'a> {
             .fold(cwd.to_path_buf(), |base, directory| {
                 resolved(directory, &base)
             });
+        let explicit_worktree = cwd_known
+            .then(|| self.explicit_worktree(root, &base))
+            .flatten();
         Reach {
             root,
             base,
@@ -753,7 +863,23 @@ impl<'a> Invocation<'a> {
             known: cwd_known && !self.elsewhere,
             root_query: self.ordinary,
             worktree: OnceCell::new(),
+            explicit_worktree,
+            scope_known: !self.layout.unverified && !self.execution_override,
         }
+    }
+
+    /// A worktree named by one `--git-dir` and one `--work-tree` inside the
+    /// project that contains Git's working directory.
+    fn explicit_worktree(&self, root: &Path, base: &Path) -> Option<PathBuf> {
+        if self.execution_override {
+            return None;
+        }
+        let (metadata, tree) = self.explicit_layout()?;
+        let worktree = resolved(tree, base);
+        (resolved(metadata, base).starts_with(root)
+            && worktree.starts_with(root)
+            && base.starts_with(&worktree))
+        .then_some(worktree)
     }
 }
 
@@ -803,9 +929,30 @@ struct Reach<'a> {
     /// Whether the submitted globals permit literal top-pathspec narrowing.
     root_query: bool,
     worktree: OnceCell<Option<PathBuf>>,
+    explicit_worktree: Option<PathBuf>,
+    scope_known: bool,
 }
 
 impl Reach<'_> {
+    fn opaque(root: &Path, guard: Guard<'_>) -> Finding {
+        // Project read access applies only to a verified reach. Preserve its
+        // exclusions and check protected names without assuming this root owns them.
+        let outside = Guard {
+            project_reads: None,
+            ..guard
+        };
+        strictest(
+            std::iter::once(super::unverified_read(guard)).chain(Self::settings(root).map(
+                |(name, path)| {
+                    (
+                        Self::settings_access(name, &path, outside),
+                        Some(name.to_owned()),
+                    )
+                },
+            )),
+        )
+    }
+
     fn worktree(&self) -> Option<&Path> {
         if !self.known {
             return None;
@@ -813,6 +960,12 @@ impl Reach<'_> {
         self.worktree
             .get_or_init(|| writes::worktree_root(&self.base))
             .as_deref()
+    }
+
+    fn read_worktree(&self) -> Option<&Path> {
+        self.explicit_worktree
+            .as_deref()
+            .or_else(|| self.worktree())
     }
 
     /// Literal pathspecs use Git's cwd, or the discovered worktree for top magic.
@@ -855,22 +1008,21 @@ impl Reach<'_> {
             })
     }
 
-    fn everything(root: &Path, guard: Guard<'_>) -> Finding {
-        strictest(Self::settings(root).map(|(name, path)| {
-            (
-                Self::settings_access(name, &path, guard),
-                Some(name.to_owned()),
-            )
-        }))
-    }
-
     fn settings_access(name: &str, path: &Path, guard: Guard<'_>) -> Protection {
-        classify(Path::new(name), guard, Access::Index).max(classify(path, guard, Access::Index))
+        let located = classify(path, guard, Access::GitContent);
+        if guard
+            .project_reads
+            .is_some_and(|reads| path.starts_with(reads.root))
+        {
+            located
+        } else {
+            located.max(classify(Path::new(name), guard, Access::GitContent))
+        }
     }
 
     /// Settings of the repository being inspected, plus enrolled paths inside it.
     fn reached_settings(&self) -> Vec<(&'static str, PathBuf)> {
-        let Some(worktree) = self.worktree() else {
+        let Some(worktree) = self.read_worktree() else {
             return Self::settings(self.root).collect();
         };
         let mut settings: Vec<_> = Self::settings(worktree).collect();
@@ -883,8 +1035,8 @@ impl Reach<'_> {
 
     /// Settings at or below `folder`.
     fn below(&self, folder: &Path) -> Finding {
-        if !self.known {
-            return Self::everything(self.root, self.guard);
+        if !self.known && self.explicit_worktree.is_none() {
+            return Self::opaque(self.root, self.guard);
         }
         let folder = resolve_existing(folder);
         let settings = self
@@ -904,20 +1056,28 @@ impl Reach<'_> {
             .flat_map(|scope| scope.protected.iter())
             .filter(|path| path.starts_with(&folder) || resolve_existing(path).starts_with(&folder))
             .map(|path| self.named_path(path, &path.to_string_lossy()));
-        strictest(settings.chain(relocated))
+        strictest(
+            std::iter::once(super::denied_read(&folder, self.guard, true))
+                .chain(settings)
+                .chain(relocated),
+        )
     }
 
     /// Settings in Git's actual repository, with conservative fallback on failure.
     fn repository(&self) -> Finding {
-        if self.worktree().is_some() {
-            return strictest(self.reached_settings().into_iter().map(|(name, path)| {
-                (
-                    Self::settings_access(name, &path, self.guard),
-                    Some(name.to_owned()),
-                )
-            }));
+        if let Some(worktree) = self.read_worktree() {
+            return strictest(
+                std::iter::once(super::denied_read(worktree, self.guard, true)).chain(
+                    self.reached_settings().into_iter().map(|(name, path)| {
+                        (
+                            Self::settings_access(name, &path, self.guard),
+                            Some(name.to_owned()),
+                        )
+                    }),
+                ),
+            );
         }
-        Self::everything(self.root, self.guard)
+        Self::opaque(self.root, self.guard)
     }
 
     /// A path the command names, by its own protection.
@@ -926,18 +1086,23 @@ impl Reach<'_> {
     }
 
     fn named_path(&self, path: &Path, submitted: &str) -> Finding {
-        let level = classify(path, self.guard, Access::Index).max(classify(
-            &resolved("", path),
-            self.guard,
-            Access::Index,
-        ));
-        (level, Some(submitted.to_owned()))
+        let lexical = absolute("", path);
+        let resolved = resolved("", path);
+        strictest([&lexical, &resolved].into_iter().flat_map(|path| {
+            [
+                super::denied_read(path, self.guard, true),
+                (
+                    classify(path, self.guard, Access::GitContent),
+                    Some(submitted.to_owned()),
+                ),
+            ]
+        }))
     }
 
     /// Revision literals are rooted at the repository, except explicit cwd-relative paths.
     fn revision_named(&self, path: &str, submitted: &str) -> Finding {
-        if !self.known {
-            return Self::everything(self.root, self.guard);
+        if !self.known && self.explicit_worktree.is_none() {
+            return Self::opaque(self.root, self.guard);
         }
         if path.is_empty() {
             return self.repository();
@@ -945,7 +1110,7 @@ impl Reach<'_> {
         if path.starts_with("./") || path.starts_with("../") {
             return self.named(path, submitted);
         }
-        let worktree = self.worktree();
+        let worktree = self.read_worktree();
         if worktree.is_none()
             && !resolve_existing(&self.base).starts_with(resolve_existing(self.root))
         {
@@ -965,7 +1130,7 @@ impl Reach<'_> {
             };
         }
         strictest(pathspecs.iter().map(|spec| {
-            match self.literal_path(spec) {
+            match self.content_path(spec) {
                 Some(path) => strictest(
                     [
                         self.named_path(&path, spec),
@@ -976,6 +1141,29 @@ impl Reach<'_> {
                 None => self.repository(),
             }
         }))
+    }
+
+    fn content_path(&self, spec: &str) -> Option<PathBuf> {
+        if !self.scope_known {
+            return None;
+        }
+        if let Some(path) = spec.strip_prefix(":(top,literal)") {
+            return Some(super::submitted_path(path, self.read_worktree()?));
+        }
+        if let Some(worktree) = &self.explicit_worktree {
+            if spec.contains(['*', '?', '[']) {
+                return None;
+            }
+            if let Some(path) = spec.strip_prefix(":(top)") {
+                return Some(super::submitted_path(path, worktree));
+            }
+            return (!spec.starts_with(':')).then(|| super::submitted_path(spec, &self.base));
+        }
+        self.literal_path(spec)
+    }
+
+    fn pathspecs<'a>(&self, rest: &[&'a str], pattern_first: bool) -> Vec<&'a str> {
+        pathspecs(rest, &self.base, pattern_first, self.guard.denies_reads())
     }
 }
 
@@ -988,7 +1176,12 @@ fn resolved(path: &str, base: &Path) -> PathBuf {
 /// name existing paths after options whose arity is known. An unknown option
 /// prevents narrowing, including a `--` that it might consume as a value. A
 /// `git grep` pattern comes first unless `-e` or `-f` gives it.
-fn pathspecs<'a>(rest: &[&'a str], base: &Path, pattern_first: bool) -> Vec<&'a str> {
+fn pathspecs<'a>(
+    rest: &[&'a str],
+    base: &Path,
+    pattern_first: bool,
+    separator_required: bool,
+) -> Vec<&'a str> {
     let mut specs = Vec::new();
     let mut pattern = pattern_first
         && !options(rest).any(|o| {
@@ -1015,7 +1208,7 @@ fn pathspecs<'a>(rest: &[&'a str], base: &Path, pattern_first: bool) -> Vec<&'a 
         if std::mem::take(&mut pattern) {
             continue;
         }
-        if absolute(word, base).symlink_metadata().is_ok() {
+        if !separator_required && absolute(word, base).symlink_metadata().is_ok() {
             specs.push(word);
         }
     }
@@ -1060,6 +1253,25 @@ fn before_separator<'a>(rest: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 
 }
 
 fn options<'a>(rest: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
+    parsed_options(rest, "").map(|option| option.word)
+}
+
+struct ParsedOption<'a> {
+    word: &'a str,
+    known: bool,
+    value: Option<(&'a str, &'a str)>,
+}
+
+enum OptionArgument<'a> {
+    Flag,
+    Next(&'a str),
+    Attached(&'a str, &'a str),
+}
+
+fn parsed_options<'a>(
+    rest: &'a [&'a str],
+    subcommand: &'a str,
+) -> impl Iterator<Item = ParsedOption<'a>> + 'a {
     let mut words = rest.iter().copied();
     let mut ended = false;
     std::iter::from_fn(move || {
@@ -1072,10 +1284,14 @@ fn options<'a>(rest: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
                 return None;
             }
             if word.starts_with('-') && word.len() > 1 {
-                if consumes_next(word) == Some(true) {
-                    words.next();
-                }
-                return Some(word);
+                let argument = option_argument(word, subcommand);
+                let known = argument.is_some();
+                let value = match argument {
+                    Some(OptionArgument::Next(name)) => words.next().map(|value| (name, value)),
+                    Some(OptionArgument::Attached(name, value)) => Some((name, value)),
+                    Some(OptionArgument::Flag) | None => None,
+                };
+                return Some(ParsedOption { word, known, value });
             }
         }
         None
@@ -1084,31 +1300,69 @@ fn options<'a>(rest: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
 
 /// Whether this spelling consumes the next word; `None` means unknown arity.
 fn consumes_next(option: &str) -> Option<bool> {
+    option_argument(option, "").map(|argument| matches!(argument, OptionArgument::Next(_)))
+}
+
+fn option_argument<'a>(option: &'a str, subcommand: &str) -> Option<OptionArgument<'a>> {
     if option.starts_with("--") {
         let name = option_name(option);
+        if subcommand == "ls-files" {
+            if matches!(name, "--debug" | "--no-debug") {
+                return Some(OptionArgument::Flag);
+            }
+            if name.starts_with("--exclude-f") && "--exclude-from".starts_with(name) {
+                return Some(long_argument("--exclude-from", option));
+            }
+        }
         if VALUED.contains(&name) {
-            return Some(!option.contains('='));
+            return Some(long_argument(name, option));
         }
         return (FLAGS.contains(&name) || PATCH.contains(&name) || SUMMARY.contains(&name))
-            .then_some(false);
+            .then_some(OptionArgument::Flag);
     }
     // `-<n>` limits the commit count.
     if option[1..].bytes().all(|b| b.is_ascii_digit()) {
-        return Some(false);
+        return Some(OptionArgument::Flag);
     }
     for (index, letter) in option.char_indices().skip(1) {
         let end = index + letter.len_utf8();
-        if VALUED
-            .iter()
-            .any(|value| value.len() == 2 && value.ends_with(letter))
-        {
-            return Some(end == option.len());
+        let valued = if subcommand == "ls-files" {
+            match letter {
+                'X' => Some("-X"),
+                'x' => Some("-x"),
+                'z' | 't' | 'v' | 'f' | 'c' | 'd' | 'm' | 'o' | 'i' | 's' | 'k' | 'u' => continue,
+                _ => return None,
+            }
+        } else {
+            // These grep flags do not consume the following pattern-file option.
+            if subcommand == "grep" && "nIo".contains(letter) {
+                continue;
+            }
+            VALUED
+                .iter()
+                .copied()
+                .find(|value| value.len() == 2 && value.ends_with(letter))
+        };
+        if let Some(name) = valued {
+            return Some(if end == option.len() {
+                OptionArgument::Next(name)
+            } else {
+                OptionArgument::Attached(name, &option[end..])
+            });
         }
         if !"puWcswbzaqvRiEFHPtrgdDhk".contains(letter) {
             return None;
         }
     }
-    Some(false)
+    Some(OptionArgument::Flag)
+}
+
+fn long_argument<'a>(name: &'a str, option: &'a str) -> OptionArgument<'a> {
+    option
+        .split_once('=')
+        .map_or(OptionArgument::Next(name), |(_, value)| {
+            OptionArgument::Attached(name, value)
+        })
 }
 
 fn option_name(option: &str) -> &str {
@@ -1149,6 +1403,14 @@ fn patch(rest: &[&str]) -> bool {
     })
 }
 
+fn content_filter(rest: &[&str]) -> bool {
+    options(rest).any(|option| {
+        ["-S", "-G", "-I", "--ignore-matching-lines", "--check"]
+            .iter()
+            .any(|prefix| option.starts_with(prefix))
+    })
+}
+
 fn summary(rest: &[&str]) -> bool {
     options(rest).any(|option| SUMMARY.contains(&option_name(option)))
 }
@@ -1156,6 +1418,125 @@ fn summary(rest: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enforcement::protocol::native_gate::paths::ProjectReads;
+
+    fn read_guard<'a>(reads: &'a ProjectReads<'a>) -> Guard<'a> {
+        Guard {
+            cache: None,
+            allow: crate::review::path_access::PathAccess::default(),
+            working_files: None,
+            project_reads: Some(reads),
+        }
+    }
+
+    #[test]
+    fn project_git_content_requires_verified_layout_for_default_open() {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let fixture = fixture.path().canonicalize().unwrap();
+        let root = fixture.join("project");
+        let outside = fixture.join("other");
+        for tree in [&root, &outside] {
+            std::fs::create_dir_all(tree).unwrap();
+            assert!(
+                crate::test_support::git()
+                    .current_dir(tree)
+                    .args(["init", "-q"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let reads = ProjectReads::new(&root, &[]);
+        let guard = read_guard(&reads);
+        let project_dir = root.join(".git");
+        let other_dir = outside.join(".git");
+        for (git_dir, worktree, expected) in [
+            (&project_dir, &root, Protection::None),
+            (&other_dir, &outside, Protection::Sensitive),
+        ] {
+            let layout = [
+                "--git-dir",
+                git_dir.to_str().unwrap(),
+                "--work-tree",
+                worktree.to_str().unwrap(),
+            ];
+            for args in [["show", "HEAD"], ["grep", "needle"]] {
+                let command = [&layout[..], &args].concat();
+                assert_eq!(footprint(&command, &root, &root, true, guard).0, expected);
+            }
+            let metadata = [&layout[..], &["log", "--oneline"]].concat();
+            assert_eq!(
+                footprint(&metadata, &root, &root, true, guard).0,
+                Protection::None
+            );
+        }
+    }
+
+    #[test]
+    fn git_index_metadata_checks_exclude_files() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let denied = ["excluded.txt".to_owned()];
+        let reads = ProjectReads::new(&root, &denied);
+        let guard = read_guard(&reads);
+        for args in [
+            &["ls-files", "-o", "-X", "excluded.txt"][..],
+            &["ls-files", "-oXexcluded.txt"],
+            &["ls-files", "-o", "--exclude-from", "excluded.txt"],
+            &["ls-files", "-o", "--exclude-from=excluded.txt"],
+        ] {
+            assert_eq!(
+                footprint(args, &root, &root, true, guard).0,
+                Protection::DeniedRead,
+                "{args:?}"
+            );
+        }
+        let args = ["ls-files", "-o", "-X", "permitted.txt"];
+        assert_eq!(
+            footprint(&args, &root, &root, true, guard).0,
+            Protection::None
+        );
+    }
+
+    #[test]
+    fn git_diff_checks_order_files_for_metadata_and_filesystem_comparisons() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let denied = ["order.txt".to_owned()];
+        let reads = ProjectReads::new(&root, &denied);
+        let guard = read_guard(&reads);
+        for args in [
+            &["diff", "--name-only", "-Oorder.txt"][..],
+            &["diff", "--name-only", "-O", "order.txt"],
+            &["diff", "--no-index", "-Oorder.txt", "left", "right"],
+            &["diff", "--no-index", "-pOorder.txt", "left", "right"],
+        ] {
+            assert_eq!(
+                footprint(args, &root, &root, true, guard).0,
+                Protection::DeniedRead,
+                "{args:?}"
+            );
+        }
+        let args = ["diff", "--name-only", "-Opermitted.txt"];
+        assert_eq!(
+            footprint(&args, &root, &root, true, guard).0,
+            Protection::None
+        );
+    }
+
+    #[test]
+    fn git_index_debug_is_metadata_with_project_exclusions() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let denied = ["excluded.txt".to_owned()];
+        let reads = ProjectReads::new(&root, &denied);
+        let guard = read_guard(&reads);
+        let args = ["ls-files", "--debug"];
+        assert_eq!(
+            footprint(&args, &root, &root, true, guard).0,
+            Protection::None
+        );
+    }
 
     #[test]
     fn git_global_options_match_real_git_directory_syntax() {
@@ -1200,7 +1581,7 @@ mod tests {
             &["-c", "color.ui=never", "show", "HEAD"],
             &["--config-env=color.ui=ACME_COLOR", "show", "HEAD"],
         ] {
-            assert!(access(arguments) == Access::Index, "{arguments:?}");
+            assert!(access(arguments) == Access::GitContent, "{arguments:?}");
         }
         for arguments in [
             &["-C", "src", "status", "--short", ".mcp.json"][..],
@@ -1236,6 +1617,7 @@ mod tests {
             cache: None,
             allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         let reach = invocation.reach(&root, &root, true, guard);
         assert_eq!(reach.base, root);
@@ -1258,6 +1640,7 @@ mod tests {
             cache: None,
             allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         let level =
             |arguments: &[&str], cwd: &Path| policy_files(arguments, &root, cwd, true, guard).0;
@@ -1366,6 +1749,7 @@ mod tests {
             cache: None,
             allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         let level = |arguments: &[&str]| policy_files(arguments, &root, &root, true, guard).0;
         // Short options cluster, and long ones abbreviate.
@@ -1435,6 +1819,7 @@ mod tests {
             cache: None,
             allow: crate::review::path_access::PathAccess::default(),
             working_files: Some(&working_files),
+            project_reads: None,
         };
         for arguments in [
             vec!["-C", "src", "show", "HEAD:agent-home/settings.json"],
@@ -1475,6 +1860,7 @@ mod tests {
             cache: None,
             allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         let level = |arguments: &[&str]| content(arguments, &root, &root, true, guard).0;
         for arguments in [
@@ -1512,6 +1898,7 @@ mod tests {
             cache: None,
             allow: crate::review::path_access::PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         let failing: Vec<&str> = COMMON_LISTINGS
             .iter()
@@ -1598,7 +1985,7 @@ mod tests {
     fn option_values_never_narrow_a_patch_to_a_pathspec() {
         let root = assert_fs::TempDir::new().unwrap();
         std::fs::create_dir(root.path().join("src")).unwrap();
-        let specs = |words: &[&'static str]| pathspecs(words, root.path(), false);
+        let specs = |words: &[&'static str]| pathspecs(words, root.path(), false, false);
         assert_eq!(specs(&["-p", "src"]), ["src"]);
         assert_eq!(specs(&["-p", "--author", "src"]), [] as [&str; 0]);
         assert_eq!(specs(&["-p", "-n", "src"]), [] as [&str; 0]);
@@ -1615,8 +2002,14 @@ mod tests {
             ["missing", ".mcp.json"]
         );
         // The first word of a grep is its pattern, even when it names a folder.
-        assert_eq!(pathspecs(&["src"], root.path(), true), [] as [&str; 0]);
-        assert_eq!(pathspecs(&["-e", "src", "src"], root.path(), true), ["src"]);
+        assert_eq!(
+            pathspecs(&["src"], root.path(), true, false),
+            [] as [&str; 0]
+        );
+        assert_eq!(
+            pathspecs(&["-e", "src", "src"], root.path(), true, false),
+            ["src"]
+        );
     }
 
     #[test]

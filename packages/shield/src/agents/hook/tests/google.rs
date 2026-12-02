@@ -64,8 +64,8 @@ fn google_adapters_reach_policy_and_protected_paths_with_native_replies() {
         }
         for (path, expected) in [
             (root.path().join("acme.txt"), allowed),
-            (root.path().join(".shield/state/state.json"), "deny"),
-            (root.path().join(".shield/review/state.json"), "deny"),
+            (root.path().join(".shield/state/state.json"), allowed),
+            (root.path().join(".shield/review/state.json"), allowed),
         ] {
             let args = if agent == "gemini" {
                 json!({"file_path":path})

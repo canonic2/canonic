@@ -151,12 +151,11 @@ See [Ask handling](policy-decisions.md#what-happens-after-ask) and the
 shield protection set
 ```
 
-When policy checks are enabled, native hooks ask by default before agents read
-`.mcp.json` and agent hook settings (`.claude/settings.local.json`,
-`.claude/settings.json`, `.codex/hooks.json`, `.codex/config.toml`),
-which may hold credentials, and block agents from changing them. Direct edits
-to `.shield` policy files stay blocked: agents propose policy edits, or request
-exact approval for a supported Git restoration as described below.
+In-project reads follow active rules and the project's
+[read exclusions](#additional-access-paths). This includes dotfiles, agent
+settings and `.shield/state/`. Native hooks block changes to agent settings
+by default. Direct edits to `.shield` policy files require a proposal.
+A supported Git restoration can use exact approval as described below.
 
 The same settings protection covers the adapter's configured agent home,
 including a relocated home. Verified session-output reads retain their separate
@@ -171,36 +170,12 @@ override that check.
 
 | Group | Default | Other choice |
 | --- | --- | --- |
-| Reading agent settings | Ask, or block where the agent cannot prompt | Allow without asking |
+| Reading protected agent settings outside the project, or recording protected settings in Git | Ask, or block where the agent cannot prompt | Allow without asking |
 | Changing agent settings | Block | Allow; the agent can then remove Shield's hooks or the host confirmation that MCP policy changes rely on |
 
-Reading agent settings includes commands whose output can print them, such as
-`git show HEAD:.mcp.json`, an unscoped `git log -p`, `git grep`, and `grep -r`
-over a folder that holds them. A pathspec can leave settings out of a Git
-command's output, as in `git log -p -- src`. Listings such as `ls`, `find`,
-`git ls-files` and `git status --porcelain=v2 --untracked-files=all` follow ordinary policy.
-Porcelain v2 reports names, status and Git object IDs as metadata. Verbose status
-(`git status -v`) can print patches, and `git ls-files --stage` can inventory
-indexed objects for settings. Both retain the footprint check even without
-named paths.
-Unknown Git subcommands can be aliases or external commands, so their output
-conservatively reaches repository settings. Explicit `-c` or `--config-env`
-overrides of `alias.*`, `core.pager` or `diff.external` use that same footprint.
-Git option values do not narrow this footprint: in
-`git diff --ignore-matching-lines src`, `src` is a regular expression, so the
-diff can include settings outside that folder. Unknown option arity also keeps
-the complete footprint rather than guessing which words are paths.
-
-Git protection follows the worktree the command actually targets, including
-linked worktrees and separate repository entry folders. When running Git from
-an entry folder, use root-relative pathspecs such as `git diff -- :/src` to select
-files from its worktree root. Both settings symlinks and their targets remain
-protected. If Shield cannot establish the target root or the command overrides
-repository selection, it keeps the conservative protection checks.
-
-`.shield/state/`, compiled caches, the `.shield` folder itself and
-`.shield/.gitignore` stay protected whatever you choose, and agents still cannot
-run Shield operator actions. Direct policy-file writes remain blocked, in
+Changes to `.shield/state/`, compiled caches, the `.shield` folder itself and
+`.shield/.gitignore` remain protected, and agents cannot run Shield operator
+actions. Direct policy-file writes remain blocked, in
 `.shield/`, `.config/shield/` or a `--config` file's folder. Help-only requests
 follow ordinary policy. The choice is the `protection` setting, written to your
 `config.local.yml`
@@ -375,24 +350,52 @@ existing files:
 access_paths:
   read: [/path/to/reference]
   write: [/path/to/scratch]
+  deny_read: []
 ```
 
 Add this mapping to `.shield/config.yml`, preserving its `schema_version`, `packs`
-and any `rules` selection; the next request uses it. An agent can also propose
-one path at a time with the MCP `access_path_add` change, which you
-confirm in the host. These settings are retained
-when installing, updating or removing packs and when changing custom rules.
+and any `rules` selection. The next request uses it. An agent can also propose
+one additional read or write root at a time with the MCP `access_path_add`
+change, which you confirm in the host. These settings are retained when
+installing, updating or removing packs and when changing custom rules.
 
-Rules with `{root: read}` use the project plus additional read and write roots;
-`{root: write}` uses the project plus additional write roots. Write access includes
-read access. At most 64 additional native absolute paths are accepted;
-duplicates within each list, traversal components, NULs, null lists and unknown
-fields refuse. A configured root that does not exist when evaluated contains
+Rules with `{root: read}` use the project plus additional read and write roots.
+`{root: write}` uses the project plus additional write roots. At most 64
+entries are accepted across the three lists. The `read` and `write` lists take
+native absolute paths. A configured root that does not exist when evaluated contains
 nothing, so it leaves the union and the remaining roots still decide. Exclusions
 retain missing roots, protecting entries created through a containing root.
 An approved file contributes that file alone. A location rule's path filter can
 match its filename. An access path that cannot be inspected leaves the location
 check unverified.
+
+`deny_read` starts empty and is maintained by the developer in
+`config.yml` or `config.local.yml`. Each entry is a project-root-relative
+path using `/` separators. A directory name may end in one `/`. An entry
+covers its named path and descendants, including paths that exist only in Git
+history. Entries from both files apply. Duplicate paths within a list,
+including equivalent spellings with and without the final slash, are invalid.
+Traversal components, empty path components elsewhere, NULs, null lists and
+unknown fields are also invalid.
+
+The native and bounded SDK read checks enforce exclusions even when a
+`read` or `write` root, a command rule or an approval would otherwise allow
+the request. Native checks cover modeled file tools, shell reader operands,
+input redirections, explicit search inputs, and Git patches, blobs and content
+searches. A recursive search that can reach an excluded path is blocked as a
+whole. Search filters do not narrow that check. Names-only listings and Git
+metadata such as commit subjects, file names, object IDs and author identity
+follow ordinary policy. Verbose Git status and patch-producing history
+commands can read content.
+
+Use a literal Git pathspec after `--` to scope content output. Shield checks
+historical revision paths against the targeted worktree even when a file has
+been deleted. An unscoped patch, object read by ID, or pathspec that Shield
+cannot resolve is checked against the full potential scope. The fixed shell
+and Git models cover submitted operands. They cannot trace arbitrary programs,
+Git configuration and attributes, raw object stores, hard-link aliases,
+or paths an earlier command changes before execution. Shell and Git decisions
+do not bind the host's later filesystem operations.
 
 Native Claude/Codex integrations also include system temporary roots automatically
 in these unions; no `access_paths` entry is needed for ordinary temporary files.
@@ -465,8 +468,7 @@ inside this connection's project, for example:
 
 This selects history for that read only. Results identify the selected project,
 and observation-page routes retain it. Repeat the same project and filters for
-cursor continuation. It does not change the connection's policy or approval
-target, enroll a folder, or permit direct reads of `.shield/state`.
+cursor continuation. The connection retains its policy and approval target.
 For a target outside the connection's project, connect Shield in that target
 project instead; the selector does not widen the connection's filesystem scope.
 

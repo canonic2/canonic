@@ -149,6 +149,7 @@ fn arity(command: &str, name: &str) -> Option<Arity> {
         | "--encoding"
         | "--date"
         | "--since"
+        | "--since-as-filter"
         | "--until"
         | "--max-count"
         | "--skip"

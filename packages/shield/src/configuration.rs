@@ -216,7 +216,7 @@ pub struct Candidate {
     mcp: crate::mcp_connections::Connections,
 }
 
-/// Operator-owned additional roots; the project is always readable and writable.
+/// Additional access roots and explicit project content read exclusions.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AccessPaths {
@@ -224,15 +224,26 @@ pub(crate) struct AccessPaths {
     pub(crate) read: Vec<String>,
     #[serde(default, deserialize_with = "sequence")]
     pub(crate) write: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "sequence",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(crate) deny_read: Vec<String>,
 }
 
 impl AccessPaths {
     fn is_empty(&self) -> bool {
-        self.read.is_empty() && self.write.is_empty()
+        self.read.is_empty() && self.write.is_empty() && self.deny_read.is_empty()
+    }
+
+    /// Compare and resolve one name while retaining its authored spelling in policy.
+    pub(crate) fn deny_read_name(path: &str) -> &str {
+        path.strip_suffix('/').unwrap_or(path)
     }
 
     fn validate(&self) -> Result<(), Error> {
-        if self.read.len() + self.write.len() > 64 {
+        if self.read.len() + self.write.len() + self.deny_read.len() > 64 {
             return Err(Error::Limit);
         }
         for paths in [&self.read, &self.write] {
@@ -244,6 +255,21 @@ impl AccessPaths {
                         "access paths require unique absolute roots without traversal",
                     ));
                 }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for path in &self.deny_read {
+            if path.len() > 4096 {
+                return Err(Error::Limit);
+            }
+            let name = Self::deny_read_name(path);
+            if name.contains(['\0', '\\', ':'])
+                || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+                || !seen.insert(name)
+            {
+                return Err(Error::Contract(
+                    "denied reads require unique project-relative paths without traversal",
+                ));
             }
         }
         Ok(())
@@ -493,6 +519,16 @@ impl Candidate {
                 if !paths.contains(&path) {
                     paths.push(path);
                 }
+            }
+        }
+        for path in document.local_access_paths.deny_read {
+            let name = AccessPaths::deny_read_name(&path);
+            if !access_paths
+                .deny_read
+                .iter()
+                .any(|shared| AccessPaths::deny_read_name(shared) == name)
+            {
+                access_paths.deny_read.push(path);
             }
         }
         let mut mcp = document.mcp;

@@ -137,6 +137,10 @@ history:
 | `history.limit` | 1 to 10000 entries | 5000 | `shield policy review` |
 | `registries` | `sources` by alias and an optional `default` alias | None | `shield registry add`, `remove` and `default` |
 
+The [access paths](project-review.md#additional-access-paths) mapping controls
+additional location roots and developer-maintained project read exclusions.
+Its lists combine across the shared and local files.
+
 Settings do not change what a rule decides. An invalid setting does not pause
 Shield: native requests ask until it is fixed. `ask_fallback.claude: allow` is
 invalid, because it would remove the person's prompt; delete the key to keep

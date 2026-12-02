@@ -6,6 +6,7 @@ fn guard() -> Guard<'static> {
         cache: None,
         allow: crate::review::path_access::PathAccess::default(),
         working_files: None,
+        project_reads: None,
     }
 }
 

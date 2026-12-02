@@ -243,10 +243,8 @@ impl ReadOutcome {
             &self.authority,
             checkpoint,
             || {
-                super::protocol::mandatory_read_allowed(
-                    &self.binding.path,
-                    self.cache_root.as_deref(),
-                ) && self.binding.verify().is_ok()
+                self.binding.read_allowed(self.cache_root.as_deref())
+                    && self.binding.verify().is_ok()
             },
             operation,
         )
@@ -320,7 +318,7 @@ fn read(
         snapshot.access_paths(),
     )
     .map_err(|()| Error::Invalid("unsupported SDK read input"))?;
-    if !super::protocol::mandatory_read_allowed(&binding.path, cache_root.as_deref()) {
+    if !binding.read_allowed(cache_root.as_deref()) {
         return Err(Error::Invalid("SDK read targets private operator state"));
     }
     checkpoint()?;

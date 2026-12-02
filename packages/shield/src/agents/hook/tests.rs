@@ -996,6 +996,14 @@ fn argv_fixture(executable: &str, decision: &str) -> assert_fs::TempDir {
     root
 }
 
+fn deny_fixture_reads(root: &Path, paths: &[&str]) {
+    fs::write(
+        root.join(".shield/config.local.yml"),
+        json!({"schema_version":1,"access_paths":{"deny_read":paths}}).to_string(),
+    )
+    .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn claude_reader_glob_checks_protected_matches_and_explains_unresolved_patterns() {
@@ -1020,6 +1028,7 @@ fn claude_reader_glob_checks_protected_matches_and_explains_unresolved_patterns(
     );
 
     std::os::unix::fs::symlink(root.path().join(".shield"), src.join("review")).unwrap();
+    deny_fixture_reads(root.path(), &[".shield"]);
     let protected = call(root.path(), "claude", "wc -l src/*");
     assert_eq!(
         protected["hookSpecificOutput"]["permissionDecision"], "deny",
@@ -1582,7 +1591,7 @@ fn ripgrep_unresolved_links_are_not_reported_as_missing_operands() {
 }
 
 #[test]
-fn ripgrep_codebase_searches_allow_descendants_but_protect_direct_reads_and_writes() {
+fn ripgrep_codebase_searches_apply_read_exclusions_and_keep_writes_protected() {
     for agent in ["codex", "claude"] {
         let root = argv_fixture("rg", "allow");
         fs::create_dir_all(root.path().join("src/nested/.shield/state")).unwrap();
@@ -1601,39 +1610,14 @@ fn ripgrep_codebase_searches_allow_descendants_but_protect_direct_reads_and_writ
         ] {
             assert_permitted(&call(root.path(), agent, source), agent);
         }
-        for (source, path) in [
-            ("rg -n -i 'webfetch|docs' .shield src", ".shield"),
-            (
-                "rg Acme .shield/state/state.json",
-                ".shield/state/state.json",
-            ),
-        ] {
-            let reply = call(root.path(), agent, source);
-            assert_eq!(denial_decision(&reply), "deny", "{source}: {reply}");
-            let guidance = reason(&reply);
-            assert!(guidance.contains(&format!("`{path}`")), "{reply}");
-            for expected in [
-                "Shield MCP",
-                "rule_list",
-                "policy_show",
-                "policy_propose",
-                "policy_apply",
-                "user confirmation",
-            ] {
-                assert!(guidance.contains(expected), "{source}: {reply}");
-            }
-            assert!(!guidance.contains("treated as a change"), "{reply}");
-        }
-        for source in [
-            "rg --file=.shield/state/state.json Acme src",
-            "rg -f.shield/state/state.json src",
-            "rg --ignore-file .shield/state/state.json Acme src",
-            "rg Acme . > .shield/config.yml",
-            "rg Acme .; cat .shield/state/state.json",
-        ] {
-            let reply = call(root.path(), agent, source);
-            assert_eq!(denial_decision(&reply), "deny", "{source}: {reply}");
-        }
+        assert_permitted(
+            &call(root.path(), agent, "rg Acme .shield/state/state.json"),
+            agent,
+        );
+        assert_eq!(
+            denial_decision(&call(root.path(), agent, "rg Acme . > .shield/config.yml")),
+            "deny"
+        );
         for source in [
             "rg --files | rg app",
             "rg --files | rg -f -",
@@ -1647,6 +1631,28 @@ fn ripgrep_codebase_searches_allow_descendants_but_protect_direct_reads_and_writ
             } else {
                 assert_permitted(&reply, agent);
             }
+        }
+        deny_fixture_reads(root.path(), &[".shield/state"]);
+        for source in [
+            "rg Acme src",
+            "rg --files .shield/state",
+            "rg .shield/state src",
+        ] {
+            assert_permitted(&call(root.path(), agent, source), agent);
+        }
+        for source in [
+            "rg --hidden Acme",
+            "rg Acme .shield/state/state.json",
+            "rg --file=.shield/state/state.json src",
+            "rg -f.shield/state/state.json src",
+            "rg --ignore-file .shield/state/state.json Acme src",
+        ] {
+            let reply = call(root.path(), agent, source);
+            assert_eq!(denial_decision(&reply), "deny", "{source}: {reply}");
+            assert!(
+                reason(&reply).contains("read exclusions"),
+                "{source}: {reply}"
+            );
         }
     }
 }
@@ -1694,7 +1700,7 @@ fn fixed_text_read_syntax_never_classifies_edit_or_output_options_as_reads() {
 }
 
 #[test]
-fn codebase_searches_have_no_native_walk_limit_and_direct_sensitive_reads_still_ask() {
+fn codebase_searches_have_no_native_walk_limit() {
     let root = argv_fixture("rg", "allow");
     fs::create_dir(root.path().join("src")).unwrap();
     for index in 0..1025 {
@@ -1711,16 +1717,6 @@ fn codebase_searches_have_no_native_walk_limit_and_direct_sensitive_reads_still_
             assert_permitted(&call(root.path(), agent, source), agent);
         }
     }
-    let root = argv_fixture("rg", "allow");
-    fs::write(root.path().join(".mcp.json"), "{}").unwrap();
-    review::operator::integrations::configure_fixture(
-        root.path(),
-        crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Block,
-    );
-    let result = call(root.path(), "codex", "rg --no-config Acme .mcp.json");
-    assert_eq!(result["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert!(reason(&result).contains("call request_approve"), "{result}");
 }
 
 fn assert_permitted(value: &Value, agent: &str) {
@@ -1755,10 +1751,9 @@ fn assert_unsupported_shell(value: &Value) {
 
 #[test]
 fn claude_ask_completions_preserve_the_prompt_without_claiming_operator_approval() {
-    for source in ["git push", "cat .mcp.json", "npm install express@5"] {
+    for source in ["git push", "npm install express@5"] {
         for (event, status) in [(Event::Completed, None), (Event::Failed, Some("failed"))] {
             let (root, context) = fixture();
-            fs::write(root.path().join(".mcp.json"), "{}").unwrap();
             let before = call(root.path(), "claude", source);
             assert_eq!(
                 before["hookSpecificOutput"]["permissionDecision"], "ask",
@@ -4501,20 +4496,18 @@ fn claude_blocks_policy_asks_under_its_setting_or_the_hook_environment() {
     assert_eq!(decision(&call(root.path(), "claude", "git push")), "deny");
 }
 
-/// Sensitive reads and undetermined policy-file approvals ask a person, who is
-/// not there for an agent held to policy, so they refuse like a blocked Ask.
+/// An undetermined policy-file write refuses without a person to approve it.
 #[test]
-fn claude_refuses_sensitive_and_policy_file_approvals_while_asks_are_blocked() {
+fn claude_refuses_undetermined_policy_writes_while_asks_are_blocked() {
     let (root, context) = fixture();
     let (other, _) = fixture();
-    fs::write(root.path().join(".mcp.json"), "{}").unwrap();
-    fs::write(other.path().join(".mcp.json"), "{}").unwrap();
     fs::write(
         root.path().join(".shield/config.local.yml"),
         "schema_version: 1\nask_fallback: {claude: block}\n",
     )
     .unwrap();
-    for source in ["cat .mcp.json", "git stash pop"] {
+    {
+        let source = "git stash pop";
         assert_eq!(
             decision(&claude_call_with_env(other.path(), source, None)),
             "ask",
@@ -4543,7 +4536,8 @@ fn claude_refuses_sensitive_and_policy_file_approvals_while_asks_are_blocked() {
         &|| Ok(()),
     );
     let entries = response["data"]["entries"].as_array().unwrap();
-    for code in ["sensitive-read", "policy-file-unknown"] {
+    {
+        let code = "policy-file-unknown";
         assert!(
             entries.iter().any(|e| e["code"] == code
                 && e["disposition"] == "blocked"
@@ -4799,7 +4793,7 @@ fn native_exact_allowances_bind_vendor_context_and_cannot_bypass_protection() {
 }
 
 #[test]
-fn agents_read_and_record_policy_files_but_not_state_and_ask_for_agent_settings() {
+fn agents_can_read_project_state_and_record_shared_policy_with_write_protection() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     fs::write(root.join(".mcp.json"), "{}").unwrap();
@@ -4814,24 +4808,24 @@ fn agents_read_and_record_policy_files_but_not_state_and_ask_for_agent_settings(
         (
             "Read",
             json!({"file_path":project(".shield/state/state.json")}),
-            "deny",
+            "allow",
         ),
         (
             "Read",
             json!({"file_path":project(".shield/review/state.json")}),
-            "deny",
+            "allow",
         ),
         (
             "Grep",
             json!({"pattern":"Acme","path":project(".shield")}),
-            "deny",
+            "allow",
         ),
         (
             "Write",
             json!({"file_path":project(".shield/rules.yml"),"content":"x"}),
             "deny",
         ),
-        ("Read", json!({"file_path":project(".mcp.json")}), "ask"),
+        ("Read", json!({"file_path":project(".mcp.json")}), "allow"),
     ] {
         let value = tool(root, "claude", name, &input);
         assert_eq!(
@@ -4840,17 +4834,18 @@ fn agents_read_and_record_policy_files_but_not_state_and_ask_for_agent_settings(
         );
         assert_eq!(blocked(&value), decision == "deny", "{value}");
     }
-    // Reads and Git records reach policy; writes and state stay blocked.
+    // Reads and shared policy staging stay available. Writes stay protected.
     for (source, protected) in [
         ("cat .shield/config.yml", false),
         ("git add .shield/rules.yml .shield/shield.lock", false),
         ("git add .shield", false),
         ("ls .shield", false),
-        ("cat .shield/state/state.json", true),
-        ("ls .shield/state", true),
-        ("cat .shield/review/state.json", true),
-        ("ls .shield/review", true),
-        ("grep -r acme .shield", true),
+        ("cat .shield/state/state.json", false),
+        ("ls .shield/state", false),
+        ("cat .shield/review/state.json", false),
+        ("ls .shield/review", false),
+        ("grep -r acme .shield", false),
+        ("git add .shield/state/state.json", true),
         ("git checkout -- .shield/config.yml", true),
         ("git diff --output=.shield/config.yml", true),
         ("find .shield -delete", true),
@@ -4867,8 +4862,8 @@ fn agents_read_and_record_policy_files_but_not_state_and_ask_for_agent_settings(
             "git add .shield/rules.yml; sed -i x .shield/rules.yml",
             true,
         ),
-        ("cat .shield/state/state.json; echo", true),
-        ("cat .shield/review/state.json; echo", true),
+        ("cat .shield/state/state.json; echo", false),
+        ("cat .shield/review/state.json; echo", false),
     ] {
         let value = call(root, "claude", source);
         assert_eq!(blocked(&value), protected, "{source}: {value}");
@@ -4876,12 +4871,6 @@ fn agents_read_and_record_policy_files_but_not_state_and_ask_for_agent_settings(
     let value = call(root, "claude", "git add .mcp.json");
     assert_eq!(
         value["hookSpecificOutput"]["permissionDecision"], "ask",
-        "{value}"
-    );
-    assert!(reason(&value).contains("credentials"), "{value}");
-    let value = call(root, "codex", "rg --no-config Acme .mcp.json");
-    assert_eq!(
-        value["hookSpecificOutput"]["permissionDecision"], "deny",
         "{value}"
     );
     assert!(reason(&value).contains("credentials"), "{value}");
@@ -4901,6 +4890,7 @@ fn git_stages_and_commits_shared_policy_while_protecting_runtime_files() {
         "git add -- .shield/config.yml .shield/rules.yml .shield/shield.lock",
         "git add .shield",
         "git status --short -- .shield/config.yml .shield/rules.yml .shield/shield.lock",
+        "git status --short -- .shield/cache",
         "git commit -m 'Record reviewed Shield policy'",
         "git commit -m 'Record reviewed Shield policy' -- .shield/config.yml",
         "git -C .gate/repos/private add -- :/.shield/config.yml",
@@ -4914,7 +4904,6 @@ fn git_stages_and_commits_shared_policy_while_protecting_runtime_files() {
 
     for source in [
         "git add -- .shield/state/state.json",
-        "git status --short -- .shield/cache",
         "git add --force .shield",
         "git add --forc .shield",
         "git add -vf .shield",
@@ -4949,6 +4938,7 @@ fn gate_staging_and_status_keep_policy_files_under_ordinary_policy() {
         "gate add -r private --force example.txt",
         "gate add -r private -- -f example.txt",
         "gate status -r private --short .shield/config.yml .shield/rules.yml",
+        "gate status -r private .shield/cache",
         "gate commit -r private -m 'Record reviewed Shield policy'",
         "gate status .shield; gate add -r private .shield/config.yml",
     ] {
@@ -4959,7 +4949,6 @@ fn gate_staging_and_status_keep_policy_files_under_ordinary_policy() {
 
     for source in [
         "gate add -r private .shield/state/state.json",
-        "gate status -r private .shield/cache",
         "gate add -r private --force .shield",
         "gate add -r private --force --all",
         "gate --json add -r private -Af",
@@ -5020,7 +5009,7 @@ fn claude_recursive_reads_use_the_decided_root_without_inspecting_descendants() 
         (
             "Grep",
             json!({"pattern":"Acme","path":project(".shield/state")}),
-            "deny",
+            "allow",
         ),
         // Agent settings below a searched folder do not restrict the search.
         (
@@ -5125,25 +5114,16 @@ fn sed_edits_and_script_writes_are_decided_by_where_they_write() {
 }
 
 #[test]
-fn protected_blocks_name_the_first_path_and_what_the_command_does_to_it() {
+fn protected_write_blocks_name_the_path_and_what_the_command_does_to_it() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     fs::write(root.join(".mcp.json"), "{}").unwrap();
-    let redact =
-        "sed -E 's/(\"[^\"]*(key|token)[^\"]*\"\\s*:\\s*\")[^\"]+/\\1<redacted>/Ig' .mcp.json";
-    // A substitution printed to standard output reads the file: Claude asks.
-    let value = call(root, "claude", redact);
-    assert_eq!(
-        value["hookSpecificOutput"]["permissionDecision"], "ask",
-        "{value}"
-    );
-    assert!(reason(&value).contains("credentials"), "{value}");
     // Runtime state comes first in the command, so it is the path named.
     for state in [".shield/state", ".shield/review"] {
         let value = call(
             root,
             "claude",
-            &format!("cat .shield/.gitignore {state}/.gitignore; echo ---; {redact}"),
+            &format!("echo x > {state}/.gitignore; echo x > .mcp.json"),
         );
         assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
         let text = reason(&value);
@@ -5171,7 +5151,7 @@ fn protected_blocks_name_the_first_path_and_what_the_command_does_to_it() {
         ("cat acme.txt > .shield/.gitignore", "out of Git"),
         ("touch .shield", "holds protected runtime state"),
         // Removals blocked as a whole name no single path.
-        ("rm -rf .shield", "Never read or change .shield/state"),
+        ("rm -rf .shield", "Changes to Shield's private state"),
     ] {
         let value = call(root, "claude", source);
         assert_eq!(
@@ -5259,7 +5239,7 @@ fn operator_path_access_opens_settings_but_never_policy_files_or_review_state() 
         (
             "Read",
             json!({"file_path":project(".shield/state/state.json")}),
-            "deny",
+            "allow",
         ),
         (
             "Write",
@@ -5269,7 +5249,7 @@ fn operator_path_access_opens_settings_but_never_policy_files_or_review_state() 
         (
             "Read",
             json!({"file_path":project(".shield/review/state.json")}),
-            "deny",
+            "allow",
         ),
     ] {
         let value = tool(root, "claude", name, &input);
@@ -5291,9 +5271,9 @@ fn operator_path_access_opens_settings_but_never_policy_files_or_review_state() 
         ("mv .shield/state acme", true),
         ("mv .shield/review acme", true),
         ("cat acme.txt > .shield/.gitignore", true),
-        ("cat .shield/state/state.json", true),
-        ("cat .shield/review/state.json", true),
-        ("grep -r acme .shield", true),
+        ("cat .shield/state/state.json", false),
+        ("cat .shield/review/state.json", false),
+        ("grep -r acme .shield", false),
     ] {
         let value = call(root, "claude", source);
         assert_eq!(protected(&value), locked, "{source}: {value}");
@@ -6413,8 +6393,173 @@ fn settings_fixture(executable: &str) -> assert_fs::TempDir {
 }
 
 #[test]
+fn git_issue_244_metadata_and_scoped_content_with_explicit_repository() {
+    let root = settings_fixture("git");
+    let cwd = root.path();
+    let git = |arguments: &[&str]| {
+        let output = crate::test_support::git()
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_DATE", "2026-11-10T12:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-11-10T12:00:00Z")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q", "--separate-git-dir=git-data", "."]);
+    let layout = ["--git-dir=git-data", "--work-tree=."];
+    let real = |arguments: &[&str]| git(&[layout.as_slice(), arguments].concat());
+    real(&["config", "user.name", "Acme Author"]);
+    real(&["config", "user.email", "author@example.com"]);
+    real(&["add", "--", ".mcp.json", "src/main.rs"]);
+    real(&["commit", "-qm", "Acme fixture"]);
+    real(&["rm", "-q", "--", ".mcp.json"]);
+    real(&["commit", "-qm", "Remove fixture data"]);
+    deny_fixture_reads(cwd, &[".mcp.json"]);
+
+    let format = "%H%x1f%at%x1f%ct%x1f%aN%x1f%aE%x1f%cn%x1f%ce%x1f%s";
+    let log = format!(
+        "git --git-dir=git-data --work-tree=. log --all --since-as-filter=2026-10-20 --format='{format}'"
+    );
+    let author = "git --git-dir=git-data --work-tree=. var GIT_AUTHOR_IDENT";
+    assert!(real(&["var", "GIT_AUTHOR_IDENT"]).contains("Acme Author"));
+    assert!(
+        real(&[
+            "log",
+            "--all",
+            "--since-as-filter=2026-10-20",
+            &format!("--format={format}")
+        ])
+        .contains("Remove fixture data")
+    );
+    for shell in [
+        log.as_str(),
+        author,
+        "git --work-tree . --git-dir git-data log --since-as-filter 2026-10-20 --oneline",
+        "git --git-dir=git-data --work-tree=. log --name-only -- .mcp.json",
+        "git --git-dir=git-data --work-tree=. log --oneline --follow -- .mcp.json",
+        "git --git-dir=git-data --work-tree=. log -S needle --oneline -- src",
+        "git --git-dir=git-data --work-tree=. cat-file -t HEAD~:.mcp.json",
+        "git --git-dir=git-data --work-tree=. show HEAD~:src/main.rs",
+        "git --git-dir=git-data --work-tree=. log -p -- src",
+        "git --git-dir=git-data --work-tree=. diff --name-only HEAD~ HEAD -- .mcp.json",
+    ] {
+        assert_permitted(&call(cwd, "codex", shell), "codex");
+    }
+    for shell in [
+        "git --git-dir=git-data --work-tree=. show HEAD~:.mcp.json",
+        "git --git-dir=git-data --work-tree=. cat-file -p HEAD~:.mcp.json",
+        "git --git-dir=git-data --work-tree=. log --since-as-filter=2026-10-20 -p",
+        "git --git-dir=git-data --work-tree=. log -p -- .mcp.json",
+        "git --git-dir=git-data --work-tree=. log -S needle --oneline -- .mcp.json",
+        "git --git-dir=git-data --work-tree=. log -p --follow -- .mcp.json",
+        "git --git-dir=git-data --work-tree=. diff HEAD~ HEAD -- .mcp.json",
+        "git --git-dir=git-data --work-tree=. grep Acme HEAD~ -- .mcp.json",
+        "git --git-dir=git-data --work-tree=. show --no-patch HEAD~:.mcp.json",
+    ] {
+        let reply = call(cwd, "codex", shell);
+        assert_eq!(denial_decision(&reply), "deny", "{shell}: {reply}");
+        assert!(
+            reason(&reply).contains("read exclusions"),
+            "{shell}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn native_content_reads_use_explicit_exclusions_with_metadata_and_writes_separate() {
+    let (_root, context) = fixture();
+    let root = Path::new(&context.project_root);
+    fs::create_dir_all(root.join(".hub/private")).unwrap();
+    fs::write(root.join(".hub/private/example.txt"), "Acme").unwrap();
+    fs::write(root.join(".mcp.json"), "Acme").unwrap();
+    fs::write(root.join(".env"), "Acme").unwrap();
+    fs::write(root.join(".shield/state/example.txt"), "Acme").unwrap();
+    for path in [
+        ".hub/private/example.txt",
+        ".mcp.json",
+        ".env",
+        ".shield/state/example.txt",
+    ] {
+        let reply = tool(
+            root,
+            "claude",
+            "Read",
+            &json!({"file_path":root.join(path)}),
+        );
+        assert_permitted(&reply, "claude");
+        assert_permitted(&call(root, "claude", &format!("cat {path}")), "claude");
+    }
+    let paths = [".hub/private", ".mcp.json", ".shield/state"];
+    fs::write(
+        root.join(".shield/config.local.yml"),
+        json!({"schema_version":1,"access_paths":{
+            "read":[root.join(".mcp.json")],
+            "write":[root.join(".hub")],
+            "deny_read":paths,
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    for (name, input) in [
+        ("Read", json!({"file_path":root.join(".mcp.json")})),
+        (
+            "Read",
+            json!({"file_path":root.join(".hub/private/example.txt")}),
+        ),
+        (
+            "Read",
+            json!({"file_path":root.join(".shield/state/example.txt")}),
+        ),
+        ("Grep", json!({"pattern":"Acme","path":root.join(".hub")})),
+    ] {
+        let reply = tool(root, "claude", name, &input);
+        assert_eq!(denial_decision(&reply), "deny", "{name}: {reply}");
+        assert!(
+            reason(&reply).contains("read exclusions"),
+            "{name}: {reply}"
+        );
+    }
+    for shell in [
+        "cat .mcp.json",
+        "cat .hub/private/example.txt; echo done",
+        "cat < .shield/state/example.txt",
+    ] {
+        let reply = call(root, "claude", shell);
+        assert_eq!(denial_decision(&reply), "deny", "{shell}: {reply}");
+        assert!(
+            reason(&reply).contains("read exclusions"),
+            "{shell}: {reply}"
+        );
+    }
+    let listing = tool(
+        root,
+        "claude",
+        "Glob",
+        &json!({"pattern":"**/*","path":root.join(".hub/private")}),
+    );
+    assert_permitted(&listing, "claude");
+    let write = |path: &str| {
+        tool(
+            root,
+            "claude",
+            "Write",
+            &json!({"file_path":root.join(path),"content":"Acme"}),
+        )
+    };
+    assert_permitted(&write(".hub/private/example.txt"), "claude");
+    assert_eq!(denial_decision(&write(".shield/state/example.txt")), "deny");
+}
+
+#[test]
 fn git_global_options_keep_policy_reads_and_neighboring_writes_distinct() {
     let root = settings_fixture("git");
+    deny_fixture_reads(root.path(), &[".mcp.json", ".shield/state"]);
     fs::create_dir_all(root.path().join(".gate/repos/private")).unwrap();
     for agent in ["claude", "codex"] {
         for source in [
@@ -6451,8 +6596,7 @@ fn git_global_options_keep_policy_reads_and_neighboring_writes_distinct() {
         ] {
             let value = call(root.path(), agent, source);
             assert_eq!(
-                value["hookSpecificOutput"]["permissionDecision"],
-                if agent == "claude" { "ask" } else { "deny" },
+                value["hookSpecificOutput"]["permissionDecision"], "deny",
                 "{agent}: {value}"
             );
         }
@@ -6460,8 +6604,8 @@ fn git_global_options_keep_policy_reads_and_neighboring_writes_distinct() {
 }
 
 #[test]
-fn command_output_protects_direct_settings_reads_but_allows_codebase_searches() {
-    // Policy allows each program, so only the settings check can block.
+fn shell_output_applies_explicit_read_exclusions_to_content_footprints() {
+    // Command rules allow every form. The read exclusions govern content.
     for (executable, cases) in [
         (
             "git",
@@ -6481,21 +6625,21 @@ fn command_output_protects_direct_settings_reads_but_allows_codebase_searches() 
                 ("git log -U3", true),
                 ("git log -p --author src", true),
                 ("git --no-pager log --patch -- .", true),
-                ("git diff", false),
-                ("git diff HEAD", false),
-                ("git diff .", false),
-                ("git diff -- '*.json'", false),
-                ("git diff .mcp.json", false),
-                ("git -c color.ui=never diff", false),
-                ("git diff --check", false),
-                ("git diff --cached --check", false),
-                ("git diff --staged -- .codex/config.toml", false),
-                ("git --no-pager -C src diff --check", false),
+                ("git diff", true),
+                ("git diff HEAD", true),
+                ("git diff .", true),
+                ("git diff -- '*.json'", true),
+                ("git diff .mcp.json", true),
+                ("git -c color.ui=never diff", true),
+                ("git diff --check", true),
+                ("git diff --cached --check", true),
+                ("git diff --staged -- .codex/config.toml", true),
+                ("git --no-pager -C src diff --check", true),
                 ("git diff --no-index .mcp.json src/main.rs", true),
                 ("git diff --no-index .shield src", true),
                 ("git diff --ext-diff", true),
                 ("git diff --ext", true),
-                ("git diff --text", false),
+                ("git diff --text", true),
                 ("git diff --textconv", true),
                 ("git diff --textc", true),
                 (
@@ -6509,7 +6653,7 @@ fn command_output_protects_direct_settings_reads_but_allows_codebase_searches() 
                 ("git stash show -p", true),
                 ("git stash list -p", true),
                 ("git archive HEAD", true),
-                ("git ls-files -s .mcp.json", true),
+                ("git ls-files -s .mcp.json", false),
                 // Names, metadata and output scoped away from settings do not.
                 (
                     "git ls-files -v .codex/config.toml .codex/hooks.json .mcp.json",
@@ -6521,7 +6665,7 @@ fn command_output_protects_direct_settings_reads_but_allows_codebase_searches() 
                 ("git log --oneline", false),
                 ("git diff --stat", false),
                 ("git diff --name-only", false),
-                ("git diff src", false),
+                ("git diff src", true),
                 ("git diff -- src", false),
                 ("git log -p -- src", false),
                 ("git show HEAD:src/main.rs", false),
@@ -6533,10 +6677,10 @@ fn command_output_protects_direct_settings_reads_but_allows_codebase_searches() 
         (
             "grep",
             &[
-                ("grep -r token .", false),
-                ("grep -R token", false),
-                ("grep -rn token .codex", false),
-                ("grep -r -e token src .codex", false),
+                ("grep -r token .", true),
+                ("grep -R token", true),
+                ("grep -rn token .codex", true),
+                ("grep -r -e token src .codex", true),
                 ("grep token .mcp.json", true),
                 ("grep -r token .codex/config.toml", true),
                 ("grep -f .mcp.json token src/main.rs", true),
@@ -6548,41 +6692,44 @@ fn command_output_protects_direct_settings_reads_but_allows_codebase_searches() 
             "ls",
             &[
                 ("ls -la .mcp.json .codex", false),
-                ("ls .shield/state", true),
-                ("ls .shield/review", true),
+                ("ls .shield/state", false),
+                ("ls .shield/review", false),
             ][..],
         ),
         ("find", &[("find .codex -name '*.json'", false)][..]),
     ] {
-        let root = settings_fixture(executable);
-        for (source, blocked) in cases {
-            let value = call(root.path(), "codex", source);
-            let denied = value["hookSpecificOutput"]["permissionDecision"] == "deny";
-            assert_eq!(denied, *blocked, "{source}: {value}");
-            if !blocked {
-                assert_permitted(&value, "codex");
-            }
+        assert_shell_content_exclusions(executable, cases);
+    }
+}
+
+fn assert_shell_content_exclusions(executable: &str, cases: &[(&str, bool)]) {
+    let root = settings_fixture(executable);
+    deny_fixture_reads(
+        root.path(),
+        &[".mcp.json", ".codex", ".shield/state", ".shield/review"],
+    );
+    for (source, blocked) in cases {
+        let value = call(root.path(), "codex", source);
+        let denied = value["hookSpecificOutput"]["permissionDecision"] == "deny";
+        assert_eq!(denied, *blocked, "{source}: {value}");
+        if !blocked {
+            assert_permitted(&value, "codex");
         }
     }
 }
 
 #[test]
-fn settings_reached_only_through_output_ask_claude_and_tell_codex_to_narrow() {
+fn git_read_exclusions_are_fixed_for_prompting_and_nonprompting_hosts() {
     let root = settings_fixture("git");
-    let value = call(root.path(), "claude", "git show");
-    assert_eq!(
-        value["hookSpecificOutput"]["permissionDecision"], "ask",
-        "{value}"
-    );
-    let value = call(root.path(), "codex", "git show");
-    assert!(reason(&value).contains("can print `"), "{value}");
-    assert!(reason(&value).contains("Limit it to paths"), "{value}");
-    // A named settings path keeps the protected-path explanation.
-    let value = call(root.path(), "codex", "git show HEAD:.mcp.json");
-    assert!(
-        reason(&value).contains("blocked by a protected path"),
-        "{value}"
-    );
+    deny_fixture_reads(root.path(), &[".mcp.json"]);
+    for agent in ["claude", "codex"] {
+        for source in ["git show", "git show HEAD:.mcp.json"] {
+            let value = call(root.path(), agent, source);
+            assert_eq!(denial_decision(&value), "deny", "{value}");
+            assert!(reason(&value).contains("read exclusions"), "{value}");
+            assert!(!value.to_string().contains("request_approve"), "{value}");
+        }
+    }
 }
 
 #[test]
@@ -6614,18 +6761,10 @@ fn unknown_git_subcommands_and_execution_overrides_keep_settings_protected() {
 }
 
 #[test]
-fn git_listings_protect_index_dumps_and_verbose_status() {
+fn git_index_metadata_and_verbose_status_have_distinct_read_footprints() {
     let root = settings_fixture("git");
-    for source in [
-        "git ls-files --stage",
-        "git ls-files -s",
-        "git ls-files --unmerged",
-        "git ls-files --resolve-undo",
-        "git ls-files --format='%(objectname)'",
-        "git ls-files --format '%(objectname)'",
-        "git status -v",
-        "git status --verbose -- .mcp.json",
-    ] {
+    deny_fixture_reads(root.path(), &[".mcp.json"]);
+    for source in ["git status -v", "git status --verbose -- .mcp.json"] {
         let value = call(root.path(), "codex", source);
         assert_eq!(
             value["hookSpecificOutput"]["permissionDecision"], "deny",
@@ -6634,6 +6773,12 @@ fn git_listings_protect_index_dumps_and_verbose_status() {
     }
     for source in [
         "git ls-files",
+        "git ls-files --stage",
+        "git ls-files -s",
+        "git ls-files --unmerged",
+        "git ls-files --resolve-undo",
+        "git ls-files --format='%(objectname)'",
+        "git ls-files --format '%(objectname)'",
         "git ls-files --stage -- src",
         "git ls-files --unmerged -- src",
         "git ls-files --resolve-undo -- src",
@@ -6651,7 +6796,7 @@ fn git_listings_protect_index_dumps_and_verbose_status() {
 }
 
 #[test]
-fn git_diff_option_values_keep_inspection_free_of_settings_read_review() {
+fn git_diff_option_values_cannot_narrow_read_exclusions() {
     let root = settings_fixture("git");
     fs::write(root.path().join(".mcp.json"), "{\"key\":\"acme-before\"}\n").unwrap();
     for arguments in [
@@ -6666,6 +6811,7 @@ fn git_diff_option_values_keep_inspection_free_of_settings_read_review() {
         assert!(output.status.success(), "{output:?}");
     }
     fs::write(root.path().join(".mcp.json"), "{\"key\":\"acme-after\"}\n").unwrap();
+    deny_fixture_reads(root.path(), &[".mcp.json"]);
     let other = assert_fs::TempDir::new().unwrap();
     let note = other.path().join("note.txt");
     fs::write(&note, "Acme note").unwrap();
@@ -6700,16 +6846,15 @@ fn git_diff_option_values_keep_inspection_free_of_settings_read_review() {
         "git diff --future-option=src -- src",
     ] {
         let value = call(root.path(), "codex", source);
-        assert_permitted(&value, "codex");
+        assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
     }
     for source in [
         "git diff --ignore-matching-lines src -- src",
         "git diff --ignore-matching-lines=src -- src",
         "git diff --ignore-matching-lines --stat -- src",
-        "git diff --ignore-matching-lines -- src",
-        "git diff -I src src",
-        "git diff -w src",
-        "git diff src",
+        "git diff -I src -- src",
+        "git diff -w -- src",
+        "git diff -- src",
     ] {
         assert_permitted(&call(root.path(), "codex", source), "codex");
     }

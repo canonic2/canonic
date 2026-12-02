@@ -581,16 +581,18 @@ fn identity(path: &[String], value: &Value) -> Option<String> {
         // an entry; two selections of one ID fall back to a full rendering.
         [field] if field == "rules" || field == "packs" => value["id"].as_str().map(str::to_owned),
         [field] if field == "capabilities" => value.as_str().map(str::to_owned),
-        [parent, field] if parent == "access_paths" && (field == "read" || field == "write") => {
-            value.as_str().map(str::to_owned)
-        }
+        [parent, field] if access_path_sequence(parent, field) => value.as_str().map(str::to_owned),
         _ => None,
     }
 }
 
 fn identified(path: &[String]) -> bool {
     matches!(path, [field] if field == "rules" || field == "packs" || field == "capabilities")
-        || matches!(path, [parent, field] if parent == "access_paths" && (field == "read" || field == "write"))
+        || matches!(path, [parent, field] if access_path_sequence(parent, field))
+}
+
+fn access_path_sequence(parent: &str, field: &str) -> bool {
+    parent == "access_paths" && matches!(field, "read" | "write" | "deny_read")
 }
 
 /// Unique identities of a sequence's entries, when every entry has one.

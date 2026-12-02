@@ -23,6 +23,7 @@ pub(crate) fn git_scope_check(
         cache: None,
         allow,
         working_files: None,
+        project_reads: None,
     };
     match output_protection(&request, root, cwd, true, guard).0 {
         Protection::None => "clear_at_preparation",
@@ -37,6 +38,56 @@ pub(super) struct Guard<'a> {
     pub(super) cache: Option<&'a Path>,
     pub(super) allow: PathAccess,
     pub(super) working_files: Option<&'a crate::location::WorkingFiles>,
+    pub(super) project_reads: Option<&'a ProjectReads<'a>>,
+}
+
+impl Guard<'_> {
+    /// Whether the active project excludes any content from reads.
+    fn denies_reads(self) -> bool {
+        self.project_reads
+            .is_some_and(|reads| !reads.denied.is_empty())
+    }
+}
+
+pub(super) struct ProjectReads<'a> {
+    root: &'a Path,
+    denied: Vec<(&'a str, PathBuf, PathBuf)>,
+}
+
+impl<'a> ProjectReads<'a> {
+    pub(super) fn new(root: &'a Path, entries: &'a [String]) -> Self {
+        let denied = entries
+            .iter()
+            .map(|entry| {
+                let declared = root.join(crate::configuration::AccessPaths::deny_read_name(entry));
+                let resolved = resolve_existing(&declared);
+                (entry.as_str(), declared, resolved)
+            })
+            .collect();
+        Self { root, denied }
+    }
+
+    fn denies(&self, path: &Path, descendants: bool) -> Option<&'a str> {
+        self.denied.iter().find_map(|(entry, declared, resolved)| {
+            [declared, resolved]
+                .iter()
+                .any(|excluded| within(path, excluded) || (descendants && within(excluded, path)))
+                .then_some(*entry)
+        })
+    }
+}
+
+fn within(path: &Path, root: &Path) -> bool {
+    if cfg!(windows) {
+        let mut parts = path.components();
+        root.components().all(|root_part| {
+            parts
+                .next()
+                .is_some_and(|part| native_name(part.as_os_str(), root_part.as_os_str()))
+        })
+    } else {
+        path.starts_with(root)
+    }
 }
 
 /// How far a request may touch protected state.
@@ -50,6 +101,8 @@ pub(super) enum Protection {
     /// the user decides.
     Undetermined,
     Blocked,
+    /// The active project excludes this content from reads.
+    DeniedRead,
     /// Git will read the stash selection from mutable input after handoff.
     UnverifiedStashPaths,
     /// Git records the entire index, whose protected entries were not clear.
@@ -62,8 +115,12 @@ pub(super) enum Access {
     /// Literal output arguments are data, not filesystem operands.
     Output,
     Read,
+    /// Search operands are checked by the command's own argument parser.
+    Search,
     /// Lists or records paths; may name the .shield folder itself.
     Index,
+    /// Git output covers content selected by the parsed Git footprint.
+    GitContent,
     /// Ordinary Git diff inspection may print tracked agent settings.
     Diff,
     /// Prints names and metadata only, never contents, so agent settings may
@@ -74,9 +131,14 @@ pub(super) enum Access {
     Restore,
 }
 
+impl Access {
+    fn reads_content(self) -> bool {
+        self == Self::Read
+    }
+}
+
 /// Read-only commands whose only effect on named paths is reading them.
-const READERS: &str =
-    "cat head tail wc grep egrep fgrep rg stat file diff cmp jq shasum sha256sum md5";
+const READERS: &str = "cat head tail wc file diff cmp jq shasum sha256sum md5";
 const FIND_ACTIONS: &str = "-exec -execdir -ok -okdir -delete -fprint -fprint0 -fprintf -fls";
 
 /// The strictest protection found, with the submitted path that caused it when
@@ -270,13 +332,14 @@ fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
         }
         "echo" | "printf" => Access::Output,
         "rg" if arguments.contains(&"--files") => Access::Index,
+        "grep" | "egrep" | "fgrep" | "rg" => Access::Search,
         "sed" | "awk" | "sort" | "uniq" | "cut" | "nl" | "comm" | "paste" | "column" | "base64"
             if crate::location::text_read_only(executable, &arguments) =>
         {
             Access::Read
         }
         _ if listed(READERS, leaf) => Access::Read,
-        "ls" => Access::Metadata,
+        "ls" | "stat" => Access::Metadata,
         "find" if !arguments.iter().any(|a| listed(FIND_ACTIONS, a)) => Access::Metadata,
         "git" => git::access(&arguments),
         _ if executable == "gate" => gate::access(&arguments, gate_context),
@@ -336,27 +399,27 @@ fn output_recorded(
         {
             gate::force_staging(&arguments, root, cwd, cwd_known, guard)
         }
-        "grep" | "egrep" | "fgrep" => grep_protection(
-            &arguments
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect::<Vec<_>>(),
-            cwd,
-            guard,
-        ),
+        "grep" | "egrep" | "fgrep" | "rg" => search_protection(leaf, &arguments, cwd, guard),
         _ => (Protection::None, None),
     }
 }
 
 /// Protect explicit auxiliary reads, including attached pattern-file values.
-fn grep_protection(arguments: &[String], cwd: &Path, guard: Guard<'_>) -> Finding {
-    let parsed = crate::location::grep_parse(arguments, Some(cwd));
-    strictest(
-        parsed
-            .reads
-            .iter()
-            .map(|path| inspect_path(path, cwd, guard, Access::Read)),
-    )
+fn search_protection(leaf: &str, arguments: &[&str], cwd: &Path, guard: Guard<'_>) -> Finding {
+    let arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
+    let (reads, search) = crate::location::search_paths(leaf, &arguments, cwd);
+    let auxiliary = reads
+        .iter()
+        .map(|path| inspect_path(path, cwd, guard, Access::Read));
+    let search = match search {
+        Some(paths) => strictest(
+            paths
+                .into_iter()
+                .map(|(path, recursive)| denied_target(path, cwd, guard, recursive)),
+        ),
+        None => unverified_read(guard),
+    };
+    strictest(auxiliary.chain(std::iter::once(search)))
 }
 
 /// An outside-location refusal: the first argument of the refused operation
@@ -791,31 +854,31 @@ fn named_files(request: &Value, cwd: &Path, guard: Guard<'_>) -> Finding {
         .filter_map(Value::as_str)
         .collect();
     let mut files = crate::location::text_files(executable, &arguments).unwrap_or_default();
-    if ["rg", "/bin/rg", "/usr/bin/rg"].contains(&executable) {
-        files.extend(
-            crate::location::rg_auxiliary_reads(
-                &arguments
-                    .iter()
-                    .map(|arg| (*arg).to_owned())
-                    .collect::<Vec<_>>(),
-            )
-            .into_iter()
-            .map(|path| (false, path)),
-        );
-    }
     if let Some(path) = crate::http_client::fetches(executable, &arguments)
         .and_then(|fetches| fetches.into_iter().find_map(|fetch| fetch.output))
     {
         files.push((true, path.to_owned()));
     }
-    strictest(files.iter().map(|(write, path)| {
+    let named = files.iter().map(|(write, path)| {
         inspect_path(
             path,
             cwd,
             guard,
             if *write { Access::Write } else { Access::Read },
         )
-    }))
+    });
+    let compares_directories = Path::new(executable).file_name() == Some("diff".as_ref());
+    let reads = guard
+        .denies_reads()
+        .then(|| crate::location::mixed_read_paths(executable, &arguments, cwd))
+        .into_iter()
+        .flatten()
+        .filter_map(|(path, recursive)| {
+            // Directory operands to diff can open children even without -r.
+            let descendants = recursive || (compares_directories && path.is_dir());
+            Some(denied_target(path.to_str()?, cwd, guard, descendants))
+        });
+    strictest(named.chain(reads))
 }
 
 fn inspect_path(s: &str, cwd: &Path, guard: Guard<'_>, access: Access) -> Finding {
@@ -843,9 +906,46 @@ fn inspect_path(s: &str, cwd: &Path, guard: Guard<'_>, access: Access) -> Findin
     )
 }
 
-/// Search selectors must remain within the explicitly decided root. Searches
-/// do not inspect descendants for protected state or impose metadata walk limits.
-pub(super) fn recursive_read(search: &Value) -> Finding {
+fn denied_read(path: &Path, guard: Guard<'_>, descendants: bool) -> Finding {
+    guard
+        .project_reads
+        .and_then(|reads| reads.denies(path, descendants))
+        .map_or((Protection::None, None), |entry| {
+            (Protection::DeniedRead, Some(entry.to_owned()))
+        })
+}
+
+fn unverified_read(guard: Guard<'_>) -> Finding {
+    guard
+        .project_reads
+        .and_then(|reads| reads.denied.first())
+        .map_or((Protection::None, None), |entry| {
+            (Protection::DeniedRead, Some(entry.0.to_owned()))
+        })
+}
+
+pub(super) fn denied_target(
+    path: &str,
+    cwd: &Path,
+    guard: Guard<'_>,
+    descendants: bool,
+) -> Finding {
+    if !guard.denies_reads() {
+        return (Protection::None, None);
+    }
+    strictest(
+        [
+            absolute(path, cwd),
+            resolve_existing(&submitted_path(path, cwd)),
+        ]
+        .iter()
+        .map(|path| denied_read(path, guard, descendants)),
+    )
+}
+
+/// Search selectors must stay within the explicitly decided root. Ignore
+/// filters do not prove that excluded content falls outside the search.
+pub(super) fn recursive_read(path: &str, cwd: &Path, guard: Guard<'_>, search: &Value) -> Finding {
     let unbounded = search["globs"].as_array().is_some_and(|globs| {
         globs.iter().filter_map(Value::as_str).any(|glob| {
             glob.split(['{', ','])
@@ -855,18 +955,34 @@ pub(super) fn recursive_read(search: &Value) -> Finding {
     });
     if unbounded {
         (Protection::Blocked, None)
+    } else if search["names_only"] != true {
+        denied_target(path, cwd, guard, true)
     } else {
         (Protection::None, None)
     }
 }
 
-// Policy files may be read and recorded; review state and the cache never.
-// Agent settings may carry credentials, so reading them is the user's call.
-// The operator's path access can open agent settings and policy files, never
-// review state, the cache, the .shield folder itself or its ignore file.
+// The active project supplies content exclusions. The existing protections
+// still own changes to policy and settings and access outside the project.
 fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     if user_state_root().is_some_and(|private| path.starts_with(private)) {
         return Protection::Blocked;
+    }
+    if access.reads_content()
+        && guard
+            .project_reads
+            .is_some_and(|reads| reads.denies(path, false).is_some())
+    {
+        return Protection::DeniedRead;
+    }
+    if matches!(
+        access,
+        Access::Read | Access::Search | Access::GitContent | Access::Diff | Access::Metadata
+    ) && guard
+        .project_reads
+        .is_some_and(|reads| within(path, reads.root))
+    {
+        return Protection::None;
     }
     if matches!(access, Access::Write | Access::Restore)
         && guard.working_files.is_some_and(|scope| {
@@ -934,8 +1050,10 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     match parts.get(index + 1) {
         Some(part) if state_component(part) => Protection::Blocked,
         // Naming the folder reaches its state unless Git and listings skip it.
-        None if matches!(access, Access::Index | Access::Metadata | Access::Diff)
-            && path.join(".gitignore").is_file() =>
+        None if matches!(
+            access,
+            Access::Index | Access::GitContent | Access::Metadata | Access::Diff
+        ) && path.join(".gitignore").is_file() =>
         {
             Protection::None
         }
@@ -956,13 +1074,20 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
 
 /// A bounded SDK read cannot use policy to open private operator storage or
 /// credential-bearing host configuration. The operand is already canonical.
-pub(crate) fn read_allowed(path: &Path, cache: Option<&Path>) -> bool {
+pub(crate) fn read_allowed(
+    path: &Path,
+    cache: Option<&Path>,
+    root: &Path,
+    paths: &crate::configuration::AccessPaths,
+) -> bool {
+    let project_reads = ProjectReads::new(root, &paths.deny_read);
     classify(
         path,
         Guard {
             cache,
             allow: PathAccess::default(),
             working_files: None,
+            project_reads: Some(&project_reads),
         },
         Access::Read,
     ) == Protection::None
@@ -1080,6 +1205,7 @@ mod portable_policy_guards {
                 ..PathAccess::default()
             },
             working_files: None,
+            project_reads: None,
         };
         for policy in [
             ".config/shield/config.yml",
@@ -1151,6 +1277,7 @@ mod portable_policy_guards {
                 ..PathAccess::default()
             },
             working_files: None,
+            project_reads: None,
         };
         for policy in [
             "policy/custom.yml",
@@ -1193,6 +1320,7 @@ mod portable_policy_guards {
             cache: None,
             allow: PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         for (reference, destination, blocked) in [
             ("relative-reference", destination.as_str(), true),
@@ -1235,6 +1363,7 @@ mod portable_policy_guards {
             cache: None,
             allow: PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         for (reference, targets, blocked) in [
             (".shield/config.yml", vec!["one", "two"], false),
@@ -1264,6 +1393,7 @@ mod portable_policy_guards {
                 ..PathAccess::default()
             },
             working_files: None,
+            project_reads: None,
         };
         let path = root
             .path()
@@ -1285,6 +1415,7 @@ mod portable_policy_guards {
                 agent_settings_change: Change::Allow,
                 ..PathAccess::default()
             },
+            project_reads: None,
         };
         for name in [
             "authority/registration/acme.json",
@@ -1474,6 +1605,7 @@ mod historical_skills {
             cache: None,
             allow: PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         for relative in [
             ".claude/skills/shield",
@@ -1519,6 +1651,7 @@ mod editable_skills {
             cache: None,
             allow: PathAccess::default(),
             working_files: Some(&scope),
+            project_reads: None,
         };
         assert_eq!(
             classify(&skills.join("new/SKILL.md"), guard, Access::Write),
@@ -1557,6 +1690,7 @@ mod windows_tests {
             cache: None,
             allow: PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         for path in [
             r"C:\Acme\.SHIELD\ReVieW\state.json",
