@@ -125,7 +125,7 @@ pub enum Command {
         #[command(flatten)]
         selection: Selection,
     },
-    /// Interact with a live agent terminal opened by the Hub MCP connection.
+    /// Interact with a live agent terminal started by Hub.
     Attach {
         /// Execution ID from `agent_start`.
         execution: String,

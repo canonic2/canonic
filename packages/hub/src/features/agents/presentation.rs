@@ -92,6 +92,18 @@ pub(crate) fn operation(data: &Value) -> String {
 pub(crate) fn render(data: &Value) -> String {
     let mut out = String::new();
     match data["outcome"].as_str() {
+        Some("terminal_started") => {
+            let _ = writeln!(
+                out,
+                "Started {} in terminal {}\nAttach with\n  {}",
+                text(&data["kind"]),
+                text(&data["execution"]),
+                text(&data["attach_command"])
+            );
+            if let Some(prompt) = data["pending_prompt"].as_str() {
+                let _ = write!(out, "Enter this prompt after attaching\n{prompt}");
+            }
+        }
         Some("requires_terminal") => {
             let _ = writeln!(out, "{}", text(&data["reason"]));
             let _ = writeln!(

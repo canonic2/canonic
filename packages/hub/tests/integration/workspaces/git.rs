@@ -1180,9 +1180,10 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
         );
     };
 
-    // The CLI refuses before its terminal handoff, and the managed route
+    // The CLI refuses before terminal launch or handoff, and the managed route
     // before connecting to a host; neither records an agent.
     assert_not_ready(&hub(&["agent", "start", "claude", "-w", "unready"]));
+    assert_not_ready(&hub(&["agent", "start", "codex", "-w", "unready"]));
     let missing_host = format!("unix://{}", home.join("missing.sock").display());
     assert_not_ready(&hub(&[
         "agent",
@@ -1244,7 +1245,15 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
         shown["data"]["agent_setup"]["status"], "project_review_required",
         "{shown}"
     );
-    let handoff = hub(&["agent", "start", "claude", "-w", "unready"]);
+    let handoff = hub(&[
+        "agent",
+        "start",
+        "claude",
+        "-w",
+        "unready",
+        "--host",
+        &missing_host,
+    ]);
     assert_eq!(handoff["data"]["outcome"], "requires_terminal", "{handoff}");
     let started = client.call("agent_start", request.clone());
     #[cfg(target_os = "macos")]

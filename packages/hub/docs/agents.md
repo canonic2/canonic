@@ -32,10 +32,9 @@ presents an `unverified` one as available.
 `terminal_message` means an MCP session can send a new prompt to a Claude Code
 terminal it started; see [Message a Claude Code terminal](#message-a-claude-code-terminal).
 
-The CLI's `hub agent start` gives you a terminal command when the host adapter
-needs a manual launch. On macOS, the MCP tool can start identified local CLI
-agents in a Hub-owned terminal. On Linux, `agent_start` returns the manual
-handoff for local CLI agents.
+On macOS, `hub agent start` can open a Hub-owned terminal for local Claude Code
+or Codex. The MCP tool also supports other identified local agents. Local
+starts on other platforms return a manual launch command.
 
 ## Start an agent
 
@@ -90,7 +89,7 @@ option, so Codex does not ask about the folder. Hub reads `config.toml` in
 trusted, Codex asks as usual.
 
 For managed Git and Gate checkouts where Hub publishes Codex hooks, the macOS
-MCP launcher checks the hook inventory before starting a terminal. A hook
+launcher checks the hook inventory before starting a terminal. A hook
 reviewed and enabled in the main checkout can run in the new checkout when
 Hub's project setup approved the same configuration and Codex reports the
 same hook hash. Differences in who approved Claude Code server connections
@@ -114,34 +113,42 @@ run `hub agent attach EXECUTION --resume-capture` in an interactive terminal to
 share new output. Output received while capture was paused stays private. The
 agent's own permissions and prompts apply throughout.
 
-The CLI's `hub agent start` uses the manual handoff when a managed host
-connection is unavailable. Editor integrations and ambiguous command names
-also use that handoff.
-
 ### From the command line
 
 Name the kind. `-w` selects the workspace; without it, Hub uses the workspace
 whose checkout contains the current directory.
 
 ```sh
-hub agent start claude -w 'acme#api' --prompt 'Fix the failing API tests'
+hub agent start claude --prompt 'Fix the failing API tests' --json
+hub agent start codex --prompt-file ./review-prompt.md --json
 ```
 
-When Hub cannot start that kind itself, the command succeeds with
-`outcome: "requires_terminal"` and records nothing:
+With no `--host` on macOS, these commands return `outcome: "terminal_started"`,
+an `execution` ID, and an `attach_command` you can run from another terminal.
+They work with redirected input and output, and the terminal stays running
+after the start command exits. Hub applies the same reviewed workspace startup
+checks as MCP `agent_start`, including the dedicated Claude Code profile and
+Codex hook review for managed checkouts. If Hub cannot complete a required
+startup check, it returns the refusal and any available next step.
 
-```text
-Hub cannot start this kind of agent itself; run the terminal command and give it the prompt.
-Run in a terminal:
-  hub --project '/work/acme' -w 'acme#api' -- claude
-Then give the agent this prompt:
-Fix the failing API tests
-```
+`terminal_started` confirms Hub opened the terminal. First prompt processing
+is still unconfirmed. Run the attach command to handle native login, trust or
+approval prompts, or to enter `pending_prompt` when it exceeds the 32 KiB
+argument limit. Hub passes prompts within that limit as literal arguments and
+keeps them out of the attach command.
 
-Run the command in a terminal and paste the prompt into the agent. The prompt is
-never placed in the command, so text from an issue or a chat cannot run in your
-shell. With `--json`, the result carries `terminal_command`, `prompt` and
-`context`, a compact summary of the workspace's task for the agent.
+Press Ctrl+] to leave an attachment while the agent keeps running. You can
+reattach to see recent output that arrived while you were away. To end
+the execution, exit the agent or run `hub process stop --execution EXECUTION`
+for its project. The attachment goes away when the execution ends. MCP tools
+for reading and messaging live terminals apply to terminals started by that
+MCP connection.
+
+When Hub needs a manual launch, it returns `outcome: "requires_terminal"`.
+Run its `terminal_command` and then paste the prompt into the agent. The JSON
+result carries the prompt separately and includes a compact summary of the
+workspace task under `context`. Supplying `--host` uses the managed adapter,
+which can also return a manual launch command.
 
 - `--prompt TEXT` or `--prompt-file FILE` (UTF-8) supplies the first prompt.
   Without one, an agent that Hub can start begins with no turn.
@@ -150,11 +157,14 @@ shell. With `--json`, the result carries `terminal_command`, `prompt` and
   `agent_capability`.
 - `--host HOST` names a running host for adapters that connect to one, such as
   Codex's `unix:///absolute/path/control.sock`. Hub never guesses a socket.
-- `--request-id ID` (32 lowercase hexadecimal digits) makes a retry with the
-  same input return the same request instead of starting a second agent.
+- `--request-id ID` (32 lowercase hexadecimal digits) identifies a retry.
+  Local starts with the same ID and inputs return the same live terminal when
+  available. If a retry returns `terminal_busy`, retry after startup or
+  attachment finishes. Use a new ID once the terminal has ended.
 
-Starting refuses while the workspace is preparing, closing or removed, and
-when its task is complete or cancelled.
+Starting refuses while the workspace is preparing, closing or removed.
+The managed host adapter also refuses to start work when the task is complete
+or cancelled.
 
 ### When the checkout isn't set up yet
 
