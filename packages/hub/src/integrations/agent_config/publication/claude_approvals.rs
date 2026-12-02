@@ -19,6 +19,18 @@ pub(super) fn config_dir(home: impl FnOnce() -> Result<PathBuf>) -> Result<PathB
     Ok(home()?.join(".claude"))
 }
 
+pub(crate) fn user_config_dir() -> Result<PathBuf> {
+    config_dir(|| {
+        dirs::home_dir()
+            .and_then(|path| path.canonicalize().ok())
+            .ok_or_else(|| {
+                Error::OwnershipConflict(
+                    "Could not locate Claude Code user settings. Check the home directory or set an absolute CLAUDE_CONFIG_DIR.".into(),
+                )
+            })
+    })
+}
+
 pub(super) fn is_approval(effect: &Effect) -> bool {
     effect.list && effect.key == [projection::CLAUDE_CONNECTION_APPROVALS]
 }
@@ -37,7 +49,7 @@ pub(super) fn adds_approval(effect: &Effect) -> bool {
     is_approval(effect) && effect.before.is_none() && effect.desired.is_some()
 }
 
-fn native_file() -> hosts::File {
+pub(super) fn native_file() -> hosts::File {
     hosts::get("claude")
         .and_then(|host| host.file(hosts::Scope::Project).ok())
         .expect("Claude Code has a project registration")
@@ -156,15 +168,7 @@ impl Inputs {
     /// Status needs only the Claude settings location and reads no setup lock
     /// or authentication configuration.
     pub(super) fn read_native(root: &Root) -> Result<Self> {
-        let home = config_dir(|| {
-            dirs::home_dir()
-                .and_then(|path| path.canonicalize().ok())
-                .ok_or_else(|| {
-                    Error::OwnershipConflict(
-                        "Could not locate Claude Code user settings. Check the home directory or set an absolute CLAUDE_CONFIG_DIR.".into(),
-                    )
-                })
-        })?;
+        let home = user_config_dir()?;
         Self::read(root, &BTreeMap::from([("claude".into(), home)]))
     }
 

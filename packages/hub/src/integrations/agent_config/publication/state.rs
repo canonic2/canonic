@@ -105,6 +105,10 @@ pub(crate) struct Receipts {
     /// checkouts; see [`Receipts::workspace_digest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workspace_approval: Option<String>,
+    /// The reviewed workspace publication also permits native Claude folder
+    /// trust in the dedicated profile. Older approvals cover publication alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_workspace_trust: Option<String>,
     /// Keyed by the physical entry ID.
     pub(crate) entries: BTreeMap<String, Receipt>,
 }
@@ -149,6 +153,15 @@ impl Receipts {
         Ok(self.approved_workspace_digest()?.is_some())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn approves_claude_workspace_trust(&self) -> Result<bool> {
+        Ok(self
+            .claude_workspace_trust
+            .as_ref()
+            .is_some_and(|trust| self.workspace_approval.as_ref() == Some(trust))
+            && self.approves_workspaces()?)
+    }
+
     /// Returns the digest of the reviewed content if the stored approval is valid.
     pub(super) fn approved_workspace_digest(&self) -> Result<Option<String>> {
         let Some(approved) = &self.workspace_approval else {
@@ -164,9 +177,9 @@ impl Receipts {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn matches_checkout_for_codex_hooks(&self, checkout: &Self) -> bool {
-        // A manually approved Claude connection in main can be Hub-owned
-        // after setup in the checkout. Its approval has no Codex effect.
+    pub(super) fn matches_checkout_without_claude_mcp_approvals(&self, checkout: &Self) -> bool {
+        // A manually approved Claude connection in main can be Hub-owned in a
+        // checkout. Native approval names do not bind the underlying declaration.
         self.matches_checkout_except(
             checkout,
             super::claude_approvals::is_project_connection_approval,
@@ -668,6 +681,21 @@ mod tests {
         assert!(!changed.approves_workspaces().unwrap());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn claude_profile_requires_setup_to_review_native_trust() {
+        let mut approved = receipts("a", "acme");
+        approved.agents.push("claude".into());
+        approved.workspace_approval = Some(approved.workspace_digest().unwrap());
+        assert!(approved.approves_workspaces().unwrap());
+        assert!(!approved.approves_claude_workspace_trust().unwrap());
+
+        approved.claude_workspace_trust = approved.workspace_approval.clone();
+        assert!(approved.approves_claude_workspace_trust().unwrap());
+        approved.entries.get_mut("entry").unwrap().value = serde_json::json!({"command":"other"});
+        assert!(!approved.approves_claude_workspace_trust().unwrap());
+    }
+
     /// A receipt written before `tool_review` was retired keeps the approval
     /// digests that version recorded over it. The expected digests hash fixed
     /// bytes in that version's encoding, not this version's encoder output, so
@@ -745,12 +773,12 @@ mod tests {
         assert!(!main.matches_checkout(&extra));
         #[cfg(target_os = "macos")]
         {
-            assert!(main.matches_checkout_for_codex_hooks(&approved));
-            assert!(approved.matches_checkout_for_codex_hooks(&main));
-            assert!(!main.matches_checkout_for_codex_hooks(&extra));
-            assert!(!extra.matches_checkout_for_codex_hooks(&main));
-            assert!(!main.matches_checkout_for_codex_hooks(&receipts("b", "other")));
-            assert!(!main.matches_checkout_for_codex_hooks(&other_agents));
+            assert!(main.matches_checkout_without_claude_mcp_approvals(&approved));
+            assert!(approved.matches_checkout_without_claude_mcp_approvals(&main));
+            assert!(!main.matches_checkout_without_claude_mcp_approvals(&extra));
+            assert!(!extra.matches_checkout_without_claude_mcp_approvals(&main));
+            assert!(!main.matches_checkout_without_claude_mcp_approvals(&receipts("b", "other")));
+            assert!(!main.matches_checkout_without_claude_mcp_approvals(&other_agents));
 
             for (field, value) in [
                 ("surfaces", serde_json::json!(["codex"])),
@@ -760,8 +788,14 @@ mod tests {
                 let mut guarded_entry = approval();
                 guarded_entry[field] = value;
                 let changed = with_entry(receipts("b", "acme"), "approval", guarded_entry);
-                assert!(!main.matches_checkout_for_codex_hooks(&changed), "{field}");
-                assert!(!changed.matches_checkout_for_codex_hooks(&main), "{field}");
+                assert!(
+                    !main.matches_checkout_without_claude_mcp_approvals(&changed),
+                    "{field}"
+                );
+                assert!(
+                    !changed.matches_checkout_without_claude_mcp_approvals(&main),
+                    "{field}"
+                );
             }
         }
     }
