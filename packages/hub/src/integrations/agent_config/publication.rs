@@ -61,7 +61,10 @@ impl Environment {
             "codex".into(),
             crate::integrations::agent_setup::codex_home(&agent_homes, &home),
         );
-        agent_homes.insert("claude".into(), claude_approvals::config_dir(|| Ok(home))?);
+        agent_homes.insert(
+            "claude".into(),
+            claude_approvals::config_dir(|| Ok(home))?.settings_dir(),
+        );
         Ok(Self {
             lock_dir,
             agent_homes,
@@ -1442,6 +1445,7 @@ impl Plan {
     /// project settings and hooks in those checkouts.
     pub(super) fn approve_workspaces(&mut self, offer_claude_folder_trust: bool) -> Result<()> {
         let digest = self.receipts_after.workspace_digest()?;
+        let claude_trust = state::user_profile_trust(&digest);
         let review_claude_trust = offer_claude_folder_trust
             && cfg!(target_os = "macos")
             && self
@@ -1449,7 +1453,7 @@ impl Plan {
                 .agents
                 .iter()
                 .any(|agent| agent == "claude")
-            && self.receipts_after.claude_workspace_trust.as_ref() != Some(&digest);
+            && self.receipts_after.claude_workspace_trust.as_ref() != Some(&claude_trust);
         if self.workspace_approved_before && !self.receipts_changed && !review_claude_trust {
             return Ok(());
         }
@@ -1461,7 +1465,7 @@ impl Plan {
         }
         if review_claude_trust {
             self.set("approve_claude_workspace_trust", json!(true));
-            self.receipts_after.claude_workspace_trust = Some(digest.clone());
+            self.receipts_after.claude_workspace_trust = Some(claude_trust);
         }
         self.receipts_after.workspace_approval = Some(digest);
         self.receipts_changed = true;

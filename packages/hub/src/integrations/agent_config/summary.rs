@@ -135,7 +135,7 @@ pub(crate) fn compact(review: &Value) -> Value {
     }
     if review["approve_claude_workspace_trust"] == true {
         changes.push(
-            "Trust managed workspaces in a dedicated Claude Code profile, including project settings and hooks"
+            "Trust this project and its managed workspaces in your Claude Code profile, including project settings and hooks"
                 .into(),
         );
     }

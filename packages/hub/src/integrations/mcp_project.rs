@@ -304,14 +304,28 @@ pub(crate) fn publish_bounded(
     replace: bool,
     limit: u64,
 ) -> Result<()> {
+    let before = read_bounded(root, relative, limit)?;
+    if !replace && before.is_some() {
+        return Ok(());
+    }
+    publish_replacing(root, relative, bytes, before.as_deref(), limit)
+}
+
+/// Replace the file only while it still holds `expected`, the bytes the
+/// caller read and changed (`None` when it was absent). A shared file can
+/// change between that read and this write; checking a fresh read instead
+/// would overwrite the other writer's change with the caller's older copy.
+pub(crate) fn publish_replacing(
+    root: &Path,
+    relative: &Path,
+    bytes: &[u8],
+    expected: Option<&[u8]>,
+    limit: u64,
+) -> Result<()> {
     ensure!(
         bytes.len() as u64 <= limit,
         "Project output exceeds size limit"
     );
-    if !replace && read_bounded(root, relative, limit)?.is_some() {
-        return Ok(());
-    }
-    let before = read_bounded(root, relative, limit)?;
     if let Some(parent) = relative.parent() {
         ensure_directory(root, parent)?;
     }
@@ -325,7 +339,7 @@ pub(crate) fn publish_bounded(
         file.write_all(bytes)?;
         sync(&file)?;
         ensure!(
-            read_bounded(root, relative, limit)? == before,
+            read_bounded(root, relative, limit)?.as_deref() == expected,
             "Project file changed during publication: {}",
             relative.display()
         );

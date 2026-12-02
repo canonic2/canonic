@@ -13,7 +13,9 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 #[cfg(target_os = "macos")]
-pub(crate) use super::claude_approvals::user_config_dir as claude_user_config_dir;
+pub(crate) use super::claude_approvals::{
+    UserConfigDir as ClaudeUserConfigDir, user_config_dir as claude_user_config_dir,
+};
 
 /// Creations of different workspaces run concurrently in one manager. Queue
 /// their publications so they never refuse each other's nonblocking project

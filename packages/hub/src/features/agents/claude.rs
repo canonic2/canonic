@@ -7,9 +7,6 @@ use super::{AgentAdapter, model::Capability};
 pub(crate) mod profile;
 
 #[cfg(target_os = "macos")]
-pub(crate) const PROFILE_DIRECTORY: &str = "claude-profile";
-
-#[cfg(target_os = "macos")]
 pub(crate) fn attended_command(
     root: &std::path::Path,
     workspace: &str,

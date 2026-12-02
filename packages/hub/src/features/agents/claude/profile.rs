@@ -1,10 +1,13 @@
-//! Native Claude profile for reviewed managed workspaces.
+//! Unattended Claude Code launch in a reviewed managed workspace, with the
+//! user's own Claude Code profile: its login, onboarding and settings.
 
-use super::{PROFILE_DIRECTORY, attended_command};
+use super::attended_command;
 use crate::{
+    execution::process::sandbox,
+    features::configuration::model::{Recipe, Sandbox},
     integrations::{
         agent_config::publication::checkout::{
-            claude_launch_servers, claude_user_config_dir, setup_action,
+            ClaudeUserConfigDir, claude_launch_servers, claude_user_config_dir, setup_action,
         },
         mcp_project,
     },
@@ -30,10 +33,13 @@ use std::{
 };
 
 const CONFIG: &str = ".claude.json";
+/// Claude Code keeps per-project history in `.claude.json`, so a long-used
+/// profile outgrows the project-file bound.
+const CONFIG_LIMIT: u64 = 32 * 1024 * 1024;
 const REVIEW_REQUIRED: &str = "agent_claude_profile_review_required";
 
-/// The dedicated-profile launch for a reviewed managed checkout, or `None` to
-/// launch Claude Code as usual.
+/// The launch that records workspace trust for a reviewed managed checkout,
+/// or `None` to launch Claude Code as usual.
 pub(crate) fn prepare(
     root: &Path,
     state: &Registry,
@@ -61,12 +67,14 @@ pub(crate) fn prepare(
         return Ok(None);
     }
     crate::execution::coordination::verify_checkout(workspace, operation)?;
+    // The terminal runs with the project's environment and write guard.
+    let recipe = crate::execution::coordination::command_recipe(workspace, None)?;
     prepare_reviewed(
-        root,
         &project,
         &checkout,
         workspace.git_receipt.is_some(),
         executable,
+        &recipe,
     )
     .map(Some)
     .map_err(|mut error| {
@@ -81,12 +89,23 @@ pub(crate) fn prepare(
 }
 
 fn prepare_reviewed(
-    root: &Path,
     project: &Path,
     checkout: &Path,
     git: bool,
     executable: &str,
+    recipe: &Recipe,
 ) -> Result<TerminalSetup> {
+    // Hub records trust and reads rejections in the MCP host's profile. A
+    // project environment that sets HOME or CLAUDE_CONFIG_DIR would start
+    // Claude Code with another profile, which those decisions never covered.
+    if let Some(key) = ["HOME", "CLAUDE_CONFIG_DIR"]
+        .into_iter()
+        .find(|key| recipe.env.contains_key(*key))
+    {
+        return Err(review(format!(
+            "The project environment sets {key}, which selects a Claude Code profile other than yours. Use an attended session"
+        )));
+    }
     let servers = claude_launch_servers(project, checkout).map_err(|error| {
         let mut error = review(error.to_string());
         error
@@ -94,8 +113,11 @@ fn prepare_reviewed(
             .insert("project_setup".into(), setup_action(project));
         error
     })?;
-    let profile = profile_path(root)?;
-    let aliases: Vec<_> = servers.keys().cloned().collect();
+    let profile = claude_user_config_dir().map_err(|error| review(error.to_string()))?;
+    if let Some(sandbox) = &recipe.sandbox {
+        check_writable(sandbox, &profile)?;
+    }
+    let aliases: Vec<_> = servers.keys().map(String::as_str).collect();
     let files = tempfile::Builder::new()
         .prefix("hub-claude-mcp-")
         .tempdir()?;
@@ -106,40 +128,91 @@ fn prepare_reviewed(
     )?;
     let rejected = trust_and_rejections(&profile, project, checkout, git, executable)?;
     let settings = session_settings(&aliases, &rejected);
-    let arguments = vec![
-        format!("CLAUDE_CONFIG_DIR={}", utf8(&profile)?),
-        executable.to_owned(),
+    let session = [
         "--mcp-config".into(),
         utf8(&config)?.to_owned(),
         "--settings".into(),
         settings.to_string(),
     ];
+    let (program, arguments) = launch(executable, &profile, session)?;
     Ok(TerminalSetup {
-        program: "/usr/bin/env".into(),
+        program,
         arguments,
         codex_hook_review: false,
         launch_files: Some(files),
     })
 }
 
-fn profile_path(root: &Path) -> Result<PathBuf> {
-    let profile = root.join(PROFILE_DIRECTORY);
-    crate::workspaces::storage::directory(&profile)?;
-    Ok(profile)
+/// Refuse up front when the project's write guard would stop Claude Code
+/// saving its profile. Launched anyway, Claude Code fails as it saves its
+/// sign-in and state, which looks like a profile that was never set up.
+fn check_writable(sandbox: &Sandbox, profile: &ClaudeUserConfigDir) -> Result<()> {
+    let state = profile.state_dir();
+    let (paths, entry) = match profile {
+        ClaudeUserConfigDir::Home(_) => (
+            vec![
+                state.join(CONFIG),
+                state.join(".claude.json.lock"),
+                profile.settings_dir(),
+            ],
+            "~/.claude*".to_owned(),
+        ),
+        ClaudeUserConfigDir::Override(directory) => {
+            (vec![directory.clone()], utf8(directory)?.to_owned())
+        }
+    };
+    // The terminal expands `~/` with the same HOME, since the project
+    // environment may not set it.
+    let home = std::env::var("HOME").unwrap_or_default();
+    for path in &paths {
+        if !sandbox::declares_writable(sandbox, &home, path)? {
+            let mut error = review(format!(
+                "The project's write guard keeps Claude Code from saving your profile at {}. Add {entry} to sandbox.writable, or use an attended session",
+                path.display(),
+            ));
+            error.context.insert("writable".into(), json!(entry));
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// The program and arguments that start Claude Code with the user's profile.
+/// The terminal environment omits `CLAUDE_CONFIG_DIR`, so a profile the MCP
+/// host selected with it is passed on explicitly.
+fn launch(
+    executable: &str,
+    profile: &ClaudeUserConfigDir,
+    session: [String; 4],
+) -> Result<(String, Vec<String>)> {
+    Ok(match profile {
+        ClaudeUserConfigDir::Override(directory) => (
+            "/usr/bin/env".into(),
+            [
+                format!("CLAUDE_CONFIG_DIR={}", utf8(directory)?),
+                executable.to_owned(),
+            ]
+            .into_iter()
+            .chain(session)
+            .collect(),
+        ),
+        ClaudeUserConfigDir::Home(_) => (executable.to_owned(), session.into()),
+    })
 }
 
 fn trust_and_rejections(
-    profile: &Path,
+    profile: &ClaudeUserConfigDir,
     project: &Path,
     checkout: &Path,
     git: bool,
     executable: &str,
 ) -> Result<BTreeSet<String>> {
-    // The supported native build takes this lock for every profile write. In an
-    // occupied directory Hub does not take over the native writer's lease.
-    verified_lock_version(executable, profile)?;
-    let _lock = ProfileLock::acquire(profile)?;
-    let mut state = document(profile, CONFIG)?.unwrap_or_else(|| json!({}));
+    // The supported native build takes this lock for every write of its state
+    // file. While another writer holds it, Hub does not take over its lease.
+    verified_lock_version(executable)?;
+    let state_dir = profile.state_dir();
+    let _lock = ProfileLock::acquire(state_dir)?;
+    let (original, mut state) = config_document(state_dir)?;
     let mut denied = BTreeSet::new();
     collect_rejections(&state, &mut denied)?;
     let projects = state
@@ -167,49 +240,79 @@ fn trust_and_rejections(
             }
             Some(_) => {
                 return Err(review(
-                    "The dedicated Claude profile already requires an attended trust decision for this workspace",
+                    "Your Claude Code profile records a trust decision for this workspace that only an attended session can change",
                 ));
             }
         }
     }
-    let regular_profile = claude_user_config_dir().map_err(|error| review(error.to_string()))?;
-    // Carry explicit rejections across profile and Git settings boundaries.
+    // Carry explicit rejections across user and Git settings boundaries.
     // The session registration otherwise replaces the native server alias.
+    let user_settings = profile.settings_dir();
     let local_settings = ".claude/settings.local.json";
     for (dir, name) in [
-        (profile, "settings.json"),
-        (regular_profile.as_path(), "settings.json"),
+        (user_settings.as_path(), "settings.json"),
         (checkout, ".claude/settings.json"),
         (checkout, local_settings),
     ]
     .into_iter()
     .chain(git_main.map(|main| (main, local_settings)))
     {
-        if let Some(settings) = document(dir, name)? {
+        if let Some(settings) = read_document(mcp_project::read(dir, Path::new(name)))? {
             collect_rejections(&settings, &mut denied)?;
         }
     }
     if changed {
         let bytes = serde_json::to_vec(&state).map_err(std::io::Error::other)?;
-        mcp_project::publish(profile, Path::new(CONFIG), &bytes, true).map_err(|_| {
-            review("Could not record workspace trust in the dedicated Claude profile")
+        // The user's other Claude Code sessions write this file too, and a
+        // build Hub has not verified may skip the lock. Publish only over the
+        // exact bytes read above, so a write made since then is never lost.
+        mcp_project::publish_replacing(
+            state_dir,
+            Path::new(CONFIG),
+            &bytes,
+            Some(&original),
+            CONFIG_LIMIT,
+        )
+        .map_err(|_| {
+            review(
+                "Could not record workspace trust in your Claude Code profile. Retry agent_start",
+            )
         })?;
     }
     Ok(denied)
 }
 
-fn document(root: &Path, relative: &str) -> Result<Option<Value>> {
-    mcp_project::read(root, Path::new(relative))
-        .map_err(|_| review("Could not read Claude trust or MCP decisions"))?
-        .map(|bytes| {
-            let document: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| review("Malformed Claude trust or MCP decisions"))?;
-            if !document.is_object() {
-                return Err(review("Malformed Claude trust or MCP decisions"));
-            }
-            Ok(document)
-        })
+/// The profile state file's bytes as read, and its document.
+fn config_document(state: &Path) -> Result<(Vec<u8>, Value)> {
+    let bytes = mcp_project::read_bounded(state, Path::new(CONFIG), CONFIG_LIMIT)
+        .map_err(|_| review(UNREADABLE))?
+        // Without its state file Claude Code starts onboarding. Hub never
+        // creates one holding only trust, which would launch an agent that
+        // asks the user to sign in.
+        .ok_or_else(|| {
+            review(format!(
+                "Your Claude Code profile has no {CONFIG} in {}. Sign in to Claude Code once, then retry",
+                state.display()
+            ))
+        })?;
+    let document = parse(&bytes)?;
+    Ok((bytes, document))
+}
+
+const UNREADABLE: &str = "Could not read Claude trust or MCP decisions";
+
+fn read_document(read: anyhow::Result<Option<Vec<u8>>>) -> Result<Option<Value>> {
+    read.map_err(|_| review(UNREADABLE))?
+        .as_deref()
+        .map(parse)
         .transpose()
+}
+
+fn parse(bytes: &[u8]) -> Result<Value> {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| review("Malformed Claude trust or MCP decisions"))
 }
 
 fn collect_rejections(value: &Value, denied: &mut BTreeSet<String>) -> Result<()> {
@@ -225,19 +328,19 @@ fn collect_rejections(value: &Value, denied: &mut BTreeSet<String>) -> Result<()
     Ok(())
 }
 
-fn session_settings(aliases: &[String], rejected: &BTreeSet<String>) -> Value {
+fn session_settings(aliases: &[&str], rejected: &BTreeSet<String>) -> Value {
     let denied: Vec<_> = aliases
         .iter()
+        .copied()
         .filter(|alias| rejected.contains(*alias))
         .map(|alias| json!({"serverName": alias}))
         .collect();
     json!({"disabledMcpjsonServers": aliases, "deniedMcpServers": denied})
 }
 
-fn verified_lock_version(executable: &str, profile: &Path) -> Result<()> {
+fn verified_lock_version(executable: &str) -> Result<()> {
     let mut child = Command::new(executable)
         .arg("--version")
-        .env("CLAUDE_CONFIG_DIR", profile)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -311,6 +414,17 @@ struct ProfileLock {
 
 impl ProfileLock {
     fn acquire(profile: &Path) -> Result<Self> {
+        // A selected folder Claude Code never used has no sign-in, so an
+        // agent launched there would start onboarding. Say so instead of
+        // reporting a failed lock.
+        if !profile.is_dir() {
+            let mut error = review(format!(
+                "The Claude Code profile folder {} does not exist. Start Claude Code once with this CLAUDE_CONFIG_DIR to sign in, then retry",
+                profile.display(),
+            ));
+            error.context.insert("profile".into(), json!(profile));
+            return Err(error);
+        }
         let path = profile.join(".claude.json.lock");
         DirBuilder::new()
             .mode(0o700)
@@ -318,7 +432,7 @@ impl ProfileLock {
             .map_err(|cause| {
                 // An old timestamp alone cannot establish that the owner stopped.
                 let mut error = review(format!(
-                    "Could not lock the dedicated Claude profile at {}: {cause}",
+                    "Could not lock your Claude Code profile at {}: {cause}",
                     path.display(),
                 ));
                 error.context.insert("lock_path".into(), json!(path));
@@ -375,7 +489,7 @@ mod tests {
 
     #[test]
     fn claude_profile_preserves_rejections_only_for_shadowed_servers() {
-        let aliases = ["reviewed".into(), "rejected".into(), "disabled".into()];
+        let aliases = ["reviewed", "rejected", "disabled"];
         let mut rejected = BTreeSet::new();
         collect_rejections(
             &json!({"disabledMcpjsonServers":["rejected","unrelated"]}),
@@ -394,14 +508,55 @@ mod tests {
     }
 
     #[test]
-    fn claude_profile_is_created_and_reused_in_private_hub_state() {
-        let state = tempfile::tempdir().unwrap();
-        let profile = profile_path(state.path()).unwrap();
-        assert_eq!(profile, state.path().join("claude-profile"));
-        assert_eq!(fs::metadata(&profile).unwrap().mode() & 0o777, 0o700);
-        fs::write(profile.join(CONFIG), b"native state").unwrap();
-        assert_eq!(profile_path(state.path()).unwrap(), profile);
-        assert_eq!(fs::read(profile.join(CONFIG)).unwrap(), b"native state");
+    fn claude_launch_uses_the_users_own_profile() {
+        let session = ["--mcp-config", "/acme/mcp.json", "--settings", "{}"].map(String::from);
+        // The default profile keeps `.claude.json` in the home folder, and the
+        // terminal inherits it through HOME.
+        let default = ClaudeUserConfigDir::Home("/home/acme".into());
+        assert_eq!(default.state_dir(), Path::new("/home/acme"));
+        assert_eq!(default.settings_dir(), Path::new("/home/acme/.claude"));
+        assert_eq!(
+            launch("/bin/claude", &default, session.clone()).unwrap(),
+            ("/bin/claude".into(), session.to_vec())
+        );
+        // A selected profile keeps both in its folder and is passed on, since
+        // the terminal environment omits CLAUDE_CONFIG_DIR.
+        let selected = ClaudeUserConfigDir::Override("/acme/claude".into());
+        assert_eq!(selected.state_dir(), Path::new("/acme/claude"));
+        assert_eq!(selected.settings_dir(), Path::new("/acme/claude"));
+        let (program, arguments) = launch("/bin/claude", &selected, session).unwrap();
+        assert_eq!(program, "/usr/bin/env");
+        assert_eq!(
+            arguments[..2],
+            [
+                "CLAUDE_CONFIG_DIR=/acme/claude".to_owned(),
+                "/bin/claude".into()
+            ]
+        );
+    }
+
+    #[test]
+    fn claude_profile_trust_reads_a_long_used_state_file() {
+        let home = tempfile::tempdir().unwrap();
+        // Larger than the project-file bound, as a long-used profile becomes.
+        let history = "x".repeat(2 * 1024 * 1024);
+        fs::write(
+            home.path().join(CONFIG),
+            serde_json::to_vec(&json!({"history": history, "projects": {}})).unwrap(),
+        )
+        .unwrap();
+        let (_, state) = config_document(home.path()).unwrap();
+        assert_eq!(state["history"].as_str().map(str::len), Some(history.len()));
+    }
+
+    #[test]
+    fn claude_profile_refuses_a_missing_selected_folder_by_name() {
+        let parent = tempfile::tempdir().unwrap();
+        let missing = parent.path().join("claude");
+        let error = ProfileLock::acquire(&missing).err().unwrap();
+        assert!(error.message.contains("does not exist"), "{error}");
+        assert_eq!(error.context["profile"], json!(missing));
+        assert!(!missing.exists());
     }
 
     #[test]
