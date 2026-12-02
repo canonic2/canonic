@@ -130,6 +130,7 @@ mod tests {
             cache: None,
             allow: PathAccess::default(),
             working_files: None,
+            project_reads: None,
         };
         for (root, cwd) in [(&alias, &physical), (&physical, &alias)] {
             let operation = json!({"cwd":cwd,"request":{"executable":"gate",

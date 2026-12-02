@@ -93,13 +93,26 @@ fn access_paths_are_strict_bounded_and_bound_to_the_lock() {
         json!({"write":["/acme","/acme"]}),
         json!({"execute":[]}),
         json!({"read":vec!["/acme";65]}),
+        json!({"deny_read":null}),
+        json!({"deny_read":["/private.txt"]}),
+        json!({"deny_read":["C:/private.txt"]}),
+        json!({"deny_read":["private/../key.txt"]}),
+        json!({"deny_read":["./private.txt"]}),
+        json!({"deny_read":["private//key.txt"]}),
+        json!({"deny_read":["private//"]}),
+        json!({"deny_read":["private.txt","private.txt"]}),
+        json!({"deny_read":["private","private/"]}),
     ] {
         let mut invalid = config();
         invalid["access_paths"] = paths;
         assert!(Candidate::from_yaml(&invalid.to_string()).is_err());
     }
     let mut configured = config();
-    configured["access_paths"] = json!({"read":[crate::test_support::absolute("/acme/reference")],"write":[crate::test_support::absolute("/acme/scratch")]});
+    configured["access_paths"] = json!({
+        "read":[crate::test_support::absolute("/acme/reference")],
+        "write":[crate::test_support::absolute("/acme/scratch")],
+        "deny_read":[".env","private/keys"],
+    });
     let first = Candidate::from_yaml(&config().to_string())
         .unwrap()
         .capture(&[pack()], Some(RULES))
@@ -116,6 +129,50 @@ fn access_paths_are_strict_bounded_and_bound_to_the_lock() {
         json!(second.lock())["access_paths"],
         configured["access_paths"]
     );
+    assert!(
+        json!(first.lock())["access_paths"]
+            .get("deny_read")
+            .is_none()
+    );
+}
+
+#[test]
+fn deny_read_directory_notation_preserves_spelling_and_protects_descendants() {
+    use crate::enforcement::read_text::Binding;
+
+    let shared = "schema_version: 1\npacks: []\naccess_paths:\n  deny_read: [private/]\n";
+    let local = "schema_version: 1\naccess_paths:\n  deny_read: [private]\n";
+    let bundle = Bundle::capture_layers(shared, Some(local), &[], None, None, &[]).unwrap();
+    let merged = layers::merged(&json!(bundle)).unwrap();
+    assert_eq!(merged["access_paths"]["deny_read"], json!(["private/"]));
+    assert_eq!(
+        merged["local_access_paths"]["deny_read"],
+        json!(["private"])
+    );
+    let candidate = Candidate::from_yaml(&merged.to_string()).unwrap();
+    assert_eq!(candidate.access_paths.deny_read, ["private/"]);
+
+    let folder = assert_fs::TempDir::new().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    for (relative, allowed) in [
+        ("private/notes.txt", false),
+        ("private-copy/notes.txt", true),
+    ] {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "Acme text").unwrap();
+        assert_eq!(
+            Binding::open_scoped(
+                &root,
+                &root,
+                path.to_str().unwrap(),
+                &candidate.access_paths
+            )
+            .is_ok(),
+            allowed,
+            "{relative}",
+        );
+    }
 }
 
 #[test]

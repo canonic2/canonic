@@ -28,6 +28,7 @@ pub(crate) fn paused(
         cache: paused.cache.as_deref(),
         allow: paused.access,
         working_files,
+        project_reads: None,
     };
     let mut value = json!({});
     match operation["kind"].as_str() {
@@ -142,10 +143,12 @@ pub(super) fn resolve(
     let allow = settings
         .path_access()
         .map_err(|error| handoff_error(&error))?;
+    let project_reads = access_paths.map(|paths| paths::ProjectReads::new(owner, &paths.deny_read));
     let guard = paths::Guard {
         cache: cache.as_deref(),
         allow,
         working_files: native.working_files,
+        project_reads: project_reads.as_ref(),
     };
     // Recovery always uses the exact Shield form, including on hosts with a
     // native Ask. No host fallback stands in for a review of unavailable policy.
@@ -203,7 +206,11 @@ fn opaque_shell(value: &Value) -> bool {
 
 fn file_access(value: &Value) -> paths::Access {
     if value["_file_access"] == "read" {
-        paths::Access::Read
+        if value["_file_search"]["names_only"] == true {
+            paths::Access::Metadata
+        } else {
+            paths::Access::Read
+        }
     } else {
         paths::Access::Write
     }
@@ -236,7 +243,7 @@ fn footprint(
             value["_file_targets"][0].as_str(),
             value.get("_file_search"),
         ) {
-            (Some(_), Some(search)) => paths::recursive_read(search),
+            (Some(path), Some(search)) => paths::recursive_read(path, cwd, guard, search),
             _ => (paths::Protection::None, None),
         },
     ]
@@ -314,6 +321,8 @@ fn gate(
         Some("git-stash-paths-unverified")
     } else if protection == paths::Protection::UnverifiedStashIndex {
         Some("git-stash-index-unverified")
+    } else if protection == paths::Protection::DeniedRead {
+        Some("project-read-denied")
     } else if protected_removal(value, cwd, owner, guard)
         || protection == paths::Protection::Blocked
     {

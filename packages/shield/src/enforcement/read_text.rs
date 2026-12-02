@@ -45,15 +45,16 @@ impl Binding {
             return Err(());
         }
         let canonical = path.canonicalize().map_err(|_| ())?;
-        if !super::protocol::mandatory_read_allowed(&canonical, None) {
+        if !super::protocol::mandatory_read_allowed(&canonical, None, root, paths) {
             return Err(());
         }
         let roots = crate::location::Observer::readable_roots(root, cwd, paths).ok_or(())?;
         if canonical != path
             || !roots.iter().any(|root| canonical.starts_with(root))
-            || roots
-                .iter()
-                .any(|root| crate::layout::in_shield_files(root, &canonical))
+            || (!canonical.starts_with(root)
+                && roots
+                    .iter()
+                    .any(|root| crate::layout::in_shield_files(root, &canonical)))
         {
             return Err(());
         }
@@ -93,8 +94,17 @@ impl Binding {
         Ok(binding)
     }
 
+    pub(crate) fn read_allowed(&self, cache: Option<&Path>) -> bool {
+        super::protocol::mandatory_read_allowed(
+            &self.path,
+            cache,
+            &self.project,
+            &self.access_paths,
+        )
+    }
+
     pub(crate) fn verify(&self) -> Result<(), ()> {
-        if !super::protocol::mandatory_read_allowed(&self.path, None)
+        if !self.read_allowed(None)
             || crate::location::Observer::readable_roots(
                 &self.project,
                 &self.cwd,
@@ -302,6 +312,23 @@ mod private_namespace_tests {
     use super::Binding;
 
     #[test]
+    fn bounded_text_read_uses_project_exclusions_in_state_and_other_folders() {
+        let folder = assert_fs::TempDir::new().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let state = root.join(".shield/state/example.txt");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, "Acme text").unwrap();
+        let path = state.to_str().unwrap();
+        assert!(Binding::open(&root, &root, path).is_ok());
+
+        let paths = crate::configuration::AccessPaths {
+            deny_read: vec![".shield/state".into()],
+            ..Default::default()
+        };
+        assert!(Binding::open_scoped(&root, &root, path, &paths).is_err());
+    }
+
+    #[test]
     fn explicitly_readable_user_state_root_never_opens_private_sdk_proofs() {
         if !crate::test_support::isolated_home(concat!(
             module_path!(),
@@ -328,6 +355,7 @@ mod private_namespace_tests {
                 ordinary.to_str().unwrap().into(),
             ],
             write: vec![],
+            deny_read: vec![],
         };
         assert!(
             Binding::open_scoped(

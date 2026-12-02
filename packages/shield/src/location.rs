@@ -22,7 +22,7 @@ mod node;
 mod supabase;
 mod targets;
 pub(crate) use targets::{container_grep_read, container_read};
-pub(crate) use targets::{find_launch_action, grep_parse, rg_auxiliary_reads};
+pub(crate) use targets::{find_launch_action, search_paths};
 mod text;
 pub(crate) mod touch;
 #[cfg(windows)]
@@ -210,6 +210,26 @@ pub(crate) fn text_read_only(executable: &str, arguments: &[&str]) -> bool {
             .map(|s| (*s).to_owned())
             .collect::<Vec<_>>(),
     )
+}
+
+/// Source paths of modeled operations that can both read and write files.
+pub(crate) fn mixed_read_paths(
+    executable: &str,
+    arguments: &[&str],
+    cwd: &Path,
+) -> Vec<(PathBuf, bool)> {
+    let arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
+    let targets = text::collect(executable, &arguments, cwd, false).or_else(|| {
+        let leaf = Path::new(executable).file_name()?.to_str()?;
+        matches!(leaf, "cp" | "ln")
+            .then(|| targets::argv(executable, &arguments, cwd, false, false))
+    });
+    targets
+        .into_iter()
+        .flat_map(|targets| targets.items)
+        .filter(|target| target.action == "read")
+        .map(|target| (target.path, target.recursive))
+        .collect()
 }
 
 #[cfg(any(unix, windows))]

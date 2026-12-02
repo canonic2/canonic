@@ -162,7 +162,13 @@ pub(super) fn collect(input: &Input, cwd: &Path, alone: bool, stable: bool) -> T
     }
 }
 
-fn argv(executable: &str, arguments: &[String], cwd: &Path, alone: bool, stable: bool) -> Targets {
+pub(super) fn argv(
+    executable: &str,
+    arguments: &[String],
+    cwd: &Path,
+    alone: bool,
+    stable: bool,
+) -> Targets {
     if let Some(file) = super::node_check_file(
         executable,
         &arguments.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -783,14 +789,40 @@ fn rg_argv(arguments: &[String], cwd: &Path, stable: bool) -> Targets {
     rg_model(arguments, cwd, stable).0
 }
 
-/// The files ripgrep reads besides its search paths: `-f` pattern files and
-/// `--ignore-file` files, as submitted.
-pub(crate) fn rg_auxiliary_reads(arguments: &[String]) -> Vec<String> {
-    rg_parse(arguments)
-        .reads
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+/// None means the options leave the content search scope unverified.
+/// A names-only listing has an empty scope.
+type ContentSearchScope<'a> = Option<Vec<(&'a str, bool)>>;
+
+/// Explicit auxiliary files and the content search scope.
+pub(crate) fn search_paths<'a>(
+    leaf: &str,
+    arguments: &'a [String],
+    cwd: &Path,
+) -> (Vec<&'a str>, ContentSearchScope<'a>) {
+    let (reads, paths, recursive, complete) = if leaf == "rg" {
+        let request = rg_parse(arguments);
+        if request.files && request.modeled {
+            return (request.reads, Some(Vec::new()));
+        }
+        let paths = request.paths().to_vec();
+        (request.reads, paths, true, request.modeled)
+    } else {
+        let request = grep_parse(arguments, Some(cwd));
+        let paths = request.paths().to_vec();
+        (request.reads, paths, request.recursive, request.complete)
+    };
+    let paths = complete.then(|| {
+        if paths.is_empty() && recursive {
+            vec![(".", true)]
+        } else {
+            paths
+                .into_iter()
+                .filter(|path| *path != "-")
+                .map(|path| (path, recursive && !cwd.join(path).is_file()))
+                .collect()
+        }
+    });
+    (reads, paths)
 }
 
 /// Ripgrep's short flags that change neither what it reads nor which program runs.

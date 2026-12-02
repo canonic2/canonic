@@ -206,8 +206,10 @@ A supported read must meet these limits:
 
 - An existing regular `.txt` file, at most 65,536 bytes, containing valid UTF-8
   with no NUL or PDF header.
-- Inside the project's confirmed readable roots and outside `.shield` under
-  those roots. Additional roots come from `access_paths.read` or `write` in the policy files.
+- Inside the project's confirmed readable roots. Additional roots come from
+  `access_paths.read` or `write`. The developer's
+  [read exclusions](project-review.md#additional-access-paths) apply inside
+  the project. Shield bundles and user-wide operator state outside it are protected.
 - No file or parent symlinks, hard links, directories, or special files.
 - A cwd inside the project. Optional offset and limit are integers from 1 to
   1,000,000; unknown Read fields block.

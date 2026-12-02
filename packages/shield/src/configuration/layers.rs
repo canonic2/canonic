@@ -116,8 +116,7 @@ impl LocalDocument {
     fn holds_only_settings(&self) -> bool {
         self.packs.is_empty()
             && self.rules.is_none()
-            && self.access_paths.read.is_empty()
-            && self.access_paths.write.is_empty()
+            && self.access_paths.is_empty()
             && self.mcp.is_empty()
     }
 }
@@ -291,7 +290,7 @@ fn extra_layers(
     if let Some(rules) = rules {
         document["local_rules"] = json!(rules);
     }
-    if !access_paths.read.is_empty() || !access_paths.write.is_empty() {
+    if !access_paths.is_empty() {
         document["local_access_paths"] = json!(access_paths);
     }
     if !mcp.is_empty() {
@@ -426,7 +425,7 @@ pub(crate) fn split(
         local["rules"] = rules;
     }
     if let Some(Value::Object(mut paths)) = access_paths {
-        // The merge writes both lists; a layer keeps only those it has.
+        // Keep only lists with entries in the local layer.
         paths.retain(|_, list| list.as_array().is_none_or(|list| !list.is_empty()));
         local["access_paths"] = Value::Object(paths);
     }

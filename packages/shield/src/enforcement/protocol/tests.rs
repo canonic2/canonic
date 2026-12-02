@@ -53,6 +53,7 @@ fn external_text_reads_and_approval_checks_bind_the_confirmed_root_identity() {
     let paths = crate::configuration::AccessPaths {
         read: vec![alias.to_str().unwrap().into()],
         write: vec![],
+        deny_read: vec![],
     };
     let path = read.join("notes.txt");
     assert!(Binding::open(&project, &project, path.to_str().unwrap()).is_err());
@@ -108,6 +109,7 @@ fn text_binding_allows_a_missing_read_root_but_refuses_its_appearance() {
     let paths = crate::configuration::AccessPaths {
         read: vec![read.to_str().unwrap().into()],
         write: vec![],
+        deny_read: vec![],
     };
     let binding = Binding::open_scoped(&project, &project, path.to_str().unwrap(), &paths).unwrap();
     binding.verify().unwrap();
