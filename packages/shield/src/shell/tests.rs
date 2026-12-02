@@ -5389,12 +5389,23 @@ packs:
         .unwrap()
     };
     let reviewed = evaluator(&baseline);
-    // The same rules under an unreviewed digest keep only the catch-all.
-    let unreviewed = evaluator(&format!("{baseline}\n"));
+    // Shield recognizes the reviewed rules, not the artifact bytes.
+    let rewritten = evaluator(&format!("{baseline}\n"));
+    // A catch-all that no longer refuses every unclassified command is not
+    // the reviewed fallback, so it keeps refusing the written form.
+    let mut document: serde_json::Value = serde_json::from_str(&baseline).unwrap();
+    let rules = document["rules"].as_array_mut().unwrap();
+    let catch_all = rules
+        .iter_mut()
+        .find(|rule| rule["id"] == "unclassified-argv")
+        .unwrap();
+    catch_all["conditions"]["cwd"] = serde_json::json!({"within":{"root":"project"}});
+    let unreviewed = evaluator(&document.to_string());
     for (source, policy, expected) in [
         ("git status --short", &reviewed, "allow"),
         ("git -C sub status --short", &reviewed, "allow"),
         ("cd sub && git status --short", &reviewed, "allow"),
+        ("git -C sub status --short", &rewritten, "allow"),
         ("git -C sub status --short", &unreviewed, "deny"),
     ] {
         let result = analyze(source, Dialect::Bash, cwd, cwd, policy).unwrap();

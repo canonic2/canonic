@@ -1066,6 +1066,7 @@ impl Rule {
                     rule_ref: None,
                     operation_family: None,
                     private_input: false,
+                    baseline: super::baseline::Behaviors::default(),
                 }));
         }
         if let Some(legacy) = &self.legacy
@@ -1079,6 +1080,10 @@ impl Rule {
         self.matching_current(facts, patterns, source, profile, tier)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "builds one complete match record from every field it carries"
+    )]
     fn matching_current(
         &self,
         facts: &Facts<'_>,
@@ -1186,6 +1191,7 @@ impl Rule {
                 None
             },
             private_input: false,
+            baseline: super::baseline::Behaviors::default(),
         }))
     }
     fn requirement_evidence(

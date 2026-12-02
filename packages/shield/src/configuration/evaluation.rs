@@ -2,6 +2,7 @@
 
 use super::{Effective, Snapshot, compose};
 use crate::effects::{DockerExecTarget, Hints, NestedExecution};
+use crate::policy::baseline::Behaviors;
 use crate::policy::rules::command_environment::Assignments;
 use crate::policy::rules::directories::{self, DirectoryOption};
 use crate::policy::rules::resources::{ContainerRead, Resources};
@@ -126,10 +127,7 @@ impl CandidateEvaluation {
     }
 
     pub(crate) fn stock_fetch_review(&self) -> bool {
-        self.evaluation.stock_fetch_review(|source| {
-            self.effective
-                .has_pack_artifact(source, &super::composition::CONTAINER_FETCH_BASELINES)
-        })
+        self.evaluation.stock_fetch_review()
     }
 
     /// Only the unmatched outcome decided this request: fallback Asks, or the
@@ -137,14 +135,11 @@ impl CandidateEvaluation {
     /// place. Shield's own models (directory options, `cd`, checked reads)
     /// may then decide the command; explicit rules keep deciding it.
     pub(crate) fn unmatched_fallback(&self) -> bool {
-        unmatched_fallback(&self.evaluation, &self.effective)
+        self.evaluation.trusted_exec_fallback()
     }
 
     pub(crate) fn yield_stock_find_launch_review(&mut self) {
-        if self.evaluation.stock_find_launch_review(|source| {
-            self.effective
-                .has_pack_artifact(source, &super::composition::FIND_EXEC_BASELINES)
-        }) {
+        if self.evaluation.stock_find_launch_review() {
             self.allow_checked_fallback("checked-find-exec", "checked-find-exec");
         }
     }
@@ -180,12 +175,8 @@ impl Evaluator {
         first_glob: usize,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.plan.reader_glob_order_invariant(
-            executable,
-            first_glob,
-            &super::composition::CONTAINER_READ_BASELINES,
-            checkpoint,
-        )
+        self.plan
+            .reader_glob_order_invariant(executable, first_glob, checkpoint)
     }
 
     pub(crate) fn find_batch_invariant(
@@ -193,11 +184,7 @@ impl Evaluator {
         executable: &str,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.plan.find_batch_invariant(
-            executable,
-            &super::composition::FIND_EXEC_BASELINES,
-            checkpoint,
-        )
+        self.plan.find_batch_invariant(executable, checkpoint)
     }
 
     pub(crate) fn time_sensitive(&self) -> bool {
@@ -451,7 +438,7 @@ impl Evaluator {
         if let Input::Argv { original_input, .. } = input
             && let Some(normalized) = directory_fallback(
                 &request,
-                unmatched_fallback(&evaluation, &self.effective),
+                evaluation.trusted_exec_fallback(),
                 self.directory_options(),
             )
         {
@@ -824,18 +811,14 @@ impl Evaluator {
         let grep_read = approved_container
             && target.is_some_and(|target| target.plain_exec)
             && crate::location::container_grep_read(&request.executable, &request.arguments);
-        let baselines: &[&str] = if grep_read {
-            &super::composition::CONTAINER_GREP_BASELINES
-        } else {
-            &super::composition::CONTAINER_READ_BASELINES
-        };
-        let approved = |source: &str, rule: &str| {
-            (rule == "read-grep") == grep_read
-                && self.effective.has_pack_artifact(source, baselines)
-        };
+        // Only the stock grep reader searches; the other stock readers read.
         let modeled = ContainerRead {
             target,
-            authorizes_rule: Some(&approved),
+            authorizes_rule: Some(if grep_read {
+                Behaviors::CONTAINER_GREP
+            } else {
+                Behaviors::CONTAINER_READ
+            }),
         };
         let facts = policy::rules::Facts {
             input: &input,
@@ -864,12 +847,6 @@ impl Evaluator {
         checkpoint()?;
         Ok(self.candidate(evaluation))
     }
-}
-
-fn unmatched_fallback(evaluation: &policy::Evaluation, effective: &Effective) -> bool {
-    evaluation.trusted_exec_fallback(|source| {
-        effective.has_pack_artifact(source, &super::composition::UNCLASSIFIED_DENY_BASELINES)
-    })
 }
 
 /// A declared directory option can retry a command that only the unmatched
@@ -960,7 +937,7 @@ impl<'a> Prepared<'a> {
     /// directory option decided.
     fn decide(&self, request: &Request) -> Result<(policy::Evaluation, Option<Request>), Error> {
         let written = policy::evaluate_selected(&self.packs, &self.custom, request)?;
-        let unmatched = unmatched_fallback(&written, &self.effective);
+        let unmatched = written.trusted_exec_fallback();
         if let Some(normalized) = directory_fallback(request, unmatched, &self.directory_options) {
             let evaluation = policy::evaluate_selected(&self.packs, &self.custom, &normalized)?;
             return Ok((evaluation, Some(normalized)));

@@ -261,6 +261,7 @@ impl Precondition {
             rule_ref: None,
             operation_family: None,
             private_input: false,
+            baseline: crate::policy::baseline::Behaviors::default(),
         }))
     }
 
