@@ -143,7 +143,7 @@ test('installed Claude command hooks discover native reads and withhold unanswer
   ]);
   await host(t, f, provider);
   assert.ok(provider.results.some(r => JSON.stringify(r).includes('ACME_ALLOWED_TEXT')));
-  assert.ok(provider.results.some(r => JSON.stringify(r).includes('Shield: blocked. The active policy does not allow this request')));
+  assert.ok(provider.results.some(r => JSON.stringify(r).includes('Shield: refused. The active policy does not allow this request')));
   assert.match(JSON.stringify(provider.requests), /Shield: denied/);
   assert.doesNotMatch(JSON.stringify(provider.results), /policy_propose|source_entry_id|apply_arguments/);
   assert.ok(!provider.results.some(r => /ACME_DENIED_TEXT|ACME_ASKED_TEXT/.test(JSON.stringify(r))));
@@ -217,7 +217,7 @@ test('installed Claude hooks allow Git staging and deny destructive Git policy',
   ]);
   await host(t, f, provider);
   assert.equal((await exec('git', ['diff', '--cached', '--name-only'], { cwd: f.root })).stdout.trim(), 'allowed.txt');
-  assert.ok(provider.results.some(r => JSON.stringify(r).includes('Shield: blocked. The active policy does not allow this request')));
+  assert.ok(provider.results.some(r => JSON.stringify(r).includes('Shield: refused. The active policy does not allow this request')));
   assert.match(JSON.stringify(provider.requests), /Shield: denied/);
   assert.doesNotMatch(JSON.stringify(provider.results), /policy_propose|source_entry_id|apply_arguments/);
   assert.ok((await f.events()).some(e => e.kind === 'decision' && e.provenance.agent === 'claude' && e.details.decision === 'allow'));

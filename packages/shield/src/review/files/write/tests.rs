@@ -176,7 +176,7 @@ fn local_settings_survive_edits_before_and_after_them() {
     )
     .unwrap();
     let text = std::fs::read_to_string(local.path()).unwrap();
-    assert!(text.contains("enforcement: paused"), "{text}");
+    assert!(text.contains("enforcement: disabled"), "{text}");
     assert!(!crate::review::mode::current(root.path()).unwrap());
 }
 

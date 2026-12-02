@@ -5,6 +5,7 @@ use super::{
     json, lock, process, storage, valid_id,
 };
 use crate::execution::coordination::command_recipe;
+use crate::features::agents::shield::TOKEN_ENV;
 use crate::workspaces::model::AdHoc;
 use crate::workspaces::removal::retention;
 
@@ -332,6 +333,7 @@ fn prepare_command(
         return Err(Error::new("path_replaced", "managed paths were replaced"));
     }
     let terminal = prepare_terminal(input.terminal, &root, generation)?;
+    let (environment, launch_token) = split_launch_token(input);
     let borrowed_plan = Plan {
         version: 2,
         root_id: root_id.clone(),
@@ -357,7 +359,7 @@ fn prepare_command(
             data: directory.clone(),
         },
         recipe,
-        &input.environment,
+        &environment,
         input.execution.as_ref().map(|_| &borrowed_plan),
         process::plan::CommandSpec {
             command: if maintenance.is_some() {
@@ -374,12 +376,13 @@ fn prepare_command(
             sandbox: recipe.sandbox.clone(),
         },
     )?;
-    command_environment(&mut plan, &input.request_id)?;
+    command_environment(&mut plan, &input.request_id, launch_token.is_some())?;
     review_codex_hooks(
         &mut plan,
         &root,
         workspace,
         input,
+        &environment,
         maintenance.is_some(),
         cancelled,
     )?;
@@ -392,6 +395,7 @@ fn prepare_command(
             &workspace.project_id,
         ),
         maintenance.is_some(),
+        launch_token,
     )?;
     if let Some(maintenance) = maintenance {
         plan.services
@@ -431,6 +435,7 @@ fn review_codex_hooks(
     root: &std::path::Path,
     workspace: &crate::workspaces::model::Workspace,
     input: &AdHoc,
+    environment: &BTreeMap<String, String>,
     maintenance: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
@@ -463,13 +468,13 @@ fn review_codex_hooks(
                 .get_mut("command")
                 .expect("ad hoc node")
                 .command,
-            &input.environment,
+            environment,
             cancelled,
         )
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (plan, root);
+        let _ = (plan, root, environment);
         Err(Error::new(
             "agent_capability",
             "Codex terminal review requires macOS",
@@ -483,9 +488,10 @@ fn stage_shell_secrets(
     input: &AdHoc,
     project: crate::execution::secrets::ProjectScope<'_>,
     maintenance: bool,
+    launch_token: Option<String>,
 ) -> Result<crate::execution::secrets::Pending> {
     let mut secret_inputs = crate::execution::secrets::Pending::default();
-    if let Some(profile) = &input.secret_profile {
+    let mut prepared = if let Some(profile) = &input.secret_profile {
         if input.kind != "shell" || maintenance {
             return Err(Error::new(
                 "secret_profile",
@@ -517,22 +523,66 @@ fn stage_shell_secrets(
             &|| crate::execution::secrets::check_deadline(deadline),
             deadline,
         )?;
-        crate::execution::secrets::check_environment_size(service, &prepared.values)?;
-        plan.secrets = Some(secret_inputs.stage(project.0, checkout, prepared)?);
+        Some(prepared)
+    } else {
+        None
+    };
+    if let Some(token) = launch_token {
+        if maintenance
+            || input.terminal.is_none()
+            || token.is_empty()
+            || token.len() > 1024
+            || token.contains('\0')
+        {
+            return Err(Error::new(
+                "shield_token_refused",
+                "invalid Shield terminal launch input",
+            ));
+        }
+        prepared
+            .get_or_insert_with(|| crate::execution::secrets::Prepared::launch_input("shield"))
+            .values
+            .native
+            .insert(TOKEN_ENV.into(), token);
+    }
+    if let Some(prepared) = prepared {
+        crate::execution::secrets::check_environment_size(
+            &plan.services["command"],
+            &prepared.values,
+        )?;
+        plan.secrets = Some(secret_inputs.stage(project.0, &plan.checkout.path, prepared)?);
     }
     Ok(secret_inputs)
 }
 
-fn command_environment(plan: &mut Plan, execution: &str) -> Result<()> {
-    plan.services
+/// The guard receives the token at spawn time. Keep it out of the frozen command.
+fn split_launch_token(
+    input: &AdHoc,
+) -> (
+    std::borrow::Cow<'_, BTreeMap<String, String>>,
+    Option<String>,
+) {
+    let mut environment = std::borrow::Cow::Borrowed(&input.environment);
+    let token = if input.terminal.is_some() && environment.contains_key(TOKEN_ENV) {
+        environment.to_mut().remove(TOKEN_ENV)
+    } else {
+        None
+    };
+    (environment, token)
+}
+
+fn command_environment(plan: &mut Plan, execution: &str, staged_token: bool) -> Result<()> {
+    let environment = &mut plan
+        .services
         .get_mut("command")
         .expect("ad hoc node")
         .command
-        .environment
-        .insert("HUB_EXECUTION_ID".into(), execution.into());
-    if plan.services["command"]
-        .command
-        .environment
+        .environment;
+    if staged_token {
+        environment.remove(TOKEN_ENV);
+    }
+    environment.insert("HUB_EXECUTION_ID".into(), execution.into());
+    if environment
         .iter()
         .map(|(key, value)| key.len() + value.len() + 2)
         .sum::<usize>()

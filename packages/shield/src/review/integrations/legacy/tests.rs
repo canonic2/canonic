@@ -78,7 +78,7 @@ fn historical_interceptor_codec_preserves_ownership_without_native_hooks() {
     assert!(registered.covers("claude"));
     assert!(!registered.native_covers("claude"));
     assert!(!registered.covers("codex"));
-    assert!(registered.ask_fallback.is_empty());
+    assert!(registered.default_mode.is_empty());
     let input = crate::cli::ReviewContext {
         project: context.project_root.clone().into(),
         agent: Some("claude-code".into()),

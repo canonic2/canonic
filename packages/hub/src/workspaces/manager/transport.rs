@@ -1249,6 +1249,10 @@ impl Helper<'_> {
             ],
             environment: std::env::vars_os()
                 .filter(|(key, _)| {
+                    use crate::features::agents::shield::{HANDOFF_ENV, TOKEN_ENV};
+                    if key == HANDOFF_ENV || key == TOKEN_ENV {
+                        return false;
+                    }
                     #[cfg(target_os = "macos")]
                     if key == crate::execution::process::ownership::VARIABLE {
                         return crate::execution::process::ownership::inherited().is_some();

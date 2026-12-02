@@ -92,6 +92,8 @@ struct LocalDocument {
     #[serde(default)]
     protection: Option<super::settings::Protection>,
     #[serde(default)]
+    default_mode: BTreeMap<String, super::settings::DefaultMode>,
+    #[serde(default)]
     ask_fallback: BTreeMap<String, super::settings::Fallback>,
     #[serde(default)]
     history: Option<super::settings::History>,
@@ -105,6 +107,7 @@ impl LocalDocument {
         super::settings::Layer {
             enforcement: self.enforcement,
             protection: self.protection,
+            default_mode: self.default_mode.clone(),
             ask_fallback: self.ask_fallback.clone(),
             history: self.history,
             registries: self.registries.clone(),

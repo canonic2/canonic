@@ -61,7 +61,7 @@ fn nextest_review_fixture() -> (assert_fs::TempDir, Context, Connection, Value) 
     crate::review::operator::integrations::configure_fixture(
         root,
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Block,
+        crate::review::integrations::DefaultMode::DenyAsks,
     );
     context.agent = Some("codex".into());
     (fixture, context, connection, rule)

@@ -27,7 +27,7 @@ static SPEC: AgentSpec = AgentSpec {
     settings_paths: &[],
     prefix_rules_path: Some(".codex/rules/shield.rules"),
     approval_notes: false,
-    needs_ask_fallback: true,
+    needs_default_mode: true,
     approval_action: "Codex cannot prompt here. Submit a revised request; for a recurring need, propose a narrow rule with policy_propose.",
 };
 impl AgentAdapter for Codex {

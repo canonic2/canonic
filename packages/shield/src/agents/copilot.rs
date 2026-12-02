@@ -31,7 +31,7 @@ static SPEC: AgentSpec = AgentSpec {
         ".github/mcp.json",
     ],
     prefix_rules_path: None,
-    needs_ask_fallback: false,
+    needs_default_mode: false,
     approval_notes: false,
     approval_action: "Allow this request?",
 };
@@ -105,7 +105,7 @@ impl AgentAdapter for Copilot {
                 || input.get("shellId").is_none(),
             working_files: None,
             harmless: false,
-            block_asks: false,
+            session_mode: crate::review::session_modes::Mode::Default,
         })
     }
     fn working_file_categories(&self) -> &'static [&'static str] {

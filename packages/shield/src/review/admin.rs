@@ -164,7 +164,7 @@ impl Prepared {
             "project",
             "binary",
             "agents",
-            "ask_fallbacks",
+            "default_modes",
             "tool_approvals",
             "host",
             "adopt_existing_entries",
@@ -508,7 +508,7 @@ fn project_setup(
     let choice = IntegrationChoice::Agents(IntegrationChoice::bits(&agents)?);
     let mut plan =
         integrations::setup::prepare_with(root, &metadata, choice, false, None, true, false)?;
-    integrations::setup::with_fallbacks(&state.settings, choice, plan.as_mut());
+    integrations::setup::with_default_modes(&state.settings, choice, plan.as_mut());
     let review = integrations::setup::setup_preview(root, plan.as_ref())?;
     let unchanged = plan.as_ref().is_none_or(|plan| {
         plan.previous == plan.desired
@@ -617,7 +617,7 @@ fn setup(
         true,
         repair_hooks,
     )?;
-    integrations::setup::with_fallbacks(&state.settings, choice, plan.as_mut());
+    integrations::setup::with_default_modes(&state.settings, choice, plan.as_mut());
     let mut review = integrations::setup::setup_preview(root, plan.as_ref())?;
     review["dry_run"] = json!(dry_run);
     review["repair"] = json!(repair_hooks);

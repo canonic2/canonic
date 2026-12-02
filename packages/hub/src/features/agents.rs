@@ -14,6 +14,7 @@ pub(crate) mod outbox;
 pub(crate) mod presentation;
 pub(crate) mod protocol;
 pub(crate) mod read;
+pub(crate) mod shield;
 pub(crate) mod state;
 
 pub(crate) mod coordination;

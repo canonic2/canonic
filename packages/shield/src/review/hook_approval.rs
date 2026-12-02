@@ -968,7 +968,7 @@ fn of_them(text: &mut String, count: usize, one: &str, several: &str) {
 
 /// One request's reason, consequences, folder and exact text.
 fn describe(text: &mut String, summary: &Summary, cwd: &str) {
-    text.push_str("Shield blocked it because ");
+    text.push_str("Shield refused it because ");
     text.push_str(summary.reason.trim_end_matches('.'));
     text.push('.');
     if summary.overrides_deny {

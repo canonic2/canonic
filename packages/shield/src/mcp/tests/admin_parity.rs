@@ -57,8 +57,8 @@ fn shield_mode_transport_forms_require_acceptance_to_disable_and_reenable() {
     for modern in [false, true] {
         let (server, _project) = fixture(Some("codex"));
         let transport = connect(server);
-        let mut enabled = true;
-        for (name, target) in [("disable", false), ("enable", true)] {
+        let mut enforcement = "enabled";
+        for (name, target) in [("disable", "disabled"), ("enable", "enabled")] {
             for action in ["decline", "accept"] {
                 let form = if modern {
                     transport.request(&super::skills::modern(
@@ -83,14 +83,14 @@ fn shield_mode_transport_forms_require_acceptance_to_disable_and_reenable() {
                 let data = &result["result"]["structuredContent"];
                 if action == "accept" {
                     assert!(data["error"].is_null(), "{result}");
-                    enabled = target;
-                    assert_eq!(data["data"]["enabled"], enabled);
+                    enforcement = target;
+                    assert_eq!(data["data"]["enforcement"], enforcement);
                 } else {
                     assert_eq!(data["error"]["code"], "approval_declined", "{result}");
                 }
                 let status = transport.call(json!(12), "status", &json!({}));
                 assert_eq!(
-                    status["result"]["structuredContent"]["data"]["enabled"], enabled,
+                    status["result"]["structuredContent"]["data"]["enforcement"], enforcement,
                     "{status}"
                 );
             }

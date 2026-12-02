@@ -363,7 +363,7 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
         }) {
             registered.agents.remove(spec.id);
             registered.connections.remove(spec.id);
-            registered.ask_fallback.remove(spec.id);
+            registered.default_mode.remove(spec.id);
         }
     }
     if paths.iter().any(|path| legacy::asset_path(path)) {

@@ -93,7 +93,7 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
         let new = plan.desired.as_ref();
         if old.and_then(|r| r.agents.get(id)) != new.and_then(|r| r.agents.get(id))
             || old.and_then(|r| r.connections.get(id)) != new.and_then(|r| r.connections.get(id))
-            || old.and_then(|r| r.ask_fallback.get(id)) != new.and_then(|r| r.ask_fallback.get(id))
+            || old.and_then(|r| r.default_mode.get(id)) != new.and_then(|r| r.default_mode.get(id))
             || (id == "claude"
                 && old.and_then(|r| r.interceptor.as_ref())
                     != new.and_then(|r| r.interceptor.as_ref()))
@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_scope_refuses_omitted_approval_connection_and_fallback_changes() {
+    fn maintenance_scope_refuses_omitted_approval_connection_and_default_mode_changes() {
         let mut changed = plan();
         changed.desired.as_mut().unwrap().approved_tools = Some(Vec::new());
         assert!(validate(&changed).is_err());
@@ -262,8 +262,8 @@ mod tests {
             .desired
             .as_mut()
             .unwrap()
-            .ask_fallback
-            .insert("claude".into(), super::super::AskFallback::Allow);
+            .default_mode
+            .insert("claude".into(), super::super::DefaultMode::AllowAsks);
         assert!(validate(&changed).is_err());
     }
 

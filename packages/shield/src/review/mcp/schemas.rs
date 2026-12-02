@@ -165,7 +165,7 @@ fn rules_selection() -> Value {
 }
 /// Shared by catalog annotations and connection ownership.
 pub(super) fn mutates(name: &str) -> bool {
-    writes_review_state(name) || name == "pack_restore"
+    writes_review_state(name) || matches!(name, "pack_restore" | "session_mode_set")
 }
 /// Mutating tools that use the project's review state, so they need its
 /// runtime and may resume confirmed setup. `pack_restore` writes only the
@@ -415,12 +415,12 @@ fn admin_inventory() -> Vec<Definition> {
         ),
         (
             "enable",
-            "Ask the user to resume this project's native Shield checks; requires human confirmation",
+            "Ask the user to turn this project's native Shield checks back on; requires human confirmation",
             || object(json!({}), &[]),
         ),
         (
             "disable",
-            "Ask the user to pause project policy checks while retaining protected-file and operator guards; requires human confirmation",
+            "Ask the user to turn off project policy checks and session modes while keeping protected-file and operator guards; requires human confirmation",
             || object(json!({}), &[]),
         ),
         (
@@ -726,7 +726,30 @@ fn request_inventory() -> Vec<Definition> {
                 )
             },
         ),
+        (
+            "session_mode_show",
+            "Show this session's Shield mode: how its policy Asks and Denies are handled.",
+            || object(json!({"session_ref":session_ref()}), &[]),
+        ),
+        (
+            "session_mode_set",
+            "Change this session's Shield mode; a stricter mode applies at once, a looser one (allow-asks, allow-all, or default from deny-asks) opens the user's confirmation form.",
+            || {
+                object(
+                    json!({"session_ref":session_ref(),"mode":{"enum":["default","deny-asks","allow-asks","allow-all"],"description":"default prompts on Asks; deny-asks refuses them; allow-asks runs them; allow-all also runs Denies."}}),
+                    &["mode"],
+                )
+            },
+        ),
     ]
+}
+
+fn session_ref() -> Value {
+    let mut schema = id();
+    schema["description"] = json!(
+        "The session reference a Shield hook reported; omit only when the host identifies this session to Shield."
+    );
+    schema
 }
 
 fn rule_inventory() -> Vec<Definition> {

@@ -39,7 +39,7 @@ test('Claude receives denied-command guidance separately from its visible refusa
   const visible = messages.filter(message => message.type === 'user').flatMap(message => message.message.content ?? [])
     .filter(block => block.type === 'tool_result');
   const error = JSON.stringify(visible);
-  assert.match(error, /Shield: blocked/);
+  assert.match(error, /Shield: refused/);
   assert.match(error, /active policy does not allow/);
   assert.doesNotMatch(error, /policy_propose|source_entry_id|apply_arguments|access_path_add|ACME_PRIVATE_OUTPUT/);
   const modelInput = JSON.stringify(provider.requests);

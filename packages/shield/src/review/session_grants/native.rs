@@ -254,7 +254,9 @@ fn handoff_session(
     if let Some(authorization) = covered {
         receipt["authorization"] = authorization;
         receipt["disposition"] = json!("allowed");
-        receipt["ask_fallback"] = Value::Null;
+        // The grant decided the request, not the agent's default mode.
+        receipt["mode"] = receipt["_session_mode"].clone();
+        receipt["mode_reason"] = Value::Null;
     }
     Ok(())
 }

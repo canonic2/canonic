@@ -17,11 +17,11 @@ export function denialReason(code, request, detail, project, interactive = false
   if (code === 'policy-deny' && detail) return `Shield: denied. ${detail}`;
   if (request && interactive) return `Shield: approval required for read ${request}. Call mcp__shield__request_approve with {"request_id":"${request}"} for the person's confirmation, then retry this read once unchanged. Decline or unavailable confirmation grants no permission.`;
   if (request) return `Shield: approval required for read ${request}. Ask the user to review it with shield request show ${request} and approve or deny it. Retry only after approval.`;
-  if (code === 'approval-unavailable') return 'Shield blocked this read (approval-unavailable). Submit a fresh action request for operator review.';
+  if (code === 'approval-unavailable') return 'Shield refused this read (approval-unavailable). Submit a fresh action request for operator review.';
   if (['approval-stale', 'approval-expired', 'approval-consumed', 'read-changed'].includes(code)) {
-    return `Shield blocked this read (${code}): the request changed or its approval is no longer usable. Retry to submit a fresh request for operator review.`;
+    return `Shield refused this read (${code}): the request changed or its approval is no longer usable. Retry to submit a fresh request for operator review.`;
   }
-  if (code === 'approval-revoked') return 'Shield blocked this read (approval-revoked): the user revoked or denied this approval. Do not retry automatically.';
+  if (code === 'approval-revoked') return 'Shield refused this read (approval-revoked): the user revoked or denied this approval. Do not retry automatically.';
   if (code === 'policy-deny') return 'Shield: denied by active policy. Stop this read; use Shield MCP to explain the matching rule.';
   if (code === 'compiled-cache-unavailable' && text(project) && !/\p{Cc}/u.test(project)) {
     return `Shield: compiled policy folder unusable. Ask the user to run \`shield doctor --project '${project.replaceAll("'", "'\\''")}'\` and fix what it reports; retry after that.`;

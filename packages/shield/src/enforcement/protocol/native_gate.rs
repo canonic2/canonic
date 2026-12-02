@@ -1,6 +1,6 @@
 //! Native handoff uses current protected integration permission, never SDK grant state.
 use super::{NativeApproval, NativeContext, Path, Value, json};
-use crate::review::{integrations::AskFallback, path_access};
+use crate::review::{integrations::DefaultMode, path_access, session_modes::Mode};
 mod paths;
 mod recovery;
 pub(crate) use paths::git_scope_check;
@@ -10,23 +10,23 @@ pub(super) use recovery::inspect as recovery;
 mod tests;
 
 /// Retain the ordinary native path and operator checks without consulting the
-/// project's policy, grants, Ask fallback, or compiled cache. An empty policy
+/// project's policy, grants, default modes, or compiled cache. An empty policy
 /// supplies only the existing shell analyzer's structural operation evidence;
 /// none of its decisions authorize the request.
-pub(crate) fn paused(
+pub(crate) fn disabled(
     cwd: &Path,
     operation: &Value,
-    paused: &crate::review::mode::Paused,
+    disabled: &crate::review::mode::Disabled,
     working_files: Option<&crate::location::WorkingFiles>,
 ) -> Result<(), &'static str> {
-    let root = paused.root.as_path();
+    let root = disabled.root.as_path();
     let cwd = cwd.canonicalize().map_err(|_| "invalid-context")?;
     if !cwd.is_dir() || !super::owns_context(root, &cwd) {
         return Err("invalid-context");
     }
     let guard = paths::Guard {
-        cache: paused.cache.as_deref(),
-        allow: paused.access,
+        cache: disabled.cache.as_deref(),
+        allow: disabled.access,
         working_files,
         project_reads: None,
     };
@@ -37,7 +37,7 @@ pub(crate) fn paused(
                 .as_array()
                 .ok_or("invalid-host-input")?;
             for operation in operations {
-                self::paused(&cwd, operation, paused, working_files)?;
+                self::disabled(&cwd, operation, disabled, working_files)?;
             }
             if operation["unmodeled"] == true {
                 return Err("unsupported-operation");
@@ -45,7 +45,7 @@ pub(crate) fn paused(
             return Ok(());
         }
         Some("shell") => {
-            value["_shell_analysis"] = paused_shell(root, &cwd, operation, working_files)?;
+            value["_shell_analysis"] = disabled_shell(root, &cwd, operation, working_files)?;
         }
         Some("file" | "read-text") => {
             let path = operation["path"].as_str().ok_or("invalid-host-input")?;
@@ -70,19 +70,35 @@ pub(crate) fn paused(
         Some("web" | "mcp") => return Ok(()),
         _ => return Err("unsupported-operation"),
     }
-    if paths::operator_cli(&value["_shell_analysis"], &cwd) {
-        return Err("operator-cli");
+    floor(&value, root, &cwd, guard)
+}
+
+/// The protections no setting lifts: the operator CLI and Shield's protected
+/// files. A disabled checkout and an `allow-all` session both keep exactly
+/// these.
+fn floor(
+    value: &Value,
+    owner: &Path,
+    cwd: &Path,
+    guard: paths::Guard<'_>,
+) -> Result<(), &'static str> {
+    if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd) {
+        return Err(if route == "hub-shield-confirmation" {
+            route
+        } else {
+            "operator-cli"
+        });
     }
-    if opaque_shell(&value)
-        || protected_removal(&value, &cwd, root, guard)
-        || footprint(&value, root, &cwd, guard).finding.0 != paths::Protection::None
+    if opaque_shell(value)
+        || protected_removal(value, cwd, owner, guard)
+        || footprint(value, owner, cwd, guard).finding.0 != paths::Protection::None
     {
         return Err("protected-access");
     }
     Ok(())
 }
 
-fn paused_shell(
+fn disabled_shell(
     root: &Path,
     cwd: &Path,
     operation: &Value,
@@ -160,6 +176,11 @@ pub(super) fn resolve(
     } else {
         native
     };
+    // History records the mode each decision was made under; a default
+    // session on a host that cannot prompt records its agent's default mode.
+    value["mode"] = json!(native.session_mode.as_str());
+    // The session's own mode, which decides the routes the agent is offered.
+    value["_session_mode"] = json!(native.session_mode.as_str());
     let result = gate(&mut settings, native, value, owner, cwd, guard);
     // A refused request records whether it touches state no approval may open,
     // so in-session approval is offered only for the groups a person can open.
@@ -362,45 +383,29 @@ fn gate(
     {
         value["decision"] = json!("ask");
         value["code"] = json!(code);
-        // A prompting host whose Asks are blocked has nobody to answer these
-        // prompts either, so it refuses them as a host that cannot prompt
-        // does. Blocking only refuses: it never allows the read or the write.
-        let held = native.approval == NativeApproval::Prompt
-            && settings
-                .with_fallback(native.integration, allow, |configured| {
-                    prompt_fallback(native, configured) == Some(AskFallback::Block)
-                })
-                .map_err(|error| handoff_error(&error))?;
-        if held {
-            value["ask_fallback"] = json!(AskFallback::Block);
-        }
-        value["disposition"] = json!(if native.approval == NativeApproval::Prompt && !held {
+        // A deny-asks session refuses these prompts as a host that cannot
+        // prompt does. No mode allows them: they guard credentials and
+        // Shield's own policy files, so the allow modes still prompt.
+        value["disposition"] = json!(if native.approval == NativeApproval::Prompt
+            && native.session_mode != Mode::DenyAsks
+        {
             "approval_required"
         } else {
             "blocked"
         });
         return Ok(());
     }
-    resolve_fallback(settings, native, allow, value)
+    // The allow modes never reach past the floor a disabled checkout keeps;
+    // other modes never consult it, so only they pay for the check.
+    let floored = native.session_mode.loosens() && floor(value, owner, cwd, guard).is_err();
+    resolve_mode(settings, native, allow, floored, value)
 }
 
-/// A host that prompts asks unless its setting or the hook process blocks Asks.
-fn prompt_fallback(
-    native: NativeContext<'_>,
-    configured: Option<AskFallback>,
-) -> Option<AskFallback> {
-    if native.block_asks {
-        Some(AskFallback::Block)
-    } else {
-        configured
-            .filter(|_| crate::configuration::settings::block_only_fallback(native.integration))
-    }
-}
-
-fn resolve_fallback(
+fn resolve_mode(
     settings: &mut path_access::NativeSettings,
     native: NativeContext<'_>,
     allow: path_access::PathAccess,
+    floored: bool,
     value: &mut Value,
 ) -> Result<(), &'static str> {
     let agent = native.integration;
@@ -409,29 +414,51 @@ fn resolve_fallback(
     let asked = value["code"] == "approval-required"
         && value["_observation"]["evaluation"]["decision"] == "ask";
     // A command a Shield-written Codex prefix covers would run unsandboxed
-    // without a prompt, so its Ask blocks whatever the configured fallback.
+    // without a prompt, so its Ask is refused whatever the mode.
     let prefixed = value["_codex_covered"] == true
         && crate::agents::find(agent).is_some_and(|a| a.spec().prefix_rules_path.is_some());
+    let mode = native.session_mode;
+    // No mode opens Git that may replace the policy files or a protected path.
+    let protected = value["policy_change"] == true || floored;
     settings
-        .with_fallback(agent, allow, |configured| {
-            // A host that cannot prompt applies its fallback.
-            let fallback = match native.approval {
-                NativeApproval::Fallback if prefixed => Some(AskFallback::Block),
-                NativeApproval::Fallback => Some(configured.unwrap_or_default()),
-                NativeApproval::Prompt => prompt_fallback(native, configured),
+        .with_default_mode(agent, allow, |configured| {
+            // A session mode overrides the host's own Ask handling; otherwise
+            // a host that cannot prompt applies its agent's default mode.
+            let applied = match native.approval {
                 NativeApproval::ExistingPrompt => None,
+                _ if mode == Mode::DenyAsks => Some(DefaultMode::DenyAsks),
+                NativeApproval::Fallback if prefixed => Some(DefaultMode::DenyAsks),
+                _ if mode.allows_asks() && !protected => Some(DefaultMode::AllowAsks),
+                NativeApproval::Fallback => Some(configured.unwrap_or_default()),
+                NativeApproval::Prompt => None,
             };
-            // The agent is told why an allowing fallback did not apply.
-            if asked && prefixed && configured == Some(AskFallback::Allow) {
-                value["ask_fallback_reason"] = json!("codex-prefix-rules");
+            // The agent is told why an allowing mode did not apply.
+            if asked
+                && prefixed
+                && mode != Mode::DenyAsks
+                && (configured == Some(DefaultMode::AllowAsks) || mode.allows_asks())
+            {
+                value["mode_reason"] = json!("codex-prefix-rules");
+            }
+            if mode == Mode::Default
+                && native.approval == NativeApproval::Fallback
+                && let Some(configured) = configured
+            {
+                value["mode"] = json!(configured.as_str());
             }
             value["integration"] = json!(agent);
             value["host_context_complete"] = json!(native.context_complete);
-            value["ask_fallback"] = match fallback {
-                Some(fallback) if asked => json!(fallback),
-                _ => Value::Null,
-            };
-            value["disposition"] = json!(disposition(value, native, fallback, asked));
+            value["disposition"] = json!(disposition(value, native, applied, asked));
+            // allow-all runs what policy denies; fixed protections returned
+            // earlier as refusals and never reach this point.
+            if mode.allows_denies()
+                && !protected
+                && native.approval != NativeApproval::ExistingPrompt
+                && value["code"] == "policy-deny"
+                && value["decision"] == "deny"
+            {
+                value["disposition"] = json!("allowed");
+            }
         })
         .map_err(|error| handoff_error(&error))
 }
@@ -502,20 +529,24 @@ fn within_working_files(
 fn disposition(
     value: &mut Value,
     native: NativeContext<'_>,
-    fallback: Option<AskFallback>,
+    applied: Option<DefaultMode>,
     asked: bool,
 ) -> &'static str {
     // A host that can prompt asks the user about a tool Shield cannot model,
     // so history records the prompt rather than a block.
     if value["code"] == "unsupported-operation" && native.approval == NativeApproval::Prompt {
-        return "approval_required";
+        return if native.session_mode == Mode::DenyAsks {
+            "blocked"
+        } else {
+            "approval_required"
+        };
     }
     if asked {
         value["decision"] = json!("ask");
-        match fallback {
+        match applied {
             None => "approval_required",
-            Some(AskFallback::Allow) => "allowed",
-            Some(AskFallback::Block) => "blocked",
+            Some(DefaultMode::AllowAsks) => "allowed",
+            Some(DefaultMode::DenyAsks) => "blocked",
         }
     } else if value["decision"] == "allow" {
         // Native hooks decide submitted requests using available host context.

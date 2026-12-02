@@ -86,7 +86,7 @@ pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
         version: env!("CARGO_PKG_VERSION").into(),
         agents: std::collections::BTreeMap::new(),
         interceptor: None,
-        ask_fallback: std::collections::BTreeMap::new(),
+        default_mode: std::collections::BTreeMap::new(),
         approved_tools: None,
         connections: std::collections::BTreeMap::new(),
         definition: None,
@@ -382,7 +382,7 @@ fn handed_over_with(
     }
 }
 
-/// Plan native and Hub or Box files, then keep only the Ask fallbacks of agents the
+/// Plan native and Hub or Box files, then keep only the default modes of agents the
 /// desired record still covers.
 pub(in crate::review) fn prepare_files(
     root: &Path,
@@ -422,7 +422,7 @@ pub(in crate::review) fn prepare_files(
     )?;
     if let Some(registration) = desired {
         let covered: Vec<String> = registration
-            .ask_fallback
+            .default_mode
             .keys()
             .filter(|agent| {
                 registration.covers(agent)
@@ -434,7 +434,7 @@ pub(in crate::review) fn prepare_files(
             .cloned()
             .collect();
         registration
-            .ask_fallback
+            .default_mode
             .retain(|agent, _| covered.contains(agent));
     }
     Ok(())
@@ -550,10 +550,10 @@ pub(in crate::review) fn capture_initial(
     Ok((!captured.agents.is_empty()).then_some(captured))
 }
 
-/// Put the Ask fallbacks into the plan: the one the policy files name for
+/// Put the default modes into the plan: the one the policy files name for
 /// agents already set up, kept for omitted ones; for selected agents the one the policy files
-/// name, or else the adapter's first-setup default shown in the final review.
-pub(in crate::review) fn with_fallbacks(
+/// name, or else the adapter's first-setup mode shown in the final review.
+pub(in crate::review) fn with_default_modes(
     settings: &Values,
     selected: IntegrationChoice,
     plan: Option<&mut Plan>,
@@ -563,16 +563,16 @@ pub(in crate::review) fn with_fallbacks(
     };
     let needed = crate::agents::ADAPTERS
         .iter()
-        .filter(|adapter| adapter.spec().needs_ask_fallback);
+        .filter(|adapter| adapter.spec().needs_default_mode);
     if let Some(previous) = plan.previous.as_mut() {
         for adapter in needed.clone() {
             let id = adapter.spec().id;
             if let Some(named) = settings
-                .ask_fallback
+                .default_mode
                 .get(id)
                 .filter(|_| previous.covers(id))
             {
-                previous.ask_fallback.insert(id.into(), *named);
+                previous.default_mode.insert(id.into(), *named);
             }
         }
     }
@@ -585,18 +585,18 @@ pub(in crate::review) fn with_fallbacks(
         let chosen = !removing
             && (selected.contains(id)
                 || (selected.host().is_some() && adapter.supports_box_hooks()));
-        let kept = plan.previous.as_ref().and_then(|r| r.ask_fallback.get(id));
+        let kept = plan.previous.as_ref().and_then(|r| r.default_mode.get(id));
         if chosen {
-            desired.ask_fallback.insert(
+            desired.default_mode.insert(
                 id.into(),
                 settings
-                    .ask_fallback
+                    .default_mode
                     .get(id)
                     .copied()
-                    .unwrap_or_else(|| adapter.default_ask_fallback()),
+                    .unwrap_or_else(|| adapter.initial_default_mode()),
             );
         } else if let Some(kept) = kept.filter(|_| desired.covers(id)) {
-            desired.ask_fallback.insert(id.into(), *kept);
+            desired.default_mode.insert(id.into(), *kept);
         }
     }
 }
@@ -645,7 +645,7 @@ fn host_rows(p: &Plan) -> Vec<Value> {
 }
 
 /// The operator review of an integration plan: each agent's hooks and MCP
-/// server, the Codex Ask fallback and every owned file's exact before/after.
+/// server, the Codex default mode and every owned file's exact before/after.
 pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
     let Some(p) = plan else {
         return json!({"operation":"keep integrations"});
@@ -702,13 +702,13 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
             "direct_installations":direct,"handed_over":p.handed_over})
         });
     let agents: Vec<_> = host_rows.into_iter().chain(native).collect();
-    let fallbacks: Value = crate::agents::ADAPTERS
+    let modes: Value = crate::agents::ADAPTERS
         .iter()
-        .filter(|a| a.spec().needs_ask_fallback && p.affects(a.spec().id))
+        .filter(|a| a.spec().needs_default_mode && p.affects(a.spec().id))
         .map(|a| {
             let id = a.spec().id;
-            let before = p.previous.as_ref().and_then(|r| r.ask_fallback.get(id));
-            let after = p.desired.as_ref().and_then(|r| r.ask_fallback.get(id));
+            let before = p.previous.as_ref().and_then(|r| r.default_mode.get(id));
+            let after = p.desired.as_ref().and_then(|r| r.default_mode.get(id));
             (id.to_owned(), json!({"before":before,"after":after}))
         })
         .collect::<serde_json::Map<String, Value>>()
@@ -744,7 +744,7 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
         "host":host_next,
         "connections":p.desired.as_ref().map_or_default(|r|r.connections.iter().filter(|(agent,_)|p.affects(agent)).flat_map(|(agent,value)|value["review"].as_array().into_iter().flatten().map(move |row| {let mut row=row.clone();row["agent"]=json!(agent);row})).collect::<Vec<_>>()),
         "connection_changes":connection_changes(p),
-        "ask_fallbacks":fallbacks,
+        "default_modes":modes,
         "adopt_existing_entries":p.previous.is_some() && !crate::layout::enrolled(root),
         "files":files,
     })

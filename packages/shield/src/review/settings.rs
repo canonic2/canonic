@@ -4,7 +4,7 @@
 //! that file once.
 use super::{Context, Error, model::State, path_access::PathAccess};
 use crate::configuration::settings::{
-    self, Enforcement, Fallback, History, Layer, Protection, Values,
+    self, DefaultMode, Enforcement, Fallback, History, Layer, Protection, Values,
 };
 use canonic_registry_kit::registrations::Registrations;
 use serde_json::{Value, json};
@@ -186,7 +186,8 @@ pub(crate) struct Legacy {
     history_limit: Option<usize>,
     path_access: Option<PathAccess>,
     registries: Option<Registrations>,
-    ask_fallback: BTreeMap<String, Fallback>,
+    /// The checkpoint's `ask_fallback` record, read as default modes.
+    default_mode: BTreeMap<String, DefaultMode>,
 }
 
 impl Legacy {
@@ -227,12 +228,12 @@ impl Legacy {
             .and_then(Value::as_object_mut)
             .and_then(|integration| integration.remove("ask_fallback"))
         {
-            legacy.ask_fallback = serde_json::from_value(fallbacks).unwrap_or_default();
+            legacy.default_mode = settings::legacy_modes(fallbacks).unwrap_or_default();
             // No earlier fallback applied to a host that prompts; dropping one
             // keeps the decisions it gave.
             legacy
-                .ask_fallback
-                .retain(|agent, _| !settings::block_only_fallback(agent));
+                .default_mode
+                .retain(|agent, _| !settings::retired_fallback(agent));
         }
         legacy
     }
@@ -275,11 +276,22 @@ impl Legacy {
                 checkpoint["operator"]["default"] = json!(registries.default);
             }
         }
-        if !self.ask_fallback.is_empty()
+        if !self.default_mode.is_empty()
             && checkpoint["operator"]["integration"].is_object()
             && checkpoint["operator"]["integration"]["ask_fallback"].is_null()
         {
-            checkpoint["operator"]["integration"]["ask_fallback"] = json!(self.ask_fallback);
+            let earlier: BTreeMap<_, _> = self
+                .default_mode
+                .iter()
+                .map(|(agent, mode)| {
+                    let fallback = match mode {
+                        DefaultMode::DenyAsks => Fallback::Block,
+                        DefaultMode::AllowAsks => Fallback::Allow,
+                    };
+                    (agent, fallback)
+                })
+                .collect();
+            checkpoint["operator"]["integration"]["ask_fallback"] = json!(earlier);
         }
     }
 
@@ -322,11 +334,12 @@ impl Legacy {
                 if enabled {
                     Enforcement::Enabled
                 } else {
-                    Enforcement::Paused
+                    Enforcement::Disabled
                 }
             }),
             protection,
-            ask_fallback: self.ask_fallback.clone(),
+            default_mode: self.default_mode.clone(),
+            ask_fallback: BTreeMap::new(),
             history,
             registries: self.registries.clone(),
         }
@@ -421,11 +434,7 @@ pub(in crate::review) fn protection(access: PathAccess) -> Layer {
 /// The layer that sets native enforcement.
 pub(in crate::review) fn enforcement(enabled: bool) -> Layer {
     Layer {
-        enforcement: Some(if enabled {
-            Enforcement::Enabled
-        } else {
-            Enforcement::Paused
-        }),
+        enforcement: Some(Enforcement::from(enabled)),
         ..Layer::default()
     }
 }
@@ -449,11 +458,11 @@ pub(in crate::review) fn registries(registries: Registrations) -> Layer {
     }
 }
 
-/// The layer that sets agents' Ask fallbacks; Block for agents the setup no
-/// longer covers, so their choice leaves the files too.
-pub(in crate::review) fn fallbacks(fallbacks: BTreeMap<String, Fallback>) -> Layer {
+/// The layer that sets agents' default modes; deny-asks for agents the setup
+/// no longer covers, so their choice leaves the files too.
+pub(in crate::review) fn default_modes(modes: BTreeMap<String, DefaultMode>) -> Layer {
     Layer {
-        ask_fallback: fallbacks,
+        default_mode: modes,
         ..Layer::default()
     }
 }
@@ -506,14 +515,14 @@ pub(crate) fn history_fixture(context: &Context, enabled: bool) {
         .unwrap();
 }
 
-/// Set an agent's Ask fallback without review, like [`registries_fixture`].
+/// Set an agent's default mode without review, like [`registries_fixture`].
 #[cfg(test)]
-pub(crate) fn fallback_fixture(context: &Context, agent: &str, fallback: Fallback) {
+pub(crate) fn default_mode_fixture(context: &Context, agent: &str, mode: DefaultMode) {
     let root = Path::new(&context.project_root);
     if crate::layout::configured(root) {
         write(
             context,
-            &fallbacks(BTreeMap::from([(agent.to_owned(), fallback)])),
+            &default_modes(BTreeMap::from([(agent.to_owned(), mode)])),
         )
         .unwrap();
         return;
@@ -521,14 +530,11 @@ pub(crate) fn fallback_fixture(context: &Context, agent: &str, fallback: Fallbac
     super::storage::Store::open(root)
         .unwrap()
         .update(context, &|| Ok(()), |state| {
-            state
-                .settings
-                .ask_fallback
-                .insert(agent.to_owned(), fallback);
+            state.settings.default_mode.insert(agent.to_owned(), mode);
             state
                 .legacy_settings
-                .ask_fallback
-                .insert(agent.to_owned(), fallback);
+                .default_mode
+                .insert(agent.to_owned(), mode);
             Ok(json!({}))
         })
         .unwrap();

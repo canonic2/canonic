@@ -78,13 +78,15 @@ pub(super) fn host_hooks(
                 };
             Some(
                 json!({"agent":agent,"surface":"native-hooks","managed_by":host.id,"status":status,
-                "ask_fallback":state.settings.ask_fallback.get(agent)}),
+                "default_mode":state.settings.default_mode.get(agent)}),
             )
         })
         .collect()
 }
 
-pub(in crate::review) fn enforcement(coverage: &Value) -> &'static str {
+/// Status's `integration_state`: how far agent integrations are set up,
+/// summarized from `coverage`. Independent of the `enforcement` setting.
+pub(in crate::review) fn integration_state(coverage: &Value) -> &'static str {
     if coverage["repair_needed"] == true {
         "degraded"
     } else if coverage["installed_integrations"]

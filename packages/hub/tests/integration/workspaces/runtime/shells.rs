@@ -10,11 +10,95 @@ use nix::{
 use std::{fs::File, io::Read, sync::mpsc};
 
 #[test]
+fn shield_token_reaches_mcp_and_cli_agents_without_saving_the_value() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::write(tools.join("shield"), concat!(
+        "#!/bin/sh\n",
+        "printf '%s\\n' '{\"variable\":\"SHIELD_LAUNCH_TOKEN\",\"value\":\"slt1.acme.fixture\"}'\n",
+    )).unwrap();
+    fs::write(
+        tools.join("claude"),
+        concat!(
+            "#!/bin/sh\n",
+            "test \"$SHIELD_LAUNCH_TOKEN\" = slt1.acme.fixture || exit 91\n",
+            "test -z \"${HUB_SHIELD_LAUNCH_REF+x}\" || exit 92\n",
+            "printf 'token delivered: %s\\n' \"$HUB_EXECUTION_ID\"\n",
+            "IFS= read -r line\n",
+        ),
+    )
+    .unwrap();
+    for program in ["shield", "claude"] {
+        fs::set_permissions(tools.join(program), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink(env!("CARGO_BIN_EXE_hub"), tools.join("hub")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let reply = client.call(
+        "agent_start",
+        json!({"kind":"claude","shield_mode":"deny-asks"}),
+    );
+    assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
+    let execution = reply["data"]["execution"].as_str().unwrap();
+    await_agent_terminal_page(&mut client, execution, |page| {
+        terminal_output_contains(page, &format!("token delivered: {execution}"))
+    });
+    assert_shield_token_is_launch_only(&runtime, execution);
+    assert!(client.close().success());
+
+    let handoff = command(&runtime.manager.root)
+        .env("PATH", &path)
+        .args([
+            "agent",
+            "start",
+            "claude",
+            "-w",
+            "acme",
+            "--shield-mode",
+            "deny-asks",
+        ])
+        .output()
+        .unwrap();
+    assert!(handoff.status.success(), "{handoff:?}");
+    assert!(!String::from_utf8_lossy(&handoff.stdout).contains("slt1.acme.fixture"));
+    let handoff: Value = serde_json::from_slice(&handoff.stdout).unwrap();
+    assert_eq!(handoff["data"]["outcome"], "terminal_started", "{handoff}");
+    let execution_id = handoff["data"]["execution"].as_str().unwrap();
+    let mut terminal = Terminal::spawn(
+        &runtime,
+        &["agent", "attach", execution_id],
+        runtime.manager.temp(),
+    );
+    let execution = terminal.expect("token delivered: ");
+    assert_shield_token_is_launch_only(&runtime, &execution);
+    terminal.send("done\n");
+    assert_eq!(terminal.wait(), Some(0));
+}
+
+fn assert_shield_token_is_launch_only(runtime: &Runtime, execution: &str) {
+    let state = committed_state(&runtime.manager.root);
+    let generation = state["executions"]["executions"][execution]["roots"]["command"]
+        .as_str()
+        .unwrap();
+    let path = state["runs"][generation]["plan_path"].as_str().unwrap();
+    let plan = fs::read_to_string(project_of(&runtime.manager.root).join(path)).unwrap();
+    assert!(!plan.contains("slt1.acme.fixture"));
+    assert!(!state.to_string().contains("slt1.acme.fixture"));
+    let secret_directory = user_dir(&runtime.manager.root).join("state/process-secrets");
+    assert_eq!(fs::read_dir(secret_directory).unwrap().count(), 0);
+}
+
+#[test]
 fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
     // Configured environment, such as Shield's Ask handling, reaches every
     // agent terminal without the starting client carrying it.
     let runtime = Runtime::new(
-        json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin","SHIELD_ASK_FALLBACK":"block"}}),
+        json!({"version":2,"env":{"PATH":"tools:/usr/bin:/bin","ACME_AGENT_SETTING":"block"}}),
     );
     let path = agent_terminal_fixture_path(&runtime);
     let make_client = || {
@@ -63,7 +147,7 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
                 "test -n \"$TERM\" || exit 93\n",
                 "printf 'program: %s\\n' \"${0##*/}\"\n",
                 "printf 'checkout: %s\\n' \"$PWD\"\n",
-                "printf 'ask fallback: %s\\n' \"${SHIELD_ASK_FALLBACK-unset}\"\n",
+                "printf 'agent setting: %s\\n' \"${ACME_AGENT_SETTING-unset}\"\n",
                 "printf 'argument: %s\\n' \"$@\"\n",
                 "while IFS= read -r line; do\n",
                 "  if [ \"$line\" = detached-reply ]; then\n",
@@ -131,7 +215,7 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
     ));
     assert!(terminal_output_contains(&page, "argument: --model=fixture"));
     assert!(
-        terminal_output_contains(&page, "ask fallback: block"),
+        terminal_output_contains(&page, "agent setting: block"),
         "{page}"
     );
     assert!(
@@ -704,6 +788,17 @@ impl Terminal {
         directory: &Path,
         environment: &[(&str, &str)],
     ) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hub"));
+        command
+            .envs(scope_env(&runtime.manager.root))
+            .args(project_args(&runtime.manager.root))
+            .args(arguments)
+            .envs(environment.iter().copied())
+            .current_dir(directory);
+        Self::spawn_command(command)
+    }
+
+    fn spawn_command(mut command: Command) -> Self {
         let size = nix::pty::Winsize {
             ws_row: 30,
             ws_col: 100,
@@ -712,12 +807,7 @@ impl Terminal {
         };
         let pty = private_pty(Some(&size));
         let slave = File::from(pty.slave);
-        let child = Command::new(env!("CARGO_BIN_EXE_hub"))
-            .envs(scope_env(&runtime.manager.root))
-            .args(project_args(&runtime.manager.root))
-            .args(arguments)
-            .envs(environment.iter().copied())
-            .current_dir(directory)
+        let child = command
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave))

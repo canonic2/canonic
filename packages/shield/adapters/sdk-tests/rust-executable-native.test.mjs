@@ -77,7 +77,12 @@ async function verify(f, agent) {
   const events = (await f.events()).filter(event => event.kind === 'decision' && event.provenance.agent === agent);
   const routine = events.find(event => event.details.original_input.command === f.routine);
   assert.equal(routine?.details.decision, 'allow', JSON.stringify(events));
-  assert.equal(routine?.details.ask_fallback, null);
+  // Policy allowed it, so no mode decided it. History still records the mode
+  // the decision was made under: Claude Code's session mode, or the default
+  // mode Codex applies to a default session, since Codex cannot prompt.
+  assert.equal(routine?.details.disposition, 'allowed', JSON.stringify(routine));
+  if (agent === 'claude') assert.equal(routine?.details.mode, 'default');
+  else assert.ok(['deny-asks', 'allow-asks'].includes(routine?.details.mode), JSON.stringify(routine));
   assert.ok(events.some(event => event.details.original_input.command === f.blocked && event.details.host_decision === 'deny'));
   assert.ok(events.some(event => event.details.original_input.command?.includes(f.impostor) && event.details.decision === 'ask'));
 }

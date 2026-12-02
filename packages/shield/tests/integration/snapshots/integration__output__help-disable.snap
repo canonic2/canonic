@@ -2,7 +2,7 @@
 source: tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Pause this project's native Shield checks after confirmation, preserving policy and setup
+Turn off this project's policy checks and session modes after confirmation, keeping protected-file guards, policy and setup
 
 Usage: shield disable [OPTIONS]
 

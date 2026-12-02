@@ -9,6 +9,7 @@ mod registries;
 mod rules;
 mod sdk;
 mod session_grants;
+mod session_modes;
 mod state;
 mod terminal;
 #[cfg(test)]
@@ -213,6 +214,12 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             return registries::mutate(None, &super::registries::fetcher(), registry, input.json)
                 .map(Output::independent);
         }
+        PublicCommand::Session(crate::cli::public::Session {
+            command: crate::cli::public::SessionCommand::Token(command),
+        }) => {
+            let context = project(&start)?;
+            return session_modes::token(&context, command, input.json).map(Output::independent);
+        }
         PublicCommand::Pack(pack) if matches!(pack.command, PackCommand::Restore) => {
             let root = selected_root(&start)?;
             return project::restore_packs(&root, &super::registries::fetcher(), &|| Ok(()))
@@ -303,9 +310,13 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             Ok(receipt)
         }
         PublicCommand::Protection(_) => path_access::configure(&context, input.json),
-        PublicCommand::SessionGrant(command) => {
-            session_grants::run(&context, &command.command, input.json)
-        }
+        PublicCommand::Session(crate::cli::public::Session {
+            command: crate::cli::public::SessionCommand::Grant(command),
+        }) => session_grants::run(&context, command, input.json),
+        PublicCommand::Session(crate::cli::public::Session {
+            command: crate::cli::public::SessionCommand::Mode(command),
+        }) => session_modes::mode(&context, command, input.json),
+        PublicCommand::Session(_) => unreachable!("launch tokens return earlier"),
         PublicCommand::Status(args) => {
             let mut values = args.page.arguments();
             if let Some(section) = &args.section {

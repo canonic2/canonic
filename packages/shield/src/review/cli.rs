@@ -84,11 +84,11 @@ mod tests {
         super::super::operator::integrations::configure_fixture(
             root.path(),
             super::super::integrations::IntegrationChoice::agent("claude"),
-            super::super::integrations::AskFallback::Block,
+            super::super::integrations::DefaultMode::DenyAsks,
         );
         let state =
             super::super::project::checkpoint(&super::super::open(root.path()).unwrap()).unwrap();
-        assert!(!state.settings.ask_fallback.contains_key("codex"));
+        assert!(!state.settings.default_mode.contains_key("codex"));
         let enrolled = context(&input).unwrap();
         assert_eq!(enrolled.agent.as_deref(), Some("claude"));
         assert_eq!(enrolled.session_id, input.session_id);

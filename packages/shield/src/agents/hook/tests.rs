@@ -214,7 +214,7 @@ fn shield_mode_disabled_defers_to_host_permissions_and_enable_restores_checks() 
 }
 
 #[test]
-fn shield_mode_pause_blocks_forged_authority_and_operator_commands() {
+fn disabled_enforcement_still_refuses_forged_authority_and_operator_commands() {
     let (root, mut context) = fixture();
     context.agent = Some("claude".into());
     let connection = review::mcp::Connection::new("acme-guarded-pause".into());
@@ -284,7 +284,7 @@ fn shield_mode_pause_blocks_forged_authority_and_operator_commands() {
             "rm -rf .shield",
             "mv .shield .shield-old",
             "shield enable",
-            "shield session-grant approve forged-grant",
+            "shield session grant approve forged-grant",
             "eval \"$ACME_UNVERIFIED_COMMAND\"",
         ] {
             denied(agent, shell_tool(root.path(), agent, source));
@@ -911,7 +911,7 @@ fn allowed_native_shell_survives_session_capture_failures() {
                 integration: "claude",
                 event: Event::Before,
                 approval: crate::enforcement::protocol::NativeApproval::Prompt,
-                block_asks: false,
+                session_mode: crate::review::session_modes::Mode::Default,
                 context_complete: true,
                 working_files: None,
             },
@@ -954,7 +954,7 @@ fn without_working_files(root: &Path, agent: &str, operation: &Value) -> Value {
             integration: agent,
             event: Event::Before,
             approval: adapter.approval(Event::Before),
-            block_asks: false,
+            session_mode: crate::review::session_modes::Mode::Default,
             context_complete: true,
             working_files: None,
         },
@@ -1287,7 +1287,7 @@ fn output_text_is_not_a_protected_path_but_its_io_still_is() {
         crate::review::operator::integrations::configure_fixture(
             root.path(),
             crate::cli::public::IntegrationChoice::agent(agent),
-            crate::review::integrations::AskFallback::Allow,
+            crate::review::integrations::DefaultMode::AllowAsks,
         );
         for source in [
             "printf '%s\\n' '.DS_Store' '.claude/' '.codex/' '.mcp.json' '.shield/' > .gitignore\n git init -b main\n git add .gitignore\n git commit -m \"Initial commit\"\n git status --short --branch",
@@ -1843,17 +1843,17 @@ fn native_docker_image_command_explains_the_unresolved_entrypoint() {
 }
 
 #[test]
-fn native_docker_image_command_keeps_policy_deny_with_allowing_fallback() {
+fn native_docker_image_command_keeps_policy_deny_with_allow_asks_default_mode() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
 
     let (root, _) = fixture();
     integrations::configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     let command = "docker run --rm acme-image git reset --hard";
     let reply = call(root.path(), "codex", command);
@@ -2082,12 +2082,12 @@ fn a_configured_cache_holding_the_compiled_plans_is_protected() {
 }
 
 #[test]
-fn effective_external_cache_and_ancestors_are_protected_under_allow_fallback() {
+fn effective_external_cache_and_ancestors_are_protected_under_allow_asks_default_mode() {
     let (root, context) = fixture();
     review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Allow,
+        crate::review::integrations::DefaultMode::AllowAsks,
     );
     let cache = crate::review::compiled_cache_root(root.path())
         .unwrap()
@@ -2356,14 +2356,14 @@ fn node_syntax_checks_read_source_and_keep_protected_paths_blocked() {
 }
 
 #[test]
-fn permission_request_uses_current_policy_and_never_the_ask_fallback() {
+fn permission_request_uses_current_policy_and_never_the_default_mode() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     let (root, context) = fixture();
-    for fallback in [AskFallback::Block, AskFallback::Allow] {
-        integrations::configure_fixture(root.path(), IntegrationChoice::agent("codex"), fallback);
+    for mode in [DefaultMode::DenyAsks, DefaultMode::AllowAsks] {
+        integrations::configure_fixture(root.path(), IntegrationChoice::agent("codex"), mode);
         assert_eq!(
             permission(root.path(), "Bash", json!({"command":"git status"}))["hookSpecificOutput"]
                 ["decision"]["behavior"],
@@ -2398,7 +2398,11 @@ fn permission_request_uses_current_policy_and_never_the_ask_fallback() {
     assert!(
         asks.iter()
             .all(|e| e["details"]["disposition"] == "approval_required"
-                && e["details"]["ask_fallback"].is_null()
+                && !matches!(
+                    e["details"]["mode"].as_str(),
+                    Some("allow-asks" | "deny-asks")
+                )
+                && e["details"]["mode_reason"].is_null()
                 && e["provenance"]["tool_use_id"].is_null())
     );
     assert_eq!(
@@ -2707,17 +2711,17 @@ fn claude_file_tools_follow_location_policy_and_protected_state() {
 }
 
 #[test]
-fn optional_grant_lookup_failure_preserves_fallback_allow() {
+fn optional_grant_lookup_failure_preserves_allow_asks_default_mode() {
     use crate::enforcement::protocol::{NativeApproval, NativeContext, evaluate_native};
-    use review::integrations::AskFallback;
+    use review::integrations::DefaultMode;
 
-    for fallback in [AskFallback::Allow, AskFallback::Block] {
+    for mode in [DefaultMode::AllowAsks, DefaultMode::DenyAsks] {
         let (_root, context) = fixture();
         let root = Path::new(&context.project_root);
         review::operator::integrations::configure_fixture(
             root,
             crate::cli::public::IntegrationChoice::agent("codex"),
-            fallback,
+            mode,
         );
         let input = json!({"protocol_version":1,"request_id":"acme-grant-lookup","expected_project_id":context.project_id,
             "cwd":root,"operation":{"kind":"shell","source":"node --version","dialect":"posix"},
@@ -2731,7 +2735,7 @@ fn optional_grant_lookup_failure_preserves_fallback_allow() {
                 integration: "codex",
                 event: Event::Before,
                 approval: NativeApproval::Fallback,
-                block_asks: false,
+                session_mode: crate::review::session_modes::Mode::Default,
                 context_complete: true,
                 working_files: None,
             },
@@ -2743,11 +2747,11 @@ fn optional_grant_lookup_failure_preserves_fallback_allow() {
             },
         );
         fs::remove_file(lock).unwrap();
-        if fallback == AskFallback::Allow {
+        if mode == DefaultMode::AllowAsks {
             assert_eq!(exit, 0, "{receipt}");
             assert_eq!(receipt["decision"], "ask", "{receipt}");
             assert_eq!(receipt["disposition"], "allowed", "{receipt}");
-            assert_eq!(receipt["ask_fallback"], "allow", "{receipt}");
+            assert_eq!(receipt["mode"], "allow-asks", "{receipt}");
             assert!(receipt["authorization"].is_null(), "{receipt}");
         } else {
             assert_eq!(exit, 2, "{receipt}");
@@ -3175,7 +3179,7 @@ fn gemini_web_fetch_mixed_fields_cannot_hide_a_denied_target() {
 fn codex_open_batches_preserve_policy_decisions_and_original_input() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     let root = assert_fs::TempDir::new().unwrap();
     let rules = json!({"schema_version":1,"kind":"custom","capabilities":["structured-rules-v1"],"rules":[
@@ -3191,12 +3195,12 @@ fn codex_open_batches_preserve_policy_decisions_and_original_input() {
     .unwrap();
     let context = review::mcp::initialize_fixture(root.path(), &bundle);
     let project = Path::new(&context.project_root);
-    for fallback in [AskFallback::Block, AskFallback::Allow] {
-        integrations::configure_fixture(project, IntegrationChoice::agent("codex"), fallback);
+    for mode in [DefaultMode::DenyAsks, DefaultMode::AllowAsks] {
+        integrations::configure_fixture(project, IntegrationChoice::agent("codex"), mode);
         for host in ["review.example.com", "unmatched.example.com"] {
             let input = json!({"open":[{"ref_id":"https://docs.example.com/"},{"ref_id":format!("https://{host}/")}]});
             let value = tool(project, "codex", "webrun", &input);
-            if matches!(fallback, AskFallback::Allow) {
+            if matches!(mode, DefaultMode::AllowAsks) {
                 assert_permitted(&value, "codex");
             } else {
                 assert_eq!(
@@ -3248,7 +3252,7 @@ fn codex_open_batches_preserve_policy_decisions_and_original_input() {
         );
     }
     assert!(entries.iter().any(|e| e["evaluation"]["decision"] == "ask"
-        && e["ask_fallback"] == "allow"
+        && e["mode"] == "allow-asks"
         && e["approved"] == false));
 }
 
@@ -3256,14 +3260,14 @@ fn codex_open_batches_preserve_policy_decisions_and_original_input() {
 fn codex_unmodeled_browsing_defers_but_known_operations_still_enforce_policy() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     let (_root, context) = fixture();
     let project = Path::new(&context.project_root);
     integrations::configure_fixture(
         project,
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     for input in [
         json!({"open":[{"ref_id":"turn0search0"}]}),
@@ -3318,7 +3322,7 @@ fn codex_unmodeled_browsing_defers_but_known_operations_still_enforce_policy() {
 }
 
 #[test]
-fn unmatched_web_requests_ask_and_codex_uses_its_fallback() {
+fn unmatched_web_requests_ask_and_codex_uses_its_default_mode() {
     let root = assert_fs::TempDir::new().unwrap();
     let rules = json!({"schema_version":1,"rules":[],"kind":"custom","capabilities":["structured-rules-v1"]}).to_string();
     let bundle = Bundle::capture(
@@ -3563,7 +3567,7 @@ fn uninspectable_source_returns_to_the_agent_to_rewrite() {
         let reason = reason(&value);
         if cfg!(windows) && agent == "codex" {
             assert!(
-                reason.starts_with("Shield: blocked this shell dialect"),
+                reason.starts_with("Shield: refused this shell dialect"),
                 "{reason}"
             );
             assert!(reason.contains("Use supported file tools"), "{reason}");
@@ -3912,7 +3916,7 @@ fn canonical_mcp_recovery_defers_to_host_when_hook_project_state_cannot_open() {
 }
 
 #[test]
-fn canonical_mcp_tools_defer_to_host_when_shield_is_paused() {
+fn canonical_mcp_tools_defer_to_host_when_enforcement_is_disabled() {
     let (root, mut context) = fixture();
     context.agent = Some("claude".into());
     let connection = review::mcp::Connection::new("acme-paused-tools".into());
@@ -4005,7 +4009,7 @@ fn canonical_mcp_inspection_remains_usable_and_unknown_server_tools_block() {
     crate::review::operator::integrations::configure_fixture(
         root,
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Allow,
+        crate::review::integrations::DefaultMode::AllowAsks,
     );
     let bytes = serde_json::to_vec(&host).unwrap();
     assert_eq!(
@@ -4214,7 +4218,7 @@ fn windows_powershell_native_commands_keep_policy_and_protected_access() {
     crate::review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Allow,
+        crate::review::integrations::DefaultMode::AllowAsks,
     );
     assert_permitted(&call(root.path(), "codex", "git push"), "codex");
     for source in [
@@ -4241,12 +4245,12 @@ fn windows_powershell_native_commands_keep_policy_and_protected_access() {
 
 #[test]
 #[cfg(windows)]
-fn windows_opaque_shells_never_use_allow_fallback() {
+fn windows_opaque_shells_never_use_allow_asks_default_mode() {
     let (root, _) = fixture();
     crate::review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Allow,
+        crate::review::integrations::DefaultMode::AllowAsks,
     );
     for source in [
         "Write-Output ACME",
@@ -4274,17 +4278,17 @@ fn windows_opaque_shells_never_use_allow_fallback() {
 }
 
 #[test]
-fn native_ask_fallback_is_scoped_truthful_and_never_permits_failures_or_protected_access() {
+fn native_default_mode_is_scoped_truthful_and_never_permits_failures_or_protected_access() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     let (root, context) = fixture();
     let (other, _) = fixture();
     integrations::configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     fs::create_dir_all(root.path().join(".claude/skills/acme")).unwrap();
     fs::write(
@@ -4328,7 +4332,7 @@ fn native_ask_fallback_is_scoped_truthful_and_never_permits_failures_or_protecte
             "{source}"
         );
     }
-    let invalid = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"bad","session_id":"test","cwd":root.path(),"tool_input":{"command":"echo hi","ask_fallback":"allow"}});
+    let invalid = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"bad","session_id":"test","cwd":root.path(),"tool_input":{"command":"echo hi","default_mode":"allow-asks"}});
     assert_eq!(
         translate(root.path(), "codex", &serde_json::to_vec(&invalid).unwrap())["hookSpecificOutput"]
             ["permissionDecision"],
@@ -4341,7 +4345,7 @@ fn native_ask_fallback_is_scoped_truthful_and_never_permits_failures_or_protecte
     );
     let response = review::mcp::call(
         &context,
-        &review::mcp::Connection::new("fallback-history".into()),
+        &review::mcp::Connection::new("default-mode-history".into()),
         "history_list",
         &json!({}),
         &|| Ok(()),
@@ -4354,196 +4358,381 @@ fn native_ask_fallback_is_scoped_truthful_and_never_permits_failures_or_protecte
             .iter()
             .any(|e| e["evaluation"]["decision"] == "ask"
                 && e["disposition"] == "allowed"
-                && e["ask_fallback"] == "allow"
+                && e["mode"] == "allow-asks"
                 && e["observations"][0]["details"]["host_decision"] == "allow"
                 && e["approved"] == false)
     );
     integrations::configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Block,
+        DefaultMode::DenyAsks,
     );
     assert_eq!(
         call(root.path(), "codex", "git add acme.txt")["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
-    // The fallback is a policy file setting; an invalid one fails closed.
+    // The default mode is a policy file setting; an invalid one fails closed.
     let local = root.path().join(".shield/config.local.yml");
     let text = fs::read_to_string(&local).unwrap();
-    fs::write(&local, text.replace("codex: block", "codex: invalid")).unwrap();
+    fs::write(&local, text.replace("codex: deny-asks", "codex: invalid")).unwrap();
     assert_eq!(
         call(root.path(), "codex", "acme read")["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
 }
 
-/// A Claude Code `PreToolUse` Bash call with `env` as the hook's environment.
-fn claude_call_with_env(root: &Path, source: &str, env: Option<&str>) -> Value {
-    let host = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"acme-call","session_id":"acme-session","cwd":root,"tool_input":{"command":source}});
+/// A Claude Code `PreToolUse` Bash call in `session`, whose hook environment
+/// carries `token` as the launch token.
+fn claude_session_call(root: &Path, source: &str, session: &str, token: Option<&str>) -> Value {
+    let host = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"acme-call","session_id":session,"cwd":root,"tool_input":{"command":source}});
     super::translate_hook(
         root,
         crate::agents::find("claude").unwrap(),
         &serde_json::to_vec(&host).unwrap(),
         Event::Before,
         &|name| {
-            (name == super::ASK_FALLBACK_ENV)
-                .then(|| env.map(Into::into))
+            (name == review::session_modes::TOKEN_ENV)
+                .then(|| token.map(Into::into))
                 .flatten()
         },
         &crate::diagnostics::Log::disabled(),
     )
 }
 
+/// A launch token for a new Claude Code session in `mode`.
+fn launch_token(mode: review::session_modes::Mode) -> String {
+    review::session_modes::issue("claude", mode).unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 fn decision(value: &Value) -> &Value {
     &value["hookSpecificOutput"]["permissionDecision"]
 }
 
-#[test]
-fn claude_blocks_policy_asks_under_its_setting_or_the_hook_environment() {
-    let (root, context) = fixture();
-    let (other, _) = fixture();
-    // Without the setting or variable, Claude Code asks; values other than
-    // `block` never change that.
-    for env in [None, Some("allow"), Some("BLOCK"), Some("")] {
-        assert_eq!(
-            decision(&claude_call_with_env(root.path(), "git push", env)),
-            "ask",
-            "{env:?}"
-        );
-    }
-    let blocked = |root: &Path, env: Option<&str>| {
-        let value = claude_call_with_env(root, "git push", env);
-        assert_eq!(decision(&value), "deny", "{value}");
-        let user = value["hookSpecificOutput"]["permissionDecisionReason"]
-            .as_str()
-            .unwrap();
-        assert!(user.contains("Asks are blocked"), "{user}");
-        assert!(user.contains("Acme explicit approval"), "{user}");
-        let context = reason(&value);
-        assert!(context.starts_with("Shield: blocked;"), "{context}");
-        assert!(context.contains("policy_propose"), "{context}");
-        assert!(!user.contains("policy_propose"), "{user}");
-        // Nobody answers a confirmation form for an agent held to policy.
-        for route in ["_approve", "policy_apply", "pack_add"] {
-            assert!(!context.contains(route), "{route}: {context}");
-        }
-        assert!(!user.contains("allow it once"), "{user}");
-    };
-    // The environment blocks in any checkout; the other one still asks.
-    blocked(other.path(), Some("block"));
-    assert_eq!(
-        decision(&claude_call_with_env(other.path(), "git push", None)),
-        "ask"
-    );
-    fs::write(
-        root.path().join(".shield/config.local.yml"),
-        "schema_version: 1\nask_fallback: {claude: block}\n",
-    )
-    .unwrap();
-    blocked(root.path(), None);
-    assert_eq!(
-        decision(&call(other.path(), "claude", "git push")),
-        "ask",
-        "another checkout keeps its prompt"
-    );
-    // Allow, Deny and protected paths keep their handling.
-    for env in [None, Some("block")] {
-        assert_permitted(
-            &claude_call_with_env(root.path(), "git status", env),
-            "claude",
-        );
-        assert_eq!(
-            decision(&claude_call_with_env(root.path(), "git reset --hard", env)),
-            "deny"
-        );
-        assert_eq!(
-            decision(&claude_call_with_env(
-                root.path(),
-                "echo allow > .shield/state/state.json",
-                env
-            )),
-            "deny"
-        );
-    }
+fn history(context: &crate::review::Context) -> Vec<Value> {
     let response = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("claude-block-history".into()),
+        context,
+        &review::mcp::Connection::new("session-mode-history".into()),
         "history_list",
         &json!({}),
         &|| Ok(()),
     );
-    let entries = response["data"]["entries"].as_array().unwrap();
+    response["data"]["entries"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_deny_asks_session_refuses_policy_asks_without_routes_and_leaves_others_alone() {
+    use review::session_modes::Mode;
+    let (root, context) = fixture();
+    let (other, _) = fixture();
+    // Without a mode, Claude Code asks.
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "git push",
+            "acme-plain",
+            None
+        )),
+        "ask"
+    );
+    let token = launch_token(Mode::DenyAsks);
+    let value = claude_session_call(root.path(), "git push", "acme-held", Some(&token));
+    assert_eq!(decision(&value), "deny", "{value}");
+    let user = value["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(user.contains("deny-asks"), "{user}");
+    assert!(user.contains("Acme explicit approval"), "{user}");
+    let agent = reason(&value);
+    assert!(agent.starts_with("Shield: refused;"), "{agent}");
+    assert!(agent.contains("deny-asks"), "{agent}");
+    assert!(agent.contains("policy_propose"), "{agent}");
+    assert!(!user.contains("policy_propose"), "{user}");
+    // Nobody answers a confirmation form in a deny-asks session.
+    for route in ["_approve", "policy_apply", "pack_add", "Session reference"] {
+        assert!(!agent.contains(route), "{route}: {agent}");
+    }
+    assert!(!user.contains("allow it once"), "{user}");
+    // The mode belongs to that session: another session and another checkout
+    // still ask. A later call of the held session needs no token.
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "git push",
+            "acme-plain",
+            None
+        )),
+        "ask"
+    );
+    assert_eq!(
+        decision(&claude_session_call(
+            other.path(),
+            "git push",
+            "acme-other",
+            None
+        )),
+        "ask"
+    );
+    // Allow, Deny and protected paths keep their handling.
+    assert_permitted(
+        &claude_session_call(root.path(), "git status", "acme-held", None),
+        "claude",
+    );
+    for source in ["git reset --hard", "echo allow > .shield/state/state.json"] {
+        assert_eq!(
+            decision(&claude_session_call(root.path(), source, "acme-held", None)),
+            "deny",
+            "{source}"
+        );
+    }
+    let entries = history(&context);
     assert!(
         entries.iter().any(|e| e["evaluation"]["decision"] == "ask"
             && e["disposition"] == "blocked"
-            && e["ask_fallback"] == "block"
+            && e["mode"] == "deny-asks"
             && e["observations"][0]["details"]["host_decision"] == "deny"),
         "{entries:#?}"
     );
     assert!(
         entries
             .iter()
-            .all(|e| e["evaluation"]["decision"] != "allow" || e["ask_fallback"].is_null()),
+            .any(|e| e["evaluation"]["decision"] == "ask" && e["mode"] == "default"),
         "{entries:#?}"
     );
-    // An allowing value is refused where the policy files are read, so every
-    // request fails closed until the setting is corrected.
-    fs::write(
-        root.path().join(".shield/config.local.yml"),
-        "schema_version: 1\nask_fallback: {claude: allow}\n",
-    )
-    .unwrap();
-    assert_eq!(decision(&call(root.path(), "claude", "git push")), "deny");
 }
 
-/// An undetermined policy-file write refuses without a person to approve it.
 #[test]
-fn claude_refuses_undetermined_policy_writes_while_asks_are_blocked() {
+fn allow_modes_run_asks_and_allow_all_runs_denies_but_never_protected_state() {
+    use review::session_modes::Mode;
     let (root, context) = fixture();
-    let (other, _) = fixture();
-    fs::write(
-        root.path().join(".shield/config.local.yml"),
-        "schema_version: 1\nask_fallback: {claude: block}\n",
-    )
-    .unwrap();
+    fs::write(root.path().join(".mcp.json"), "{}").unwrap();
+    deny_fixture_reads(root.path(), &[".mcp.json"]);
+    let asks = launch_token(Mode::AllowAsks);
+    assert_permitted(
+        &claude_session_call(root.path(), "git push", "acme-asks", Some(&asks)),
+        "claude",
+    );
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "head README.md",
+            "acme-asks",
+            None
+        )),
+        "deny"
+    );
+    let all = launch_token(Mode::AllowAll);
+    let denied = claude_session_call(root.path(), "head README.md", "acme-all", Some(&all));
+    assert_eq!(decision(&denied), "allow", "{denied}");
+    assert!(denied.to_string().contains("allow-all mode"), "{denied}");
+    assert_permitted(
+        &claude_session_call(root.path(), "git push", "acme-all", None),
+        "claude",
+    );
+    // Shield's state stays blocked, Git that may restore the policy files
+    // keeps its Deny, and project read exclusions still refuse.
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "git reset --hard",
+            "acme-all",
+            None
+        )),
+        "deny"
+    );
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "echo allow > .shield/state/state.json",
+            "acme-all",
+            None
+        )),
+        "deny"
+    );
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "cat .mcp.json",
+            "acme-all",
+            None
+        )),
+        "deny"
+    );
+    let entries = history(&context);
+    assert!(
+        entries.iter().any(|e| e["evaluation"]["decision"] == "deny"
+            && e["disposition"] == "allowed"
+            && e["mode"] == "allow-all"),
+        "{entries:#?}"
+    );
+}
+
+#[test]
+fn a_refused_token_notice_reaches_a_session_whose_first_call_is_a_shield_tool() {
+    use review::session_modes::Mode;
+    let (root, _) = fixture();
+    let token = launch_token(Mode::AllowAsks);
+    // Another session claims the token first.
+    claude_session_call(root.path(), "head README.md", "acme-first", Some(&token));
+    // The claim is recorded on this session's first hook, so a Shield tool
+    // reply is the only place its notice can appear.
+    let host = json!({"hook_event_name":"PreToolUse","tool_name":"mcp__shield__status","tool_use_id":"acme-tool","session_id":"acme-tool-first","cwd":root.path(),"tool_input":{}});
+    let reply = super::translate_hook(
+        root.path(),
+        crate::agents::find("claude").unwrap(),
+        &serde_json::to_vec(&host).unwrap(),
+        Event::Before,
+        &|name| (name == review::session_modes::TOKEN_ENV).then(|| token.clone().into()),
+        &crate::diagnostics::Log::disabled(),
+    );
+    assert_permitted(&reply, "claude");
+    let context = reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(context.contains("SHIELD_LAUNCH_TOKEN"), "{reply}");
+}
+
+#[test]
+fn a_new_session_in_the_same_launch_reuses_a_deny_asks_token() {
+    use review::session_modes::Mode;
+    let (root, _) = fixture();
+    let token = launch_token(Mode::DenyAsks);
+    for session in ["acme-before-clear", "acme-after-clear"] {
+        let reply = claude_session_call(root.path(), "git push", session, Some(&token));
+        assert_eq!(decision(&reply), "deny", "{reply}");
+        assert!(reason(&reply).contains("deny-asks"), "{reply}");
+        let reply = claude_session_call(root.path(), "git push", session, None);
+        assert_eq!(decision(&reply), "deny", "{reply}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hub_allowing_presets_require_the_users_own_terminal_even_at_the_floor() {
+    use review::session_modes::Mode;
+    let (root, mut context) = fixture();
+    context.agent = Some("claude".into());
+    let token = launch_token(Mode::AllowAll);
+    let session = "acme-hub-operator-route";
+    let connection = review::mcp::Connection::new("acme-hub-operator-route".into());
+    for disabled in [false, true] {
+        if disabled {
+            confirm_mode(&context, &connection, "disable");
+        }
+        let reply = claude_session_call(
+            root.path(),
+            "script -q /dev/null hub agent start claude --shield-mode allow-all",
+            session,
+            Some(&token),
+        );
+        assert_eq!(decision(&reply), "deny", "{reply}");
+        assert!(reason(&reply).contains("their own terminal"), "{reply}");
+        assert!(
+            reply["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .contains("your own terminal"),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn a_reused_or_invalid_launch_token_leaves_default_and_says_why() {
+    use review::session_modes::Mode;
+    let (root, _) = fixture();
+    let token = launch_token(Mode::AllowAll);
+    assert_permitted(
+        &claude_session_call(root.path(), "head README.md", "acme-first", Some(&token)),
+        "claude",
+    );
+    let reused = claude_session_call(root.path(), "git push", "acme-second", Some(&token));
+    assert_eq!(decision(&reused), "ask", "{reused}");
+    let context = reused["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(context.contains("SHIELD_LAUNCH_TOKEN"), "{reused}");
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "git push",
+            "acme-invalid",
+            Some("allow-all")
+        )),
+        "ask"
+    );
+}
+
+/// Undetermined policy-file approvals refuse like a held Ask in deny-asks.
+#[test]
+fn a_deny_asks_session_refuses_policy_file_approvals() {
+    use review::session_modes::Mode;
+    let (root, context) = fixture();
+    let token = launch_token(Mode::DenyAsks);
+    assert_eq!(
+        decision(&claude_session_call(
+            root.path(),
+            "git status",
+            "acme-held",
+            Some(&token)
+        )),
+        "allow"
+    );
     {
         let source = "git stash pop";
         assert_eq!(
-            decision(&claude_call_with_env(other.path(), source, None)),
+            decision(&claude_session_call(
+                root.path(),
+                source,
+                "acme-plain",
+                None
+            )),
             "ask",
             "{source}"
         );
-        for (checkout, env) in [(other.path(), Some("block")), (root.path(), None)] {
-            let value = claude_call_with_env(checkout, source, env);
-            assert_eq!(decision(&value), "deny", "{source}: {value}");
-            let context = reason(&value);
-            assert!(context.starts_with("Shield: blocked;"), "{context}");
-            for route in ["_approve", "policy_apply", "pack_add", "approval route"] {
-                assert!(!context.contains(route), "{route}: {context}");
-            }
-            let user = value["hookSpecificOutput"]["permissionDecisionReason"]
-                .as_str()
-                .unwrap();
-            assert!(user.contains("Asks are blocked"), "{user}");
-            assert!(!user.contains("allow it once"), "{user}");
+        let value = claude_session_call(root.path(), source, "acme-held", None);
+        assert_eq!(decision(&value), "deny", "{source}: {value}");
+        let agent = reason(&value);
+        assert!(agent.starts_with("Shield: refused;"), "{agent}");
+        for route in ["_approve", "policy_apply", "pack_add", "approval route"] {
+            assert!(!agent.contains(route), "{route}: {agent}");
         }
+        let user = value["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(user.contains("deny-asks"), "{user}");
+        assert!(!user.contains("allow it once"), "{user}");
     }
-    let response = review::mcp::call(
-        &context,
-        &review::mcp::Connection::new("claude-block-protected-history".into()),
-        "history_list",
-        &json!({}),
-        &|| Ok(()),
-    );
-    let entries = response["data"]["entries"].as_array().unwrap();
+    let entries = history(&context);
     {
         let code = "policy-file-unknown";
         assert!(
             entries.iter().any(|e| e["code"] == code
                 && e["disposition"] == "blocked"
-                && e["ask_fallback"] == "block"
+                && e["mode"] == "deny-asks"
                 && e["observations"][0]["details"]["host_decision"] == "deny"),
             "{code}: {entries:#?}"
+        );
+    }
+}
+
+/// An earlier release's `ask_fallback.claude` no longer changes decisions, and
+/// neither value makes the policy files invalid.
+#[test]
+fn a_retired_claude_ask_fallback_is_ignored() {
+    let (root, _) = fixture();
+    for value in ["block", "allow"] {
+        fs::write(
+            root.path().join(".shield/config.local.yml"),
+            format!("schema_version: 1\nask_fallback: {{claude: {value}}}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            decision(&call(root.path(), "claude", "git push")),
+            "ask",
+            "{value}"
         );
     }
 }
@@ -4552,13 +4741,13 @@ fn claude_refuses_undetermined_policy_writes_while_asks_are_blocked() {
 fn native_paths_bind_cwd_and_distinguish_move_sources_from_directory_destinations() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     let (root, _) = fixture();
     integrations::configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     for source in [
         "cd .codex && printf test > hooks.json",
@@ -4631,14 +4820,14 @@ fn native_paths_bind_cwd_and_distinguish_move_sources_from_directory_destination
 fn native_protected_paths_cannot_hide_behind_file_or_directory_symlinks() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     use std::os::unix::fs::symlink;
     let (root, _) = fixture();
     integrations::configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     symlink(
         root.path().join(".codex/hooks.json"),
@@ -4688,7 +4877,7 @@ fn native_protected_paths_cannot_hide_behind_file_or_directory_symlinks() {
 fn native_shell_rules_match_complete_input_like_mcp_diagnostics() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     for source in ["git status", "git status; git add acme.txt"] {
         let root = assert_fs::TempDir::new().unwrap();
@@ -4706,7 +4895,7 @@ fn native_shell_rules_match_complete_input_like_mcp_diagnostics() {
         integrations::configure_fixture(
             root.path(),
             IntegrationChoice::agent("codex"),
-            AskFallback::Allow,
+            DefaultMode::AllowAsks,
         );
         let diagnostic = review::mcp::call(
             &context,
@@ -5597,7 +5786,7 @@ fn guarded_project_reads_preserve_location_evidence() {
         crate::review::operator::integrations::configure_fixture(
             root.path(),
             crate::cli::public::IntegrationChoice::agent(agent),
-            crate::review::integrations::AskFallback::Allow,
+            crate::review::integrations::DefaultMode::AllowAsks,
         );
         for present in [false, true] {
             if present {
@@ -5647,7 +5836,7 @@ fn unmet_requirements_ask_for_a_revised_request_not_a_rule() {
     let value = tool(root, "claude", "WebFetch", &input);
     let text = reason(&value);
     assert!(
-        text.starts_with("Shield: blocked in this form; a revised request can pass."),
+        text.starts_with("Shield: refused in this form; a revised request can pass."),
         "{text}"
     );
     assert!(
@@ -5769,12 +5958,12 @@ fn refusals_offer_command_drafting_guidance_or_non_command_proposals() {
 }
 
 #[test]
-fn a_fallback_allow_is_quiet_and_keeps_session_suggestions() {
+fn an_allow_asks_default_mode_is_quiet_and_keeps_session_suggestions() {
     let (root, context) = fixture();
     review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Allow,
+        crate::review::integrations::DefaultMode::AllowAsks,
     );
     let project = Path::new(&context.project_root);
     for _ in 0..3 {
@@ -6256,7 +6445,7 @@ fn a_denial_of_words_shield_cannot_resolve_asks_for_literal_paths() {
         let text = reason(&value);
         if cfg!(windows) && agent == "codex" {
             assert!(
-                text.starts_with("Shield: blocked this shell dialect"),
+                text.starts_with("Shield: refused this shell dialect"),
                 "{text}"
             );
             assert!(text.contains("Use supported file tools"), "{text}");
@@ -6294,10 +6483,10 @@ fn a_catch_all_denial_of_an_outside_read_names_the_path() {
 }
 
 #[test]
-fn codex_prefix_covered_asks_block_even_under_the_allow_fallback() {
+fn codex_prefix_covered_asks_block_even_under_the_allow_asks_default_mode() {
     use crate::{
         cli::public::IntegrationChoice,
-        review::{integrations::AskFallback, operator::integrations},
+        review::{integrations::DefaultMode, operator::integrations},
     };
     let root = assert_fs::TempDir::new().unwrap();
     let rules = json!({"schema_version":1,"kind":"custom",
@@ -6314,7 +6503,7 @@ fn codex_prefix_covered_asks_block_even_under_the_allow_fallback() {
     integrations::configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     assert_permitted(&call(root.path(), "codex", "git log"), "codex");
     // A known metadata option isolates policy Ask from unknown-output protection;
@@ -6335,7 +6524,7 @@ fn codex_prefix_covered_asks_block_even_under_the_allow_fallback() {
             "{chain}: {covered}"
         );
     }
-    // An Ask no Shield prefix covers still follows the configured fallback:
+    // An Ask no Shield prefix covers still follows the configured default mode:
     // an uncovered part, a wrapper or an embedded script keeps Codex's sandbox.
     for sandboxed in [
         "git status",
@@ -6351,7 +6540,7 @@ fn codex_prefix_covered_asks_block_even_under_the_allow_fallback() {
             assert_permitted(&reply, "codex");
         }
     }
-    // The agent is told why the allowing fallback did not apply.
+    // The agent is told why the allowing default mode did not apply.
     assert!(
         covered.to_string().contains("outside its sandbox"),
         "{covered}"

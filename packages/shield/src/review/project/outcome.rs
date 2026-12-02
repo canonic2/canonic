@@ -54,10 +54,10 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
                 action("doctor", &["doctor"]),
             ),
         }
-    } else if value["enabled"] == false {
+    } else if value["enforcement"] == "disabled" {
         (
-            "Shield enforcement is paused. Protected controls remain guarded.".into(),
-            "Use enable to review resuming enforcement.",
+            "Shield enforcement is disabled. Protected controls remain guarded; policy and session modes have no effect.".into(),
+            "Use enable to review turning enforcement back on.",
             action("enable", &["enable"]),
         )
     } else if pending {
@@ -94,7 +94,7 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
             "Use Shield setup to check and connect agents.",
             action("setup", &["setup"]),
         )
-    } else if value["enforcement"] == "not-installed" {
+    } else if value["integration_state"] == "not-installed" {
         (
             "No Shield agent integration is configured.".into(),
             "Use Shield setup to connect an agent.",
@@ -112,7 +112,7 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     value["next"] = next;
     value["enforcement_evidence"] = json!({
         "saved_policy":if value["policy_files"]["error"].is_string() {"unavailable"}
-            else if value["enabled"] == false {"paused"} else {"enabled"},
+            else if value["enforcement"] == "disabled" {"disabled"} else {"enabled"},
         "published_hooks":if value["repair_needed"] == true {"needs_attention"}
             else if published {"configured"}
             else if value["runtime_state"] == "absent" {"unchecked"} else {"absent"},
@@ -157,7 +157,7 @@ fn publisher_notice(value: &Value, doctor: bool) -> Option<Notice> {
     if host["agent"] == "hub" {
         return hub_notice(value, project, doctor);
     }
-    if value["enforcement"] == "defined-for-box" {
+    if value["integration_state"] == "defined-for-box" {
         return Some((
             "Box publication pending.".into(),
             "Run Box config sync for this project.",
@@ -334,8 +334,8 @@ mod tests {
 
     #[test]
     fn diagnostics_route_unpublished_hub_and_distinguish_live_evidence() {
-        let mut report = json!({"project_root":"/srv/acme","enabled":true,
-            "policy_files":{"digest":"acme"},"enforcement":"defined-for-hub",
+        let mut report = json!({"project_root":"/srv/acme","enforcement":"enabled",
+            "policy_files":{"digest":"acme"},"integration_state":"defined-for-hub",
             "coverage":{"host_integration":{"agent":"hub","status":"installed"}}});
         describe(&mut report, false);
         assert_eq!(report["next"]["server"], "hub");
@@ -359,7 +359,7 @@ mod tests {
         );
         assert_eq!(report["enforcement_evidence"]["published_hooks"], "absent");
 
-        report["enforcement"] = json!("installed");
+        report["integration_state"] = json!("installed");
         report["coverage"]["installed_integrations"] =
             json!([{"agent":"codex","managed_by":"hub","status":"installed"}]);
         describe(&mut report, true);
@@ -370,10 +370,9 @@ mod tests {
             "published_hooks":"configured","host_loading":"unchecked","interception":"unchecked"})
         );
 
-        report["enabled"] = json!(false);
         report["enforcement"] = json!("disabled");
         describe(&mut report, false);
-        assert_eq!(report["enforcement_evidence"]["saved_policy"], "paused");
+        assert_eq!(report["enforcement_evidence"]["saved_policy"], "disabled");
         assert_eq!(
             report["enforcement_evidence"]["published_hooks"],
             "configured"
@@ -387,8 +386,8 @@ mod tests {
 
     #[test]
     fn box_publication_and_hook_repair_keep_their_action_arguments() {
-        let mut report = json!({"project_root":"/srv/acme","enabled":true,
-            "enforcement":"defined-for-box","coverage":{"host_integration":{"agent":"box","status":"installed"}}});
+        let mut report = json!({"project_root":"/srv/acme","enforcement":"enabled",
+            "integration_state":"defined-for-box","coverage":{"host_integration":{"agent":"box","status":"installed"}}});
         describe(&mut report, false);
         assert_eq!(
             report["next"],
@@ -396,7 +395,7 @@ mod tests {
             "arguments":{"project":"/srv/acme","servers":["shield"]}})
         );
 
-        report["enforcement"] = json!("degraded");
+        report["integration_state"] = json!("degraded");
         report["coverage"]["installed_integrations"] = json!([
             {"agent":"claude","managed_by":"box","status":"degraded"},
             {"agent":"codex","managed_by":"box","status":"installed"}
@@ -415,8 +414,8 @@ mod tests {
             json!({"agent":"hub","status":"installed"}),
             json!({"agent":"hub","status":"degraded","definition_status":"installed"}),
         ] {
-            let report = json!({"project_root":"/srv/acme","enabled":true,"repair_needed":true,
-            "enforcement":"degraded","coverage":{"host_integration":host,"installed_integrations":[
+            let report = json!({"project_root":"/srv/acme","enforcement":"enabled","repair_needed":true,
+            "integration_state":"degraded","coverage":{"host_integration":host,"installed_integrations":[
                 {"agent":"claude","managed_by":"hub","status":"degraded"},
                 {"agent":"codex","managed_by":"hub","status":"installed"},
                 {"agent":"opencode","status":"degraded"}
@@ -445,8 +444,8 @@ mod tests {
 
     #[test]
     fn unattributed_hub_degradation_routes_to_inspection_without_guessing_a_repair() {
-        let mut report = json!({"project_root":"/srv/acme","enabled":true,"repair_needed":true,
-            "enforcement":"degraded","coverage":{"host_integration":{
+        let mut report = json!({"project_root":"/srv/acme","enforcement":"enabled","repair_needed":true,
+            "integration_state":"degraded","coverage":{"host_integration":{
                 "agent":"hub","status":"degraded","definition_status":"installed"}}});
         describe(&mut report, false);
         assert!(

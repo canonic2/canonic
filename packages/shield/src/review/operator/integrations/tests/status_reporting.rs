@@ -26,15 +26,18 @@ fn status_reporting_published_hooks_inspect_loading_without_claiming_mcp_permiss
 fn status_reporting_keeps_activity_unchecked_until_history_is_explicitly_inspected() {
     let (root, context) = fixture();
     let report = crate::review::project::status(&context).unwrap();
-    assert_eq!(report["enforcement"], "not-installed");
+    assert_eq!(report["integration_state"], "not-installed");
+    assert_eq!(report["enforcement"], "enabled");
     install(&context);
     let mut state = crate::review::project::load(&context).unwrap();
     let report = crate::review::project::status_from(&context, &state);
-    assert_eq!(report["enforcement"], "installed");
-    state.settings.enforcement = crate::configuration::settings::Enforcement::Paused;
+    assert_eq!(report["integration_state"], "installed");
+    state.settings.enforcement = crate::configuration::settings::Enforcement::Disabled;
     let disabled = crate::review::project::status_from(&context, &state);
-    assert_eq!(disabled["enabled"], false);
+    assert!(disabled.get("enabled").is_none(), "{disabled}");
     assert_eq!(disabled["enforcement"], "disabled");
+    // Disabling enforcement leaves the installed hooks reported as they are.
+    assert_eq!(disabled["integration_state"], "installed");
     assert_ne!(
         disabled["coverage"]["installed_integrations"]
             .as_array()
@@ -79,34 +82,37 @@ fn status_reporting_keeps_activity_unchecked_until_history_is_explicitly_inspect
     // Retained activity cannot hide a currently missing configuration.
     fs::remove_file(root.path().join(".claude/settings.local.json")).unwrap();
     let report = crate::review::project::status_from(&context, &state);
-    assert_eq!(report["enforcement"], "degraded");
+    assert_eq!(report["integration_state"], "degraded");
 }
 
 #[test]
-fn status_reporting_shows_whether_claude_blocks_policy_asks() {
-    let (_root, context) = fixture();
+fn status_reports_the_session_mode_and_a_retired_claude_fallback() {
+    let (_root, mut context) = fixture();
     install(&context);
     let mut state = crate::review::project::load(&context).unwrap();
-    let claude = |state: &crate::review::model::State| {
-        let report = crate::review::project::status_from(&context, state);
-        report["coverage"]["installed_integrations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["agent"] == "claude")
-            .unwrap()["ask_fallback"]
-            .clone()
-    };
-    assert_eq!(
-        claude(&state),
-        Value::Null,
-        "Claude Code prompts by default"
+    let report = crate::review::project::status_from(&context, &state);
+    let claude = report["coverage"]["installed_integrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "claude")
+        .unwrap();
+    assert_eq!(claude["ask_fallback"], Value::Null, "Claude Code prompts");
+    assert_eq!(report["session_mode"]["default"], "default");
+    assert!(report["session_mode"]["session"].is_null(), "{report}");
+    assert!(report.get("settings_notices").is_none());
+    // A connection whose host names its session sees that session's mode.
+    context.agent = Some("claude".into());
+    context.session_id = Some("acme-status".into());
+    let report = crate::review::project::status_from(&context, &state);
+    assert_eq!(report["session_mode"]["session"], "default");
+    state.settings.retired_fallbacks = vec!["claude".into()];
+    let report = crate::review::project::status_from(&context, &state);
+    let notice = report["settings_notices"][0].as_str().unwrap();
+    assert!(
+        notice.contains("ask_fallback.claude is ignored"),
+        "{notice}"
     );
-    state.settings.ask_fallback.insert(
-        "claude".into(),
-        crate::review::integrations::AskFallback::Block,
-    );
-    assert_eq!(claude(&state), "block");
 }
 
 #[cfg(not(windows))]
@@ -121,7 +127,7 @@ fn status_reporting_inspects_box_hooks_and_detects_foreign_duplicates() {
         .unwrap();
     apply(&context, &before, &plan).unwrap();
     let report = crate::review::project::status(&context).unwrap();
-    assert_eq!(report["enforcement"], "defined-for-box", "{report}");
+    assert_eq!(report["integration_state"], "defined-for-box", "{report}");
     assert!(
         crate::review::integrations::registration(&meta(&context))
             .unwrap()
@@ -154,7 +160,7 @@ fn status_reporting_inspects_box_hooks_and_detects_foreign_duplicates() {
     fs::create_dir_all(root.path().join(".claude")).unwrap();
     fs::write(root.path().join(".claude/settings.local.json"), &hooks).unwrap();
     let report = crate::review::project::status(&context).unwrap();
-    assert_eq!(report["enforcement"], "installed", "{report}");
+    assert_eq!(report["integration_state"], "installed", "{report}");
     assert_eq!(
         report["coverage"]["installed_integrations"][0]["managed_by"],
         "box"
@@ -167,7 +173,7 @@ fn status_reporting_inspects_box_hooks_and_detects_foreign_duplicates() {
     )
     .unwrap();
     let report = crate::review::project::status(&context).unwrap();
-    assert_eq!(report["enforcement"], "degraded", "{report}");
+    assert_eq!(report["integration_state"], "degraded", "{report}");
     hooks.as_object_mut().unwrap().remove("disableAllHooks");
     let mut duplicate = hooks["hooks"]["PreToolUse"][0].clone();
     duplicate["hooks"][0]["command"] = json!(
@@ -183,7 +189,7 @@ fn status_reporting_inspects_box_hooks_and_detects_foreign_duplicates() {
     )
     .unwrap();
     let report = crate::review::project::status(&context).unwrap();
-    assert_eq!(report["enforcement"], "degraded", "{report}");
+    assert_eq!(report["integration_state"], "degraded", "{report}");
     assert_eq!(
         report["coverage"]["installed_integrations"][0]["status"],
         "degraded"

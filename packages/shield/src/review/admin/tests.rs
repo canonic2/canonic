@@ -31,7 +31,7 @@ fn enrolled() -> (assert_fs::TempDir, Context) {
 }
 
 #[test]
-fn ordinary_setup_repairs_native_hooks_and_preserves_paused_policy() {
+fn ordinary_setup_repairs_native_hooks_and_preserves_disabled_enforcement() {
     let (root, context) = enrolled();
     let run = |name, arguments: Value| prepare(&context, name, &arguments, &|| Ok(())).unwrap();
     let plan = run("setup", json!({"agents":["claude"]}));
@@ -43,7 +43,7 @@ fn ordinary_setup_repairs_native_hooks_and_preserves_paused_policy() {
     let disabled = run("disable", json!({}))
         .commit(&context, &|| Ok(()))
         .unwrap();
-    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["enforcement"], "disabled");
     let hooks = root.path().join(".claude/settings.local.json");
     let policy = std::fs::read(root.path().join(".shield/config.yml")).unwrap();
     let recorded_hooks = std::fs::read(&hooks).unwrap();
@@ -56,8 +56,8 @@ fn ordinary_setup_repairs_native_hooks_and_preserves_paused_policy() {
     assert!(repair.committed_result().is_none());
     assert!(!hooks.exists());
     assert_eq!(
-        repair.commit(&context, &|| Ok(())).unwrap()["enabled"],
-        false
+        repair.commit(&context, &|| Ok(())).unwrap()["enforcement"],
+        "disabled"
     );
     assert_eq!(std::fs::read(&hooks).unwrap(), recorded_hooks);
     assert_eq!(

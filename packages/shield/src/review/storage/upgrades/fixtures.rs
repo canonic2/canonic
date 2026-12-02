@@ -105,10 +105,10 @@ fn a_0_29_0_folder_converts_on_its_first_hook_and_keeps_its_records() {
         original
     );
     // The first hook converts, and its own decision then follows the files.
-    let (_, paused) = review::open_native(root.path(), true).unwrap();
+    let (_, disabled) = review::open_native(root.path(), true).unwrap();
     assert!(
-        paused.is_some(),
-        "the release's paused mode stays in effect"
+        disabled.is_some(),
+        "the release's disabled enforcement stays in effect"
     );
     // The earlier `.shield/review` folder is now `.shield/state`.
     assert!(!root.path().join(".shield/review").exists());
@@ -141,7 +141,7 @@ fn a_0_29_0_folder_converts_on_its_first_hook_and_keeps_its_records() {
     }
     // Settings moved into the local layer.
     let local = local(root.path());
-    assert_eq!(local["enforcement"], "paused");
+    assert_eq!(local["enforcement"], "disabled");
     assert_eq!(local["protection"]["agent_settings_read"], "allow");
     assert_eq!(local["history"]["limit"], 300);
     assert!(
@@ -219,8 +219,8 @@ fn history(root: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
 /// each converts on first access, skipping the releases between.
 #[test]
 fn folders_from_earlier_releases_convert_and_enforce_their_files() {
-    // 0.10.0, the first published release, could not pause enforcement.
-    for (version, paused_by_release) in [("0.10.0", false), ("0.27.1", true), ("0.28.0", true)] {
+    // 0.10.0, the first published release, could not disable enforcement.
+    for (version, disabled_by_release) in [("0.10.0", false), ("0.27.1", true), ("0.28.0", true)] {
         let root = install(version);
         let original = fs::read(root.path().join(".shield/review/state.json")).unwrap();
         let earlier = history(root.path());
@@ -234,10 +234,10 @@ fn folders_from_earlier_releases_convert_and_enforce_their_files() {
             status["checkpoint_upgrade_pending"], true,
             "{version}: {status}"
         );
-        let (_, paused) = review::open_native(root.path(), true).unwrap();
+        let (_, disabled) = review::open_native(root.path(), true).unwrap();
         assert_eq!(
-            paused.is_some(),
-            paused_by_release,
+            disabled.is_some(),
+            disabled_by_release,
             "{version}: enforcement mode kept"
         );
         let saved = state_json(root.path());
@@ -257,8 +257,8 @@ fn folders_from_earlier_releases_convert_and_enforce_their_files() {
             );
         }
         let local = local(root.path());
-        if paused_by_release {
-            assert_eq!(local["enforcement"], "paused", "{version}");
+        if disabled_by_release {
+            assert_eq!(local["enforcement"], "disabled", "{version}");
         } else {
             assert!(local.get("enforcement").is_none(), "{version}: {local}");
         }
@@ -368,7 +368,7 @@ fn settings_the_files_cannot_take_yet_keep_applying_and_convert_later() {
     );
     // Once the folder is writable, the next access converts.
     Store::open(root.path()).unwrap().read_checkpoint().unwrap();
-    assert_eq!(local(root.path())["enforcement"], "paused");
+    assert_eq!(local(root.path())["enforcement"], "disabled");
     assert!(state_json(root.path()).get("enforcement").is_none());
 }
 

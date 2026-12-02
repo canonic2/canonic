@@ -43,7 +43,7 @@ fn help_text_for_every_command() {
         ("help-history-list", vec!["history", "list", "--help"]),
         (
             "help-session-grant-list",
-            vec!["session-grant", "list", "--help"],
+            vec!["session", "grant", "list", "--help"],
         ),
         ("help-suggestion", vec!["suggestion", "--help"]),
         ("help-suggestion-list", vec!["suggestion", "list", "--help"]),

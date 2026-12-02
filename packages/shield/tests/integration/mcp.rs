@@ -273,7 +273,7 @@ fn a_0_28_0_folder_converts_on_mcp_start_and_the_cli_follows_its_files() {
     server.child.stdin.take();
     assert!(server.child.wait().unwrap().success());
     let local = std::fs::read_to_string(root.path().join(".shield/config.local.yml")).unwrap();
-    assert!(local.contains("paused"), "{local}");
+    assert!(local.contains("enforcement: disabled"), "{local}");
     let status = super::operator::query(&root, &["status"]);
     assert_eq!(status["checkpoint_upgrade_pending"], false, "{status}");
     assert_eq!(status["upgrade"]["policy"]["same"], true, "{status}");

@@ -121,7 +121,7 @@ pub(super) fn message(row: &Record, project_root: &str, now: u64) -> Result<Stri
     if let Some(reason) = &row.reason {
         lines.push(format!("Agent's reason (untrusted): {}", quote(reason)));
     }
-    lines.push("Revoke with session_grant_revoke or shield session-grant revoke ID. Rejecting issues nothing.".into());
+    lines.push("Revoke with session_grant_revoke or shield session grant revoke ID. Rejecting issues nothing.".into());
     let message = lines.join("\n\n");
     if message.len() > MAX_FORM {
         return Err(Error::Invalid(

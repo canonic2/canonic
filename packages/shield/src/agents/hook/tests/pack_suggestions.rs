@@ -230,12 +230,12 @@ fn unique_pack_offers_deliver_shared_instructions_only_in_agent_context() {
     assert!(!prompt.contains("policy_propose") && !prompt.contains("policy_apply"));
     let codex = crate::agents::find("codex").unwrap();
     assert_eq!(codex.pack_offer_instruction(), Some(instruction));
-    // A blocked Ask can offer a pack. An Ask allowed by fallback stays silent.
-    for fallback in ["block", "allow"] {
+    // A refused Ask can offer a pack. An Ask allowed by allow-asks stays silent.
+    for mode in ["deny-asks", "allow-asks"] {
         let mut receipt = receipt.clone();
-        if fallback == "allow" {
+        if mode == "allow-asks" {
             receipt["disposition"] = json!("allowed");
-            receipt["ask_fallback"] = json!("allow");
+            receipt["mode"] = json!("allow-asks");
         }
         let reply = feedback::respond(
             root,
@@ -250,13 +250,13 @@ fn unique_pack_offers_deliver_shared_instructions_only_in_agent_context() {
         let output = &wire["hookSpecificOutput"];
         assert_eq!(
             output["permissionDecision"],
-            if fallback == "allow" {
+            if mode == "allow-asks" {
                 Value::Null
             } else {
                 json!("deny")
             }
         );
-        if fallback == "allow" {
+        if mode == "allow-asks" {
             assert!(output["additionalContext"].is_null(), "{wire}");
         } else {
             assert_offer(output["additionalContext"].as_str().unwrap());
@@ -328,13 +328,13 @@ fn refusals_and_unrelated_commands_receive_no_pack_installation_advice() {
 }
 
 #[test]
-fn automatic_fallback_does_not_offer_an_available_pack_inline() {
+fn allow_asks_default_mode_does_not_offer_an_available_pack_inline() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     crate::review::operator::integrations::configure_fixture(
         root,
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Allow,
+        crate::review::integrations::DefaultMode::AllowAsks,
     );
     retain(&context, &json!({"node":["canonic/node"]}));
     for _ in 0..3 {

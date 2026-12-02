@@ -211,6 +211,7 @@ fn translate_hook(
         {
             let _ =
                 crate::review::proposal_lifecycle::end_session(root, adapter.spec().id, session);
+            crate::review::session_modes::end(adapter.spec().id, session);
         }
         return json!({});
     }
@@ -241,42 +242,28 @@ fn translate_hook(
         );
         return json!({});
     }
+    let mut notice = None;
     if !request.event.post() {
         request.working_files = Some(adapter.working_files(&host, root));
-        request.block_asks = env_blocks_asks(adapter, env, log);
+        let effective = crate::review::session_modes::resolve(
+            adapter.spec().id,
+            request.session,
+            env(crate::review::session_modes::TOKEN_ENV).as_deref(),
+        );
+        log.event(
+            "hook_session_mode",
+            || json!({"mode":effective.mode.as_str(),"notice":effective.notice.is_some()}),
+        );
+        request.session_mode = effective.mode;
+        notice = effective.notice;
     }
-    handle(root, adapter, &request, log).unwrap_or_else(|| {
+    handle(root, adapter, &request, notice.as_deref(), log).unwrap_or_else(|| {
         if event.post() {
             json!({"systemMessage":"Shield could not record the tool completion in history."})
         } else {
             deny("protection-failure")
         }
     })
-}
-
-/// The hook environment variable that makes a prompting host refuse policy
-/// Asks instead, for an agent whose hook accepts only a blocking Ask fallback.
-pub(crate) const ASK_FALLBACK_ENV: &str = "SHIELD_ASK_FALLBACK";
-
-/// Whether the hook process asks to refuse policy Asks. The variable can only
-/// make decisions stricter, so a value other than `block` is ignored, never
-/// read as an allowance.
-fn env_blocks_asks(
-    adapter: &dyn AgentAdapter,
-    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-    log: &crate::diagnostics::Log,
-) -> bool {
-    let Some(value) = env(ASK_FALLBACK_ENV) else {
-        return false;
-    };
-    let blocks = value == "block";
-    let applies = crate::configuration::settings::block_only_fallback(adapter.spec().id);
-    if !blocks || !applies {
-        log.event("hook_ask_fallback_ignored", || {
-            json!({"agent":adapter.spec().id,"reason":if applies {"only block is accepted"} else {"agent does not prompt"}})
-        });
-    }
-    blocks && applies
 }
 
 /// An Allow reply with no added context for the agent.
@@ -291,14 +278,17 @@ fn allow(adapter: &dyn AgentAdapter, event: Event, reason: String) -> Value {
     )
 }
 
+/// `notice` explains a launch token the session could not claim; it reaches
+/// the agent with the first decided reply.
 fn handle(
     root: &Path,
     adapter: &dyn AgentAdapter,
     request: &Request<'_>,
+    notice: Option<&str>,
     log: &crate::diagnostics::Log,
 ) -> Option<Value> {
     log.event("hook_stage", || json!({"stage":"project_open_start"}));
-    let (context, paused) = match crate::review::open_native(root, !request.event.post()) {
+    let (context, disabled) = match crate::review::open_native(root, !request.event.post()) {
         Ok(opened) => opened,
         // A recognized name keeps inspection/recovery reachable, but the alias
         // alone cannot justify granting permission without project authority.
@@ -306,11 +296,15 @@ fn handle(
         Err(_) => return None,
     };
     log.event("hook_stage", || json!({"stage":"project_open_ready"}));
-    if let Some(paused) = paused {
-        return Some(paused_reply(adapter, request, &paused));
+    // Disabled enforcement applies neither policy nor the session's mode,
+    // only the protection floor.
+    if let Some(disabled) = disabled {
+        return Some(disabled_reply(adapter, request, &disabled));
     }
     if let Some(name) = request.shield_tool {
-        return Some(shield_tool_reply(&context, adapter, request, name, log));
+        return Some(shield_tool_reply(
+            &context, adapter, request, name, notice, log,
+        ));
     }
     log.event("hook_stage", || json!({"stage":"registration_ready"}));
     if request.operation.is_none() && request.harmless && request.event == Event::Permission {
@@ -338,11 +332,17 @@ fn handle(
         prepared,
         log,
         operation["unmodeled"] == true,
+        notice,
     )
 }
 
 /// One native batch retains a single exact source authority through every
 /// override and the final vendor callback. Individual observations are optional.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one batch decision carries the request, its authority and the session notice together"
+)]
 fn decide_operations(
     adapter: &dyn AgentAdapter,
     request: &Request<'_>,
@@ -351,6 +351,7 @@ fn decide_operations(
     mut prepared: Option<protocol::Prepared>,
     log: &crate::diagnostics::Log,
     mut unmodeled: bool,
+    notice: Option<&str>,
 ) -> Option<Value> {
     let root = Path::new(&context.project_root);
     let local_id = observation_id(request);
@@ -434,6 +435,12 @@ fn decide_operations(
             if blocks(adapter, request.event, &reply) {
                 blocked = Some("native-batch-blocked");
             }
+            if let Some(notice) = notice {
+                reply.agent_context = Some(match reply.agent_context.take() {
+                    Some(context) if !context.is_empty() => format!("{notice} {context}"),
+                    _ => notice.to_owned(),
+                });
+            }
             let disposition = || {
                 if unmodeled && reply.decision == Decision::Allow {
                     // A reply covers the whole call; leave unmodeled actions under
@@ -497,10 +504,10 @@ fn completion_reply(
     adapter.completion(request.event_name, note.as_deref())
 }
 
-fn paused_reply(
+fn disabled_reply(
     adapter: &dyn AgentAdapter,
     request: &Request<'_>,
-    paused: &crate::review::mode::Paused,
+    disabled: &crate::review::mode::Disabled,
 ) -> Value {
     if request.event.post()
         || request.shield_tool.is_some()
@@ -513,10 +520,10 @@ fn paused_reply(
         .as_ref()
         .ok_or("unsupported-operation")
         .and_then(|operation| {
-            protocol::paused_protection(
+            protocol::disabled_protection(
                 Path::new(request.cwd.as_ref()),
                 operation,
-                paused,
+                disabled,
                 request.working_files.as_ref(),
             )
         });
@@ -540,6 +547,7 @@ fn shield_tool_reply(
     adapter: &dyn AgentAdapter,
     request: &Request<'_>,
     name: &str,
+    notice: Option<&str>,
     log: &crate::diagnostics::Log,
 ) -> Value {
     log.event(
@@ -570,10 +578,16 @@ fn shield_tool_reply(
             allow(adapter, request.event, String::new())
         };
     }
-    allow(
-        adapter,
+    // The session's launch-token notice was recorded as delivered when the
+    // token was claimed, so a session whose first call is a Shield tool gets
+    // it here or never.
+    adapter.reply(
         request.event,
-        adapter.allow_reason(super::AllowNotice::ShieldTool).into(),
+        &Reply {
+            decision: Decision::Allow,
+            agent_context: notice.map(str::to_owned),
+            reason: adapter.allow_reason(super::AllowNotice::ShieldTool).into(),
+        },
     )
 }
 
@@ -587,7 +601,7 @@ fn prepare_mcp(
     let mut prepared = protocol::Prepared::load(root, &|stage| log.event("hook_stage", || json!({"stage":stage})))
         .map_err(|_| {
             let mut reply = feedback::deny("mcp-bindings-unavailable");
-            reply.reason = "Shield: blocked. MCP bindings could not be checked. The agent can diagnose and request repair in this session.".into();
+            reply.reason = "Shield: refused. MCP bindings could not be checked. The agent can diagnose and request repair in this session.".into();
             reply.agent_context = Some("Shield could not determine whether this MCP server is bound to project policy. Call doctor or status, then use its in-session repair route and obtain any required user confirmation before retrying.".into());
             adapter.reply(request.event, &reply)
         })?;
@@ -608,7 +622,7 @@ fn prepare_mcp(
         Err(error) => {
             let mut reply = feedback::deny("mcp-binding-changed");
             reply.reason = format!(
-                "Shield: blocked. {error}. Inspect the MCP configuration with the doctor tool before retrying."
+                "Shield: refused. {error}. Inspect the MCP configuration with the doctor tool before retrying."
             );
             Err(adapter.reply(request.event, &reply))
         }
@@ -668,7 +682,7 @@ fn decide(
         integration: adapter.spec().id,
         event: request.event,
         approval: adapter.approval(request.event),
-        block_asks: request.block_asks,
+        session_mode: request.session_mode,
         context_complete: request.context_complete,
         working_files: request.working_files.as_ref(),
     };
@@ -685,7 +699,7 @@ fn decide(
         prepared,
         &|stage| log.event("hook_stage", || json!({"stage":stage})),
     );
-    log.event("hook_evaluation", || json!({"exit":exit,"decision":receipt["decision"],"disposition":receipt["disposition"],"code":receipt["code"],"ask_fallback":receipt["ask_fallback"],"policy_revision":receipt["identity"]["policy_revision"],"history_status":receipt["history"]["status"]}));
+    log.event("hook_evaluation", || json!({"exit":exit,"decision":receipt["decision"],"disposition":receipt["disposition"],"code":receipt["code"],"mode":receipt["mode"],"policy_revision":receipt["identity"]["policy_revision"],"history_status":receipt["history"]["status"]}));
     if request.event.post() {
         return (exit == 0 && receipt["history"]["status"] != "failed").then(|| {
             let reply = Reply {

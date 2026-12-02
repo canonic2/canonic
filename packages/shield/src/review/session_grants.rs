@@ -471,18 +471,7 @@ fn propose_input(context: &Context, input: &ProposalInput) -> Result<Value, Erro
             .ok_or(Error::Invalid(
                 "session_unavailable: run a native request to obtain session_ref",
             ))?;
-        if !authority.context_matches(&session_key, &session)
-            || (context.surface != "cli"
-                && (context.agent.as_deref().is_none_or(|a| a != session.agent)
-                    || context
-                        .session_id
-                        .as_ref()
-                        .is_some_and(|s| *s != session.session_id)))
-        {
-            return Err(Error::Invalid(
-                "session_unavailable: native session binding differs",
-            ));
-        }
+        check_binding(&authority, context, &session_key, &session)?;
         let owner = context.retry_owner();
         if let Some(row) = state.session_grants.records.values().find(|r| {
             r.reconsiders.is_none()
@@ -791,6 +780,49 @@ pub(super) fn compact(state: &mut State, now: u64) {
             .push(row.id.clone());
     }
     state.session_grants.sessions = index;
+}
+
+/// The `[agent, session_id]` a hook-issued `session_ref` names, checked
+/// against this connection like a grant proposal. The reference alone is not
+/// authority: callers still apply their own confirmation.
+pub(crate) fn conversation(context: &Context, reference: &str) -> Result<(String, String), Error> {
+    let state = store(context)?.read_checkpoint()?;
+    state.check(context)?;
+    let now = super::clock::best_effort_ms();
+    let authority = Authority::capture(&state);
+    let (key, session) = state
+        .session_grants
+        .contexts
+        .iter()
+        .find(|(_, s)| s.reference == reference && now < s.created.saturating_add(RETAIN))
+        .ok_or(Error::Invalid(
+            "session_unavailable: run a native request to obtain session_ref",
+        ))?;
+    check_binding(&authority, context, key, session)?;
+    Ok((session.agent.clone(), session.session_id.clone()))
+}
+
+/// Refuses a session context whose registration changed or, outside the CLI,
+/// that belongs to another agent session than this connection's.
+fn check_binding(
+    authority: &Authority,
+    context: &Context,
+    key: &str,
+    session: &Conversation,
+) -> Result<(), Error> {
+    if !authority.context_matches(key, session)
+        || (context.surface != "cli"
+            && (context.agent.as_deref().is_none_or(|a| a != session.agent)
+                || context
+                    .session_id
+                    .as_ref()
+                    .is_some_and(|s| *s != session.session_id)))
+    {
+        return Err(Error::Invalid(
+            "session_unavailable: native session binding differs",
+        ));
+    }
+    Ok(())
 }
 
 /// Withdraw the unanswered offers of an agent session that ended. Issued

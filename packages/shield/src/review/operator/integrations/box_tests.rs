@@ -5,16 +5,16 @@
 use super::tests::fixture;
 use super::*;
 use crate::review::integrations::host_definition::{BOX, HUB};
-use crate::review::integrations::{fallback, status};
+use crate::review::integrations::{default_mode, status};
 
 fn meta(context: &Context) -> Value {
     crate::review::project::metadata(&crate::review::project::load(context).unwrap())
 }
 
-/// The Ask fallback in effect for `agent` in the project's current state.
-fn fallback_in(context: &Context, agent: &str) -> Result<AskFallback, Error> {
+/// The default mode in effect for `agent` in the project's current state.
+fn default_mode_in(context: &Context, agent: &str) -> Result<DefaultMode, Error> {
     let state = crate::review::project::load(context).unwrap();
-    fallback(
+    default_mode(
         &crate::review::project::metadata(&state),
         &state.settings,
         agent,
@@ -240,7 +240,10 @@ fn a_fresh_worktree_adopts_its_committed_box_definition() {
         operator["integration"] = Value::Null;
     })
     .unwrap();
-    assert_eq!(fallback_in(&copied, "codex").unwrap(), AskFallback::Block);
+    assert_eq!(
+        default_mode_in(&copied, "codex").unwrap(),
+        DefaultMode::DenyAsks
+    );
 
     let adopted = crate::review::open(worktree.path()).unwrap();
     let current = registration(&meta(&adopted)).unwrap().unwrap();
@@ -249,8 +252,8 @@ fn a_fresh_worktree_adopts_its_committed_box_definition() {
     assert_eq!(definition(worktree.path()).unwrap(), shared);
     assert_eq!(local(worktree.path()).unwrap(), pin);
     assert_eq!(
-        fallback_in(&adopted, "codex").unwrap(),
-        fallback_in(&context, "codex").unwrap()
+        default_mode_in(&adopted, "codex").unwrap(),
+        default_mode_in(&context, "codex").unwrap()
     );
     let report = coverage(&adopted);
     assert_eq!(
@@ -757,21 +760,21 @@ fn box_definition_files_are_protected_integration_files() {
 }
 
 #[test]
-fn box_carries_the_codex_ask_fallback_used_at_hook_time() {
+fn box_carries_the_codex_default_mode_used_at_hook_time() {
     let (root, context) = fixture();
     box_project(root.path());
-    // Without a confirmed choice, a Box-only Codex blocks Ask requests.
+    // Without a confirmed choice, a Box-only Codex refuses Ask requests.
     setup(&context, choice(&["box"])).unwrap();
     assert!(matches!(
-        fallback_in(&context, "codex").unwrap(),
-        AskFallback::Block
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::DenyAsks
     ));
-    // Setup offers Box the same Allow default it offers a direct Codex.
+    // Setup offers Box the same allow-asks default it offers a direct Codex.
     let review = workflow::review(&context, Some(choice(&["box"])), true, false).unwrap();
-    assert_eq!(review["ask_fallbacks"]["codex"]["after"], "allow");
+    assert_eq!(review["default_modes"]["codex"]["after"], "allow-asks");
     let text = super::super::presentation::review(&review);
     assert!(
-        text.contains("(Codex · Ask fallback allows requests)"),
+        text.contains("(Codex · default mode allow-asks (Asks run without a prompt)"),
         "{text}"
     );
     let before = meta(&context);
@@ -779,7 +782,7 @@ fn box_carries_the_codex_ask_fallback_used_at_hook_time() {
         .unwrap()
         .unwrap();
     let settings = crate::review::project::load(&context).unwrap().settings;
-    crate::review::integrations::setup::with_fallbacks(
+    crate::review::integrations::setup::with_default_modes(
         &settings,
         choice(&["box"]),
         Some(&mut plan),
@@ -788,26 +791,26 @@ fn box_carries_the_codex_ask_fallback_used_at_hook_time() {
     let registered = registration(&meta(&context)).unwrap().unwrap();
     assert!(registered.agents.is_empty());
     assert!(matches!(
-        fallback_in(&context, "codex").unwrap(),
-        AskFallback::Allow
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::AllowAsks
     ));
     assert_eq!(
-        coverage(&context)["host_integration"]["ask_fallback"]["codex"],
-        "allow"
+        coverage(&context)["host_integration"]["default_mode"]["codex"],
+        "allow-asks"
     );
-    // Fallbacks remain limited to agents that need one.
+    // Default modes remain limited to agents that need one.
     assert!(
         !crate::review::project::load(&context)
             .unwrap()
             .settings
-            .ask_fallback
+            .default_mode
             .contains_key("claude")
     );
-    // Removing Box drops the fallback it carried.
+    // Removing Box drops the default mode it carried.
     setup(&context, removal(&["box"])).unwrap();
     assert!(matches!(
-        fallback_in(&context, "codex").unwrap(),
-        AskFallback::Block
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::DenyAsks
     ));
 }
 
@@ -864,8 +867,8 @@ fn box_install_hands_direct_installations_over_without_touching_their_files() {
     assert_eq!(
         report["installed_integrations"],
         json!([
-            {"agent":"claude","surface":"native-hooks","managed_by":"box","status":"installed","ask_fallback":null},
-            {"agent":"codex","surface":"native-hooks","managed_by":"box","status":"installed","ask_fallback":null}
+            {"agent":"claude","surface":"native-hooks","managed_by":"box","status":"installed","default_mode":null},
+            {"agent":"codex","surface":"native-hooks","managed_by":"box","status":"installed","default_mode":null}
         ])
     );
     assert_eq!(report["repair_needed"], false, "{report}");

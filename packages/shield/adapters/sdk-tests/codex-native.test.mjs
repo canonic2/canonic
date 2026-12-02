@@ -103,10 +103,11 @@ async function fixture(t, mode) {
   }
   await f.operator(['mcp', 'setup', '--agent', 'codex']);
   if (mode === 'deny') {
-    // Seed an existing operator Block choice in this isolated fixture, then
-    // exercise setup's confirmed preservation of it. Fresh setups choose Allow.
+    // Seed an earlier release's saved Block choice in this isolated fixture,
+    // which reads as deny-asks, then exercise setup's confirmed preservation
+    // of it. Fresh setups choose allow-asks.
     const state = JSON.parse(await readFile(f.statePath, 'utf8'));
-    state.operator.integration.ask_fallback.codex = 'block';
+    state.operator.integration.ask_fallback = { codex: 'block' };
     await writeFile(f.statePath, JSON.stringify(state));
     const review = await f.operator(['mcp', 'setup', '--agent', 'codex']);
     assert.match(review.output, /Ask requests are blocked/);
@@ -219,9 +220,9 @@ console.log('{}');\n`);
     assert.doesNotMatch(toolOutputs, /Shield: protected path\.|treated as an edit|Never read or change|request_approve/);
   } else if (['deny', 'policy-deny', 'exact-deny', 'required-option', 'permission-ask', 'permission-deny'].includes(mode)) {
     await assert.rejects(access(marker));
-    const deniedReason = mode === 'permission-deny' ? /Shield: blocked\. The active policy does not allow this request/ : mode.startsWith('permission-') ? /approval|approv|reject/i : mode === 'deny' ? /Codex cannot request approval here/
-      : mode === 'required-option' ? /Shield: blocked\. Missing required option: -c/
-        : /Shield: blocked\. The active policy does not allow this request/;
+    const deniedReason = mode === 'permission-deny' ? /Shield: refused\. The active policy does not allow this request/ : mode.startsWith('permission-') ? /approval|approv|reject/i : mode === 'deny' ? /Codex cannot request approval here/
+      : mode === 'required-option' ? /Shield: refused\. Missing required option: -c/
+        : /Shield: refused\. The active policy does not allow this request/;
     assert.match(toolOutputs, deniedReason, `Acme Codex tool outputs: ${toolOutputs.slice(-2500)}`);
     const events = await f.events();
     assert.ok(events.some(e => e.kind === 'decision' && e.provenance.agent === 'codex' && e.details.operation.kind === 'shell'
@@ -278,11 +279,11 @@ console.log('{}');\n`);
       assert.ok(events.some(e => e.kind === 'decision' && e.provenance.agent === 'codex' && e.details.decision === 'allow'));
     }
     if (mode === 'fallback-allow') {
-      assert.doesNotMatch(JSON.stringify(requests), /Shield: policy asks for approval|configured Ask fallback allows|After the task, call suggestion_list/,
+      assert.doesNotMatch(JSON.stringify(requests), /Shield: policy asks for approval|allow-asks mode allows|After the task, call suggestion_list/,
         'Fallback allowance must leave the native call quiet');
       const events = await f.events();
       assert.ok(events.some(e => e.kind === 'decision' && e.provenance.agent === 'codex'
-        && e.details.decision === 'ask' && e.details.disposition === 'allowed' && e.details.ask_fallback === 'allow'
+        && e.details.decision === 'ask' && e.details.disposition === 'allowed' && e.details.mode === 'allow-asks'
         && e.details.approval.status === 'none'));
     }
   }
@@ -297,7 +298,7 @@ console.log('{}');\n`);
     const events = await f.events();
     const permission = events.filter(e => e.provenance.host_event_name === 'PermissionRequest');
     assert.ok(permission.length > 0, `Codex must discover the generated PermissionRequest hook: ${JSON.stringify({events:events.map(e=>({event:e.provenance.host_event_name,code:e.details.code})),stderr:result.stderr.slice(-1000)})}`);
-    assert.ok(permission.every(e => e.details.ask_fallback === null));
+    assert.ok(permission.every(e => !['allow-asks', 'deny-asks'].includes(e.details.mode)));
     const policyAllowed = ['permission-allow', 'permission-workdir', 'permission-git', 'permission-git-bare', 'permission-node-check'].includes(mode);
     assert.ok(permission.some(e => e.details.disposition === (mode === 'permission-deny' ? 'blocked' : policyAllowed ? 'allowed' : 'approval_required')));
     assert.ok(permission.every(e => e.details.host_context_complete === false), 'Missing workdir remains an evidence limit, even when policy allows execution');
@@ -328,11 +329,11 @@ test('real Codex PermissionRequest Ask reaches host approval and a declined requ
 test('real Codex PermissionRequest Ask executes only after the host client approves it', { timeout: 60000 }, t => fixture(t, 'permission-approve'));
 test('real Codex PermissionRequest Deny defeats a competing hook Allow before approval', { timeout: 60000 }, t => fixture(t, 'permission-deny'));
 test('real Codex PermissionRequest follows policy with a hidden execution workdir and retains reported cwd', { timeout: 60000 }, t => fixture(t, 'permission-workdir'));
-test('real Codex executes Ask through confirmed fallback and preserves policy Ask history', { timeout: 60000 }, t => fixture(t, 'fallback-allow'));
+test('real Codex executes Ask through the confirmed allow-asks default mode and preserves policy Ask history', { timeout: 60000 }, t => fixture(t, 'fallback-allow'));
 test('real Codex cannot overwrite hook configuration through a relative redirected path', { timeout: 60000 }, t => fixture(t, 'protected-relative'));
 test('real Codex cannot overwrite hook configuration through a symlink alias', { timeout: 60000 }, t => fixture(t, 'protected-symlink'));
-test('real Codex honors exact request Deny over an allowed literal command and Ask fallback', { timeout: 60000 }, t => fixture(t, 'exact-deny'));
-test('real Codex moves an ordinary file into the project root through Ask fallback', { timeout: 60000 }, t => fixture(t, 'safe-move'));
+test('real Codex honors exact request Deny over an allowed literal command and the allow-asks mode', { timeout: 60000 }, t => fixture(t, 'exact-deny'));
+test('real Codex moves an ordinary file into the project root through the allow-asks mode', { timeout: 60000 }, t => fixture(t, 'safe-move'));
 test('real Codex blocks explicit policy Deny', { timeout: 60000 }, t => fixture(t, 'policy-deny'));
 test('real Codex receives requirement guidance and never executes its static alternative', { timeout: 60000 }, t => fixture(t, 'required-option'));
 test('Codex host hook timeout can continue a disposable command', { timeout: 60000 }, t => fixture(t, 'timeout'));

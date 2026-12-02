@@ -3,7 +3,7 @@ use super::*;
 use crate::configuration::{Bundle, Evaluator, settings::Values};
 use crate::review::path_access::{Change, NativeSettings, PathAccess};
 use crate::review::{
-    integrations::{fallback, publish, status},
+    integrations::{default_mode, publish, status},
     storage::Store,
 };
 use std::collections::BTreeMap;
@@ -113,7 +113,7 @@ fn antigravity_doctor_reports_disabled_hooks_and_removal_deletes_empty_mcp_setti
 }
 
 #[test]
-fn retained_setup_records_preserve_legacy_block_fallback_and_require_file_ownership() {
+fn retained_setup_records_preserve_legacy_deny_asks_mode_and_require_file_ownership() {
     let (root, context) = fixture();
     let plan = prepare(root.path(), &meta(&context), IntegrationChoice::all())
         .unwrap()
@@ -141,18 +141,18 @@ fn retained_setup_records_preserve_legacy_block_fallback_and_require_file_owners
     incomplete_registration
         .as_object_mut()
         .unwrap()
-        .remove("ask_fallback");
+        .remove("default_mode");
     let legacy_meta = json!({"integration":incomplete_registration});
     assert!(
         registration(&legacy_meta)
             .unwrap()
             .unwrap()
-            .ask_fallback
+            .default_mode
             .is_empty()
     );
     assert!(matches!(
-        fallback(&legacy_meta, &Values::default(), "codex").unwrap(),
-        AskFallback::Block
+        default_mode(&legacy_meta, &Values::default(), "codex").unwrap(),
+        DefaultMode::DenyAsks
     ));
     // The same retained codec is used inside interrupted setup plans.
     let mut legacy_plan = json!(plan);
@@ -163,7 +163,7 @@ fn retained_setup_records_preserve_legacy_block_fallback_and_require_file_owners
             .unwrap()
             .desired
             .unwrap()
-            .ask_fallback
+            .default_mode
             .is_empty()
     );
 }
@@ -187,29 +187,27 @@ fn historical_native_registration_retains_exact_ownership_without_new_permission
     assert!(decoded.approved_tools.is_none());
     assert!(decoded.connections.is_empty());
     assert!(matches!(
-        fallback(&meta, &Values::default(), "codex").unwrap(),
-        AskFallback::Block
+        default_mode(&meta, &Values::default(), "codex").unwrap(),
+        DefaultMode::DenyAsks
     ));
     assert_eq!(meta.to_string(), bytes);
     let mut explicit = legacy.clone();
     explicit["agents"]["codex"] = explicit["agents"]["claude"].clone();
+    // A legacy record's `ask_fallback` still loads; the policy files decide,
+    // and the record is never written with it again.
     explicit["ask_fallback"] = json!({"codex":"allow"});
-    // A record's fallback still loads; the policy files decide, and the
-    // record is never written with it again.
     let explicit = json!({"integration":explicit});
     let mut allow = Values::default();
     allow
-        .ask_fallback
-        .insert("codex".into(), AskFallback::Allow);
+        .default_mode
+        .insert("codex".into(), DefaultMode::AllowAsks);
     assert!(matches!(
-        fallback(&explicit, &allow, "codex").unwrap(),
-        AskFallback::Allow
+        default_mode(&explicit, &allow, "codex").unwrap(),
+        DefaultMode::AllowAsks
     ));
-    assert!(
-        json!(registration(&explicit).unwrap())
-            .get("ask_fallback")
-            .is_none()
-    );
+    let written = json!(registration(&explicit).unwrap());
+    assert!(written.get("ask_fallback").is_none());
+    assert!(written.get("default_mode").is_none());
     // Legacy interceptor ownership is a different protocol, not native hooks.
     let mut interceptor = legacy;
     interceptor["interceptor"] = json!({"assets":{}});
@@ -247,7 +245,7 @@ fn mcp_setup_targeted_removal_keeps_other_agents_hooks_and_mcp() {
             .desired
             .as_ref()
             .unwrap()
-            .ask_fallback
+            .default_mode
             .contains_key("codex")
     );
     apply(&context, &before, &plan).unwrap();
@@ -410,7 +408,7 @@ fn initial_review_reclaims_only_exact_generated_entries_without_writes() {
 
 pub(super) fn fixture() -> (assert_fs::TempDir, Context) {
     let root = assert_fs::TempDir::new().unwrap();
-    // Setup writes Ask fallbacks into the policy files.
+    // Setup writes default modes into the policy files.
     fs::create_dir(root.path().join(".shield")).unwrap();
     fs::write(
         root.path().join(".shield/config.yml"),
@@ -436,10 +434,10 @@ fn meta(context: &Context) -> Value {
     crate::review::project::metadata(&crate::review::project::load(context).unwrap())
 }
 
-/// The Ask fallback in effect for `agent` in the project's current state.
-fn fallback_in(context: &Context, agent: &str) -> Result<AskFallback, Error> {
+/// The default mode in effect for `agent` in the project's current state.
+fn default_mode_in(context: &Context, agent: &str) -> Result<DefaultMode, Error> {
     let state = crate::review::project::load(context).unwrap();
-    fallback(
+    default_mode(
         &crate::review::project::metadata(&state),
         &state.settings,
         agent,
@@ -1512,7 +1510,7 @@ fn diagnostic_reads_detect_missing_binary_and_do_not_mutate_state_or_files() {
     let report = status(&context, &crate::review::project::load(&context).unwrap());
     assert_eq!(report["registered_integrations"][0]["status"], "degraded");
     assert_eq!(
-        crate::review::integrations::enforcement(&report),
+        crate::review::integrations::integration_state(&report),
         "degraded"
     );
     assert_eq!(report["installed_integrations"][0]["status"], "degraded");
@@ -1557,25 +1555,28 @@ fn symlinked_and_oversized_configuration_is_never_replaced() {
 }
 
 #[test]
-fn fallback_is_preserved_by_agent_repair_and_validated_under_current_activation() {
+fn default_mode_is_preserved_by_agent_repair_and_validated_under_current_activation() {
     let (root, context) = fixture();
     configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     configure_fixture(
         root.path(),
         IntegrationChoice::agent("claude"),
-        AskFallback::Block,
+        DefaultMode::DenyAsks,
     );
-    assert_eq!(fallback_in(&context, "codex").unwrap(), AskFallback::Allow);
+    assert_eq!(
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::AllowAsks
+    );
     let mut settings = NativeSettings::open(root.path(), &context.project_id).unwrap();
     let checked = settings.path_access().unwrap();
     assert_eq!(checked, PathAccess::default());
     assert!(
         settings
-            .with_fallback("codex", checked, |s| s == Some(AskFallback::Allow))
+            .with_default_mode("codex", checked, |s| s == Some(DefaultMode::AllowAsks))
             .unwrap()
     );
     // A request checked against access the operator has since changed is stale.
@@ -1586,12 +1587,12 @@ fn fallback_is_preserved_by_agent_repair_and_validated_under_current_activation(
     crate::review::path_access::configure_fixture(root.path(), relaxed);
     assert!(
         settings
-            .with_fallback("codex", checked, |_| panic!(
+            .with_default_mode("codex", checked, |_| panic!(
                 "handoff checked against replaced access"
             ))
             .is_err()
     );
-    assert!(settings.with_fallback("codex", relaxed, |_| ()).is_ok());
+    assert!(settings.with_default_mode("codex", relaxed, |_| ()).is_ok());
     let report = status(&context, &crate::review::project::load(&context).unwrap());
     assert!(
         report["installed_integrations"]
@@ -1599,18 +1600,18 @@ fn fallback_is_preserved_by_agent_repair_and_validated_under_current_activation(
             .unwrap()
             .iter()
             .any(|r| r["agent"] == "codex"
-                && r["ask_fallback"] == "allow"
+                && r["default_mode"] == "allow-asks"
                 && r["native_approval"] == false)
     );
 }
 
 #[test]
-fn retained_policy_proposal_cannot_restore_a_superseded_ask_fallback() {
+fn retained_policy_proposal_cannot_restore_a_superseded_default_mode() {
     let (root, context) = fixture();
     configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     let mut mcp_context = context.clone();
     mcp_context.surface = "mcp".into();
@@ -1638,7 +1639,7 @@ fn retained_policy_proposal_cannot_restore_a_superseded_ask_fallback() {
     configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Block,
+        DefaultMode::DenyAsks,
     );
     let current = crate::review::project::load(&context).unwrap();
     assert_eq!(current.policy_revision, original.policy_revision);
@@ -1671,7 +1672,10 @@ fn retained_policy_proposal_cannot_restore_a_superseded_ask_fallback() {
         .find(|row| row["proposal_id"] == proposed["data"]["proposal_id"])
         .unwrap();
     assert_eq!(row["status"], "stale");
-    assert_eq!(fallback_in(&context, "codex").unwrap(), AskFallback::Block);
+    assert_eq!(
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::DenyAsks
+    );
 
     // A protection change edits the policy files, so a proposal prepared
     // before it is refused and the confirmed access stays current.
@@ -1693,16 +1697,19 @@ fn retained_policy_proposal_cannot_restore_a_superseded_ask_fallback() {
         crate::review::path_access::current(root.path()).unwrap(),
         access
     );
-    assert_eq!(fallback_in(&context, "codex").unwrap(), AskFallback::Block);
+    assert_eq!(
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::DenyAsks
+    );
 }
 
 #[test]
-fn interrupted_fallback_revocation_blocks_until_confirmed_repair_finishes() {
+fn interrupted_default_mode_revocation_blocks_until_confirmed_repair_finishes() {
     let (root, context) = fixture();
     configure_fixture(
         root.path(),
         IntegrationChoice::agent("codex"),
-        AskFallback::Allow,
+        DefaultMode::AllowAsks,
     );
     let before = meta(&context);
     let revision = crate::review::project::load(&context)
@@ -1714,8 +1721,8 @@ fn interrupted_fallback_revocation_blocks_until_confirmed_repair_finishes() {
     plan.desired
         .as_mut()
         .unwrap()
-        .ask_fallback
-        .insert("codex".into(), AskFallback::Block);
+        .default_mode
+        .insert("codex".into(), DefaultMode::DenyAsks);
     // As an interrupted setup leaves it: the plan pending and its
     // revocation already in the policy files.
     Store::open(root.path())
@@ -1724,9 +1731,9 @@ fn interrupted_fallback_revocation_blocks_until_confirmed_repair_finishes() {
             state.operator["integration_pending"] = json!(plan);
             crate::review::settings::write(
                 &context,
-                &crate::review::settings::fallbacks(BTreeMap::from([(
+                &crate::review::settings::default_modes(BTreeMap::from([(
                     "codex".into(),
-                    AskFallback::Block,
+                    DefaultMode::DenyAsks,
                 )])),
             )?;
             Ok(json!({}))
@@ -1735,20 +1742,26 @@ fn interrupted_fallback_revocation_blocks_until_confirmed_repair_finishes() {
     assert!(
         NativeSettings::open(root.path(), &context.project_id)
             .unwrap()
-            .with_fallback("codex", PathAccess::default(), |s| {
-                s == Some(AskFallback::Block)
+            .with_default_mode("codex", PathAccess::default(), |s| {
+                s == Some(DefaultMode::DenyAsks)
             })
             .unwrap()
     );
     let report = status(&context, &crate::review::project::load(&context).unwrap());
     assert_eq!(report["repair_needed"], true);
-    assert_eq!(report["installed_integrations"][0]["ask_fallback"], "block");
+    assert_eq!(
+        report["installed_integrations"][0]["default_mode"],
+        "deny-asks"
+    );
     let current = meta(&context);
     let resumed = prepare(root.path(), &current, IntegrationChoice::Keep)
         .unwrap()
         .unwrap();
     apply(&context, &current, &resumed).unwrap();
-    assert_eq!(fallback_in(&context, "codex").unwrap(), AskFallback::Block);
+    assert_eq!(
+        default_mode_in(&context, "codex").unwrap(),
+        DefaultMode::DenyAsks
+    );
     assert_eq!(
         crate::review::project::load(&context)
             .unwrap()
@@ -1848,14 +1861,14 @@ fn codex_prefix_rules_follow_the_active_policy_and_the_agent() {
             .commit(&context, &|| Ok(()))
             .unwrap()
     };
-    assert_eq!(toggle(false)["enabled"], false);
+    assert_eq!(toggle(false)["enforcement"], "disabled");
     assert!(!path.exists());
     resync().unwrap();
     assert!(!path.exists());
     assert_eq!(activate("allow")["repair_needed"], false);
     assert!(!path.exists());
     assert_eq!(repair(), false);
-    assert_eq!(toggle(true)["enabled"], true);
+    assert_eq!(toggle(true)["enforcement"], "enabled");
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 
     // A hand edit is drift that setup repairs.

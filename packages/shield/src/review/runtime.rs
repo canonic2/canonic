@@ -26,7 +26,7 @@ pub(crate) fn current_identity(context: &Context) -> Value {
 }
 
 pub(super) fn status_from(state: &State) -> Value {
-    json!({"schema_version":1,"mode":"local-runtime","enforcement":"not-checked",
+    json!({"schema_version":1,"mode":"local-runtime","integration_state":"not-checked",
         "project_id":state.project_id,"project_root":state.project_root,
         // The policy files are the policy; only a live proposal is pending.
         "pending_change":state.proposals.iter().any(|proposal| proposal.status == "pending")})

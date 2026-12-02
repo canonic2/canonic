@@ -268,8 +268,8 @@ trailing backslashes, expansions, redirections, cmdlets, batches and unverified
 explicit shell overrides remain outside coverage. PowerShell chain operators
 remain unclassified without a trusted version/mode contract. Reported versions
 are retained as evidence and do not grant more syntax.
-Native handoff blocks unclassified source, including when Ask fallback allows
-ordinary policy Ask requests. Extended Windows sequence/cmd acceptance needs a
+Native handoff refuses unclassified source under every mode, including when an
+allowing mode runs ordinary policy Ask requests. Extended Windows sequence/cmd acceptance needs a
 separately scoped native target; portable parser/hook fixtures do not establish it.
 The [checked native runner](native-run.md) also supports three bounded System32
 leaf forms on AMD64 and ARM64 Windows, requiring matching native PE images.
@@ -539,7 +539,7 @@ for these focused file-hook cells, leaving generated hooks active; this avoids
 loading the unrelated MCP tool catalog into the fixture model's context budget.
 It does not establish MCP tool acceptance. Copilot Ask is checked as withheld in
 noninteractive prompt mode; OpenCode
-uses its reviewed standing Deny fallback, not native Ask. Provider tool results
+uses its reviewed standing `deny-asks` default mode, not native Ask. Provider tool results
 and Shield history independently establish the observed outcome. The OpenCode
 target also attempts a later plugin argument mutation and requires evidence that
 it actually ran after Shield before attributing the refusal to frozen arguments.
@@ -614,7 +614,7 @@ on stderr and disables logging without changing authorization or transport outpu
 Records include elapsed milliseconds and PID/version/build type,
 native agent/event/tool and session/turn/tool-call IDs, captured input bytes,
 input validity and overflow, project/snapshot preparation, evaluation, native
-handoff and history stage timings, policy decision/fallback/disposition, completion
+handoff and history stage timings, policy decision/mode/disposition, completion
 history status, response event/decision/context shape, and MCP method/tool/ID,
 request/response sizes and error status. Commands, arguments, tool results,
 policy content, project paths, credentials and raw error text are omitted. Large truncated hook

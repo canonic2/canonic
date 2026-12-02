@@ -324,6 +324,13 @@ const SESSION_CONFIRMATION: Refusal = Refusal {
     route: None,
 };
 
+/// A loosening `session_mode_set` reached without the person's answer.
+const MODE_CONFIRMATION: Refusal = Refusal {
+    code: "operator_review_required",
+    message: "The user must accept Shield's confirmation form to loosen this session's mode, and this host did not show it. The mode is unchanged. Ask the user to enable confirmation prompts for this session, or to run `shield session mode set` with this session_ref in a terminal",
+    route: None,
+};
+
 /// A shared review error, or an MCP refusal with its own recovery.
 enum Failure {
     Review(Error),
@@ -704,6 +711,7 @@ pub(crate) fn call_with_bound_confirmation(
                 | "rule_edit"
                 | "rule_remove"
         ) && !name.starts_with("session_grant_")
+            && !name.starts_with("session_mode_")
         {
             apply::present(context, &mut data)?;
         }
@@ -806,7 +814,7 @@ fn result_envelope_data(context: &Context, name: &str, result: Result<ToolData, 
                 }
             };
             if name == "enable"
-                && data["enabled"] == true
+                && data["enforcement"] == "enabled"
                 && (data["restart_required"] == true || data["repair_needed"] == true)
             {
                 data["next"] = json!({"server":"shield","tool":"doctor","arguments":{},
@@ -1496,6 +1504,13 @@ fn dispatch(
         "session_grant_approve" => {
             super::session_grants::apply(context, args, confirmed).map_err(|error| match error {
                 Error::ApprovalRequired => Failure::Refused(&SESSION_CONFIRMATION),
+                error => error.into(),
+            })
+        }
+        "session_mode_show" => Ok(super::session_modes::show(context, args)?),
+        "session_mode_set" => {
+            super::session_modes::set(context, args, confirmed).map_err(|error| match error {
+                Error::ApprovalRequired => Failure::Refused(&MODE_CONFIRMATION),
                 error => error.into(),
             })
         }

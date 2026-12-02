@@ -119,8 +119,8 @@ enforcement: enabled
 protection:
   agent_settings_read: ask
   agent_settings_change: block
-ask_fallback:
-  codex: block
+default_mode:
+  codex: deny-asks
 history:
   enabled: true
   limit: 5000
@@ -128,11 +128,10 @@ history:
 
 | Key | Values | Default | Changed by |
 | --- | --- | --- | --- |
-| `enforcement` | `enabled`, `paused` | `enabled` | `shield enable`, `shield disable` |
+| `enforcement` | `enabled`, `disabled` | `enabled` | `shield enable`, `shield disable` |
 | `protection.agent_settings_read` | `ask`, `allow` | `ask` | `shield protection` |
 | `protection.agent_settings_change` | `block`, `allow` | `block` | `shield protection` |
-| `ask_fallback.<agent>` | `block`, `allow`: what a host that cannot ask does with a request policy asks about | `block` | `shield mcp setup` |
-| `ask_fallback.claude` | `block`: refuse policy Asks, credential reads and undetermined policy-file approvals instead of showing Claude Code's prompt | None: Claude Code asks | Edit the file |
+| `default_mode.<agent>` | `deny-asks`, `allow-asks`: the [session mode](session-modes.md) a host that cannot ask, such as Codex, starts each session in | `deny-asks` | `shield mcp setup` |
 | `history.enabled` | `true`, `false` | `true` | `shield policy review` |
 | `history.limit` | 1 to 10000 entries | 5000 | `shield policy review` |
 | `registries` | `sources` by alias and an optional `default` alias | None | `shield registry add`, `remove` and `default` |
@@ -141,11 +140,16 @@ The [access paths](project-review.md#additional-access-paths) mapping controls
 additional location roots and developer-maintained project read exclusions.
 Its lists combine across the shared and local files.
 
-Settings do not change what a rule decides. An invalid setting does not pause
-Shield: native requests ask until it is fixed. `ask_fallback.claude: allow` is
-invalid, because it would remove the person's prompt; delete the key to keep
-prompting. See
-[Block policy Asks for a delegated agent](claude-project.md#block-policy-asks-for-a-delegated-agent).
+Settings do not change what a rule decides. An invalid setting does not
+disable Shield: native requests ask until it is fixed. To decide Asks for one
+conversation, use a [session mode](session-modes.md).
+
+Shield also reads two older spellings. `enforcement: paused` means `disabled`,
+and `ask_fallback.<agent>` means `default_mode.<agent>`, with `block` read as
+`deny-asks` and `allow` as `allow-asks`; a `default_mode` key in the same file
+wins. The next command that writes the setting replaces the old key. Claude
+Code asks the person itself, so `ask_fallback.claude` has no effect. Until the
+old keys are gone, `shield status` lists each one under `settings_notices`.
 
 ## Compiled plans
 

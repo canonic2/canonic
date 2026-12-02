@@ -4,7 +4,7 @@ expression: text
 ---
 $ shield status
 --- terminal
-Shield enforcement is paused. Protected controls remain guarded.
+Shield enforcement is disabled. Protected controls remain guarded; policy and session modes have no effect.
 Project [PROJECT]
-Use enable to review resuming enforcement.
+Use enable to review turning enforcement back on.
 --- exit 0

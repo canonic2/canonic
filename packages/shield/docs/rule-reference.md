@@ -426,7 +426,7 @@ graphql:
 
 The query `{ repository(owner:"acme", name:"web") { nameWithOwner } }` satisfies
 this model; adding `parent { nameWithOwner }` does not. Use a Deny unmet branch
-when failure must block rather than follow Ask fallback. See
+when failure must be refused rather than follow the session's mode. See
 [conditions and requirements](policy-rules.md#conditions-versus-requirements).
 
 For a root-only boundary, replace `select: repository` with `subtree: true`

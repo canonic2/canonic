@@ -67,9 +67,9 @@ pub enum PublicCommand {
     },
     /// Show policy, integrations and pending requests.
     Status(InspectionArgs),
-    /// Resume this project's native Shield checks after confirmation.
+    /// Turn this project's native Shield checks back on after confirmation.
     Enable,
-    /// Pause this project's native Shield checks after confirmation, preserving policy and setup.
+    /// Turn off this project's policy checks and session modes after confirmation, keeping protected-file guards, policy and setup.
     Disable,
     /// Check configuration and installation prerequisites without changing policy.
     Doctor(InspectionArgs),
@@ -91,8 +91,8 @@ pub enum PublicCommand {
     Rule(Rule),
     /// List, inspect, approve or deny stored agent requests.
     Request(Request),
-    /// Inspect or revoke temporary conversation grants, or approve a retained candidate.
-    SessionGrant(SessionGrant),
+    /// Show or change an agent session's Shield mode and grants, or create a launch token for a new session.
+    Session(Session),
     /// Inspect standalone Docker development environments.
     Docker(Docker),
     /// List or inspect agent request decisions and outcomes.
@@ -148,13 +148,6 @@ impl PublicCommand {
 }
 
 /// Reusable, private authorization for one native agent conversation.
-#[derive(Args)]
-pub struct SessionGrant {
-    /// Session-grant operation.
-    #[command(subcommand)]
-    pub command: SessionGrantCommand,
-}
-
 /// Inspection is read-only; mutations require an operator terminal.
 #[derive(Subcommand)]
 pub enum SessionGrantCommand {
@@ -186,6 +179,61 @@ pub enum SessionGrantCommand {
     Revoke {
         /// Retained proposal or grant ID.
         id: String,
+    },
+}
+
+/// One agent conversation's Shield mode and grants.
+#[derive(Args)]
+pub struct Session {
+    #[command(subcommand)]
+    pub command: SessionCommand,
+}
+
+#[derive(Subcommand)]
+pub enum SessionCommand {
+    /// Show or change a session's mode.
+    #[command(subcommand)]
+    Mode(SessionModeCommand),
+    /// Inspect or revoke temporary conversation grants, or approve a retained candidate.
+    #[command(subcommand)]
+    Grant(SessionGrantCommand),
+    /// Create single-use launch tokens that start a new session in a mode.
+    #[command(subcommand)]
+    Token(SessionTokenCommand),
+}
+
+/// The modes `--mode` and `mode set` accept.
+const MODES: [&str; 4] = ["default", "deny-asks", "allow-asks", "allow-all"];
+
+#[derive(Subcommand)]
+pub enum SessionModeCommand {
+    /// Show how a session handles policy Asks and Denies.
+    Show {
+        /// The session reference a Shield hook reported.
+        #[arg(long)]
+        session_ref: String,
+    },
+    /// Change a session's mode; allow-asks and allow-all need your confirmation in this terminal.
+    Set {
+        /// default, deny-asks, allow-asks or allow-all.
+        #[arg(value_parser = MODES)]
+        mode: String,
+        /// The session reference a Shield hook reported.
+        #[arg(long)]
+        session_ref: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SessionTokenCommand {
+    /// Create a single-use token that starts the next session of an agent in a mode; allow-asks and allow-all need your confirmation in this terminal.
+    Create {
+        /// The agent the token is for.
+        #[arg(long, value_parser = crate::agents::names())]
+        agent: String,
+        /// default, deny-asks, allow-asks or allow-all.
+        #[arg(long, value_parser = MODES)]
+        mode: String,
     },
 }
 
@@ -706,8 +754,9 @@ mod mcp_setup_tests {
 
     #[test]
     fn session_grant_approval_has_one_cli_name() {
-        assert!(Cli::try_parse_from(["shield", "session-grant", "approve", "acme"]).is_ok());
-        assert!(Cli::try_parse_from(["shield", "session-grant", "apply", "acme"]).is_err());
+        assert!(Cli::try_parse_from(["shield", "session", "grant", "approve", "acme"]).is_ok());
+        assert!(Cli::try_parse_from(["shield", "session", "grant", "apply", "acme"]).is_err());
+        assert!(Cli::try_parse_from(["shield", "session-grant", "approve", "acme"]).is_err());
     }
 
     fn setup(args: &[&str]) -> Setup {

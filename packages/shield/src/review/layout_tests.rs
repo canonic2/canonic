@@ -49,7 +49,7 @@ fn a_grouped_bundle_is_enforced_and_changed_in_place() {
         .commit(&context, &|| Ok(()))
         .unwrap();
     let local = fs::read_to_string(root.path().join(".config/shield/config.local.yml")).unwrap();
-    assert!(local.contains("enforcement: paused"), "{local}");
+    assert!(local.contains("enforcement: disabled"), "{local}");
     assert!(!root.path().join(".shield/config.local.yml").exists());
     assert!(!mode::current(root.path()).unwrap());
 

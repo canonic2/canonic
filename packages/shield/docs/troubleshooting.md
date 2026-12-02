@@ -111,15 +111,16 @@ Restart the agent, trust the project, enable native hooks, and approve the MCP
 connection. Codex also requires reviewing hook definitions through `/hooks`.
 Use `shield doctor` to check for missing or changed owned files and binaries.
 
-In JSON output, `enforcement` reports `installed`, `defined-for-hub` or
+In JSON output, `integration_state` reports `installed`, `defined-for-hub` or
 `defined-for-box` (the Hub or Box definition exists but no published hooks were
 found), `degraded`, or `not-installed`. `coverage.host_integration` describes
 that definition, with `agent` naming `hub` or `box`. Policy-only inspection
 reports `not-checked` because it does not inspect agent integration files.
-When paused, `enforcement` reports `disabled` even when hooks remain installed;
-`enabled` is false. Protected-file and operator guards remain in place while
-ordinary policy enforcement is paused. Use the MCP `enable` tool or
-`shield enable` to review resuming enforcement.
+`enforcement` reports the project's setting, `enabled` or `disabled`; disabling
+it leaves `integration_state` unchanged, since the hooks stay installed.
+Protected-file and operator guards remain in place while ordinary policy
+enforcement is disabled, and session modes report `active: false`. Use the MCP
+`enable` tool or `shield enable` to review enabling enforcement.
 
 When Shield finds its Hub definition and no published Shield hooks, run
 `hub setup` in the project without `--agent` or `--server` filters. From
@@ -224,7 +225,7 @@ not resolve the target, check its parent directories and links. If the message
 names allowed or excluded paths instead, inspect the matching rule and resolve
 those paths before retrying the patch.
 
-Check the host action too: Codex's Allow fallback can let a policy Ask proceed.
+Check the host action too: an `allow-asks` default or session mode can let a policy Ask proceed.
 
 Ordinary `git diff` inspection, including `git diff --check` and staged diffs,
 follows the active Git policy even when agent settings appear in the diff.
@@ -286,15 +287,18 @@ request or an appropriate policy change instead. See
 
 ## A command runs even though policy says Ask
 
-Check the Ask fallback with `shield status`. New Codex setups let valid Ask
-requests proceed, including unmatched requests and Strict-profile Asks.
-History still records Ask, without individual operator approval.
+Check the default mode and the session's mode with `shield status`. New Codex
+setups use the `allow-asks` default mode, which lets valid Ask requests proceed,
+including unmatched requests and Strict-profile Asks. A session switched to
+`allow-asks` or `allow-all` does the same on any host. History still records
+Ask and the `mode`, without individual operator approval.
 
 To reject an operation, review a matching Deny rule. Ask or a missing match
-will not block it under the Allow fallback. See
+will not refuse it under `allow-asks`. To hold one session to policy, switch it
+to `deny-asks` ([session modes](session-modes.md)). See
 [policy decisions](policy-decisions.md#what-happens-after-ask) and
 [requirements with an unmet branch](policy-rules.md#match-commands-and-enforce-requirements).
-The [integration guide](claude-project.md) covers exceptions and saved fallbacks.
+The [integration guide](claude-project.md) covers exceptions and saved default modes.
 
 ## I edited a rule, but behavior did not change
 

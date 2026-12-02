@@ -407,7 +407,7 @@ static SPEC: AgentSpec = AgentSpec {
     mcp_path: Some(".codex/config.toml"),
     settings_paths: &[],
     prefix_rules_path: None,
-    needs_ask_fallback: false,
+    needs_default_mode: false,
     approval_action: "Approve with Acme",
     approval_notes: false,
 };

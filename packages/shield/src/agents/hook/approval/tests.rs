@@ -26,7 +26,7 @@ fn enroll(root: &Path) {
         review::integrations::IntegrationChoice::Agents(
             review::integrations::IntegrationChoice::bits(&["claude", "codex"]).unwrap(),
         ),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
 }
 
@@ -67,7 +67,7 @@ fn an_unenrolled_agent_is_routed_to_setup_instead_of_request_approve() {
     review::operator::integrations::configure_fixture(
         root,
         review::integrations::IntegrationChoice::agent("codex"),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
 
     // Claude Code has no recorded integration here; Codex does.
@@ -1861,7 +1861,7 @@ fn docker_exec_with_unavailable_filesystem_evidence_offers_exact_approval() {
     );
     let agent = agent_context(&refused);
     assert!(
-        agent.starts_with("Shield: blocked.")
+        agent.starts_with("Shield: refused.")
             && agent.contains("Docker container's filesystem targets")
             && agent.contains("one reviewed `--context`, no exec options")
             && agent.contains("explicit absolute file paths"),

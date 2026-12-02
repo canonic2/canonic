@@ -1,8 +1,10 @@
 //! Shield's settings, held as keys of the configuration files: native
-//! enforcement, protected file access, per-agent Ask fallback, request history
-//! and project registries. A key may appear in the shared or the local layer;
-//! the local value wins, leaf by leaf, except `registries`, which the local
-//! layer replaces whole so it can also remove a shared registry.
+//! enforcement, protected file access, each agent's default session mode,
+//! request history and project registries. A key may appear in the shared or
+//! the local layer; the local value wins, leaf by leaf, except `registries`,
+//! which the local layer replaces whole so it can also remove a shared
+//! registry. Keys earlier releases wrote (`enforcement: paused` and
+//! `ask_fallback`) are read as their current names.
 use crate::policy::Error;
 use canonic_registry_kit::registrations::Registrations;
 use serde::{Deserialize, Serialize};
@@ -17,13 +19,25 @@ pub(crate) const MAX_HISTORY_LIMIT: usize = 10_000;
 /// History entries kept when no layer sets `history.limit`.
 pub(crate) const DEFAULT_HISTORY_LIMIT: usize = 5000;
 
-/// Whether native hooks apply policy or pause it.
+/// Whether native hooks apply policy. Earlier releases wrote `paused` for
+/// `disabled`; it is read as `disabled` and never written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Enforcement {
     #[default]
     Enabled,
-    Paused,
+    #[serde(alias = "paused")]
+    Disabled,
+}
+
+impl From<bool> for Enforcement {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
 }
 
 /// Reading agent settings files, which may hold credentials.
@@ -45,24 +59,78 @@ pub(crate) enum Change {
     Allow,
 }
 
-/// What a host that cannot ask does with a request policy asks about, or, for
-/// an agent in [`BLOCK_ONLY_FALLBACK`], `block` in place of its own prompt.
+/// The session mode an agent's sessions start in, for a host that cannot
+/// prompt: its policy Asks are refused (`deny-asks`) or run (`allow-asks`).
+/// These are the session modes of the same names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DefaultMode {
+    #[default]
+    DenyAsks,
+    AllowAsks,
+}
+
+impl DefaultMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::DenyAsks => "deny-asks",
+            Self::AllowAsks => "allow-asks",
+        }
+    }
+}
+
+/// The `ask_fallback` values earlier releases wrote, read as default modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Fallback {
-    #[default]
     Block,
     Allow,
 }
 
-/// Agents whose hook asks the user itself and accepts only `block`, which
-/// refuses policy Asks instead of prompting. `allow` would remove the
-/// person's prompt, so these agents refuse it; leaving the key out keeps it.
-pub(crate) const BLOCK_ONLY_FALLBACK: [&str; 1] = ["claude"];
+impl From<Fallback> for DefaultMode {
+    fn from(fallback: Fallback) -> Self {
+        match fallback {
+            Fallback::Block => Self::DenyAsks,
+            Fallback::Allow => Self::AllowAsks,
+        }
+    }
+}
 
-/// Whether `agent`'s hook prompts and accepts only an `ask_fallback` of `block`.
-pub(crate) fn block_only_fallback(agent: &str) -> bool {
-    BLOCK_ONLY_FALLBACK.contains(&agent)
+/// Agents whose hook asks the user itself. Earlier releases read
+/// `ask_fallback.claude: block`; session modes replace it, so the key is
+/// ignored when read and reported by status.
+const RETIRED_FALLBACKS: [&str; 1] = ["claude"];
+
+/// Whether an `ask_fallback` key for `agent` is dropped rather than read as
+/// its default mode.
+pub(crate) fn retired_fallback(agent: &str) -> bool {
+    RETIRED_FALLBACKS.contains(&agent)
+}
+
+/// Reads a map of default modes that earlier records may hold as
+/// `ask_fallback` values.
+pub(crate) fn legacy_modes<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, DefaultMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Mode(DefaultMode),
+        Fallback(Fallback),
+    }
+    Ok(BTreeMap::<String, Either>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(agent, value)| {
+            let mode = match value {
+                Either::Mode(mode) => mode,
+                Either::Fallback(fallback) => fallback.into(),
+            };
+            (agent, mode)
+        })
+        .collect())
 }
 
 /// Protected file access, each choice optional in a layer.
@@ -95,6 +163,11 @@ pub(crate) struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) protection: Option<Protection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) default_mode: BTreeMap<String, DefaultMode>,
+    /// `ask_fallback`, as earlier releases wrote it. Read as `default_mode`
+    /// where the layer does not name the agent there; Shield never writes it,
+    /// and removes an agent's key when it writes that agent's default mode.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) ask_fallback: BTreeMap<String, Fallback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) history: Option<History>,
@@ -108,7 +181,11 @@ pub(crate) struct Values {
     pub(crate) enforcement: Enforcement,
     pub(crate) agent_settings_read: Read,
     pub(crate) agent_settings_change: Change,
-    pub(crate) ask_fallback: BTreeMap<String, Fallback>,
+    pub(crate) default_mode: BTreeMap<String, DefaultMode>,
+    /// `ask_fallback` keys the files still name, for status to report: those
+    /// read as `default_mode`, and the retired ones that are ignored.
+    pub(crate) renamed_fallbacks: Vec<String>,
+    pub(crate) retired_fallbacks: Vec<String>,
     pub(crate) history_enabled: bool,
     pub(crate) history_limit: usize,
     pub(crate) registries: Registrations,
@@ -124,10 +201,22 @@ impl Values {
     pub(crate) fn enabled(&self) -> bool {
         self.enforcement == Enforcement::Enabled
     }
-    /// An agent's Ask fallback; absent means Block.
-    pub(crate) fn fallback(&self, agent: &str) -> Fallback {
-        self.ask_fallback.get(agent).copied().unwrap_or_default()
+    /// An agent's default mode; absent means `deny-asks`.
+    pub(crate) fn default_mode(&self, agent: &str) -> DefaultMode {
+        self.default_mode.get(agent).copied().unwrap_or_default()
     }
+}
+
+/// Agent IDs a settings map may name.
+fn agent_ids_valid<V>(map: &BTreeMap<String, V>) -> bool {
+    map.len() <= 64
+        && map.keys().all(|agent| {
+            !agent.is_empty()
+                && agent.len() <= 64
+                && agent
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 impl Layer {
@@ -138,9 +227,9 @@ impl Layer {
     /// Refuse values no layer may hold.
     ///
     /// # Errors
-    /// Refuses a history limit outside 1 to [`MAX_HISTORY_LIMIT`], Ask
-    /// fallback agent IDs that are not short identifiers, `allow` for an agent
-    /// in [`BLOCK_ONLY_FALLBACK`], and more registries than one scope holds.
+    /// Refuses a history limit outside 1 to [`MAX_HISTORY_LIMIT`], default
+    /// mode agent IDs that are not short identifiers, and more registries
+    /// than one scope holds.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self
             .history
@@ -149,26 +238,9 @@ impl Layer {
         {
             return Err(Error::Contract("history.limit must be from 1 to 10000"));
         }
-        if self.ask_fallback.len() > 64
-            || self.ask_fallback.keys().any(|agent| {
-                agent.is_empty()
-                    || agent.len() > 64
-                    || !agent
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
-        {
+        if !agent_ids_valid(&self.default_mode) || !agent_ids_valid(&self.ask_fallback) {
             return Err(Error::Contract(
-                "ask_fallback keys must be agent IDs such as codex",
-            ));
-        }
-        if self
-            .ask_fallback
-            .iter()
-            .any(|(agent, fallback)| *fallback == Fallback::Allow && block_only_fallback(agent))
-        {
-            return Err(Error::Contract(
-                "ask_fallback.claude accepts only block: Claude Code asks the user itself, and allow would remove that prompt; remove the key to keep prompting",
+                "default_mode and ask_fallback keys must be agent IDs such as codex",
             ));
         }
         if self.registries.as_ref().is_some_and(|registries| {
@@ -196,15 +268,37 @@ impl Layer {
             }),
             (shared, local) => local.or(shared),
         };
+        // Each layer's earlier `ask_fallback` keys count as its own default
+        // modes, so a local key of either name wins over the shared layer.
+        let mut default_mode = BTreeMap::new();
+        self.extend_modes(&mut default_mode);
+        local.extend_modes(&mut default_mode);
+        // Kept only so status can name the earlier keys still written.
         let mut ask_fallback = self.ask_fallback.clone();
         ask_fallback.extend(local.ask_fallback.clone());
         Self {
             enforcement: local.enforcement.or(self.enforcement),
             protection,
+            default_mode,
             ask_fallback,
             history,
             registries: local.registries.clone().or_else(|| self.registries.clone()),
         }
+    }
+
+    /// Apply this layer's legacy keys first so its current keys win.
+    fn extend_modes(&self, modes: &mut BTreeMap<String, DefaultMode>) {
+        modes.extend(
+            self.ask_fallback
+                .iter()
+                .filter(|(agent, _)| !retired_fallback(agent))
+                .map(|(agent, fallback)| (agent.clone(), DefaultMode::from(*fallback))),
+        );
+        modes.extend(
+            self.default_mode
+                .iter()
+                .map(|(agent, mode)| (agent.clone(), *mode)),
+        );
     }
 
     /// The value of every setting, with defaults for those absent.
@@ -212,11 +306,20 @@ impl Layer {
     pub(crate) fn values(&self) -> Values {
         let protection = self.protection.unwrap_or_default();
         let history = self.history.unwrap_or_default();
+        let mut default_mode = BTreeMap::new();
+        self.extend_modes(&mut default_mode);
+        let (retired_fallbacks, renamed_fallbacks) = self
+            .ask_fallback
+            .keys()
+            .cloned()
+            .partition(|agent| retired_fallback(agent));
         Values {
             enforcement: self.enforcement.unwrap_or_default(),
             agent_settings_read: protection.agent_settings_read.unwrap_or_default(),
             agent_settings_change: protection.agent_settings_change.unwrap_or_default(),
-            ask_fallback: self.ask_fallback.clone(),
+            default_mode,
+            renamed_fallbacks,
+            retired_fallbacks,
             history_enabled: history.enabled.unwrap_or(true),
             history_limit: history.limit.unwrap_or(DEFAULT_HISTORY_LIMIT),
             registries: self.registries.clone().unwrap_or_default(),
@@ -224,9 +327,9 @@ impl Layer {
     }
 
     /// The keys a local layer must set so that, over `self`, the settings in
-    /// effect become `target`. Ask fallbacks `target` names are written unless
-    /// `self` names the same one, so a confirmed Block stays confirmed; those
-    /// it does not name are left as they are.
+    /// effect become `target`. Default modes `target` names are written unless
+    /// `self` names the same one, so a confirmed `deny-asks` stays confirmed;
+    /// those it does not name are left as they are.
     #[must_use]
     pub(crate) fn changes_to(&self, target: &Values) -> Self {
         let current = self.values();
@@ -244,9 +347,9 @@ impl Layer {
         if protection != Protection::default() {
             changes.protection = Some(protection);
         }
-        for (agent, fallback) in &target.ask_fallback {
-            if current.ask_fallback.get(agent) != Some(fallback) {
-                changes.ask_fallback.insert(agent.clone(), *fallback);
+        for (agent, mode) in &target.default_mode {
+            if current.default_mode.get(agent) != Some(mode) {
+                changes.default_mode.insert(agent.clone(), *mode);
             }
         }
         let mut history = History::default();
@@ -268,9 +371,10 @@ impl Layer {
 
 /// The keys of a configuration document that hold settings, including the
 /// local layer's settings as the layer merge carries them.
-pub(crate) const KEYS: [&str; 6] = [
+pub(crate) const KEYS: [&str; 7] = [
     "enforcement",
     "protection",
+    "default_mode",
     "ask_fallback",
     "history",
     "registries",
@@ -300,8 +404,16 @@ pub(crate) fn config_digest(merged: &str) -> Result<String, Error> {
 }
 
 /// Set `changes` into a configuration document, leaf by leaf, keeping its
-/// other keys and the leaves `changes` does not name.
+/// other keys and the leaves `changes` does not name. Writing an agent's
+/// default mode removes the agent's earlier `ask_fallback` key, and the key
+/// itself once it names no agent.
 pub(crate) fn set_into(document: &mut Map<String, Value>, changes: &Layer) {
+    if let Some(Value::Object(earlier)) = document.get_mut("ask_fallback") {
+        earlier.retain(|agent, _| !changes.default_mode.contains_key(agent));
+        if earlier.is_empty() {
+            document.remove("ask_fallback");
+        }
+    }
     let Value::Object(changes) = json!(changes) else {
         return;
     };

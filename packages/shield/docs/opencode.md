@@ -10,7 +10,7 @@ From an initialized project, run:
 shield mcp setup --agent opencode
 ```
 
-Confirm the proposed files and standing Ask fallback, then restart OpenCode.
+Confirm the proposed files and standing default mode, then restart OpenCode.
 Setup writes `.opencode/plugins/shield.js` and adds Shield to V1
 `opencode.json`. It preserves unrelated plugins/settings and refuses edited
 Shield files. Remove it with `shield mcp setup --remove --agent opencode`.
@@ -25,12 +25,14 @@ After Allow, Shield installs a frozen copy of the exact evaluated arguments
 and locks the host's argument property. A later plugin that changes those
 arguments fails the call; unrelated plugin output fields remain editable.
 
-OpenCode V1 cannot ask for approval from this plugin callback. Its standing Ask
-fallback defaults to Deny and is shown during setup. Repeated setup preserves
-a saved confirmed fallback; there is no separate fallback picker. Policy changes use a fresh terminal review;
+OpenCode V1 cannot ask for approval from this plugin callback. Its standing
+default mode, `default_mode.opencode`, starts as `deny-asks` and is shown during
+setup. Repeated setup preserves a saved confirmed default mode; there is no
+separate picker. A [session mode](session-modes.md) overrides it for one
+conversation. Policy changes use a fresh terminal review;
 ordinary host tool approval does not approve Shield policy changes.
 
-Shell requests retain incomplete context and the standing Ask fallback.
+Shell requests retain incomplete context and the standing default mode.
 OpenCode's Bash/Zsh launch reads startup files before evaluating the source;
 mutable plugin configuration does not prove the eventual shell or cwd. Choosing
 Bash in configuration does not establish a clean launch or automatic argv Allow.

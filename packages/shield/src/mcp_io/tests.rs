@@ -28,7 +28,7 @@ fn action_request_kinds_sdk_uses_only_the_registered_claude_form_channel() {
     crate::review::operator::integrations::configure_fixture(
         root.path(),
         crate::review::integrations::IntegrationChoice::agent("claude"),
-        crate::review::integrations::AskFallback::Block,
+        crate::review::integrations::DefaultMode::DenyAsks,
     );
     let unknown = review_context(&input).unwrap();
     assert!(unknown.agent.is_none() && !unknown.confirmed_mcp_forms);

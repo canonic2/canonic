@@ -33,7 +33,7 @@ shield pack list
 Recommended. Use `--profile` to choose another profile.
 
 Profile decisions depend on the pack: installing one does not allow every
-invocation, and Strict does not change Codex's Ask fallback. See
+invocation, and Strict does not change Codex's default mode. See
 [policy decisions](policy-decisions.md).
 
 For GitHub API queries, see [GitHub GraphQL reads](#github-graphql-reads) for
@@ -250,10 +250,10 @@ The text preview shows recommended-profile examples. Review the intended
 profile's retained approval requirements alongside its allowances before
 describing installation benefits. Other active rules, conditions and requirements
 still determine effective permissions; Ask follows the host's approval or
-configured fallback. Omitted examples are marked in `missing`/`truncated`.
+the session's mode. Omitted examples are marked in `missing`/`truncated`.
 
 For one candidate, the agent reviews it and offers installation once per
-conversation after the task, even if the command ran under Codex's fallback.
+conversation after the task, even if the command ran under Codex's `allow-asks` default mode.
 It explains the scope, proposes the change, and submits `policy_apply`.
 The host approval prompt is the installation question. Multiple candidates
 need selection first. See the [MCP walkthrough](project-mcp.md#reviewing-an-available-pack).

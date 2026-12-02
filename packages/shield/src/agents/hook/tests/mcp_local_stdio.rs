@@ -82,7 +82,7 @@ fn configured_project() -> (assert_fs::TempDir, review::Context) {
     review::operator::integrations::configure_fixture(
         project,
         crate::cli::public::IntegrationChoice::all(),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
     let snapshot = Project::open(root.path()).unwrap().snapshot().unwrap();
     assert!(snapshot.mcp_connections()["cloud"].local);

@@ -13,7 +13,6 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
     let meta = state::metadata(&current);
     let mut checks = storage_checks(context);
     let mut value = state::status_from(context, &current);
-    value["enabled"] = json!(current.settings.enabled());
     value["checkpoint_upgrade_pending"] = json!(upgrade_pending);
     let mut problem = |check: &str, detail: String, repair: &str| {
         checks.push(json!({"check":check,"detail":detail,"repair":repair}));

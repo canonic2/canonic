@@ -97,6 +97,9 @@ impl From<Error> for RuntimeError {
             Error::PolicyFiles(cause) => Self::PolicyFiles(cause.to_string()),
             error @ Error::PolicyFileConflict(_) => Self::PolicyFiles(error.to_string()),
             Error::ApprovalRequired => Self::Invalid("operator approval is required"),
+            Error::EnforcementDisabled => {
+                Self::Invalid("Shield enforcement is disabled in this project")
+            }
             Error::WebReviewOffered => {
                 Self::Invalid("site save review already offered in this session")
             }

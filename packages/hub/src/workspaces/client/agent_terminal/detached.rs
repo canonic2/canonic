@@ -85,12 +85,28 @@ pub(crate) fn supported(kind: &str) -> bool {
     unsafe_code,
     reason = "the child uses only the async-signal-safe setsid syscall"
 )]
-pub(crate) fn start(root: &Path, input: &Start) -> Result<Value> {
+pub(crate) fn start(root: &Path, mut input: Start) -> Result<Value> {
     // Reject invalid prompt files before their JSON encoding reaches the frame limit.
     crate::features::agents::capabilities::validate(
         input.model.as_deref(),
         input.prompt.as_deref(),
     )?;
+    if let Some(mode) = &input.shield_mode {
+        let state = super::storage::Store::snapshot(root)?;
+        let workspace = state.workspaces.get(&input.workspace).ok_or_else(|| {
+            Error::new(
+                "workspace_missing",
+                "the selected workspace is no longer registered",
+            )
+        })?;
+        let (_, token) = crate::features::agents::shield::launch_token(
+            &input.kind,
+            mode,
+            &workspace.checkout.path,
+            true,
+        )?;
+        input.shield_token = Some(token);
+    }
     let (mut client, child) = UnixStream::pair()?;
     let mut command = Command::new(std::env::current_exe()?);
     command
@@ -107,7 +123,7 @@ pub(crate) fn start(root: &Path, input: &Start) -> Result<Value> {
     thread::Builder::new().spawn(move || {
         let _ = child.wait();
     })?;
-    frame::write_json(&mut client, input, frame::DEFAULT_LIMIT)
+    frame::write_json(&mut client, &input, frame::DEFAULT_LIMIT)
         .map_err(|error| protocol(&error))?;
     frame::read_json::<Result<Value>>(&mut client, frame::DEFAULT_LIMIT)
         .map_err(|error| protocol(&error))?

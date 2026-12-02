@@ -188,6 +188,9 @@ pub(crate) struct Input {
     pub(crate) host: Option<String>,
     pub(crate) prompt: Option<String>,
     pub(crate) model: Option<String>,
+    /// The Shield mode a started agent's first session claims.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) shield_mode: Option<String>,
     pub(crate) if_operation_sequence: Option<u64>,
     pub(crate) request_id: Option<String>,
     pub(crate) refresh: bool,

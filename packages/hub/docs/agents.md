@@ -59,19 +59,6 @@ the project configuration (`hub.yml`, or `hub.local.yml` in that checkout).
 Agent terminals, shells and commands in every workspace receive them; the
 environment of the client that starts the agent does not.
 
-For example, to hold the Claude Code agents Hub starts to Shield policy without
-prompts, so a policy Ask refuses with Shield's guidance instead of waiting for
-someone to attach:
-
-```yaml
-# hub.yml
-version: 2
-env:
-  SHIELD_ASK_FALLBACK: block
-```
-
-Your own Claude Code sessions outside Hub keep their prompts.
-
 | First prompt | Local CLI kinds |
 | --- | --- |
 | Passed at launch | `agy`, `claude`, `cline-cli`, `codex`, `droid`, `gemini`, `kiro`, `qwen` |
@@ -199,6 +186,42 @@ says what is missing:
 Other agent kinds, such as `gemini`, start as before without this check. So
 does a kind the setup selection leaves out, and any agent in a project or
 checkout without agent configuration.
+
+### Start an agent in a Shield mode
+
+When the project uses Shield, `--shield-mode` (MCP `shield_mode`) chooses how
+the started agent's session handles Shield's policy Asks. Hub asks Shield's CLI
+for a launch token and puts it in that agent's environment when it starts.
+
+```sh
+hub agent start claude -w feature-a --shield-mode deny-asks
+```
+
+- `deny-asks` refuses the agent's Asks with Shield's guidance instead of
+  waiting for someone to attach. It needs no confirmation, so `agent_start`
+  starts the agent directly.
+- `allow-asks` and `allow-all` let Asks, or Asks and Denies, run without a
+  prompt. Shield asks you to confirm them in your terminal before it issues the
+  token, as it does for `shield enable` and `shield disable`, so they work from
+  `hub agent start`. Run it from your own terminal with stdin and stderr
+  connected to it. Declining leaves the agent unstarted.
+  `agent_start` over MCP never starts these: it returns
+  `shield_confirmation_required` with the `hub agent start` command to run
+  yourself.
+- `default` is the same as leaving the option out, including in a checkout
+  where Shield enforcement is disabled.
+
+If Shield enforcement is disabled in the workspace's checkout, Hub refuses
+every preset that issues a token with `shield_enforcement_disabled` and
+Shield's reason. Run `shield enable` in the checkout, or start the agent
+without a preset.
+
+On macOS, Hub starts supported agents directly and passes the token through
+its private launch channel. When Hub returns a terminal command, run it within
+15 minutes to use its one-time launch reference. A mode preset needs an
+agent Hub starts itself, so it cannot be combined with `--host`. Shield's own
+guide to session modes covers what each mode allows and how to change it later
+in the session.
 
 ## See the agents in a workspace
 

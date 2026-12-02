@@ -838,7 +838,7 @@ site's subdomains. Shield uses a bundled Public Suffix List to choose the site:
 `api.example.co.uk` suggests `example.co.uk`; `alice.github.io` stays separate
 from `bob.github.io`. IP addresses remain exact. All localhost service names
 share the local-server draft above. Existing explicit policy rules still decide
-their matching requests, and a configured automatic Ask fallback still applies.
+their matching requests, and an allowing session or default mode still applies.
 
 Review the proposed scope before confirming it. Preparing a proposal grants
 nothing. If you choose not to save permission, the agent can request exact
@@ -1233,10 +1233,10 @@ publishing the prefix.
 
 Shield's hooks still decide every command. When policy asks about a command
 whose every part matches one of these prefixes, such as
-`aws logs tail --follow`, the hook blocks it even under the Allow fallback,
+`aws logs tail --follow`, the hook refuses it even under `allow-asks`,
 because Codex would otherwise run it without asking. A command behind a wrapper
 such as `env` or inside `bash -c` keeps Codex's sandbox and follows the
-fallback. Turning the rule off, changing its
+session's mode. Turning the rule off, changing its
 decision or failing its `when` removes the prefix the next time Shield writes the policy files or runs setup.
 See [project setup](claude-project.md) for when the file is written.
 `shield rule list --json` reports, for each entry that depends on variables or is

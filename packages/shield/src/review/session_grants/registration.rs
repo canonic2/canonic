@@ -25,7 +25,12 @@ pub(super) fn scoped(registration: &Registration, agent: &str) -> Option<String>
         "agent-v1:{}",
         hash(&json!({
             "agent":agent,"binary":registration.binary,"native":registration.agents.get(agent),
-            "connections":registration.connections.get(agent),"fallback":registration.ask_fallback.get(agent),
+            // Default modes keep the earlier fallback encoding, so grants
+            // issued before the rename stay bound to the same registration.
+            "connections":registration.connections.get(agent),"fallback":registration.default_mode.get(agent).map(|mode| match mode {
+                crate::review::integrations::DefaultMode::DenyAsks => "block",
+                crate::review::integrations::DefaultMode::AllowAsks => "allow",
+            }),
             "tools":tools,"entry":shared.then_some(&registration.entry),
             "legacy":(agent=="claude").then_some(&registration.interceptor),
             // The key predates Hub; Box definitions keep their earlier encoding.

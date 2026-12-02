@@ -159,8 +159,8 @@ fn opencode_v1_plugin_ownership_preserves_other_plugins_and_removes_exact_source
 #[test]
 fn opencode_v1_standing_ask_defaults_to_deny_without_native_prompt() {
     assert!(matches!(
-        OpenCode.default_ask_fallback(),
-        crate::review::integrations::AskFallback::Block
+        OpenCode.initial_default_mode(),
+        crate::review::integrations::DefaultMode::DenyAsks
     ));
     assert!(matches!(
         OpenCode.approval(Event::Before),

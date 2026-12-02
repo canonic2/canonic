@@ -242,7 +242,7 @@ fn preview_hints(value: &Value, hints: &mut std::collections::BTreeSet<String>) 
                 "request_list" => &["request", "list"],
                 "history_list" => &["history", "list"],
                 "history_show" => &["history", "show"],
-                "session_grant_list" => &["session-grant", "list"],
+                "session_grant_list" => &["session", "grant", "list"],
                 "policy_draft_list" => &["policy-draft", "list"],
                 _ => continue,
             };
@@ -271,6 +271,10 @@ fn preview_hints(value: &Value, hints: &mut std::collections::BTreeSet<String>) 
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table names the next-page command for every public list command"
+)]
 fn next_command(command: &PublicCommand) -> Option<Vec<String>> {
     use crate::cli::public::SessionGrantCommand;
     let (mut words, limit) = match command {
@@ -354,18 +358,22 @@ fn next_command(command: &PublicCommand) -> Option<Vec<String>> {
         },
         PublicCommand::Policy(policy) => policy_next(&policy.command)?,
         PublicCommand::History(history) => history_next(&history.command)?,
-        PublicCommand::SessionGrant(grant) => match &grant.command {
-            SessionGrantCommand::List {
-                session_ref, limit, ..
-            } => {
-                let mut words = vec!["shield".into(), "session-grant".into(), "list".into()];
-                if let Some(value) = session_ref {
-                    words.extend(["--session-ref".into(), value.clone()]);
-                }
-                (words, Some(*limit))
+        PublicCommand::Session(crate::cli::public::Session {
+            command:
+                crate::cli::public::SessionCommand::Grant(SessionGrantCommand::List {
+                    session_ref,
+                    limit,
+                    ..
+                }),
+        }) => {
+            let mut words: Vec<String> = ["shield", "session", "grant", "list"]
+                .map(Into::into)
+                .into();
+            if let Some(value) = session_ref {
+                words.extend(["--session-ref".into(), value.clone()]);
             }
-            _ => return None,
-        },
+            (words, Some(*limit))
+        }
         _ => return None,
     };
     words.extend(["--limit".into(), limit.unwrap_or(50).to_string()]);
@@ -491,6 +499,10 @@ fn render(command: &PublicCommand, value: &Value) -> String {
     output
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table summarizes the result of every public command"
+)]
 fn primary_result(command: &PublicCommand, value: &Value) -> String {
     match command {
         PublicCommand::Init { .. } => setup::initialized(value),
@@ -509,7 +521,7 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
         PublicCommand::Enable | PublicCommand::Disable => {
             let mut output = format!(
                 "Shield is {} for this project.\n",
-                if value["enabled"] == true {
+                if value["enforcement"] == "enabled" {
                     "enabled"
                 } else {
                     "disabled; protected controls remain guarded"
@@ -523,7 +535,27 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
             }
             output
         }
-        PublicCommand::SessionGrant(_) => session_grant(value),
+        PublicCommand::Session(crate::cli::public::Session {
+            command: crate::cli::public::SessionCommand::Grant(_),
+        }) => session_grant(value),
+        // Only the token line goes to standard output; the command prints
+        // its explanation on standard error.
+        PublicCommand::Session(_) if value["variable"].is_string() => format!(
+            "{}={}\n",
+            label(&value["variable"]),
+            value["value"].as_str().unwrap_or_default(),
+        ),
+        PublicCommand::Session(_) if value["active"] == false => format!(
+            "Shield mode: {} (inactive: {})\n{}\n",
+            label(&value["mode"]),
+            label(&value["reason"]),
+            label(&value["effect"])
+        ),
+        PublicCommand::Session(_) => format!(
+            "Shield mode: {}\n{}\n",
+            label(&value["mode"]),
+            label(&value["effect"])
+        ),
         PublicCommand::Docker(_) => format!(
             "Docker environment preview\n{}",
             serde_json::to_string_pretty(&value["docker"]).expect("Docker preview")

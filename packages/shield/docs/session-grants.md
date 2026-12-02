@@ -159,11 +159,11 @@ command succeeded. Continue checking those task requirements before execution.
 ## Inspect and revoke
 
 ```sh
-shield session-grant list
-shield session-grant show PROPOSAL_OR_GRANT_ID
-shield session-grant propose candidate.json
-shield session-grant approve PROPOSAL_ID
-shield session-grant revoke PROPOSAL_OR_GRANT_ID
+shield session grant list
+shield session grant show PROPOSAL_OR_GRANT_ID
+shield session grant propose candidate.json
+shield session grant approve PROPOSAL_ID
+shield session grant revoke PROPOSAL_OR_GRANT_ID
 shield history list --authorization-kind session_grant
 shield history list --grant-id GRANT_ID
 ```

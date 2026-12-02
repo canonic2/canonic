@@ -23,9 +23,9 @@ fn scoped_identity_ignores_other_agents_and_advisory_metadata() {
     tools.reverse();
     after.approved_tools = Some(tools);
     assert_eq!(scoped(&before, "codex"), scoped(&after, "codex"));
-    after.ask_fallback.insert(
+    after.default_mode.insert(
         "codex".into(),
-        crate::review::integrations::AskFallback::Allow,
+        crate::review::integrations::DefaultMode::AllowAsks,
     );
     assert_ne!(scoped(&before, "codex"), scoped(&after, "codex"));
     let mut after = before.clone();

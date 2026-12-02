@@ -1,6 +1,97 @@
 //! Native coverage and protected paths use the same fresh dialect analysis.
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn hub_allowing_presets_are_operator_routes_even_in_terminal_wrappers() {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let snapshot = crate::configuration::Candidate::from_yaml("schema_version: 1\npacks: []\n")
+        .unwrap()
+        .capture(&[], None)
+        .unwrap();
+    let evaluator =
+        crate::configuration::Evaluator::new(vec![(crate::policy::Scope::Project, snapshot)])
+            .unwrap();
+    let guard = paths::Guard {
+        cache: None,
+        allow: path_access::PathAccess::default(),
+        working_files: None,
+        project_reads: None,
+    };
+    for (source, refused) in [
+        (
+            "hub --project Acme agent start claude --shield-mode allow-asks",
+            true,
+        ),
+        ("hub agent start claude --shield-mode=allow-all", true),
+        (
+            "hub agent --json start claude --shield-mode allow-all",
+            true,
+        ),
+        (
+            "hub agent --project . --config=hub.yml --agent-config acme.yml start claude --shield-mode allow-all",
+            true,
+        ),
+        (
+            "hub -w acme -- hub agent start claude --shield-mode allow-all",
+            true,
+        ),
+        (
+            "hub shell -- hub agent start claude --shield-mode allow-asks",
+            true,
+        ),
+        (
+            "hub -- script -q /dev/null hub agent start claude --shield-mode allow-all",
+            true,
+        ),
+        (
+            "hub --config hub.yml --agent-config acme.yml agent start claude --shield-mode allow-all",
+            true,
+        ),
+        ("env hub agent start claude --shield-mode allow-all", true),
+        (
+            "script -q /dev/null hub agent start claude --shield-mode allow-all",
+            true,
+        ),
+        (
+            "script -q -c 'hub agent start claude --shield-mode allow-asks' /dev/null",
+            true,
+        ),
+        (
+            "unbuffer hub agent start claude --shield-mode allow-all",
+            true,
+        ),
+        ("hub agent start claude --shield-mode deny-asks", false),
+        ("hub agent start claude --shield-mode default", false),
+        ("hub agent list", false),
+        ("echo hub agent start claude --shield-mode allow-all", false),
+    ] {
+        let analysis = crate::shell::analyze(
+            source,
+            crate::shell::Dialect::Bash,
+            root.to_str().unwrap(),
+            root.to_str().unwrap(),
+            &evaluator,
+        )
+        .unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(
+            paths::operator_route(&analysis, &root),
+            refused.then_some("hub-shield-confirmation"),
+            "{source}: {analysis}"
+        );
+        assert_eq!(
+            floor(&json!({"_shell_analysis":analysis}), &root, &root, guard),
+            if refused {
+                Err("hub-shield-confirmation")
+            } else {
+                Ok(())
+            },
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn unavailable_path_evidence_does_not_offer_another_folder_grant() {
     let dir = assert_fs::TempDir::new().unwrap();
@@ -232,7 +323,7 @@ fn a_busy_protection_check_reports_contention_instead_of_invalid_authorization()
                     integration: "codex",
                     event: crate::agents::Event::Before,
                     approval: NativeApproval::Fallback,
-                    block_asks: false,
+                    session_mode: crate::review::session_modes::Mode::Default,
                     context_complete: true,
                     working_files: None,
                 },

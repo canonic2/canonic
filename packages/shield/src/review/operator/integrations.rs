@@ -4,7 +4,7 @@ use super::{state, terminal::Terminal};
 use crate::{
     agents,
     review::integrations::{
-        AskFallback, MAX_CONFIG, apply, files, native, prefix_rules, read_file,
+        DefaultMode, MAX_CONFIG, apply, files, native, prefix_rules, read_file,
     },
 };
 use crate::{
@@ -206,7 +206,7 @@ pub(super) fn repair(
 }
 
 #[cfg(test)]
-pub(crate) fn configure_fixture(root: &Path, choice: IntegrationChoice, setting: AskFallback) {
+pub(crate) fn configure_fixture(root: &Path, choice: IntegrationChoice, setting: DefaultMode) {
     let context = review::open(root).unwrap();
     let meta = crate::review::project::metadata(&crate::review::project::load(&context).unwrap());
     let mut plan = prepare(root, &meta, choice).unwrap().unwrap();
@@ -214,7 +214,7 @@ pub(crate) fn configure_fixture(root: &Path, choice: IntegrationChoice, setting:
         plan.desired
             .as_mut()
             .unwrap()
-            .ask_fallback
+            .default_mode
             .insert("codex".into(), setting);
     }
     apply(&context, &meta, &plan).unwrap();

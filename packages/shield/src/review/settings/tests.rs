@@ -152,7 +152,7 @@ fn settings_of_an_earlier_checkpoint_move_into_the_local_file() {
     for written in [
         "enabled: false",
         "limit: 300",
-        "enforcement: paused",
+        "enforcement: disabled",
         "agent_settings_read: allow",
     ] {
         assert!(text.contains(written), "{written}: {text}");
