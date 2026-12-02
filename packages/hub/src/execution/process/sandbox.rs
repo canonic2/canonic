@@ -94,18 +94,31 @@ pub(crate) fn resolve(
     })
 }
 
-/// Whether the frozen writable roots include the whole directory.
+/// Whether a declared `writable` entry covers `path`, with `~/` resolved
+/// against `home`. Entries with `${hub.*}` tokens are skipped, because those
+/// paths exist only once a launch is planned.
 #[cfg(target_os = "macos")]
-pub(crate) fn includes_writable_root(sandbox: &Sandbox, path: &Path) -> Result<bool> {
+pub(crate) fn declares_writable(declared: &Declared, home: &str, path: &Path) -> Result<bool> {
     let path = lenient(path)?;
-    Ok(sandbox.writable.iter().any(|writable| {
-        if writable.prefix {
-            path.to_string_lossy()
-                .starts_with(writable.path.to_string_lossy().as_ref())
+    let literal = |text: &str| {
+        if text.contains("${") {
+            Err(Error::new("sandbox_path", "planned path"))
         } else {
-            path.starts_with(&writable.path)
+            Ok(text.to_owned())
         }
-    }))
+    };
+    Ok(declared
+        .writable
+        .iter()
+        .filter_map(|entry| declared_path(entry, Some(home), &literal).ok())
+        .any(|writable| {
+            if writable.prefix {
+                path.to_string_lossy()
+                    .starts_with(writable.path.to_string_lossy().as_ref())
+            } else {
+                path.starts_with(&writable.path)
+            }
+        }))
 }
 
 fn declared_path(

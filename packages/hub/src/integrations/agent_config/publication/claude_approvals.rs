@@ -9,17 +9,39 @@ use std::{
     path::PathBuf,
 };
 
-pub(super) fn config_dir(home: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
+/// Claude stores its state in the home folder or in the explicitly selected folder.
+pub(crate) enum UserConfigDir {
+    Home(PathBuf),
+    Override(PathBuf),
+}
+
+impl UserConfigDir {
+    pub(crate) fn settings_dir(&self) -> PathBuf {
+        match self {
+            Self::Home(home) => home.join(".claude"),
+            Self::Override(directory) => directory.clone(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn state_dir(&self) -> &std::path::Path {
+        match self {
+            Self::Home(directory) | Self::Override(directory) => directory,
+        }
+    }
+}
+
+pub(super) fn config_dir(home: impl FnOnce() -> Result<PathBuf>) -> Result<UserConfigDir> {
     if let Some(directory) = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
     {
-        return Ok(directory);
+        return Ok(UserConfigDir::Override(directory));
     }
-    Ok(home()?.join(".claude"))
+    home().map(UserConfigDir::Home)
 }
 
-pub(crate) fn user_config_dir() -> Result<PathBuf> {
+pub(crate) fn user_config_dir() -> Result<UserConfigDir> {
     config_dir(|| {
         dirs::home_dir()
             .and_then(|path| path.canonicalize().ok())
@@ -168,8 +190,8 @@ impl Inputs {
     /// Status needs only the Claude settings location and reads no setup lock
     /// or authentication configuration.
     pub(super) fn read_native(root: &Root) -> Result<Self> {
-        let home = user_config_dir()?;
-        Self::read(root, &BTreeMap::from([("claude".into(), home)]))
+        let settings = user_config_dir()?.settings_dir();
+        Self::read(root, &BTreeMap::from([("claude".into(), settings)]))
     }
 
     pub(super) fn read(root: &Root, homes: &BTreeMap<String, PathBuf>) -> Result<Self> {

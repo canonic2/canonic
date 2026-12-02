@@ -18,6 +18,24 @@ fn bounded_publication_refuses_unreadable_outputs_before_replacement() {
 }
 
 #[test]
+fn publication_keeps_a_write_made_after_the_caller_read_the_file() {
+    let root = TempDir::new().unwrap();
+    let path = Path::new("state.json");
+    fs::write(root.path().join(path), "read").unwrap();
+    // Another writer replaces the file between the caller's read and publish.
+    fs::write(root.path().join(path), "concurrent").unwrap();
+    assert!(publish_replacing(root.path(), path, b"mine", Some(b"read"), 16).is_err());
+    assert_eq!(
+        fs::read_to_string(root.path().join(path)).unwrap(),
+        "concurrent"
+    );
+    publish_replacing(root.path(), path, b"mine", Some(b"concurrent"), 16).unwrap();
+    assert_eq!(fs::read_to_string(root.path().join(path)).unwrap(), "mine");
+    assert!(publish_replacing(root.path(), Path::new("absent"), b"new", Some(b"x"), 16).is_err());
+    publish_replacing(root.path(), Path::new("absent"), b"new", None, 16).unwrap();
+}
+
+#[test]
 fn the_project_view_uses_the_chosen_native_clients_and_rejects_later_edits() {
     let root = TempDir::new().unwrap();
     fs::create_dir(root.path().join(".hub")).unwrap();
