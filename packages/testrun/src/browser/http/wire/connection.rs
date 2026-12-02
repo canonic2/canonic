@@ -20,6 +20,8 @@ use ureq::{
 use uuid::Uuid;
 #[cfg(test)]
 mod certificate_scope_tests;
+#[cfg(test)]
+mod shutdown_tests;
 
 #[derive(Debug)]
 pub(in crate::browser::http) struct ConnectionConnector {
@@ -403,7 +405,7 @@ impl Tls {
         Ok(Some(Box::new(SecureSocket {
             stream: rustls::StreamOwned {
                 conn,
-                sock: TransportAdapter::new(transport.boxed()),
+                sock: TransportAdapter::new(transport.boxed(), details.current_time.clone()),
             },
             buffers: LazyBuffers::new(
                 details.config.input_buffer_size(),

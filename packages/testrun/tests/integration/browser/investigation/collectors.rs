@@ -149,8 +149,8 @@ fn trace_sources(report: &Value, source: &std::path::Path, label: &str, live: bo
     let bytes = std::fs::read(report["attachment"]["path"].as_str().unwrap()).unwrap();
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let name = format!(
-        "src/{:x}.ts",
-        Sha1::digest(source.to_str().unwrap().as_bytes())
+        "src/{}.ts",
+        testrun::hex::encode(&Sha1::digest(source.to_str().unwrap().as_bytes()))
     );
     if live {
         let mut text = String::new();

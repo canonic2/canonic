@@ -106,7 +106,7 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T> {
         .map_err(|_| Error::invalid("Invalid diagnostic arguments"))
 }
 fn digest(value: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(value))
+    crate::hex::encode(&Sha256::digest(value))
 }
 fn id(prefix: &str, submission: &str) -> Result<String> {
     model::label(submission, 128)?;

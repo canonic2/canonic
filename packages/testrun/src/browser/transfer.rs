@@ -113,7 +113,7 @@ impl Fixture {
         let path = directory.join(format!("{}.bin", reference.id));
         let summary = json!({
             "reference":reference,"name":input.name,"mimeType":input.mime_type,
-            "bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),
+            "bytes":bytes.len(),"sha256":crate::hex::encode(&Sha256::digest(&bytes)),
             "provenance":input.provenance,"cleared":input.cleared
         });
         tokio::task::spawn_blocking(move || {
@@ -153,7 +153,7 @@ impl Fixture {
                 .read_to_end(&mut bytes)
                 .map_err(|error| Error::caused("FIXTURE_IO", error))?;
             if summary["bytes"] != bytes.len()
-                || summary["sha256"] != format!("{:x}", Sha256::digest(&bytes))
+                || summary["sha256"] != crate::hex::encode(&Sha256::digest(&bytes))
             {
                 return Err("FIXTURE_CHANGED".into());
             }

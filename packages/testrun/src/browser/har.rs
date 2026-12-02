@@ -374,7 +374,7 @@ fn attachment_name(bytes: &[u8], headers: &[Header]) -> String {
         "application/xml" | "text/xml" => "xml",
         _ => "dat",
     };
-    format!("{:x}.{extension}", Sha256::digest(bytes))
+    format!("{}.{extension}", crate::hex::encode(&Sha256::digest(bytes)))
 }
 impl Archive {
     /// Entries with bodies inline, or as member names when `members` collects attachments.

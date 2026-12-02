@@ -426,7 +426,7 @@ impl Session {
         }
         workflows::validate(request.syntax_probe().as_ref().unwrap_or(&request))?;
         let bytes = serde_json::to_vec(&request).map_err(|_| Error::from("INVALID_ARGUMENT"))?;
-        let fingerprint = format!("{:x}", Sha256::digest(&bytes));
+        let fingerprint = crate::hex::encode(&Sha256::digest(&bytes));
         // A poisoned lock still answers admission: the lost phase refuses.
         let mut state = recovered(&self.0.host.state);
         if let Some(previous) = state.operations.get(&id) {

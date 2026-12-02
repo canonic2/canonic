@@ -108,7 +108,7 @@ pub(super) async fn state(mcp: &mut Mcp, target: &str, receipt: &Value) -> Value
     assert_eq!(report["attachment"]["bytes"], bytes.len());
     assert_eq!(
         report["attachment"]["sha256"],
-        format!("{:x}", Sha256::digest(&bytes))
+        testrun::hex::encode(&Sha256::digest(&bytes))
     );
     #[cfg(unix)]
     {

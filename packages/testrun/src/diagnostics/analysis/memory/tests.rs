@@ -310,14 +310,19 @@ fn diagnostic_memory_comparison_is_class_only_and_refuses_changed_process_build_
 }
 #[test]
 fn diagnostic_memory_apple_exports_keep_units_stacks_and_inspection_effects_separate() {
-    let mut options:crate::diagnostics::native_trace::Options=serde_json::from_value(json!({"backend":"xctrace","mode":"capture","targetId":"device:ACME","appId":"com.example.acme","processId":42,"allowAttach":true,"template":"Allocations"})).unwrap();
-    assert!(options.validate().is_err());
-    options.allow_allocation_recording = true;
-    assert!(options.validate().is_ok());
-    options.template = Some("Leaks".into());
-    assert!(options.validate().is_err());
-    options.allow_heap_inspection = true;
-    assert!(options.validate().is_ok());
+    // xctrace capture options validate only on macOS; the export decoding
+    // below is platform-independent.
+    #[cfg(target_os = "macos")]
+    {
+        let mut options:crate::diagnostics::native_trace::Options=serde_json::from_value(json!({"backend":"xctrace","mode":"capture","targetId":"device:ACME","appId":"com.example.acme","processId":42,"allowAttach":true,"template":"Allocations"})).unwrap();
+        assert!(options.validate().is_err());
+        options.allow_allocation_recording = true;
+        assert!(options.validate().is_ok());
+        options.template = Some("Leaks".into());
+        assert!(options.validate().is_err());
+        options.allow_heap_inspection = true;
+        assert!(options.validate().is_ok());
+    }
     let tables=super::super::decode::native_trace::memory_tables(br#"<trace-toc><run><data><table schema="heap-allocations"/><table schema="vm-tracker"/><table schema="gui-private-memory-graph"/></data></run></trace-toc>"#).unwrap();
     assert_eq!(tables, vec!["heap-allocations", "vm-tracker"]);
     use base64::Engine;

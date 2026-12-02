@@ -38,7 +38,7 @@ impl Format {
         let path = directory.join(format!("{}-{id}.{}", self.prefix, self.extension));
         crate::artifacts::write(&path, bytes)
             .map_err(|error| Error::caused("EVIDENCE_IO", error))?;
-        let digest = format!("{:x}", Sha256::digest(bytes));
+        let digest = crate::hex::encode(&Sha256::digest(bytes));
         metadata["evidenceId"] = json!(id);
         metadata["attachment"] =
             json!({"path":path,"bytes":bytes.len(),"sha256":digest,"mimeType":self.mime});
@@ -73,7 +73,7 @@ impl Artifact {
         file.take(self.bytes as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| Error::caused("EVIDENCE_IO", error))?;
-        if format!("{:x}", Sha256::digest(&bytes)) != self.digest {
+        if crate::hex::encode(&Sha256::digest(&bytes)) != self.digest {
             return Err("EVIDENCE_CHANGED".into());
         }
         Ok(bytes)

@@ -21,7 +21,7 @@ impl Archive {
     pub(crate) fn scoped(&self, session: &str) -> Self {
         Self(
             self.0
-                .join(format!("{:x}", Sha256::digest(session.as_bytes()))),
+                .join(crate::hex::encode(&Sha256::digest(session.as_bytes()))),
         )
     }
     pub(super) fn prepare_scoped(&self, session: &str) -> Result<()> {
@@ -43,9 +43,9 @@ impl Archive {
     }
     fn path(&self, command: &str, batch: bool) -> PathBuf {
         self.0.join(format!(
-            "{}-{:x}.json",
+            "{}-{}.json",
             if batch { "batch" } else { "action" },
-            Sha256::digest(command.as_bytes())
+            crate::hex::encode(&Sha256::digest(command.as_bytes()))
         ))
     }
     pub(crate) fn record(&self, command: &str, status: &Value) -> Result<()> {

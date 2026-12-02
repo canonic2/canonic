@@ -76,7 +76,7 @@ impl Snapshot {
                 cancel,
             )?;
         }
-        snapshot.sha256 = format!("{:x}", hash.finalize());
+        snapshot.sha256 = crate::hex::encode(&hash.finalize());
         Ok(snapshot)
     }
 }

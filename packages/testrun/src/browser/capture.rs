@@ -207,7 +207,7 @@ fn write_screenshot_with_io(
         "path":path,
         "mimeType":mime,
         "bytes":bytes.len(),
-        "sha256":format!("{:x}", Sha256::digest(bytes)),
+        "sha256":crate::hex::encode(&Sha256::digest(bytes)),
     });
     let synced = sync_directory(path.parent().expect("Capture output parent"));
     let durability_confirmed = synced.is_ok();
@@ -303,7 +303,7 @@ pub(crate) async fn compare(
             let mut bytes=Vec::new();
             std::fs::File::open(path).and_then(|file|file.take(16*1024*1024+1).read_to_end(&mut bytes)).map_err(|error|Error::caused("CAPTURE_IO",error))?;
             if bytes.len()>16*1024*1024{return Err("CAPTURE_CHANGED".into());}
-            if record["attachment"]["sha256"]!=format!("{:x}",Sha256::digest(&bytes)){return Err("CAPTURE_CHANGED".into());}
+            if record["attachment"]["sha256"]!=crate::hex::encode(&Sha256::digest(&bytes)){return Err("CAPTURE_CHANGED".into());}
             image::load_from_memory(&bytes).map(|image|image.to_rgba8()).map_err(|error|Error::caused("INVALID_CAPTURE",error))
         };
         let a=read(&baseline)?;let b=read(&actual)?;
@@ -318,7 +318,7 @@ pub(crate) async fn compare(
         image::DynamicImage::ImageRgba8(output).write_to(&mut encoded,image::ImageFormat::Png).map_err(|error|Error::caused("CAPTURE_IO",error))?;
         if encoded.get_ref().len()>16*1024*1024{return Err("CAPTURE_BYTE_LIMIT".into());}
         crate::artifacts::write(&path,encoded.get_ref()).map_err(|error|Error::caused("CAPTURE_IO",error))?;
-        Ok(json!({"comparisonId":id,"baseline":baseline["captureId"],"actual":actual["captureId"],"sourceHashes":{"baseline":baseline["attachment"]["sha256"],"actual":actual["attachment"]["sha256"]},"changedPixels":changed,"changedRatio":ratio,"threshold":threshold,"maxChangedRatio":max_changed_ratio,"matches":ratio<=max_changed_ratio,"attachment":{"path":path,"mimeType":"image/png","bytes":encoded.get_ref().len(),"sha256":format!("{:x}",Sha256::digest(encoded.get_ref()))},"privacy":"local-private"}))
+        Ok(json!({"comparisonId":id,"baseline":baseline["captureId"],"actual":actual["captureId"],"sourceHashes":{"baseline":baseline["attachment"]["sha256"],"actual":actual["attachment"]["sha256"]},"changedPixels":changed,"changedRatio":ratio,"threshold":threshold,"maxChangedRatio":max_changed_ratio,"matches":ratio<=max_changed_ratio,"attachment":{"path":path,"mimeType":"image/png","bytes":encoded.get_ref().len(),"sha256":crate::hex::encode(&Sha256::digest(encoded.get_ref()))},"privacy":"local-private"}))
     }).await.map_err(|_|Error::from("CAPTURE_IO"))?
 }
 #[cfg(test)]
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(partial["attachment"]["bytes"], bytes.len());
         assert_eq!(
             partial["attachment"]["sha256"],
-            format!("{:x}", Sha256::digest(bytes))
+            crate::hex::encode(&Sha256::digest(bytes))
         );
         assert_eq!(
             write_screenshot(root.path(), Some(path.clone()), Format::Png, b"replacement")
@@ -547,7 +547,7 @@ mod tests {
         let saved = std::fs::read(&destination).unwrap();
         assert_eq!(
             b["attachment"]["sha256"],
-            format!("{:x}", Sha256::digest(&saved))
+            crate::hex::encode(&Sha256::digest(&saved))
         );
         assert_eq!(
             output_path(&capture).unwrap_err().code,

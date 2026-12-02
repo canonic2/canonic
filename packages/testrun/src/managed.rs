@@ -263,7 +263,7 @@ pub(crate) struct Caller {
     pub(crate) device_set: Option<PathBuf>,
 }
 fn hash(value: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(value.as_ref()))
+    crate::hex::encode(&Sha256::digest(value.as_ref()))
 }
 pub(crate) fn request_key(connection: &str, id: &Value) -> String {
     hash(format!("{connection}:{id}"))

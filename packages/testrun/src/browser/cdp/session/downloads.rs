@@ -227,7 +227,7 @@ impl Worker {
             .get_mut(&reference)
             .expect("Download");
         download.summary["state"] = json!("complete");
-        download.summary["artifact"] = json!({"path":output,"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"mimeType":"application/octet-stream"});
+        download.summary["artifact"] = json!({"path":output,"bytes":bytes.len(),"sha256":crate::hex::encode(&Sha256::digest(&bytes)),"mimeType":"application/octet-stream"});
         tokio::fs::remove_file(path)
             .await
             .map_err(|error| Error::caused("DOWNLOAD_IO", error))?;

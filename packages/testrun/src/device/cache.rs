@@ -83,7 +83,7 @@ fn digest(path: &Path) -> Result<String> {
     }
     let mut hash = Sha256::new();
     walk(path, path, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex::encode(&hash.finalize()))
 }
 
 fn products(entry: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -385,7 +385,7 @@ fn key(source: &str, serial: &str, team: &str, toolchain: &[&[u8]]) -> String {
         hash.update((input.len() as u64).to_be_bytes());
         hash.update(input);
     }
-    format!("{:x}", hash.finalize())
+    crate::hex::encode(&hash.finalize())
 }
 
 #[cfg(test)]

@@ -34,7 +34,10 @@ impl ControlLease {
             let path = dirs::data_local_dir()
                 .ok_or_else(unavailable)?
                 .join("Testrun/browser-control")
-                .join(format!("{:x}.lock", Sha256::digest(target.as_bytes())));
+                .join(format!(
+                    "{}.lock",
+                    crate::hex::encode(&Sha256::digest(target.as_bytes()))
+                ));
             let file = endpoint::lock_private_file(&path).map_err(|error| {
                 if matches!(error, canonic_process_kit::Error::AlreadyRunning) {
                     let mut error = Error::new(
@@ -86,7 +89,10 @@ impl ControlLease {
             return Ok(None);
         }
         crate::artifacts::check_private_directory(&root)?;
-        let path = root.join(format!("{:x}.lock", Sha256::digest(target.as_bytes())));
+        let path = root.join(format!(
+            "{}.lock",
+            crate::hex::encode(&Sha256::digest(target.as_bytes()))
+        ));
         let file = match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -156,7 +162,10 @@ impl ControlLease {
                 "Controller lock directory must be private and owned by this user",
             ));
         }
-        let path = root.join(format!("{:x}.lock", Sha256::digest(target.as_bytes())));
+        let path = root.join(format!(
+            "{}.lock",
+            crate::hex::encode(&Sha256::digest(target.as_bytes()))
+        ));
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)

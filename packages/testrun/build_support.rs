@@ -2,6 +2,9 @@
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[path = "src/hex.rs"]
+mod hex;
+
 pub fn inputs(root: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     fn visit(path: &Path, extensions: &[&str], files: &mut Vec<PathBuf>) {
         let name = path.file_name().unwrap().to_string_lossy();
@@ -119,7 +122,7 @@ pub fn fingerprint(files: &[PathBuf], configuration: &[String]) -> String {
         digest.update((value.len() as u64).to_be_bytes());
         digest.update(value.as_bytes());
     }
-    format!("{:x}", digest.finalize())
+    hex::encode(&digest.finalize())
 }
 
 pub struct ArtifactCache {
@@ -183,6 +186,14 @@ mod tests {
         assert_ne!(
             fingerprint(&inputs(root.path(), &["rs", "hex"]), &["release".into()]),
             identity()
+        );
+    }
+
+    #[test]
+    fn fingerprint_is_the_lowercase_hex_sha256_of_its_inputs() {
+        assert_eq!(
+            fingerprint(&[], &[]),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
 

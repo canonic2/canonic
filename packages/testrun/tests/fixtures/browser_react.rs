@@ -21,9 +21,12 @@ pub fn asset(dom: bool) -> Vec<u8> {
     };
     let bytes = std::fs::read(std::path::Path::new(&root).join(name)).unwrap();
     assert_eq!(
-        format!("{:x}", Sha256::digest(&bytes)),
+        hex::encode(&Sha256::digest(&bytes)),
         digest,
         "React fixture bytes changed"
     );
     bytes
 }
+
+#[path = "../../src/hex.rs"]
+mod hex;

@@ -55,7 +55,9 @@ fn request_id(id: &Value) -> String {
         {
             id.to_owned()
         }
-        Some(id) => format!("t{:x}", Sha256::digest(id.as_bytes()))[..41].to_owned(),
+        Some(id) => {
+            format!("t{}", crate::hex::encode(&Sha256::digest(id.as_bytes())))[..41].to_owned()
+        }
         None => uuid::Uuid::new_v4().to_string(),
     }
 }

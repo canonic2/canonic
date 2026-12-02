@@ -100,9 +100,11 @@ impl Budget {
             }
             Duration::NotHappening => Duration::NotHappening,
         };
+        // Per-read and per-write limits pass through unchanged; the transport
+        // that performs each I/O applies them.
         Ok(NextTimeout {
             after,
-            reason: self.timeout.reason,
+            ..self.timeout
         })
     }
     fn send(&self, transport: &mut dyn Transport, bytes: &[u8]) -> Result<(), ureq::Error> {
@@ -297,6 +299,7 @@ impl Connector for Handshake {
             timeout: budget.next()?,
             current_time: details.current_time.clone(),
             run_connector: details.run_connector.clone(),
+            register_shutdown: details.register_shutdown.clone(),
         };
         let mut transport =
             super::super::wire::connection::ConnectionConnector::new(self.trace.clone())
@@ -323,5 +326,68 @@ impl Connector for Handshake {
         }
         budget.next()?;
         Ok(Some(transport))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Budget;
+    use std::time::Instant;
+    use ureq::{
+        Timeout,
+        unversioned::transport::{NextTimeout, time::Duration},
+    };
+
+    #[test]
+    fn budget_spends_the_request_timeout_and_keeps_per_io_limits() {
+        let given = NextTimeout {
+            after: Duration::Exact(std::time::Duration::from_secs(10)),
+            reason: Timeout::Connect,
+            per_read: Some(std::time::Duration::from_secs(2).into()),
+            per_write: Some(std::time::Duration::from_secs(3).into()),
+        };
+        let budget = Budget {
+            started: Instant::now() - std::time::Duration::from_secs(4),
+            timeout: given,
+            cancelled: None,
+        };
+        let next = budget.next().unwrap();
+        assert!(*next.after <= std::time::Duration::from_secs(6));
+        assert!(*next.after > std::time::Duration::ZERO);
+        assert_eq!(next.reason, given.reason);
+        assert_eq!(next.per_read, given.per_read);
+        assert_eq!(next.per_write, given.per_write);
+
+        let unbounded = Budget {
+            started: Instant::now(),
+            timeout: NextTimeout {
+                after: Duration::NotHappening,
+                ..given
+            },
+            cancelled: None,
+        }
+        .next()
+        .unwrap();
+        assert!(unbounded.after.is_not_happening());
+        assert_eq!(unbounded.per_read, given.per_read);
+        assert_eq!(unbounded.per_write, given.per_write);
+    }
+
+    #[test]
+    fn budget_expires_with_the_request_reason_not_a_per_io_reason() {
+        let budget = Budget {
+            started: Instant::now() - std::time::Duration::from_secs(2),
+            timeout: NextTimeout {
+                after: Duration::Exact(std::time::Duration::from_secs(1)),
+                reason: Timeout::Connect,
+                per_read: Some(std::time::Duration::from_secs(5).into()),
+                per_write: None,
+            },
+            cancelled: None,
+        };
+        assert!(matches!(
+            budget.next(),
+            Err(ureq::Error::Timeout(Timeout::Connect))
+        ));
     }
 }

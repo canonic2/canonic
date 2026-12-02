@@ -69,7 +69,7 @@ fn embedded_manifests_match_the_complete_source_tree_byte_for_byte() {
         assert_eq!(file["size"], bytes.len());
         assert_eq!(
             file["digest"],
-            format!("sha256:{:x}", Sha256::digest(bytes))
+            format!("sha256:{}", crate::hex::encode(&Sha256::digest(bytes)))
         );
         assert!(catalog.read(&uri).is_some());
     }

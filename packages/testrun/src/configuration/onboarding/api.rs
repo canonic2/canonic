@@ -110,12 +110,9 @@ pub(crate) fn review(
     if config.is_some() {
         identity["config"] = json!(destination);
     }
-    let digest = configuration.as_ref().map(|_| {
-        format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&identity).unwrap())
-        )
-    });
+    let digest = configuration
+        .as_ref()
+        .map(|_| crate::hex::encode(&Sha256::digest(serde_json::to_vec(&identity).unwrap())));
     Ok(
         json!({"dryRun":true,"root":discovery.root,"discovery":discovery,"configuration":configuration,"planDigest":digest,"canCreate":can_create,"blocker":blocker,"writes":[{"path":destination,"operation":"create"},{"path":ignore,"entry":entry,"operation":"append_local_ignore_if_missing"}],"warnings":discovery.warnings,"truncated":discovery.truncated}),
     )

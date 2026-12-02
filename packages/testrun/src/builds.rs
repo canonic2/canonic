@@ -115,7 +115,7 @@ impl Request {
         }
         Ok(format!(
             "build-{}",
-            &format!("{:x}", Sha256::digest(key.as_bytes()))[..32]
+            &crate::hex::encode(&Sha256::digest(key.as_bytes()))[..32]
         ))
     }
     fn signature(&self) -> String {
@@ -125,10 +125,7 @@ impl Request {
             request.baseline.clear();
             request.bindings.clear();
         }
-        format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&request).unwrap())
-        )
+        crate::hex::encode(&Sha256::digest(serde_json::to_vec(&request).unwrap()))
     }
 }
 #[derive(Clone, Default, Deserialize, Serialize)]

@@ -53,10 +53,9 @@ impl Server {
                 "A current controller lease is required",
             ));
         }
-        let signature = json!(format!(
-            "{:x}",
-            Sha256::digest(json!({"tool":name,"arguments":args}).to_string().as_bytes())
-        ));
+        let signature = json!(crate::hex::encode(&Sha256::digest(
+            json!({"tool":name,"arguments":args}).to_string().as_bytes()
+        )));
         if let Some((previous, status)) = session.journal.get(&command_id) {
             if previous != &signature {
                 return Err(Error::new(

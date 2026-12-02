@@ -126,7 +126,7 @@ impl DeviceSet {
         #[cfg(not(unix))]
         let anchor = path.display().to_string();
         Ok(Self {
-            identity: format!("{:x}", Sha256::digest(anchor.as_bytes())),
+            identity: crate::hex::encode(&Sha256::digest(anchor.as_bytes())),
             path: Some(path),
         })
     }

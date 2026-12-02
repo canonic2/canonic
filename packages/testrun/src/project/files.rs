@@ -79,7 +79,7 @@ pub(crate) fn capture(root: &Path, effects: &[String]) -> Value {
                         budget -= bytes.len() as u64;
                         entries.insert(
                             label,
-                            json!({"state":"file","sha256":format!("{:x}",Sha256::digest(&bytes))}),
+                            json!({"state":"file","sha256":crate::hex::encode(&Sha256::digest(&bytes))}),
                         );
                     }
                     _ => {

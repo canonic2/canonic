@@ -57,7 +57,7 @@ impl Workspace {
     /// the product's layout: the pool key under the current protocol version.
     pub(crate) fn pool_directory(&self) -> std::path::PathBuf {
         use sha2::{Digest, Sha256};
-        let hash = format!("{:x}", Sha256::digest(b"manager"));
+        let hash = testrun::hex::encode(&Sha256::digest(b"manager"));
         self.data_root().join(format!("v7-{}", &hash[..16]))
     }
     /// The records directory of the one connected target: its selection,

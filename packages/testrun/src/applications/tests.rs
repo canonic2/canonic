@@ -445,7 +445,7 @@ fn snapshots_are_private_stable_and_reject_escaping_links() {
     let bytes = std::fs::read(&snapshot.path).unwrap();
     {
         use sha2::{Digest, Sha256};
-        assert_eq!(snapshot.sha256, format!("{:x}", Sha256::digest(&bytes)));
+        assert_eq!(snapshot.sha256, crate::hex::encode(&Sha256::digest(&bytes)));
     }
     std::fs::write(&path, b"modified").unwrap();
     assert_eq!(std::fs::read(&snapshot.path).unwrap(), bytes);

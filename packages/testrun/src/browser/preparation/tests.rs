@@ -181,7 +181,7 @@ fn fixture_artifact(path: &Path) -> &'static Artifact {
     Box::leak(Box::new(Artifact {
         id: "acme-chrome-fixture",
         url: "https://example.com/acme.zip",
-        sha256: Box::leak(format!("{:x}", Sha256::digest(&bytes)).into_boxed_str()),
+        sha256: Box::leak(crate::hex::encode(&Sha256::digest(&bytes)).into_boxed_str()),
         bytes: bytes.len() as u64,
         directory: "chrome-fixture",
         entry: "Acme/browser",

@@ -258,6 +258,7 @@ impl Connector for WireConnector {
                 timeout: details.timeout,
                 current_time: details.current_time.clone(),
                 run_connector: details.run_connector.clone(),
+                register_shutdown: details.register_shutdown.clone(),
             };
             &proxy_details
         } else {

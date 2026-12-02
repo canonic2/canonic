@@ -291,7 +291,10 @@ impl Reader {
                 };
                 Ok((
                     Self::Import { file, metadata },
-                    format!("import:{:x}", Sha256::digest(identity.as_bytes())),
+                    format!(
+                        "import:{}",
+                        crate::hex::encode(&Sha256::digest(identity.as_bytes()))
+                    ),
                 ))
             }
             Source::BuildOutput { operation_id } => {
