@@ -1,6 +1,11 @@
-//! Connection-owned agent terminals and local operator attachment.
+//! Live agent terminals and local operator attachment.
 
-use super::{Error, RawMode, Result, admit_shell, focus, model, owned, relay, window};
+pub(crate) mod detached;
+
+use super::{
+    Error, RawMode, Result, admit_shell, check_terminal_cancellation, focus, model, owned, relay,
+    window,
+};
 use crate::{
     execution::process::terminal::{DATA, RESIZE, read_frame, resize, write_frame},
     features::agents::api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
@@ -11,6 +16,7 @@ use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -34,6 +40,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const ATTACHED: u8 = 16;
 const ATTACH: u8 = 17;
 const RESUME_CAPTURE: u8 = 18;
+const REPLAY: u8 = 19;
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
 /// Output this recent means the screen may still be changing.
 const QUIET: Duration = Duration::from_secs(1);
@@ -46,13 +53,193 @@ type SessionsById = BTreeMap<SessionKey, Slot>;
 #[derive(Default)]
 pub(crate) struct Sessions(Mutex<SessionsById>);
 
-pub(crate) struct Launch<'a> {
-    pub root: &'a Path,
-    pub workspace: &'a str,
-    pub kind: &'a str,
-    pub argv: &'a [String],
-    pub pending_prompt: Option<&'a str>,
-    pub request_id: Option<&'a str>,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Start {
+    pub workspace: String,
+    pub kind: String,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub request_id: Option<String>,
+    pub config: Option<PathBuf>,
+}
+
+struct Launch<'a> {
+    root: &'a Path,
+    workspace: &'a str,
+    kind: &'a str,
+    config: Option<&'a Path>,
+    argv: Vec<String>,
+    pending_prompt: Option<&'a str>,
+    id: String,
+    path: PathBuf,
+    digest: String,
+}
+
+struct Operator {
+    terminal: Arc<Terminal>,
+    listener: Listener,
+    closed: UnixStream,
+    _launch_files: Option<tempfile::TempDir>,
+}
+
+impl Operator {
+    fn serve(self, replay_digest: Option<&str>) {
+        serve_operator(
+            &self.terminal,
+            &self.listener.socket,
+            &self.closed,
+            replay_digest,
+        );
+    }
+}
+
+impl<'a> Launch<'a> {
+    fn new(root: &'a Path, input: &'a Start) -> Result<Self> {
+        let invocation = crate::features::agents::capabilities::terminal_invocation(
+            &input.kind,
+            input.model.as_deref(),
+            input.prompt.as_deref(),
+        )?;
+        let id = input.request_id.clone().map_or_else(model::id, Ok)?;
+        let path = socket_path(root, &id)?;
+        let digest = crate::interface::hash::digest(&serde_json::to_vec(&(
+            &input.workspace,
+            &input.kind,
+            &input.config,
+            &invocation.argv,
+            invocation.pending_prompt,
+        ))?);
+        Ok(Self {
+            root,
+            workspace: &input.workspace,
+            kind: &input.kind,
+            config: input.config.as_deref(),
+            argv: invocation.argv,
+            pending_prompt: invocation.pending_prompt,
+            id,
+            path,
+            digest,
+        })
+    }
+
+    fn result(&self) -> Value {
+        let mut result = json!({
+            "outcome": "terminal_started",
+            "kind": self.kind,
+            "workspace_id": self.workspace,
+            "execution": self.id,
+            "attach_command": project::command(self.root, &format!("agent attach {}", self.id)),
+        });
+        if let Some(prompt) = self.pending_prompt {
+            result["pending_prompt"] = json!(prompt);
+        }
+        result
+    }
+
+    fn prepare(&self, state: &model::Registry) -> Result<TerminalSetup> {
+        use crate::features::agents::{capabilities, claude, require_published};
+        let registered = state.workspaces.get(self.workspace).ok_or_else(|| {
+            Error::new(
+                "workspace_missing",
+                "the selected workspace is no longer registered",
+            )
+        })?;
+        let checkout = &registered.checkout.path;
+        require_published(self.root, checkout, self.kind)?;
+        let program = installed_program(&self.argv[0])?;
+        if self.kind == "claude"
+            && let Some(setup) = claude::profile::prepare(self.root, state, registered, &program)?
+        {
+            return Ok(setup);
+        }
+        let codex_hook_review =
+            self.kind == "codex" && matches!(registered.provider.as_str(), "gate" | "git");
+        Ok(TerminalSetup {
+            program,
+            arguments: if codex_hook_review {
+                Vec::new()
+            } else {
+                capabilities::checkout_arguments(self.kind, self.root, checkout)
+            },
+            codex_hook_review,
+            launch_files: None,
+        })
+    }
+
+    fn open(&self, cancelled: impl Fn() -> bool + Sync) -> Result<(Session, Operator)> {
+        let cancelled = Some(&cancelled as &(dyn Fn() -> bool + Sync));
+        check_terminal_cancellation(cancelled)?;
+        // Reserve the ID before any native startup probes or profile updates.
+        let endpoint = manager::admission::endpoint_root(self.root)?;
+        storage::directory(&endpoint.path().join("a"))?;
+        let listener = Listener::bind(self.path.clone())?;
+        let state = storage::Store::snapshot(self.root)?;
+        if state.executions.executions.contains_key(&self.id)
+            || state
+                .history
+                .get(&self.id)
+                .is_some_and(|entry| entry.kind == model::HistoryKind::Execution)
+        {
+            return Err(Error::new(
+                "terminal_missing",
+                "The previous terminal is unavailable. Use a new request ID to start another.",
+            ));
+        }
+        let TerminalSetup {
+            program,
+            arguments,
+            codex_hook_review,
+            launch_files,
+        } = self.prepare(&state)?;
+        let mut argv = self.argv.clone();
+        argv[0] = program;
+        argv.splice(1..1, arguments);
+        check_terminal_cancellation(cancelled)?;
+        let output_scope =
+            crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
+        let (_, stream, owner) = admit_shell(
+            self.root,
+            self.workspace,
+            &argv,
+            None,
+            None,
+            self.config,
+            false,
+            false,
+            None,
+            Some(&self.id),
+            codex_hook_review,
+            cancelled,
+        )?;
+        check_terminal_cancellation(cancelled)?;
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        let terminal = Arc::new(Terminal {
+            state: Mutex::default(),
+            stream,
+            output_scope,
+            workspace: self.workspace.to_owned(),
+            kind: self.kind.to_owned(),
+        });
+        let session = Session {
+            terminal: Arc::clone(&terminal),
+            _owner: owner,
+        };
+        let output = Arc::clone(&terminal);
+        let (wake, closed) = UnixStream::pair()?;
+        thread::Builder::new().spawn(move || {
+            capture(&output);
+            drop(wake);
+        })?;
+        Ok((
+            session,
+            Operator {
+                terminal,
+                listener,
+                closed,
+                _launch_files: launch_files,
+            },
+        ))
+    }
 }
 
 pub(crate) struct TerminalSetup {
@@ -64,13 +251,12 @@ pub(crate) struct TerminalSetup {
 
 struct Session {
     terminal: Arc<Terminal>,
-    digest: String,
     _owner: UnixStream,
 }
 
-enum Slot {
-    Starting(String),
-    Active(Session),
+struct Slot {
+    digest: String,
+    session: Option<Session>,
 }
 
 struct Reservation<'a> {
@@ -82,7 +268,10 @@ struct Reservation<'a> {
 impl Reservation<'_> {
     fn publish(mut self, session: Session) {
         let mut sessions = self.sessions.sessions();
-        *sessions.get_mut(&self.key).expect("owned reservation") = Slot::Active(session);
+        sessions
+            .get_mut(&self.key)
+            .expect("owned reservation")
+            .session = Some(session);
         self.published = true;
     }
 }
@@ -215,29 +404,27 @@ impl Sessions {
     fn reserve(&self, key: SessionKey, digest: &str) -> Result<Option<Reservation<'_>>> {
         let mut sessions = self.sessions();
         if let Some(previous) = sessions.get(&key) {
-            let previous_digest = match previous {
-                Slot::Starting(digest) => digest,
-                Slot::Active(session) => &session.digest,
-            };
-            if previous_digest != digest {
+            if previous.digest != digest {
                 return Err(Error::new(
                     "request_id",
                     "terminal request ID was used with different inputs",
                 ));
             }
-            return match previous {
-                Slot::Starting(_) => Err(starting()),
-                Slot::Active(_) => Ok(None),
+            return if previous.session.is_some() {
+                Ok(None)
+            } else {
+                Err(starting())
             };
         }
         if sessions.len() >= MAX_SESSIONS {
-            sessions.retain(|_, slot| match slot {
-                Slot::Starting(_) => true,
-                Slot::Active(session) => session
-                    .terminal
-                    .state
-                    .try_lock()
-                    .map_or(true, |state| !state.closed),
+            sessions.retain(|_, slot| {
+                slot.session.as_ref().is_none_or(|session| {
+                    session
+                        .terminal
+                        .state
+                        .try_lock()
+                        .map_or(true, |state| !state.closed)
+                })
             });
         }
         if sessions.len() >= MAX_SESSIONS {
@@ -246,7 +433,13 @@ impl Sessions {
                 "close a terminal before starting another",
             ));
         }
-        sessions.insert(key.clone(), Slot::Starting(digest.to_owned()));
+        sessions.insert(
+            key.clone(),
+            Slot {
+                digest: digest.to_owned(),
+                session: None,
+            },
+        );
         Ok(Some(Reservation {
             sessions: self,
             key,
@@ -254,117 +447,29 @@ impl Sessions {
         }))
     }
 
-    /// Starts the terminal once `ready` accepts it, inserting the arguments it
-    /// returns after the program. A replay of a started request returns its
-    /// result without asking `ready` again.
     pub(crate) fn start(
         &self,
-        launch: &Launch<'_>,
-        ready: impl FnOnce(&str) -> Result<TerminalSetup>,
+        root: &Path,
+        input: &Start,
         cancelled: impl Fn() -> bool + Sync,
     ) -> Result<Value> {
-        let Launch {
-            root,
-            workspace,
-            kind,
-            argv,
-            pending_prompt,
-            request_id,
-        } = *launch;
-        let id = request_id.map_or_else(model::id, |id| Ok(id.to_owned()))?;
-        let path = socket_path(root, &id)?;
-        let key = (root.to_path_buf(), id.clone());
-        let digest = crate::interface::hash::digest(
-            &serde_json::to_vec(&(workspace, kind, argv, pending_prompt))
-                .map_err(io::Error::other)?,
-        );
-        let result = || {
-            let mut result = json!({
-                "outcome": "terminal_started",
-                "kind": kind,
-                "workspace_id": workspace,
-                "execution": id,
-                "attach_command": project::command(root, &format!("agent attach {id}")),
-            });
-            if let Some(prompt) = pending_prompt {
-                result["pending_prompt"] = json!(prompt);
-            }
-            result
-        };
-        let Some(reservation) = self.reserve(key, &digest)? else {
-            return Ok(result());
-        };
-        let check_cancelled = || {
-            if cancelled() {
-                Err(Error::new(
-                    "request_cancelled",
-                    "terminal request was cancelled",
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        check_cancelled()?;
-        let TerminalSetup {
-            program,
-            arguments,
-            codex_hook_review,
-            launch_files,
-        } = ready(&argv[0])?;
-        check_cancelled()?;
-        let mut argv = argv.to_vec();
-        argv[0] = program;
-        argv.splice(1..1, arguments);
-        let output_scope =
-            crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
-        let endpoint = manager::admission::endpoint_root(root)?;
-        storage::directory(&endpoint.path().join("a"))?;
-        let listener = Listener::bind(path)?;
-        let (_, stream, owner) = admit_shell(
-            root,
-            workspace,
-            &argv,
-            None,
-            None,
-            None,
-            false,
-            false,
-            None,
-            Some(&id),
-            codex_hook_review,
-            codex_hook_review.then_some(&cancelled),
-        )?;
-        check_cancelled()?;
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        let terminal = Arc::new(Terminal {
-            state: Mutex::default(),
-            stream,
-            output_scope,
-            workspace: workspace.to_owned(),
-            kind: kind.to_owned(),
-        });
-        let session = Session {
-            terminal: Arc::clone(&terminal),
-            digest,
-            _owner: owner,
-        };
-        let output = Arc::clone(&terminal);
-        let (wake, closed) = UnixStream::pair()?;
-        thread::Builder::new().spawn(move || {
-            capture(&output);
-            drop(launch_files);
-            drop(wake);
-        })?;
-        thread::Builder::new()
-            .spawn(move || serve_operator(&terminal, &listener.socket, &closed))?;
-        reservation.publish(session);
-        Ok(result())
+        let launch = Launch::new(root, input)?;
+        let key = (root.to_path_buf(), launch.id.clone());
+        if let Some(reservation) = self.reserve(key, &launch.digest)? {
+            let (session, operator) = launch.open(cancelled)?;
+            thread::Builder::new().spawn(move || operator.serve(None))?;
+            reservation.publish(session);
+        }
+        Ok(launch.result())
     }
 
     fn terminal(&self, root: &Path, id: &str) -> Result<Arc<Terminal>> {
         match self.sessions().get(&(root.to_path_buf(), id.to_owned())) {
-            Some(Slot::Active(session)) => Ok(Arc::clone(&session.terminal)),
-            Some(Slot::Starting(_)) => Err(starting()),
+            Some(slot) => slot
+                .session
+                .as_ref()
+                .map(|session| Arc::clone(&session.terminal))
+                .ok_or_else(starting),
             None => Err(Error::new(
                 "terminal_missing",
                 "this MCP connection does not own that terminal",
@@ -383,11 +488,9 @@ impl Sessions {
         let mut workspaces: Vec<_> = self
             .sessions()
             .iter()
-            .filter_map(|((root, _), slot)| match slot {
-                Slot::Active(session) if !session.terminal.state().closed => {
-                    Some((root.clone(), session.terminal.workspace.clone()))
-                }
-                _ => None,
+            .filter_map(|((root, _), slot)| {
+                let terminal = &slot.session.as_ref()?.terminal;
+                (!terminal.state().closed).then(|| (root.clone(), terminal.workspace.clone()))
             })
             .collect();
         // Several terminals can share a workspace.
@@ -542,7 +645,7 @@ fn starting() -> Error {
     )
 }
 
-pub(crate) fn installed_program(name: &str) -> Result<String> {
+fn installed_program(name: &str) -> Result<String> {
     use crate::execution::process::plan::executable_receipt;
 
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -552,7 +655,7 @@ pub(crate) fn installed_program(name: &str) -> Result<String> {
         .ok_or_else(|| {
             Error::new(
                 "runtime_executable",
-                format!("installed agent {name} is unavailable on the MCP host's PATH"),
+                format!("Install {name} or make it available on Hub's PATH, then retry"),
             )
         })?;
     program
@@ -580,7 +683,12 @@ fn capture(terminal: &Terminal) {
     }
 }
 
-fn serve_operator(terminal: &Terminal, listener: &UnixListener, closed: &UnixStream) {
+fn serve_operator(
+    terminal: &Terminal,
+    listener: &UnixListener,
+    closed: &UnixStream,
+    replay_digest: Option<&str>,
+) {
     let mut watched = [
         PollFd::new(closed.as_fd(), PollFlags::POLLIN),
         PollFd::new(listener.as_fd(), PollFlags::POLLIN),
@@ -601,7 +709,7 @@ fn serve_operator(terminal: &Terminal, listener: &UnixListener, closed: &UnixStr
         match listener.accept() {
             Ok((stream, _)) => {
                 if canonic_process_kit::endpoint::check_peer(&stream).is_ok() {
-                    let _ = relay_operator(terminal, stream);
+                    let _ = relay_operator(terminal, stream, replay_digest);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -610,7 +718,65 @@ fn serve_operator(terminal: &Terminal, listener: &UnixListener, closed: &UnixStr
     }
 }
 
-fn relay_operator(terminal: &Terminal, stream: UnixStream) -> Result<()> {
+fn connect_operator(path: &Path, missing: &str) -> Result<UnixStream> {
+    let stream = UnixStream::connect(path).map_err(|_| Error::new("terminal_missing", missing))?;
+    canonic_process_kit::endpoint::check_peer(&stream)
+        .map_err(|_| Error::new("terminal_peer", "could not verify the terminal owner"))?;
+    Ok(stream)
+}
+
+fn replay(path: &Path, digest: &str) -> Result<()> {
+    let stream = connect_operator(path, "the previous terminal owner is unavailable")?;
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let reply = write_frame(&stream, REPLAY, digest.as_bytes()).and_then(|()| read_frame(&stream));
+    match reply {
+        Ok(Some((REPLAY, value))) if value == b"same" => Ok(()),
+        Ok(Some((REPLAY, value))) if value == b"different" => Err(Error::new(
+            "request_id",
+            "execution ID already names a different terminal request",
+        )),
+        Ok(None) => Err(Error::new(
+            "terminal_missing",
+            "the previous terminal owner is unavailable",
+        )),
+        Ok(Some(_)) => Err(Error::new(
+            "protocol_frame",
+            "invalid terminal replay response",
+        )),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            Err(Error::new(
+                "terminal_busy",
+                "terminal admission or attachment is in progress; retry with the same request ID after it finishes",
+            ))
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Err(Error::new(
+                "terminal_missing",
+                "the previous terminal owner is unavailable",
+            ))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn relay_operator(
+    terminal: &Terminal,
+    stream: UnixStream,
+    replay_digest: Option<&str>,
+) -> Result<()> {
     // Accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -618,6 +784,11 @@ fn relay_operator(terminal: &Terminal, stream: UnixStream) -> Result<()> {
     let Some((mode, payload)) = read_frame(&stream)? else {
         return Ok(());
     };
+    if mode == REPLAY {
+        let same = replay_digest.is_some_and(|digest| digest.as_bytes() == payload);
+        return write_frame(&stream, REPLAY, if same { b"same" } else { b"different" })
+            .map_err(Into::into);
+    }
     if !payload.is_empty() || !matches!(mode, ATTACH | RESUME_CAPTURE) {
         return Ok(());
     }
@@ -634,7 +805,8 @@ fn relay_operator(terminal: &Terminal, stream: UnixStream) -> Result<()> {
             state.observed_from = state.start + state.output.len() as u64;
             return Ok(());
         }
-        state.capture_paused = true;
+        // Only the MCP connection keeps capture paused after a private attachment.
+        state.capture_paused = replay_digest.is_none();
         // An incomplete public suffix cannot continue across a private gap.
         let available = state.available_bytes();
         state.output.truncate(available);
@@ -660,7 +832,16 @@ struct Listener {
 
 impl Listener {
     fn bind(path: PathBuf) -> Result<Self> {
-        let socket = UnixListener::bind(&path)?;
+        let socket = UnixListener::bind(&path).map_err(|error| {
+            if error.kind() == io::ErrorKind::AddrInUse {
+                Error::new(
+                    "terminal_occupied",
+                    "a terminal already uses this execution ID",
+                )
+            } else {
+                error.into()
+            }
+        })?;
         let listener = Self { socket, path };
         std::fs::set_permissions(&listener.path, std::fs::Permissions::from_mode(0o600))?;
         listener.socket.set_nonblocking(true)?;
@@ -691,7 +872,7 @@ fn socket_path(root: &Path, id: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The local operator shares the same PTY. Ending this view leaves its MCP owner in place.
+/// The local operator shares the same PTY. Ending this view leaves its owner in place.
 pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return Err(Error::new(
@@ -699,10 +880,7 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
             "run hub agent attach in an interactive terminal",
         ));
     }
-    let stream = UnixStream::connect(socket_path(root, id)?)
-        .map_err(|_| Error::new("terminal_missing", "the agent terminal is unavailable"))?;
-    canonic_process_kit::endpoint::check_peer(&stream)
-        .map_err(|_| Error::new("terminal_peer", "could not verify the terminal owner"))?;
+    let stream = connect_operator(&socket_path(root, id)?, "the agent terminal is unavailable")?;
     let attach_error = |step, error| Error::new("terminal_attach", format!("{step}: {error}"));
     stream
         .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
@@ -772,7 +950,6 @@ mod tests {
             .unwrap()
             .publish(Session {
                 terminal,
-                digest: "first".into(),
                 _owner: owner,
             });
         let key = (root.into(), "second".into());
@@ -811,7 +988,6 @@ mod tests {
             .unwrap()
             .publish(Session {
                 terminal: Arc::clone(&terminal),
-                digest: "agent".into(),
                 _owner: owner,
             });
         let settle = || terminal.state().changed = Instant::now().checked_sub(QUIET);
@@ -902,7 +1078,6 @@ mod tests {
             .unwrap()
             .publish(Session {
                 terminal: Arc::clone(&terminal),
-                digest: "agent".into(),
                 _owner: owner,
             });
         let prompt = "x".repeat(MESSAGE_BYTES);
@@ -932,7 +1107,7 @@ mod tests {
                 waiting.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
                 write_frame(&waiting, mode, &[]).unwrap();
                 waiting.shutdown(Shutdown::Write).unwrap();
-                relay_operator(&terminal, operator).unwrap();
+                relay_operator(&terminal, operator, None).unwrap();
                 assert_eq!(read_frame(&waiting).unwrap(), None);
             }
 
@@ -963,7 +1138,7 @@ mod tests {
         let (wake, closed) = UnixStream::pair().unwrap();
         let (done, wait) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
-            serve_operator(&terminal, &listener.socket, &closed);
+            serve_operator(&terminal, &listener.socket, &closed, None);
             done.send(()).unwrap();
         });
         drop(wake);

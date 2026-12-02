@@ -167,6 +167,34 @@ fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
     )
     .unwrap();
 
+    let output = project
+        .command(env!("CARGO_BIN_EXE_hub"))
+        .current_dir(&checkout)
+        .args([
+            "--json",
+            "agent",
+            "start",
+            "codex",
+            "--prompt",
+            "Review changes",
+        ])
+        .output()
+        .unwrap();
+    let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!output.status.success(), "{cli}");
+    assert_eq!(cli["error"]["code"], "agent_hook_review_required", "{cli}");
+    assert!(
+        cli["error"]["context"]["next"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("codex")
+    );
+    assert!(
+        checkout.join("inventory-ran").exists(),
+        "CLI missed the hook inventory"
+    );
+    fs::remove_file(checkout.join("inventory-ran")).unwrap();
+
     let mut client = project.mcp(&checkout);
     let refused = client.call("agent_start", json!({"kind":"codex"}));
     assert_eq!(
@@ -910,9 +938,16 @@ fn managed_claude_fixture() -> Project {
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 if sys.argv[1:] == ["--version"]:
+    for descriptor in range(3, 64):
+        try:
+            mode = os.fstat(descriptor).st_mode
+        except OSError:
+            continue
+        assert not stat.S_ISSOCK(mode), f"unexpected inherited socket {descriptor}"
     print("2.1.334 (Claude Code)")
     sys.exit(0)
 profile = Path(os.environ["CLAUDE_CONFIG_DIR"])
@@ -928,6 +963,11 @@ assert servers["workspace-parity"]["command"] == "/usr/bin/python3"
 settings = json.loads(args[args.index("--settings") + 1])
 assert settings["disabledMcpjsonServers"] == ["workspace-parity"]
 assert settings["deniedMcpServers"] == [{"serverName": "workspace-parity"}]
+if "--" in args:
+    result = Path(".fixture-prompt.json")
+    temporary = result.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"prompt": args[-1], "config": str(config)}))
+    temporary.rename(result)
 print("PARITY-READY", flush=True)
 for line in sys.stdin:
     pass
@@ -936,6 +976,74 @@ for line in sys.stdin:
     ]);
     project.initialize();
     project
+}
+
+#[test]
+fn cli_agent_terminal_keeps_the_reviewed_claude_config_until_exit() {
+    let project = managed_claude_fixture();
+    project.setup();
+    let checkout = project.create("cli-profile", "configured");
+    let file = project.manager.temp().join("prompt.md");
+    let prompt = "Confirm the CLI passed this first prompt.\nKeep the second line.";
+    fs::write(&file, prompt).unwrap();
+    let launch = || {
+        let output = project
+            .command(env!("CARGO_BIN_EXE_hub"))
+            .current_dir(&checkout)
+            .args(["--json", "agent", "start", "claude", "--prompt-file"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), reply["ok"] == true, "{reply}");
+        reply
+    };
+    let refused = launch();
+    assert_eq!(
+        refused["error"]["code"], "agent_claude_profile_review_required",
+        "{refused}"
+    );
+    assert!(refused["error"]["context"]["next"]["command"].is_string());
+    assert!(refused["data"]["execution"].is_null(), "{refused}");
+
+    setup_claude_trust(&project);
+    let settings = ".claude/settings.local.json";
+    let mut rejection = read_json(&checkout, settings);
+    rejection["disabledMcpjsonServers"] = json!([SERVER]);
+    fs::write(checkout.join(settings), rejection.to_string()).unwrap();
+    let started = launch();
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap();
+
+    let receipt = ".fixture-prompt.json";
+    let deadline = Instant::now() + NATIVE_WAIT;
+    while !checkout.join(receipt).is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "Claude fixture did not receive its prompt"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let received = read_json(&checkout, receipt);
+    assert_eq!(received["prompt"], prompt);
+    let config = Path::new(received["config"].as_str().unwrap());
+    assert!(
+        config.is_file(),
+        "the reviewed config disappeared after CLI exit"
+    );
+
+    let mut client = project.mcp(&checkout);
+    let stop = client.call("process_stop", json!({"execution":execution}));
+    assert_eq!(stop["ok"], true, "{stop}");
+    assert!(client.close().success());
+    let deadline = Instant::now() + NATIVE_WAIT;
+    while config.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the reviewed config survived its terminal"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

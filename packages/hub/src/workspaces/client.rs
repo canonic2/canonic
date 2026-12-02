@@ -157,9 +157,7 @@ fn admit_shell(
     std::os::unix::net::UnixStream,
     std::os::unix::net::UnixStream,
 )> {
-    use crate::execution::process::terminal::{TOKEN, write_frame};
     use crate::interface::trace;
-    use std::os::unix::net::UnixStream;
     let _admission = trace::span("terminal.admission");
     let from_mcp = request_id.is_some();
     let request_id = request_id.map_or_else(model::id, |id| Ok(id.into()))?;
@@ -205,12 +203,7 @@ fn admit_shell(
         None,
         cancelled,
     );
-    if cancelled.is_some_and(|check| check()) {
-        return Err(Error::new(
-            "request_cancelled",
-            "terminal request was cancelled",
-        ));
-    }
+    check_terminal_cancellation(cancelled)?;
     let (admitted, owner) = admitted?;
     drop(owner_admit);
     let socket = admitted["terminal_socket"]
@@ -219,17 +212,65 @@ fn admit_shell(
     let token = admitted["terminal_token"]
         .as_str()
         .ok_or_else(|| Error::new("protocol_frame", "terminal token missing"))?;
-    let _connect = trace::span("terminal.connect");
+    let stream = connect_terminal(Path::new(socket), token, cancelled)?;
+    Ok((request_id, stream, owner))
+}
+
+fn connect_terminal(
+    socket: &Path,
+    token: &str,
+    cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<std::os::unix::net::UnixStream> {
+    use crate::execution::process::terminal::{TOKEN, write_frame};
+    use std::os::unix::net::UnixStream;
+    let _connect = crate::interface::trace::span("terminal.connect");
     let deadline = Instant::now() + Duration::from_secs(10);
     let stream = loop {
+        check_terminal_cancellation(cancelled)?;
         match UnixStream::connect(socket) {
             Ok(stream) => break stream,
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Err(error) => return Err(error.into()),
         }
     };
+    // The guard starts the command only after receiving this token.
+    check_terminal_cancellation(cancelled)?;
     write_frame(&stream, TOKEN, token.as_bytes())?;
-    Ok((request_id, stream, owner))
+    Ok(stream)
+}
+
+fn check_terminal_cancellation(cancelled: Option<&(dyn Fn() -> bool + Sync)>) -> Result<()> {
+    if cancelled.is_some_and(|check| check()) {
+        Err(Error::new(
+            "request_cancelled",
+            "terminal request was cancelled",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod terminal_admission_tests {
+    use super::*;
+    use crate::execution::process::terminal::read_frame;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn terminal_cancellation_after_connect_does_not_send_token() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = temp.path().join("terminal");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let cancel = AtomicBool::new(false);
+        let cancelled = || cancel.swap(true, Ordering::SeqCst);
+
+        let result = connect_terminal(&socket, "fixture-admission-token", Some(&cancelled));
+
+        assert!(matches!(result, Err(error) if error.code == "request_cancelled"));
+        let (peer, _) = listener.accept().unwrap();
+        assert!(read_frame(&peer).unwrap().is_none());
+    }
 }
 
 /// Opens an owned command and relays this process's terminal to it.

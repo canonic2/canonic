@@ -521,6 +521,9 @@ pub enum Command {
     ProcessGuard { plan: PathBuf, service: String },
     #[command(hide = true)]
     HookChild,
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    AgentTerminalOwner { state: PathBuf },
     #[command(hide = true)]
     ProcessGateway { root: PathBuf },
     #[command(hide = true)]

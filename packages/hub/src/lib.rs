@@ -89,6 +89,11 @@ pub(crate) fn serving() -> bool {
 }
 
 fn dispatch(cli: &Cli) -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if let Command::AgentTerminalOwner { state } = &cli.command {
+        let result = workspaces::client::agent_terminal::detached::serve(state);
+        return ExitCode::from(u8::from(result.is_err()));
+    }
     if let Some(code) = dispatch_mcp(cli).or_else(|| dispatch_agent_terminal(cli)) {
         return code;
     }
@@ -101,7 +106,7 @@ fn dispatch(cli: &Cli) -> ExitCode {
     if streams(&cli.command) {
         return interactive(cli);
     }
-    match execute(cli) {
+    match execute_cli(cli) {
         Ok((data, shown)) => {
             if let Some(command) = shown.as_ref().filter(|command| command.is_shell()) {
                 return interactive(&Cli {
@@ -184,6 +189,37 @@ fn dispatch(cli: &Cli) -> ExitCode {
             write_output(&output, !cli.json, code)
         }
     }
+}
+
+fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
+    #[cfg(target_os = "macos")]
+    if let Command::Agent { command } = &cli.command
+        && let features::agents::api::Command::Start {
+            kind, host: None, ..
+        } = command
+        && workspaces::client::agent_terminal::detached::supported(kind)
+    {
+        use workspaces::client::agent_terminal::{Start, detached};
+        let (_, input) = command.input()?;
+        let root = workspaces::state_root(cli)?;
+        let workspace = workspaces::select_id(
+            &root,
+            (!input.workspace.is_empty()).then_some(input.workspace.as_str()),
+        )?;
+        let result = detached::start(
+            &root,
+            &Start {
+                workspace,
+                kind: kind.clone(),
+                model: input.model,
+                prompt: input.prompt,
+                request_id: input.request_id,
+                config: cli.config.clone(),
+            },
+        )?;
+        return Ok((result, None));
+    }
+    execute(cli)
 }
 
 fn dispatch_agent_terminal(cli: &Cli) -> Option<ExitCode> {

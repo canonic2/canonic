@@ -66,6 +66,13 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
                 "printf 'ask fallback: %s\\n' \"${SHIELD_ASK_FALLBACK-unset}\"\n",
                 "printf 'argument: %s\\n' \"$@\"\n",
                 "while IFS= read -r line; do\n",
+                "  if [ \"$line\" = detached-reply ]; then\n",
+                "    printf 'detached reply queued\\n'\n",
+                "    while [ ! -f release-detached-reply ]; do /bin/sleep 0.02; done\n",
+                "    printf 'detached reply arrived\\n'\n",
+                "    /usr/bin/touch detached-reply-arrived\n",
+                "    continue\n",
+                "  fi\n",
                 "  if [ \"$line\" = private-delayed ]; then\n",
                 "    printf 'private reply queued\\n'\n",
                 "    while [ ! -f release-private-reply ]; do /bin/sleep 0.02; done\n",
@@ -83,8 +90,6 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
 }
 
 fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (String, String) {
-    let handoff = runtime.call(&["agent", "start", "codex", "-w", "acme"]);
-    assert_eq!(handoff["outcome"], "requires_terminal", "{handoff}");
     let missing_host = format!(
         "unix://{}",
         runtime.manager.temp().join("missing-codex.sock").display()
@@ -152,6 +157,225 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
     );
     assert_eq!(malformed["error"]["code"], "invalid_cursor", "{malformed}");
     (execution.to_owned(), cursor.to_owned())
+}
+
+#[test]
+fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let prompt = "--help; touch escaped\nsecond line with 'quotes' and $HOME";
+    let file = runtime.manager.temp().join("prompt.md");
+    fs::write(&file, prompt).unwrap();
+
+    let inline = format!("--prompt={prompt}");
+    for (kind, arguments, id) in [
+        (
+            "claude",
+            &["--prompt-file", file.to_str().unwrap()][..],
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        (
+            "codex",
+            &[inline.as_str()],
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ),
+    ] {
+        let start = || {
+            let mut args = vec![kind, "--request-id", id];
+            args.extend_from_slice(arguments);
+            cli_agent_start(&runtime, &path, &args)
+        };
+        let started = start();
+        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+        assert_eq!(started["data"]["execution"], id, "{started}");
+        assert_eq!(started["data"]["kind"], kind, "{started}");
+        assert!(started["data"]["pending_prompt"].is_null(), "{started}");
+        let attach = started["data"]["attach_command"].as_str().unwrap();
+        assert!(attach.ends_with(&format!("agent attach {id}")), "{attach}");
+        assert!(
+            !attach.contains("escaped") && !attach.contains("prompt.md"),
+            "{attach}"
+        );
+        assert_eq!(start(), started, "exact replay");
+        let changed = cli_agent_start(
+            &runtime,
+            &path,
+            &[kind, "--prompt", "changed input", "--request-id", id],
+        );
+        assert_eq!(changed["error"]["code"], "request_id", "{changed}");
+
+        let mut operator =
+            Terminal::spawn(&runtime, &["agent", "attach", id], runtime.manager.temp());
+        operator.expect_bytes(&format!("program: {kind}"));
+        operator.expect_bytes("argument: --");
+        operator.expect_bytes("argument: --help; touch escaped");
+        operator.expect_bytes("second line with 'quotes' and $HOME");
+        assert!(!runtime.manager.checkout.join("escaped").exists());
+        operator.send("first attachment\n");
+        operator.expect_bytes("reply: first attachment");
+        operator.send("detached-reply\n");
+        operator.expect_bytes("detached reply queued");
+        operator.send("\u{1d}");
+        assert_eq!(operator.wait(), Some(0));
+
+        let release = runtime.manager.checkout.join("release-detached-reply");
+        let arrived = runtime.manager.checkout.join("detached-reply-arrived");
+        fs::write(&release, []).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !arrived.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "fixture did not write its detached output"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut operator =
+            Terminal::spawn(&runtime, &["agent", "attach", id], runtime.manager.temp());
+        operator.expect_bytes("detached reply arrived");
+        fs::remove_file(release).unwrap();
+        fs::remove_file(arrived).unwrap();
+        operator.send("reattached\n");
+        operator.expect_bytes("reply: reattached");
+        if kind == "claude" {
+            operator.send("private-delayed\n");
+            operator.expect_bytes("private reply queued");
+            fs::write(runtime.manager.checkout.join("release-private-reply"), []).unwrap();
+        } else {
+            runtime.call(&["process", "stop", "--execution", id]);
+        }
+        assert_eq!(operator.wait(), Some(0));
+        runtime.wait(|status| status["state"] == "stopped");
+        let mut ended = Terminal::spawn(&runtime, &["agent", "attach", id], runtime.manager.temp());
+        ended.expect_bytes("the agent terminal is unavailable");
+        assert_ne!(ended.wait(), Some(0));
+        let replay = start();
+        assert_eq!(replay["error"]["code"], "terminal_missing", "{replay}");
+    }
+}
+
+fn cli_agent_start(runtime: &Runtime, path: &str, arguments: &[&str]) -> Value {
+    // No --project, -w, or TTY. Discover the workspace from its checkout.
+    let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .current_dir(&runtime.manager.checkout)
+        .envs(scope_env(&runtime.manager.root))
+        .env("PATH", path)
+        .args(["--json", "agent", "start"])
+        .args(arguments)
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(output.status.success(), result["ok"] == true, "{result}");
+    result
+}
+
+#[test]
+fn cli_agent_terminal_uses_the_selected_recipe_and_binds_it_to_replay() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let checkout = &runtime.manager.checkout;
+    let outside = checkout.parent().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(
+        checkout.join("guarded.yml"),
+        r#"{"version":2,"sandbox":{"mode":"write_guard"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        runtime.manager.temp().join("tools/claude"),
+        concat!(
+            "#!/bin/sh\n",
+            "touch inside || exit 2\n",
+            "touch ../outside/denied 2>/dev/null\n",
+            "printf 'outside write: %s\\n' \"$?\"\n",
+            "while IFS= read -r line; do :; done\n",
+        ),
+    )
+    .unwrap();
+    let id = "cccccccccccccccccccccccccccccccc";
+    let started = cli_agent_start(
+        &runtime,
+        &path,
+        &["claude", "--config", "guarded.yml", "--request-id", id],
+    );
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let mut operator = Terminal::spawn(&runtime, &["agent", "attach", id], checkout);
+    assert_eq!(operator.expect("outside write: "), "1");
+    assert!(checkout.join("inside").is_file());
+    assert!(!outside.join("denied").exists());
+    operator.send("\u{1d}");
+    assert_eq!(operator.wait(), Some(0));
+
+    let retry = cli_agent_start(&runtime, &path, &["claude", "--request-id", id]);
+    assert_eq!(retry["error"]["code"], "request_id", "{retry}");
+    runtime.call(&["process", "stop", "--execution", id]);
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+#[test]
+fn cli_agent_terminal_preserves_handoffs_and_reports_missing_local_program() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let missing_host = format!(
+        "unix://{}",
+        runtime.manager.temp().join("missing.sock").display()
+    );
+    for arguments in [
+        &[
+            "codex",
+            "--host",
+            &missing_host,
+            "--prompt",
+            "attended prompt",
+        ][..],
+        &["gemini", "--prompt", "attended prompt"],
+    ] {
+        let handoff = cli_agent_start(&runtime, &path, arguments);
+        assert_eq!(handoff["data"]["outcome"], "requires_terminal", "{handoff}");
+        assert_eq!(handoff["data"]["prompt"], "attended prompt", "{handoff}");
+        assert!(
+            !handoff["data"]["terminal_command"]
+                .as_str()
+                .unwrap()
+                .contains("attended prompt")
+        );
+    }
+    let unavailable = cli_agent_start(&runtime, "/usr/bin:/bin", &["claude"]);
+    assert_eq!(
+        unavailable["error"]["code"], "runtime_executable",
+        "{unavailable}"
+    );
+    assert!(
+        unavailable["error"]["context"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("claude")
+    );
+    assert_eq!(runtime.status()["state"], "stopped");
+}
+
+#[test]
+fn cli_agent_terminal_validates_oversized_prompts_before_admission() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let file = runtime.manager.temp().join("oversized.md");
+    // Controls are six bytes each in JSON. Reject by prompt size even when
+    // the invalid request would exceed the owner's transport frame limit.
+    fs::write(&file, "\u{1}".repeat(180 * 1024)).unwrap();
+    let refusal = cli_agent_start(
+        &runtime,
+        &path,
+        &["claude", "--prompt-file", file.to_str().unwrap()],
+    );
+    assert_eq!(refusal["error"]["code"], "invocation", "{refusal}");
+    assert!(
+        refusal["error"]["context"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("131072"),
+        "{refusal}"
+    );
+    assert_eq!(runtime.status()["state"], "stopped");
 }
 
 fn assert_agent_terminal_attachment(runtime: &Runtime, client: &mut Client, execution: &str) {

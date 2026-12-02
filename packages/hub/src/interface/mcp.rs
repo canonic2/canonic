@@ -624,48 +624,6 @@ impl Server {
     }
 
     #[cfg(target_os = "macos")]
-    fn prepare_agent_terminal(
-        root: &std::path::Path,
-        workspace: &str,
-        kind: &str,
-        program: &str,
-    ) -> workspaces::Result<workspaces::client::agent_terminal::TerminalSetup> {
-        use crate::features::agents::{
-            capabilities::checkout_arguments, claude, require_published,
-        };
-        use workspaces::client::agent_terminal::{TerminalSetup, installed_program};
-
-        let state = workspaces::storage::Store::snapshot(root)?;
-        let workspace = state.workspaces.get(workspace).ok_or_else(|| {
-            workspaces::Error::new(
-                "workspace_missing",
-                "the selected workspace is no longer registered",
-            )
-        })?;
-        let checkout = &workspace.checkout.path;
-        require_published(root, checkout, kind)?;
-        let program = installed_program(program)?;
-        if kind == "claude"
-            && let Some(setup) = claude::profile::prepare(root, &state, workspace, &program)?
-        {
-            return Ok(setup);
-        }
-        let codex_hook_review =
-            kind == "codex" && matches!(workspace.provider.as_str(), "gate" | "git");
-        let arguments = if codex_hook_review {
-            Vec::new()
-        } else {
-            checkout_arguments(kind, root, checkout)
-        };
-        Ok(TerminalSetup {
-            program,
-            arguments,
-            codex_hook_review,
-            launch_files: None,
-        })
-    }
-
-    #[cfg(target_os = "macos")]
     fn agent_terminal(
         &self,
         name: &str,
@@ -673,27 +631,21 @@ impl Server {
         arguments: &Value,
         context: &Context,
     ) -> Value {
-        use crate::workspaces::client::agent_terminal::Launch;
+        use crate::workspaces::client::agent_terminal::Start;
         let get = Arguments(arguments);
         let result = match name {
             "agent_start" => (|| {
                 let workspace = workspaces::select_id(root, arguments["workspace"].as_str())?;
-                let kind = arguments["kind"].as_str().expect("validated kind");
-                let invocation = crate::features::agents::capabilities::terminal_invocation(
-                    kind,
-                    arguments["model"].as_str(),
-                    arguments["prompt"].as_str(),
-                )?;
                 let started = self.agent_terminals.start(
-                    &Launch {
-                        root,
-                        workspace: &workspace,
-                        kind,
-                        argv: &invocation.argv,
-                        pending_prompt: invocation.pending_prompt,
-                        request_id: arguments["request_id"].as_str(),
+                    root,
+                    &Start {
+                        workspace,
+                        kind: get.required("kind"),
+                        model: get.text("model"),
+                        prompt: get.text("prompt"),
+                        request_id: get.text("request_id"),
+                        config: None,
                     },
-                    |program| Self::prepare_agent_terminal(root, &workspace, kind, program),
                     || context.check().is_err(),
                 );
                 if let Some(watcher) = &*self
