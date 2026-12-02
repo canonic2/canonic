@@ -375,6 +375,8 @@ fn prepare_command(
         },
     )?;
     command_environment(&mut plan, &input.request_id)?;
+    #[cfg(target_os = "macos")]
+    check_claude_profile(&plan, &root, workspace, input)?;
     review_codex_hooks(
         &mut plan,
         &root,
@@ -424,6 +426,49 @@ fn prepare_terminal(
         token_digest: process::digest(&token)?,
     };
     Ok(Some((plan, token)))
+}
+
+#[cfg(target_os = "macos")]
+fn check_claude_profile(
+    plan: &Plan,
+    root: &std::path::Path,
+    workspace: &crate::workspaces::model::Workspace,
+    input: &AdHoc,
+) -> Result<()> {
+    use crate::features::agents::claude::{PROFILE_DIRECTORY, attended_command};
+    let Some(sandbox) = &plan.services["command"].command.sandbox else {
+        return Ok(());
+    };
+    // Recognize Hub's dedicated Claude terminal invocation. The write guard
+    // must allow the whole profile for native login, locks and atomic writes.
+    let [env, setting, executable, mcp, _, settings, _, ..] = input.argv.as_slice() else {
+        return Ok(());
+    };
+    let profile = root.join(PROFILE_DIRECTORY);
+    if input.terminal.is_none()
+        || env != "/usr/bin/env"
+        || mcp != "--mcp-config"
+        || settings != "--settings"
+        || setting
+            .strip_prefix("CLAUDE_CONFIG_DIR=")
+            .is_none_or(|path| std::path::Path::new(path) != profile)
+        || process::sandbox::includes_writable_root(sandbox, &profile)?
+    {
+        return Ok(());
+    }
+    let mut error = Error::new(
+        "agent_claude_profile_review_required",
+        format!(
+            "The workspace write guard excludes the dedicated Claude Code profile. To allow unattended launch, add {} to sandbox.writable",
+            profile.display(),
+        ),
+    );
+    error.context.insert("profile".into(), json!(profile));
+    error.context.insert(
+        "next".into(),
+        json!({"command": attended_command(root, &workspace.id, executable)}),
+    );
+    Err(error)
 }
 
 fn review_codex_hooks(

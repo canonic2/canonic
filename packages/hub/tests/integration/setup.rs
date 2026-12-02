@@ -147,6 +147,40 @@ fn isolated_command(root: &TestProject, home: &TempDir, args: &[&str]) -> Comman
 }
 mod simple;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn unattended_setup_publishes_without_granting_claude_workspace_trust() {
+    let project = fixture();
+    let user_state = tempfile::tempdir_in("/private/tmp").unwrap();
+    let reply = json(
+        command(&project, &["setup", "--json", "--yes"])
+            .env("HUB_TEST_USER_DIR", user_state.path())
+            .assert()
+            .success()
+            .get_output(),
+    );
+    assert_eq!(reply["data"]["applied"], true, "{reply}");
+    let receipts: Value = serde_json::from_slice(
+        &fs::read(project.path().join(".hub/local/agent-config/receipts.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(receipts["workspace_approval"].is_string(), "{receipts}");
+    assert!(receipts.get("claude_workspace_trust").is_none());
+
+    let preview = json(
+        command(&project, &["setup", "--json", "--dry-run"])
+            .env("HUB_TEST_USER_DIR", user_state.path())
+            .assert()
+            .success()
+            .get_output(),
+    );
+    assert_eq!(
+        preview["data"]["approve_claude_workspace_trust"], true,
+        "{preview}"
+    );
+    assert_eq!(preview["data"]["requires_confirmation"], true, "{preview}");
+}
+
 #[test]
 fn setup_details_publish_allowances_without_a_catalog() {
     let root = fixture();

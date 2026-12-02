@@ -114,6 +114,33 @@ ownership conflict. To keep the server rejected, add its exact Claude Code
 alias to `disabledMcpjsonServers` in `.claude/settings.local.json` and rerun
 setup. To restore the approval, run `hub setup --adopt` and review the addition.
 
+### Unattended Claude Code workspace agents
+
+On macOS, `hub setup` at the project root includes Claude Code folder trust
+for managed workspaces when Claude Code is selected. Review the scope in
+setup, including native Claude settings and hooks in those checkouts. Approve
+folder trust in a terminal or through MCP setup confirmation. `hub setup --yes`
+can publish the configuration. Folder trust needs its own review.
+
+Hub selects its dedicated profile automatically when you call `agent_start`
+with `kind: "claude"` in a reviewed managed workspace. It loads the exact
+MCP server definitions reviewed in setup. If Claude Code needs a sign-in in
+the project's dedicated profile, use the returned attach command and finish
+it in Claude Code. Hub reuses that profile for later workspaces in the project.
+MCP OAuth sign-in is handled by Claude Code.
+
+Unattended launch requires Claude Code 2.1.334. Hub preserves explicit MCP
+rejections from your regular user settings, the dedicated profile, and the
+workspace. Hub refuses automatic startup when the reviewed publication
+changes, the dedicated profile is locked or outside the write guard's
+writable paths, or a reviewed server needs native `headersHelper` isolation.
+Use the attended launch command in `next.command` to open Claude with the
+workspace environment and handle the native prompts.
+
+If a profile lock persists after a crash, the refusal shows its exact path.
+Once you have verified that no Hub or Claude Code process is using the
+dedicated profile, remove the empty lock directory and retry.
+
 ## Permissions
 
 Fresh setup leaves tool approvals to the host or Shield. There is no tool

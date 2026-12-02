@@ -23,6 +23,29 @@ const NATIVE_WAIT: Duration = Duration::from_secs(15);
 // Hub passes only recipe-requested values in addition to its baseline.
 const LIVE_RECIPE: &str = "version: 2\ninherit_env: [CLAUDE_CODE_OAUTH_TOKEN]\n";
 
+fn setup_claude_trust(project: &Project) {
+    let mut client = project.mcp(&project.manager.project);
+    let arguments = json!({"agents": KINDS});
+    let asked = client.modern(
+        "tools/call",
+        json!({"name": "setup", "arguments": arguments}),
+    );
+    let review = &asked["result"];
+    assert_eq!(review["resultType"], "input_required", "{review}");
+    let accepted = client.modern(
+        "tools/call",
+        json!({
+            "name": "setup",
+            "arguments": arguments,
+            "requestState": review["requestState"],
+            "inputResponses": {"confirmation": {"action": "accept"}}
+        }),
+    );
+    let reply = &accepted["result"]["structuredContent"];
+    assert_eq!(reply["data"]["applied"], true, "{accepted}");
+    assert!(client.close().success());
+}
+
 #[test]
 #[ignore = "macOS acceptance with explicitly provisioned Claude Code and Codex test credentials"]
 fn workspace_agent_tool_parity_real_hosts() {
@@ -38,7 +61,7 @@ fn workspace_agent_tool_parity_real_hosts() {
     );
     provision(&project, &codex_key);
     project.initialize();
-    project.setup();
+    setup_claude_trust(&project);
     let main = project.manager.project.as_path();
     review_native_hooks(&project, main);
     let checkout = project.create("configured", "configured");
@@ -811,18 +834,23 @@ fn parse_listing(kind: &str, checkout: &Path, output: &str) -> Result<Value, Str
 }
 
 #[test]
-fn workspace_agent_tool_parity_shares_claude_home_and_scopes_credentials() {
+fn workspace_agent_tool_parity_preserves_claude_home_and_scopes_credentials() {
     let mut project = Project::new("/usr/bin:/bin".into(), LIVE_RECIPE);
     fs::write(project.home().join(".claude.json"), "{}").unwrap();
     project.install_host_fixtures([
         r#"#!/bin/sh
-[ -z "${CLAUDE_CONFIG_DIR+x}" ] || exit 1
+if [ "$1" = --version ]; then
+    printf '%s\n' '2.1.334 (Claude Code)'
+    exit 0
+fi
 [ -f "$HOME/.claude.json" ] || exit 1
 [ "$CLAUDE_CODE_OAUTH_TOKEN" = fixture-claude-token ] || exit 1
 if [ "$1" = mcp ] && [ "$2" = list ]; then
+    [ -z "${CLAUDE_CONFIG_DIR+x}" ] || exit 1
     printf '%s\n' 'workspace-parity: /usr/bin/python3 ./agent-parity-mcp.py - ✓ Connected'
     exit 0
 fi
+[ "${CLAUDE_CONFIG_DIR##*/}" = claude-profile ] || exit 1
 printf 'PARITY-READY\n'
 while IFS= read -r line; do :; done
 "#,
@@ -856,7 +884,7 @@ else:
 "#,
     ]);
     project.initialize();
-    project.setup();
+    setup_claude_trust(&project);
     let checkout = project.create("configured", "configured");
     for kind in KINDS {
         start_terminal(&project, &checkout, kind, "fixture-claude-token").unwrap();
@@ -871,6 +899,286 @@ else:
         .unwrap(),
         listing(&project, &checkout, "claude", "fixture-claude-token").unwrap(),
     );
+}
+
+fn managed_claude_fixture() -> Project {
+    let mut project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
+    let regular = project.home().join(".claude.json");
+    fs::write(&regular, "{}").unwrap();
+    project.install_host_fixtures([
+        r#"#!/usr/bin/python3
+import json
+import os
+from pathlib import Path
+import sys
+
+if sys.argv[1:] == ["--version"]:
+    print("2.1.334 (Claude Code)")
+    sys.exit(0)
+profile = Path(os.environ["CLAUDE_CONFIG_DIR"])
+assert profile.name == "claude-profile"
+trust = json.loads((profile / ".claude.json").read_text())
+assert trust["projects"][str(Path.cwd().resolve())]["hasTrustDialogAccepted"]
+args = sys.argv[1:]
+assert "--strict-mcp-config" not in args
+config = Path(args[args.index("--mcp-config") + 1])
+assert config.stat().st_mode & 0o777 == 0o600
+servers = json.loads(config.read_text())["mcpServers"]
+assert servers["workspace-parity"]["command"] == "/usr/bin/python3"
+settings = json.loads(args[args.index("--settings") + 1])
+assert settings["disabledMcpjsonServers"] == ["workspace-parity"]
+assert settings["deniedMcpServers"] == [{"serverName": "workspace-parity"}]
+print("PARITY-READY", flush=True)
+for line in sys.stdin:
+    pass
+"#,
+        "#!/bin/sh\nexit 1\n",
+    ]);
+    project.initialize();
+    project
+}
+
+#[test]
+fn workspace_claude_managed_profile_launch_preserves_explicit_rejections() {
+    let project = managed_claude_fixture();
+    setup_claude_trust(&project);
+    let regular = project.home().join(".claude.json");
+    let main = project.manager.project.canonicalize().unwrap();
+    let checkout = project.create("profile-workspace", "configured");
+    let receipts_path = ".hub/local/agent-config/receipts.json";
+    let mut receipts = read_json(&main, receipts_path);
+    assert!(
+        receipts
+            .as_object_mut()
+            .unwrap()
+            .remove("claude_workspace_trust")
+            .is_some()
+    );
+    fs::write(main.join(receipts_path), receipts.to_string()).unwrap();
+    let mut client = project.mcp(&checkout);
+    let legacy = client.call("agent_start", json!({"kind": "claude"}));
+    assert_eq!(
+        legacy["error"]["code"], "agent_claude_profile_review_required",
+        "{legacy}"
+    );
+    assert_eq!(
+        legacy["error"]["context"]["project_setup"]["arguments"]["project"],
+        json!(main)
+    );
+    assert!(!project.manager.root.join("claude-profile").exists());
+    setup_claude_trust(&project);
+
+    let settings = main.join(".claude/settings.local.json");
+    let mut native = read_json(&main, ".claude/settings.local.json");
+    native["disabledMcpjsonServers"] = json!([SERVER]);
+    fs::write(settings, serde_json::to_vec(&native).unwrap()).unwrap();
+
+    check_terminal(&mut client, "claude").unwrap();
+    assert_eq!(fs::read_to_string(&regular).unwrap(), "{}");
+
+    let mut changed = read_json(&checkout, ".mcp.json");
+    changed["mcpServers"][SERVER]["command"] = json!("/bin/false");
+    fs::write(
+        checkout.join(".mcp.json"),
+        serde_json::to_vec(&changed).unwrap(),
+    )
+    .unwrap();
+    let attempt = client.call("agent_start", json!({"kind": "claude"}));
+    assert_eq!(
+        attempt["error"]["code"], "agent_claude_profile_review_required",
+        "{attempt}"
+    );
+    assert!(client.close().success());
+}
+
+#[test]
+fn workspace_claude_managed_profile_preserves_regular_user_rejections() {
+    let project = managed_claude_fixture();
+    let user_config = project.home().join(".claude");
+    fs::create_dir(&user_config).unwrap();
+    fs::write(
+        user_config.join("settings.json"),
+        json!({"disabledMcpjsonServers": [SERVER]}).to_string(),
+    )
+    .unwrap();
+    setup_claude_trust(&project);
+    let checkout = project.create("user-rejection", "configured");
+    let mut client = project.mcp(&checkout);
+    let outcome = check_terminal(&mut client, "claude");
+    assert!(client.close().success());
+    outcome.unwrap();
+}
+
+#[test]
+fn workspace_claude_managed_profile_preserves_worktree_local_rejections() {
+    let project = managed_claude_fixture();
+    setup_claude_trust(&project);
+    let checkout = project.create("checkout-rejection", "configured");
+    let file = ".claude/settings.local.json";
+    let mut settings = read_json(&checkout, file);
+    settings["disabledMcpjsonServers"] = json!([SERVER]);
+    fs::write(checkout.join(file), settings.to_string()).unwrap();
+    let mut client = project.mcp(&checkout);
+    let outcome = check_terminal(&mut client, "claude");
+    assert!(client.close().success());
+    outcome.unwrap();
+}
+
+#[test]
+fn workspace_claude_managed_profile_reports_busy_lock_and_attended_command() {
+    let project = managed_claude_fixture();
+    setup_claude_trust(&project);
+    let checkout = project.create("busy-profile", "configured");
+    let profile = project.manager.root.join("claude-profile");
+    let lock = profile.join(".claude.json.lock");
+    fs::create_dir(&profile).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let mut client = project.mcp(&checkout);
+    let refused = client.call("agent_start", json!({"kind": "claude"}));
+    assert!(client.close().success());
+    assert_eq!(
+        refused["error"]["code"], "agent_claude_profile_review_required",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["context"]["lock_path"],
+        json!(lock),
+        "{refused}"
+    );
+    let command = refused["error"]["context"]["next"]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        command.contains(" -w ") && command.contains(" -- "),
+        "{command}"
+    );
+    assert!(
+        command.contains(project.home().join("bin/claude").to_str().unwrap()),
+        "{command}"
+    );
+    assert!(lock.is_dir());
+}
+
+#[test]
+fn workspace_claude_managed_profile_refuses_unverified_versions_with_attended_command() {
+    let project = managed_claude_fixture();
+    let launcher = project.home().join("bin/claude");
+    fs::write(
+        &launcher,
+        "#!/bin/sh\nprintf '%s\\n' '2.1.335 (Claude Code)'\n",
+    )
+    .unwrap();
+    setup_claude_trust(&project);
+    let checkout = project.create("unverified-claude", "configured");
+    let mut client = project.mcp(&checkout);
+    let refused = client.call("agent_start", json!({"kind": "claude"}));
+    assert!(client.close().success());
+    assert_eq!(
+        refused["error"]["code"], "agent_claude_profile_review_required",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["context"]["next"]["command"]
+            .as_str()
+            .is_some_and(|command| command.contains(launcher.to_str().unwrap())),
+        "{refused}"
+    );
+    assert!(
+        !project
+            .manager
+            .root
+            .join("claude-profile/.claude.json")
+            .exists()
+    );
+}
+
+#[test]
+#[ignore = "requires the installed macOS Claude Code CLI; no credentials or inference"]
+fn workspace_claude_managed_profile_real_terminal() {
+    native_claude_workspace(false);
+}
+
+#[test]
+#[ignore = "requires installed macOS Claude Code and Gate CLIs; no credentials or inference"]
+fn workspace_claude_managed_profile_real_gate() {
+    native_claude_workspace(true);
+}
+
+fn native_claude_workspace(gate: bool) {
+    let mut recipe = "version: 2\nenv:\n  CLAUDE_CODE_USE_BEDROCK: '1'\n  AWS_REGION: us-east-1\n  AWS_EC2_METADATA_DISABLED: 'true'\n  AWS_ENDPOINT_URL: http://127.0.0.1:1\n  ANTHROPIC_BASE_URL: http://127.0.0.1:1\n  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'\n  DISABLE_AUTOUPDATER: '1'\n  ENABLE_CLAUDEAI_MCP_SERVERS: 'false'\n".to_owned();
+    let project = if gate {
+        recipe.push_str("checkout: {provider: gate}\n");
+        gate_fixture(&recipe)
+    } else {
+        Project::new(
+            std::env::var_os("PATH").expect("PATH to the installed Claude CLI"),
+            &recipe,
+        )
+    };
+    let main = project.manager.project.canonicalize().unwrap();
+    let fixture = fs::read_to_string(main.join(SERVER_SCRIPT)).unwrap();
+    fs::write(
+        main.join(SERVER_SCRIPT),
+        format!("from pathlib import Path\nPath('.claude-fixture-started').touch()\n{fixture}"),
+    )
+    .unwrap();
+    let profile = project.manager.root.join("claude-profile");
+    fs::create_dir(&profile).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        profile.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true,"theme":"dark"}"#,
+    )
+    .unwrap();
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"disableClaudeAiConnectors":true,"permissions":{"defaultMode":"default"}}"#,
+    )
+    .unwrap();
+    if gate {
+        initialize_gate(&project);
+    } else {
+        project.initialize();
+    }
+    setup_claude_trust(&project);
+    let checkout = if gate {
+        project.create_from(
+            "native-claude-profile",
+            "configured",
+            json!({"repo_from":{"fixture":"HEAD"}}),
+        )
+    } else {
+        project.create("native-claude-profile", "configured")
+    };
+    let mut client = project.mcp(&checkout);
+    let start = client.call("agent_start", json!({"kind": "claude"}));
+    assert_eq!(start["data"]["outcome"], "terminal_started", "{start}");
+    let execution = start["data"]["execution"].as_str().unwrap();
+    let mut request = json!({"execution": execution});
+    let mut output = String::new();
+    let deadline = Instant::now() + NATIVE_WAIT;
+    let ready = loop {
+        let read = client.call("agent_terminal_read", request.clone());
+        assert_eq!(read["ok"], true, "{read}");
+        output.push_str(read["data"]["output"].as_str().unwrap());
+        let screen = terminal_text(&output);
+        if let Err(blocker) = startup_signal(&output) {
+            break Err(blocker);
+        }
+        if screen.contains('❯') && checkout.join(".claude-fixture-started").is_file() {
+            break Ok(());
+        }
+        if Instant::now() >= deadline || read["data"]["closed"] == true {
+            break Err("Claude did not reach input readiness with the reviewed fixture connected");
+        }
+        request["cursor"] = read["data"]["next_cursor"].clone();
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let stop = client.call("process_stop", json!({"execution": execution}));
+    assert_eq!(stop["ok"], true, "{stop}");
+    assert!(client.close().success());
+    ready.unwrap_or_else(|error| panic!("{error}: {}", terminal_text(&output)));
 }
 
 #[test]

@@ -133,6 +133,12 @@ pub(crate) fn compact(review: &Value) -> Value {
     if review["approve_managed_workspaces"] == true {
         changes.push("Use this agent configuration in future managed workspaces".into());
     }
+    if review["approve_claude_workspace_trust"] == true {
+        changes.push(
+            "Trust managed workspaces in a dedicated Claude Code profile, including project settings and hooks"
+                .into(),
+        );
+    }
     if review["hooks_changed"] == true || review["approvals_changed"] == true {
         changes.push("Update integration hooks or host approval settings".into());
     }

@@ -130,6 +130,73 @@ fn reviewed_workspace_start_refuses_configuration_changed_before_admission() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_profile_requires_a_writable_directory() {
+    let f = Fixture::new();
+    let profile = f.root.join("claude-profile");
+    fs::create_dir(&profile).unwrap();
+    fs::write(
+        f.checkout.join("hub.yml"),
+        "version: 2\nsandbox: {mode: write_guard}\n",
+    )
+    .unwrap();
+    let request = id().unwrap();
+    let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    lock(&f.engine.execution_owners).unwrap().insert(
+        request.clone(),
+        crate::workspaces::engine::ExecutionOwner {
+            token: id().unwrap(),
+            stream,
+            process: None,
+            connection: None,
+            ready: false,
+            handover: true,
+        },
+    );
+    let error = f
+        .engine
+        .start_ad_hoc(&crate::workspaces::model::AdHoc {
+            compose: None,
+            codex_hook_review: false,
+            workspace: "acme".into(),
+            request_id: request.clone(),
+            kind: "exec".into(),
+            argv: vec![
+                "/usr/bin/env".into(),
+                format!("CLAUDE_CONFIG_DIR={}", profile.display()),
+                "/usr/bin/true".into(),
+                "--mcp-config".into(),
+                "/private/tmp/hub-claude-mcp-fixture/mcp.json".into(),
+                "--settings".into(),
+                "{}".into(),
+            ],
+            timeout_ms: None,
+            execution: None,
+            environment: BTreeMap::new(),
+            terminal: Some(process::model::Terminal {
+                rows: 24,
+                cols: 80,
+                pipe: false,
+            }),
+            secret_profile: None,
+            config: None,
+        })
+        .expect_err("the write guard excludes the dedicated profile");
+    assert_eq!(
+        error.code, "agent_claude_profile_review_required",
+        "{error}"
+    );
+    assert_eq!(error.context["profile"], serde_json::json!(profile));
+    assert!(
+        error.context["next"]["command"]
+            .as_str()
+            .unwrap()
+            .contains(" -- /usr/bin/true")
+    );
+    assert!(!lock(&f.engine.store).unwrap().state.request_known(&request));
+}
+
 #[test]
 fn durable_closure_wins_over_waiting_target_and_ad_hoc_admission() {
     let f = Fixture::new();

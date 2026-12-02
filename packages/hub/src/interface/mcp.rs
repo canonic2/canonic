@@ -624,6 +624,48 @@ impl Server {
     }
 
     #[cfg(target_os = "macos")]
+    fn prepare_agent_terminal(
+        root: &std::path::Path,
+        workspace: &str,
+        kind: &str,
+        program: &str,
+    ) -> workspaces::Result<workspaces::client::agent_terminal::TerminalSetup> {
+        use crate::features::agents::{
+            capabilities::checkout_arguments, claude, require_published,
+        };
+        use workspaces::client::agent_terminal::{TerminalSetup, installed_program};
+
+        let state = workspaces::storage::Store::snapshot(root)?;
+        let workspace = state.workspaces.get(workspace).ok_or_else(|| {
+            workspaces::Error::new(
+                "workspace_missing",
+                "the selected workspace is no longer registered",
+            )
+        })?;
+        let checkout = &workspace.checkout.path;
+        require_published(root, checkout, kind)?;
+        let program = installed_program(program)?;
+        if kind == "claude"
+            && let Some(setup) = claude::profile::prepare(root, &state, workspace, &program)?
+        {
+            return Ok(setup);
+        }
+        let codex_hook_review =
+            kind == "codex" && matches!(workspace.provider.as_str(), "gate" | "git");
+        let arguments = if codex_hook_review {
+            Vec::new()
+        } else {
+            checkout_arguments(kind, root, checkout)
+        };
+        Ok(TerminalSetup {
+            program,
+            arguments,
+            codex_hook_review,
+            launch_files: None,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
     fn agent_terminal(
         &self,
         name: &str,
@@ -631,7 +673,7 @@ impl Server {
         arguments: &Value,
         context: &Context,
     ) -> Value {
-        use crate::workspaces::client::agent_terminal::{Launch, installed_program};
+        use crate::workspaces::client::agent_terminal::Launch;
         let get = Arguments(arguments);
         let result = match name {
             "agent_start" => (|| {
@@ -651,28 +693,7 @@ impl Server {
                         pending_prompt: invocation.pending_prompt,
                         request_id: arguments["request_id"].as_str(),
                     },
-                    |program| {
-                        let state = workspaces::storage::Store::snapshot(root)?;
-                        let workspace = state.workspaces.get(&workspace).ok_or_else(|| {
-                            workspaces::Error::new(
-                                "workspace_missing",
-                                "the selected workspace is no longer registered",
-                            )
-                        })?;
-                        let checkout = &workspace.checkout.path;
-                        crate::features::agents::require_published(root, checkout, kind)?;
-                        let program = installed_program(program)?;
-                        let codex_hook_review = kind == "codex"
-                            && matches!(workspace.provider.as_str(), "gate" | "git");
-                        let arguments = if codex_hook_review {
-                            Vec::new()
-                        } else {
-                            crate::features::agents::capabilities::checkout_arguments(
-                                kind, root, checkout,
-                            )
-                        };
-                        Ok((program, arguments, codex_hook_review))
-                    },
+                    |program| Self::prepare_agent_terminal(root, &workspace, kind, program),
                     || context.check().is_err(),
                 );
                 if let Some(watcher) = &*self

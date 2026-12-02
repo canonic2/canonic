@@ -94,6 +94,20 @@ pub(crate) fn resolve(
     })
 }
 
+/// Whether the frozen writable roots include the whole directory.
+#[cfg(target_os = "macos")]
+pub(crate) fn includes_writable_root(sandbox: &Sandbox, path: &Path) -> Result<bool> {
+    let path = lenient(path)?;
+    Ok(sandbox.writable.iter().any(|writable| {
+        if writable.prefix {
+            path.to_string_lossy()
+                .starts_with(writable.path.to_string_lossy().as_ref())
+        } else {
+            path.starts_with(&writable.path)
+        }
+    }))
+}
+
 fn declared_path(
     entry: &str,
     home: Option<&str>,

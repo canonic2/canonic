@@ -55,6 +55,13 @@ pub(crate) struct Launch<'a> {
     pub request_id: Option<&'a str>,
 }
 
+pub(crate) struct TerminalSetup {
+    pub(crate) program: String,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) codex_hook_review: bool,
+    pub(crate) launch_files: Option<tempfile::TempDir>,
+}
+
 struct Session {
     terminal: Arc<Terminal>,
     digest: String,
@@ -253,7 +260,7 @@ impl Sessions {
     pub(crate) fn start(
         &self,
         launch: &Launch<'_>,
-        ready: impl FnOnce(&str) -> Result<(String, Vec<String>, bool)>,
+        ready: impl FnOnce(&str) -> Result<TerminalSetup>,
         cancelled: impl Fn() -> bool + Sync,
     ) -> Result<Value> {
         let Launch {
@@ -298,11 +305,16 @@ impl Sessions {
             }
         };
         check_cancelled()?;
-        let (program, added, codex_hook_review) = ready(&argv[0])?;
+        let TerminalSetup {
+            program,
+            arguments,
+            codex_hook_review,
+            launch_files,
+        } = ready(&argv[0])?;
         check_cancelled()?;
         let mut argv = argv.to_vec();
         argv[0] = program;
-        argv.splice(1..1, added);
+        argv.splice(1..1, arguments);
         let output_scope =
             crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
         let endpoint = manager::admission::endpoint_root(root)?;
@@ -340,6 +352,7 @@ impl Sessions {
         let (wake, closed) = UnixStream::pair()?;
         thread::Builder::new().spawn(move || {
             capture(&output);
+            drop(launch_files);
             drop(wake);
         })?;
         thread::Builder::new()

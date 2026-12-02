@@ -1206,6 +1206,7 @@ fn prepare(
     if remove {
         receipts_after.agents.clear();
         receipts_after.workspace_approval = None;
+        receipts_after.claude_workspace_trust = None;
     } else {
         receipts_after.agents.clone_from(&effective.snapshot.agents);
         if let Some(digest) = approved_workspace_digest {
@@ -1436,18 +1437,33 @@ fn prepare(
 }
 
 impl Plan {
-    /// Include future managed checkouts in the normal project setup review.
-    pub(super) fn approve_workspaces(&mut self) -> Result<()> {
-        if self.workspace_approved_before && !self.receipts_changed {
+    /// Include future managed checkouts in project setup. Only a review that
+    /// asks a person can grant Claude folder trust, which enables native
+    /// project settings and hooks in those checkouts.
+    pub(super) fn approve_workspaces(&mut self, offer_claude_folder_trust: bool) -> Result<()> {
+        let digest = self.receipts_after.workspace_digest()?;
+        let review_claude_trust = offer_claude_folder_trust
+            && cfg!(target_os = "macos")
+            && self
+                .receipts_after
+                .agents
+                .iter()
+                .any(|agent| agent == "claude")
+            && self.receipts_after.claude_workspace_trust.as_ref() != Some(&digest);
+        if self.workspace_approved_before && !self.receipts_changed && !review_claude_trust {
             return Ok(());
         }
-        if !self.workspace_approved_before {
+        if !self.workspace_approved_before || review_claude_trust {
             self.confirmation.required = true;
         }
         if self.confirmation.required {
             self.set("approve_managed_workspaces", json!(true));
         }
-        self.receipts_after.workspace_approval = Some(self.receipts_after.workspace_digest()?);
+        if review_claude_trust {
+            self.set("approve_claude_workspace_trust", json!(true));
+            self.receipts_after.claude_workspace_trust = Some(digest.clone());
+        }
+        self.receipts_after.workspace_approval = Some(digest);
         self.receipts_changed = true;
         state::admit(&self.accepted())
     }

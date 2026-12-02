@@ -103,6 +103,9 @@ under `next` that opens Codex through Hub with the workspace environment. After
 reviewing the hooks, retry `agent_start`. If the installed Codex cannot
 provide an inventory, use the attended terminal or check the installation.
 
+An `agent_claude_profile_review_required` refusal provides an attended Claude
+Code launch in `next.command` with the workspace environment.
+
 If the agent needs login, workspace trust or approval, run the returned
 `hub agent attach EXECUTION` command in an interactive terminal. While you
 are attached, new output goes to your terminal. Press Ctrl+] to detach and leave

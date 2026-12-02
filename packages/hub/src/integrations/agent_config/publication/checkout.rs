@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
+#[cfg(target_os = "macos")]
+pub(crate) use super::claude_approvals::user_config_dir as claude_user_config_dir;
+
 /// Creations of different workspaces run concurrently in one manager. Queue
 /// their publications so they never refuse each other's nonblocking project
 /// locks; another process holding them still makes this publication fail.
@@ -227,6 +230,74 @@ fn paused_grant(project: &Root, approved: &state::Receipts) -> bool {
     })
 }
 
+/// Freeze the precise Claude MCP entries from the current reviewed publication.
+/// Native MCP approval lists contain names, so they do not authorize this data.
+#[cfg(target_os = "macos")]
+pub(crate) fn claude_launch_servers(
+    project: &Path,
+    checkout: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    use super::claude_approvals::{is_project_connection_approval, native_file};
+
+    let review = || {
+        super::Error::OwnershipConflict(
+            "Review the current Claude workspace publication with hub setup".into(),
+        )
+    };
+    let project = discovery::classify(project)?
+        .project_root(project)
+        .ok_or_else(review)?;
+    let checkout = discovery::classify(checkout)?
+        .project_root(checkout)
+        .ok_or_else(review)?;
+    let (_, approved) = state::receipts(&project)?;
+    let (_, published) = state::receipts(&checkout)?;
+    if !approved.approves_claude_workspace_trust()? {
+        return Err(super::Error::OwnershipConflict(
+            "Review Claude folder trust with hub setup at the project root".into(),
+        ));
+    }
+    if unresolved(&project).is_err()
+        || unresolved(&checkout).is_err()
+        || paused_grant(&project, &approved)
+        || paused_grant(&checkout, &published)
+        || !approved.matches_checkout_without_claude_mcp_approvals(&published)
+        || !published.agents.iter().any(|agent| agent == "claude")
+    {
+        return Err(review());
+    }
+    let file = native_file();
+    let mut servers = serde_json::Map::new();
+    let mut texts = BTreeMap::new();
+    for receipt in published.entries.values().filter(|receipt| {
+        receipt.surfaces.iter().any(|surface| surface == "claude")
+            && !is_project_connection_approval(receipt)
+    }) {
+        if super::drift(&checkout, receipt, &mut texts) != "in_sync" {
+            return Err(review());
+        }
+        if receipt.destination != file.path || receipt.key != [file.key] || receipt.list {
+            continue;
+        }
+        if !receipt.value.is_object()
+            || servers
+                .insert(receipt.alias.clone(), receipt.value.clone())
+                .is_some()
+        {
+            return Err(review());
+        }
+    }
+    if servers
+        .values()
+        .any(|value| value.get("headersHelper").is_some())
+    {
+        return Err(super::Error::OwnershipConflict(
+            "A reviewed Claude MCP server requires native project header-helper isolation; open this workspace in an attended Claude session".into(),
+        ));
+    }
+    Ok(servers)
+}
+
 /// Native Codex hook identities, keyed by the published receipt ID.
 /// Each identity names the actual slot in the current native file.
 #[cfg(target_os = "macos")]
@@ -272,7 +343,7 @@ fn project_approves_hook_inheritance(
     };
     let (_, project_receipts) = state::receipts(&project)?;
     Ok(project_receipts.approves_workspaces()?
-        && project_receipts.matches_checkout_for_codex_hooks(checkout_receipts)
+        && project_receipts.matches_checkout_without_claude_mcp_approvals(checkout_receipts)
         && unresolved(&project).is_ok()
         && !paused_grant(&project, &project_receipts))
 }
