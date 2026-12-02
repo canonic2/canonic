@@ -2213,7 +2213,9 @@ fn unapproved_tools_stay_unapproved_after_leaving_and_returning() {
             };
             prepare(&context, &chosen).unwrap().apply().unwrap();
 
-            context.tools.retain(|tool| keep.contains(&tool.name.as_str()));
+            context
+                .tools
+                .retain(|tool| keep.contains(&tool.name.as_str()));
             prepare(&context, &selected).unwrap().apply().unwrap();
             // An absent tool is never approved on any host.
             assert!(!approves_act(&context, agent), "{agent} {keep:?}");
@@ -2221,7 +2223,11 @@ fn unapproved_tools_stay_unapproved_after_leaving_and_returning() {
             context.tools = catalog;
             let repeat = prepare(&context, &selected).unwrap();
             let approvals = &repeat.review()["tool_approvals"];
-            assert_eq!(approvals["approved"], json!(["observe"]), "{agent} {keep:?}");
+            assert_eq!(
+                approvals["approved"],
+                json!(["observe"]),
+                "{agent} {keep:?}"
+            );
             assert_eq!(approvals["ask"], json!(["act"]), "{agent} {keep:?}");
             repeat.apply().unwrap();
             assert!(!approves_act(&context, agent), "{agent} {keep:?}");
