@@ -19,7 +19,7 @@ pub(crate) fn snapshot(state: &State, id: Uuid, request: &Request) -> Result<Val
             "Select a native request of at most 64 KiB; large request bodies are not investigation metadata",
         ));
     }
-    if operation.fingerprint != format!("{:x}", Sha256::digest(&canonical)) {
+    if operation.fingerprint != crate::hex::encode(&Sha256::digest(&canonical)) {
         return Err(Error::new(
             "BROWSER_OPERATION_MISMATCH",
             "Supply the original browser_send request; collection never submits it",
@@ -111,10 +111,7 @@ mod tests {
             state
                 .begin(
                     id,
-                    format!(
-                        "{:x}",
-                        Sha256::digest(serde_json::to_vec(&request).unwrap())
-                    ),
+                    crate::hex::encode(&Sha256::digest(serde_json::to_vec(&request).unwrap())),
                 )
                 .unwrap();
             assert_eq!(

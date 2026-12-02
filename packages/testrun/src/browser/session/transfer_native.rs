@@ -222,7 +222,7 @@ async fn download_fixture(session: &Session, page: Reference) {
     assert_eq!(std::fs::read(path).unwrap(), BYTES);
     assert_eq!(
         download["artifact"]["sha256"],
-        format!("{:x}", Sha256::digest(BYTES))
+        crate::hex::encode(&Sha256::digest(BYTES))
     );
     let download: Reference = serde_json::from_value(download["reference"].clone()).unwrap();
     successful(session, Request::DownloadDelete { download }).await;

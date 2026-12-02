@@ -20,7 +20,7 @@ pub(super) fn exported(receipt: &Value, path: &std::path::Path) {
     assert_eq!(receipt["export"]["bytes"], stored.len());
     assert_eq!(
         receipt["export"]["sha256"],
-        format!("{:x}", Sha256::digest(&stored))
+        testrun::hex::encode(&Sha256::digest(&stored))
     );
     let decoded = if path.extension().unwrap() == "gz" {
         let mut decoded = Vec::new();

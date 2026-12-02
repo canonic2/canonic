@@ -143,7 +143,7 @@ pub(crate) async fn snapshot(
     let mut output = json!({"captureId":id,"kind":"snapshot","page":page,"frame":frame,"source":"aria-semantic-snapshot","value":text,"privacy":"local-private","complete":true});
     let bytes = serde_json::to_vec(&output).map_err(|_| Error::from("INVALID_SNAPSHOT"))?;
     let path = directory.join(format!("snapshot-{id}.json"));
-    output["attachment"] = json!({"path":path,"mimeType":"application/json","bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))});
+    output["attachment"] = json!({"path":path,"mimeType":"application/json","bytes":bytes.len(),"sha256":crate::hex::encode(&Sha256::digest(&bytes))});
     let target = path.clone();
     tokio::task::spawn_blocking(move || crate::artifacts::write(&target, &bytes))
         .await

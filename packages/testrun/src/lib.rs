@@ -26,6 +26,8 @@ pub fn diagnostic_parser_entry() -> Option<std::process::ExitCode> {
 mod documentation;
 pub mod error;
 mod grants;
+#[doc(hidden)]
+pub mod hex;
 #[cfg(target_os = "macos")]
 mod hid;
 mod host_setup;

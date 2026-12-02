@@ -246,11 +246,11 @@ async fn observe(
     }
     if let Some(text) = &io {
         for line in text.lines() {
-            if let Some((key, value)) = line.split_once(':') {
-                if matches!(key, "read_bytes" | "write_bytes" | "rchar" | "wchar") {
-                    let n = value.trim().parse::<u64>().map_err(|_| unavailable())?;
-                    metrics.push(metric(key,counter(n)?,"bytes","procfs lifetime I/O counter; storage-accounted bytes and character counts are distinct; not network traffic"));
-                }
+            if let Some((key, value)) = line.split_once(':')
+                && matches!(key, "read_bytes" | "write_bytes" | "rchar" | "wchar")
+            {
+                let n = value.trim().parse::<u64>().map_err(|_| unavailable())?;
+                metrics.push(metric(key,counter(n)?,"bytes","procfs lifetime I/O counter; storage-accounted bytes and character counts are distinct; not network traffic"));
             }
         }
     }

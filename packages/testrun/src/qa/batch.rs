@@ -162,7 +162,9 @@ impl Server {
         )?;
         let reference = session_ref(&args)?;
         let command_id = field(&args, "commandId")?.to_owned();
-        let signature = json!(format!("{:x}", Sha256::digest(args.to_string().as_bytes())));
+        let signature = json!(crate::hex::encode(&Sha256::digest(
+            args.to_string().as_bytes()
+        )));
         let session = self.session(&reference)?;
         if session.closing {
             return Err(Error::new(

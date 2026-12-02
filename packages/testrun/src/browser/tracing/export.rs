@@ -85,7 +85,7 @@ pub(crate) fn write(path: &str, artifact: &Artifact) -> Result<Value, Error> {
     crate::artifacts::write(Path::new(&path), &bytes)
         .map_err(|_| Error::from("TRACE_EXPORT_IO"))?;
     Ok(
-        json!({"path":path,"format":if gzip {"chrome-trace-event-json-gzip"} else {"chrome-trace-event-json"},"mimeType":if gzip {"application/gzip"} else {"application/json"},"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"evidenceId":artifact.id}),
+        json!({"path":path,"format":if gzip {"chrome-trace-event-json-gzip"} else {"chrome-trace-event-json"},"mimeType":if gzip {"application/gzip"} else {"application/json"},"bytes":bytes.len(),"sha256":crate::hex::encode(&Sha256::digest(&bytes)),"evidenceId":artifact.id}),
     )
 }
 #[cfg(test)]
@@ -113,7 +113,10 @@ mod tests {
             let path = path.to_str().unwrap();
             let receipt = write(path, &artifact).unwrap();
             let stored = std::fs::read(path).unwrap();
-            assert_eq!(receipt["sha256"], format!("{:x}", Sha256::digest(&stored)));
+            assert_eq!(
+                receipt["sha256"],
+                crate::hex::encode(&Sha256::digest(&stored))
+            );
             let decoded = if name.ends_with(".gz") {
                 let mut decoded = Vec::new();
                 flate2::read::GzDecoder::new(stored.as_slice())

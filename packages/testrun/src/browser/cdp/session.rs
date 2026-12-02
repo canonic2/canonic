@@ -429,12 +429,9 @@ impl Session {
         }
         let fingerprint = if let Some(request) = &request {
             supported(request.syntax_probe().as_ref().unwrap_or(request))?;
-            format!(
-                "{:x}",
-                Sha256::digest(
-                    serde_json::to_vec(request).map_err(|_| Error::from("INVALID_ARGUMENT"))?
-                )
-            )
+            crate::hex::encode(&Sha256::digest(
+                serde_json::to_vec(request).map_err(|_| Error::from("INVALID_ARGUMENT"))?,
+            ))
         } else {
             "disconnect".into()
         };

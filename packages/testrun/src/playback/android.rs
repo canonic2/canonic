@@ -287,7 +287,7 @@ impl Remote {
             16384,
         )
         .await?;
-        let expected = format!("{:x}", Sha256::digest(DEX));
+        let expected = crate::hex::encode(&Sha256::digest(DEX));
         let digest = self
             .shell(&format!("sha256sum {}/media-helper.jar", self.directory))
             .await?;

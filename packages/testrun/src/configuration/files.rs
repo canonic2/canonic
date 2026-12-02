@@ -221,7 +221,7 @@ fn load_from(location: &Location) -> Result<Loaded> {
     let shared = base.clone();
     decode(base.clone()).map_err(|e| super::provenance::with_file(e, &base_path))?;
     let mut sources =
-        json!([{ "file":base_path,"sha256":format!("{:x}",Sha256::digest(text.as_bytes())) }]);
+        json!([{ "file":base_path,"sha256":crate::hex::encode(&Sha256::digest(text.as_bytes())) }]);
     let mut origins = BTreeMap::new();
     provenance(&base, "", &location.label(&base_path), &mut origins);
     let local_path = location.local();
@@ -240,7 +240,7 @@ fn load_from(location: &Location) -> Result<Loaded> {
             merge(&mut base, local, "")
                 .map_err(|e| super::provenance::with_file(e, &local_path))?;
             sources.as_array_mut().unwrap().push(
-                json!({"file":local_path,"sha256":format!("{:x}",Sha256::digest(text.as_bytes()))}),
+                json!({"file":local_path,"sha256":crate::hex::encode(&Sha256::digest(text.as_bytes()))}),
             );
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

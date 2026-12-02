@@ -330,7 +330,7 @@ impl Host {
                     .directory()
                     .join(format!("download-{}.bin", reference.id));
                 let output = path.clone();
-                let digest = format!("{:x}", Sha256::digest(&bytes));
+                let digest = crate::hex::encode(&Sha256::digest(&bytes));
                 let count = bytes.len();
                 tokio::task::spawn_blocking(move || {
                     crate::artifacts::write(&output, &bytes)?;

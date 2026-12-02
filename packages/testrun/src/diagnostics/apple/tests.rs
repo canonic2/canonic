@@ -67,6 +67,7 @@ fn apple_report_files_refuse_symlinks_and_uuid_matching_is_exact() {
     );
     assert!(reports::uuid("build-name").is_none());
 }
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn apple_stopped_capture_does_not_start_platform_work() {
     let mut c = Capture::new(

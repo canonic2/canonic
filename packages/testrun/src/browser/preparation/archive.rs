@@ -26,7 +26,7 @@ fn digest(path: &Path) -> Result<String> {
         }
         hash.update(&buffer[..n]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex::encode(&hash.finalize()))
 }
 pub(super) fn verify_download(path: &Path, artifact: &Artifact) -> Result<()> {
     if fs::symlink_metadata(path).map_err(io)?.len() != artifact.bytes
@@ -377,7 +377,7 @@ fn tree(root: &Path, artifact: &Artifact) -> Result<String> {
             }
         }
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex::encode(&hash.finalize()))
 }
 pub(super) fn seal(root: &Path, artifact: &Artifact) -> Result<()> {
     if !root.join(artifact.entry).is_file() {

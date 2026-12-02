@@ -187,7 +187,7 @@ async fn hash(path: &Path) -> Result<String, Error> {
         }
         hash.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex::encode(&hash.finalize()))
 }
 
 fn command(bundle_node: &Path, directory: &Path, scope: &LaunchScope) -> Command {

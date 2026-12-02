@@ -260,7 +260,7 @@ impl Store {
                 reference,
                 state,
                 path: path.clone(),
-                sha256: format!("{:x}", sha2::Sha256::digest(&bytes)),
+                sha256: crate::hex::encode(&sha2::Sha256::digest(&bytes)),
                 bytes: bytes.len(),
                 published: false,
                 format,
@@ -284,7 +284,7 @@ impl Store {
         match std::fs::symlink_metadata(&snapshot.path) {
             Ok(_) => {
                 let bytes = read_private(&snapshot.path)?;
-                if format!("{:x}", sha2::Sha256::digest(&bytes)) != snapshot.sha256 {
+                if crate::hex::encode(&sha2::Sha256::digest(&bytes)) != snapshot.sha256 {
                     return Err("STORAGE_ARTIFACT_CHANGED".into());
                 }
                 std::fs::remove_file(&snapshot.path)

@@ -114,7 +114,7 @@ impl Owners {
         }
         Ok(root
             .join("builds")
-            .join(format!("{:x}", Sha256::digest(session.as_bytes())))
+            .join(crate::hex::encode(&Sha256::digest(session.as_bytes())))
             .join(id))
     }
     pub(crate) fn begin(
@@ -255,7 +255,7 @@ impl Owners {
             }
             Some(format!(
                 "build-{}",
-                &format!("{:x}", Sha256::digest(key.as_bytes()))[..32]
+                &crate::hex::encode(&Sha256::digest(key.as_bytes()))[..32]
             ))
         } else {
             None
@@ -277,7 +277,7 @@ impl Owners {
         }
         let directory = root
             .join("builds")
-            .join(format!("{:x}", Sha256::digest(session.as_bytes())));
+            .join(crate::hex::encode(&Sha256::digest(session.as_bytes())));
         let scope = crate::pagination::scope("build_status", &(root, session))?;
         let (_, after) = crate::pagination::request(args, &scope)?;
         let mut last = after

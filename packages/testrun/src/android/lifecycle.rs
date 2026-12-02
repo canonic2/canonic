@@ -83,8 +83,8 @@ pub(crate) struct Starts {
 }
 pub(crate) fn journal(directory: &Path, target: &str) -> PathBuf {
     directory.join(format!(
-        "emulator-start-{:x}.json",
-        Sha256::digest(target.as_bytes())
+        "emulator-start-{}.json",
+        crate::hex::encode(&Sha256::digest(target.as_bytes()))
     ))
 }
 impl Starts {
@@ -156,8 +156,8 @@ impl Starts {
             },
         );
         let log = directory.join(format!(
-            "emulator-{:x}.log",
-            Sha256::digest(uuid::Uuid::new_v4().as_bytes())
+            "emulator-{}.log",
+            crate::hex::encode(&Sha256::digest(uuid::Uuid::new_v4().as_bytes()))
         ));
         tokio::spawn(async move {
             let _lease = lease;

@@ -84,7 +84,7 @@ impl Android {
         let script = command(
             &name,
             DEX.len(),
-            &format!("{:x}", Sha256::digest(DEX)),
+            &crate::hex::encode(&Sha256::digest(DEX)),
             mode,
         );
         let mut input = DEX.to_vec();
@@ -118,7 +118,7 @@ fn native_digest(bytes: &[u8]) -> Result<String> {
             .strip_suffix("</hierarchy>")
             .ok_or_else(|| Error::new("PLATFORM_PROTOCOL", "Native query proof is unavailable"))?
     };
-    Ok(format!("{:x}", Sha256::digest(body.as_bytes())))
+    Ok(crate::hex::encode(&Sha256::digest(body.as_bytes())))
 }
 
 /// Generated nonce, byte count and digest only: no caller text enters shell code.
@@ -265,7 +265,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let dex = b"owned fixture dex";
         let request = br#"{"text":"Acme private request","index":1}"#;
-        let digest = format!("{:x}", Sha256::digest(dex));
+        let digest = crate::hex::encode(&Sha256::digest(dex));
         for (name, source) in [
             ("sha256sum", format!("#!/bin/sh\nprintf '%s  ignored\\n' '{digest}'\n")),
             ("app_process", "#!/bin/sh\ncat > \"$(dirname \"$0\")/received\"\nprintf '{\"version\":1,\"completed\":true}'\n".into()),

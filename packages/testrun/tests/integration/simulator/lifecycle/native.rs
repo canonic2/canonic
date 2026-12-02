@@ -39,7 +39,7 @@ impl Owned {
         assert_eq!(selected["target"], target);
         assert_eq!(selected["session"], self.task);
         let authority = format!("managed:{target}");
-        let anchor = format!("{:x}", Sha256::digest(authority.as_bytes()));
+        let anchor = testrun::hex::encode(&Sha256::digest(authority.as_bytes()));
         let lease: Value = serde_json::from_slice(
             &std::fs::read(format!("/tmp/testrun-control-{uid}/{anchor}.lock")).unwrap(),
         )

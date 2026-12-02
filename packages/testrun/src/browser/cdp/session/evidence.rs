@@ -188,7 +188,7 @@ impl Worker {
         crate::artifacts::write(&path, &bytes)
             .map_err(|error| Error::caused("CAPTURE_IO", error))?;
         Ok(
-            json!({"page":page,"frame":scope.frame,"backend":"chrome_cdp","source":"chrome-cdp-print-to-pdf","attachment":{"path":path,"mimeType":"application/pdf","bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))},"options":options,"complete":true,"privacy":"local-private"}),
+            json!({"page":page,"frame":scope.frame,"backend":"chrome_cdp","source":"chrome-cdp-print-to-pdf","attachment":{"path":path,"mimeType":"application/pdf","bytes":bytes.len(),"sha256":crate::hex::encode(&Sha256::digest(&bytes))},"options":options,"complete":true,"privacy":"local-private"}),
         )
     }
     async fn pdf_bytes(

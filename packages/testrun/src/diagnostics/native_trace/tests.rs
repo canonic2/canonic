@@ -565,7 +565,7 @@ esac
     c.settle().await;
     assert!(input.join("native.data").exists());
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn diagnostic_native_trace_host_identity_uses_kernel_birth_without_profiling() {
     let o:Options=serde_json::from_value(json!({"backend":"stack_sample","mode":"capture","targetId":"host:macos","appId":"com.example.acme","processId":std::process::id(),"allowAttach":true})).unwrap();

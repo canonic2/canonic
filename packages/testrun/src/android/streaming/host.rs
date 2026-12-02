@@ -718,7 +718,7 @@ test ! -e "$dir" && test ! -e "$dir.released" && test "$(readlink "$lock")" != "
     }
 }
 fn script(nonce: &str, size: (u32, u32)) -> String {
-    let digest = format!("{:x}", Sha256::digest(DEX));
+    let digest = crate::hex::encode(&Sha256::digest(DEX));
     format!(
         r#"umask 077
 nonce='{nonce}'

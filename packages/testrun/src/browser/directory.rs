@@ -80,7 +80,7 @@ pub(crate) async fn create(
             let output=path.join(&entry.path);let mut relative=PathBuf::new();
             for component in Path::new(&entry.path).parent().ok_or("FIXTURE_IO")?.components(){relative.push(component);let directory=path.join(&relative);if !directory.exists(){crate::artifacts::directory(&directory).map_err(|error|Error::caused("FIXTURE_IO",error))?;}}
             crate::artifacts::write(&output,&bytes).map_err(|error|Error::caused("FIXTURE_IO",error))?;
-            files.insert(entry.path.clone(),(bytes.len(),format!("{:x}",Sha256::digest(&bytes))));
+            files.insert(entry.path.clone(),(bytes.len(),crate::hex::encode(&Sha256::digest(&bytes))));
             records.push(json!({"path":entry.path,"fixture":summary}));
         }
         let summary=json!({"reference":reference,"kind":"directory","name":name,"files":records,"bytes":total});
@@ -137,7 +137,7 @@ pub(crate) async fn verify(directory: Directory) -> Result<(), Error> {
                     .map_err(|error| Error::caused("FIXTURE_IO", error))?;
                 actual.insert(
                     relative,
-                    (bytes.len(), format!("{:x}", Sha256::digest(&bytes))),
+                    (bytes.len(), crate::hex::encode(&Sha256::digest(&bytes))),
                 );
             } else {
                 return Err("DIRECTORY_CHANGED".into());

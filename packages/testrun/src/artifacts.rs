@@ -307,7 +307,7 @@ pub fn register(temporary: &Path, final_path: &Path, mime: &str) -> Result<Value
     fs::remove_file(temporary)
         .map_err(|_| Error::new("CLEANUP_FAILED", "Cannot remove temporary native artifact"))?;
     Ok(
-        json!({"path":final_path,"mimeType":mime,"bytes":metadata.len(),"sha256":format!("{:x}",hash.finalize())}),
+        json!({"path":final_path,"mimeType":mime,"bytes":metadata.len(),"sha256":crate::hex::encode(&hash.finalize())}),
     )
 }
 #[cfg(test)]

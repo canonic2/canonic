@@ -38,7 +38,7 @@ pub(super) fn stamp_checked(path: &Path, cancel: &Cancellation) -> Result<String
             paths.extend(entries.into_iter().map(|e| e.path()));
         }
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex::encode(&hash.finalize()))
 }
 
 #[cfg(test)]

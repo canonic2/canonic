@@ -109,8 +109,8 @@ pub(crate) struct Boots {
 }
 pub(crate) fn journal(directory: &Path, target: &str) -> PathBuf {
     directory.join(format!(
-        "simulator-boot-{:x}.json",
-        Sha256::digest(target.as_bytes())
+        "simulator-boot-{}.json",
+        crate::hex::encode(&Sha256::digest(target.as_bytes()))
     ))
 }
 impl Boots {

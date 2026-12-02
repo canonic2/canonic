@@ -124,7 +124,10 @@ impl Sources {
                     .map(|s| format!(".{s}"))
                     .unwrap_or_default();
                 entries.push((
-                    format!("src/{:x}{extension}", Sha1::digest(path.as_bytes())),
+                    format!(
+                        "src/{}{extension}",
+                        crate::hex::encode(&Sha1::digest(path.as_bytes()))
+                    ),
                     bytes,
                 ));
             }
@@ -211,8 +214,8 @@ mod tests {
         let bytes = sources.append(archive(), usize::MAX).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
         let name = format!(
-            "src/{:x}.ts",
-            Sha1::digest(path.to_str().unwrap().as_bytes())
+            "src/{}.ts",
+            crate::hex::encode(&Sha1::digest(path.to_str().unwrap().as_bytes()))
         );
         let mut text = String::new();
         zip.by_name(&name)
