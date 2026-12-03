@@ -1253,6 +1253,53 @@ fn workspace_claude_managed_profile_refuses_a_profile_without_state() {
 }
 
 #[test]
+fn workspace_claude_managed_profile_needs_no_claude_trust_entry() {
+    let project = managed_claude_fixture();
+    setup_claude_trust(&project);
+    let checkout = project.create("recorded-checkout", "configured");
+    let main = project.manager.project.canonicalize().unwrap();
+    let checkout_key = checkout.canonicalize().unwrap();
+
+    // Hub lists the checkout it created in the project's per-user record,
+    // outside any repository.
+    let projects = user_dir(&project.manager.root).join("projects");
+    let records: Vec<Value> = fs::read_dir(&projects)
+        .unwrap()
+        .filter_map(|entry| fs::read(entry.unwrap().path().join("workspaces.json")).ok())
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+        .collect();
+    let [record] = &records[..] else {
+        panic!("expected one record: {records:?}");
+    };
+    assert_eq!(record["project"], json!(main), "{record}");
+    assert_eq!(
+        record["workspaces"][0]["checkout"],
+        json!(checkout_key),
+        "{record}"
+    );
+
+    // Claude records each folder it runs in as untrusted until its dialog is
+    // answered, and the project may be trusted only through a parent folder.
+    let state = project.home().join(".claude/.claude.json");
+    let parent = main.parent().unwrap().to_str().unwrap().to_owned();
+    let recorded = json!({"hasCompletedOnboarding": true, "projects": {
+        parent: {"hasTrustDialogAccepted": true},
+        main.to_str().unwrap(): {"hasTrustDialogAccepted": false},
+        checkout_key.to_str().unwrap(): {"hasTrustDialogAccepted": false},
+    }});
+    fs::write(&state, recorded.to_string()).unwrap();
+    fs::write(checkout.join(".expect-reviewed-server"), "").unwrap();
+    let mut client = project.mcp(&checkout);
+    check_terminal(&mut client, "claude").unwrap();
+    assert!(client.close().success());
+    // Hub reads the profile and never writes it.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&state).unwrap()).unwrap(),
+        recorded
+    );
+}
+
+#[test]
 fn workspace_claude_managed_profile_preserves_regular_user_rejections() {
     let project = managed_claude_fixture();
     let user_config = project.home().join(".claude");

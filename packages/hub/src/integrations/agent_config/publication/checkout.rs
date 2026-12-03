@@ -315,6 +315,75 @@ pub(crate) fn claude_launch_configuration(
     Ok(ClaudeLaunchConfiguration { servers, settings })
 }
 
+/// Whether Hub's current reviewed publication accounts for everything Codex
+/// loads from `checkout`'s project configuration file: the project approved
+/// it for workspaces, no grant is paused, Codex is selected, every Codex entry
+/// Hub published there is in place, and `.codex/config.toml` holds nothing
+/// but Hub's own MCP servers. Codex then loads no unreviewed project setting
+/// when the checkout is trusted for a launch. Hooks have their own review.
+#[cfg(target_os = "macos")]
+pub(crate) fn codex_launch_reviewed(project: &Path, checkout: &Path) -> bool {
+    codex_reviewed(project, checkout).unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn codex_reviewed(project: &Path, checkout: &Path) -> Result<bool> {
+    const CONFIG: &str = ".codex/config.toml";
+    let (Some(project), Some(checkout)) = (
+        discovery::classify(project)?.project_root(project),
+        discovery::classify(checkout)?.project_root(checkout),
+    ) else {
+        return Ok(false);
+    };
+    let (_, approved) = state::receipts(&project)?;
+    let (_, published) = state::receipts(&checkout)?;
+    if !approved.approves_workspaces()?
+        || unresolved(&project).is_err()
+        || unresolved(&checkout).is_err()
+        || paused_grant(&project, &approved)
+        || paused_grant(&checkout, &published)
+        || !approved.matches_checkout_without_claude_mcp_approvals(&published)
+        || !published.agents.iter().any(|agent| agent == "codex")
+    {
+        return Ok(false);
+    }
+    let mut texts = BTreeMap::new();
+    let mut servers = std::collections::BTreeSet::new();
+    for receipt in published
+        .entries
+        .values()
+        .filter(|receipt| receipt.surfaces.iter().any(|surface| surface == "codex"))
+    {
+        if super::drift(&checkout, receipt, &mut texts) != "in_sync" {
+            return Ok(false);
+        }
+        if receipt.destination == CONFIG {
+            if receipt.key != ["mcp_servers"] || receipt.list {
+                return Ok(false);
+            }
+            servers.insert(receipt.alias.as_str());
+        }
+    }
+    let Some(text) = super::files::read(&checkout.path.join(CONFIG), false)? else {
+        return Ok(true);
+    };
+    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+        return Ok(false);
+    };
+    Ok(document.iter().all(|(key, item)| {
+        key == "mcp_servers"
+            && item
+                .as_table_like()
+                .is_some_and(|table| table.iter().all(|(alias, _)| servers.contains(alias)))
+    }))
+}
+
+/// Codex launch review needs the native hook inventory Hub checks on macOS.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn codex_launch_reviewed(_: &Path, _: &Path) -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) struct ClaudeLaunchConfiguration {
     pub(crate) servers: serde_json::Map<String, serde_json::Value>,
@@ -556,6 +625,67 @@ mod tests {
             codex_hook_slots(&project.path, &checkout.path),
             Err(super::super::Error::OwnershipConflict(_))
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codex_launch_review_covers_the_whole_checkout_configuration() {
+        use serde_json::json;
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = |name: &str| {
+            let path = temp.path().join(name);
+            fs::create_dir_all(path.join(".hub")).unwrap();
+            fs::write(path.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+            fs::create_dir(path.join(".codex")).unwrap();
+            Root::new(path.canonicalize().unwrap(), Scope::Project)
+        };
+        let (project, checkout) = (root("acme"), root("acme-a"));
+        let mut checkout_receipts: state::Receipts = serde_json::from_value(json!({
+            "schema_version": 1,
+            "next_sequence": 1,
+            "agents": ["codex"],
+            "entries": {".codex/config.toml|mcp_servers|acme": {
+                "destination": ".codex/config.toml",
+                "format": "toml",
+                "key": ["mcp_servers"],
+                "alias": "acme",
+                "server": "acme",
+                "surfaces": ["codex"],
+                "value": {"command": "acme", "args": ["mcp", "serve"]},
+                "identity": "",
+                "catalog": "",
+                "operation": "",
+            }},
+        }))
+        .unwrap();
+        let mut project_receipts = checkout_receipts.clone();
+        project_receipts.workspace_approval = Some(project_receipts.workspace_digest().unwrap());
+        state::save_receipts(&project, &project_receipts).unwrap();
+        state::save_receipts(&checkout, &checkout_receipts).unwrap();
+        let config = checkout.path.join(".codex/config.toml");
+        let published = "[mcp_servers.acme]\ncommand = \"acme\"\nargs = [\"mcp\", \"serve\"]\n";
+        let reviewed = || codex_launch_reviewed(&project.path, &checkout.path);
+
+        fs::write(&config, published).unwrap();
+        assert!(reviewed());
+        // Anything else Codex would load from the file is unreviewed.
+        for extra in [
+            "[mcp_servers.other]\ncommand = \"other\"\n",
+            "notify = [\"acme-notify\"]\n",
+        ] {
+            fs::write(&config, format!("{extra}{published}")).unwrap();
+            assert!(!reviewed(), "{extra}");
+        }
+        // Hub's own entry must be in place, as published.
+        fs::write(&config, published.replace("\"acme\"\n", "\"other\"\n")).unwrap();
+        assert!(!reviewed());
+        fs::write(&config, published).unwrap();
+        // Codex must be selected for the checkout.
+        checkout_receipts.agents = vec!["claude".into()];
+        state::save_receipts(&checkout, &checkout_receipts).unwrap();
+        assert!(!reviewed());
     }
 
     /// The pause lands after the check before planning: accepting the

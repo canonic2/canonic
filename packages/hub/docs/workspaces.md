@@ -790,7 +790,18 @@ copied project never reaches its original's manager:
   manager.sock
   control.sock       reserved controls, independent of the request protocol
   t/                 short-lived shell attach sockets
+  workspaces.json    the checkouts Hub created for the project, which agents
+                     and Shield trust as Hub's
 ```
+
+`workspaces.json` lists the project and the Git or Gate checkouts Hub created
+from it, by their resolved paths. A repository can commit files into a
+checkout or the project, but not into this folder. A checkout is listed only
+once Hub has verified it as the Git worktree or Gate checkout its receipt
+records, which committed files alone can't produce. Hub rewrites the list
+whenever it opens the project's state and when a workspace changes, so
+existing workspaces are listed on the next ordinary run and a deleted or
+loosened list is restored. Hub never reads its own state back from it.
 
 Project state uses format 19 and reads formats 8 through 18. The next state-changing
 command converts earlier state to format 19 under the writer lock, moving each

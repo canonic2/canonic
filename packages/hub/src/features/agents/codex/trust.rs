@@ -1,12 +1,9 @@
 //! Per-launch Codex project trust for workspace checkouts, derived read-only
-//! from the user's Codex configuration.
+//! from the user's Codex configuration and Hub's own workspace record.
 
 use std::path::{Path, PathBuf};
 
-/// Codex arguments that trust `checkout` for one launch when the user's Codex
-/// configuration trusts the project at `root`. Empty when the project is not
-/// trusted, the checkout already has its own entry, or the configuration is
-/// missing or unreadable, so Codex asks as usual. Nothing is written.
+/// Codex arguments that trust `checkout` for one launch; see [`grant`].
 pub(crate) fn launch_arguments(root: &Path, checkout: &Path) -> Vec<String> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
@@ -15,45 +12,76 @@ pub(crate) fn launch_arguments(root: &Path, checkout: &Path) -> Vec<String> {
         &crate::integrations::agent_setup::agent_homes(),
         &home,
     );
-    arguments(&codex_home, root, checkout)
+    arguments(&codex_home, root, checkout, || reviewed(root, checkout))
 }
 
-/// [`launch_arguments`] for the Codex home `codex_home`.
-pub(crate) fn arguments(codex_home: &Path, root: &Path, checkout: &Path) -> Vec<String> {
+/// Whether Hub's own record vouches for everything Codex loads from
+/// `checkout`'s project configuration: Hub created the checkout from the
+/// project at `root`, as its per-user record lists, and its reviewed
+/// publication accounts for the checkout's Codex configuration file.
+pub(crate) fn reviewed(root: &Path, checkout: &Path) -> bool {
+    crate::workspaces::checkouts::listed(root, checkout)
+        && crate::integrations::agent_config::publication::checkout::codex_launch_reviewed(
+            root, checkout,
+        )
+}
+
+/// [`grant`]'s arguments for the Codex home `codex_home`.
+pub(crate) fn arguments(
+    codex_home: &Path,
+    root: &Path,
+    checkout: &Path,
+    reviewed: impl FnOnce() -> bool,
+) -> Vec<String> {
+    grant(codex_home, root, checkout, reviewed)
+        .map_or_else(Vec::new, |_| project_arguments(&[checkout]))
+}
+
+/// Whether Hub trusts `checkout` for one launch, and if so whether the user's
+/// Codex configuration in `codex_home` trusts the project at `root` itself.
+/// Hub trusts the checkout when the user trusts the project, or when
+/// `reviewed` says Hub's own record accounts for what Codex loads there. It
+/// never does when the user marked the project untrusted, already decided
+/// for the checkout, or the configuration is unreadable: Codex then asks as
+/// usual. Nothing is written.
+pub(crate) fn grant(
+    codex_home: &Path,
+    root: &Path,
+    checkout: &Path,
+    reviewed: impl FnOnce() -> bool,
+) -> Option<bool> {
     if !codex_home.is_absolute() {
-        return Vec::new();
+        return None;
     }
-    let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else {
-        return Vec::new();
+    let config = match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => Some(text.parse::<toml_edit::DocumentMut>().ok()?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
     };
-    let Ok(config) = text.parse::<toml_edit::DocumentMut>() else {
-        return Vec::new();
+    let projects = match config.as_ref().and_then(|config| config.get("projects")) {
+        Some(projects) => Some(projects.as_table_like()?),
+        None => None,
     };
-    let Some(projects) = config
-        .get("projects")
-        .and_then(toml_edit::Item::as_table_like)
-    else {
-        return Vec::new();
-    };
-    let listed = |path: &Path| {
+    let levels = |path: &Path| {
         let forms = forms(path);
         projects
-            .iter()
+            .into_iter()
+            .flat_map(|projects| projects.iter())
             .filter(move |(key, _)| forms.iter().any(|form| Path::new(key) == form))
-            .map(|(_, entry)| entry)
+            .map(|(_, entry)| {
+                entry
+                    .as_table_like()
+                    .and_then(|entry| entry.get("trust_level"))
+                    .and_then(toml_edit::Item::as_str)
+            })
             .collect::<Vec<_>>()
     };
-    let trusted = listed(root).into_iter().any(|entry| {
-        entry
-            .as_table_like()
-            .and_then(|entry| entry.get("trust_level"))
-            .and_then(toml_edit::Item::as_str)
-            == Some("trusted")
-    });
-    if !trusted || !listed(checkout).is_empty() {
-        return Vec::new();
+    let root_levels = levels(root);
+    if !levels(checkout).is_empty() || root_levels.contains(&Some("untrusted")) {
+        return None;
     }
-    project_arguments(&[checkout])
+    let root_trusted = root_levels.contains(&Some("trusted"));
+    (root_trusted || reviewed()).then_some(root_trusted)
 }
 
 pub(super) fn project_arguments(paths: &[&Path]) -> Vec<String> {

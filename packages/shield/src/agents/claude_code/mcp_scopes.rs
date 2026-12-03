@@ -2,7 +2,7 @@
 use crate::{agents::mcp_scopes, review::Error};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -111,20 +111,27 @@ pub(super) fn discover(root: &Path, cwd: &Path) -> Result<mcp_scopes::Observatio
     if !home.is_absolute() {
         return Err(Error::Invalid("Claude MCP scope must be absolute"));
     }
-    if let Some(value) = observed_document(&mut observed, &home.join(".claude.json"))? {
-        add_servers(&mut observed, &value, "host-user")?;
-        if let Some(projects) = value.get("projects") {
-            let projects = projects
+    let user_state = observed_document(&mut observed, &home.join(".claude.json"))?;
+    let projects = user_state
+        .as_ref()
+        .and_then(|value| value.get("projects"))
+        .map(|projects| {
+            projects
                 .as_object()
-                .ok_or(Error::Invalid("invalid Claude project scopes"))?;
-            if let Some(settings) = root.to_str().and_then(|root| projects.get(root)) {
-                add_servers(&mut observed, settings, "host-project")?;
-                disabled_servers(settings, &mut disabled)?;
-                trusted |= settings
-                    .get("hasTrustDialogAccepted")
-                    .and_then(Value::as_bool)
-                    == Some(true);
-            }
+                .ok_or(Error::Invalid("invalid Claude project scopes"))
+        })
+        .transpose()?;
+    if let Some(value) = &user_state {
+        add_servers(&mut observed, value, "host-user")?;
+        if let Some(projects) = projects
+            && let Some(settings) = root.to_str().and_then(|root| projects.get(root))
+        {
+            add_servers(&mut observed, settings, "host-project")?;
+            disabled_servers(settings, &mut disabled)?;
+            trusted |= settings
+                .get("hasTrustDialogAccepted")
+                .and_then(Value::as_bool)
+                == Some(true);
         }
     }
     let settings = [
@@ -143,23 +150,82 @@ pub(super) fn discover(root: &Path, cwd: &Path) -> Result<mcp_scopes::Observatio
             }
         }
     }
-    if (approvals.all || !approvals.enabled.is_empty())
-        && let Some(value) = observed_document(&mut observed, &root.join(".mcp.json"))?
+    let hub = hub_servers(&mut observed, &root, user_state.as_ref(), projects);
+    let approved = approvals.all || !approvals.enabled.is_empty();
+    // Without Claude's approval the file is read only for Hub's record, which
+    // must not make a bad `.mcp.json` refuse every other scope.
+    let project_servers = if approved {
+        observed_document(&mut observed, &root.join(".mcp.json"))?
+    } else if !hub.is_empty() {
+        observed_document(&mut observed, &root.join(".mcp.json"))
+            .ok()
+            .flatten()
+            .filter(|value| value.get("mcpServers").is_none_or(Value::is_object))
+    } else {
+        None
+    };
+    if let Some(value) = project_servers
         && let Some(servers) = value.get("mcpServers")
     {
         for (alias, entry) in servers
             .as_object()
             .ok_or(Error::Invalid("invalid Claude MCP scope"))?
         {
-            if approvals.all || approvals.enabled.contains(alias) {
-                observed.add(alias, super::connections::observe(entry), "host-project")?;
-            }
+            let source = if approvals.all || approvals.enabled.contains(alias) {
+                "host-project"
+            } else if hub.get(alias) == Some(entry) {
+                // Host-observed evidence, like the other `host-` scopes: policy
+                // facts must not present it as a Shield-reviewed connection.
+                "host-hub-workspace"
+            } else {
+                continue;
+            };
+            observed.add(alias, super::connections::observe(entry), source)?;
         }
     }
     for alias in disabled {
         observed.disable(&alias);
     }
     Ok(observed)
+}
+
+/// The `.mcp.json` registrations Hub's record vouches for in its workspace
+/// checkout `root`; any other entry still needs Claude's approval. Hub's
+/// launch drops a server the user rejected in their Claude state or for the
+/// project root, so such a server is never Hub's here. Any problem with these
+/// sources binds nothing from Hub rather than refusing other scopes.
+fn hub_servers(
+    observed: &mut mcp_scopes::Observation,
+    root: &Path,
+    user_state: Option<&Value>,
+    projects: Option<&serde_json::Map<String, Value>>,
+) -> BTreeMap<String, Value> {
+    use crate::agents::hub_workspace;
+    let Some(record) = hub_workspace::record(observed, root, &hub_workspace::CLAUDE) else {
+        return BTreeMap::new();
+    };
+    let mut rejected = BTreeSet::new();
+    let mut settings = Vec::new();
+    for name in [".claude/settings.json", ".claude/settings.local.json"] {
+        match observed_document(observed, &record.project.join(name)) {
+            Ok(value) => settings.extend(value),
+            Err(_) => return BTreeMap::new(),
+        }
+    }
+    let root_entry = projects.and_then(|projects| projects.get(&record.project_key));
+    if user_state
+        .into_iter()
+        .chain(root_entry)
+        .chain(&settings)
+        .any(|source| disabled_servers(source, &mut rejected).is_err())
+    {
+        return BTreeMap::new();
+    }
+    record
+        .servers
+        .into_iter()
+        .filter(|(alias, _)| !rejected.contains(alias))
+        .collect()
 }
 
 fn servers(value: &Value, alias: &str) -> Result<(), Error> {

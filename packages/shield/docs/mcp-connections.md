@@ -19,16 +19,29 @@ does not load descendant MCP or settings files. Project-file servers need an
 applicable `enabledMcpjsonServers` entry or `enableAllProjectMcpServers: true`.
 User settings can supply approval directly. Repository settings contribute
 approval only with recorded workspace trust in the user's project state;
-repository content cannot establish its own trust. Disabled lists still win.
-Unapproved servers do not supply pack matches or precondition alternatives.
+repository content cannot establish its own trust. In a workspace checkout
+Hub created, Hub's own record of the servers it set up there also counts as
+approval on macOS and Linux. The checkout must be listed in Hub's per-user
+record of the workspaces it created for that project, under `~/.hub/`, which
+no repository can supply; files in the checkout alone never count. An entry
+matches only when it is exactly the `.mcp.json` entry Hub published. Servers
+you disabled for that project or the workspace stay unbound. Disabled
+lists still win. Unapproved servers do not supply pack matches or
+precondition alternatives.
 
 Codex discovery reads project `.codex/config.toml` layers only when its user
 configuration records the enrolled root as `trust_level = "trusted"`, with no
 explicitly untrusted layer on the path to the current directory. Missing or
 untrusted project trust leaves project files out of the observation; supported
-user servers remain eligible independently. Discovery never writes trust or
-approval settings. Host-only approvals or session overrides that these files
-cannot establish remain outside automatic identification.
+user servers remain eligible independently. A workspace checkout Hub created
+and lists in its per-user record is the exception, because Hub trusts it for
+its own Codex launches: Shield then identifies the `.codex/config.toml`
+entries that are exactly the ones Hub published there, when you trust the
+project or, on macOS, when the file holds exactly Hub's servers and nothing
+else. A trust decision you recorded for the
+workspace folder, or an untrusted project, leaves them out. Discovery never
+writes trust or approval settings. Host-only approvals or session overrides
+that these files cannot establish remain outside automatic identification.
 
 Once a pack update is reviewed and written, new rules take effect under its
 selected profile. Existing host approval entries for old tool names do not limit

@@ -48,16 +48,15 @@ pub(crate) fn prepare(
 ) -> Result<()> {
     let root = project::root_of(root);
     let checkout = &launch.cwd.path;
-    let selected = profile(&launch.environment);
-    let profile_override = selected != profile(inherited);
-    let mut args = selected
-        .filter(|_| !profile_override)
-        .map_or_else(Vec::new, |profile| {
-            trust::arguments(&profile, root, checkout)
-        });
     if root == checkout {
         return Ok(());
     }
+    let selected = profile(&launch.environment);
+    let profile_override = selected != profile(inherited);
+    let grant = selected.filter(|_| !profile_override).and_then(|profile| {
+        trust::grant(&profile, root, checkout, || trust::reviewed(root, checkout))
+    });
+    let mut args = grant.map_or_else(Vec::new, |_| trust::project_arguments(&[checkout]));
     let program = launch.executable.path.to_string_lossy();
     let slots = codex_hook_slots(root, checkout).map_err(|_| {
         review_required(
@@ -73,9 +72,10 @@ pub(crate) fn prepare(
         launch.arguments.splice(..0, args);
         return Ok(());
     }
-    if !args.is_empty() && !slots.corresponding.is_empty() {
+    if grant == Some(true) && !slots.corresponding.is_empty() {
         // Codex may use the already trusted root's hook file for a Git worktree.
-        // Keep that project layer visible in both the inventory and the launch.
+        // Keep that project layer visible in both the inventory and the launch;
+        // a root the user doesn't trust stays out of it.
         args = trust::project_arguments(&[root, checkout]);
     }
     let refuse = |reason, action| review_required(root, workspace, &program, &args, reason, action);

@@ -11,6 +11,7 @@ pub(crate) mod detection;
 mod feedback;
 mod gemini;
 mod hook;
+mod hub_workspace;
 mod json_mcp;
 mod mcp_scopes;
 mod opencode;
