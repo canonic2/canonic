@@ -813,8 +813,10 @@ fn prepare(
     if purpose == Purpose::ConnectionUpdate {
         desired.retain(|key, _| !key.is_claude_connection_approval());
     } else if let Purpose::Checkout(approved) = purpose {
-        // A native approval made by Claude in the source checkout is not
-        // a Hub receipt and does not authorize a write in another checkout.
+        // Only approvals the project's receipts record authorize a write
+        // here: Hub-owned ones, and preexisting ones setup found already
+        // satisfied for a registration Hub owns. Any other native approval
+        // in the project stays local to it.
         desired.retain(|key, _| {
             !key.is_claude_connection_approval() || approved.entries.contains_key(&key.id())
         });
@@ -969,7 +971,12 @@ fn prepare(
             key.list,
             &key.destination,
         )?;
-        let owned = receipt.map(|receipt| &receipt.value);
+        // A preexisting approval records the user's own item: Hub owns no
+        // value there to restore, rewrite or withdraw.
+        let preexisting = receipt.is_some_and(|receipt| receipt.preexisting);
+        let owned = receipt
+            .filter(|_| !preexisting)
+            .map(|receipt| &receipt.value);
         let wanted = item.map(|item| &item.value);
         let mut action = match (wanted, current.as_ref()) {
             (Some(wanted), Some(current))
@@ -1023,6 +1030,7 @@ fn prepare(
                 }
             }
             (None, None) => Action::Forget,
+            (None, Some(_)) if preexisting => Action::Forget,
             (None, Some(current)) => {
                 if owned == Some(current) {
                     Action::Remove
@@ -1116,8 +1124,11 @@ fn prepare(
                 done: false,
             });
         }
+        // An identical approval someone else added satisfies the reviewed
+        // one for a registration Hub owns. Its record lets new managed
+        // checkouts receive their own Hub-owned approval.
         match (item, action) {
-            (_, Action::ExactMatchUnowned) => {}
+            (_, Action::ExactMatchUnowned) if !connection_approval => {}
             (None, _) => {
                 receipts_after.entries.remove(&key.id());
             }
@@ -1138,6 +1149,7 @@ fn prepare(
                     retired_tool_review: state::RetiredToolReview::default(),
                     managed_grant: managed.grants.get(key).cloned(),
                     operation: operation.clone(),
+                    preexisting: action == Action::ExactMatchUnowned,
                 };
                 let keep = receipt.is_some_and(|r| {
                     r.value == next.value
@@ -1145,6 +1157,7 @@ fn prepare(
                         && r.identity == next.identity
                         && r.surfaces == next.surfaces
                         && r.managed_grant == next.managed_grant
+                        && r.preexisting == next.preexisting
                 });
                 if !keep {
                     receipts_after.entries.insert(key.id(), next);
@@ -2069,8 +2082,7 @@ fn replay_effects(
 pub(crate) fn owned_entries(root: &Root) -> Result<Vec<String>> {
     let (_, receipts) = state::receipts(root)?;
     Ok(receipts
-        .entries
-        .values()
+        .owned()
         .filter(|receipt| !receipt.key.is_empty())
         .flat_map(|receipt| {
             receipt
@@ -2124,8 +2136,7 @@ pub(crate) fn incomplete(root: &Root, receipts: &state::Receipts, surface: &str)
     }
     let mut texts = BTreeMap::new();
     Ok(receipts
-        .entries
-        .values()
+        .owned()
         .filter(|receipt| receipt.surfaces.iter().any(|s| s == surface))
         .any(|receipt| matches!(drift(root, receipt, &mut texts), "missing" | "unreadable")))
 }
@@ -2135,7 +2146,7 @@ pub(crate) fn status(root: &Root) -> Result<Value> {
     let (_, receipts) = state::receipts(root)?;
     let mut entries = Vec::new();
     let mut texts = BTreeMap::new();
-    for receipt in receipts.entries.values() {
+    for receipt in receipts.owned() {
         let drift = drift(root, receipt, &mut texts);
         entries.push(json!({
             "server": receipt.server,

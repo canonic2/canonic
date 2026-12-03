@@ -150,10 +150,20 @@ fn publish(
     {
         return Ok(Some(Outcome::ProjectReviewRequired));
     }
+    // Preexisting approvals need the project's current Claude settings as
+    // evidence. When those can't be read, the checkout gets none of them; the
+    // approvals Hub owns don't depend on those files.
+    let mut authorized =
+        super::claude_approvals::with_preexisting(&project, &approved, &environment.agent_homes)
+            .unwrap_or_else(|_| {
+                let mut owned = approved.clone();
+                owned.entries.retain(|_, receipt| !receipt.preexisting);
+                owned
+            });
     let purpose = if effective.snapshot.recorded {
         super::Purpose::Setup
     } else {
-        super::Purpose::Checkout(&approved)
+        super::Purpose::Checkout(&authorized)
     };
     let candidate = match super::prepare(
         &effective,
@@ -182,8 +192,15 @@ fn publish(
             Outcome::Configured
         }));
     }
+    // A preexisting approval the checkout doesn't publish, whether recorded or
+    // derived, isn't required of it: one for a registration no Claude
+    // projection here wants, or one the checkout's own settings reject.
+    // Leaving it out grants nothing.
+    authorized.entries.retain(|id, receipt| {
+        !receipt.preexisting || candidate.receipts_after.entries.contains_key(id)
+    });
     if !candidate.unreconciled_hooks.is_empty()
-        || !approved.matches_checkout(&candidate.receipts_after)
+        || !authorized.matches_checkout(&candidate.receipts_after)
         || candidate
             .effects
             .iter()
