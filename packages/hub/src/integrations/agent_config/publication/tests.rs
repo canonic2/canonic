@@ -5053,6 +5053,24 @@ const NOTES: (&str, &str) = (
     "schema_version: 1\nconnection: {transport: stdio, command: acme-notes}\n",
 );
 
+#[test]
+fn fresh_checkout_inherits_claude_publication_without_adopting_native_approval() {
+    let project = Project::new(&[CONFIG, GUARD, NOTES]).choosing(&["claude"]);
+    project.edit(CLAUDE_LOCAL, r#"{"enabledMcpjsonServers":["acme"]}"#);
+    setup_root(&project, true);
+
+    let checkout = Project::new(&[CONFIG, GUARD, NOTES]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    assert!(checkout.json(".mcp.json")["mcpServers"]["acme"].is_object());
+    let settings = checkout.json(CLAUDE_LOCAL);
+    let approvals = settings["enabledMcpjsonServers"].as_array().unwrap();
+    assert!(!approvals.contains(&json!("acme")));
+    assert!(approvals.contains(&json!("acme-notes")));
+}
+
 /// A publication outside the root review that leaves the reviewed content as
 /// it was keeps the approval; a material change still needs the root review.
 #[test]

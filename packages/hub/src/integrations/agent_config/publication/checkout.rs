@@ -1,7 +1,7 @@
 //! Automatic publication for a newly managed checkout. The project review
 //! authorizes only the native entries it approved, with fresh local ownership.
 
-use super::{Environment, Result, plan, state, unresolved};
+use super::{Environment, Result, state, unresolved};
 use crate::integrations::{
     agent_config::{discovery, layout::Root, managed_catalog::Route, resolve, sources::Snapshot},
     mcp_project,
@@ -150,10 +150,16 @@ fn publish(
     {
         return Ok(Some(Outcome::ProjectReviewRequired));
     }
-    let candidate = match plan(
+    let purpose = if effective.snapshot.recorded {
+        super::Purpose::Setup
+    } else {
+        super::Purpose::Checkout(&approved)
+    };
+    let candidate = match super::prepare(
         &effective,
         &super::Selection::default(),
         false,
+        purpose,
         &environment,
     ) {
         Ok(candidate) => candidate,

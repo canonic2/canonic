@@ -742,8 +742,9 @@ pub(crate) fn removal(effective: &Effective, environment: &Environment) -> Resul
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Purpose {
+enum Purpose<'a> {
     Setup,
+    Checkout(&'a state::Receipts),
     RepairHooks,
     Remove,
     ConnectionUpdate,
@@ -757,7 +758,7 @@ fn prepare(
     effective: &Effective,
     selection: &Selection,
     adopt: bool,
-    purpose: Purpose,
+    purpose: Purpose<'_>,
     environment: &Environment,
 ) -> Result<Plan> {
     let remove = purpose == Purpose::Remove;
@@ -811,7 +812,14 @@ fn prepare(
     let mut inherited_inputs = BTreeMap::new();
     if purpose == Purpose::ConnectionUpdate {
         desired.retain(|key, _| !key.is_claude_connection_approval());
-    } else if desired.keys().any(EntryKey::is_claude_connection_approval) {
+    } else if let Purpose::Checkout(approved) = purpose {
+        // A native approval made by Claude in the source checkout is not
+        // a Hub receipt and does not authorize a write in another checkout.
+        desired.retain(|key, _| {
+            !key.is_claude_connection_approval() || approved.entries.contains_key(&key.id())
+        });
+    }
+    if desired.keys().any(EntryKey::is_claude_connection_approval) {
         let rejected =
             claude_approvals::rejections(&root, &mut inherited_inputs, &environment.agent_homes)?;
         desired.retain(|key, _| {
