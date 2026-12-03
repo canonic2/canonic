@@ -646,7 +646,7 @@ pub(crate) fn prepare(
     if args.remove {
         plan.set("setup_action", json!("remove"));
     } else {
-        approve_workspaces(&mut plan, onboarding.as_ref(), !args.yes)?;
+        approve_workspaces(&mut plan, onboarding.as_ref())?;
         annotate(&mut plan, &chosen, environment)?;
         if scoped {
             plan.set("selected_servers", json!(selection.servers));
@@ -674,10 +674,9 @@ pub(crate) fn prepare(
 fn approve_workspaces(
     plan: &mut publication::Plan,
     onboarding: Option<&onboarding::Plan>,
-    offer_claude_folder_trust: bool,
 ) -> Result<()> {
     if onboarding.is_some_and(onboarding::Plan::is_project_root) {
-        plan.approve_workspaces(offer_claude_folder_trust)?;
+        plan.approve_workspaces()?;
     }
     Ok(())
 }

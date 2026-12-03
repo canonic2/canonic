@@ -116,49 +116,17 @@ setup. To restore the approval, run `hub setup --adopt` and review the addition.
 
 ### Unattended Claude Code workspace agents
 
-On macOS, `hub setup` at the project root includes Claude Code folder trust
-for managed workspaces when Claude Code is selected. Review the scope in
-setup, including native Claude settings and hooks in those checkouts. Approve
-folder trust in a terminal or through MCP setup confirmation. `hub setup --yes`
-can publish the configuration. Folder trust needs its own review.
+On macOS, review agent configuration for managed workspaces with `hub setup`
+at the project root. A Claude start with a prompt runs one non-interactive
+turn with your Claude Code profile. The MCP caller can read the turn output
+with `agent_terminal_read`. Hub supplies the reviewed hooks, tool permissions,
+and MCP servers as session configuration and preserves explicit rejections.
+Claude Code owns sign-in and folder trust. A start without a prompt opens an
+interactive session where Claude may ask you to trust the workspace.
 
-When you call `agent_start` with `kind: "claude"` in a reviewed managed
-workspace, Hub starts Claude Code with your own Claude Code profile. The agent
-is signed in as you and keeps your settings, plugins and skills. If you set
-`CLAUDE_CONFIG_DIR` for the MCP host, the agent uses that profile too. Hub
-records the reviewed folder trust for the workspace in the profile's
-`.claude.json`, so Claude Code doesn't ask for it, and loads the exact MCP
-server definitions reviewed in setup. MCP OAuth sign-in is handled by Claude
-Code.
-
-Unattended launch requires Claude Code 2.1.334. Hub preserves explicit MCP
-rejections from your user settings and the workspace. Hub refuses automatic
-startup when:
-
-- the reviewed publication changes;
-- Claude Code is writing its `.claude.json`;
-- you declined trust for the folder in Claude Code;
-- your profile has no `.claude.json` yet, because you haven't signed in to
-  Claude Code with it;
-- the project's `env` sets `HOME` or `CLAUDE_CONFIG_DIR`, which would open a
-  different profile;
-- a reviewed server needs native `headersHelper` isolation.
-
-Use the attended launch command in `next.command` to open Claude with the
-workspace environment and handle the native prompts.
-
-If your project uses the write guard, add your profile to `sandbox.writable`
-so Claude Code can save its state: `~/.claude*` for the default profile, or
-the folder `CLAUDE_CONFIG_DIR` names when you set it. Without it, Hub refuses
-unattended startup and names the entry to add.
-
-Folder trust approved in setup applies to your own Claude Code profile. If
-`agent_start` asks you to run project setup again after an upgrade, review
-folder trust once more and retry.
-
-If a profile lock persists after a crash, the refusal shows its exact path.
-Once you have verified that no Hub or Claude Code process is using the
-profile, remove the empty lock directory and retry.
+If the project uses Hub's write guard, add the profile to `sandbox.writable`
+so Claude can save its session state. Use `~/.claude*` for the default profile,
+or the directory that `CLAUDE_CONFIG_DIR` selects in the Hub host environment.
 
 ## Permissions
 

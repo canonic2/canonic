@@ -79,7 +79,7 @@ struct Operator {
     terminal: Arc<Terminal>,
     listener: Listener,
     closed: UnixStream,
-    _launch_files: Option<tempfile::TempDir>,
+    launch_files: Option<tempfile::TempDir>,
 }
 
 impl Operator {
@@ -90,6 +90,19 @@ impl Operator {
             &self.closed,
             replay_digest,
         );
+        if self.terminal.one_turn
+            && let Some(digest) = replay_digest
+        {
+            // A short Claude turn can finish before the CLI user attaches.
+            // Keep just its bounded transcript available after exit.
+            drop(self.launch_files);
+            detached::serve_completed(
+                &self.terminal,
+                &self.listener.socket,
+                digest,
+                detached::COMPLETED_TURN_WAIT,
+            );
+        }
     }
 }
 
@@ -148,7 +161,13 @@ impl<'a> Launch<'a> {
         require_published(self.root, checkout, self.kind)?;
         let program = installed_program(&self.argv[0])?;
         if self.kind == "claude"
-            && let Some(setup) = claude::profile::prepare(self.root, state, registered, &program)?
+            && let Some(setup) = claude::profile::prepare(
+                self.root,
+                state,
+                registered,
+                &program,
+                self.argv.iter().any(|arg| arg == "--"),
+            )?
         {
             return Ok(setup);
         }
@@ -156,6 +175,7 @@ impl<'a> Launch<'a> {
             self.kind == "codex" && matches!(registered.provider.as_str(), "gate" | "git");
         Ok(TerminalSetup {
             program,
+            one_turn: false,
             arguments: if codex_hook_review {
                 Vec::new()
             } else {
@@ -169,7 +189,7 @@ impl<'a> Launch<'a> {
     fn open(&self, cancelled: impl Fn() -> bool + Sync) -> Result<(Session, Operator)> {
         let cancelled = Some(&cancelled as &(dyn Fn() -> bool + Sync));
         check_terminal_cancellation(cancelled)?;
-        // Reserve the ID before any native startup probes or profile updates.
+        // Reserve the ID before preparing launch configuration.
         let endpoint = manager::admission::endpoint_root(self.root)?;
         storage::directory(&endpoint.path().join("a"))?;
         let listener = Listener::bind(self.path.clone())?;
@@ -190,6 +210,7 @@ impl<'a> Launch<'a> {
             arguments,
             codex_hook_review,
             launch_files,
+            one_turn,
         } = self.prepare(&state)?;
         let mut argv = self.argv.clone();
         argv[0] = program;
@@ -219,6 +240,7 @@ impl<'a> Launch<'a> {
             output_scope,
             workspace: self.workspace.to_owned(),
             kind: self.kind.to_owned(),
+            one_turn,
         });
         let session = Session {
             terminal: Arc::clone(&terminal),
@@ -236,13 +258,14 @@ impl<'a> Launch<'a> {
                 terminal,
                 listener,
                 closed,
-                _launch_files: launch_files,
+                launch_files,
             },
         ))
     }
 }
 
 pub(crate) struct TerminalSetup {
+    pub(crate) one_turn: bool,
     pub(crate) program: String,
     pub(crate) arguments: Vec<String>,
     pub(crate) codex_hook_review: bool,
@@ -296,6 +319,7 @@ struct Terminal {
     output_scope: Scope,
     workspace: String,
     kind: String,
+    one_turn: bool,
 }
 
 #[derive(Default)]
@@ -504,6 +528,12 @@ impl Sessions {
     /// before releasing the state lock so capture can drain during the write.
     pub(crate) fn message(&self, root: &Path, id: &str, prompt: &str) -> Result<Value> {
         let terminal = self.terminal(root, id)?;
+        if terminal.one_turn {
+            return Err(Error::new(
+                "agent_capability",
+                "non-interactive Claude starts accept one turn",
+            ));
+        }
         if terminal.kind != "claude" {
             let mut error = Error::new(
                 "agent_capability",
@@ -796,6 +826,9 @@ fn relay_operator(
     let stream = Arc::new(stream);
     {
         let mut state = terminal.state();
+        if state.closed && terminal.one_turn && replay_digest.is_some() && mode == ATTACH {
+            return detached::send_transcript(stream.as_ref(), &state.output);
+        }
         if state.closed || state.delivering {
             return Ok(());
         }
@@ -891,11 +924,14 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
         ATTACH
     };
     write_frame(&stream, mode, &[]).map_err(|error| attach_error("request attachment", error))?;
-    if !matches!(read_frame(&stream), Ok(Some((ATTACHED, _)))) {
+    let Ok(Some((ATTACHED, payload))) = read_frame(&stream) else {
         return Err(Error::new(
             "terminal_attach",
             "the terminal closed or its input is busy; retry when idle",
         ));
+    };
+    if let Some(status) = detached::read_transcript(root, id, &stream, &payload)? {
+        return Ok(status);
     }
     if resume_capture {
         return Ok(0);
@@ -942,6 +978,7 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
+            one_turn: false,
         });
         terminal.state().append(b"existing output");
         sessions
@@ -981,6 +1018,7 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            one_turn: false,
         });
         sessions
             .reserve((root.into(), "agent".into()), "agent")
@@ -1066,6 +1104,7 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            one_turn: false,
         });
         {
             let mut state = terminal.state();
@@ -1134,6 +1173,7 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
+            one_turn: false,
         };
         let (wake, closed) = UnixStream::pair().unwrap();
         let (done, wait) = std::sync::mpsc::channel();
