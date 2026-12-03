@@ -1,4 +1,4 @@
-//! Diagnostics and pending fallback stay local to the affected agent.
+//! Diagnostics and pending default modes stay local to the affected agent.
 use super::super::*;
 
 mod profile;
@@ -125,12 +125,12 @@ fn status_keeps_healthy_agent_rows_when_another_configuration_is_unreadable() {
 }
 
 #[test]
-fn pending_setup_blocks_only_affected_agent_fallback_and_status() {
+fn pending_setup_blocks_only_affected_agent_default_mode_and_status() {
     let (root, context, mut state) = installed();
     state
         .settings
-        .ask_fallback
-        .insert("codex".into(), AskFallback::Allow);
+        .default_mode
+        .insert("codex".into(), DefaultMode::AllowAsks);
     let metadata = review::project::metadata(&state);
     let plan = setup::prepare(root.path(), &metadata, IntegrationChoice::agent("claude"))
         .unwrap()
@@ -138,12 +138,12 @@ fn pending_setup_blocks_only_affected_agent_fallback_and_status() {
     state.operator["integration_pending"] = json!(plan);
     let metadata = review::project::metadata(&state);
     assert!(matches!(
-        fallback(&metadata, &state.settings, "codex").unwrap(),
-        AskFallback::Allow
+        default_mode(&metadata, &state.settings, "codex").unwrap(),
+        DefaultMode::AllowAsks
     ));
     assert!(matches!(
-        fallback(&metadata, &state.settings, "claude").unwrap(),
-        AskFallback::Block
+        default_mode(&metadata, &state.settings, "claude").unwrap(),
+        DefaultMode::DenyAsks
     ));
     let report = status(&context, &state);
     assert_eq!(report["repair_needed"], true, "{report}");
@@ -151,8 +151,8 @@ fn pending_setup_blocks_only_affected_agent_fallback_and_status() {
     assert_agent(&report, "codex", "installed", "registered");
     state.operator["integration_pending"]["targets"] = Value::Null;
     assert!(matches!(
-        fallback(&review::project::metadata(&state), &state.settings, "codex").unwrap(),
-        AskFallback::Block
+        default_mode(&review::project::metadata(&state), &state.settings, "codex").unwrap(),
+        DefaultMode::DenyAsks
     ));
 }
 
@@ -228,7 +228,7 @@ fn healthy_box_is_not_blamed_for_damage_to_a_retained_direct_agent() {
 fn hub_definition_with_local_shield_drift_routes_to_shield_setup() {
     let (root, context, mut state) = with_publisher("hub", true);
     let healthy = review::project::status(&context).unwrap();
-    assert_eq!(healthy["enforcement"], "installed", "{healthy}");
+    assert_eq!(healthy["integration_state"], "installed", "{healthy}");
     assert!(healthy["next"].is_null(), "{healthy}");
 
     let prefix = root.path().join(".codex/rules/shield.rules");

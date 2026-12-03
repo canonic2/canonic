@@ -1,6 +1,7 @@
 //! Native interception mode, the `enforcement` key of the policy files,
 //! changed by an exact human-reviewed action.
 use super::{Checkpoint, Context, Error, integrations, project, storage::Store};
+use crate::configuration::settings::Enforcement;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -29,19 +30,19 @@ pub(crate) fn current(root: &Path) -> Result<bool, Error> {
     Ok(Store::open(root)?.read_checkpoint()?.settings.enabled())
 }
 
-/// Mandatory path protection retained during a policy pause. These values come
-/// from the same checked authority checkpoint as the mode, never tool input.
-pub(crate) struct Paused {
+/// The protection floor kept while enforcement is disabled. These values come
+/// from the same checked authority checkpoint as the setting, never tool input.
+pub(crate) struct Disabled {
     pub(crate) root: PathBuf,
     pub(crate) cache: Option<PathBuf>,
     pub(crate) access: super::path_access::PathAccess,
 }
 
-pub(super) fn paused(state: &super::model::State) -> Option<Paused> {
+pub(super) fn disabled(state: &super::model::State) -> Option<Disabled> {
     if state.settings.enabled() {
         return None;
     }
-    Some(Paused {
+    Some(Disabled {
         root: PathBuf::from(&state.project_root),
         // The folder the policy files' compiled plans live in.
         cache: super::files::cache_for(&state.operator).ok(),
@@ -101,12 +102,14 @@ impl Prepared {
             || super::files::digest(root).ok() != self.policy_files
     }
 
+    /// Reviews and results name the setting by its `enforcement` values, the
+    /// words of the policy files and `status`, never a boolean.
     pub(super) fn review(&self) -> Value {
         json!({"operation":if self.enabled {"enable Shield"} else {"disable Shield"},
             "project":self.root,
-            "before":self.before,"enabled":self.enabled,"scope":"project",
-            "effect":if self.enabled {"Native hooks resume active policy checks."} else {"Native hooks pause policy decisions while retaining protected-file and operator-command guards. Other requests defer to the agent's own permissions and sandbox; Shield does not approve them."},
-            "state_trust":self.enabled.then_some("Resuming trusts the saved local policy and authority state, including any edits made while paused outside intercepted requests. Hooks do not authenticate those edits or isolate same-user processes."),
+            "before":Enforcement::from(self.before),"after":Enforcement::from(self.enabled),"scope":"project",
+            "effect":if self.enabled {"Native hooks apply active policy and session modes again."} else {"Native hooks stop applying policy and session modes, and keep only the protection floor: protected-file and operator-command guards. Other requests defer to the agent's own permissions and sandbox; Shield does not approve them."},
+            "state_trust":self.enabled.then_some("Enabling trusts the saved local policy and authority state, including any edits made while enforcement was disabled outside intercepted requests. Hooks do not authenticate those edits or isolate same-user processes."),
             "preserved":"Policy, packs, history, grants and agent registrations are retained. Shield MCP remains available and administrative changes still require human confirmation. Explicit checked execution and SDK consumers continue to enforce policy.",
             "files":self.files.iter().map(|file|json!({"path":file.path,"before":file.before,"after":file.after,"change":if self.enabled {"restore policy permission rules"} else {"remove policy permission rules"}})).collect::<Vec<_>>(),
             "restart":"Restart connected agents to refresh cached permission rules. Native hooks read the setting on their next invocation."})
@@ -163,7 +166,7 @@ impl Prepared {
             }
             Ok(false)
         })?;
-        let mut receipt = json!({"schema_version":1,"enabled":self.enabled,"changed":changed,
+        let mut receipt = json!({"schema_version":1,"enforcement":Enforcement::from(self.enabled),"changed":changed,
             "restart_required":!self.files.is_empty(),"scope":"project"});
         if self.enabled && !self.files.is_empty() {
             // Enable checks before restoring derived grants. Failure remains
@@ -214,7 +217,7 @@ mod tests {
             .commit(&context, &|| Ok(()))
             .unwrap();
         let local = std::fs::read_to_string(root.path().join(".shield/config.local.yml")).unwrap();
-        assert!(local.contains("enforcement: paused"), "{local}");
+        assert!(local.contains("enforcement: disabled"), "{local}");
         let stored: Value = serde_json::from_slice(
             &std::fs::read(root.path().join(".shield/state/state.json")).unwrap(),
         )
@@ -230,8 +233,20 @@ mod tests {
         let before = project::checkpoint(&context).unwrap();
         let stale = Prepared::new(&context, false).unwrap();
         let plan = Prepared::new(&context, false).unwrap();
+        let review = plan.review();
+        assert_eq!(
+            (&review["before"], &review["after"]),
+            (&json!("enabled"), &json!("disabled"))
+        );
+        assert!(review.get("enabled").is_none(), "{review}");
         assert!(current(root.path()).unwrap());
-        assert_eq!(plan.commit(&context, &|| Ok(())).unwrap()["enabled"], false);
+        let receipt = plan.commit(&context, &|| Ok(())).unwrap();
+        assert_eq!(receipt["enforcement"], "disabled");
+        assert!(receipt.get("enabled").is_none(), "{receipt}");
+        assert_eq!(
+            project::status(&context).unwrap()["enforcement"],
+            "disabled"
+        );
         assert!(!current(root.path()).unwrap());
         Prepared::new(&context, true)
             .unwrap()
@@ -256,7 +271,10 @@ mod tests {
             false
         );
         assert_eq!(std::fs::read(state_path).unwrap(), unchanged);
-        assert_eq!(project::status(&context).unwrap()["enabled"], true);
+        let status = project::status(&context).unwrap();
+        assert_eq!(status["enforcement"], "enabled");
+        assert!(status.get("enabled").is_none(), "{status}");
+        assert!(status["integration_state"].is_string(), "{status}");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use super::{
     prepare_approving, review, state,
 };
 pub(super) use crate::review::integrations::setup::preview;
-pub(super) use crate::review::integrations::setup::with_fallbacks;
+pub(super) use crate::review::integrations::setup::with_default_modes;
 use crate::review::integrations::setup::{finish, setup_preview};
 
 /// The agent page rows: Hub, then Box, then each native agent adapter.
@@ -277,7 +277,7 @@ pub(super) fn review(
         None => IntegrationChoice::Keep,
     };
     let mut plan = prepare_approving(root, &meta, selected, false, Some(approved), true)?;
-    with_fallbacks(&state.settings, selected, plan.as_mut());
+    with_default_modes(&state.settings, selected, plan.as_mut());
     let mut review = setup_preview(root, plan.as_ref())?;
     review["dry_run"] = json!(true);
     Ok(review)
@@ -422,7 +422,7 @@ fn onboarding_answers(
                             root,
                             &crate::review::settings::Legacy::default(),
                         );
-                        with_fallbacks(&settings, selected, plan.as_mut());
+                        with_default_modes(&settings, selected, plan.as_mut());
                         return Ok((profile, plan));
                     }
                     Step::Back if fixed.is_none() => Stage::Agents,
@@ -469,7 +469,7 @@ pub(super) fn setup(
         let asked = action.is_none() && !resumable;
         match plan(root, &meta, choice, &mut tty, false, asked, reset)? {
             Step::Done(mut plan) => {
-                with_fallbacks(&state.settings, choice, plan.as_mut());
+                with_default_modes(&state.settings, choice, plan.as_mut());
                 break plan;
             }
             Step::Back if asked => {}

@@ -10,7 +10,8 @@ fn agent_name(agent: &Value) -> String {
         .map_or_else(|| label(agent), |name| crate::agents::label(name).into())
 }
 
-/// Each connected integration, Hub or Box first, with any repair or fallback note.
+/// Each connected integration, Hub or Box first, with any repair or default
+/// mode note.
 fn integrations(coverage: &Value) -> Vec<String> {
     let boxed = coverage["host_integration"].as_object().map(|row| {
         let name = row
@@ -32,14 +33,8 @@ fn integrations(coverage: &Value) -> Vec<String> {
             let mut name = agent_name(&row["agent"]);
             if row["status"] != "installed" {
                 name.push_str(" (needs repair)");
-            } else if row["ask_fallback"] == "allow" {
-                name.push_str(" (Ask fallback allows requests)");
-            } else if row["ask_fallback"] == "block"
-                && row["agent"]
-                    .as_str()
-                    .is_some_and(crate::configuration::settings::block_only_fallback)
-            {
-                name.push_str(" (policy Asks are blocked)");
+            } else if row["default_mode"] == "allow-asks" {
+                name.push_str(" (default mode allow-asks)");
             }
             name
         });
@@ -116,7 +111,7 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
     .collect();
     if !access["error"].is_null() {
         output.push_str(
-            "Protected file access: invalid record; agents are blocked. Run shield protection set.\n",
+            "Protected file access: invalid record; agent requests are refused. Run shield protection set.\n",
         );
     } else if !relaxed.is_empty() {
         let _ = writeln!(output, "Agents may {}.", relaxed.join(", "));
@@ -136,6 +131,24 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
                 "action requests are"
             )
         );
+    }
+    let mode = &value["session_mode"];
+    if let Some(name) = mode["session"]
+        .as_str()
+        .filter(|name| doctor || *name != "default")
+    {
+        if mode["active"] == false {
+            let _ = writeln!(
+                output,
+                "This session's Shield mode: {name} (inactive: {}).",
+                mode["reason"].as_str().unwrap_or("enforcement is disabled")
+            );
+        } else {
+            let _ = writeln!(output, "This session's Shield mode: {name}.");
+        }
+    }
+    for notice in value["settings_notices"].as_array().into_iter().flatten() {
+        let _ = writeln!(output, "Notice: {}", label(notice));
     }
     if doctor {
         let agents = integrations(&value["coverage"]);
@@ -438,9 +451,9 @@ fn decision(entry: &Value) -> String {
     });
     if entry["disposition"] == "blocked" {
         text.push_str(if entry["code"] == "request-rewrite" {
-            " → blocked (rewrite required)"
+            " → refused (rewrite required)"
         } else {
-            " → blocked"
+            " → refused"
         });
     } else if entry["approved"] == true {
         text.push_str(" → approved");
@@ -521,10 +534,13 @@ pub(super) fn entry(value: &Value) -> String {
     if let Some(detail) = crate::agent_message::guidance_detail(explanation) {
         let _ = writeln!(output, "Reason: {}", label(&Value::String(detail)));
     }
+    if let Some(mode) = value["mode"].as_str().filter(|mode| *mode != "default") {
+        let _ = writeln!(output, "Mode: {mode}");
+    }
     let outcome = &value["outcome"];
     if outcome == "unobserved" {
         output.push_str(if value["disposition"] == "blocked" {
-            "Outcome: did not run; Shield blocked it\n"
+            "Outcome: did not run; Shield refused it\n"
         } else {
             "Outcome: not observed\n"
         });
@@ -557,7 +573,7 @@ mod tests {
 
     #[test]
     fn status_leads_with_protection_and_names_missing_agents() {
-        let mut report = json!({"project_root":"/srv/acme","enforcement":"not-installed",
+        let mut report = json!({"project_root":"/srv/acme","enforcement":"enabled","integration_state":"not-installed",
             "policy_files":{"digest":"0123456789abcdef"},"history":{"enabled":true,"limit":5000}});
         crate::review::project::describe(&mut report, false);
         let text = status(&report, false);
@@ -570,7 +586,7 @@ mod tests {
     #[test]
     fn doctor_distinguishes_integration_repair_from_project_file_review() {
         let mut value = json!({"project_root":"/srv/acme","repair_needed":true,
-            "repair_route":"shield mcp setup --agent box","enforcement":"degraded",
+            "repair_route":"shield mcp setup --agent box","enforcement":"enabled","integration_state":"degraded",
             "coverage":{"repair_needed":true,"installed_integrations":[]}});
         crate::review::project::describe(&mut value, true);
         let text = status(&value, true);
@@ -604,6 +620,34 @@ mod tests {
         }
         value["pending_approvals"] = json!(0);
         assert!(!status(&value, false).contains("shield request list"));
+    }
+
+    #[test]
+    fn status_names_a_non_default_session_mode_and_settings_notices() {
+        let mut value = json!({"project_root":"/srv/acme","coverage":{"installed_integrations":[]},
+                "session_mode":{"session":"default"}});
+        assert!(!status(&value, false).contains("Shield mode"));
+        assert!(status(&value, true).contains("This session's Shield mode: default."));
+        value["session_mode"]["session"] = json!("deny-asks");
+        value["settings_notices"] = json!(["ask_fallback.claude is ignored."]);
+        let text = status(&value, false);
+        assert!(
+            text.contains("This session's Shield mode: deny-asks."),
+            "{text}"
+        );
+        assert!(
+            text.contains("Notice: ask_fallback.claude is ignored."),
+            "{text}"
+        );
+        value["session_mode"]["active"] = json!(false);
+        value["session_mode"]["reason"] = json!("Shield enforcement is disabled");
+        let text = status(&value, false);
+        assert!(
+            text.contains(
+                "This session's Shield mode: deny-asks (inactive: Shield enforcement is disabled)."
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -663,7 +707,7 @@ mod tests {
         row["disposition"] = json!("blocked");
         row["evaluation"]["decision"] = json!("deny");
         row["outcome"] = json!("unobserved");
-        assert!(entry(&row).ends_with("Outcome: did not run; Shield blocked it\n"));
+        assert!(entry(&row).ends_with("Outcome: did not run; Shield refused it\n"));
         row["disposition"] = json!("approval_required");
         assert!(entry(&row).ends_with("Outcome: not observed\n"));
     }
@@ -828,9 +872,9 @@ mod tests {
             "disposition":"blocked","code":"request-rewrite",
             "command":"for i in $(seq 1 20); do acme; done"});
         let list = history(&json!({"entries":[row]}));
-        assert!(list.contains("ask → blocked (rewrite required)"));
+        assert!(list.contains("ask → refused (rewrite required)"));
         let shown = entry(&row);
-        assert!(shown.contains("ask → blocked (rewrite required)"));
+        assert!(shown.contains("ask → refused (rewrite required)"));
         assert!(shown.contains("The loop cannot be resolved before it runs."));
         assert!(shown.contains("Use literal arguments and separate simple commands."));
         row["disposition"] = json!("approval_required");
@@ -838,6 +882,6 @@ mod tests {
         assert_eq!(decision(&row), "ask");
         row["disposition"] = json!("blocked");
         row["code"] = json!("approval-unavailable");
-        assert_eq!(decision(&row), "ask → blocked");
+        assert_eq!(decision(&row), "ask → refused");
     }
 }

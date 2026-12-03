@@ -10,7 +10,8 @@ and Deny, read [policy decisions](policy-decisions.md).
 | You want to… | Start with |
 | --- | --- |
 | See what is active | `shield status`; use `shield doctor` for a problem. |
-| Pause or resume native checks | [Pause or resume Shield](#pause-or-resume-shield) |
+| Turn native checks off or on | [Disable or enable Shield](#disable-or-enable-shield) |
+| Decide Asks for one conversation | [Session modes](session-modes.md) |
 | Connect or repair an agent | [Native hooks and MCP setup](#native-hooks-and-mcp-setup) |
 | Add a reusable permission pack | [Find and install a pack](local-registry.md#find-and-install-a-pack) |
 | Change one project-specific permission | [Custom rules](#custom-rules-and-proposed-changes) |
@@ -49,7 +50,7 @@ Doctor distinguishes agent integration repair (`shield mcp setup`) from
 problems in the policy files, which `policy_files.error` names; fix those in
 the files. Follow the command for the reported problem.
 
-## Pause or resume Shield
+## Disable or enable Shield
 
 ```sh
 shield disable
@@ -62,29 +63,30 @@ can request the same change with `disable {}` or `enable {}`;
 Shield shows you a confirmation form and changes the setting only if you accept.
 JSON mode and redirected input cannot confirm it.
 
-The command writes `enforcement: paused` or `enabled` to your uncommitted
+The command writes `enforcement: disabled` or `enabled` to your uncommitted
 `.shield/config.local.yml`, so other developers keep their own setting; a value
 committed in `config.yml` applies to everyone who has not set their own. See
 [settings](policy-files.md#settings). Policy, packs, history, grants and agent
-registrations remain in place. `status` and `doctor` report whether
-Shield is enabled.
+registrations remain in place. `status` and `doctor` report `enforcement` as
+`enabled` or `disabled`.
 
 While disabled, native hooks retain protected-file and operator-command guards.
-Agents cannot use the pause to edit runtime state, forge grants or invoke the
-operator CLI. Saved protected-file Allow choices remain in force; other
-protected accesses are blocked during the pause. Shell requests
-must have a verifiable protected footprint; unsupported or incomplete analysis
-is blocked. Other requests return no permission decision and follow your
-agent's own permissions and sandbox. Project rules are not applied, and
-Shield records no native request history during this pause.
+Agents cannot use a disabled checkout to edit runtime state, forge grants or
+invoke the operator CLI. Saved protected-file Allow choices remain in force;
+other protected accesses are refused. Shell requests must have a verifiable
+protected footprint; unsupported or incomplete analysis is refused. Other
+requests return no permission decision and follow your agent's own permissions
+and sandbox. Project rules and [session modes](session-modes.md) are not
+applied, and Shield records no native request history while disabled.
+`shield session token create` refuses, so Hub's mode presets refuse too.
 Its MCP tools remain available, with human confirmation still required for
 administrative changes. Explicit checked runs and SDK consumers continue to
 enforce policy.
 
 Hooks inspect submitted requests; they do not isolate same-user processes or
 authenticate edits made outside interception. The enable review makes explicit
-that resuming applies the policy files as they are, including any edits made
-while paused.
+that enabling applies the policy files as they are, including any edits made
+while disabled.
 
 Disabling removes Shield-generated Codex permission rules; enabling restores
 them from the policy files. Restart connected agents when the result requests it,
@@ -134,14 +136,16 @@ material effects, Shield returns the command for a fresh operator review. In
 the terminal, select **Inspect details** to see the exact captured settings.
 That view can show private values.
 
-New Codex setups let valid Ask requests proceed by default, including unmatched
-requests and Strict-profile Asks. Existing Block or Allow choices are preserved;
-there is no Block picker or flag. Deny, protected files, and invalid mapped requests
-still block. Unmodeled internal tools defer to Codex permissions. Codex's own
-sandbox and approvals also apply.
+New Codex setups set Codex's default mode to `allow-asks`, so valid Ask requests
+proceed, including unmatched requests and Strict-profile Asks. An existing
+`deny-asks` or `allow-asks` choice is preserved; there is no `deny-asks` picker
+or flag. Deny, protected files, and invalid mapped requests are still refused.
+Unmodeled internal tools defer to Codex permissions. Codex's own sandbox and
+approvals also apply. A [session mode](session-modes.md) overrides the default
+mode for one conversation.
 
-Status and doctor report the effective Ask fallback. Missing authorization or
-an interrupted setup can report Block; finish the plan with `shield mcp setup`.
+Status and doctor report the effective default mode. Missing authorization or
+an interrupted setup can report `deny-asks`; finish the plan with `shield mcp setup`.
 See [Ask handling](policy-decisions.md#what-happens-after-ask) and the
 [integration guide](claude-project.md) for loading and coverage.
 

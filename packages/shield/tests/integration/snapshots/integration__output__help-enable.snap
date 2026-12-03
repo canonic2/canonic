@@ -2,7 +2,7 @@
 source: tests/integration/output.rs
 expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
-Resume this project's native Shield checks after confirmation
+Turn this project's native Shield checks back on after confirmation
 
 Usage: shield enable [OPTIONS]
 

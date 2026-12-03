@@ -4,7 +4,7 @@ expression: "String::from_utf8_lossy(&output.get_output().stdout)"
 ---
 List this project's retained grants and pending candidates
 
-Usage: shield session-grant list [OPTIONS]
+Usage: shield session grant list [OPTIONS]
 
 Options:
       --project <PROJECT>              Select a project; otherwise discover the nearest enrolled ancestor

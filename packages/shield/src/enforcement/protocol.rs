@@ -22,17 +22,17 @@ pub(crate) struct NativeContext<'a> {
     /// Phase derived by the adapter from the validated vendor callback.
     pub event: Event,
     pub approval: NativeApproval,
-    /// The hook process asked a prompting host to refuse policy Asks instead,
-    /// which can only make a decision stricter.
-    pub block_asks: bool,
+    /// The conversation's mode, read by shared hook dispatch from per-user
+    /// state, never from tool input.
+    pub session_mode: crate::review::session_modes::Mode,
     pub context_complete: bool,
     pub working_files: Option<&'a crate::location::WorkingFiles>,
 }
 mod mcp;
 mod native_gate;
+pub(crate) use native_gate::disabled as disabled_protection;
 pub(crate) use native_gate::git_scope_check;
 pub(crate) use native_gate::mandatory_read_allowed;
-pub(crate) use native_gate::paused as paused_protection;
 
 #[cfg(test)]
 mod tests;
@@ -668,7 +668,7 @@ fn decision_details(
     json!({"operation":input.operation,"original_input":original,"request":observed["request"],
         "evaluation":observed["evaluation"],"policy_revision":value["identity"]["policy_revision"],
         "activation_id":value["identity"]["activation_id"],"candidate_digest":value["identity"]["candidate_digest"],
-        "decision":policy,"host_decision":host_decision,"disposition":value["disposition"],"ask_fallback":value["ask_fallback"],"integration":value["integration"],"mcp_match":value["mcp_match"],"host_context_complete":value["host_context_complete"],"code":value["code"],"approval":value["approval"],"authorization":value["authorization"],"execution":"unobserved"})
+        "decision":policy,"host_decision":host_decision,"disposition":value["disposition"],"mode":value["mode"],"mode_reason":value["mode_reason"],"integration":value["integration"],"mcp_match":value["mcp_match"],"host_context_complete":value["host_context_complete"],"code":value["code"],"approval":value["approval"],"authorization":value["authorization"],"execution":"unobserved"})
 }
 
 fn completion_response(input: &Input, native_event: Option<Event>) -> Option<(Value, u8)> {

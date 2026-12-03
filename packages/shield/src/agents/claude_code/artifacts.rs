@@ -215,7 +215,7 @@ mod tests {
                     integration: "claude",
                     event: crate::agents::Event::Before,
                     approval: protocol::NativeApproval::Prompt,
-                    block_asks: false,
+                    session_mode: crate::review::session_modes::Mode::Default,
                     context_complete: true,
                     working_files: scoped.then_some(&scope),
                 },

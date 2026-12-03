@@ -32,7 +32,7 @@ pub(crate) fn current(root: &Path) -> Result<PathAccess, Error> {
     })
 }
 
-/// The protected-file check and fallback of a single native decision. The
+/// The protected-file check and default mode of a single native decision. The
 /// earlier native evaluation supplies the project ID; each use checks a fresh
 /// checkpoint under authority and rereads the settings files.
 pub(crate) struct NativeSettings {
@@ -64,24 +64,24 @@ impl NativeSettings {
         self.inspect(|state| Ok(settings::path_access(&state.settings)))
     }
 
-    /// Run `handoff` with `agent`'s Ask handling, as
-    /// [`integrations::ask_handling`] gives it, once the protected-file access
+    /// Run `handoff` with `agent`'s default mode, as
+    /// [`integrations::default_mode`] gives it, once the protected-file access
     /// is still `checked`.
-    pub(crate) fn with_fallback<T>(
+    pub(crate) fn with_default_mode<T>(
         &mut self,
         agent: &str,
         checked: PathAccess,
-        handoff: impl FnOnce(Option<integrations::AskFallback>) -> T,
+        handoff: impl FnOnce(Option<integrations::DefaultMode>) -> T,
     ) -> Result<T, Error> {
         self.inspect(|state| {
             if settings::path_access(&state.settings) != checked {
                 return Err(Error::StaleSnapshot);
             }
-            Ok(handoff(integrations::ask_handling(
+            Ok(handoff(Some(integrations::default_mode(
                 &state.operator,
                 &state.settings,
                 agent,
-            )?))
+            )?)))
         })
     }
 }
@@ -123,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn native_fallback_rechecks_protection_changes_after_the_footprint() {
+    fn native_default_mode_rechecks_protection_changes_after_the_footprint() {
         let (root, context) = crate::review::tests::enrolled();
         let local = root.path().join(".shield/config.local.yml");
         std::fs::write(
@@ -136,16 +136,9 @@ mod tests {
         assert_eq!(checked.agent_settings_read, Read::Allow);
         assert_eq!(
             settings
-                .with_fallback("codex", checked, |value| value)
+                .with_default_mode("codex", checked, |value| value)
                 .unwrap(),
-            Some(integrations::AskFallback::Block)
-        );
-        // Claude Code asks the user itself unless its setting blocks Asks.
-        assert_eq!(
-            settings
-                .with_fallback("claude", checked, |value| value)
-                .unwrap(),
-            None
+            Some(integrations::DefaultMode::DenyAsks)
         );
 
         for replacement in [Some("schema_version: 1\nprotection: invalid\n"), None] {
@@ -155,7 +148,7 @@ mod tests {
                 std::fs::remove_file(&local).unwrap();
             }
             assert!(matches!(
-                settings.with_fallback("claude", checked, |_| unreachable!("obsolete access")),
+                settings.with_default_mode("claude", checked, |_| unreachable!("obsolete access")),
                 Err(Error::StaleSnapshot)
             ));
         }

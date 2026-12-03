@@ -119,10 +119,10 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
             "Run Box setup or Box config sync to publish the Shield definition in this project.",
             project::box_config_sync_action(&project, None),
         )
-    } else if status["enabled"] == false {
+    } else if status["enforcement"] == "disabled" {
         (
             None,
-            "Shield is paused. Use enable to review resuming enforcement.",
+            "Shield enforcement is disabled. Use enable to review turning it back on.",
             project::project_action(&project, "shield", "enable", &json!({}), &["enable"]),
         )
     } else if changed {
@@ -134,7 +134,7 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
     } else {
         (None, "", Value::Null)
     };
-    let mut receipt = json!({"setup_status":outcome,"project":project,"project_id":status["project_id"],"policy_revision":status["policy_revision"],"enabled":status["enabled"],"enforcement":status["enforcement"],"cache_location":status["cache_location"],"next_action":next_action,"next":next});
+    let mut receipt = json!({"setup_status":outcome,"project":project,"project_id":status["project_id"],"policy_revision":status["policy_revision"],"enforcement":status["enforcement"],"integration_state":status["integration_state"],"cache_location":status["cache_location"],"next_action":next_action,"next":next});
     if let Some(summary) = summary {
         receipt["summary"] = json!(summary);
     }
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn changed_native_setup_receipt_includes_project_bound_doctor_command() {
         let root = Path::new("/srv/acme project");
-        let result = receipt(root, json!({"enabled":true}), "configured");
+        let result = receipt(root, json!({"enforcement":"enabled"}), "configured");
         assert_eq!(
             result["next"],
             json!({"server":"shield","tool":"doctor","project":root,"arguments":{},

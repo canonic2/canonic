@@ -37,6 +37,7 @@ pub(crate) mod run_approval;
 pub(crate) mod runtime;
 pub(crate) mod sdk_read;
 pub(crate) mod session_grants;
+pub(crate) mod session_modes;
 mod settings;
 pub(crate) mod setup;
 mod storage;
@@ -143,6 +144,12 @@ pub(crate) enum Error {
     AgentNotConnected,
     #[error("proposal requires operator approval")]
     ApprovalRequired,
+    /// Session modes have no effect while the project's enforcement is
+    /// disabled, so no launch token is issued for one.
+    #[error(
+        "Shield enforcement is disabled in this project, so session modes have no effect; run shield enable first"
+    )]
+    EnforcementDisabled,
     #[error("this site's save review was already offered in this session; do not repeat it")]
     WebReviewOffered,
     #[error("policy or review state changed; reload and evaluate the request again")]
@@ -254,6 +261,7 @@ impl Error {
             Self::Missing => "not-found",
             Self::AgentNotConnected => "agent-not-connected",
             Self::ApprovalRequired => "approval-required",
+            Self::EnforcementDisabled => "enforcement-disabled",
             Self::WebReviewOffered => "web-review-offered",
             Self::StaleSnapshot => "stale-snapshot",
             Self::StateRecreated => "state-recreated",
@@ -460,12 +468,13 @@ pub(crate) fn update_operator_fixture(
     })
 }
 
-/// Derive caller context and pause guards from one validated checkpoint.
-/// Later authority handoff still performs its locked freshness check.
+/// Derive caller context and, while enforcement is disabled, the protection
+/// floor from one validated checkpoint. Later authority handoff still
+/// performs its locked freshness check.
 pub(crate) fn open_native(
     project: &Path,
     maintain_launchers: bool,
-) -> Result<(Context, Option<mode::Paused>), Error> {
+) -> Result<(Context, Option<mode::Disabled>), Error> {
     let store = if maintain_launchers {
         Store::open(project)?
     } else {
@@ -476,7 +485,7 @@ pub(crate) fn open_native(
     if maintain_launchers {
         integrations::rebind_launchers(&context, &state);
     }
-    Ok((context, mode::paused(&state)))
+    Ok((context, mode::disabled(&state)))
 }
 
 /// The history reader's event view: verified records with reader-derived
@@ -534,7 +543,7 @@ pub(in crate::review) fn inspect_prepared(
             json!({"schema_version":1,"rules":[],"kind":"custom","capabilities":["structured-rules-v1"]})
         }
     };
-    let mut value = json!({"schema_version":1,"mode":"local-review","enforcement":"not-checked","project_id":state.project_id,
+    let mut value = json!({"schema_version":1,"mode":"local-review","integration_state":"not-checked","project_id":state.project_id,
         "project_root":state.project_root,"policy_revision":state.policy_revision,"effective":effective,"project_rules":rules});
     let redacted = model::redact(&mut value);
     value["redacted"] = json!(redacted);

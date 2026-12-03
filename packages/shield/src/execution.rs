@@ -92,7 +92,7 @@ pub(crate) fn run(input: &cli::Run) -> ExitCode {
         match execute(input) {
             Ok(code) => ExitCode::from(code),
             Err(error) => {
-                eprintln!("Shield blocked execution: {error}");
+                eprintln!("Shield refused execution: {error}");
                 let code = match error.downcast_ref::<enforcement::Error>() {
                     Some(enforcement::Error::ApprovalRequired) => 3,
                     Some(enforcement::Error::Denied) => 4,
@@ -108,7 +108,7 @@ pub(crate) fn run(input: &cli::Run) -> ExitCode {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = input;
-        eprintln!("Shield blocked execution: no verified native binding for this platform");
+        eprintln!("Shield refused execution: no verified native binding for this platform");
         ExitCode::from(2)
     }
 }

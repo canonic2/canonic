@@ -563,7 +563,7 @@ impl Store {
         store.write(&mut state)?;
         lock.release()?;
         Ok(
-            json!({"schema_version":1,"project_id":project_id,"policy_revision":revision,"mode":"local-review","enforcement":"not-installed"}),
+            json!({"schema_version":1,"project_id":project_id,"policy_revision":revision,"mode":"local-review","integration_state":"not-installed"}),
         )
     }
     #[cfg(test)]

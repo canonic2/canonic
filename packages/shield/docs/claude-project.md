@@ -44,7 +44,7 @@ removed. Codex loads it only for a trusted project. Shield never replaces a file
 at that path that it did not write; status and the change's result say to move
 such a file aside.
 Status also reports a stale file and hand edits, and `shield mcp setup`
-repairs them. Until then, Codex Asks block whatever the Ask fallback, because
+repairs them. Until then, Codex Asks are refused whatever the mode, because
 the file may let Codex skip its sandbox. Setup and policy reviews list the
 prefixes a change adds or removes.
 
@@ -151,8 +151,8 @@ agent files it publishes; copying a workspace needs no Shield enrollment
 callback in Hub or Box.
 
 Codex cannot ask at its hook, so the review shows the same
-[Ask fallback](#codex-approval-handling) a direct Codex setup uses, Allow for a
-new choice. The host carries it for the Codex hooks it publishes.
+[default mode](#codex-approval-handling) a direct Codex setup uses, `allow-asks`
+for a new choice. The host carries it for the Codex hooks it publishes.
 
 If Claude Code or Codex already has a direct Shield installation, installing
 Hub or Box hands it over: Shield stops managing that installation and leaves
@@ -418,7 +418,7 @@ Standalone `[` and `]` in tests such as
 evidence for the read. Shield checks every branch against policy; an existence
 test does not authorize the read or skip checks on a missing file.
 Codex permitted requests return brief model context without an explicit Allow
-response or argument rewrite; Ask fallback retains the original policy decision.
+response or argument rewrite; an Ask handled by a mode retains the original policy decision.
 Exact shell rules match the complete supplied vendor input and available context.
 Protected-path checks resolve existing symlink targets, including ancestors of new files.
 Agent shell tools cannot run Shield's operator actions or launch its literal
@@ -431,15 +431,18 @@ explanation for an Ask is source Shield cannot inspect, such as `$(…)`, `eval`
 literal, separate commands; the rewritten request then gets its actual decision.
 ### Codex approval handling
 
-Codex PreToolUse cannot request native approval. Setup preserves a saved fallback
-or defaults a new choice to **allow** for every profile, including Strict. The
-final review shows it without a separate picker. Allow includes unmatched
-commands and explicit Ask rules; Deny, invalid requests and protection failures
-still block, and so does an Ask on a command a Shield prefix rule covers, which
-Codex would run outside its sandbox without asking. Repeating `shield mcp setup --agent codex`
-preserves a saved Block or Allow choice. Automatic allowance lets the tool call
-proceed quietly. History retains the policy Ask, its reasons and the configured
-handoff. Use `suggestion_list` to inspect recorded requests for reusable policy.
+Codex PreToolUse cannot request native approval, so each Codex session starts
+in Codex's default mode, `default_mode.codex` in the
+[policy files](policy-files.md#settings). Setup preserves a saved default mode
+or defaults a new choice to **`allow-asks`** for every profile, including
+Strict. The final review shows it without a separate picker. `allow-asks`
+includes unmatched commands and explicit Ask rules; Deny, invalid requests and
+protection failures are still refused, and so is an Ask on a command a Shield
+prefix rule covers, which Codex would run outside its sandbox without asking.
+Repeating `shield mcp setup --agent codex` preserves a saved `deny-asks` or
+`allow-asks` choice. `allow-asks` lets the tool call proceed quietly. History
+retains the policy Ask, its reasons and the `mode` it was handled under. A
+[session mode](session-modes.md) replaces the default mode for one conversation. Use `suggestion_list` to inspect recorded requests for reusable policy.
 Automatic Ask allowance is suspended while a confirmed setup plan needs repair;
 run `shield mcp setup` to finish that plan.
 
@@ -453,57 +456,26 @@ Fresh policy Allow approves without a prompt or Codex rules file; Ask and Deny
 still apply. History records missing execution context as incomplete while
 retaining the policy decision and its actual handoff. The reported session cwd
 is the evaluation context, not proof of a hidden per-command execution directory.
-With the blocking fallback, an Ask stopped at PreToolUse never reaches this event.
+Under `deny-asks`, an Ask stopped at PreToolUse never reaches this event.
 Neither abstention nor completion establishes that a person approved a request.
 
-### Block policy Asks for a delegated agent
+### Hold a delegated agent to policy
 
 Claude Code normally shows its own prompt when policy asks. An agent you hand
 a task to and leave running, for example in a disposable worktree, would wait
-at every Ask until you attach. To hold it to policy instead, block Asks: Allow
-still runs, Deny still refuses, and an Ask refuses with Shield's guidance, so
-the agent revises the request or reports what it needed. Nobody is there to
-answer a confirmation form, so the refusal starts "Shield: blocked; Asks are
-blocked for this agent." and offers no route that opens one: no policy apply,
-pack setup, session grant or one-time approval. For a recurring need the agent
-can still draft a rule with `policy_propose` and report it for you to review
-later.
-
-Block Asks for one checkout by adding the key to its `.shield/config.local.yml`:
-
-```yaml
-ask_fallback:
-  claude: block
-```
-
-Or block them for one agent by starting Claude Code with the variable in its
-environment, which its hooks inherit:
-
-```sh
-SHIELD_ASK_FALLBACK=block claude
-```
-
-A Hub project can set the variable under `env` in `hub.yml` so every agent Hub
-starts receives it. Only `block` is accepted: any other value of the variable is
-ignored, and `ask_fallback.claude: allow` makes the policy files invalid. Your
-other checkouts and sessions keep their prompts. Reads of settings that may hold
-credentials, such as `.mcp.json`, and Git commands that may replace Shield's
-policy files or whose policy writes Shield cannot determine also ask a person,
-so they refuse the same way: the agent continues without the settings or names
-paths that leave the policy files out. Protected paths still block. A policy
-Deny or protected path keeps its usual refusal, including the offer to approve
-that exact request once, so an unattended agent that takes that offer waits on
-its form. History records each refused request with the `blocked` handoff and
-`ask_fallback: block`. `shield status` marks Claude Code
-"policy Asks are blocked" when the policy files set it; the variable is visible
-only in history.
+at every Ask until you attach. Start it in the `deny-asks`
+[session mode](session-modes.md) instead: Allow still runs, Deny still refuses,
+and an Ask refuses with Shield's guidance and no route that opens a form, so
+the agent revises the request or reports what it needed. The mode applies to
+that conversation only; your other sessions keep their prompts. The same page
+covers `allow-asks` and `allow-all` for a session you watch yourself.
 
 `node --check FILE` and `node -c FILE` are syntax checks, with an optional `--`
 before the single filename. This applies to bare `node`, `/bin/node` and
 `/usr/bin/node`; other executable paths follow ordinary command policy.
 When Node has no specific rule beyond a yielding Ask
 fallback, Shield decides the check through file-read policy. An ordinary readable
-project source can therefore pass without an Ask fallback or a Node permission
+project source can therefore pass without an allowing mode or a Node permission
 pack. Explicit command Ask/Deny rules, outside-folder rules and protected files
 still apply. Extra runtime flags, stdin and multiple filenames retain ordinary
 command evaluation.
@@ -538,7 +510,7 @@ Only positive PID references with supported literal signal options are modeled;
 process-group and name-based targets retain ordinary evaluation.
 The PID remains symbolic: Shield does not know its number or verify that the
 original process is still alive. This analysis never grants policy Allow for
-the kill; configured Ask handling still applies, including Codex's Allow fallback.
+the kill; configured Ask handling still applies, including an `allow-asks` mode.
 Runtime ownership enforcement requires a runner that owns the child process.
 
 ### Suggestions and history
@@ -547,7 +519,7 @@ Fetches that need permission return to the agent for a reusable domain review
 before execution. The agent prepares `policy_apply` confirmation covering the
 site and its subdomains, all paths, queries and ports. Localhost service names
 share one allowance. If you decline saving permission, exact one-time approval
-remains available. Explicit policy rules and configured automatic fallback keep
+remains available. Explicit policy rules and an allowing mode keep
 their decisions. See [web allowances](policy-rules.md#allow-searches-and-documentation-fetches).
 Shield remembers a save offer per domain and session. Declining or cancelling
 it suppresses further save offers in that session; individual requests keep
@@ -565,7 +537,7 @@ The full registry/publisher/name reference leads to `pack_info`,
 pack may still ask or deny the invocation. Suggestions preserve the current
 decision and change no policy; see [catalog refresh](local-registry.md#suggestions-for-commands).
 
-With the blocking fallback, Codex explains that native approval is unavailable.
+Under `deny-asks`, Codex explains that native approval is unavailable.
 The message can offer a rule for the exact command, web search or fetched host,
 or an outside folder. The agent submits that change through `policy_apply`
 for your approval, then retries once it is applied. CLI users can also use
@@ -618,8 +590,8 @@ failure handling. Codex setup writes encoded Windows command hooks. Claude's
 `PowerShell` tool and Codex's native default use the PowerShell grammar: one
 literal invocation of a supported native program. See the
 [Windows development limits](development.md#native-windows-development) for
-the supported names and quoting. Other PowerShell syntax and cmd requests block
-even when Ask fallback is set to allow.
+the supported names and quoting. Other PowerShell syntax and cmd requests are
+refused under every mode.
 Gemini and Antigravity also have [native integrations](google-agents.md), with
 their own tool mappings and host limits. Native hooks cannot consume
 the separate runner's stored approval grants.

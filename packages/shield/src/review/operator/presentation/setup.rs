@@ -16,11 +16,7 @@ pub(super) fn review(value: &Value) -> Option<String> {
                 "{} in {}\nCurrently {}.\n{}\n{}\n{}\n",
                 label(&value["operation"]),
                 label(&value["project"]),
-                if value["before"] == true {
-                    "enabled"
-                } else {
-                    "disabled"
-                },
+                label(&value["before"]),
                 label(&value["effect"]),
                 label(&value["preserved"]),
                 label(&value["restart"])
@@ -33,7 +29,7 @@ pub(super) fn review(value: &Value) -> Option<String> {
                     label(&file["change"])
                 );
             }
-            if value["enabled"] == true
+            if value["after"] == "enabled"
                 && value["files"]
                     .as_array()
                     .is_some_and(|files| !files.is_empty())
@@ -118,7 +114,7 @@ fn access_word(value: &Value) -> &'static str {
     match value.as_str() {
         Some("allow") => "allowed",
         Some("ask") => "asks first",
-        _ => "blocked",
+        _ => "denied",
     }
 }
 
@@ -285,7 +281,7 @@ fn integrations(output: &mut String, value: &Value) {
             .as_str()
             .and_then(crate::review::integrations::host_definition::find)
         {
-            host_row(output, host, agent, &value["ask_fallbacks"]);
+            host_row(output, host, agent, &value["default_modes"]);
             continue;
         }
         let hooks: Vec<_> = agent["hooks"]
@@ -304,9 +300,9 @@ fn integrations(output: &mut String, value: &Value) {
         );
         if let Some(setting) = agent["agent"]
             .as_str()
-            .and_then(|id| value["ask_fallbacks"].get(id))
+            .and_then(|id| value["default_modes"].get(id))
         {
-            output.push_str(&fallback(setting));
+            output.push_str(&mode_change(setting));
         }
         output.push('\n');
         if agent["mcp_ownership"] == "external" {
@@ -361,12 +357,12 @@ fn integrations(output: &mut String, value: &Value) {
     host_steps(output, &value["host"]);
 }
 
-/// The Hub or Box line: its change and the Ask fallbacks it carries for its agents.
+/// The Hub or Box line: its change and the default modes it carries for its agents.
 fn host_row(
     output: &mut String,
     host: &crate::review::integrations::host_definition::Host,
     agent: &Value,
-    fallbacks: &Value,
+    modes: &Value,
 ) {
     let _ = write!(
         output,
@@ -376,13 +372,13 @@ fn host_row(
         host.label,
     );
     if agent["change"] != "removed" {
-        for (id, setting) in fallbacks.as_object().into_iter().flatten() {
+        for (id, setting) in modes.as_object().into_iter().flatten() {
             if !setting["after"].is_null() {
                 let _ = write!(
                     output,
                     " ({}{})",
                     crate::agents::label(id),
-                    fallback(setting)
+                    mode_change(setting)
                 );
             }
         }
@@ -488,19 +484,20 @@ fn tool_permissions(output: &mut String, value: &Value) {
     }
 }
 
-fn fallback(value: &Value) -> String {
-    let describe = |setting: &Value| match setting.as_str() {
-        Some("allow") => "Ask fallback allows requests",
-        _ => "Ask requests are blocked",
-    };
+/// An agent's default mode in words: what happens to an Ask its host cannot
+/// put to the person.
+pub(super) fn default_mode(mode: &Value) -> &'static str {
+    match mode.as_str() {
+        Some("allow-asks") => "allow-asks (Asks run without a prompt)",
+        _ => "deny-asks (Asks are refused)",
+    }
+}
+
+fn mode_change(value: &Value) -> String {
     let after = &value["after"];
-    let mut text = format!(" · {}", describe(after));
+    let mut text = format!(" · default mode {}", default_mode(after));
     if !value["before"].is_null() && value["before"] != *after {
-        let _ = write!(
-            text,
-            " (was: {})",
-            describe(&value["before"]).to_lowercase()
-        );
+        let _ = write!(text, " (was: {})", default_mode(&value["before"]));
     }
     text
 }
@@ -578,7 +575,7 @@ mod tests {
     fn integration_reviews_summarize_agents_and_list_each_file_once() {
         let plan = json!({"operation":"set up agent integrations","binary":"/usr/local/bin/shield",
         "agents":[{"agent":"codex","change":"added","hooks":["PostToolUse","PreToolUse"],"mcp_server":"shield"}],
-        "ask_fallbacks":{"codex":{"before":"block","after":"allow"}},
+        "default_modes":{"codex":{"before":"deny-asks","after":"allow-asks"}},
         "adopt_existing_entries":false,
         "files":[
             {"path":".mcp.json","before":"{}\n","after":"{}\n"},
@@ -586,7 +583,7 @@ mod tests {
             {"path":".codex/hooks.json","before":null,"after":"{\n  \"hooks\": {}\n}\n"},
         ]});
         let text = review(&plan).expect("integration review");
-        assert!(text.contains("Codex       added · hooks PostToolUse, PreToolUse · MCP server shield · Ask fallback allows requests (was: ask requests are blocked)"), "{text}");
+        assert!(text.contains("Codex       added · hooks PostToolUse, PreToolUse · MCP server shield · default mode allow-asks (Asks run without a prompt) (was: deny-asks (Asks are refused))"), "{text}");
         assert!(
             text.contains(
                 "    .mcp.json           unchanged  Claude Code MCP server\n    .codex/config.toml  updated    Codex MCP server\n    .codex/hooks.json   created    Codex hooks\n  Other settings"

@@ -270,11 +270,24 @@ fn retain_decision(entry: &mut Value, details: &Value) {
         "evaluation",
         "disposition",
         "code",
-        "ask_fallback",
+        "mode",
+        "mode_reason",
         "integration",
         "authorization",
     ] {
         entry[field] = details[field].clone();
+    }
+    // Entries earlier releases wrote name the mode as `session_mode`, or as the
+    // Ask fallback a host that could not prompt applied.
+    if entry["mode"].is_null() {
+        entry["mode"] = match (&details["session_mode"], details["ask_fallback"].as_str()) {
+            (Value::String(mode), _) if mode != "default" || details["ask_fallback"].is_null() => {
+                json!(mode)
+            }
+            (_, Some("block")) => json!("deny-asks"),
+            (_, Some("allow")) => json!("allow-asks"),
+            (mode, _) => mode.clone(),
+        };
     }
 }
 

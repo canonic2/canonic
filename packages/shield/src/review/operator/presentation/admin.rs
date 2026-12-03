@@ -358,17 +358,13 @@ fn access(out: &mut String, value: &Value) {
             }
         }
     }
-    for (agent, fallback) in value["ask_fallbacks"].as_object().into_iter().flatten() {
-        if fallback["before"] != fallback["after"] && !fallback["after"].is_null() {
+    for (agent, mode) in value["default_modes"].as_object().into_iter().flatten() {
+        if mode["before"] != mode["after"] && !mode["after"].is_null() {
             let _ = writeln!(
                 out,
-                "{} when the host cannot ask: {}.",
+                "{} default mode: {}.",
                 crate::agents::label(agent),
-                if fallback["after"] == "allow" {
-                    "allow Ask requests"
-                } else {
-                    "block Ask requests"
-                }
+                super::setup::default_mode(&mode["after"])
             );
         }
     }

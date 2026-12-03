@@ -67,9 +67,11 @@ Restart the agent after setup. Trust the project, enable hooks, and approve the
 MCP connection as the host requires. In Codex, also review the hook definitions
 through `/hooks`.
 
-**Codex:** new setups let valid Ask requests proceed by default, even with the
-Strict profile. Saved choices are preserved; Deny and protection failures still
-block. Check this fallback in the review. See
+**Codex:** new setups use the `allow-asks` default mode, which lets valid Ask
+requests proceed, even with the Strict profile. Saved choices are preserved;
+Deny and protection failures are still refused. Check this default mode in the
+review, and use a [session mode](session-modes.md) to change it for one
+conversation. See
 [Ask handling](policy-decisions.md#what-happens-after-ask).
 
 Hooks check supported tool requests. MCP lets the agent inspect policy, read
@@ -114,7 +116,7 @@ shield history show ENTRY
 ```
 
 Find the entry for that file and check the requested action, the decision, and
-the deciding rule or fallback. A new entry for the read confirms that Shield
+the deciding rule or mode. A new entry for the read confirms that Shield
 observed the request. Check the completion separately to learn what the agent
 actually reported. If the entry is missing, check whether
 [history recording](project-review.md#recording-and-retention) is enabled, then

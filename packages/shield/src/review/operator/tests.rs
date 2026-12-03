@@ -272,7 +272,7 @@ fn doctor_keeps_source_and_projection_integrity_unchecked_without_preparing_poli
     let report = crate::review::project::doctor(&context).unwrap();
     assert_eq!(report["project_file_inspection"], "unchecked");
     // Unreadable files cannot pause enforcement: it stays on.
-    assert_eq!(report["enabled"], true);
+    assert_eq!(report["enforcement"], "enabled");
     assert!(
         !report["checks"]
             .as_array()

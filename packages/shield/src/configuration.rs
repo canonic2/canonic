@@ -319,6 +319,8 @@ struct Document {
     #[serde(default)]
     protection: Option<settings::Protection>,
     #[serde(default)]
+    default_mode: BTreeMap<String, settings::DefaultMode>,
+    #[serde(default)]
     ask_fallback: BTreeMap<String, settings::Fallback>,
     #[serde(default)]
     history: Option<settings::History>,
@@ -498,6 +500,7 @@ impl Candidate {
         let shared_settings = settings::Layer {
             enforcement: document.enforcement,
             protection: document.protection,
+            default_mode: document.default_mode,
             ask_fallback: document.ask_fallback,
             history: document.history,
             registries: document.registries,

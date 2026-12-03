@@ -7,10 +7,10 @@ fn layer(yaml: &str) -> Layer {
 #[test]
 fn the_local_layer_wins_leaf_by_leaf() {
     let shared = layer(
-        "schema_version: 1\npacks: []\nenforcement: paused\nprotection: {agent_settings_read: allow}\nhistory: {enabled: false, limit: 200}\nask_fallback: {codex: allow, opencode: allow}\n",
+        "schema_version: 1\npacks: []\nenforcement: disabled\nprotection: {agent_settings_read: allow}\nhistory: {enabled: false, limit: 200}\ndefault_mode: {codex: allow-asks, opencode: allow-asks}\n",
     );
     let local = layer(
-        "schema_version: 1\nenforcement: enabled\nprotection: {agent_settings_change: allow}\nhistory: {limit: 300}\nask_fallback: {codex: block}\n",
+        "schema_version: 1\nenforcement: enabled\nprotection: {agent_settings_change: allow}\nhistory: {limit: 300}\ndefault_mode: {codex: deny-asks}\n",
     );
     let values = shared.under(&local).values();
     assert_eq!(values.enforcement, Enforcement::Enabled);
@@ -18,8 +18,70 @@ fn the_local_layer_wins_leaf_by_leaf() {
     assert_eq!(values.agent_settings_change, Change::Allow);
     assert!(!values.history_enabled);
     assert_eq!(values.history_limit, 300);
-    assert_eq!(values.ask_fallback["codex"], Fallback::Block);
-    assert_eq!(values.ask_fallback["opencode"], Fallback::Allow);
+    assert_eq!(values.default_mode("codex"), DefaultMode::DenyAsks);
+    assert_eq!(values.default_mode("opencode"), DefaultMode::AllowAsks);
+    // An agent no layer names starts in deny-asks.
+    assert_eq!(values.default_mode("acme"), DefaultMode::DenyAsks);
+}
+
+#[test]
+fn earlier_releases_keys_read_as_their_current_names() {
+    // `enforcement: paused` reads as disabled.
+    let values = layer("enforcement: paused\n").values();
+    assert_eq!(values.enforcement, Enforcement::Disabled);
+    // `ask_fallback` values read as default modes, per layer: a layer's own
+    // `default_mode` wins over its `ask_fallback`, and the local layer of
+    // either name wins over the shared one.
+    let shared = layer(
+        "ask_fallback: {codex: allow, opencode: allow}\ndefault_mode: {opencode: deny-asks}\n",
+    );
+    let values = shared.values();
+    assert_eq!(values.default_mode("codex"), DefaultMode::AllowAsks);
+    assert_eq!(values.default_mode("opencode"), DefaultMode::DenyAsks);
+    assert_eq!(values.renamed_fallbacks, ["codex", "opencode"]);
+    let local = layer("ask_fallback: {codex: block}\n");
+    let values = shared.under(&local).values();
+    assert_eq!(values.default_mode("codex"), DefaultMode::DenyAsks);
+    let local = layer("default_mode: {codex: deny-asks}\n");
+    assert_eq!(
+        layer("ask_fallback: {codex: allow}\n")
+            .under(&local)
+            .values()
+            .default_mode("codex"),
+        DefaultMode::DenyAsks
+    );
+}
+
+#[test]
+fn writing_a_default_mode_replaces_the_agents_earlier_key() {
+    let mut document = serde_json::json!({"schema_version":1,
+        "ask_fallback":{"codex":"allow","opencode":"allow"}});
+    let fields = document.as_object_mut().expect("mapping");
+    set_into(
+        fields,
+        &Layer {
+            default_mode: BTreeMap::from([("codex".to_owned(), DefaultMode::DenyAsks)]),
+            ..Layer::default()
+        },
+    );
+    assert_eq!(
+        document,
+        serde_json::json!({"schema_version":1,"ask_fallback":{"opencode":"allow"},
+            "default_mode":{"codex":"deny-asks"}})
+    );
+    let fields = document.as_object_mut().expect("mapping");
+    set_into(
+        fields,
+        &Layer {
+            default_mode: BTreeMap::from([("opencode".to_owned(), DefaultMode::AllowAsks)]),
+            ..Layer::default()
+        },
+    );
+    assert_eq!(
+        document,
+        serde_json::json!({"schema_version":1,
+            "default_mode":{"codex":"deny-asks","opencode":"allow-asks"}})
+    );
 }
 
 #[test]
@@ -57,12 +119,14 @@ fn local_registries_replace_the_shared_ones_whole() {
 
 #[test]
 fn changes_name_only_the_settings_that_differ() {
-    let files = layer("enforcement: paused\nhistory: {limit: 200}\n");
+    let files = layer("enforcement: disabled\nhistory: {limit: 200}\n");
     let mut target = files.values();
     assert!(files.changes_to(&target).is_empty());
     target.enforcement = Enforcement::Enabled;
     target.agent_settings_read = Read::Allow;
-    target.ask_fallback.insert("codex".into(), Fallback::Block);
+    target
+        .default_mode
+        .insert("codex".into(), DefaultMode::DenyAsks);
     let changes = files.changes_to(&target);
     assert_eq!(changes.enforcement, Some(Enforcement::Enabled));
     assert_eq!(
@@ -72,9 +136,12 @@ fn changes_name_only_the_settings_that_differ() {
             agent_settings_change: None,
         })
     );
-    // A fallback the target names is written even when it is the default,
-    // so a confirmed Block stays confirmed.
-    assert_eq!(changes.ask_fallback.get("codex"), Some(&Fallback::Block));
+    // A default mode the target names is written even when it is the
+    // default, so a confirmed deny-asks stays confirmed.
+    assert_eq!(
+        changes.default_mode.get("codex"),
+        Some(&DefaultMode::DenyAsks)
+    );
     assert_eq!(changes.history, None);
     assert_eq!(files.under(&changes).values(), target);
     assert!(files.under(&changes).changes_to(&target).is_empty());
@@ -85,39 +152,53 @@ fn invalid_values_are_refused() {
     assert!(layer("history: {limit: 0}\n").validate().is_err());
     assert!(layer("history: {limit: 10001}\n").validate().is_err());
     assert!(layer("ask_fallback: {Codex: allow}\n").validate().is_err());
+    assert!(
+        layer("default_mode: {Codex: allow-asks}\n")
+            .validate()
+            .is_err()
+    );
+    assert!(crate::policy::parse::<Layer>("default_mode: {codex: allow-all}\n").is_err());
     assert!(crate::policy::parse::<Layer>("enforcement: off\n").is_err());
     assert!(crate::policy::parse::<Layer>("protection: {agent_settings_read: maybe}\n").is_err());
     assert!(crate::policy::parse::<Layer>("history: {keep: 1}\n").is_err());
 }
 
 #[test]
-fn a_prompting_agent_accepts_only_a_blocking_ask_fallback() {
-    let error = layer("ask_fallback: {claude: allow}\n")
-        .validate()
-        .expect_err("allow would remove Claude Code's prompt");
-    assert!(error.to_string().contains("only block"), "{error}");
-    let blocking = layer("ask_fallback: {claude: block, codex: allow}\n");
-    blocking.validate().expect("block only tightens");
-    // An Allow in either layer is refused where the policy files are read.
+fn a_retired_claude_ask_fallback_is_read_but_ignored() {
+    for value in ["block", "allow"] {
+        let layer = layer(&format!(
+            "ask_fallback: {{claude: {value}, codex: allow}}\n"
+        ));
+        layer
+            .validate()
+            .expect("an earlier release's key still reads");
+        let values = layer.values();
+        assert!(!values.default_mode.contains_key("claude"), "{value}");
+        assert_eq!(values.default_mode("codex"), DefaultMode::AllowAsks);
+        assert_eq!(values.retired_fallbacks, ["claude"]);
+        // Writing settings back never restores the ignored key.
+        let changes = layer.changes_to(&values);
+        assert!(!changes.default_mode.contains_key("claude"));
+        assert!(changes.ask_fallback.is_empty());
+    }
+    // Either layer's value still loads as policy files.
     for (shared, local) in [
         ("ask_fallback: {claude: allow}\n", None),
         (
             "",
-            Some("schema_version: 1\nask_fallback: {claude: allow}\n"),
+            Some("schema_version: 1\nask_fallback: {claude: block}\n"),
         ),
     ] {
         let shared = format!("schema_version: 1\npacks: []\n{shared}");
-        let refused = crate::configuration::layers::merge(&shared, local).map_or(true, |merged| {
-            crate::configuration::Candidate::from_yaml(&merged).is_err()
-        });
-        assert!(refused, "{shared} {local:?}");
+        let merged = crate::configuration::layers::merge(&shared, local).unwrap();
+        crate::configuration::Candidate::from_yaml(&merged).unwrap();
     }
 }
 
 #[test]
 fn configuration_files_accept_settings_in_either_layer() {
-    let shared = "schema_version: 1\npacks: []\nenforcement: paused\nhistory: {limit: 200}\n";
-    let local = "schema_version: 1\nprotection: {agent_settings_read: allow}\nask_fallback: {codex: allow}\n";
+    let shared = "schema_version: 1\npacks: []\nenforcement: disabled\nhistory: {limit: 200}\n";
+    let local = "schema_version: 1\nprotection: {agent_settings_read: allow}\ndefault_mode: {codex: allow-asks}\n";
     let merged = crate::configuration::layers::merge(shared, Some(local)).expect("merge");
     crate::configuration::Candidate::from_yaml(&merged).expect("valid configuration");
     let (shared_after, local_after) =
@@ -141,17 +222,22 @@ fn settings_are_not_part_of_the_policy_revision() {
         revision(plain, None),
         crate::policy::fingerprint(plain.as_bytes())
     );
-    let paused = revision(plain, Some("schema_version: 1\nenforcement: paused\n"));
+    let disabled = revision(plain, Some("schema_version: 1\nenforcement: disabled\n"));
     let enabled = revision(plain, Some("schema_version: 1\nenforcement: enabled\n"));
     let history = revision(
         plain,
-        Some("schema_version: 1\nhistory: {limit: 9}\nprotection: {agent_settings_read: allow}\n"),
+        Some(
+            "schema_version: 1\nhistory: {limit: 9}\nprotection: {agent_settings_read: allow}\ndefault_mode: {codex: allow-asks}\n",
+        ),
     );
-    assert_eq!(paused, enabled);
-    assert_eq!(paused, history);
+    assert_eq!(disabled, enabled);
+    assert_eq!(disabled, history);
     // A local file of settings alone is no policy change at all.
-    assert_eq!(paused, revision(plain, None));
-    let shared = revision("schema_version: 1\npacks: []\nenforcement: paused\n", None);
+    assert_eq!(disabled, revision(plain, None));
+    let shared = revision(
+        "schema_version: 1\npacks: []\nenforcement: disabled\n",
+        None,
+    );
     let shared_enabled = revision("schema_version: 1\npacks: []\nenforcement: enabled\n", None);
     assert_eq!(shared, shared_enabled);
 }
@@ -159,7 +245,7 @@ fn settings_are_not_part_of_the_policy_revision() {
 #[test]
 fn a_settings_only_local_file_survives_a_shared_change() {
     let shared = "schema_version: 1\npacks: []\n";
-    let local = "schema_version: 1\nenforcement: paused\nask_fallback: {codex: allow}\n";
+    let local = "schema_version: 1\nenforcement: disabled\ndefault_mode: {codex: allow-asks}\n";
     let merged = crate::configuration::layers::merge(shared, Some(local)).expect("merge");
     // A change to the shared document, as a pack or rule edit makes.
     let mut edited: Value = crate::policy::parse(&merged).expect("document");
@@ -181,13 +267,13 @@ fn set_into_keeps_other_keys_and_leaves() {
                 agent_settings_read: Some(Read::Allow),
                 agent_settings_change: None,
             }),
-            enforcement: Some(Enforcement::Paused),
+            enforcement: Some(Enforcement::Disabled),
             ..Layer::default()
         },
     );
     assert_eq!(
         document,
-        serde_json::json!({"schema_version":1,"packs":[],"enforcement":"paused",
+        serde_json::json!({"schema_version":1,"packs":[],"enforcement":"disabled",
             "protection":{"agent_settings_change":"allow","agent_settings_read":"allow"}})
     );
 }

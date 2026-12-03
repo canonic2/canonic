@@ -38,7 +38,7 @@ fn omitted_snapshot(root: &Path, context: &Context) -> Value {
     }
     json!({"native":registration["agents"]["claude"],
         "connection":registration["connections"]["claude"],
-        "fallback":registration["ask_fallback"]["claude"],
+        "default_mode":registration["default_mode"]["claude"],
         "box":registration["box_definition"],"legacy":registration["interceptor"],
         "files":files})
 }
@@ -300,14 +300,14 @@ fn claude_refreshes_older_shared_entry_without_reading_malformed_omitted_codex()
 }
 
 #[test]
-fn claude_setup_preserves_orphan_codex_fallback_until_codex_is_removed() {
+fn claude_setup_preserves_orphan_codex_default_mode_until_codex_is_removed() {
     let (root, context) = fixture();
     install(&context, &["claude"]);
     crate::review::settings::write(
         &context,
-        &crate::review::settings::fallbacks(std::collections::BTreeMap::from([(
+        &crate::review::settings::default_modes(std::collections::BTreeMap::from([(
             "codex".into(),
-            AskFallback::Allow,
+            DefaultMode::AllowAsks,
         )])),
     )
     .unwrap();
@@ -315,7 +315,7 @@ fn claude_setup_preserves_orphan_codex_fallback_until_codex_is_removed() {
         crate::review::project::load(context)
             .unwrap()
             .settings
-            .ask_fallback
+            .default_mode
             .get("codex")
             .copied()
     };
@@ -328,13 +328,13 @@ fn claude_setup_preserves_orphan_codex_fallback_until_codex_is_removed() {
     let receipt =
         crate::review::integrations::setup::finish(&context, &before, Some(&plan), None).unwrap();
     assert!(receipt["setup_error"].is_null(), "{receipt}");
-    assert_eq!(named(&context), Some(AskFallback::Allow));
+    assert_eq!(named(&context), Some(DefaultMode::AllowAsks));
     assert!(!root.path().join(".codex/config.toml").exists());
 
     let before = meta(&context);
     let removal = IntegrationChoice::RemoveAgents(IntegrationChoice::bits(&["codex"]).unwrap());
     let plan = prepare(root.path(), &before, removal).unwrap().unwrap();
     apply(&context, &before, &plan).unwrap();
-    // Removing the agent revokes its fallback in the policy files.
-    assert_eq!(named(&context), Some(AskFallback::Block));
+    // Removing the agent revokes its default mode in the policy files.
+    assert_eq!(named(&context), Some(DefaultMode::DenyAsks));
 }

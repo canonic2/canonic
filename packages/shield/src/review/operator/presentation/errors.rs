@@ -110,6 +110,10 @@ fn invalid_policy_files(problem: &str) -> Report {
     report
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table maps every public command's errors to a report"
+)]
 fn classify(command: &PublicCommand, error: &Error) -> Report {
     match error {
         Error::Docker(_) => Report::detailed(
@@ -184,6 +188,11 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
             "Operator approval is required",
             "An inspection or proposal cannot write this change to the policy files.",
             &["Review the pending proposal with shield policy review in an operator terminal."],
+        ),
+        Error::EnforcementDisabled => Report::new(
+            "Shield enforcement is disabled",
+            "Session modes have no effect while enforcement is disabled, so no launch token was issued.",
+            &["Run shield enable, then create the token again."],
         ),
         Error::PageItemTooLarge(_) => Report::detailed(
             "Item exceeds the transport limit",

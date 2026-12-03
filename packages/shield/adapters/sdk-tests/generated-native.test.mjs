@@ -28,8 +28,8 @@ for (const host of ['copilot', 'opencode']) {
         const fixture = await enrolledRuntime(t, { env: environment(host) });
         await fixture.operator(['mcp', 'setup', '--agent', host]);
         if (host === 'opencode') {
-          const state = JSON.parse(await readFile(fixture.statePath, 'utf8'));
-          assert.equal(state.operator.integration.ask_fallback.opencode, 'block', 'Verify reviewed standing Deny, not native Ask');
+          const local = await readFile(join(fixture.statePath, '..', '..', 'config.local.yml'), 'utf8');
+          assert.match(local, /opencode: deny-asks/, 'Verify the reviewed deny-asks default mode, not native Ask');
         }
         const local = await provider(t, host, fixture[property]);
         const env = environment(host, local.url);

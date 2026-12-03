@@ -25,7 +25,7 @@ static SPEC: AgentSpec = AgentSpec {
     mcp_path: Some(".gemini/settings.json"),
     settings_paths: &[],
     prefix_rules_path: None,
-    needs_ask_fallback: false,
+    needs_default_mode: false,
     approval_notes: false,
     approval_action: "Allow this request?",
 };
@@ -291,7 +291,7 @@ fn normalize<'a>(host: &'a Value, base: Option<&str>, verified: bool) -> Option<
                     .is_some_and(|s| Path::new(s).is_absolute())),
         working_files: None,
         harmless: false,
-        block_asks: false,
+        session_mode: crate::review::session_modes::Mode::Default,
     })
 }
 

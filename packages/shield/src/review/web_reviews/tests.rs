@@ -14,7 +14,7 @@ fn fixture(agent: &str) -> (assert_fs::TempDir, Context, review::mcp::Connection
     review::operator::integrations::configure_fixture(
         root.path(),
         review::integrations::IntegrationChoice::agent(agent),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
     context.surface = "mcp".into();
     context.agent = Some(agent.into());

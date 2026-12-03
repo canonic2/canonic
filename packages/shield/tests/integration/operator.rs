@@ -252,14 +252,15 @@ fn onboarding_selects_both_agents_together_and_skip_leaves_integrations_absent()
             .len(),
         2
     );
-    // Ask fallbacks are settings, kept in the uncommitted configuration layer.
+    // Default modes are settings, kept in the uncommitted configuration layer.
     let local = std::fs::read_to_string(root.path().join(".shield/config.local.yml"))
         .expect("local configuration");
-    let fallback = local
-        .split("ask_fallback:")
+    let modes = local
+        .split("default_mode:")
         .nth(1)
         .unwrap_or_else(|| panic!("{local}"));
-    assert!(fallback.contains("codex: allow"), "{local}");
+    assert!(modes.contains("codex: allow-asks"), "{local}");
+    assert!(!local.contains("ask_fallback"), "{local}");
     // A folder whose review state is gone keeps its host entries: setup names
     // the entries it no longer owns and overwrites none of them.
     let paths = [
@@ -477,7 +478,7 @@ fn invalid_mcp_setup_and_json_requests_never_enroll_or_modify_a_project() {
 
 #[test]
 #[cfg(any(unix, windows))]
-fn setup_defaults_to_allow_and_refuses_unreviewed_fallback_edits() {
+fn setup_defaults_to_allow_asks_and_refuses_unreviewed_default_mode_edits() {
     let root = TempDir::new().expect("project");
     cargo_bin_cmd!("shield")
         .args(["mcp", "setup", "--agent", "codex", "--project"])
@@ -490,8 +491,8 @@ fn setup_defaults_to_allow_and_refuses_unreviewed_fallback_edits() {
     super::mcp::settle_startup(&root);
     let before = query(&root, &["status"]);
     assert_eq!(
-        before["coverage"]["installed_integrations"][0]["ask_fallback"],
-        "allow"
+        before["coverage"]["installed_integrations"][0]["default_mode"],
+        "allow-asks"
     );
     let state_path = root.path().join(".shield/state/state.json");
     let bytes = std::fs::read(&state_path).unwrap();
@@ -518,8 +519,8 @@ fn setup_defaults_to_allow_and_refuses_unreviewed_fallback_edits() {
     assert!(!cancelled_cache.exists());
     assert_eq!(interactive(&root, &codex, "\nyes\n")["code"], 0);
     assert_eq!(
-        query(&root, &["status"])["coverage"]["installed_integrations"][0]["ask_fallback"],
-        "allow"
+        query(&root, &["status"])["coverage"]["installed_integrations"][0]["default_mode"],
+        "allow-asks"
     );
     assert_eq!(
         interactive(&root, &["mcp", "setup", "--agent", "claude"], "\nyes\n")["code"],
@@ -540,9 +541,9 @@ fn setup_defaults_to_allow_and_refuses_unreviewed_fallback_edits() {
     // Editing the checkpoint cannot manufacture confirmed administrative
     // intent: the edited registration has no consent and is ignored, and the
     // folder's agent files bring back the reviewed one. Unit integration tests
-    // separately cover genuinely confirmed Block settings.
+    // separately cover genuinely confirmed deny-asks settings.
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    saved["operator"]["integration"]["ask_fallback"]["codex"] = json!("block");
+    saved["operator"]["integration"]["ask_fallback"] = json!({"codex": "block"});
     std::fs::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
     let forged = std::fs::read(&state_path).unwrap();
     let after = query(&root, &["status"]);
@@ -553,7 +554,7 @@ fn setup_defaults_to_allow_and_refuses_unreviewed_fallback_edits() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| row["agent"] == "codex" && row["ask_fallback"] == "allow"),
+            .any(|row| row["agent"] == "codex" && row["default_mode"] == "allow-asks"),
         "{after}"
     );
     assert_eq!(

@@ -39,12 +39,12 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
                 crate::agent_message::denial_detail(diagnostics).unwrap_or_else(|| "The active policy does not allow this request. Inspect the matching rule before proposing a policy change.".into())
             }
         }
-        "approval-required" if receipt["ask_fallback"] == "block" => {
+        "approval-required" if receipt["_session_mode"] == "deny-asks" => {
             let detail = diagnostics["guidance"][0]["message"].as_str().filter(|text| {
                 !text.is_empty() && text.len() <= crate::agent_message::MAX_MESSAGE && !text.chars().any(char::is_control)
             });
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
-            format!("Policy asks about this request, and Asks are blocked for this agent instead of prompting.{cause} The agent has the guidance to continue within policy.")
+            format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause} The agent has the guidance to continue within policy. Change the mode with `shield session mode set`.")
         }
         "approval-required" => "A reusable site allowance needs your review before this request runs. The agent has instructions to open the review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
@@ -62,11 +62,13 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             };
             format!("Access to `{path}` is restricted because {why}.")
         }
-        "sensitive-read" if receipt["ask_fallback"] == "block" => "These settings may contain credentials, and Asks are blocked for this agent instead of prompting.".into(),
-        "policy-file-unknown" if receipt["ask_fallback"] == "block" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and Asks are blocked for this agent instead of prompting.".into(),
+        "sensitive-read" if receipt["_session_mode"] == "deny-asks" => "These settings may contain credentials, and this session's deny-asks mode refuses Asks instead of prompting.".into(),
+        "policy-file-unknown" if receipt["_session_mode"] == "deny-asks" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and this session's deny-asks mode refuses Asks instead of prompting.".into(),
+        "unsupported-operation" if receipt["_session_mode"] == "deny-asks" => "This tool or request form is not supported, and this session's deny-asks mode refuses Asks instead of prompting.".into(),
         "sensitive-read" => "These settings may contain credentials. This host cannot request permission to read them here.".into(),
         "policy-file-unknown" => "This Git command can change Shield's policy files, or Shield cannot tell whether it would, and this host cannot ask you here.".into(),
         "unsupported-operation" => "This tool or request form is not supported.".into(),
+        "hub-shield-confirmation" | "operator-cli" if code == "hub-shield-confirmation" || receipt["operator_route"] == "hub-shield-confirmation" => "Run this Hub launch in your own terminal to confirm the Shield mode.".into(),
         "operator-cli" if receipt["operator_route"] == "diagnostics" => "This diagnostic uses Shield's MCP inspection tools. The agent has the inspection and project-repair routes; the command was not executed.".into(),
         "operator-cli" if receipt["operator_route"] == "registration" => "Registration changes use Shield's reviewed MCP setup, or Box's publication review for Box-managed hooks. The command was not executed.".into(),
         "operator-cli" => "Agents use Shield's MCP tools for diagnostics and reviewed administration. This command was not executed; the agent has the corresponding recovery routes.".into(),
@@ -85,7 +87,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         || reply.reason.clone(),
         |context| format!("{} {context}", reply.reason),
     ));
-    reply.reason = format!("Shield: blocked. {explanation}");
+    reply.reason = format!("Shield: refused. {explanation}");
     reply
 }
 
@@ -115,7 +117,7 @@ mod tests {
             let user = wire["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
                 .unwrap();
-            assert!(user.starts_with("Shield: blocked."));
+            assert!(user.starts_with("Shield: refused."));
             assert!(user.contains("/srv/acme/tasks/job.output"));
             for private in [
                 "{",
@@ -151,7 +153,7 @@ mod tests {
             "protection-failure",
         ] {
             let reply = super::super::deny(code);
-            assert!(reply.reason.starts_with("Shield: blocked."));
+            assert!(reply.reason.starts_with("Shield: refused."));
             assert!(!reply.reason.contains("policy_propose"));
             assert!(!reply.reason.contains("policy_apply"));
             assert!(!reply.reason.contains("{\""));
@@ -258,7 +260,7 @@ mod tests {
 
     #[test]
     fn allowed_claude_feedback_keeps_automatic_proposal_guidance_in_context() {
-        let instructions = "The Ask fallback allows this request. Propose {\"kind\":\"pack_add\"} with source_entry_id request-acme.";
+        let instructions = "The allow-asks mode allows this request. Propose {\"kind\":\"pack_add\"} with source_entry_id request-acme.";
         let reply = Reply {
             decision: Decision::Allow,
             reason: instructions.into(),

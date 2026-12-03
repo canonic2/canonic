@@ -668,7 +668,7 @@ mod tests {
                 "history_show" => &["history", "show"],
                 "suggestion_list" => &["suggestion", "list"],
                 "policy_draft_list" => &["policy-draft", "list"],
-                "session_grant_list" | "session_grant_show" => &["session-grant", "list"],
+                "session_grant_list" | "session_grant_show" => &["session", "grant", "list"],
                 "docs_list" => &["docs", "list"],
                 "docs_search" => &["docs", "search"],
                 "docs_read" => &["docs", "read"],

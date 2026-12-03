@@ -25,7 +25,7 @@ static SPEC: AgentSpec = AgentSpec {
         ".opencode/opencode.jsonc",
     ],
     prefix_rules_path: None,
-    needs_ask_fallback: true,
+    needs_default_mode: true,
     approval_notes: false,
     approval_action: "OpenCode V1 cannot prompt from its tool hook. Propose a narrow policy rule for recurring requests.",
 };
@@ -34,8 +34,8 @@ impl AgentAdapter for OpenCode {
     fn spec(&self) -> &'static AgentSpec {
         &SPEC
     }
-    fn default_ask_fallback(&self) -> crate::review::integrations::AskFallback {
-        crate::review::integrations::AskFallback::Block
+    fn initial_default_mode(&self) -> crate::review::integrations::DefaultMode {
+        crate::review::integrations::DefaultMode::DenyAsks
     }
     fn request<'a>(&self, host: &'a Value) -> Option<Request<'a>> {
         if host["protocol_version"] != 1 {
@@ -87,7 +87,7 @@ impl AgentAdapter for OpenCode {
             context_complete: tool != "bash",
             working_files: None,
             harmless: false,
-            block_asks: false,
+            session_mode: crate::review::session_modes::Mode::Default,
         })
     }
     fn working_file_categories(&self) -> &'static [&'static str] {

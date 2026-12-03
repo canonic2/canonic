@@ -386,7 +386,10 @@ fn shield_mode_mcp_requires_the_exact_human_confirmation_even_while_disabled() {
                 Some(binding),
             );
             assert!(result["error"].is_null(), "{agent}: {result}");
-            assert_eq!(result["data"]["enabled"], enabled);
+            assert_eq!(
+                result["data"]["enforcement"],
+                if enabled { "enabled" } else { "disabled" }
+            );
             assert_eq!(crate::review::mode::current(root.path()).unwrap(), enabled);
             let replay = call_with_bound_confirmation(
                 &context,
@@ -1525,6 +1528,8 @@ fn inventory_has_only_canonical_tools_and_no_operator_or_completion_authority() 
             "session_grant_propose",
             "session_grant_reconsider",
             "session_grant_approve",
+            "session_mode_show",
+            "session_mode_set",
             "rule_add",
             "rule_edit",
             "rule_remove",

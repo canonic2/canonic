@@ -300,7 +300,7 @@ mod tests {
                 "local_config": if local {
                     json!({"schema_version":1,"packs":[selection]}).to_string()
                 } else {
-                    "schema_version: 1\nenforcement: paused\n".to_owned()
+                    "schema_version: 1\nenforcement: disabled\n".to_owned()
                 },
                 "packs": if local { vec!["Acme test artifact"] } else { Vec::new() },
             });

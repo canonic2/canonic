@@ -25,6 +25,7 @@ mod registry_enrollment;
 mod request_parity;
 mod review_resources;
 mod session_grants;
+mod session_modes;
 mod setup_continuity;
 mod skills;
 mod tasks;
@@ -331,6 +332,7 @@ fn catalog_publishes_every_tool_and_marks_all_state_changes_as_mutations() {
             "session_grant_propose",
             "session_grant_reconsider",
             "session_grant_revoke",
+            "session_mode_set",
             "setup",
         ]
     );

@@ -82,11 +82,13 @@ examples.
 ## What happens after Ask
 
 Claude's supported native requests use its permission prompt or connected SDK
-permission callback. Without a permission host, an unanswered Ask blocks.
+permission callback. Without a permission host, an unanswered Ask is refused.
 
-Codex PreToolUse cannot show a Shield approval prompt. A new setup defaults its
-Ask fallback to Allow for every profile; repeated setup preserves the saved
-choice. With Allow, valid unmatched requests and explicit Ask rules can proceed.
+Codex PreToolUse cannot show a Shield approval prompt. A new setup sets its
+default mode to `allow-asks` for every profile; repeated setup preserves the
+saved choice. Under `allow-asks`, valid unmatched requests and explicit Ask
+rules can proceed. A [session mode](session-modes.md) changes this for one
+conversation on any host.
 The policy result remains Ask, and history does not record that as individual
 operator approval. Codex's own sandbox and approvals still apply.
 

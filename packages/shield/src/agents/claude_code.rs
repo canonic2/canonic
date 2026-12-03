@@ -26,7 +26,7 @@ static SPEC: AgentSpec = AgentSpec {
     // Shared project settings can set `disableAllHooks` or replace hooks.
     settings_paths: &[".claude/settings.json"],
     prefix_rules_path: None,
-    needs_ask_fallback: false,
+    needs_default_mode: false,
     approval_notes: true,
     approval_action: "Allow this request?",
 };

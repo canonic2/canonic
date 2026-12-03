@@ -61,9 +61,12 @@ pub(crate) struct Start {
     pub prompt: Option<String>,
     pub request_id: Option<String>,
     pub config: Option<PathBuf>,
+    pub shield_mode: Option<String>,
+    pub shield_token: Option<String>,
 }
 
 struct Launch<'a> {
+    input: &'a Start,
     root: &'a Path,
     workspace: &'a str,
     kind: &'a str,
@@ -121,8 +124,10 @@ impl<'a> Launch<'a> {
             &input.config,
             &invocation.argv,
             invocation.pending_prompt,
+            &input.shield_mode,
         ))?);
         Ok(Self {
+            input,
             root,
             workspace: &input.workspace,
             kind: &input.kind,
@@ -215,6 +220,7 @@ impl<'a> Launch<'a> {
         let mut argv = self.argv.clone();
         argv[0] = program;
         argv.splice(1..1, arguments);
+        let environment = self.shield_environment(&state)?;
         check_terminal_cancellation(cancelled)?;
         let output_scope =
             crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
@@ -231,6 +237,7 @@ impl<'a> Launch<'a> {
             Some(&self.id),
             codex_hook_review,
             cancelled,
+            &environment,
         )?;
         check_terminal_cancellation(cancelled)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -261,6 +268,27 @@ impl<'a> Launch<'a> {
                 launch_files,
             },
         ))
+    }
+
+    fn shield_environment(&self, state: &model::Registry) -> Result<Vec<(String, String)>> {
+        use crate::features::agents::shield;
+        if let Some(token) = &self.input.shield_token {
+            return Ok(vec![(shield::TOKEN_ENV.into(), token.clone())]);
+        }
+        if self.input.shield_mode.is_none() {
+            return Ok(Vec::new());
+        }
+        let checkout = &state.workspaces[self.workspace].checkout.path;
+        shield::mcp_environment(
+            checkout,
+            project::root_of(self.root),
+            &json!({
+                "kind": self.kind,
+                "workspace": self.workspace,
+                "model": self.input.model,
+                "shield_mode": self.input.shield_mode,
+            }),
+        )
     }
 }
 

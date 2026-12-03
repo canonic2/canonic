@@ -94,6 +94,9 @@ pub(crate) fn start_fallback(root: &Path, input: &Input) -> Result<Option<Value>
         .ok_or_else(|| Error::new("invocation", "name the agent kind to start"))?;
     let adapter = super::adapter(kind)?;
     capabilities::validate(input.model.as_deref(), input.prompt.as_deref())?;
+    if input.shield_mode.is_some() && input.host.is_some() {
+        return Err(super::shield::host_unsupported());
+    }
     let best = adapter.capabilities(true);
     let reason = if !can_start(&best, input.prompt.is_some()) {
         "Hub cannot start this kind of agent itself; run the terminal command and give it the prompt."
@@ -106,7 +109,7 @@ pub(crate) fn start_fallback(root: &Path, input: &Input) -> Result<Option<Value>
     let workspace = task::storage::selected(&state, &input.workspace)?;
     super::require_published(root, &workspace.checkout.path, kind)?;
     let doc = task::storage::load(root, &state, workspace)?;
-    requires_terminal(
+    let mut value = requires_terminal(
         root,
         workspace,
         &state.address(workspace),
@@ -114,8 +117,16 @@ pub(crate) fn start_fallback(root: &Path, input: &Input) -> Result<Option<Value>
         &context(&doc)?,
         &adapter.capabilities(false),
         reason,
-    )
-    .map(Some)
+    )?;
+    // The handoff supplies the token to Hub outside the workspace argv.
+    if let Some(mode) = &input.shield_mode {
+        let (_, token) = super::shield::launch_token(kind, mode, &workspace.checkout.path, true)?;
+        let command = value["terminal_command"].as_str().unwrap_or_default();
+        let reference = super::shield::stage_handoff(&token)?;
+        value["terminal_command"] = json!(super::shield::with_token(command, &reference)?);
+        value["shield_mode"] = json!(mode);
+    }
+    Ok(Some(value))
 }
 
 /// One agent as list and show report it, with its capabilities and the

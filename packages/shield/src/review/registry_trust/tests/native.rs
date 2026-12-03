@@ -45,7 +45,7 @@ fn approved(fixture: &Fixture) -> Value {
         crate::review::operator::integrations::configure_fixture(
             fixture.project.path(),
             crate::review::integrations::IntegrationChoice::agent("codex"),
-            crate::review::integrations::AskFallback::Block,
+            crate::review::integrations::DefaultMode::DenyAsks,
         );
     }
     let refusal = hook(fixture);
@@ -68,15 +68,15 @@ fn revoke(fixture: &Fixture) {
     fixture.publish(2, true);
     registries::checked_catalog(&fixture.context, &fixture.source).unwrap();
 }
-fn install_registration(fixture: &Fixture, fallback: &str) {
+fn install_registration(fixture: &Fixture, mode: &str) {
     Store::open(fixture.project.path()).unwrap().update_checkpoint(&fixture.context,&||Ok(()),|state| {
         state.operator["integration"]=json!({"binary":"/fixture/shield","binary_digest":"a".repeat(64),"version":"0.20.0","entry":{},"agents":{},"box_definition":{"shared":"fixture","local":"fixture"}});
         Ok(Value::Null)
     }).unwrap();
-    crate::review::settings::fallback_fixture(
+    crate::review::settings::default_mode_fixture(
         &fixture.context,
         "codex",
-        serde_json::from_value(json!(fallback)).unwrap(),
+        serde_json::from_value(json!(mode)).unwrap(),
     );
 }
 
@@ -395,16 +395,16 @@ fn native_final_guard_waits_for_publication_without_consuming_a_grant() {
         return;
     }
     let fixture = trusted();
-    install_registration(&fixture, "allow");
+    install_registration(&fixture, "allow-asks");
     let baseline = hook(&fixture);
     assert_ne!(
         baseline["hookSpecificOutput"]["permissionDecision"], "deny",
-        "standing fallback is genuinely allowing: {baseline}"
+        "standing default mode is genuinely allowing: {baseline}"
     );
     assert!(baseline["hookSpecificOutput"]["additionalContext"].is_null());
-    install_registration(&fixture, "block");
+    install_registration(&fixture, "deny-asks");
     let row = approved(&fixture);
-    install_registration(&fixture, "allow");
+    install_registration(&fixture, "allow-asks");
     let allowed = thread::scope(|scope| {
         let (arrived, boundary) = mpsc::channel();
         let (resume, proceed) = mpsc::channel();
@@ -469,7 +469,7 @@ fn native_session_override_cannot_use_revoked_source_after_initial_core_evaluati
         return;
     }
     let fixture = trusted();
-    install_registration(&fixture, "block");
+    install_registration(&fixture, "deny-asks");
     hook(&fixture);
     let state = raw(&fixture);
     let reference = state["session_grants"]["contexts"]

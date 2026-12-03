@@ -12,18 +12,23 @@ fn parity_catalog_covers_shared_cli_verbs_with_explicit_lifecycle_exceptions() {
         "rule",
         "request",
         "history",
-        "session-grant",
+        // `session token` issues launch tokens on the person's terminal only.
+        "session grant",
+        "session mode",
         "protection",
         "docs",
         "policy",
         "mcp",
     ] {
-        for verb in cli.find_subcommand(family).unwrap().get_subcommands() {
+        let command = family
+            .split(' ')
+            .fold(&cli, |command, noun| command.find_subcommand(noun).unwrap());
+        for verb in command.get_subcommands() {
             // Serve owns transport lifetime.
             if verb.get_name() == "help" || (family == "mcp" && verb.get_name() == "serve") {
                 continue;
             }
-            let tool = format!("{}_{}", family.replace('-', "_"), verb.get_name());
+            let tool = format!("{}_{}", family.replace(' ', "_"), verb.get_name());
             assert!(catalog.get(&tool).is_some(), "missing {tool}");
         }
     }

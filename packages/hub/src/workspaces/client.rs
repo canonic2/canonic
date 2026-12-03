@@ -152,11 +152,13 @@ fn admit_shell(
     request_id: Option<&str>,
     codex_hook_review: bool,
     cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    added: &[(String, String)],
 ) -> Result<(
     String,
     std::os::unix::net::UnixStream,
     std::os::unix::net::UnixStream,
 )> {
+    use crate::features::agents::shield::{HANDOFF_ENV, TOKEN_ENV};
     use crate::interface::trace;
     let _admission = trace::span("terminal.admission");
     let from_mcp = request_id.is_some();
@@ -182,6 +184,17 @@ fn admit_shell(
             .entry("TERM".into())
             .or_insert_with(|| "xterm-256color".into());
     }
+    // Keep an enclosing agent's token out of unrelated Hub commands. Only
+    // an explicit MCP launch or CLI handoff supplies a new token here.
+    environment.remove(TOKEN_ENV);
+    environment.remove(HANDOFF_ENV);
+    if !from_mcp && let Some(value) = std::env::var_os(HANDOFF_ENV) {
+        environment.insert(
+            TOKEN_ENV.into(),
+            crate::features::agents::shield::consume_handoff(&value)?,
+        );
+    }
+    environment.extend(added.iter().cloned());
     let admitted = super::manager::transport::begin_execution_cancellable(
         root,
         Action::AdHoc {
@@ -318,6 +331,7 @@ pub(crate) fn attached(
                     None,
                     false,
                     None,
+                    &[],
                 )
             });
             let captured = focus::Mode::capture(raw.0.is_some());

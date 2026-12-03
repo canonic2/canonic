@@ -257,7 +257,7 @@ fn wrong_project_before_discovery(root: &Path, agent: &str) {
         integration: agent,
         event: Event::Before,
         approval: NativeApproval::Fallback,
-        block_asks: false,
+        session_mode: crate::review::session_modes::Mode::Default,
         context_complete: true,
         working_files: None,
     };
@@ -870,7 +870,7 @@ fn transport_approval_check(context: &review::Context) {
     review::operator::integrations::configure_fixture(
         root,
         crate::cli::public::IntegrationChoice::agent("codex"),
-        crate::review::integrations::AskFallback::Block,
+        crate::review::integrations::DefaultMode::DenyAsks,
     );
     // An exact one-time approval cannot transfer to another matched transport
     // just because its host alias and tool arguments stay the same.

@@ -9,8 +9,9 @@ print results directly. For setup, follow [your first project](getting-started.m
 the policy and settings changes for confirmation. Recommended is preselected.
 `shield init --profile strict` selects Strict directly; `--no-baseline` skips the
 default pack addition. Existing selected baseline profiles are preserved.
-Codex setup preserves a saved Ask fallback or defaults a new choice to Allow for
-every profile. The final review shows the fallback and its scope for confirmation.
+Codex setup preserves a saved default mode or defaults a new choice to
+`allow-asks` for every profile. The final review shows the default mode and its
+scope for confirmation.
 
 The baseline comes from the pinned main registry, regardless of your default
 source. Its artifacts, dependencies, and catalog checkpoint are written together;
@@ -90,7 +91,8 @@ interfaces never acquire this operator UI or emit human presentation.
 | `rule list`, `rule add/edit/remove [--local]` | Inspect rules or build/edit a validated shared or local rule and confirm the resulting policy |
 | `request list`, `request show` | Inspect pending or unused grants and an exact request's scope |
 | `request approve`, `request deny` | Review one exact stored request before one-time approval, denial or revocation |
-| `session-grant list/show/propose/approve/revoke` | Inspect, prepare, confirm or revoke [temporary conversation grants](session-grants.md); `apply` aliases `approve` |
+| `session grant list/show/propose/approve/revoke` | Inspect, prepare, confirm or revoke [temporary conversation grants](session-grants.md); `apply` aliases `approve` |
+| `session mode show/set`, `session token create` | Inspect or change one conversation's [session mode](session-modes.md), or issue a launch token for a new one; loosening asks on the terminal |
 | `history list`, `history show`, `history configure` | Inspect observations; configure collection and retention or clear history with confirmation |
 | `docs list/search/read` | Read the binary's embedded guides without project enrollment |
 | `protection set` | Choose agent access to protected agent settings files |

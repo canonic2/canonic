@@ -277,7 +277,7 @@ fn recovery_policy_denial_reaches_exact_approval_and_consumed_native_retry() {
             crate::review::operator::integrations::configure_fixture(
                 project.root.path(),
                 crate::review::integrations::IntegrationChoice::agent(agent),
-                crate::review::integrations::AskFallback::Block,
+                crate::review::integrations::DefaultMode::DenyAsks,
             );
             let mut context = (*server.review()).clone();
             context.session_id = Some("acme-session".into());
@@ -341,7 +341,7 @@ fn git_restoration_stdio_review_keeps_both_warnings_through_decline_and_accept()
             crate::review::operator::integrations::configure_fixture(
                 project.root.path(),
                 crate::review::integrations::IntegrationChoice::agent(agent),
-                crate::review::integrations::AskFallback::Block,
+                crate::review::integrations::DefaultMode::DenyAsks,
             );
             assert!(
                 crate::test_support::git()
@@ -461,7 +461,7 @@ fn invalid_policy_recovery_stdio_retains_diagnostics_confirmation_and_exact_retr
             crate::review::operator::integrations::configure_fixture(
                 project.root.path(),
                 crate::review::integrations::IntegrationChoice::agent(agent),
-                crate::review::integrations::AskFallback::Block,
+                crate::review::integrations::DefaultMode::DenyAsks,
             );
             assert!(
                 crate::test_support::git()
@@ -544,7 +544,7 @@ fn invalid_policy_recovery_without_forms_keeps_requests_pending() {
         crate::review::operator::integrations::configure_fixture(
             project.root.path(),
             crate::review::integrations::IntegrationChoice::agent(agent),
-            crate::review::integrations::AskFallback::Block,
+            crate::review::integrations::DefaultMode::DenyAsks,
         );
         let config = project.root.path().join(".shield/config.yml");
         std::fs::write(&config, "packs: [\n").unwrap();

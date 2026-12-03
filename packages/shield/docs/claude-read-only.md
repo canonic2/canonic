@@ -72,7 +72,7 @@ token only for evaluated calls and closure. Loader variables, `PATH`, Node optio
 and unrelated application environment are not inherited. This launch environment
 does not attest the host Read operation; normalized execution evidence stays null.
 
-Ask blocks by default. A trusted application may supply
+Ask is refused by default. A trusted application may supply
 `onApprovalRequired: async ({request_id}, {signal}) => waitForOperator(request_id, signal)`.
 This handler receives only a public request ID. It must use the existing human
 approval channel; returning cannot issue a grant. The original Read callback then
@@ -227,7 +227,7 @@ SDK callback timeouts block, unlike some other hook transports. Do not register
 
 ## One-time operator approval
 
-A noninteractive blocked Ask reports a stored request ID. Inspect it in your terminal, approve
+A noninteractive refused Ask reports a stored request ID. Inspect it in your terminal, approve
 it, then retry the identical read in the same factory and session. Use `deny`
 only if you want to reject the request or revoke an unused grant:
 

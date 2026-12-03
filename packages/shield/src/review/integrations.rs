@@ -14,7 +14,7 @@ use std::{
 
 pub(in crate::review) const MAX_CONFIG: u64 = 1024 * 1024;
 mod reporting;
-pub(super) use reporting::enforcement;
+pub(super) use reporting::integration_state;
 
 pub(crate) fn verify_mcp_connection(
     root: &Path,
@@ -106,9 +106,9 @@ pub(in crate::review) use prefix_rules::{
     preview as preview_prefix_rules, sync as sync_prefix_rules,
 };
 
-/// What a host that cannot ask does with a request policy asks about: the
-/// `ask_fallback` setting of the policy files.
-pub(crate) use crate::configuration::settings::Fallback as AskFallback;
+/// The mode an agent's sessions start in when its host cannot ask: the
+/// `default_mode` setting of the policy files.
+pub(crate) use crate::configuration::settings::DefaultMode;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,12 +121,18 @@ pub(in crate::review) struct Registration {
     /// Exact assets retained by the earliest installed Claude mod integration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::review) interceptor: Option<legacy::Installation>,
-    /// The Ask fallbacks a setup plan chooses for the agents it covers,
+    /// The default modes a setup plan chooses for the agents it covers,
     /// written to `config.local.yml` when the setup commits. A record never
-    /// holds them; earlier records that did are read, and their values move
-    /// to the policy files ([`super::settings::Legacy`]).
-    #[serde(default, skip_serializing)]
-    pub(in crate::review) ask_fallback: std::collections::BTreeMap<String, AskFallback>,
+    /// holds them; earlier records that did, as `ask_fallback` values, are
+    /// read, and their values move to the policy files
+    /// ([`super::settings::Legacy`]).
+    #[serde(
+        default,
+        skip_serializing,
+        alias = "ask_fallback",
+        deserialize_with = "crate::configuration::settings::legacy_modes"
+    )]
+    pub(in crate::review) default_mode: std::collections::BTreeMap<String, DefaultMode>,
     /// Tools the operator approved to run without asking; `None` until chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::review) approved_tools: Option<Vec<String>>,
@@ -444,50 +450,37 @@ impl Registration {
     }
 }
 
-/// The Ask fallback in effect for `agent`: the policy files' setting for an
-/// agent setup covers, and Block while a repair affects it or setup does not
-/// cover it.
-pub(crate) fn fallback(meta: &Value, settings: &Values, agent: &str) -> Result<AskFallback, Error> {
-    if pending(meta)?.is_some_and(|plan| plan.affects(agent))
-        || !registration(meta)?.is_some_and(|r| r.covers(agent))
-    {
-        return Ok(AskFallback::Block);
-    }
-    Ok(settings.fallback(agent))
-}
-
-/// How `agent`'s native hook handles a valid policy Ask under the policy
-/// files: the Ask fallback above, or, for an agent whose hook prompts and
-/// accepts only `block`, that setting when present and `None` to prompt.
-pub(crate) fn ask_handling(
+/// The default mode in effect for `agent`: the policy files' setting for an
+/// agent setup covers, and deny-asks while a repair affects it or setup does
+/// not cover it.
+pub(crate) fn default_mode(
     meta: &Value,
     settings: &Values,
     agent: &str,
-) -> Result<Option<AskFallback>, Error> {
-    if crate::configuration::settings::block_only_fallback(agent) {
-        return Ok(settings.ask_fallback.get(agent).copied());
+) -> Result<DefaultMode, Error> {
+    if pending(meta)?.is_some_and(|plan| plan.affects(agent))
+        || !registration(meta)?.is_some_and(|r| r.covers(agent))
+    {
+        return Ok(DefaultMode::DenyAsks);
     }
-    fallback(meta, settings, agent).map(Some)
+    Ok(settings.default_mode(agent))
 }
 
-/// The Ask fallback changes a committed setup makes: each covered agent's
-/// confirmed fallback, and Block for agents it stops covering whose files
-/// name another. A confirmed fallback is written even when it is the default,
+/// The default mode changes a committed setup makes: each covered agent's
+/// confirmed mode, and deny-asks for agents it stops covering whose files
+/// name another. A confirmed mode is written even when it is the default,
 /// so the next setup offers it again.
-fn fallback_changes(
-    plan: &Plan,
-    settings: &Values,
-) -> std::collections::BTreeMap<String, AskFallback> {
+fn mode_changes(plan: &Plan, settings: &Values) -> std::collections::BTreeMap<String, DefaultMode> {
     let mut changes = std::collections::BTreeMap::new();
     for adapter in agents::ADAPTERS {
         let id = adapter.spec().id;
-        if !adapter.spec().needs_ask_fallback || !plan.affects(id) {
+        if !adapter.spec().needs_default_mode || !plan.affects(id) {
             continue;
         }
-        let named = settings.ask_fallback.get(id);
+        let named = settings.default_mode.get(id);
         let chosen = match plan.desired.as_ref().filter(|r| r.covers(id)) {
-            Some(desired) => desired.ask_fallback.get(id).copied(),
-            None => named.map(|_| AskFallback::Block),
+            Some(desired) => desired.default_mode.get(id).copied(),
+            None => named.map(|_| DefaultMode::DenyAsks),
         };
         if let Some(chosen) = chosen.filter(|chosen| named != Some(chosen)) {
             changes.insert(id.to_owned(), chosen);
@@ -588,10 +581,10 @@ pub(in crate::review) fn apply_owned_guarded(
         }
         state.operator["integration_pending"] = json!(plan);
         // Revocations take effect before publication, so an interrupted
-        // setup never leaves a fallback it revoked in effect.
-        let mut revoked = fallback_changes(plan, &state.settings);
-        revoked.retain(|_, fallback| *fallback == AskFallback::Block);
-        write_fallbacks(context, state, revoked)?;
+        // setup never leaves an allow-asks mode it revoked in effect.
+        let mut revoked = mode_changes(plan, &state.settings);
+        revoked.retain(|_, mode| *mode == DefaultMode::DenyAsks);
+        write_modes(context, state, revoked)?;
         Ok(json!({}))
     })?;
     privacy::validate(Path::new(&context.project_root), plan)?;
@@ -629,24 +622,24 @@ pub(in crate::review) fn apply_owned_guarded(
         }
         state.operator["integration"] = json!(plan.desired);
         state.operator["integration_pending"] = Value::Null;
-        write_fallbacks(context, state, fallback_changes(plan, &state.settings))?;
+        write_modes(context, state, mode_changes(plan, &state.settings))?;
         Ok(json!({}))
     })?;
     Ok(())
 }
 
-/// Write Ask fallback changes into `config.local.yml`. A folder without
-/// policy files keeps every fallback at Block.
-fn write_fallbacks(
+/// Write default mode changes into `config.local.yml`. A folder without
+/// policy files keeps every agent at deny-asks.
+fn write_modes(
     context: &Context,
     state: &mut State,
-    changes: std::collections::BTreeMap<String, AskFallback>,
+    changes: std::collections::BTreeMap<String, DefaultMode>,
 ) -> Result<(), Error> {
     if changes.is_empty() || !crate::layout::configured(Path::new(&context.project_root)) {
         return Ok(());
     }
-    super::settings::write(context, &super::settings::fallbacks(changes.clone()))?;
-    state.settings.ask_fallback.extend(changes);
+    super::settings::write(context, &super::settings::default_modes(changes.clone()))?;
+    state.settings.default_mode.extend(changes);
     Ok(())
 }
 
@@ -696,7 +689,7 @@ pub(in crate::review) fn publish(root: &Path, plan: &Plan) -> Result<(), Error> 
     Ok(())
 }
 
-/// The recorded Hub or Box definition's state and the Ask fallbacks it carries.
+/// The recorded Hub or Box definition's state and the default modes it carries.
 fn host_status(
     root: &Path,
     project: &State,
@@ -713,20 +706,20 @@ fn host_status(
         );
         state = "changed";
     }
-    let fallbacks: serde_json::Map<String, Value> = agents::ADAPTERS
+    let modes: serde_json::Map<String, Value> = agents::ADAPTERS
         .iter()
-        .filter(|a| a.spec().needs_ask_fallback)
+        .filter(|a| a.spec().needs_default_mode)
         .map(|a| {
             let id = a.spec().id;
             (
                 id.to_owned(),
-                json!(fallback(&project.operator, &project.settings, id).unwrap_or_default()),
+                json!(default_mode(&project.operator, &project.settings, id).unwrap_or_default()),
             )
         })
         .collect();
     json!({"agent":host.id,"path":host.path,
         "local_path":host.local_path,"status":state,
-        "ask_fallback":fallbacks,"publish":host.publish})
+        "default_mode":modes,"publish":host.publish})
 }
 
 fn diagnose_binary(
@@ -1059,7 +1052,7 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
                     "working_files":{"categories":categories,"session_discovery":"request-time","runtime_assets":if categories.contains(&"runtime_assets") {"supported"} else {"unsupported"},"non_temporary_scratch":if categories.contains(&"non_temporary_scratch") {"supported"} else {"unsupported"}},
                     "native_approval":adapter.is_some_and(|a|a.approval(agents::Event::Before)==crate::enforcement::protocol::NativeApproval::Prompt),
                     "permission_request":adapter.is_some_and(|a|a.spec().events.iter().any(|(event,e)|*e==agents::Event::Permission && r.agents[agent].groups.contains_key(*event))),
-                    "ask_fallback":if adapter.is_some_and(|a|a.spec().needs_ask_fallback) { json!(fallback(&meta,&state.settings,agent).unwrap_or_default()) } else { json!(state.settings.ask_fallback.get(agent).filter(|_|crate::configuration::settings::block_only_fallback(agent))) }})
+                    "default_mode":if adapter.is_some_and(|a|a.spec().needs_default_mode) { json!(default_mode(&meta,&state.settings,agent).unwrap_or_default()) } else { Value::Null }})
             }).collect::<Vec<_>>()),
             "diagnostics":diagnostics,"repair_needed":!healthy,"hook_ownership_conflicts":ownership_conflicts,
             "tool_interception":if registered.as_ref().is_some_and(|r|!r.agents.is_empty()) {"native hooks installed; host loading is unverified"} else if !legacy_interceptor.is_null() {"legacy text-read interceptor installed; host loading is unverified"} else if host_integration.is_null() {"not installed"} else if host_integration["agent"] == host_definition::HUB.id {"native hooks defined for Hub to publish; host loading is unverified"} else {"native hooks defined for Box to publish; host loading is unverified"},

@@ -135,7 +135,7 @@ exact capture. Stale reviews require a fresh decision.
   hooks retain protected-file and operator-command guards, then defer other
   requests to host permissions. MCP remains available. Restart agents when
   requested to refresh generated permission rules.
-  See [pause or resume Shield](project-review.md#pause-or-resume-shield).
+  See [disable or enable Shield](project-review.md#disable-or-enable-shield).
 - `registry_add` accepts `name` and a local directory or HTTPS `location`.
   Omit either to collect the missing detail. Scope defaults to `project`.
   Set `review: true` to continue to a separate trust form after input. If the
@@ -779,7 +779,7 @@ fresh preparation and immediate approval.
 
 Use `suggestion_list` to inspect recurring permission requests or when the user
 asks about reusable policy. Supply `session_id` when selecting a session. The
-list includes requests allowed quietly by the configured fallback. Each row
+list includes requests allowed quietly by an allowing mode. Each row
 shows the reason, count, any pack request for a project rule, and observed
 `request.executable`, `arguments`, and optional `cwd`. Each command in a
 compound request appears separately. Command rows supply evidence for drafting rules.

@@ -148,6 +148,23 @@ pub(crate) struct Prepared {
     approved_revision: Option<String>,
 }
 
+#[cfg(unix)]
+impl Prepared {
+    /// Launch input already obtained from its owning tool.
+    pub(crate) fn launch_input(authority: &str) -> Self {
+        Self {
+            values: Resolved {
+                native: BTreeMap::new(),
+                members: BTreeMap::new(),
+                files: Vec::new(),
+            },
+            sources: BTreeMap::new(),
+            authority: authority.into(),
+            approved_revision: None,
+        }
+    }
+}
+
 impl Drop for Resolved {
     fn drop(&mut self) {
         use zeroize::Zeroize;
@@ -916,7 +933,7 @@ fn read_assertion(path: &Path) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(value.into()))
 }
 
-fn private_bytes(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn private_bytes(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     let file = open_regular(path).map_err(|error| {
         if error.code == "io_error" {
             Error::new(

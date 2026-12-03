@@ -252,6 +252,13 @@ impl Server {
         {
             return self.confirm_apply(review, call, context, message);
         }
+        // Only a loosening switch asks; its form is the only way to confirm it.
+        if call.name == "session_mode_set"
+            && let Ok(Some(message)) =
+                crate::review::session_modes::confirmation(&review, &call.arguments)
+        {
+            return self.confirm_apply(review, call, context, message);
+        }
         // Connection edits always show their private settings in a form;
         // ordinary policy retains the adapter's existing approval mechanism.
         if call.name == "policy_apply" {
@@ -1049,6 +1056,8 @@ fn reply(
             }
         } else {
             match (code, request) {
+            ("approval_declined", _) if call.name == "session_mode_set" => "The mode change was declined. The session keeps its current mode; do not repeat the request unless the user asks.",
+            (_, _) if call.name == "session_mode_set" => "Mode confirmation is unavailable in this session, so the mode is unchanged. Ask the user to enable confirmation prompts, or to run `shield session mode set` with this session_ref in a terminal.",
             (_, _) if call.name == "session_grant_approve" && matches!(review.agent.as_deref(), Some("gemini" | "agy")) => "This host did not provide session-grant confirmation. Report the missing in-session capability; no permission was issued.",
             (_, _) if matches!(call.name.as_str(), "session_grant_approve") => "Session-grant confirmation is unavailable. Enable host confirmation forms in this session or report the missing capability; no permission was issued.",
             ("approval_declined", true) => messages::REQUEST_DECLINED,

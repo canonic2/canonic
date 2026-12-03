@@ -1017,7 +1017,7 @@ pub(in crate::review) fn bound_event(mut event: Value) -> Value {
     }
     if !crate::json::fits(&event, 8192) {
         let d = &event["details"];
-        event["details"] = json!({"evaluation":d["evaluation"],"decision":d["decision"],"policy_revision":d["policy_revision"],"disposition":d["disposition"],"ask_fallback":d["ask_fallback"],"host_decision":d["host_decision"],"status":d["status"],"exit_code":d["exit_code"],"authorization":d["authorization"],"missing":["detail_fields"]});
+        event["details"] = json!({"evaluation":d["evaluation"],"decision":d["decision"],"policy_revision":d["policy_revision"],"disposition":d["disposition"],"mode":d["mode"],"host_decision":d["host_decision"],"status":d["status"],"exit_code":d["exit_code"],"authorization":d["authorization"],"missing":["detail_fields"]});
     }
     event["truncated"] = json!(true);
     if omitted_guidance && let Some(missing) = event["details"]["missing"].as_array_mut() {

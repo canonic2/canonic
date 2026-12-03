@@ -99,8 +99,9 @@ pub(crate) struct AgentSpec {
     /// The Shield-owned file of prefix rules the agent loads, written from the
     /// active policy's Codex prefixes.
     pub prefix_rules_path: Option<&'static str>,
-    /// The host needs a standing fallback because it cannot ask before execution.
-    pub needs_ask_fallback: bool,
+    /// The host cannot ask before execution, so its sessions start in a
+    /// configured default mode (deny-asks or allow-asks).
+    pub needs_default_mode: bool,
     pub approval_action: &'static str,
     pub approval_notes: bool,
 }
@@ -141,9 +142,9 @@ pub(crate) struct Request<'a> {
     /// The adapter found no file, process or network effect of its own, so a
     /// host permission request for it is answered allow instead of prompting.
     pub harmless: bool,
-    /// The hook process asked to refuse policy Asks instead of prompting.
-    /// Shared hook dispatch sets it from the environment, never from input.
-    pub block_asks: bool,
+    /// The conversation's mode. Shared hook dispatch reads it from per-user
+    /// state, never from tool input.
+    pub session_mode: crate::review::session_modes::Mode,
 }
 
 /// Adapter-owned settings changes and the metadata needed to undo only additions.
@@ -168,8 +169,9 @@ pub(crate) trait AgentAdapter: Sync {
     fn accepts_unpinned_hook_events(&self) -> bool {
         false
     }
-    fn default_ask_fallback(&self) -> crate::review::integrations::AskFallback {
-        crate::review::integrations::AskFallback::Allow
+    /// The default mode setup offers first for a host that needs one.
+    fn initial_default_mode(&self) -> crate::review::integrations::DefaultMode {
+        crate::review::integrations::DefaultMode::AllowAsks
     }
     /// Exact earlier event sets whose missing advisory callbacks do not require
     /// an integration upgrade while their registered entry points still match.
@@ -604,7 +606,7 @@ fn envelope<'a>(host: &'a Value, adapter: &dyn AgentAdapter) -> Option<Request<'
         context_complete: true,
         working_files: None,
         harmless: false,
-        block_asks: false,
+        session_mode: crate::review::session_modes::Mode::Default,
     })
 }
 

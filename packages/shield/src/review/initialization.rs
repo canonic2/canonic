@@ -188,7 +188,7 @@ impl Onboarding {
             true,
         )?
         .ok_or(Error::Invalid("initial integration plan missing"))?;
-        super::integrations::setup::with_fallbacks(
+        super::integrations::setup::with_default_modes(
             &configuration::settings::Values::default(),
             choice,
             Some(&mut plan),

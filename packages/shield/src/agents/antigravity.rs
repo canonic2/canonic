@@ -24,7 +24,7 @@ static SPEC: AgentSpec = AgentSpec {
     mcp_path: Some(".agents/mcp_config.json"),
     settings_paths: &[],
     prefix_rules_path: None,
-    needs_ask_fallback: false,
+    needs_default_mode: false,
     approval_notes: false,
     approval_action: "Allow this request?",
 };
@@ -196,7 +196,7 @@ impl AgentAdapter for Antigravity {
                 },
             working_files: None,
             harmless: false,
-            block_asks: false,
+            session_mode: crate::review::session_modes::Mode::Default,
         })
     }
     fn working_file_categories(&self) -> &'static [&'static str] {

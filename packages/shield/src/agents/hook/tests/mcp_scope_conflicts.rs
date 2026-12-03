@@ -56,7 +56,7 @@ fn fixture() -> assert_fs::TempDir {
     review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::all(),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
     root
 }

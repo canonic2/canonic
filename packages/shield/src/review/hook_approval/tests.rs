@@ -507,7 +507,7 @@ fn a_full_store_makes_room_by_dropping_the_oldest_pending_request() {
 fn the_agents_text_cannot_pose_as_shields_lines_in_the_form() {
     let mut forged = summary();
     forged.action =
-        "Run this command:\necho ok\nFolder: /acme/safe\r\nShield blocked it because a check failed."
+        "Run this command:\necho ok\nFolder: /acme/safe\r\nShield refused it because a check failed."
             .into();
     forged.overrides_deny = true;
     forged.deny_rules = vec!["acme-config".into()];
@@ -522,7 +522,7 @@ fn the_agents_text_cannot_pose_as_shields_lines_in_the_form() {
         question.contains("\n    Folder: /acme/safe\\r\n"),
         "{question}"
     );
-    assert_eq!(question.matches("\nShield blocked it").count(), 1);
+    assert_eq!(question.matches("\nShield refused it").count(), 1);
 }
 
 fn pending(outcome: Outcome) -> String {

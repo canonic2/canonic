@@ -33,7 +33,7 @@ pub(in crate::enforcement::protocol) fn inspect(
         Operation::Shell { .. } => {
             let operation = serde_json::to_value(&input.operation).map_err(|_| "invalid-input")?;
             value["_shell_analysis"] =
-                super::paused_shell(owner, &cwd, &operation, native.working_files)?;
+                super::disabled_shell(owner, &cwd, &operation, native.working_files)?;
         }
         Operation::File {
             action,

@@ -53,10 +53,10 @@ fn bootstrap_nested_copy_cannot_use_the_original_enrollment_for_sdk_reads() {
 }
 
 #[test]
-fn bootstrap_nested_scope_cannot_inherit_the_original_paused_mode() {
+fn bootstrap_nested_scope_cannot_inherit_the_original_disabled_enforcement() {
     let root = assert_fs::TempDir::new().unwrap();
     let canonical = root.path().canonicalize().unwrap();
-    let paused = crate::review::mode::Paused {
+    let disabled = crate::review::mode::Disabled {
         root: canonical.clone(),
         cache: None,
         access: crate::review::path_access::PathAccess::default(),
@@ -64,10 +64,10 @@ fn bootstrap_nested_scope_cannot_inherit_the_original_paused_mode() {
     let ordinary = canonical.join("ordinary/src");
     fs::create_dir_all(&ordinary).unwrap();
     // Web traffic has no protected file footprint and would otherwise defer
-    // to the host while the original project is paused.
+    // to the host while the original project's enforcement is disabled.
     let operation = json!({"kind":"web"});
     assert_eq!(
-        paused_protection(&ordinary, &operation, &paused, None),
+        disabled_protection(&ordinary, &operation, &disabled, None),
         Ok(())
     );
     for marker in ["config.yml", "review"] {
@@ -81,7 +81,7 @@ fn bootstrap_nested_scope_cannot_inherit_the_original_paused_mode() {
         let cwd = child.parent().unwrap().join("src");
         fs::create_dir(&cwd).unwrap();
         assert_eq!(
-            paused_protection(&cwd, &operation, &paused, None),
+            disabled_protection(&cwd, &operation, &disabled, None),
             Err("invalid-context")
         );
     }

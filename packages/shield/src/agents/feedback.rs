@@ -64,9 +64,10 @@ fn raw_deny(code: &str) -> Reply {
     let reason = match code {
         "policy-deny" => format!("Shield: denied by active policy. Do not work around this; inspect the matching rule with rule_list if useful. {PROPOSE}"),
         // A rule cannot cover a tool Shield does not model, so no proposal helps.
-        "unsupported-operation" => "Shield: unsupported tool; blocked. Continue without it, or explain to the user why it is needed.".to_owned(),
-        "unsupported-shell" => "Shield: blocked this shell dialect because its file effects cannot be verified. Use supported file tools or ask the user to run the command.".to_owned(),
+        "unsupported-operation" => "Shield: unsupported tool; refused. Continue without it, or explain to the user why it is needed.".to_owned(),
+        "unsupported-shell" => "Shield: refused this shell dialect because its file effects cannot be verified. Use supported file tools or ask the user to run the command.".to_owned(),
         "operator-cli" => "Shield's operator CLI is unavailable to agents. For diagnostics use doctor or status; for command help use docs_search or docs_read. For registrations use mcp_setup with explicit agents and repair: true to review conflicts; project may name an explicit enrolled repair target without changing this connection's project. For policy changes use policy_propose and copy apply_arguments unchanged into policy_apply. Registration and policy changes each require the user's confirmation; policy rules and session grants cannot open the operator CLI.".to_owned(),
+        "hub-shield-confirmation" => "Shield refused this Hub launch. Ask the user to run the command in their own terminal and answer Shield's confirmation there.".to_owned(),
         "protected-access" => format!("{PROTECTED_ACCESS} Changes to Shield's private state and cache are blocked. {SHIELD_MCP_RECOVERY}"),
         "project-read-denied" => "Shield: the project's read exclusions block this content. Continue without it or narrow the request.".to_owned(),
         "git-stash-paths-unverified" => "Shield cannot bind the path list Git will read from a file or stdin. Use `git stash push --all -- <literal paths>` with the same selected paths. For worktree-root paths from a Git entry folder, use `:(top,literal)` pathspecs with shell quoting. Keep each command within the host's input limits and preserve the requested snapshot scope.".to_owned(),
@@ -81,7 +82,7 @@ fn raw_deny(code: &str) -> Reply {
         "handoff-failed" | "project-changed" => format!("Shield: current authorization could not be verified ({code}). Inspect the status tool and retry only after the user resolves any protection problem."),
         "compiled-cache-unavailable" => "Shield: its compiled policy folder is unusable (compiled-cache-unavailable). Call the doctor tool and ask the user to fix the folder or choose another with shield mcp setup --cache-dir, then retry the original request.".to_owned(),
         "protection-failure" => "Shield could not verify this hook's project state (protection-failure). Use the doctor or status MCP tool to diagnose it, then request any necessary integration repair with mcp_setup and in-session user confirmation. Do not edit protected runtime state.".to_owned(),
-        _ => format!("Shield blocked this tool ({code}). Call the doctor or status MCP tool and follow its in-session recovery route before retrying."),
+        _ => format!("Shield refused this tool ({code}). Call the doctor or status MCP tool and follow its in-session recovery route before retrying."),
     };
     Reply {
         decision: Decision::Deny,
@@ -96,7 +97,7 @@ pub(super) fn invalid_policy_files(_adapter: &dyn AgentAdapter, message: &str) -
     Reply {
         decision: Decision::Deny,
         reason: format!(
-            "Shield: blocked. The policy files in .shield/ are invalid ({message}), so policy cannot authorize this request."
+            "Shield: refused. The policy files in .shield/ are invalid ({message}), so policy cannot authorize this request."
         ),
         agent_context: Some("Use the exact in-session approval route when offered. Direct policy edits and fixed runtime paths remain protected.".into()),
     }
@@ -131,8 +132,8 @@ fn permitted(reason: &str) -> Reply {
     }
 }
 
-/// Names the protected path, why the request was blocked and
-/// what the agent can do instead. Policy files and agent settings are blocked
+/// Names the protected path, why the request was refused and
+/// what the agent can do instead. Policy files and agent settings are refused
 /// only for changes, since reading them is ordinary policy or asks the user;
 /// any command Shield cannot model counts as a change.
 fn protected_access(path: &str, group: Option<&str>) -> String {
@@ -184,7 +185,7 @@ fn unsupported(adapter: &dyn AgentAdapter, event: Event, operation: &Value) -> R
     Reply {
         decision: Decision::Deny,
         agent_context: None,
-        reason: format!("Shield: blocked {name}: unsupported request form. {help}"),
+        reason: format!("Shield: refused {name}: unsupported request form. {help}"),
     }
 }
 
@@ -336,26 +337,28 @@ fn web_review(
     })
 }
 
-/// Starts every refusal of an agent held to policy, so that no part of it
-/// reads as a pending approval the agent should wait for.
-const BLOCKED_PREFIX: &str = "Shield: blocked; Asks are blocked for this agent.";
-/// What an agent held to policy does next. Nobody is attached to answer a
+/// Starts every refusal in a deny-asks session, so that no part of it reads as
+/// a pending approval the agent should wait for.
+const REFUSED_PREFIX: &str = "Shield: refused; this session's Shield mode is deny-asks, which refuses Asks instead of prompting. Only the person can change the mode (session_mode_show explains it).";
+/// What a deny-asks agent does next. Nobody is attached to answer a
 /// confirmation form, so this names no apply, approve or pack-setup route.
-const BLOCKED_ASK: &str = "No prompt was shown, and nobody can confirm a change now. Continue within policy: submit a revised request, or report what you needed. For a recurring need, draft a narrow rule with policy_propose and report the proposal for the user to review later instead of applying it.";
+const REFUSED_ASK: &str = "No prompt was shown, and nobody can confirm a change now. Continue within policy: submit a revised request, or report what you needed. For a recurring need, draft a narrow rule with policy_propose and report the proposal for the user to review later instead of applying it.";
 
-/// Whether this refusal holds the agent to policy on a host that prompts,
-/// because its setting or the hook process blocks Asks.
-fn held(adapter: &dyn AgentAdapter, event: Event, receipt: &Value) -> bool {
-    adapter.approval(event) == NativeApproval::Prompt && receipt["ask_fallback"] == "block"
+/// Whether the session's deny-asks mode refused this request instead of
+/// letting the host prompt or offering an approval route. A host's default
+/// mode keeps its approval routes; only a session switched to deny-asks
+/// loses them.
+fn held(receipt: &Value) -> bool {
+    receipt["_session_mode"] == "deny-asks" && receipt["disposition"] == "blocked"
 }
 
 /// The refusal of an Ask for an agent held to policy. It keeps the rule's
 /// message and the proposal route, and leaves out every route that opens a
 /// confirmation form: proposal application, pack setup and session grants.
 /// The hook adds no one-time approval route to it either.
-fn blocked(receipt: &Value) -> Reply {
+fn refused(receipt: &Value) -> Reply {
     let diagnostics = &receipt["diagnostics"];
-    let mut parts = vec![BLOCKED_PREFIX.to_owned()];
+    let mut parts = vec![REFUSED_PREFIX.to_owned()];
     let message = diagnostics["message"].as_str().filter(|m| !m.is_empty());
     let rule = diagnostics["guidance"][0]["message"]
         .as_str()
@@ -366,7 +369,7 @@ fn blocked(receipt: &Value) -> Reply {
     {
         parts.push(rule.to_owned());
     }
-    parts.push(BLOCKED_ASK.to_owned());
+    parts.push(REFUSED_ASK.to_owned());
     if let Some(id) = receipt["history"]["request_id"].as_str() {
         parts.push(format!("Link that proposal with source_entry_id {id}."));
     }
@@ -379,7 +382,7 @@ fn blocked(receipt: &Value) -> Reply {
 
 /// Sensitive-read and undetermined policy-file approvals for an agent held to
 /// policy: refused like a host that cannot prompt, without its approval route.
-fn blocked_approval(receipt: &Value, operation: &Value, path: &str) -> String {
+fn refused_approval(receipt: &Value, operation: &Value, path: &str) -> String {
     let next = if receipt["code"] == "sensitive-read" {
         printed_settings(receipt, operation).unwrap_or_else(|| {
             format!("This reads .mcp.json or agent hook settings{path}, which may hold credentials. Continue without them, or report that you need them.")
@@ -387,7 +390,7 @@ fn blocked_approval(receipt: &Value, operation: &Value, path: &str) -> String {
     } else {
         "This Git command can replace Shield's policy files, or its policy writes cannot be determined. Name paths that leave policy files out, or report what you needed.".to_owned()
     };
-    format!("{BLOCKED_PREFIX} {next}")
+    format!("{REFUSED_PREFIX} {next}")
 }
 
 /// Agent-facing Ask feedback when the host does not open a permission prompt.
@@ -429,10 +432,10 @@ fn asked(
         let detail = detail.map_or_else(String::new, |detail| format!("{detail} "));
         value.reason = format!("Shield: approval required. {detail}{action}");
     }
-    if receipt["ask_fallback_reason"] == "codex-prefix-rules" {
+    if receipt["mode_reason"] == "codex-prefix-rules" {
         value.reason = value.reason.replacen(
             "Shield: approval required. ",
-            "Shield: approval required. Codex may run this outside its sandbox without asking, so the Ask fallback does not apply. ",
+            "Shield: approval required. Codex may run this outside its sandbox without asking, so the allow-asks mode does not apply. ",
             1,
         );
     }
@@ -496,9 +499,18 @@ pub(super) fn respond(
     if receipt["code"] == "approval-required"
         && receipt["decision"] == "ask"
         && receipt["disposition"] == "allowed"
-        && receipt["ask_fallback"] == "allow"
+        && receipt["authorization"].is_null()
     {
         return Some(permitted(""));
+    }
+    if receipt["code"] == "policy-deny"
+        && receipt["disposition"] == "allowed"
+        && receipt["_session_mode"] == "allow-all"
+        && receipt["authorization"].is_null()
+    {
+        return Some(permitted(
+            "Shield: allowed by this session's allow-all mode; project policy denies this request.",
+        ));
     }
     let mut reply = if receipt["authorization"]["kind"] == "session_grant"
         && receipt["disposition"] == "allowed"
@@ -507,10 +519,9 @@ pub(super) fn respond(
     } else {
         response(root, adapter, event, receipt, operation, session)?
     };
-    // Approving a session grant opens a form nobody answers for an agent held
-    // to policy, so its refusal offers none.
+    // A deny-asks session has no form routes, so it is offered no session grant.
     if receipt["session_context"]["offer_hint"] == true
-        && !held(adapter, event, receipt)
+        && receipt["_session_mode"] != "deny-asks"
         && receipt["fixed_protection"] != true
         && matches!(
             receipt["code"].as_str(),
@@ -552,7 +563,14 @@ fn response(
         return Some(reply);
     }
     if receipt["code"] == "unsupported-operation" {
-        return Some(unsupported(adapter, event, operation));
+        let mut reply = unsupported(adapter, event, operation);
+        if held(receipt) && reply.decision == Decision::Ask {
+            reply.decision = Decision::Deny;
+            reply.reason = format!(
+                "{REFUSED_PREFIX} Shield cannot check what this tool does. Continue without it, or report what you needed it for."
+            );
+        }
+        return Some(reply);
     }
     if receipt["code"] == "operator-cli" {
         return Some(operator_denial(receipt));
@@ -588,27 +606,27 @@ fn response(
             && let Some(path) = receipt["protected_path"].as_str()
         {
             value.reason = protected_access(path, receipt["protected_group"].as_str());
-        } else if held(adapter, event, receipt) {
-            value.reason = blocked_approval(receipt, operation, &path);
+        } else if held(receipt) {
+            value.reason = refused_approval(receipt, operation, &path);
         } else if let Some(reason) = printed_settings(receipt, operation) {
             value.reason = format!("Shield: {reason}");
         } else if let Some(reason) =
             Some(value.reason.as_str()).and_then(|reason| reason.strip_prefix("Shield: "))
             && !path.is_empty()
         {
-            value.reason = format!("Shield: blocked by a protected path{path}. {reason}");
+            value.reason = format!("Shield: refused by a protected path{path}. {reason}");
         }
         return Some(value);
     }
     if receipt["decision"] == "ask" || receipt["code"] == "approval-required" {
-        // A host that prompts refuses the Ask when its Ask fallback blocks.
-        let held = held(adapter, event, receipt);
+        // A deny-asks session refuses the Ask without a prompt.
+        let held = held(receipt);
         if !held && let Some(reply) = web_review(root, adapter, receipt, operation, session) {
             return Some(reply);
         }
         return rewrite(receipt).or_else(|| {
             Some(if held {
-                blocked(receipt)
+                refused(receipt)
             } else if adapter.approval(event) == NativeApproval::Prompt {
                 approval_prompt(root, adapter, receipt, operation)
             } else {
@@ -669,17 +687,17 @@ fn policy_denial(
         });
         value.reason = match (outside, folder) {
             (Some(path), Some(offer)) => format!(
-                "Shield: blocked because `{path}` is outside the folders agents may use. {offer}"
+                "Shield: refused because `{path}` is outside the folders agents may use. {offer}"
             ),
             (Some(path), None) => format!(
-                "Shield: blocked because `{path}` is outside the folders agents may use. {}Its folder would open far more than this request needs, so do not propose it. Use a narrower path or ask the user.",
+                "Shield: refused because `{path}` is outside the folders agents may use. {}Its folder would open far more than this request needs, so do not propose it. Use a narrower path or ask the user.",
                 guidance["message"]
                     .as_str()
                     .map_or_else(String::new, |message| format!("{message} "))
             ),
             (None, _) if crate::agent_message::container_filesystem_unavailable(diagnostics) => {
                 format!(
-                    "Shield: blocked. {detail} If a rewrite would change the intended operation and no exact approval is offered, ask the user."
+                    "Shield: refused. {detail} If a rewrite would change the intended operation and no exact approval is offered, ask the user."
                 )
             }
             (None, _) if unavailable => {
@@ -709,7 +727,7 @@ fn policy_denial(
                 )
             }
             (None, _) if unmet => {
-                format!("Shield: blocked in this form; a revised request can pass. {detail}")
+                format!("Shield: refused in this form; a revised request can pass. {detail}")
             }
             (None, _) => format!(
                 "Shield: denied. {detail} {} {PROPOSE}",
@@ -722,6 +740,7 @@ fn policy_denial(
 
 fn operator_denial(receipt: &Value) -> Reply {
     let route = match receipt["operator_route"].as_str() {
+        Some("hub-shield-confirmation") => return raw_deny("hub-shield-confirmation"),
         Some("diagnostics") => {
             "Use the doctor or status MCP tool for this connection. To inspect registration repair in another enrolled project, use mcp_setup_preview with that absolute project, explicit agents and repair: true. This preview writes nothing."
         }
@@ -774,8 +793,8 @@ fn sensitive_prompt(
     receipt: &Value,
     path: &str,
 ) -> Option<Reply> {
-    // An agent held to policy is refused instead; see `blocked_approval`.
-    if held(adapter, event, receipt) {
+    // A deny-asks session is refused instead; see `refused_approval`.
+    if held(receipt) {
         return None;
     }
     if receipt["code"] == "sensitive-read" && adapter.approval(event) == NativeApproval::Prompt {
@@ -1003,7 +1022,7 @@ mod tests {
                 Event::Before,
                 &serde_json::json!({"kind":"unsupported","name":name,"private":"ACME_PRIVATE_INPUT"}),
             );
-            assert!(reply.reason.starts_with("Shield: blocked this tool:"));
+            assert!(reply.reason.starts_with("Shield: refused this tool:"));
             assert!(!reply.reason.contains("ACME_PRIVATE_INPUT"));
             assert!(!reply.reason.contains("search_query"));
             assert!(!reply.reason.contains('\n'));
@@ -1011,16 +1030,29 @@ mod tests {
     }
 
     #[test]
-    fn blocked_claude_asks_name_no_route_that_needs_a_confirmation_form() {
+    fn deny_asks_refusals_name_no_route_that_needs_a_confirmation_form() {
         let root = assert_fs::TempDir::new().unwrap();
-        let adapter = crate::agents::find("claude").unwrap();
-        for guidance in [
-            json!({"message":"Acme explicit approval.","source":"decisive"}),
-            json!({"message":"Acme fetch approval.","fetch_url":"https://docs.example.com/"}),
-            json!({"message":"Acme dynamic command.","source":"shell-analysis"}),
+        for (agent, guidance) in [
+            (
+                "claude",
+                json!({"message":"Acme explicit approval.","source":"decisive"}),
+            ),
+            (
+                "claude",
+                json!({"message":"Acme fetch approval.","fetch_url":"https://docs.example.com/"}),
+            ),
+            (
+                "claude",
+                json!({"message":"Acme dynamic command.","source":"shell-analysis"}),
+            ),
+            (
+                "codex",
+                json!({"message":"Acme explicit approval.","source":"decisive"}),
+            ),
         ] {
+            let adapter = crate::agents::find(agent).unwrap();
             let receipt = json!({"decision":"ask","code":"approval-required",
-                "disposition":"blocked","ask_fallback":"block",
+                "disposition":"blocked","mode":"deny-asks","_session_mode":"deny-asks",
                 "history":{"request_id":"request-acme"},
                 "diagnostics":{"message":"Acme detail.","guidance":[guidance]},
                 "session_context":{"offer_hint":true,"session_ref":"acme-session-ref"}});
@@ -1037,8 +1069,8 @@ mod tests {
             let output = &wire["hookSpecificOutput"];
             assert_eq!(output["permissionDecision"], "deny", "{wire}");
             let context = output["additionalContext"].as_str().unwrap();
-            assert!(context.starts_with(BLOCKED_PREFIX), "{context}");
-            assert!(context.contains(BLOCKED_ASK), "{context}");
+            assert!(context.starts_with(REFUSED_PREFIX), "{context}");
+            assert!(context.contains(REFUSED_ASK), "{context}");
             assert!(
                 context.contains(guidance["message"].as_str().unwrap()),
                 "{context}"
@@ -1050,10 +1082,10 @@ mod tests {
     }
 
     #[test]
-    fn automatic_fallback_suppresses_diagnostics_and_grant_hints() {
+    fn an_ask_the_mode_allows_suppresses_diagnostics_and_grant_hints() {
         let root = assert_fs::TempDir::new().unwrap();
         let receipt = json!({"code":"approval-required","decision":"ask",
-            "disposition":"allowed","ask_fallback":"allow",
+            "disposition":"allowed","mode":"allow-asks",
             "diagnostics":{"message":"Shield cannot inspect the code the interpreter runs."},
             "session_context":{"offer_hint":true,"session_ref":"acme-session-ref"}});
         let reply = respond(

@@ -484,8 +484,8 @@ pub(super) fn outside(
 }
 
 /// Whether an inspected operation runs the operator's `shield` CLI, by name or
-/// through a path that resolves to it, or launches an `mcp serve` argument
-/// sequence under another executable name, which may be a copy of Shield.
+/// through a path that resolves to it, launches a possible copy of its MCP
+/// server, or reaches Shield's terminal confirmation through Hub.
 pub(super) fn operator_cli(value: &Value, cwd: &Path) -> bool {
     operator_route(value, cwd).is_some()
 }
@@ -501,11 +501,20 @@ pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> 
             value["executable"]
                 .as_str()
                 .and_then(|executable| {
-                    let shield = Path::new(executable).file_name().is_some_and(operator_name)
-                        || submitted_path(executable, cwd)
-                            .canonicalize()
-                            .is_ok_and(|p| p.file_name().is_some_and(operator_name));
+                    let name = Path::new(executable).file_name();
+                    let resolved = submitted_path(executable, cwd).canonicalize().ok();
+                    let names = || {
+                        name.into_iter()
+                            .chain(resolved.as_deref().and_then(Path::file_name))
+                    };
+                    let shield = names().any(operator_name);
                     let arguments = &value["arguments"];
+                    if arguments
+                        .as_array()
+                        .is_some_and(|args| hub_confirmation(names(), args, cwd))
+                    {
+                        return Some("hub-shield-confirmation");
+                    }
                     if shield && (version_only(arguments) || help_only(arguments)) {
                         return None;
                     }
@@ -526,6 +535,119 @@ pub(super) fn operator_route(value: &Value, cwd: &Path) -> Option<&'static str> 
         Value::Array(values) => values.iter().find_map(|v| operator_route(v, cwd)),
         _ => None,
     }
+}
+
+fn hub_confirmation<'a>(
+    names: impl Iterator<Item = &'a std::ffi::OsStr> + Clone,
+    arguments: &[Value],
+    cwd: &Path,
+) -> bool {
+    let words = arguments.iter().filter_map(Value::as_str);
+    if names.clone().any(hub_name) {
+        if allowing_hub_start(words.clone()) {
+            return true;
+        }
+        let split = arguments.iter().position(|arg| arg == "--");
+        if hub_subcommand(&mut words.take_while(|word| *word != "--"))
+            .is_none_or(|command| matches!(command, "shell" | "exec"))
+            && let Some((program, forwarded)) =
+                split.and_then(|index| arguments[index + 1..].split_first())
+            && let Some(program) = program.as_str()
+        {
+            let resolved = submitted_path(program, cwd).canonicalize().ok();
+            let names = Path::new(program)
+                .file_name()
+                .into_iter()
+                .chain(resolved.as_deref().and_then(Path::file_name));
+            return hub_confirmation(names, forwarded, cwd);
+        }
+        return false;
+    }
+    // These PTY carriers can forward an argv that the shell analyzer sees
+    // only as arguments to the carrier itself.
+    let carriers = names.filter_map(std::ffi::OsStr::to_str);
+    let script = carriers.clone().any(|name| name == "script");
+    if !script
+        && !carriers
+            .clone()
+            .any(|name| matches!(name, "unbuffer" | "winpty" | "winpty.exe"))
+    {
+        return false;
+    }
+    let hub = |word: &str| {
+        Path::new(word).file_name().is_some_and(hub_name)
+            || submitted_path(word, cwd)
+                .canonicalize()
+                .is_ok_and(|path| path.file_name().is_some_and(hub_name))
+    };
+    let mut words = words.peekable();
+    while let Some(word) = words.next() {
+        if hub(word) && allowing_hub_start(words.clone()) {
+            return true;
+        }
+        // util-linux script can also carry a command string. Recognize the
+        // literal Hub prefix without interpreting arbitrary shell source.
+        let command = if script && matches!(word, "-c" | "--command") {
+            words.peek().copied()
+        } else if script {
+            word.strip_prefix("--command=")
+        } else {
+            None
+        };
+        if let Some(command) = command {
+            let mut args = command
+                .split_ascii_whitespace()
+                .map(|word| word.trim_matches(['\'', '"']));
+            if args.next().is_some_and(hub) && allowing_hub_start(args) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn hub_name(name: &std::ffi::OsStr) -> bool {
+    native_name(name, "hub".as_ref())
+        || cfg!(windows)
+            && ["hub.exe", "hub.cmd", "hub.bat", "hub.com"]
+                .iter()
+                .any(|candidate| native_name(name, std::ffi::OsStr::new(candidate)))
+}
+
+fn hub_subcommand<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    while let Some(word) = words.next() {
+        match word {
+            "--project" | "--config" | "--agent-config" | "--workspace" | "-w" => {
+                words.next();
+            }
+            word if word.starts_with('-') => {}
+            word => return Some(word),
+        }
+    }
+    None
+}
+
+fn allowing_hub_start<'a>(words: impl Iterator<Item = &'a str>) -> bool {
+    let mut words = words.take_while(|word| *word != "--");
+    if hub_subcommand(&mut words) != Some("agent") || hub_subcommand(&mut words) != Some("start") {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            "--shield-mode" => {
+                if matches!(words.next(), Some("allow-asks" | "allow-all")) {
+                    return true;
+                }
+            }
+            "--shield-mode=allow-asks" | "--shield-mode=allow-all" => return true,
+            "--model" | "--prompt" | "--prompt-file" | "--host" | "--request-id" | "--project"
+            | "--config" | "--agent-config" | "--workspace" | "-w" => {
+                words.next();
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn recovery_category(arguments: &Value) -> &'static str {

@@ -239,12 +239,12 @@ fn first_run_initialization_confirms_then_uses_normal_tools_on_the_same_connecti
     transport.send(&json!({"jsonrpc":"2.0","id":question["id"],"result":{"action":"accept","content":{"confirm":true}}}));
     let reply = transport.receive();
     assert!(data(&reply)["error"].is_null(), "{reply}");
-    assert_eq!(data(&reply)["data"]["enabled"], true, "{reply}");
+    assert_eq!(data(&reply)["data"]["enforcement"], "enabled", "{reply}");
     assert!(root.path().join(".hub/mcp/shield.yml").is_file());
     let status = transport.call(json!(4), "status", &json!({}));
     assert!(data(&status)["error"].is_null(), "{status}");
     assert_eq!(
-        data(&status)["data"]["enforcement"],
+        data(&status)["data"]["integration_state"],
         "defined-for-hub",
         "{status}"
     );
@@ -334,7 +334,7 @@ fn first_run_modern_confirmations_bind_exact_arguments_and_are_single_use() {
             assert!(data(&reply)["error"].is_null(), "{reply}");
             assert!(root.path().join(".shield/config.yml").is_file());
             let status = transport.call(json!(4), "status", &json!({}));
-            assert_eq!(data(&status)["data"]["enabled"], true, "{status}");
+            assert_eq!(data(&status)["data"]["enforcement"], "enabled", "{status}");
         } else {
             assert_eq!(
                 data(&reply)["error"]["code"],
@@ -439,7 +439,7 @@ fn first_run_interrupted_publication_keeps_normal_inspection_available() {
     );
     let status = transport.call(json!(3), "status", &json!({}));
     assert!(data(&status)["error"].is_null(), "{status}");
-    assert_eq!(data(&status)["data"]["enabled"], true, "{status}");
+    assert_eq!(data(&status)["data"]["enforcement"], "enabled", "{status}");
     let (_, result) = transport.close();
     result.unwrap();
 }

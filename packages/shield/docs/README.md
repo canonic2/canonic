@@ -25,6 +25,8 @@ that produced a decision.
   review changes, manage access paths, and inspect requests.
 - [Approve a batch for one conversation](session-grants.md) explains how to
   reuse a bounded temporary approval.
+- [Choose how one session handles Asks](session-modes.md) covers session modes,
+  switching them and starting an agent in one.
 - [Registry sources and packs](local-registry.md) covers finding, inspecting,
   installing, and updating permission packs. See
   [GitHub GraphQL reads](local-registry.md#github-graphql-reads) for pack requirements.

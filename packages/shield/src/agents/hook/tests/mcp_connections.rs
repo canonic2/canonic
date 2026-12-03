@@ -14,7 +14,7 @@ fn snapshot_fixture() -> (assert_fs::TempDir, review::Context) {
     review::operator::integrations::configure_fixture(
         Path::new(&context.project_root),
         crate::cli::public::IntegrationChoice::all(),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
     (root, context)
 }
@@ -37,7 +37,7 @@ fn codex_mcp_permission_requests_follow_bound_policy_and_leave_external_servers_
     review::operator::integrations::configure_fixture(
         project,
         crate::cli::public::IntegrationChoice::all(),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
     for (alias, name, expected) in [
         ("acme", "docs_search", Some("allow")),
@@ -324,7 +324,7 @@ fn mcp_sql_arguments_are_redacted_from_preview_and_retained_evaluation() {
     review::operator::integrations::configure_fixture(
         project,
         crate::cli::public::IntegrationChoice::all(),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
     let marker = "fixture-private-sql-argument";
     let args = json!({"query":["acme",marker]});
@@ -371,7 +371,7 @@ fn mcp_connections_native_calls_use_stable_identity_full_arguments_and_drift_che
     review::operator::integrations::configure_fixture(
         root.path(),
         crate::cli::public::IntegrationChoice::all(),
-        review::integrations::AskFallback::Block,
+        review::integrations::DefaultMode::DenyAsks,
     );
     let project = Path::new(&context.project_root);
     let arguments =

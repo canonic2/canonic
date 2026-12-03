@@ -18,7 +18,7 @@ pub(super) fn instructions_for(context: &crate::review::Context) -> String {
 
 fn instructions_with(adapter: &dyn crate::agents::review::ReviewAdapter) -> String {
     format!(
-        "Shield manages project permissions. Use setup to connect agents, status for a summary, and doctor for repair. For a block or Ask, follow the returned action, such as request_approve for one call, session_grant_show for session grants, or suggestion_list for recurring requests. Only the supported approval flow grants permission; previews and chat cannot approve. Do not bypass refusals or retry a decline. {} {}",
+        "Shield manages project permissions. Use setup to connect agents, status for a summary, and doctor for repair. For a block or Ask, follow the returned action, such as request_approve for one call, session_grant_show for session grants, session_mode_show for this session's Ask handling, or suggestion_list for recurring requests. Only the supported approval flow grants permission; previews and chat cannot approve. Do not bypass refusals or retry a decline. {} {}",
         crate::proposal_draft::RECURRING_COMMAND_GUIDANCE,
         adapter.guidance().instructions
     )
@@ -109,8 +109,8 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
             let outcome = match (name, data["changed"] == false) {
                 ("enable", true) => "Shield is already enabled for this project.",
                 ("enable", false) => "Shield enabled for this project.",
-                (_, true) => "Shield is already paused for this project.",
-                (_, false) => "Shield paused for this project.",
+                (_, true) => "Shield is already disabled for this project.",
+                (_, false) => "Shield disabled for this project.",
             };
             with_guidance(outcome, data)
         }
@@ -137,6 +137,8 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
         "policy_draft_remove" => "Deferred policy decision removed.".into(),
         "policy_reject" => "Policy proposal rejected.".into(),
         "session_grant_list"|"session_grant_show"|"session_grant_propose"|"session_grant_reconsider"|"session_grant_approve"|"session_grant_revoke"=>data["next_action"].as_str().unwrap_or("Session grant inspection only; no command was executed.").into(),
+        "session_mode_show" => format!("This session's Shield mode is {}. {}", data["mode"].as_str().unwrap_or("default"), data["effect"].as_str().unwrap_or_default()),
+        "session_mode_set" => format!("This session's Shield mode is now {}. {}", data["mode"].as_str().unwrap_or("default"), data["effect"].as_str().unwrap_or_default()),
         "pack_info" => format!("{} Inspection only; nothing is installed. {}", pack_lead(data), data["setup"]["message"].as_str().unwrap_or_default()).trim_end().to_owned(),
         "policy_evaluate" => {
             let prefix = format!("Policy preview: {}.", data["decision"].as_str().unwrap_or("unknown"));
@@ -338,7 +340,7 @@ fn pack_examples(examples: &Value) -> String {
             let _ = write!(text, " {label} examples: {}.", descriptions.join("; "));
         }
     }
-    text.push_str(" Declared outcomes are not unconditional: conditions and other policy apply. Ask follows host approval or configured fallback. Inspect the intended profile.");
+    text.push_str(" Declared outcomes are not unconditional: conditions and other policy apply. Ask follows host approval or the agent's default mode. Inspect the intended profile.");
     text
 }
 
@@ -449,7 +451,7 @@ mod tests {
 
     #[test]
     fn administrative_results_lead_with_the_outcome_and_its_action() {
-        let enabled = json!({"data":{"changed":true,"enabled":true},"error":null});
+        let enabled = json!({"data":{"changed":true,"enforcement":"enabled"},"error":null});
         assert_eq!(
             summary("enable", None, &enabled),
             "Shield enabled for this project."
@@ -459,7 +461,7 @@ mod tests {
     #[test]
     fn setup_message_matches_the_hub_action_for_publication_or_hook_repair() {
         let root = std::path::Path::new("/srv/acme");
-        let mut status = json!({"enforcement":"defined-for-hub","enabled":true,
+        let mut status = json!({"integration_state":"defined-for-hub","enforcement":"enabled",
             "coverage":{"host_integration":{"agent":"hub","status":"installed"}}});
         let receipt = crate::review::setup::receipt(root, status.clone(), "configured");
         let text = summary("setup", None, &json!({"data":receipt}));
@@ -471,7 +473,7 @@ mod tests {
         assert!(text.contains("without agent or server filters"), "{text}");
         assert_eq!(receipt["next"]["arguments"], json!({"project":root}));
 
-        status["enforcement"] = json!("degraded");
+        status["integration_state"] = json!("degraded");
         status["coverage"]["installed_integrations"] =
             json!([{"agent":"codex","managed_by":"hub","status":"degraded"}]);
         let receipt = crate::review::setup::receipt(root, status, "unchanged");
@@ -502,7 +504,7 @@ mod tests {
             "Tests execute project code",
             "Deny examples: Configuration writes",
             "not unconditional",
-            "configured fallback",
+            "default mode",
             "intended profile",
             "conditional; unmet requirements: Deny",
         ] {

@@ -136,7 +136,7 @@ pub(super) fn restore_packs(
 pub(super) fn source_status(root: &Path, doctor: bool) -> Value {
     let settings = super::settings::current(root, &super::settings::Legacy::default());
     let mut value = json!({"project_root":root,"configuration":configuration_selection(root),
-        "project_id":null,"runtime_state":"absent","enabled":settings.enabled(),"enforcement":"unchecked",
+        "project_id":null,"runtime_state":"absent","enforcement":settings.enforcement,"integration_state":"unchecked",
         "coverage":{"live_host_verification":"unchecked","tool_interception":"unchecked"},
         "history":{"available":false},"installed_packs":null,
         "policy_files":policy_files(root, &Value::Null),"checks":[]});
@@ -155,7 +155,6 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
     if !state.policy_revision.is_empty() {
         value["policy_revision"] = json!(state.policy_revision);
     }
-    value["enabled"] = json!(state.settings.enabled());
     value["installed_packs"] = crate::review::packs::summaries(&metadata(state));
     super::page::preview(
         &mut value["installed_packs"],
@@ -183,14 +182,29 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
     value["history"] = history_metadata(context, state);
     value["pending_approvals"] = json!(super::approvals::pending_count(state));
     value["session_grants"] = super::session_grants::summary(state);
+    value["session_mode"] = super::session_modes::summary(context, state.settings.enabled());
+    let settings = &state.settings;
+    let notices: Vec<_> = settings
+        .retired_fallbacks
+        .iter()
+        .map(|agent| format!(
+            "ask_fallback.{agent} is ignored: session modes replace it. Remove the key from .shield/config.yml or config.local.yml; use `shield session mode set deny-asks --session-ref <ref>` or Hub's --shield-mode deny-asks to refuse Asks for one session."
+        ))
+        .chain(settings.renamed_fallbacks.iter().map(|agent| format!(
+            "ask_fallback.{agent} is read as default_mode.{agent}: {}. Shield replaces the key when it next writes this agent's default mode; rename it in .shield/config.yml to keep the files current.",
+            settings.default_mode(agent).as_str()
+        )))
+        .collect();
+    if !notices.is_empty() {
+        value["settings_notices"] = json!(notices);
+    }
     value["coverage"] = integrations::status(context, state);
     value["coverage"]["verification"] = json!({"state":"unchecked","basis":"record-only-inspection","history_available":value["history"]["available"],"agents":[],"inspect":"shield history list"});
     value["coverage"]["live_host_verification"] = json!("unchecked");
-    value["enforcement"] = json!(if state.settings.enabled() {
-        integrations::enforcement(&value["coverage"])
-    } else {
-        "disabled"
-    });
+    // `enforcement` is the policy files' setting and nothing else; how far
+    // agent integrations are set up is the separate `integration_state`.
+    value["enforcement"] = json!(state.settings.enforcement);
+    value["integration_state"] = json!(integrations::integration_state(&value["coverage"]));
     value["path_access"] = json!(super::settings::path_access(&state.settings));
     // Exact projection hashing belongs to explicit review/mutation. Even a
     // recorded digest does not make scanning all pack source a metadata probe.

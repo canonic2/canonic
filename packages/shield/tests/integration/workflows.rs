@@ -264,7 +264,7 @@ fn unsupported_run_is_rejected_without_changing_project() {
         .assert()
         .code(2)
         .stdout("")
-        .stderr(predicate::str::contains("blocked execution"));
+        .stderr(predicate::str::contains("refused execution"));
     marker.assert("preserve me");
     project
         .child("must-not-exist")
