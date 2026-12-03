@@ -126,10 +126,11 @@ hub agent start codex --prompt-file ./review-prompt.md --json
 With no `--host` on macOS, these commands return `outcome: "terminal_started"`,
 an `execution` ID, and an `attach_command` you can run from another terminal.
 They work with redirected input and output, and the terminal stays running
-after the start command exits. Hub applies the same reviewed workspace startup
-checks as MCP `agent_start`, including the dedicated Claude Code profile and
-Codex hook review for managed checkouts. If Hub cannot complete a required
-startup check, it returns the refusal and any available next step.
+after the start command exits. Hub uses your Claude Code profile and applies
+the same workspace startup checks as MCP `agent_start`. In a reviewed managed
+workspace, a Claude launch with a prompt runs one non-interactive turn. The
+CLI's attach command can read its completed output for up to 30 seconds after
+the turn ends. Start without a prompt for an interactive Claude session.
 
 `terminal_started` confirms Hub opened the terminal. First prompt processing
 is still unconfirmed. Run the attach command to handle native login, trust or
@@ -240,7 +241,7 @@ a message.
 
 ### Message a Claude Code terminal
 
-On macOS, the MCP session that started a Claude Code terminal can send it a
+On macOS, the MCP session that started an interactive Claude Code terminal can send it a
 follow-up prompt with `agent_message`, passing the terminal's `execution` ID as
 `agent`:
 

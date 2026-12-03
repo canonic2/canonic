@@ -149,7 +149,7 @@ mod simple;
 
 #[cfg(target_os = "macos")]
 #[test]
-fn unattended_setup_publishes_without_granting_claude_workspace_trust() {
+fn workspace_setup_does_not_offer_claude_profile_writes() {
     let project = fixture();
     let user_state = tempfile::tempdir_in("/private/tmp").unwrap();
     let reply = json(
@@ -174,11 +174,12 @@ fn unattended_setup_publishes_without_granting_claude_workspace_trust() {
             .success()
             .get_output(),
     );
-    assert_eq!(
-        preview["data"]["approve_claude_workspace_trust"], true,
+    assert!(
+        preview["data"]
+            .get("approve_claude_workspace_trust")
+            .is_none(),
         "{preview}"
     );
-    assert_eq!(preview["data"]["requires_confirmation"], true, "{preview}");
 }
 
 #[test]

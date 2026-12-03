@@ -5032,7 +5032,7 @@ fn setup_root(project: &Project, approve: bool) {
     )
     .unwrap();
     if approve {
-        plan.approve_workspaces(true).unwrap();
+        plan.approve_workspaces().unwrap();
     }
     plan.apply(&project.environment()).unwrap();
 }

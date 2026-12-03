@@ -235,10 +235,10 @@ fn paused_grant(project: &Root, approved: &state::Receipts) -> bool {
 /// Freeze the precise Claude MCP entries from the current reviewed publication.
 /// Native MCP approval lists contain names, so they do not authorize this data.
 #[cfg(target_os = "macos")]
-pub(crate) fn claude_launch_servers(
+pub(crate) fn claude_launch_configuration(
     project: &Path,
     checkout: &Path,
-) -> Result<serde_json::Map<String, serde_json::Value>> {
+) -> Result<ClaudeLaunchConfiguration> {
     use super::claude_approvals::{is_project_connection_approval, native_file};
 
     let review = || {
@@ -254,12 +254,8 @@ pub(crate) fn claude_launch_servers(
         .ok_or_else(review)?;
     let (_, approved) = state::receipts(&project)?;
     let (_, published) = state::receipts(&checkout)?;
-    if !approved.approves_claude_workspace_trust()? {
-        return Err(super::Error::OwnershipConflict(
-            "Review Claude folder trust with hub setup at the project root".into(),
-        ));
-    }
-    if unresolved(&project).is_err()
+    if !approved.approves_workspaces()?
+        || unresolved(&project).is_err()
         || unresolved(&checkout).is_err()
         || paused_grant(&project, &approved)
         || paused_grant(&checkout, &published)
@@ -270,6 +266,7 @@ pub(crate) fn claude_launch_servers(
     }
     let file = native_file();
     let mut servers = serde_json::Map::new();
+    let mut settings = "{}".to_owned();
     let mut texts = BTreeMap::new();
     for receipt in published.entries.values().filter(|receipt| {
         receipt.surfaces.iter().any(|surface| surface == "claude")
@@ -277,6 +274,17 @@ pub(crate) fn claude_launch_servers(
     }) {
         if super::drift(&checkout, receipt, &mut texts) != "in_sync" {
             return Err(review());
+        }
+        if receipt.destination == super::projection::CLAUDE_PROJECT_SETTINGS
+            && receipt.list
+            && matches!(
+                receipt.key.first().map(String::as_str),
+                Some("hooks" | "permissions")
+            )
+        {
+            settings = super::list_edit(&settings, &receipt.key, &receipt.alias, true)
+                .map_err(|error| super::codec(&error, &receipt.destination))?
+                .1;
         }
         if receipt.destination != file.path || receipt.key != [file.key] || receipt.list {
             continue;
@@ -297,7 +305,14 @@ pub(crate) fn claude_launch_servers(
             "A reviewed Claude MCP server requires native project header-helper isolation; open this workspace in an attended Claude session".into(),
         ));
     }
-    Ok(servers)
+    let settings = serde_json::from_str(&settings).map_err(|_| review())?;
+    Ok(ClaudeLaunchConfiguration { servers, settings })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct ClaudeLaunchConfiguration {
+    pub(crate) servers: serde_json::Map<String, serde_json::Value>,
+    pub(crate) settings: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Native Codex hook identities, keyed by the published receipt ID.

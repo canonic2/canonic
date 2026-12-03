@@ -105,23 +105,11 @@ pub(crate) struct Receipts {
     /// checkouts; see [`Receipts::workspace_digest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) workspace_approval: Option<String>,
-    /// The reviewed workspace publication also permits native Claude folder
-    /// trust in the user's Claude Code profile. Older approvals cover
-    /// publication alone.
+    /// Legacy folder-trust approval retained when reading older receipts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) claude_workspace_trust: Option<String>,
     /// Keyed by the physical entry ID.
     pub(crate) entries: BTreeMap<String, Receipt>,
-}
-
-/// Marks a Claude trust approval given for the user's own Claude Code profile.
-/// Approvals recorded as the bare digest were given when trust went to Hub's
-/// private profile; they do not cover the user's profile, so setup asks again.
-const USER_PROFILE_TRUST: &str = "user-profile:";
-
-/// The recorded Claude trust approval for the approved workspace digest.
-pub(super) fn user_profile_trust(digest: &str) -> String {
-    format!("{USER_PROFILE_TRUST}{digest}")
 }
 
 impl Receipt {
@@ -162,16 +150,6 @@ impl Receipts {
 
     pub(super) fn approves_workspaces(&self) -> Result<bool> {
         Ok(self.approved_workspace_digest()?.is_some())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn approves_claude_workspace_trust(&self) -> Result<bool> {
-        Ok(self
-            .claude_workspace_trust
-            .as_deref()
-            .and_then(|trust| trust.strip_prefix(USER_PROFILE_TRUST))
-            .is_some_and(|trust| self.workspace_approval.as_deref() == Some(trust))
-            && self.approves_workspaces()?)
     }
 
     /// Returns the digest of the reviewed content if the stored approval is valid.
@@ -691,29 +669,6 @@ mod tests {
             .workspace_approval
             .clone_from(&rewritten.workspace_approval);
         assert!(!changed.approves_workspaces().unwrap());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn claude_profile_requires_setup_to_review_native_trust() {
-        let mut approved = receipts("a", "acme");
-        approved.agents.push("claude".into());
-        approved.workspace_approval = Some(approved.workspace_digest().unwrap());
-        assert!(approved.approves_workspaces().unwrap());
-        assert!(!approved.approves_claude_workspace_trust().unwrap());
-
-        // An approval given when trust went to Hub's private profile does not
-        // cover the user's own profile.
-        approved.claude_workspace_trust = approved.workspace_approval.clone();
-        assert!(!approved.approves_claude_workspace_trust().unwrap());
-
-        approved.claude_workspace_trust = approved
-            .workspace_approval
-            .as_deref()
-            .map(super::user_profile_trust);
-        assert!(approved.approves_claude_workspace_trust().unwrap());
-        approved.entries.get_mut("entry").unwrap().value = serde_json::json!({"command":"other"});
-        assert!(!approved.approves_claude_workspace_trust().unwrap());
     }
 
     /// A receipt written before `tool_review` was retired keeps the approval

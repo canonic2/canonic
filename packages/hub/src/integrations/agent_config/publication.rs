@@ -1440,32 +1440,17 @@ fn prepare(
 }
 
 impl Plan {
-    /// Include future managed checkouts in project setup. Only a review that
-    /// asks a person can grant Claude folder trust, which enables native
-    /// project settings and hooks in those checkouts.
-    pub(super) fn approve_workspaces(&mut self, offer_claude_folder_trust: bool) -> Result<()> {
+    /// Include future managed checkouts in project setup.
+    pub(super) fn approve_workspaces(&mut self) -> Result<()> {
         let digest = self.receipts_after.workspace_digest()?;
-        let claude_trust = state::user_profile_trust(&digest);
-        let review_claude_trust = offer_claude_folder_trust
-            && cfg!(target_os = "macos")
-            && self
-                .receipts_after
-                .agents
-                .iter()
-                .any(|agent| agent == "claude")
-            && self.receipts_after.claude_workspace_trust.as_ref() != Some(&claude_trust);
-        if self.workspace_approved_before && !self.receipts_changed && !review_claude_trust {
+        if self.workspace_approved_before && !self.receipts_changed {
             return Ok(());
         }
-        if !self.workspace_approved_before || review_claude_trust {
+        if !self.workspace_approved_before {
             self.confirmation.required = true;
         }
         if self.confirmation.required {
             self.set("approve_managed_workspaces", json!(true));
-        }
-        if review_claude_trust {
-            self.set("approve_claude_workspace_trust", json!(true));
-            self.receipts_after.claude_workspace_trust = Some(claude_trust);
         }
         self.receipts_after.workspace_approval = Some(digest);
         self.receipts_changed = true;
