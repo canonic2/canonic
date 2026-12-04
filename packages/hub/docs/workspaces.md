@@ -415,6 +415,12 @@ read-only assessment, use `--dry-run` before choosing what to keep.
 `--discard-changes` and `--forget` conflict with `--keep checkout`, and
 `--forget` also with `--keep data` and `--no-wait`.
 
+Deleting data follows the same entry checks as a
+[data reset](#command-history-and-data-reset): an entry recreated after confirmation is
+kept, and if Hub cannot read a birth time for the workspace's data, the review
+refuses with `identity_unverifiable` before anything is removed. Remove the
+workspace with `--keep data` instead.
+
 `workspace remove -w` accepts an unambiguous name, `project#workspace` address
 or ID; without `-w` it removes the workspace containing the current directory.
 A current workspace takes precedence over a removed one with the same name.
@@ -725,7 +731,15 @@ For volumes managed by the Supabase CLI, use the
 [workspace Supabase reseed workflow](processes.md#reseed-a-workspaces-supabase-database).
 
 Reset never touches the checkout, branches, other workspaces, borrowed caches or
-images. An entry replaced after confirmation is kept and reported. Results are
+images. An entry replaced after confirmation, including one deleted and written
+again at the same path, is kept and reported as `path_replaced`. Hub tells such
+an entry apart by its birth time, which is as fine as the file system's clock:
+an entry deleted and recreated within the same clock tick can still pass as
+the original. If Hub cannot read a birth time for workspace state (for example
+on an older tmpfs, ext4 with 128-byte inodes, or some network file systems),
+the review refuses with `identity_unverifiable` and nothing is deleted. Keep
+workspace state on a file system that reports birth times, such as ext4, XFS
+v5 or Btrfs on Linux, or APFS on macOS. Results are
 counted per target (`deleted`, `absent`, `failed`); a partial reset ends as
 `failed` with `reset_partial` and the rest can be retried with a fresh
 inventory. Unobservable engines, changed volume identities, non-UTF-8 entry names

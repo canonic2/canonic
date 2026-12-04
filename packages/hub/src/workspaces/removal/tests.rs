@@ -532,6 +532,138 @@ fn replaced_entries_and_cancellation_keep_partial_results_retryable() {
     assert!(!value.exists());
 }
 
+/// Inventory identities persist from confirmation to effect, so they need
+/// evidence that outlives a reused inode number.
+mod identity {
+    use super::super::{inventoried_identity, remove_entry};
+    use super::*;
+
+    fn born(nanoseconds: u64) -> Identity {
+        Identity {
+            device: 1,
+            inode: 2,
+            volume: None,
+            birth: std::num::NonZeroU64::new(nanoseconds),
+        }
+    }
+
+    #[test]
+    fn matches_compares_birth_times_only_when_both_sides_have_one() {
+        let original = born(100);
+        assert!(original.matches(&born(100)));
+        // A recreated entry at the reused inode differs only in its birth time.
+        assert!(!original.matches(&born(101)));
+        // Runtime guards keep their device-and-inode comparison without one.
+        let unborn = Identity {
+            birth: None,
+            ..born(100)
+        };
+        assert!(original.matches(&unborn) && unborn.matches(&original));
+        assert!(!original.matches(&Identity {
+            inode: 3,
+            ..born(100)
+        }));
+        assert!(original.matches(&Identity::default()));
+    }
+
+    #[test]
+    fn verifiable_needs_a_set_identity_and_a_birth_time_on_every_host() {
+        assert!(born(100).verifiable());
+        // An unset identity constrains nothing at runtime but never confirms a deletion.
+        assert!(!Identity::default().verifiable());
+        // A volume UUID names the volume, not the entry: macOS volumes other
+        // than APFS, such as NFS or exFAT, can hand a freed inode number on.
+        for volume in [None, Some([7; 16])] {
+            let unborn = Identity {
+                volume,
+                birth: None,
+                ..born(100)
+            };
+            assert!(!unborn.verifiable());
+        }
+    }
+
+    #[test]
+    fn inventories_written_without_birth_times_still_decode() {
+        let older: Identity = serde_json::from_str(r#"{"device":1,"inode":2}"#).unwrap();
+        assert_eq!(older.birth, None);
+        assert_eq!(
+            serde_json::to_string(&older).unwrap(),
+            r#"{"device":1,"inode":2}"#
+        );
+        let current = serde_json::to_string(&born(100)).unwrap();
+        assert_eq!(current, r#"{"device":1,"inode":2,"birth":100}"#);
+        assert_eq!(
+            serde_json::from_str::<Identity>(&current).unwrap(),
+            born(100)
+        );
+        // A zero birth time, which some file systems report, is unavailable.
+        assert_eq!(Identity::birth_of(std::time::UNIX_EPOCH), None);
+        assert!(serde_json::from_str::<Identity>(r#"{"device":1,"inode":2,"birth":0}"#).is_err());
+        let moment = std::time::UNIX_EPOCH + Duration::new(1_700_000_000, 5);
+        assert_eq!(
+            Identity::birth_of(moment).map(std::num::NonZeroU64::get),
+            Some(1_700_000_000_000_000_005)
+        );
+    }
+
+    #[test]
+    fn an_entry_recreated_at_its_inventoried_identity_is_kept() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("value");
+        fs::write(&path, "confirmed").unwrap();
+        let recorded = match inventoried_identity(&path) {
+            Ok((recorded, false)) => recorded,
+            Ok((_, true)) => panic!("a file inventoried as a directory"),
+            Err(error) => {
+                // A file system without birth times refuses before confirmation.
+                // APFS reports them, so macOS test folders always have one.
+                #[cfg(target_os = "macos")]
+                panic!("APFS reports birth times: {error:?}");
+                #[cfg(not(target_os = "macos"))]
+                {
+                    assert_eq!(error.code, "identity_unverifiable");
+                    return;
+                }
+            }
+        };
+        let birth = recorded
+            .birth
+            .expect("inventoried entries carry a birth time");
+        // The same inode with another birth time is a recreated entry.
+        let recreated = Identity {
+            birth: birth.checked_add(1),
+            ..recorded.clone()
+        };
+        let error = remove_entry(directory.path(), "value", &recreated, false).unwrap_err();
+        assert_eq!(error.code, "path_replaced");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "confirmed");
+        // An inventory recorded without a birth time cannot confirm, even with
+        // the volume UUID macOS records.
+        let older = Identity {
+            birth: None,
+            ..recorded.clone()
+        };
+        let error = remove_entry(directory.path(), "value", &older, false).unwrap_err();
+        assert_eq!(error.code, "identity_unverifiable");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "confirmed");
+        // Remove-then-write gives the path a new entry, even at a reused inode.
+        // Linux stamps birth times from a clock that advances once per tick;
+        // recreation within the same tick is the documented residual limit.
+        let recorded = inventoried_identity(&path).unwrap().0;
+        std::thread::sleep(Duration::from_millis(50));
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "replacement").unwrap();
+        let error = remove_entry(directory.path(), "value", &recorded, false).unwrap_err();
+        assert_eq!(error.code, "path_replaced");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+        // The confirmed entry itself is deleted.
+        let current = inventoried_identity(&path).unwrap().0;
+        assert!(remove_entry(directory.path(), "value", &current, false).unwrap());
+        assert!(!path.exists());
+    }
+}
+
 mod git {
     use super::*;
     use crate::checkout::git::tests::{Fixture as Repository, git};

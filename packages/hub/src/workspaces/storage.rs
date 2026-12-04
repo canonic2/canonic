@@ -53,6 +53,7 @@ pub(crate) fn identity(path: &Path) -> Result<Identity> {
         volume: persistent_volume(path)?,
         #[cfg(not(target_os = "macos"))]
         volume: None,
+        birth: None,
     });
     #[cfg(not(unix))]
     Err(Error::new(
@@ -62,6 +63,9 @@ pub(crate) fn identity(path: &Path) -> Result<Identity> {
 }
 
 /// Native identity of any entry, including files and symlinks, without following it.
+/// The birth time comes from the same observation as the inode: on Linux with
+/// glibc, `symlink_metadata` is one `statx` call that requests `STATX_BTIME`,
+/// and the time is present only when the file system reports it.
 pub(crate) fn entry_identity(path: &Path) -> Result<(Identity, bool)> {
     let metadata = fs::symlink_metadata(path)?;
     #[cfg(unix)]
@@ -73,6 +77,7 @@ pub(crate) fn entry_identity(path: &Path) -> Result<(Identity, bool)> {
             volume: persistent_volume(path)?,
             #[cfg(not(target_os = "macos"))]
             volume: None,
+            birth: metadata.created().ok().and_then(Identity::birth_of),
         },
         metadata.is_dir(),
     ));
@@ -1556,6 +1561,7 @@ fn transient_identity(path: &Path) -> Result<Identity> {
             device: metadata.dev(),
             inode: metadata.ino(),
             volume: None,
+            birth: None,
         })
     }
     #[cfg(not(unix))]
