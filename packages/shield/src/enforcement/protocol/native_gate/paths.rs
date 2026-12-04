@@ -379,6 +379,7 @@ fn output_protection(
         cwd_known,
         guard,
         &mut Restorations::default(),
+        false,
     )
 }
 
@@ -389,6 +390,7 @@ fn output_recorded(
     cwd_known: bool,
     guard: Guard<'_>,
     restorations: &mut Restorations,
+    piped: bool,
 ) -> Finding {
     let Some(executable) = request["executable"].as_str() else {
         return (Protection::None, None);
@@ -414,15 +416,21 @@ fn output_recorded(
         {
             gate::force_staging(&arguments, root, cwd, cwd_known, guard)
         }
-        "grep" | "egrep" | "fgrep" | "rg" => search_protection(leaf, &arguments, cwd, guard),
+        "grep" | "egrep" | "fgrep" | "rg" => search_protection(leaf, &arguments, cwd, guard, piped),
         _ => (Protection::None, None),
     }
 }
 
 /// Protect explicit auxiliary reads, including attached pattern-file values.
-fn search_protection(leaf: &str, arguments: &[&str], cwd: &Path, guard: Guard<'_>) -> Finding {
+fn search_protection(
+    leaf: &str,
+    arguments: &[&str],
+    cwd: &Path,
+    guard: Guard<'_>,
+    piped: bool,
+) -> Finding {
     let arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
-    let (reads, search) = crate::location::search_paths(leaf, &arguments, cwd);
+    let (reads, search) = crate::location::search_paths(leaf, &arguments, cwd, piped);
     let auxiliary = reads
         .iter()
         .map(|path| inspect_path(path, cwd, guard, Access::Read));
@@ -832,8 +840,15 @@ fn inspect_recorded(
             }
             let access = inspected_access(value, access, cwd_known.then_some((root, cwd)));
             let named = named_files(&value["request"], cwd, guard);
-            let output =
-                output_recorded(&value["request"], root, cwd, cwd_known, guard, restorations);
+            let output = output_recorded(
+                &value["request"],
+                root,
+                cwd,
+                cwd_known,
+                guard,
+                restorations,
+                value["stdin"] == "pipe",
+            );
             let assignments = checked_environment_paths(value, cwd, guard);
             // The launched executable is checked as a write even when the
             // operation only prints, restores or lists names.
