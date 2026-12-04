@@ -22,7 +22,7 @@ mod node;
 mod supabase;
 mod targets;
 pub(crate) use targets::{container_grep_read, container_read};
-pub(crate) use targets::{find_launch_action, search_paths};
+pub(crate) use targets::{find_launch_action, rg_lists_names, search_paths};
 mod text;
 pub(crate) mod touch;
 #[cfg(windows)]

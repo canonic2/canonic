@@ -1214,10 +1214,12 @@ fn native_read_waits_for_project_writer_and_reaches_its_policy_decision() {
         writer.unlock().unwrap();
         let reply = result.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_permitted(&reply, "codex");
-        assert_eq!(
-            denial_decision(&call(root, "codex", "cat .shield/state/state.json")),
-            "deny"
-        );
+        let state_read = "cat .shield/state/state.json";
+        assert_permitted(&call(root, "codex", state_read), "codex");
+        deny_fixture_reads(root, &[".shield/state"]);
+        let reply = call(root, "codex", state_read);
+        assert_eq!(denial_decision(&reply), "deny", "{reply}");
+        assert!(reason(&reply).contains("read exclusions"), "{reply}");
     });
 }
 
@@ -1283,6 +1285,7 @@ fn heredoc_scaffolding_checks_destinations_without_an_extra_approval() {
 #[test]
 fn output_text_is_not_a_protected_path_but_its_io_still_is() {
     let (root, _) = fixture();
+    deny_fixture_reads(root.path(), &[".shield/state", ".shield/review"]);
     for agent in ["codex", "claude"] {
         crate::review::operator::integrations::configure_fixture(
             root.path(),
@@ -1311,31 +1314,44 @@ fn output_text_is_not_a_protected_path_but_its_io_still_is() {
                 "{agent}: {source}: {value}"
             );
         }
-        for source in [
-            "printf '%s' .shield/ > .shield/config.yml",
-            "echo .shield/ > .mcp.json",
-            "printf '%s' .shield/ < .shield/state/state.json > .gitignore",
-            "printf '%s' \"$(cat .shield/state/state.json)\" > .gitignore",
-            "printf '%s' .shield/ < .shield/review/state.json > .gitignore",
-            "printf '%s' \"$(cat .shield/review/state.json)\" > .gitignore",
-            "echo .shield/ | tee .shield/config.yml",
-            "echo .shield/ > .gitignore; cat .shield/state/state.json",
-            "echo .shield/ > .gitignore; cat .shield/review/state.json",
-            ".shield/state/printf '%s' .shield/ > .gitignore",
-            ".shield/review/printf '%s' .shield/ > .gitignore",
+        for (sources, diagnostic) in [
+            (
+                &[
+                    "printf '%s' .shield/ > .shield/config.yml",
+                    "echo .shield/ > .mcp.json",
+                    "echo .shield/ | tee .shield/config.yml",
+                    ".shield/state/printf '%s' .shield/ > .gitignore",
+                    ".shield/review/printf '%s' .shield/ > .gitignore",
+                ][..],
+                "Shield: protected path.",
+            ),
+            (
+                &[
+                    "printf '%s' .shield/ < .shield/state/state.json > .gitignore",
+                    "printf '%s' \"$(cat .shield/state/state.json)\" > .gitignore",
+                    "printf '%s' .shield/ < .shield/review/state.json > .gitignore",
+                    "printf '%s' \"$(cat .shield/review/state.json)\" > .gitignore",
+                    "echo .shield/ > .gitignore; cat .shield/state/state.json",
+                    "echo .shield/ > .gitignore; cat .shield/review/state.json",
+                ][..],
+                "read exclusions",
+            ),
         ] {
-            let value = call(root.path(), agent, source);
-            assert_eq!(
-                value["hookSpecificOutput"]["permissionDecision"], "deny",
-                "{agent}: {source}: {value}"
-            );
-            if cfg!(windows) && agent == "codex" {
-                assert_unsupported_shell(&value);
-            } else {
-                assert!(
-                    reason(&value).starts_with("Shield: protected path."),
+            for source in sources {
+                let value = call(root.path(), agent, source);
+                assert_eq!(
+                    denial_decision(&value),
+                    "deny",
                     "{agent}: {source}: {value}"
                 );
+                if cfg!(windows) && agent == "codex" {
+                    assert_unsupported_shell(&value);
+                } else {
+                    assert!(
+                        reason(&value).contains(diagnostic),
+                        "{agent}: {source}: {value}"
+                    );
+                }
             }
         }
     }
@@ -1407,6 +1423,7 @@ fn ripgrep_missing_operands_allow_within_bounds_and_preserve_other_guards() {
     fs::create_dir_all(root.path().join(".codex/skills/fix-pr")).unwrap();
     fs::create_dir(root.path().join("workflows")).unwrap();
     fs::create_dir(root.path().join("secret")).unwrap();
+    deny_fixture_reads(root.path(), &[".shield/state", ".shield/review"]);
     fs::write(
         root.path().join(".codex/skills/fix-pr/SKILL.md"),
         "Acme workflow",
@@ -1592,6 +1609,9 @@ fn ripgrep_unresolved_links_are_not_reported_as_missing_operands() {
 
 #[test]
 fn ripgrep_codebase_searches_apply_read_exclusions_and_keep_writes_protected() {
+    let outside = assert_fs::TempDir::new().unwrap();
+    let outside_state = outside.path().join(".shield/state");
+    fs::create_dir_all(&outside_state).unwrap();
     for agent in ["codex", "claude"] {
         let root = argv_fixture("rg", "allow");
         fs::create_dir_all(root.path().join("src/nested/.shield/state")).unwrap();
@@ -1617,6 +1637,13 @@ fn ripgrep_codebase_searches_apply_read_exclusions_and_keep_writes_protected() {
         assert_eq!(
             denial_decision(&call(root.path(), agent, "rg Acme . > .shield/config.yml")),
             "deny"
+        );
+        let source = format!("rg --files '{}'", outside_state.display());
+        let reply = call(root.path(), agent, &source);
+        assert_eq!(denial_decision(&reply), "deny", "{reply}");
+        assert!(
+            reason(&reply).contains("protected runtime state"),
+            "{reply}"
         );
         for source in [
             "rg --files | rg app",
@@ -2278,12 +2305,14 @@ fn translate_for(root: &Path, agent: &str, event: Event, bytes: &[u8]) -> Value 
 #[test]
 fn permission_with_missing_execution_context_follows_policy() {
     let (root, _) = fixture();
+    deny_fixture_reads(root.path(), &[".shield/state"]);
     for (command, expected) in [
         ("acme read", if cfg!(windows) { "deny" } else { "allow" }),
         ("git status", "allow"),
         ("git push", ""),
         ("git reset --hard", "deny"),
-        ("cat .codex/hooks.json", "deny"),
+        ("cat .codex/hooks.json", "allow"),
+        ("cat .shield/state/state.json", "deny"),
     ] {
         let request = json!({"hook_event_name":"PermissionRequest","session_id":"Acme","cwd":root.path(),"tool_name":"Bash","tool_input":{"command":command}});
         let reply = translate_for(
@@ -2303,8 +2332,13 @@ fn permission_with_missing_execution_context_follows_policy() {
 }
 
 #[test]
-fn node_syntax_checks_read_source_and_keep_protected_paths_blocked() {
+fn node_syntax_checks_read_source_and_respect_project_exclusions() {
     let (root, _) = fixture();
+    let excluded_files = [
+        ".shield/state/state.json",
+        ".shield/review/state.json",
+        ".codex/hooks.json",
+    ];
     fs::write(
         root.path().join("acme.js"),
         "throw new Error('do not execute');",
@@ -2328,20 +2362,23 @@ fn node_syntax_checks_read_source_and_keep_protected_paths_blocked() {
         ] {
             assert_permitted(&call(root.path(), agent, source), agent);
         }
-        for source in [
-            "node --check .shield/state/state.json",
-            "node --check .shield/review/state.json",
-            "node --check .codex/hooks.json",
-        ] {
-            let reply = call(root.path(), agent, source);
-            assert_eq!(
-                reply["hookSpecificOutput"]["permissionDecision"],
-                if agent == "codex" || source.contains("state.json") {
-                    "deny"
-                } else {
-                    "ask"
-                },
-                "{reply}"
+        for path in excluded_files {
+            let source = format!("node --check {path}");
+            assert_permitted(&call(root.path(), agent, &source), agent);
+        }
+    }
+    deny_fixture_reads(
+        root.path(),
+        &[".shield/state", ".shield/review", ".codex/hooks.json"],
+    );
+    for agent in ["codex", "claude"] {
+        for path in excluded_files {
+            let source = format!("node --check {path}");
+            let reply = call(root.path(), agent, &source);
+            assert_eq!(denial_decision(&reply), "deny", "{source}: {reply}");
+            assert!(
+                reason(&reply).contains("read exclusions"),
+                "{source}: {reply}"
             );
         }
     }
@@ -2414,6 +2451,7 @@ fn permission_request_uses_current_policy_and_never_the_default_mode() {
 #[test]
 fn permission_request_blocks_invalid_unsupported_and_protected_requests() {
     let (root, _) = fixture();
+    deny_fixture_reads(root.path(), &[".codex/hooks.json"]);
     for (name, input) in [
         ("Bash", json!({"command":"git status","unexpected":true})),
         ("Bash", json!({"command":"git status","workdir":"relative"})),
@@ -3840,6 +3878,7 @@ fn claude_native_read_options_keep_the_path_decision() {
         fs::write(path, "fixture bytes").unwrap();
     }
     let protected = root.join(".shield/state/state.json");
+    deny_fixture_reads(root, &[".shield/state"]);
     for (input, expected) in [
         (json!({"file_path":text,"allow_large":true}), "allow"),
         (json!({"file_path":pdf,"pages":"1-2"}), "allow"),
@@ -5704,7 +5743,12 @@ fn protected_blocks_name_the_path_that_tripped_them() {
     let (_root, context) = fixture();
     let root = Path::new(&context.project_root);
     for state in [".shield/state", ".shield/review"] {
-        let value = call(root, "claude", &format!("cat acme.txt {state}/state.json"));
+        let value = call(
+            root,
+            "claude",
+            &format!("cat acme.txt > {state}/state.json"),
+        );
+        assert_eq!(denial_decision(&value), "deny", "{value}");
         assert!(
             reason(&value).contains(&format!("`{state}/state.json` is protected runtime state")),
             "{value}"

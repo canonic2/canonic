@@ -86,7 +86,8 @@ fn ripgrep_missing_operands_follow_policy_through_native_hooks() {
             ("rg --files future", true),
             ("rg clientId src/app.ts/child", true),
             ("rg --follow clientId missing", true),
-            ("rg clientId .shield/state/state.json", true),
+            ("rg clientId .shield/state/state.json", false),
+            ("rg clientId src > .shield/state/state.json", true),
             ("mkdir missing && rg --files missing", true),
             (
                 "ln -s /outside/secret created-link && rg Acme created-link",

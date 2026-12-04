@@ -793,6 +793,15 @@ fn rg_argv(arguments: &[String], cwd: &Path, stable: bool) -> Targets {
 /// A names-only listing has an empty scope.
 type ContentSearchScope<'a> = Option<Vec<(&'a str, bool)>>;
 
+/// Whether a ripgrep request lists names (`--files`) instead of searching
+/// content. In a modeled request, `--files` as an option value or operand does
+/// not count; an unmodeled request counts any `--files` word.
+pub(crate) fn rg_lists_names(arguments: &[&str]) -> bool {
+    let owned: Vec<String> = arguments.iter().map(|&word| word.to_owned()).collect();
+    let request = rg_parse(&owned);
+    request.files || !request.modeled && arguments.contains(&"--files")
+}
+
 /// Explicit auxiliary files and the content search scope.
 pub(crate) fn search_paths<'a>(
     leaf: &str,

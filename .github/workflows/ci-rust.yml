@@ -12,27 +12,40 @@ permissions:
 
 jobs:
   check:
-    name: Check ${{ inputs.package }}
+    name: ${{ inputs.package }} • ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Format
+            check: format
+          - name: Lint
+            check: lint
+          - name: Tests
+            check: test
+          - name: Doctests
+            check: doctest
+          - name: Packaging
+            check: packaging
     defaults:
       run:
         shell: bash
         working-directory: packages/${{ inputs.package }}
+    env:
+      PACKAGE: ${{ inputs.package }}
+      CHECK: ${{ matrix.check }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test automatic release selection
-        if: inputs.package == 'process-kit' || inputs.package == 'mcp-kit'
-        working-directory: .
-        run: python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        if: inputs.package != 'testrun'
+        if: inputs.package != 'testrun' && (matrix.check == 'test' || matrix.check == 'packaging')
         with:
           tool: cargo-nextest
       - name: Set up Android build prerequisites
-        if: inputs.package == 'testrun'
+        if: inputs.package == 'testrun' && matrix.check != 'format' && matrix.check != 'packaging'
         run: |
           sdk="${ANDROID_HOME:?The hosted runner must provide the Android SDK}"
           : "${JAVA_HOME_17_X64:?The hosted runner must provide JDK 17}"
@@ -43,49 +56,41 @@ jobs:
           fi
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-      - name: Check formatting
-        env:
-          PACKAGE: ${{ inputs.package }}
+      - name: Run ${{ matrix.name }}
         run: |
+          workspace=false
           if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
-            cargo fmt --all --check
-          else
-            cargo fmt --check
+            workspace=true
           fi
-      - name: Lint and type-check
-        env:
-          PACKAGE: ${{ inputs.package }}
-        run: |
-          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
-            cargo clippy --locked --workspace --all-targets
-          else
-            cargo clippy --locked --all-targets --all-features
-          fi
-      - name: Run tests
-        env:
-          PACKAGE: ${{ inputs.package }}
-        run: |
-          case "$PACKAGE" in
-            shield) cargo nextest run --locked ;;
-            testrun) cargo test --locked --all-targets -- --test-threads=4 ;;
-            *) cargo nextest run --locked --all-features ;;
+          case "$CHECK" in
+            format)
+              if $workspace; then cargo fmt --all --check; else cargo fmt --check; fi ;;
+            lint)
+              if $workspace; then
+                cargo clippy --locked --workspace --all-targets
+              else
+                cargo clippy --locked --all-targets --all-features
+              fi ;;
+            test)
+              case "$PACKAGE" in
+                shield) cargo nextest run --locked ;;
+                testrun) cargo test --locked --all-targets -- --test-threads=4 ;;
+                *) cargo nextest run --locked --all-features ;;
+              esac ;;
+            doctest)
+              if $workspace; then
+                cargo test --doc --locked
+              else
+                cargo test --doc --locked --all-features
+              fi ;;
+            packaging)
+              case "$PACKAGE" in
+                shield) cargo nextest run --locked --package xtask ;;
+                testrun) (cd tools && python3 -B -m unittest test_release_build) ;;
+                *)
+                  if [[ "$PACKAGE" == process-kit || "$PACKAGE" == mcp-kit ]]; then
+                    (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py)
+                  fi
+                  cargo package --list --locked ;;
+              esac ;;
           esac
-      - name: Test documentation examples
-        env:
-          PACKAGE: ${{ inputs.package }}
-        run: |
-          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
-            cargo test --doc --locked
-          else
-            cargo test --doc --locked --all-features
-          fi
-      - name: List Cargo archive files
-        if: inputs.package != 'shield' && inputs.package != 'testrun'
-        run: cargo package --list --locked
-      - name: Test Shield packaging
-        if: inputs.package == 'shield'
-        run: cargo nextest run --locked --package xtask
-      - name: Test Testrun packaging
-        if: inputs.package == 'testrun'
-        working-directory: packages/testrun/tools
-        run: python3 -B -m unittest test_release_build

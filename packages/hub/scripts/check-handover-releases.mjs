@@ -1,21 +1,12 @@
 // Build distinct release identities from maintained source in an owned cache,
 // then exercise actual installed-image replacement in a disposable fixture.
 import { chmod, cp, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const hub = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repository = path.resolve(hub, '../..');
-
-/** rustup's Cargo, which honours the package's rust-toolchain.toml even when
-    another Cargo comes first on PATH; otherwise the Cargo on PATH. */
-export function cargoExecutable() {
-  const local = path.join(os.homedir(), '.cargo/bin', process.platform === 'win32' ? 'cargo.exe' : 'cargo');
-  return existsSync(local) ? local : 'cargo';
-}
 
 /** Arguments for one named ignored integration fixture, run alone. */
 export function fixtureTest(filter) {
@@ -25,7 +16,7 @@ export function fixtureTest(filter) {
 async function cargo(directory, args, env = {}) {
   if (process.platform === 'win32' && !process.env.SystemRoot) throw new Error('Windows fixture requires SystemRoot');
   console.log(`cargo ${args.join(' ')} (in ${directory})`);
-  const child = spawn(cargoExecutable(), args, {
+  const child = spawn('cargo', args, {
     cwd: directory, stdio: 'inherit', detached: true, env: { ...process.env, ...env },
   });
   const timeout = setTimeout(() => {

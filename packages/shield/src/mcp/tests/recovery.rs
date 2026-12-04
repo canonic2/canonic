@@ -135,8 +135,7 @@ fn recovery_stale_hooks_reach_reviewed_reconciliation_and_native_retry() {
             let source = std::fs::read_to_string(&mcp_path).unwrap();
             let retained = adapter.connection(&source, "acme").unwrap().unwrap();
             assert_eq!(json!(retained)["command"], "acme-server");
-            // Ordinary work reaches normal policy again, and protected-state
-            // access remains blocked after the confirmed repair.
+            // Ordinary work reaches normal policy again after the repair.
             let retry = native(&project, agent, "Bash", input);
             assert_ne!(
                 retry["hookSpecificOutput"]["permissionDecision"], "deny",
@@ -147,13 +146,13 @@ fn recovery_stale_hooks_reach_reviewed_reconciliation_and_native_retry() {
                     &project,
                     agent,
                     "Bash",
-                    json!({"command":format!("cat {protected}"),
+                    json!({"command":format!("git diff --output={protected}"),
                     "workdir":project.review.project_root}),
                 );
-                assert_eq!(
-                    denied["hookSpecificOutput"]["permissionDecision"], "deny",
-                    "{denied}"
-                );
+                let output = &denied["hookSpecificOutput"];
+                assert_eq!(output["permissionDecision"], "deny", "{denied}");
+                let context = output["additionalContext"].as_str().unwrap_or_default();
+                assert!(context.contains("protected runtime state"), "{denied}");
             }
             let doctor = transport.call(json!(30), "doctor", &json!({}));
             assert_eq!(doctor["result"]["isError"], false, "{doctor}");

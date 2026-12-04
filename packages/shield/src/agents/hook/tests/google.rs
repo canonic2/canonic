@@ -188,24 +188,33 @@ fn google_adapters_json_mcp_transports_keep_vendor_keys_and_exact_ownership() {
 
 #[test]
 fn google_known_effectful_tools_cannot_bypass_policy() {
-    let (root, _) = fixture();
+    let (_root, context) = fixture();
+    let root = Path::new(&context.project_root);
+    deny_fixture_reads(root, &[".shield/state"]);
     for (tool, field) in [
         ("view_code_item", "File"),
         ("view_file_outline", "AbsolutePath"),
     ] {
         let host = input(
             "agy",
-            root.path(),
+            root,
             tool,
-            json!({field:root.path().join(".shield/state/state.json")}),
+            json!({field:root.join(".shield/state/state.json")}),
         );
         let response = translate_for(
-            root.path(),
+            root,
             "agy",
             Event::Before,
             &serde_json::to_vec(&host).unwrap(),
         );
         assert_eq!(response["decision"], "deny", "{response}");
+        assert!(
+            response["reason"]
+                .as_str()
+                .unwrap()
+                .contains("read exclusions"),
+            "{response}"
+        );
     }
     for (agent, tool, args) in [
         (
@@ -215,9 +224,9 @@ fn google_known_effectful_tools_cannot_bypass_policy() {
         ),
         ("gemini", "save_memory", json!({"fact":"Acme"})),
     ] {
-        let host = input(agent, root.path(), tool, args);
+        let host = input(agent, root, tool, args);
         let response = translate_for(
-            root.path(),
+            root,
             agent,
             Event::Before,
             &serde_json::to_vec(&host).unwrap(),
@@ -253,7 +262,7 @@ fn google_antigravity_relative_file_paths_in_multiple_workspaces_never_auto_appr
             (
                 project.join(".agents/hooks.json"),
                 if tool == "read_file" {
-                    "force_ask"
+                    "auto_approve"
                 } else {
                     "deny"
                 },

@@ -117,7 +117,9 @@ pub(super) enum Access {
     Read,
     /// Search operands are checked by the command's own argument parser.
     Search,
-    /// Lists or records paths; may name the .shield folder itself.
+    /// Lists names. Pattern and ignore files are inspected as separate reads.
+    Listing,
+    /// Records paths; may name the .shield folder itself.
     Index,
     /// Git output covers content selected by the parsed Git footprint.
     GitContent,
@@ -134,6 +136,19 @@ pub(super) enum Access {
 impl Access {
     fn reads_content(self) -> bool {
         self == Self::Read
+    }
+
+    /// Accesses that follow ordinary policy inside the active project.
+    fn follows_project_reads(self) -> bool {
+        matches!(
+            self,
+            Self::Read
+                | Self::Search
+                | Self::Listing
+                | Self::GitContent
+                | Self::Diff
+                | Self::Metadata
+        )
     }
 }
 
@@ -331,7 +346,7 @@ fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
             Access::Read
         }
         "echo" | "printf" => Access::Output,
-        "rg" if arguments.contains(&"--files") => Access::Index,
+        "rg" if crate::location::rg_lists_names(&arguments) => Access::Listing,
         "grep" | "egrep" | "fgrep" | "rg" => Access::Search,
         "sed" | "awk" | "sort" | "uniq" | "cut" | "nl" | "comm" | "paste" | "column" | "base64"
             if crate::location::text_read_only(executable, &arguments) =>
@@ -820,6 +835,10 @@ fn inspect_recorded(
             let output =
                 output_recorded(&value["request"], root, cwd, cwd_known, guard, restorations);
             let assignments = checked_environment_paths(value, cwd, guard);
+            // The launched executable is checked as a write even when the
+            // operation only prints, restores or lists names.
+            let executable_writes =
+                matches!(access, Access::Output | Access::Restore | Access::Listing);
             strictest(
                 [named, output, assignments].into_iter().chain(
                     fields
@@ -853,7 +872,7 @@ fn inspect_recorded(
                                     return finding;
                                 }
                             }
-                            if matches!(access, Access::Output | Access::Restore)
+                            if executable_writes
                                 && key == "words"
                                 && let Some(words) = v.as_array()
                             {
@@ -869,9 +888,7 @@ fn inspect_recorded(
                                     )
                                 }));
                             }
-                            let access = if matches!(access, Access::Output | Access::Restore)
-                                && key == "executable"
-                            {
+                            let access = if executable_writes && key == "executable" {
                                 Access::Write
                             } else {
                                 access
@@ -1097,12 +1114,10 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     {
         return Protection::DeniedRead;
     }
-    if matches!(
-        access,
-        Access::Read | Access::Search | Access::GitContent | Access::Diff | Access::Metadata
-    ) && guard
-        .project_reads
-        .is_some_and(|reads| within(path, reads.root))
+    if access.follows_project_reads()
+        && guard
+            .project_reads
+            .is_some_and(|reads| within(path, reads.root))
     {
         return Protection::None;
     }
@@ -1174,7 +1189,7 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
         // Naming the folder reaches its state unless Git and listings skip it.
         None if matches!(
             access,
-            Access::Index | Access::GitContent | Access::Metadata | Access::Diff
+            Access::Listing | Access::Index | Access::GitContent | Access::Metadata | Access::Diff
         ) && path.join(".gitignore").is_file() =>
         {
             Protection::None
@@ -1429,6 +1444,55 @@ mod portable_policy_guards {
             classify(&cwd.join("policy/renamed.yml"), guard, Access::Write),
             Protection::Blocked
         );
+    }
+
+    #[test]
+    fn ripgrep_listing_keeps_executable_path_protected() {
+        let project = assert_fs::TempDir::new().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let reads = ProjectReads::new(&root, &[]);
+        let guard = Guard {
+            cache: None,
+            allow: PathAccess::default(),
+            working_files: None,
+            project_reads: Some(&reads),
+        };
+        let state = ".shield/state";
+        let protected_executable = ".shield/state/rg";
+        std::fs::create_dir_all(root.join(state)).unwrap();
+        std::fs::write(root.join(protected_executable), "Acme").unwrap();
+
+        for (executable, expected) in [
+            ("rg", Protection::None),
+            (protected_executable, Protection::Blocked),
+        ] {
+            for request in [
+                serde_json::json!({"request":{"executable":executable,"arguments":["--files",state]}}),
+                serde_json::json!({"words":[{"literal":executable},{"literal":"--files"},{"literal":state}]}),
+            ] {
+                assert_eq!(
+                    inspect(&request, &root, &root, true, guard, Access::Write).0,
+                    expected,
+                    "{request}"
+                );
+            }
+        }
+
+        // Only ripgrep's own listing flag selects a listing: `--files` as a
+        // pattern value is a content search, which keeps its read access.
+        let shield_executable = ".shield/rg";
+        std::fs::write(root.join(shield_executable), "Acme").unwrap();
+        for (arguments, expected) in [
+            (&["-e", "--files", "src"][..], Protection::None),
+            (&["--files", "src"][..], Protection::Blocked),
+        ] {
+            let request = serde_json::json!({"request":{"executable":shield_executable,"arguments":arguments}});
+            assert_eq!(
+                inspect(&request, &root, &root, true, guard, Access::Write).0,
+                expected,
+                "{request}"
+            );
+        }
     }
 
     #[test]
