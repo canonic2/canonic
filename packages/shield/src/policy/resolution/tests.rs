@@ -1530,3 +1530,97 @@ fn rules_without_messages_name_the_failed_option_for_agents() {
         message(&["acme", "logs", "filter"]).starts_with("Missing required option: --profile.")
     );
 }
+
+/// A pack whose `~/` gate names its installed executable, beside ordinary rules
+/// that would allow the same push (issue 221).
+fn home_gate_pack(gate: &Value, requirement: &Value, on_unmet: &str) -> Pack {
+    let push = json!({"kind":"prefix","values":["push"]});
+    let source = document(
+        &[
+            "structured-rules-v1",
+            "argument-rules-v1",
+            "preconditions-v1",
+        ],
+        Value::Null,
+        json!([
+            rule("push", json!("~/.local/bin/gate"), push.clone(), "allow"),
+            rule("push-bare", json!("gate"), push.clone(), "allow"),
+            rule("push-other", json!("/opt/acme/gate"), push.clone(), "allow")
+        ]),
+        json!([{"id":"guard","conditions":{"domain":"argv","executable":gate,"arguments":push},
+            "requires_any":[requirement],"on_unmet":{"decision":on_unmet}}]),
+    );
+    Pack::from_yaml(&source).unwrap()
+}
+
+#[test]
+fn home_relative_precondition_executables_apply_to_the_installed_path() {
+    if !crate::test_support::isolated_home(concat!(
+        module_path!(),
+        "::home_relative_precondition_executables_apply_to_the_installed_path"
+    )) {
+        return;
+    }
+    let home = std::env::home_dir().unwrap();
+    let installed = home.join(".local").join("bin").join("gate");
+    let installed = installed.to_str().unwrap();
+    let other = crate::test_support::absolute("/opt/acme/gate");
+    let feature = json!({"arguments":{"kind":"exact","values":["push","feature"]}});
+    // Decide directly and through a loaded compiled plan, the form hooks
+    // evaluate; only the plan applies the precondition candidate prefilter.
+    let decide_both = |pack: &Pack, command: &[&str]| {
+        let direct = decide(pack, command);
+        let plan =
+            Plan::compile(vec![(pack.clone(), Profile::Recommended)], None, json!({})).unwrap();
+        let plan = Plan::load(plan.bytes().to_vec()).unwrap();
+        let compiled = plan
+            .evaluate(&request(command), &|| Ok(()), true, true)
+            .unwrap()
+            .decision;
+        assert_eq!(direct, compiled, "{command:?}");
+        compiled
+    };
+    // The bare name is gated only where the selector lists it.
+    for (gate, bare) in [
+        (json!("~/.local/bin/gate"), Decision::Allow),
+        (json!({"exact":"~/.local/bin/gate"}), Decision::Allow),
+        (
+            json!({"one_of":["gate","~/.local/bin/gate"]}),
+            Decision::Deny,
+        ),
+    ] {
+        let pack = home_gate_pack(&gate, &feature, "deny");
+        let check = |command: &[&str], expected| {
+            assert_eq!(decide_both(&pack, command), expected, "{gate} {command:?}");
+        };
+        check(&[installed, "push", "main"], Decision::Deny);
+        check(&[installed, "push", "feature"], Decision::Allow);
+        // The gate names no unrelated installation, so its ordinary rule decides.
+        check(&[&other, "push", "main"], Decision::Allow);
+        check(&["gate", "push", "main"], bare);
+    }
+    let bare_gate = home_gate_pack(&json!("gate"), &feature, "ask");
+    assert_eq!(
+        decide_both(&bare_gate, &["gate", "push", "main"]),
+        Decision::Ask
+    );
+    assert_eq!(
+        decide_both(&bare_gate, &[installed, "push", "main"]),
+        Decision::Allow
+    );
+
+    // A requirement naming the `~/` executable is met by its installed path.
+    let installed_only = home_gate_pack(
+        &json!({"one_of":["gate","~/.local/bin/gate"]}),
+        &json!({"executable":"~/.local/bin/gate"}),
+        "ask",
+    );
+    assert_eq!(
+        decide_both(&installed_only, &[installed, "push", "main"]),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide_both(&installed_only, &["gate", "push", "main"]),
+        Decision::Ask
+    );
+}

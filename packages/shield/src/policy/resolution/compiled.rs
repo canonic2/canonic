@@ -1104,25 +1104,10 @@ fn executable_candidate(bytes: &[u8], executable: &str) -> Result<bool, Error> {
     if row.conditions.domain.as_deref() != Some("argv") {
         return Ok(true);
     }
-    let selector = &row.conditions.executable;
-    if let Some(literal) = selector.as_str() {
-        return Ok(selectors::executable_literal_matches(literal, executable));
-    }
-    let Some(fields) = selector.as_object().filter(|fields| fields.len() == 1) else {
-        return Ok(true);
-    };
-    if let Some(literal) = fields.get("exact").and_then(serde_json::Value::as_str) {
-        return Ok(selectors::executable_literal_matches(literal, executable));
-    }
-    if let Some(choices) = fields.get("one_of").and_then(serde_json::Value::as_array)
-        && choices.iter().all(serde_json::Value::is_string)
-    {
-        return Ok(choices
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .any(|choice| selectors::executable_literal_matches(choice, executable)));
-    }
-    Ok(true)
+    Ok(
+        selectors::executable_literal_decision(&row.conditions.executable, executable)
+            .unwrap_or(true),
+    )
 }
 
 fn number(bytes: &mut Vec<u8>, value: usize) -> Result<(), Error> {
