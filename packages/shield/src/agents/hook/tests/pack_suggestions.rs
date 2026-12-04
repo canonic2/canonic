@@ -175,7 +175,6 @@ fn check_installed_executable_setting(
                 assert_eq!(args["set"], json!({"cargo_executable":cargo}));
                 assert_eq!(args["layer"], "local");
                 assert_eq!(row["eligible_for_offer"], false);
-                assert!(row.get("not_portable").is_none());
             }
         }
     }

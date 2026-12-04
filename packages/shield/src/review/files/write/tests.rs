@@ -18,7 +18,7 @@ fn rule(id: &str) -> changes::Change {
 /// An edit prepared against the files as they are, with its base.
 fn prepare(context: &Context, change: &changes::Change) -> (State, Value, Value, Base) {
     let (before, _) = project::load_prepared(context).unwrap();
-    let (candidate, meta, _) = changes::custom_rule(context, &before, change, None).unwrap();
+    let (candidate, meta, _) = changes::custom_rule(&before, change, None).unwrap();
     let base = base(context, &before, &candidate, &meta).unwrap();
     (before, candidate, meta, base)
 }

@@ -110,10 +110,6 @@ pub(crate) enum Error {
         alternatives: Vec<String>,
         total: usize,
     },
-    /// A rule names this machine's folders; the message names the path and
-    /// the portable form.
-    #[error("{0}")]
-    NotPortable(String),
     /// One request of an in-session approval group cannot be approved, so
     /// none is. `request` is a Shield-issued ID or the position of an unknown
     /// one; `recovery` is the next step for that reason.
@@ -252,7 +248,6 @@ impl Error {
             | Self::StateFormat { .. }
             | Self::StateCorrupt { .. }
             | Self::Ambiguous { .. }
-            | Self::NotPortable(_)
             | Self::Grouped { .. }
             | Self::ApprovalFormTooLong { .. }
             | Self::UnsupportedReleases(_)

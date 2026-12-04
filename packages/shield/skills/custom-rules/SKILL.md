@@ -62,8 +62,9 @@ Keep the scope as small as the need:
   (`make`, `npm run`, `cargo`, `pnpm`): a prefix allows any extra arguments.
 - Limit the working folder with `cwd`: `{"within":{"root":"project"}}` for
   the project and its subfolders, `{"exact":{"root":"project"}}` for the root.
-- Name no absolute or machine-specific paths. Use `project`, `read` or
-  `write` roots; Shield refuses rules that name this machine's folders.
+- Use `project`, `read` or `write` roots for rules intended to travel across
+  checkouts. Use a literal absolute path when the rule should match that
+  specific location.
 - Write the command the way agents run it. A rule for `make -C packages/api
   test` matches those exact arguments from the project root.
 - Add `expires_at` with a quoted UTC time, such as `2026-12-31T00:00:00Z`,

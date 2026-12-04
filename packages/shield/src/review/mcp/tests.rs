@@ -2828,7 +2828,7 @@ fn confirmation_npm_proposal_summary_preserves_closed_project_scope() {
 }
 
 #[test]
-fn suggestions_group_portable_web_rules_across_download_variants() {
+fn suggestions_group_web_rules_across_download_variants() {
     let (_root, context, connection) = fixture();
     let mut fetches = context.clone();
     fetches.surface = "hook".into();
@@ -2869,9 +2869,7 @@ fn suggestions_group_portable_web_rules_across_download_variants() {
     assert_eq!(downloads[0]["decided_as"], "web_fetch");
     assert_eq!(downloads[0]["times_asked"], 3);
     // The newest request creates the row before older downloads merge into it.
-    // Its local output path does not make the suggested web rule non-portable.
     assert_eq!(downloads[0]["request"]["arguments"][4], output);
-    assert!(downloads[0].get("not_portable").is_none(), "{result}");
     assert_eq!(
         downloads[0]["suggested_change"]["rule"]["id"],
         "allow-fetch-localhost"
@@ -3146,55 +3144,76 @@ fn suggestions_default_to_sixteen_and_page_every_stable_group() {
 }
 
 #[test]
-fn rules_naming_the_checkout_are_refused_with_the_portable_form() {
-    let (_root, context, connection) = fixture();
+fn absolute_node_arguments_stay_eligible_in_suggestions() {
+    let (root, context, connection) = fixture();
     let mut hook = context.clone();
     hook.surface = "hook".into();
     hook.source = "host".into();
     hook.session_id = Some("acme-session".into());
     hook.host_event_name = Some("PreToolUse".into());
-    let arguments = ["--prefix", context.project_root.as_str(), "start"];
-    let guidance = json!([{"source":"decisive","message":"npm asks.","request":{"executable":"npm","arguments":arguments}}]);
-    review::observations::decision(
-        &hook,
-        json!({"decision":"ask","operation":{"kind":"argv","executable":"npm","arguments":arguments},
-            "evaluation":{"explanation":{"guidance":guidance}}}),
-    )
-    .unwrap();
+    let arguments = json!([root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("scripts/start.mjs")]);
+    for invocation in ["first", "second"] {
+        hook.tool_use_id = Some(invocation.into());
+        let guidance = json!([{"source":"decisive","message":"Node asks.","request":{"executable":"node","arguments":arguments}}]);
+        review::observations::decision(
+            &hook,
+            json!({"decision":"ask","operation":{"kind":"argv","executable":"node","arguments":arguments},
+                "evaluation":{"explanation":{"guidance":guidance}}}),
+        )
+        .unwrap();
+    }
     let result = invoke(
         &context,
         &connection,
         "suggestion_list",
         json!({"session_id":"acme-session"}),
     );
-    // The suggestion warns before the agent spends a proposal on it.
     let suggestion = &result["data"]["requests"][0];
-    let warning = suggestion["not_portable"].as_str().unwrap();
-    assert!(warning.starts_with("The request names `"), "{warning}");
-    assert!(warning.contains(&context.project_root), "{warning}");
-    assert!(warning.contains("project folder"), "{warning}");
-    assert!(warning.contains("cwd within {root: project}"), "{warning}");
-    assert!(!warning.contains("allow-npm-"), "{warning}");
-    let refused = invoke(
-        &context,
-        &connection,
-        "policy_propose",
-        json!({"change":{"kind":"rule_add","rule":{"id":"machine-specific","decision":"allow",
-            "conditions":{"domain":"argv","executable":suggestion["request"]["executable"],
-                "arguments":{"kind":"exact","values":suggestion["request"]["arguments"]}}}}}),
-    );
-    assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
-    let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("Rule machine-specific names"), "{message}");
-    assert!(message.contains(&context.project_root), "{message}");
-    assert!(message.contains("cwd within {root: project}"), "{message}");
-    let portable = invoke(
-        &context,
-        &connection,
-        "policy_propose",
-        json!({"change":{"kind":"rule_add","rule":{"id":"npm-start","decision":"allow",
-            "conditions":{"domain":"argv","executable":"npm","arguments":{"kind":"exact","values":["start"]},
-                "cwd":{"within":{"root":"project"}}}}}}),
-    );
-    assert!(portable["error"].is_null(), "{portable}");
+    assert_eq!(suggestion["request"]["arguments"], arguments, "{result}");
+    assert_eq!(suggestion["intentional_invocations"], 2, "{result}");
+    assert_eq!(suggestion["eligible_for_offer"], true, "{result}");
+}
+
+#[test]
+fn rule_proposals_accept_absolute_node_arguments_in_both_layers() {
+    for layer in ["project", "local"] {
+        let (root, context, connection) = fixture();
+        let checkout = root.path().canonicalize().unwrap();
+        let mut rule = rule("acme-script", "allow");
+        for (kind, script) in [
+            ("rule_add", checkout.join("scripts/start.mjs")),
+            (
+                "rule_edit",
+                checkout
+                    .with_file_name("acme-registry")
+                    .join("scripts/release.mjs"),
+            ),
+        ] {
+            rule["conditions"] = json!({"domain":"argv","executable":"node",
+                "cwd":{"exact":{"root":"project"}},
+                "arguments":{"kind":"options","prefix":[{"one_of":[script]}],
+                    "flags":[],"values":[],"operands":false}});
+            let mut change = json!({"kind":kind,"layer":layer,"rule":rule});
+            if kind == "rule_edit" {
+                change["rule_id"] = json!("acme-script");
+            }
+            assert!(crate::review::preparation_tasks::eligible(&json!({"change":change})).unwrap());
+            commit_pack_change(&context, &connection, change, kind);
+        }
+        let file = if layer == "local" {
+            "rules.local.yml"
+        } else {
+            "rules.yml"
+        };
+        let source = std::fs::read_to_string(root.path().join(".shield").join(file)).unwrap();
+        let rules: Value = serde_saphyr::from_str(&source).unwrap();
+        assert_eq!(
+            rules["rules"][0]["conditions"]["arguments"]["prefix"],
+            rule["conditions"]["arguments"]["prefix"]
+        );
+    }
 }

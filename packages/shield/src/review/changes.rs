@@ -635,12 +635,11 @@ fn prepare(
             patterns,
         );
     }
-    custom_rule(context, before, change, patterns)
+    custom_rule(before, change, patterns)
 }
 
 /// A candidate with one custom rule added, edited or removed in its layer.
 pub(super) fn custom_rule(
-    context: &Context,
     before: &super::model::State,
     change: &Change,
     patterns: Option<&configuration::Snapshot>,
@@ -670,7 +669,6 @@ pub(super) fn custom_rule(
     match change {
         Change::RuleAdd { rule, .. } => {
             rule.validate()?;
-            portable_edit(context, None, &json!(rule))?;
             if rows.iter().any(|r| r["id"] == rule.id) {
                 return Err(Error::Invalid("rule already exists"));
             }
@@ -685,9 +683,7 @@ pub(super) fn custom_rule(
                 .iter_mut()
                 .find(|r| r["id"] == *rule_id)
                 .ok_or(Error::Missing)?;
-            let rule = json!(rule);
-            portable_edit(context, Some(&*row), &rule)?;
-            *row = rule;
+            *row = json!(rule);
         }
         Change::RuleRemove { rule_id, .. } => {
             let index = rows
@@ -735,13 +731,12 @@ pub(super) fn custom_rule(
 /// Checks what each change says on its own, without the policy files, so a
 /// background preparation refuses invalid input before it starts, as
 /// [`custom_rule`] would.
-pub(super) fn validate_changes(context: &Context, changes: &[&Change]) -> Result<(), Error> {
+pub(super) fn validate_changes(changes: &[&Change]) -> Result<(), Error> {
     for change in changes {
         match change {
             Change::RuleAdd { rule, .. } => {
                 rule.validate()?;
                 rule.validate_patterns()?;
-                portable_edit(context, None, &json!(rule))?;
             }
             Change::RuleEdit { rule_id, rule, .. } => {
                 rule.validate()?;
@@ -757,26 +752,6 @@ pub(super) fn validate_changes(context: &Context, changes: &[&Change]) -> Result
         }
     }
     Ok(())
-}
-
-/// Refuses a new rule, or an edit of its `existing` version that changes what
-/// it matches, when it names this machine's folders, so a rule approved once
-/// matches on every checkout. An edit that keeps conditions and requirements,
-/// such as a new reason, is not blocked by paths the rule already had.
-pub(super) fn portable_edit(
-    context: &Context,
-    existing: Option<&Value>,
-    rule: &Value,
-) -> Result<(), Error> {
-    if existing.is_some_and(|existing| {
-        ["conditions", "requirements"]
-            .into_iter()
-            .all(|field| existing[field] == rule[field])
-    }) {
-        return Ok(());
-    }
-    let roots = crate::agents::machine_roots(Path::new(&context.project_root));
-    policy::rules::portability::check(rule, &roots).map_err(Error::NotPortable)
 }
 
 /// Capture a changed configuration with the candidate's other artifacts, each

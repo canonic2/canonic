@@ -132,7 +132,6 @@ pub(in crate::review) fn linked_families(
 pub(super) fn list_page(context: &Context, args: &Value) -> Result<Value, Error> {
     let session = super::text(args, "session_id")?.or(context.session_id.as_deref());
     let (data, state) = collected(context, session);
-    let roots = crate::agents::machine_roots(Path::new(&context.project_root));
     let binding_lookup = super::super::packs::binding_advice::Lookup::default();
     let query = crate::review::page::query(context, "suggestion_list", args);
     crate::review::page::bounded_with("suggestion_list", &query, data, "requests", |mut row| {
@@ -151,16 +150,6 @@ pub(super) fn list_page(context: &Context, args: &Value) -> Result<Value, Error>
             .as_ref()
             .and_then(Value::as_str)
             .and_then(|cwd| binding_lookup.action(context, &row["request"], cwd));
-        if binding_action.is_none() && row.get("request").is_some() {
-            let portable = if row.get("suggested_change").is_some() {
-                crate::policy::rules::portability::check(&row["suggested_change"]["rule"], &roots)
-            } else {
-                crate::policy::rules::portability::check_request(&row["request"], &roots)
-            };
-            if let Err(reason) = portable {
-                row["not_portable"] = json!(reason);
-            }
-        }
         let mut page = [row];
         annotate(
             &mut page,
@@ -220,7 +209,6 @@ fn annotate(
                 && proposal.is_none()
                 && row["session_id"].is_string()
                 && row["decided_as"] != "unresolved"
-                && (row.get("not_portable").is_none() || row.get("operation").is_some())
                 && binding_action.is_none()
         );
         row["review_status"] = json!(if dismissed {

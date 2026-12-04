@@ -884,13 +884,12 @@ A failed expectation stops the proposal before confirmation, and successful
 checks appear in the review.
 Copy the returned `apply_arguments` unchanged into `policy_apply` for approval.
 
-Project rules must work across checkouts. `policy_propose`, `shield rule add`,
-and `shield rule edit` reject machine paths in conditions or requirements,
-including project, home, temporary, and agent
-configuration folders. The error suggests a portable form, such as replacing
-`--prefix /path/to/project` with `cwd within {root: project}`. Edits preserving
-conditions and requirements are exempt; exact-request rules keep their bound cwd.
-Observed machine paths are marked `not_portable` in request evidence.
+Project and local custom rules can use absolute paths in conditions and
+requirements, including an exact script argument such as
+`node /home/acme/code/acme-registry/scripts/release.mjs`. Use the local layer
+for personal paths. For shared rules that should work across checkouts, use
+root-relative predicates such as `cwd within {root: project}` where they
+express the intended match.
 
 After reviewing a test script and its watch option, this argument grammar covers
 `npm test` and `npm test -- --watch`:
@@ -1035,7 +1034,7 @@ request metadata. A concrete `policy_propose` call may then return a task handle
 instead of waiting for preparation. Legacy calls and calls without that extension
 keep their ordinary synchronous result. Guided settings forms keep their existing
 workflow. Shield checks each change on its own before creating a task: a rule's
-contract and patterns, an added rule's portability, that `rule_edit` keeps the
+contract and patterns, that `rule_edit` keeps the
 rule's `id`, and that an added access path is an absolute root without `.` or
 `..`. A change that fails these checks returns the ordinary `invalid_input`
 result at once instead of a task, even when it repeats the arguments of a task

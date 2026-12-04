@@ -2,12 +2,30 @@
 //! folder a tool works in, such as `npm --prefix DIR` or `git -C DIR`. A request
 //! using one is matched as the same command without it, run from that folder,
 //! so one rule covers every way the tool is told where to work.
-use crate::policy::{Error, Request, rules::portability::lexical};
+use crate::policy::{Error, Request};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+
+/// The path with `.` and `..` components removed, without reading the
+/// filesystem; `..` at the filesystem root stays there, as it does on disk.
+fn lexical(literal: &str) -> PathBuf {
+    let mut path = PathBuf::new();
+    for component in Path::new(literal).components() {
+        match component {
+            Component::RootDir => path.push(component.as_os_str()),
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            Component::Prefix(prefix) => path.push(prefix.as_os_str()),
+        }
+    }
+    path
+}
 
 /// The most declarations one document may hold.
 const MAX_DECLARATIONS: usize = 1024;
@@ -571,6 +589,18 @@ pub(super) fn literal_path(base: &Path, value: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[test]
+    fn native_lexical_paths_keep_their_drive_or_share() {
+        for (source, expected) in [
+            ("C:/srv/other/../acme", "C:/srv/acme"),
+            ("C:/../../acme", "C:/acme"),
+            (r"\\server\share\other\..\acme", r"\\server\share\acme"),
+        ] {
+            assert_eq!(lexical(source), Path::new(expected));
+        }
+    }
 
     fn declarations() -> Vec<DirectoryOption> {
         serde_json::from_value(json!([

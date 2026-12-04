@@ -1,6 +1,6 @@
 //! Structured rule source, requirement branches and immutable preparation, with
 //! the predicates they use: argv grammars, patterns, selectors, resource
-//! evidence, directory options, portability and agent outputs.
+//! evidence, directory options and agent outputs.
 use super::{
     Decision, Error, Match, Profile,
     model::Matcher,
@@ -19,7 +19,6 @@ pub(super) mod argument_rules;
 pub(crate) mod command_environment;
 pub(crate) mod directories;
 pub(crate) mod patterns;
-pub(crate) mod portability;
 pub(crate) mod resources;
 pub(crate) mod selectors;
 

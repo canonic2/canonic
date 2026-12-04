@@ -1,6 +1,5 @@
 //! Native filesystem discovery helpers used explicitly by individual adapters.
 use crate::location::WorkingFiles;
-use crate::policy::rules::portability::{Kind, Root};
 use std::path::{Path, PathBuf};
 
 pub(super) fn configuration(override_name: &str, default: &str) -> Option<PathBuf> {
@@ -52,52 +51,6 @@ pub(crate) fn temporary_candidates() -> Vec<PathBuf> {
     {
         vec![std::env::temp_dir()]
     }
-}
-
-/// The folders that differ between machines, from adapter scopes discovered
-/// without a session: the project checkout, the adapters' configuration
-/// folders, the native temporary roots and the home folder, each spelled both
-/// as discovered and as resolved, such as `/tmp` and `/private/tmp`.
-pub(super) fn machine_roots(scopes: &[WorkingFiles], project: &Path) -> Vec<Root> {
-    let spellings = |paths: Vec<PathBuf>| {
-        let mut all = Vec::new();
-        for path in paths {
-            all.extend(path.canonicalize().ok());
-            all.push(path);
-        }
-        all.sort();
-        all.dedup();
-        all
-    };
-    let mut temporary: Vec<PathBuf> = scopes
-        .iter()
-        .flat_map(|scope| scope.write.iter().cloned())
-        .collect();
-    for candidate in temporary_candidates() {
-        if candidate
-            .canonicalize()
-            .is_ok_and(|resolved| temporary.contains(&resolved))
-        {
-            temporary.push(candidate);
-        }
-    }
-    let home = std::env::home_dir().filter(|home| home.is_absolute());
-    let root = |kind, paths| Root {
-        kind,
-        paths: spellings(paths),
-    };
-    vec![
-        root(Kind::Project, vec![project.to_path_buf()]),
-        root(
-            Kind::AgentConfiguration,
-            scopes
-                .iter()
-                .flat_map(|scope| scope.protected.iter().cloned())
-                .collect(),
-        ),
-        root(Kind::Temporary, temporary),
-        root(Kind::Home, home.into_iter().collect()),
-    ]
 }
 
 pub(super) fn temporary(config: Option<&Path>) -> WorkingFiles {
