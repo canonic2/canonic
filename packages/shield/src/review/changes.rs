@@ -899,6 +899,15 @@ fn check_commands(
             context,
             &json!({"input":check.input,"context":check.context}),
         )?;
+        diagnostics::admit_cwd(
+            context,
+            &input,
+            &ctx,
+            &[
+                before.effective().access_paths(),
+                after.effective().access_paths(),
+            ],
+        )?;
         if !matches!(&input, Input::Argv { .. })
             && !matches!(&input, Input::Shell { dialect, .. } if matches!(dialect.as_str(), "bash" | "posix"))
         {

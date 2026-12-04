@@ -76,6 +76,12 @@ pub(super) fn evaluate(
         None => views.active(context)?,
     };
     let captured = views.prepare(context, &id)?;
+    admit_cwd(
+        context,
+        &input,
+        &request_context,
+        &[captured.evaluator()?.effective().access_paths()],
+    )?;
     let (evaluation, mcp_match) =
         evaluate_captured(context, &captured, &input, &request_context, checkpoint)?;
     checkpoint()?;
@@ -186,6 +192,15 @@ fn sample_compare(
     let (input, ctx) = request(context, args)?;
     let before = views.prepare(context, before_id)?;
     let after = views.prepare(context, after_id)?;
+    admit_cwd(
+        context,
+        &input,
+        &ctx,
+        &[
+            before.evaluator()?.effective().access_paths(),
+            after.evaluator()?.effective().access_paths(),
+        ],
+    )?;
     context
         .progress
         .stage(crate::review::progress::Stage::ComparePolicy);
@@ -227,6 +242,8 @@ fn snapshots(captured: &Captured) -> Result<Vec<(policy::Scope, configuration::S
         captured.candidate.clone(),
     )]))
 }
+/// Parse a request whose cwd is an existing directory. [`admit_cwd`] then
+/// checks where it is against the evaluated candidates.
 pub(in crate::review) fn request(
     context: &Context,
     args: &Value,
@@ -237,10 +254,8 @@ pub(in crate::review) fn request(
         .map_err(|_| Error::Invalid("invalid request context"))?;
     input.validate(&ctx, &context.project_root)?;
     let cwd = Path::new(&ctx.cwd).canonicalize()?;
-    if !cwd.is_dir() || !cwd.starts_with(&context.project_root) {
-        return Err(Error::Invalid(
-            "cwd must be a directory inside registered project",
-        ));
+    if !cwd.is_dir() {
+        return Err(cwd_outside());
     }
     ctx.cwd = cwd.to_string_lossy().into_owned();
     if let Some(adapter) = context.agent.as_deref().and_then(crate::agents::find) {
@@ -255,6 +270,36 @@ pub(in crate::review) fn request(
         });
     }
     Ok((input, ctx))
+}
+
+/// Admit a cwd inside the project, or, for a command, inside an approved
+/// write root of one of `access`, as hooks evaluate commands there.
+pub(in crate::review) fn admit_cwd(
+    context: &Context,
+    input: &Input,
+    ctx: &RequestContext,
+    access: &[&crate::configuration::AccessPaths],
+) -> Result<(), Error> {
+    let project = Path::new(&context.project_root);
+    let cwd = Path::new(&ctx.cwd);
+    let command = matches!(input, Input::Argv { .. } | Input::Shell { .. });
+    if cwd.starts_with(project)
+        || command
+            && access.iter().any(|paths| {
+                crate::location::command_root(project, cwd, paths, ctx.working_files.as_ref())
+                    .is_some()
+            })
+    {
+        Ok(())
+    } else {
+        Err(cwd_outside())
+    }
+}
+
+fn cwd_outside() -> Error {
+    Error::Invalid(
+        "cwd must be a directory inside the registered project, or for a command inside an approved write access path",
+    )
 }
 fn evaluate_captured(
     context: &Context,

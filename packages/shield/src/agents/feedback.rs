@@ -7,6 +7,8 @@ mod packs;
 mod presentation;
 // Agents change policy only by proposal; the user reviews and applies it.
 const PROPOSE: &str = "If the work is needed and this denial is broader than the project intends, or the user asks for an allowance, propose a narrow rule or outside-folder access with policy_propose (see skill://shield/custom-rules/SKILL.md); copy the returned apply_arguments object unchanged into policy_apply, whose form is the user's approval.";
+// The same route when the folder a request names is already approved.
+const PROPOSE_RULE: &str = "If it still needs an allowance, propose a narrow rule with policy_propose (see skill://shield/custom-rules/SKILL.md); copy the returned apply_arguments object unchanged into policy_apply, whose form is the user's approval.";
 // Stable marker for protected-access feedback across groups.
 const PROTECTED_ACCESS: &str = "Shield: protected path.";
 const SHIELD_MCP_RECOVERY: &str = "Use Shield MCP to inspect rules with rule_list, proposals with policy_show, or past decisions with history_list. To change policy, call policy_propose and pass its apply_arguments unchanged to policy_apply for user confirmation.";
@@ -729,13 +731,39 @@ fn policy_denial(
             (None, _) if unmet => {
                 format!("Shield: refused in this form; a revised request can pass. {detail}")
             }
-            (None, _) => format!(
-                "Shield: denied. {detail} {} {PROPOSE}",
-                crate::agent_message::denial_detail(diagnostics).unwrap_or_default()
-            ),
+            (None, _) => {
+                let rule = crate::agent_message::denial_detail(diagnostics).unwrap_or_default();
+                approved_folder_denial(&receipt["approved_folder"], detail, &rule)
+                    .unwrap_or_else(|| format!("Shield: denied. {detail} {rule} {PROPOSE}"))
+            }
         };
     }
     Some(value)
+}
+
+/// A Deny whose request names an approved write folder, which proposing
+/// folder access cannot resolve, whether or not the folder can be shown.
+fn approved_folder_denial(approved: &Value, detail: &str, rule: &str) -> Option<String> {
+    let folder = approved["path"].as_str()?;
+    // Name only folders a message and a quoted `cd` can carry.
+    if folder.len() > 512
+        || folder
+            .chars()
+            .any(|c| c.is_control() || c == '`' || c == '\'')
+    {
+        return Some(format!(
+            "Shield: denied. {detail} {rule} The folder this command names is already an approved write folder, so do not propose access to it. {PROPOSE_RULE}"
+        ));
+    }
+    Some(if approved["run_there"] == true {
+        format!(
+            "Shield: denied. {detail} {rule} `{folder}` is already an approved write folder, so do not propose access to it. Run the command with that folder as its working directory, for example after `cd '{folder}'`, where Shield decides it like a project command. {PROPOSE_RULE}"
+        )
+    } else {
+        format!(
+            "Shield: denied. {detail} {rule} `{folder}` is already an approved write folder, so do not propose access to it. {PROPOSE_RULE}"
+        )
+    })
 }
 
 fn operator_denial(receipt: &Value) -> Reply {
@@ -929,6 +957,53 @@ mod tests {
         );
         assert!(!context.contains("access_path_add"), "{context}");
         assert!(!context.contains("a revised request can pass"), "{context}");
+    }
+
+    #[test]
+    fn a_named_approved_write_folder_is_never_offered_as_folder_access() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let context = |approved: Value| {
+            let receipt = json!({
+                "decision":"deny", "code":"policy-deny", "approved_folder":approved,
+                "diagnostics":{"message":"No rule classifies this form.","requirement_checks":[]}
+            });
+            let reply = respond(
+                root.path(),
+                crate::agents::find("codex").unwrap(),
+                Event::Before,
+                &receipt,
+                &json!({"kind":"shell"}),
+                "acme-session",
+            )
+            .unwrap();
+            format!(
+                "{} {}",
+                reply.reason,
+                reply.agent_context.unwrap_or_default()
+            )
+        };
+        // Only an unclassified form is told to run from the folder.
+        let fallback = context(json!({"path":"/srv/acme registry","run_there":true}));
+        assert!(fallback.contains("cd '/srv/acme registry'"), "{fallback}");
+        let explicit = context(json!({"path":"/srv/acme-registry","run_there":false}));
+        for text in [&fallback, &explicit] {
+            assert!(text.contains("already an approved write folder"), "{text}");
+            assert!(!text.contains("outside-folder access"), "{text}");
+        }
+        assert!(!explicit.contains("cd '"), "{explicit}");
+        // A folder a quoted command cannot carry is still approved: it is
+        // not shown or offered as a `cd`, and access to it is not proposed.
+        let unsafe_folder = context(json!({"path":"/srv/acme'registry","run_there":true}));
+        assert!(
+            unsafe_folder.contains("already an approved write folder"),
+            "{unsafe_folder}"
+        );
+        assert!(!unsafe_folder.contains("acme'registry"), "{unsafe_folder}");
+        assert!(!unsafe_folder.contains("cd '"), "{unsafe_folder}");
+        assert!(
+            !unsafe_folder.contains("outside-folder access"),
+            "{unsafe_folder}"
+        );
     }
 
     #[test]

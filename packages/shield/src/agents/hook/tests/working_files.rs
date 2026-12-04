@@ -292,13 +292,18 @@ fn approved_external_workdirs_keep_launch_policy_and_path_permissions() {
         assert_permitted(&decide(agent, &write, "cat note.txt"), agent);
         for command in [
             "acme-denied",
-            "acme-project-only",
             "cat ../foreign/note.txt",
             "printf x > .shield/config.yml",
         ] {
             let reply = native_shell_at(&context, &write, agent, command);
             assert_eq!(reply["decision"], "deny", "{agent} {command}: {reply}");
         }
+        // A write root is the command's project location for project rules.
+        assert_eq!(
+            native_shell_at(&context, &write, agent, "acme-project-only")["decision"],
+            "allow",
+            "{agent}"
+        );
         assert_eq!(
             native_shell_at(&context, &write, agent, "printf x > note.txt")["decision"],
             "allow"
@@ -339,6 +344,62 @@ fn approved_external_workdirs_keep_launch_policy_and_path_permissions() {
         assert!(reason(&reply).contains("working directory"), "{reply}");
     }
     assert_eq!(approval(&write), "deny");
+}
+
+#[cfg(unix)]
+#[test]
+fn commands_reaching_an_approved_write_root_name_the_working_recovery() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let root = parent.join("project");
+    let write = parent.join("acme-registry");
+    let read = parent.join("reference");
+    for path in [&root, &write, &read] {
+        fs::create_dir(path).unwrap();
+    }
+    let config = json!({"schema_version":1,"packs":[],"rules":"rules.yml",
+        "access_paths":{"read":[read],"write":[write]}})
+    .to_string();
+    let context = scoped_project_with_config(&root, &config);
+    for adapter in crate::agents::ADAPTERS {
+        let agent = adapter.spec().id;
+        // Working in the write root decides the command like a project command;
+        // a read root grants no command location.
+        let enter = |folder: &Path| format!("cd '{}' && acme-project-only", folder.display());
+        assert_eq!(
+            native_shell_at(&context, &root, agent, &enter(&write))["decision"],
+            "allow",
+            "{agent}"
+        );
+        assert_eq!(
+            native_shell_at(&context, &root, agent, &enter(&read))["decision"],
+            "deny",
+            "{agent}"
+        );
+        // A refusal naming the approved root offers no folder proposal, which
+        // would fail as already present. An explicit Deny decides the command
+        // the same way there, so it is not told to run from that folder.
+        let named = shell_tool(&root, agent, &format!("acme-denied '{}'", write.display()));
+        assert_eq!(denial_decision(&named), "deny", "{agent}: {named}");
+        // Adapters place the denial text in different fields.
+        let message = named.to_string();
+        assert!(
+            message.contains("already an approved write folder"),
+            "{agent}: {named}"
+        );
+        assert!(!message.contains("cd '"), "{message}");
+        assert!(!message.contains("outside-folder access"), "{message}");
+        for command in [
+            format!("acme-denied '{}'", read.display()),
+            "acme-denied".to_owned(),
+        ] {
+            let reply = shell_tool(&root, agent, &command);
+            assert_eq!(denial_decision(&reply), "deny", "{agent}: {reply}");
+            let message = reply.to_string();
+            assert!(!message.contains("approved write folder"), "{message}");
+            assert!(message.contains("outside-folder access"), "{message}");
+        }
+    }
 }
 
 #[test]

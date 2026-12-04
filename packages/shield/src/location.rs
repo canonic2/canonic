@@ -133,6 +133,74 @@ fn link_lines(file: &Path) -> Option<Vec<String>> {
     )
 }
 
+/// The approved write root a command outside the project works in, which
+/// project-scoped predicates treat as part of the command's project.
+///
+/// `None` when `cwd` is inside the project, or not inside an existing write
+/// root from `paths.write`. Read roots and request-scoped temporary roots never
+/// qualify. A write root that holds the project, overlaps Shield's own files or
+/// a request-protected root grants no command location. Of nested write roots
+/// holding `cwd`, the innermost is used.
+pub(crate) fn command_root(
+    project: &Path,
+    cwd: &Path,
+    paths: &crate::configuration::AccessPaths,
+    scope: Option<&WorkingFiles>,
+) -> Option<PathBuf> {
+    let roots = CommandRoots::new(project, paths, scope)?;
+    let cwd = cwd.canonicalize().ok().filter(|cwd| cwd.is_dir())?;
+    roots.holding(&cwd)
+}
+
+/// The write roots that qualify as command locations, resolved once so
+/// several folders can be checked against them.
+pub(crate) struct CommandRoots {
+    project: PathBuf,
+    roots: Vec<PathBuf>,
+}
+
+impl CommandRoots {
+    pub(crate) fn new(
+        project: &Path,
+        paths: &crate::configuration::AccessPaths,
+        scope: Option<&WorkingFiles>,
+    ) -> Option<Self> {
+        if paths.write.is_empty() {
+            return None;
+        }
+        let project = project.canonicalize().ok()?;
+        let protected = protected_roots(scope);
+        let roots = paths
+            .write
+            .iter()
+            .filter_map(|root| Path::new(root).canonicalize().ok())
+            .filter(|root| {
+                root.is_dir()
+                    && !project.starts_with(root)
+                    && !root.starts_with(&project)
+                    // Shield's explicit policy files are among the protected roots.
+                    && !protected
+                        .iter()
+                        .any(|path| path.starts_with(root) || root.starts_with(path))
+            })
+            .collect::<Vec<_>>();
+        (!roots.is_empty()).then_some(Self { project, roots })
+    }
+
+    /// The innermost qualifying root holding the resolved `folder`, which is
+    /// outside the project.
+    pub(crate) fn holding(&self, folder: &Path) -> Option<PathBuf> {
+        if folder.starts_with(&self.project) {
+            return None;
+        }
+        self.roots
+            .iter()
+            .filter(|root| folder.starts_with(root))
+            .max_by_key(|root| root.components().count())
+            .cloned()
+    }
+}
+
 /// Request-protected roots and Shield's policy files, resolved where they exist.
 fn protected_roots(scope: Option<&WorkingFiles>) -> Vec<PathBuf> {
     scope
@@ -331,6 +399,7 @@ pub(crate) struct Observer {
     executable: Option<PathBuf>,
     access_paths: crate::configuration::AccessPaths,
     working_files: Option<WorkingFiles>,
+    command_root: OnceCell<Option<PathBuf>>,
     cache: RefCell<BTreeMap<(PathBuf, bool), Option<PathBuf>>>,
     directories: RefCell<BTreeMap<PathBuf, Option<bool>>>,
     #[cfg(any(unix, windows))]
@@ -380,6 +449,7 @@ impl Observer {
             executable: executable.map(PathBuf::from),
             access_paths: crate::configuration::AccessPaths::default(),
             working_files: None,
+            command_root: OnceCell::new(),
             cache: RefCell::new(BTreeMap::new()),
             directories: RefCell::new(BTreeMap::new()),
             #[cfg(any(unix, windows))]
@@ -399,6 +469,26 @@ impl Observer {
         self.working_files = scope.cloned();
         self
     }
+
+    /// The project, then the approved write root a command works in, if any.
+    /// File, web and MCP requests keep the project alone: their decisions must
+    /// not depend on the folder a shell last changed to.
+    fn project_roots(&self) -> impl Iterator<Item = &Path> {
+        let root = self.command_root.get_or_init(|| {
+            matches!(self.input, Input::Argv { .. })
+                .then(|| {
+                    command_root(
+                        &self.project,
+                        &self.cwd,
+                        &self.access_paths,
+                        self.working_files.as_ref(),
+                    )
+                })
+                .flatten()
+        });
+        std::iter::once(self.project.as_path()).chain(root.as_deref())
+    }
+
     fn observed(&self, path: &Path, follow: bool) -> Option<PathBuf> {
         let path = if path.is_absolute() {
             path.to_path_buf()
@@ -425,7 +515,24 @@ impl Observer {
         let suffix = reference["path"].as_str().unwrap_or(".");
         let mut paths = match reference["root"].as_str()? {
             "absolute" => vec![PathBuf::from(reference["path"].as_str()?).into()],
-            "project" => vec![self.project.join(suffix).into()],
+            // Both the project and the write root the command works in, so
+            // `within` covers that root and exclusions keep the project's own.
+            "project" => {
+                let mut roots = Vec::new();
+                for (index, root) in self.project_roots().enumerate() {
+                    let path = root.join(suffix);
+                    // Agents can create links in a write root. A reference
+                    // that leaves it would carry a project rule to folders
+                    // outside both approved locations, so it is unknown, as
+                    // for request-scoped roots below.
+                    if index > 0 && !self.observed(&path, follow)?.starts_with(root) {
+                        self.unverified.set(true);
+                        return None;
+                    }
+                    roots.push(path.into());
+                }
+                roots
+            }
             "read" | "write" => {
                 let mut roots = vec![self.project.join(suffix).into()];
                 if let Some(scope) = &self.working_files {
@@ -1016,10 +1123,14 @@ impl crate::policy::rules::resources::Resources for Observer {
         let Some(path) = self.observed(&lexical, true) else {
             return Ok(Some("evidence_unavailable"));
         };
-        let Some(project) = self.observed(&self.project, true) else {
-            return Ok(Some("evidence_unavailable"));
-        };
-        if !path.starts_with(project) || lexical != path {
+        let mut inside = false;
+        for root in self.project_roots() {
+            let Some(root) = self.observed(root, true) else {
+                return Ok(Some("evidence_unavailable"));
+            };
+            inside |= path.starts_with(root);
+        }
+        if !inside || lexical != path {
             return Ok(Some("location_outside"));
         }
         if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file()) {
@@ -1339,6 +1450,187 @@ mod tests {
         assert_eq!(
             observer(root.path()).same_entry(&target, &excluded),
             Ok(false)
+        );
+    }
+
+    #[test]
+    fn only_a_separate_approved_write_root_becomes_a_command_location() {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let parent = fixture.path().canonicalize().unwrap();
+        let project = parent.join("project");
+        let write = parent.join("acme-registry");
+        let nested = write.join("packs");
+        let read = parent.join("reference");
+        let other = parent.join("other");
+        for folder in [&project, &nested, &read, &other] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let paths = |write: &[&Path]| crate::configuration::AccessPaths {
+            read: vec![text(&read)],
+            write: write.iter().map(|path| text(path)).collect(),
+            deny_read: vec![],
+        };
+        let approved = paths(&[&write, &nested]);
+        assert_eq!(
+            command_root(&project, &write, &approved, None),
+            Some(write.clone())
+        );
+        // The innermost root holding the folder wins.
+        assert_eq!(
+            command_root(&project, &nested, &approved, None),
+            Some(nested.clone())
+        );
+        for cwd in [&project, &read, &other] {
+            assert_eq!(
+                command_root(&project, cwd, &approved, None),
+                None,
+                "{cwd:?}"
+            );
+        }
+        // A root holding the project, or a protected folder, is no location.
+        assert_eq!(
+            command_root(&project, &other, &paths(&[&parent]), None),
+            None
+        );
+        let scope = WorkingFiles {
+            protected: vec![nested.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            command_root(&project, &nested, &paths(&[&write]), Some(&scope)),
+            None
+        );
+    }
+
+    /// A pattern provider for predicates that use no text selectors.
+    struct NoPatterns;
+
+    impl Provider for NoPatterns {
+        fn matches(&self, _: &str, _: &str) -> Result<bool, Error> {
+            Ok(false)
+        }
+        fn work(&self, _: &str, _: &str) -> Result<usize, Error> {
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn project_predicates_cover_the_write_root_and_keep_project_exclusions() {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let parent = fixture.path().canonicalize().unwrap();
+        let project = parent.join("project");
+        let write = parent.join("acme-registry");
+        for folder in [project.join(".shield"), write.join(".shield")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let paths = crate::configuration::AccessPaths {
+            read: vec![],
+            write: vec![write.to_str().unwrap().to_owned()],
+            deny_read: vec![],
+        };
+        let at = |cwd: &Path, operand: &Path| {
+            let input = Input::Argv {
+                executable: "cat".into(),
+                arguments: vec![operand.to_str().unwrap().into()],
+                original_input: serde_json::json!({}),
+            };
+            Observer::new(
+                &input,
+                project.to_str().unwrap(),
+                cwd.to_str().unwrap(),
+                None,
+            )
+            .with_access_paths(&paths)
+        };
+        let within = serde_json::json!({"within":{"root":"project"}});
+        let excluding = serde_json::json!({"within":{"root":"project"},
+            "exclude":[{"root":"project","path":".shield"}]});
+        let patterns = NoPatterns;
+        let cwd =
+            |observer: &Observer, predicate: &Value| observer.cwd(predicate, &patterns).unwrap();
+        assert_eq!(cwd(&at(&write, &write), &within), None);
+        // The project's own exclusions still apply from the write root.
+        let request = at(&write, &project.join(".shield"));
+        assert_eq!(
+            request
+                .argument_path(
+                    project.join(".shield").to_str().unwrap(),
+                    &excluding,
+                    false,
+                    false,
+                    &patterns
+                )
+                .unwrap(),
+            Some("location_excluded")
+        );
+        // A file request keeps the project alone, wherever a shell last was.
+        let file = Observer::new(
+            &Input::File {
+                action: "read".into(),
+                sources: vec![],
+                destination: None,
+                recursive: false,
+                original_input: serde_json::json!({}),
+            },
+            project.to_str().unwrap(),
+            write.to_str().unwrap(),
+            None,
+        )
+        .with_access_paths(&paths);
+        assert_eq!(cwd(&file, &within), Some("location_outside"));
+        // Without the write root, the folder stays outside the project.
+        let unapproved = Observer::new(
+            &Input::Argv {
+                executable: "cat".into(),
+                arguments: vec![],
+                original_input: serde_json::json!({}),
+            },
+            project.to_str().unwrap(),
+            write.to_str().unwrap(),
+            None,
+        );
+        assert_eq!(cwd(&unapproved, &within), Some("location_outside"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_write_root_cannot_carry_a_project_reference_outside() {
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let parent = fixture.path().canonicalize().unwrap();
+        let project = parent.join("project");
+        let write = parent.join("acme-registry");
+        let outside = parent.join("outside");
+        for folder in [project.join("build"), write.clone(), outside.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(outside.join("report.txt"), "Acme").unwrap();
+        std::os::unix::fs::symlink(&outside, write.join("build")).unwrap();
+        let paths = crate::configuration::AccessPaths {
+            read: vec![],
+            write: vec![write.to_str().unwrap().to_owned()],
+            deny_read: vec![],
+        };
+        let target = outside.join("report.txt");
+        let input = Input::Argv {
+            executable: "cat".into(),
+            arguments: vec![target.to_str().unwrap().into()],
+            original_input: serde_json::json!({}),
+        };
+        let observer = Observer::new(
+            &input,
+            project.to_str().unwrap(),
+            write.to_str().unwrap(),
+            None,
+        )
+        .with_access_paths(&paths);
+        let build = serde_json::json!({"within":{"root":"project","path":"build"}});
+        let decision = observer
+            .argument_path(target.to_str().unwrap(), &build, false, false, &NoPatterns)
+            .unwrap();
+        assert_ne!(
+            decision, None,
+            "a linked folder outside both roots met `within`"
         );
     }
 

@@ -195,8 +195,81 @@ pub(super) fn resolve(
             value["outside_path"] =
                 json!({"path":found.path,"access":found.access,"folder":found.folder});
         }
+        if value["code"] == "policy-deny"
+            && value["outside_path"].is_null()
+            && let Some(access_paths) = access_paths
+            && let Some(folder) =
+                named_write_root(value, owner, cwd, native.working_files, access_paths)
+        {
+            // Only an unclassified form can pass from that folder; an explicit
+            // Deny decides the same command there too.
+            let run_there = fallback_only(value);
+            value["approved_folder"] = json!({"path":folder,"run_there":run_there});
+        }
     }
     result
+}
+
+/// Whether every applied Deny came from a fallback rule, which refuses forms
+/// no other rule classified, such as `git -C DIR` when no rule covers it.
+fn fallback_only(value: &Value) -> bool {
+    let mut denies = explanation(value)["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|found| found["decision"] == "deny" && found["applied"] != false)
+        .peekable();
+    denies.peek().is_some() && denies.all(|found| found["fallback"] == true)
+}
+
+/// An approved write root outside the project that the refused request names
+/// but does not work in, such as `git -C <root>`. That folder is already
+/// approved, so proposing access to it is no recovery.
+fn named_write_root(
+    value: &Value,
+    owner: &Path,
+    cwd: &Path,
+    working_files: Option<&crate::location::WorkingFiles>,
+    paths: &crate::configuration::AccessPaths,
+) -> Option<String> {
+    let roots = crate::location::CommandRoots::new(owner, paths, working_files)?;
+    let root = |folder: &Path| roots.holding(&folder.canonicalize().ok()?);
+    let mut named = Vec::new();
+    for operation in value["_shell_analysis"]["operations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let base = operation["cwd"].as_str().map_or(cwd, Path::new);
+        let words = operation["request"]["arguments"].as_array();
+        named.push((base, words));
+    }
+    if named.is_empty() {
+        named.push((
+            cwd,
+            value["_observation"]["request"]["arguments"].as_array(),
+        ));
+    }
+    named.into_iter().find_map(|(base, words)| {
+        let working = root(base);
+        words
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|word| {
+                // `--prefix=<root>` names the folder after its option.
+                let path = word.rsplit_once('=').map_or(word, |(_, path)| path);
+                let path = base.join(path);
+                let folder = if path.is_dir() {
+                    path
+                } else {
+                    path.parent()?.to_path_buf()
+                };
+                root(&folder)
+            })
+            .find(|found| working.as_ref() != Some(found))
+            .and_then(|found| found.to_str().map(str::to_owned))
+    })
 }
 
 /// The IDs of the applied rules that denied the request, which a person
