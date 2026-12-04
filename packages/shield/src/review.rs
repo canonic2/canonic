@@ -170,6 +170,14 @@ pub(crate) enum Error {
     /// An invalid policy load with unresolved markers in named policy files.
     #[error("{0}: Unresolved Git conflict markers. Resolve the conflict and retry.")]
     PolicyFileConflict(String),
+    /// An invalid policy load located in one rule of a named rules file. The
+    /// file is a path inside the project and the rule a validated identity.
+    #[error("{file}, rule {}: {source}", rule.as_deref().unwrap_or("<invalid id>"))]
+    PolicyRule {
+        file: String,
+        rule: Option<String>,
+        source: Box<policy::Error>,
+    },
     /// Live review capacity is full. The counts say how many objects wait for
     /// the operator and which bound was reached.
     #[error(
@@ -265,7 +273,9 @@ impl Error {
             Self::PageItemTooLarge(_) => "item_too_large",
             Self::Overloaded => "overloaded",
             Self::CacheUnavailable => "cache-unavailable",
-            Self::PolicyFiles(_) | Self::PolicyFileConflict(_) => "policy-files-invalid",
+            Self::PolicyFiles(_) | Self::PolicyFileConflict(_) | Self::PolicyRule { .. } => {
+                "policy-files-invalid"
+            }
             Self::Capacity { .. } => "capacity-reached",
         }
     }

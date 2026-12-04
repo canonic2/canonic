@@ -2614,6 +2614,146 @@ fn invalid_policy_files_require_exact_review_and_name_the_problem() {
     }
 }
 
+/// How an invalid `acme-scripts` rule in `.shield/custom.json` is named.
+const INVALID_RULE: &str =
+    ".shield/custom.json, rule acme-scripts: invalid policy: trust_execution";
+
+/// The shared fixture with both agents connected while its policy was valid,
+/// then a custom rule that is valid JSON and schema but fails rule validation:
+/// `trust_execution` with nonliteral operands and no project-file `argument_paths`.
+fn invalid_trust_execution_fixture() -> (assert_fs::TempDir, review::Context) {
+    let (root, context) = fixture();
+    let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","location-v1","regex-v1","structured-rules-v1"],
+        "rules":[{"id":"acme-scripts","decision":"allow","reason":"Acme scripts","trust_execution":true,
+            "conditions":{"domain":"argv","executable":"node",
+                "arguments":{"kind":"options","prefix":["--test"],"flags":[],"values":[],
+                    "operands":{"match":{"regex":"^.+$"},"min":1,"max":1}},
+                "cwd":{"within":{"root":"project"}}}}]});
+    crate::review::operator::integrations::configure_fixture(
+        root.path(),
+        crate::cli::public::IntegrationChoice::all(),
+        crate::review::integrations::DefaultMode::default(),
+    );
+    fs::write(root.path().join(".shield/custom.json"), rules.to_string()).unwrap();
+    fs::write(root.path().join("README.md"), "Acme").unwrap();
+    (root, context)
+}
+
+#[test]
+fn semantically_invalid_trust_execution_rule_names_the_problem_without_handoff_failure() {
+    let (root, _) = invalid_trust_execution_fixture();
+    for agent in ["claude", "codex"] {
+        // Native shell and file requests keep the exact one-time review.
+        let mut requests = vec![("Bash", json!({"command":"git status"}))];
+        if agent == "claude" {
+            requests.push(("Read", json!({"file_path":root.path().join("README.md")})));
+        }
+        for (name, input) in requests {
+            let value = tool(root.path(), agent, name, &input);
+            let text = value.to_string();
+            assert_eq!(denial_decision(&value), "deny", "{agent} {name}: {value}");
+            assert!(
+                text.contains("policy files in .shield/ are invalid")
+                    && text.contains(INVALID_RULE)
+                    && text.contains("request_approve")
+                    && text.contains("status or doctor tool")
+                    && !text.contains("handoff-failed"),
+                "{agent} {name}: {value}"
+            );
+        }
+        // A shell form with no exact review keeps the named problem and says
+        // how to get one.
+        let value = tool(
+            root.path(),
+            agent,
+            "Bash",
+            &json!({"command":"echo \"$HOME\""}),
+        );
+        let text = value.to_string();
+        assert_eq!(denial_decision(&value), "deny", "{agent}: {value}");
+        assert!(
+            text.contains(INVALID_RULE) && text.contains("single literal command"),
+            "{agent}: {value}"
+        );
+        // Another server's MCP tool has no exact review; it is refused by name.
+        let value = tool(root.path(), agent, "mcp__hub__workspace_list", &json!({}));
+        let text = value.to_string();
+        assert_eq!(denial_decision(&value), "deny", "{agent}: {value}");
+        assert!(
+            text.contains("policy files in .shield/ are invalid")
+                && text.contains(INVALID_RULE)
+                && text.contains("status or doctor tool")
+                && !text.contains("handoff-failed")
+                && !text.contains("bindings could not be checked"),
+            "{agent}: {value}"
+        );
+        // Shield's own diagnostic tools stay reachable.
+        for name in ["status", "doctor", "policy_review"] {
+            let value = tool(
+                root.path(),
+                agent,
+                &format!("mcp__shield__{name}"),
+                &json!({}),
+            );
+            assert_ne!(denial_decision(&value), "deny", "{agent} {name}: {value}");
+        }
+    }
+}
+
+#[test]
+fn an_invalid_rule_is_named_by_status_doctor_and_failed_exact_reviews() {
+    let (root, mut context) = invalid_trust_execution_fixture();
+    // A review that cannot be prepared, here from a folder outside the
+    // project, still names the invalid files instead of a generic failure.
+    let outside = assert_fs::TempDir::new().unwrap();
+    let input = json!({"protocol_version":1,"request_id":"acme-outside","expected_project_id":context.project_id,
+        "cwd":outside.path(),"operation":{"kind":"shell","source":"git status","dialect":"posix"},"host":null});
+    let (receipt, exit) = crate::enforcement::protocol::evaluate_native(
+        root.path(),
+        &serde_json::to_vec(&input).unwrap(),
+        &json!({"command":"git status"}),
+        crate::enforcement::protocol::NativeContext {
+            integration: "claude",
+            event: Event::Before,
+            approval: find("claude").unwrap().approval(Event::Before),
+            session_mode: crate::review::session_modes::Mode::Default,
+            context_complete: true,
+            working_files: None,
+        },
+        None,
+        &|_| {},
+    );
+    assert_eq!(exit, 2, "{receipt}");
+    assert_eq!(receipt["code"], "policy-files-invalid", "{receipt}");
+    assert!(
+        receipt["diagnostics"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(INVALID_RULE)),
+        "{receipt}"
+    );
+    // Status and doctor name the failing file and rule.
+    context.agent = Some("claude".into());
+    let connection = review::mcp::Connection::new("acme-invalid-rule".into());
+    for name in ["status", "doctor"] {
+        let response = review::mcp::call_with_bound_confirmation(
+            &context,
+            &connection,
+            name,
+            &json!({}),
+            &|| Ok(()),
+            false,
+            None,
+        );
+        let text = response.to_string();
+        assert!(
+            text.contains("invalid_rule")
+                && text.contains("\"file\":\".shield/custom.json\"")
+                && text.contains("\"rule\":\"acme-scripts\""),
+            "{name}: {response}"
+        );
+    }
+}
+
 #[test]
 fn a_hand_edit_decides_the_next_request_and_a_broken_one_never_falls_back() {
     let (root, _) = fixture();

@@ -36,6 +36,8 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
             error.into(),
             if value["policy_files"]["code"] == "missing_pack" {
                 "shield pack restore"
+            } else if value["policy_files"]["code"] == "invalid_rule" {
+                "Repair or remove the named rule in its rules file, then run shield doctor"
             } else {
                 "Resolve the reported policy file problem, then run shield doctor"
             },

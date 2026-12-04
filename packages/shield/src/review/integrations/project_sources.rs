@@ -386,6 +386,59 @@ pub(in crate::review) fn conflicted_files(config: &Path) -> Vec<(PathBuf, usize)
     files
 }
 
+/// The custom rule the policy load failed on: the rules file's path inside the
+/// configuration directory, the rule's ID when valid, and why it is refused.
+/// Only diagnosis of a failed load calls this.
+///
+/// A rule is named only when its rules file fails to load with the same error
+/// as the policy load (`failure`) and the rule fails alone with that error too.
+/// Without that match a missing pack, a lock or limit failure, or an edit made
+/// after the load would be reported as a rule the user must repair while the
+/// real failure remains. Historical-format files are skipped: their rows are
+/// not current rules, so checking them alone would name valid rules.
+pub(in crate::review) fn invalid_rule(
+    config: &Path,
+    failure: &crate::policy::Error,
+) -> Option<(String, Option<String>, crate::policy::Error)> {
+    let failure = failure.to_string();
+    let resolved = regular_file(config).ok()?;
+    let root = resolved.parent()?;
+    let shared = application::read(&resolved).ok()?;
+    let local = read_project_artifact(root, "config.local.yml").ok();
+    let candidate =
+        Candidate::from_yaml(&configuration::layers::merge(&shared, local.as_deref()).ok()?)
+            .ok()?;
+    for name in candidate
+        .rules_path()
+        .into_iter()
+        .chain(candidate.local_rules_path())
+    {
+        let Ok(text) = read_project_artifact(root, name) else {
+            continue;
+        };
+        let Ok(document) = crate::policy::parse::<Value>(&text) else {
+            continue;
+        };
+        if document["schema_version"] != 1 || document["kind"] != "custom" {
+            continue;
+        }
+        let Err(error) = crate::policy::CustomRules::from_retained_yaml(&text) else {
+            continue;
+        };
+        if error.to_string() != failure {
+            continue;
+        }
+        for row in document["rules"].as_array().into_iter().flatten() {
+            if let Some((id, error)) = crate::policy::rules::invalid_row(row)
+                && error.to_string() == failure
+            {
+                return Some((name.to_owned(), id, error));
+            }
+        }
+    }
+    None
+}
+
 fn git_conflict_line(text: &str) -> Option<usize> {
     const DEFAULT_MARKER_WIDTH: usize = 7;
     let marker = |line: &str, prefix| {

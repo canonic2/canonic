@@ -599,7 +599,12 @@ fn prepare_mcp(
     log: &crate::diagnostics::Log,
 ) -> Result<protocol::Prepared, Value> {
     let mut prepared = protocol::Prepared::load(root, &|stage| log.event("hook_stage", || json!({"stage":stage})))
-        .map_err(|_| {
+        .map_err(|error| {
+            // MCP calls get no exact review while the policy files are
+            // invalid; the refusal names them and Shield's diagnostic tools.
+            if let crate::runtime::Error::PolicyFiles(message) = &error {
+                return adapter.reply(request.event, &feedback::invalid_policy_mcp(message));
+            }
             let mut reply = feedback::deny("mcp-bindings-unavailable");
             reply.reason = "Shield: refused. MCP bindings could not be checked. The agent can diagnose and request repair in this session.".into();
             reply.agent_context = Some("Shield could not determine whether this MCP server is bound to project policy. Call doctor or status, then use its in-session repair route and obtain any required user confirmation before retrying.".into());

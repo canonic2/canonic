@@ -94,7 +94,10 @@ impl From<Error> for RuntimeError {
             Error::StateRecreated => Self::Invalid("project state was recreated; reconnect Shield"),
             Error::CacheUnavailable => Self::CacheUnavailable,
             Error::PolicyFiles(cause) => Self::PolicyFiles(cause.to_string()),
-            error @ Error::PolicyFileConflict(_) => Self::PolicyFiles(error.to_string()),
+            // Both name the failing files; keeping that text is their purpose.
+            error @ (Error::PolicyFileConflict(_) | Error::PolicyRule { .. }) => {
+                Self::PolicyFiles(error.to_string())
+            }
             Error::ApprovalRequired => Self::Invalid("operator approval is required"),
             Error::EnforcementDisabled => {
                 Self::Invalid("Shield enforcement is disabled in this project")

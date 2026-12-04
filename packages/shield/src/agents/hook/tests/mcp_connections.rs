@@ -138,10 +138,11 @@ fn mcp_connections_unknown_bindings_fail_closed_when_snapshot_is_unavailable() {
                 response["hookSpecificOutput"]["permissionDecision"], "deny",
                 "{response}"
             );
+            // The refusal names the invalid files and Shield's diagnostic tools.
+            let text = response.to_string();
             assert!(
-                response
-                    .to_string()
-                    .contains("MCP bindings could not be checked"),
+                text.contains("policy files in .shield/ are invalid")
+                    && text.contains("status or doctor tool"),
                 "{response}"
             );
         }

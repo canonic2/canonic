@@ -84,9 +84,15 @@ fn policy_files(root: &Path, metadata: &Value) -> Value {
                 {
                     "missing_pack"
                 }
+                Error::PolicyRule { .. } => "invalid_rule",
                 _ => "unreadable",
             };
-            json!({"error":error.to_string(),"code":code})
+            let mut value = json!({"error":error.to_string(),"code":code});
+            if let Error::PolicyRule { file, rule, .. } = &error {
+                value["file"] = json!(file);
+                value["rule"] = json!(rule);
+            }
+            value
         }
     }
 }

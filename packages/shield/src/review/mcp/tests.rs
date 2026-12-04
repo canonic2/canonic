@@ -706,6 +706,35 @@ fn lost_child(
     store
 }
 
+/// A locked pack that is missing stays the reported problem, with its restore
+/// route, even when a custom rule is also invalid: naming the rule would send
+/// the user to repair it while the load still fails on the pack.
+#[test]
+fn a_missing_pack_is_not_reported_as_an_invalid_rule() {
+    let (root, context, connection) = fixture();
+    let _source = dependency_registry(&root, &context, &json!([]), false);
+    lost_child(&root, &context, &connection);
+    let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","location-v1","regex-v1","structured-rules-v1"],
+        "rules":[{"id":"acme-scripts","decision":"allow","reason":"Acme scripts","trust_execution":true,
+            "conditions":{"domain":"argv","executable":"node",
+                "arguments":{"kind":"options","prefix":["--test"],"flags":[],"values":[],
+                    "operands":{"match":{"regex":"^.+$"},"min":1,"max":1}},
+                "cwd":{"within":{"root":"project"}}}}]});
+    std::fs::write(root.path().join(".shield/custom.json"), rules.to_string()).unwrap();
+    let config = root.path().join(".shield/config.yml");
+    let mut selected: Value =
+        crate::policy::parse(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    selected["rules"] = json!("custom.json");
+    std::fs::write(&config, selected.to_string()).unwrap();
+    for name in ["status", "doctor"] {
+        let report = invoke(&context, &connection, name, json!({}));
+        let data = &report["data"];
+        assert_eq!(data["policy_files"]["code"], "missing_pack", "{report}");
+        assert!(data["policy_files"]["rule"].is_null(), "{report}");
+        assert_eq!(data["next"]["tool"], "pack_restore", "{report}");
+    }
+}
+
 #[test]
 fn pack_restore_keeps_going_after_one_unfetchable_release() {
     let (root, context, connection) = fixture();

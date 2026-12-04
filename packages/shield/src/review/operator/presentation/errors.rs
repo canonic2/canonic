@@ -138,7 +138,9 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
             ],
         ),
         Error::PolicyFiles(cause) => invalid_policy_files(&cause.to_string()),
-        Error::PolicyFileConflict(_) => invalid_policy_files(&error.to_string()),
+        Error::PolicyFileConflict(_) | Error::PolicyRule { .. } => {
+            invalid_policy_files(&error.to_string())
+        }
         Error::Locked => Report::new(
             "Another Shield operation is writing",
             "The project state is locked by its current writer.",

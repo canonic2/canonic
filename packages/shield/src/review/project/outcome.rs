@@ -27,6 +27,43 @@ pub(in crate::review) fn box_config_sync_action(
     json!({"server":"box","tool":"config_sync","project":project,"arguments":arguments})
 }
 
+/// The summary, guidance and next action for policy files that do not load.
+fn unavailable(
+    files: &Value,
+    doctor: bool,
+    action: impl Fn(&'static str, &[&str]) -> Value,
+) -> Notice {
+    match files["code"].as_str() {
+        Some("missing_pack") => (
+            "Shield policy is unavailable because a locked pack is missing.".into(),
+            "Restore the locked pack artifacts.",
+            action("pack_restore", &["pack", "restore"]),
+        ),
+        Some("invalid_rule") => (
+            format!(
+                "Shield policy is unavailable because rule {} in {} is invalid.",
+                files["rule"].as_str().unwrap_or("<invalid id>"),
+                files["file"].as_str().unwrap_or("a rules file"),
+            ),
+            if doctor {
+                "Repair or remove the named rule in its rules file, then rerun doctor."
+            } else {
+                "Repair or remove the named rule in its rules file. Use Shield doctor to inspect it."
+            },
+            action("doctor", &["doctor"]),
+        ),
+        _ => (
+            "Shield policy is unavailable.".into(),
+            if doctor {
+                "Resolve the reported policy file problem, then rerun doctor."
+            } else {
+                "Use Shield doctor to inspect the policy file problem."
+            },
+            action("doctor", &["doctor"]),
+        ),
+    }
+}
+
 pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     let coverage = &value["coverage"];
     let published = coverage["installed_integrations"]
@@ -34,26 +71,13 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
         .is_some_and(|rows| rows.iter().any(|row| row["status"] == "installed"))
         || coverage["legacy_interceptor"]["status"] == "installed";
     let project = &value["project_root"];
-    let action = |tool, argv: &[&str]| project_action(project, "shield", tool, &json!({}), argv);
+    let action = |tool: &'static str, argv: &[&str]| {
+        project_action(project, "shield", tool, &json!({}), argv)
+    };
     let pending =
         value["pending_setup"].is_object() || crate::review::integrations::setup_pending(coverage);
     let (summary, guidance, next) = if value["policy_files"]["error"].is_string() {
-        match value["policy_files"]["code"].as_str() {
-            Some("missing_pack") => (
-                "Shield policy is unavailable because a locked pack is missing.".into(),
-                "Restore the locked pack artifacts.",
-                action("pack_restore", &["pack", "restore"]),
-            ),
-            _ => (
-                "Shield policy is unavailable.".into(),
-                if doctor {
-                    "Resolve the reported policy file problem, then rerun doctor."
-                } else {
-                    "Use Shield doctor to inspect the policy file problem."
-                },
-                action("doctor", &["doctor"]),
-            ),
-        }
+        unavailable(&value["policy_files"], doctor, action)
     } else if value["enforcement"] == "disabled" {
         (
             "Shield enforcement is disabled. Protected controls remain guarded; policy and session modes have no effect.".into(),
