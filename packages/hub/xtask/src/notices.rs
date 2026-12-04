@@ -1,5 +1,5 @@
 //! Third-party license notices for a release archive, collected from the
-//! locked non-development Cargo graph and the Rust standard library.
+//! locked Cargo release build and the Rust standard library.
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,9 +8,9 @@ use std::process::Command;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::Result;
 use crate::archive::{files_below, slash_path};
 use crate::process::output;
+use crate::{Result, cargo};
 
 const FIRST_PARTY: &[&str] = &[
     "canonic-agent-kit",
@@ -28,97 +28,109 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
-/// The locked Cargo graph for one release target.
-pub fn metadata(package: &Path, target: &str) -> Result<Value> {
-    serde_json::from_str(&output(
-        Command::new("cargo")
-            .args([
-                "metadata",
-                "--locked",
-                "--offline",
-                "--format-version",
-                "1",
-                "--filter-platform",
-                target,
-            ])
-            .current_dir(package),
-    )?)
-    .map_err(|error| format!("invalid cargo metadata: {error}"))
+/// License metadata for packages selected by Hub's locked release build.
+pub fn metadata(build: &mut Command, target: &str) -> Result<Vec<Value>> {
+    // Workspace metadata unifies features from other members. Use the build
+    // unit graph to select Hub's crates, then look up their license metadata.
+    let build: Value = serde_json::from_str(&output(build.args([
+        "--offline",
+        "-Z",
+        "unstable-options",
+        "--unit-graph",
+    ]))?)
+    .map_err(|error| format!("invalid Cargo build unit graph: {error}"))?;
+    if build["version"] != 1 {
+        return Err("unexpected Cargo build unit graph version".into());
+    }
+    let mut metadata: Value = serde_json::from_str(&output(cargo().args([
+        "metadata",
+        "--locked",
+        "--offline",
+        "--format-version",
+        "1",
+        "--filter-platform",
+        target,
+    ]))?)
+    .map_err(|error| format!("invalid cargo metadata: {error}"))?;
+    let packages = metadata["packages"].take();
+    dependencies(&build, packages)
 }
 
-/// The packages reachable from the graph's root through non-development edges.
-fn dependencies(graph: &Value) -> Result<Vec<&Value>> {
-    let packages: HashMap<&str, &Value> = graph["packages"]
+/// Join release build units to metadata by Cargo package ID and de-duplicate
+/// packages that have multiple units (such as a build script and a library).
+fn dependencies(build: &Value, packages: Value) -> Result<Vec<Value>> {
+    let mut packages = match packages {
+        Value::Array(packages) => packages
+            .into_iter()
+            .map(|item| (text(&item, "id").to_owned(), item))
+            .collect::<HashMap<_, _>>(),
+        _ => return Err("cargo metadata has no packages".into()),
+    };
+    let ids: BTreeSet<_> = build["units"]
         .as_array()
-        .ok_or("cargo metadata has no packages")?
+        .ok_or("cargo unit graph has no build units")?
         .iter()
-        .map(|item| (text(item, "id"), item))
+        .map(|unit| text(unit, "pkg_id"))
         .collect();
-    let nodes: HashMap<&str, &Value> = graph["resolve"]["nodes"]
-        .as_array()
-        .ok_or("cargo metadata has no resolved graph")?
-        .iter()
-        .map(|node| (text(node, "id"), node))
-        .collect();
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![text(&graph["resolve"], "root")];
-    while let Some(identity) = pending.pop() {
-        if !seen.insert(identity) {
-            continue;
-        }
-        if seen.len() > 2048 {
-            return Err("Unexpected dependency graph size".into());
-        }
-        let node = nodes
-            .get(identity)
-            .ok_or_else(|| format!("cargo metadata misses node {identity}"))?;
-        for dependency in node["deps"].as_array().into_iter().flatten() {
-            let runtime = dependency["dep_kinds"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|kind| kind["kind"].as_str() != Some("dev"));
-            if runtime {
-                pending.push(text(dependency, "pkg"));
-            }
-        }
+    if ids.is_empty() || ids.len() > 2048 {
+        return Err("Unexpected dependency graph size".into());
     }
-    seen.into_iter()
-        .map(|identity| {
+    ids.into_iter()
+        .map(|id| {
             packages
-                .get(identity)
-                .copied()
-                .ok_or_else(|| format!("cargo metadata misses package {identity}"))
+                .remove(id)
+                .ok_or_else(|| format!("cargo metadata misses package {id}"))
         })
         .collect()
 }
 
-/// A license that this crate version left out of its archive, taken from a
-/// reviewed copy in third-party/ that matches the published source revision.
-fn reviewed_license(package: &Path, item: &Value) -> Option<PathBuf> {
-    let published = (
-        text(item, "name"),
-        text(item, "version"),
-        text(item, "license"),
-        text(item, "repository"),
-    );
-    if published
-        != (
-            "pratt",
-            "0.4.0",
-            "MIT",
-            "https://github.com/segeljakt/pratt/",
-        )
-    {
+/// A license that these crate versions left out of their archives, taken
+/// from the matching upstream release or a reviewed copy in third-party/.
+fn reviewed_license(package: &Path, item: &Value, crates: &[Value]) -> Option<PathBuf> {
+    if text(item, "license") != "MIT" {
         return None;
     }
+    let (name, version, repository) = (
+        text(item, "name"),
+        text(item, "version"),
+        text(item, "repository"),
+    );
+    if matches!(name, "uuid-simd" | "vsimd")
+        && version == "0.8.0"
+        && repository == "https://github.com/Nugine/simd"
+    {
+        let reviewed =
+            published_commit(item).as_deref() == Some("d74c030d9dc4f3cae02146d1f497ff62726ef09a");
+        return reviewed.then(|| package.join("../shield/third-party/simd-0.8.0.LICENSE"));
+    }
+    if matches!(name, "jsonschema-regex" | "jsonschema-value")
+        && version == "0.63.2"
+        && repository == "https://github.com/Stranger6667/jsonschema"
+    {
+        return crates
+            .iter()
+            .find(|sibling| {
+                text(sibling, "name") == "jsonschema"
+                    && ["version", "source", "repository", "license"]
+                        .iter()
+                        .all(|field| sibling[*field] == item[*field])
+            })
+            .map(|sibling| Path::new(text(sibling, "manifest_path")).with_file_name("LICENSE"));
+    }
+    if name == "pratt" && version == "0.4.0" && repository == "https://github.com/segeljakt/pratt/"
+    {
+        let reviewed =
+            published_commit(item).as_deref() == Some("4a00d5eaf44aabc0856ae4e1d05fcd8eab646a94");
+        return reviewed.then(|| package.join("third-party/pratt-0.4.0.LICENSE"));
+    }
+    None
+}
+
+/// The upstream commit a published crate records in `.cargo_vcs_info.json`.
+fn published_commit(item: &Value) -> Option<String> {
     let vcs = Path::new(text(item, "manifest_path")).with_file_name(".cargo_vcs_info.json");
-    let commit = fs::read_to_string(vcs)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value["git"]["sha1"].as_str().map(str::to_owned));
-    (commit.as_deref() == Some("4a00d5eaf44aabc0856ae4e1d05fcd8eab646a94"))
-        .then(|| package.join("third-party/pratt-0.4.0.LICENSE"))
+    let value: Value = serde_json::from_str(&fs::read_to_string(vcs).ok()?).ok()?;
+    value["git"]["sha1"].as_str().map(str::to_owned)
 }
 
 struct Copier<'a> {
@@ -158,7 +170,7 @@ impl Copier<'_> {
 pub fn stage_notices(
     package: &Path,
     stage: &Path,
-    graph: &Value,
+    crates: &[Value],
     rust_sysroot: &Path,
 ) -> Result<(Value, usize)> {
     let pattern =
@@ -169,8 +181,7 @@ pub fn stage_notices(
         total: 0,
     };
     let (mut rows, mut first_party, mut missing) = (Vec::new(), Vec::new(), Vec::new());
-    let crates = dependencies(graph)?;
-    for &item in &crates {
+    for item in crates {
         let (name, version) = (text(item, "name"), text(item, "version"));
         if FIRST_PARTY.contains(&name) && item["source"].is_null() {
             first_party.push(format!("{name} {version}"));
@@ -205,7 +216,7 @@ pub fn stage_notices(
             notices.push(copier.copy(file, &folder.join(relative))?);
         }
         if notices.is_empty() {
-            let Some(reviewed) = reviewed_license(package, item) else {
+            let Some(reviewed) = reviewed_license(package, item, crates) else {
                 missing.push(format!("{name} {version}"));
                 continue;
             };
@@ -243,33 +254,74 @@ mod tests {
             r#"{"git":{"sha1":"4a00d5eaf44aabc0856ae4e1d05fcd8eab646a94"}}"#,
         )
         .unwrap();
-        assert!(reviewed_license(package, &item).unwrap().is_file());
+        assert!(reviewed_license(package, &item, &[]).unwrap().is_file());
         fs::write(&vcs, r#"{"git":{"sha1":"another-revision"}}"#).unwrap();
-        assert_eq!(reviewed_license(package, &item), None);
+        assert_eq!(reviewed_license(package, &item, &[]), None);
     }
 
     #[test]
-    fn runtime_graph_skips_development_only_edges() {
+    fn joins_only_unique_build_packages_to_metadata() {
+        let packages = json!([
+            {"id": "hub", "name": "canonic-hub"},
+            {"id": "runtime", "name": "acme-runtime"},
+            {"id": "dev", "name": "acme-dev"},
+            {"id": "xtask-feature", "name": "acme-workspace-feature"}
+        ]);
         let graph = json!({
-            "packages": [
-                {"id": "root", "name": "canonic-hub"},
-                {"id": "runtime", "name": "acme-runtime"},
-                {"id": "dev", "name": "acme-dev"}
-            ],
-            "resolve": {"root": "root", "nodes": [
-                {"id": "root", "deps": [
-                    {"pkg": "runtime", "dep_kinds": [{"kind": null}]},
-                    {"pkg": "dev", "dep_kinds": [{"kind": "dev"}]}
-                ]},
-                {"id": "runtime", "deps": []},
-                {"id": "dev", "deps": []}
-            ]}
+            "units": [
+                {"pkg_id": "hub"},
+                {"pkg_id": "runtime"},
+                {"pkg_id": "runtime"}
+            ]
         });
-        let names: Vec<_> = dependencies(&graph)
-            .unwrap()
-            .iter()
-            .map(|item| text(item, "name").to_owned())
-            .collect();
+        let selected = dependencies(&graph, packages).unwrap();
+        let names: Vec<_> = selected.iter().map(|item| text(item, "name")).collect();
         assert_eq!(names, ["canonic-hub", "acme-runtime"]);
+    }
+
+    #[test]
+    #[ignore = "requires the locked dependencies for the native release target in Cargo's cache"]
+    fn stages_notices_from_the_locked_native_hub_build() {
+        let package = crate::package_root();
+        let host = output(Command::new("rustc").arg("-vV").current_dir(&package)).unwrap();
+        let target = host
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .unwrap();
+        let crates = metadata(
+            cargo().args([
+                "build",
+                "--release",
+                "--locked",
+                "--bin",
+                "hub",
+                "--target",
+                target,
+            ]),
+            target,
+        )
+        .unwrap();
+        assert!(crates.iter().any(|item| item["name"] == "canonic-hub"));
+        assert!(
+            crates
+                .iter()
+                .all(|item| item["name"] != "xtask" && item["name"] != "zip")
+        );
+        let sysroot = output(
+            Command::new("rustc")
+                .args(["--print", "sysroot"])
+                .current_dir(&package),
+        )
+        .unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        let (record, count) =
+            stage_notices(&package, stage.path(), &crates, Path::new(&sysroot)).unwrap();
+        assert!(count > record["dependencies"].as_array().unwrap().len());
+        assert!(
+            stage
+                .path()
+                .join("licenses/rust-standard-library/COPYRIGHT-library.html")
+                .is_file()
+        );
     }
 }

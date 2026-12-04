@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 
 use crate::archive::{self, digest, lower_hex};
 use crate::process::{output, run_with_input, run_within};
-use crate::{Result, linux, notices, package_root, without_test_environment, workspace_root};
+use crate::{
+    Result, cargo, linux, notices, package_root, without_test_environment, workspace_root,
+};
 
 /// Hub publishes GNU/Linux, macOS and Windows on x64 and ARM64.
 pub const TARGETS: &[&str] = &[
@@ -135,27 +137,16 @@ fn native(version: &str, target: &str, commit: &str, out: &Path) -> Result<()> {
             .current_dir(&package),
         Duration::from_secs(600),
     )?;
-    let graph = notices::metadata(&package, target)?;
-    let declared = graph["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|item| item["name"] == "canonic-hub")
-        .and_then(|item| item["version"].as_str())
-        .unwrap_or_default();
-    if declared != version {
-        return Err(format!(
-            "Expected the Hub version from Cargo.toml ({declared})"
-        ));
-    }
     let parent = out.parent().ok_or("the output needs a parent folder")?;
     let work = tempfile::Builder::new()
         .prefix("hub-release-")
         .tempdir_in(parent)
         .map_err(|error| format!("cannot create a work folder: {error}"))?;
     let target_directory = work.path().join("target");
-    run_within(
-        without_test_environment(&mut Command::new("cargo"))
+    let flags = rustflags(target, &mappings(&target_directory)?);
+    let build = || {
+        let mut command = cargo();
+        without_test_environment(&mut command)
             .args([
                 "build",
                 "--release",
@@ -167,13 +158,21 @@ fn native(version: &str, target: &str, commit: &str, out: &Path) -> Result<()> {
             ])
             .arg("--target-dir")
             .arg(&target_directory)
-            .env(
-                "CARGO_ENCODED_RUSTFLAGS",
-                rustflags(target, &mappings(&target_directory)?),
-            )
-            .current_dir(&package),
-        Duration::from_mins(70),
-    )?;
+            .env("CARGO_ENCODED_RUSTFLAGS", &flags);
+        command
+    };
+    let crates = notices::metadata(&mut build(), target)?;
+    let declared = crates
+        .iter()
+        .find(|item| item["name"] == "canonic-hub")
+        .and_then(|item| item["version"].as_str())
+        .unwrap_or_default();
+    if declared != version {
+        return Err(format!(
+            "Expected the Hub version from Cargo.toml ({declared})"
+        ));
+    }
+    run_within(&mut build(), Duration::from_mins(70))?;
     let binary = target_directory
         .join(target)
         .join("release")
@@ -192,7 +191,14 @@ fn native(version: &str, target: &str, commit: &str, out: &Path) -> Result<()> {
             .args(["--print", "sysroot"])
             .current_dir(&package),
     )?);
-    stage(&package, &staged, &binary, record.clone(), &graph, &sysroot)?;
+    stage(
+        &package,
+        &staged,
+        &binary,
+        record.clone(),
+        &crates,
+        &sysroot,
+    )?;
     let pending = work.path().join("artifacts");
     fs::create_dir(&pending)
         .map_err(|error| format!("cannot create {}: {error}", pending.display()))?;
@@ -228,7 +234,7 @@ fn stage(
     staged: &Path,
     binary: &Path,
     mut record: Value,
-    graph: &Value,
+    crates: &[Value],
     sysroot: &Path,
 ) -> Result<()> {
     fs::create_dir(staged)
@@ -240,7 +246,7 @@ fn stage(
         .map_err(|error| format!("cannot copy the executable: {error}"))?;
     fs::copy(package.join("LICENSE"), staged.join("LICENSE"))
         .map_err(|error| format!("cannot copy LICENSE: {error}"))?;
-    let (notices, _) = notices::stage_notices(package, staged, graph, sysroot)?;
+    let (notices, _) = notices::stage_notices(package, staged, crates, sysroot)?;
     if let (Some(record), Value::Object(notices)) = (record.as_object_mut(), notices) {
         record.extend(notices);
     }
@@ -318,14 +324,12 @@ mod tests {
             "Rust notices",
         )
         .unwrap();
-        let graph = json!({
-            "packages": [{"id": "root", "name": "canonic-hub", "version": "1.2.3", "source": null}],
-            "resolve": {"root": "root", "nodes": [{"id": "root", "deps": []}]}
-        });
+        let crates =
+            [json!({"id": "root", "name": "canonic-hub", "version": "1.2.3", "source": null})];
         let record = json!({"product": "hub", "version": "1.2.3", "target": target,
             "source_revision": "b".repeat(40), "binary_sha256": digest(&binary).unwrap()});
         let staged = root.path().join(format!("hub-1.2.3-{target}"));
-        stage(package, &staged, &binary, record.clone(), &graph, &sysroot).unwrap();
+        stage(package, &staged, &binary, record.clone(), &crates, &sysroot).unwrap();
         let artifacts = root.path().join("artifacts");
         fs::create_dir(&artifacts).unwrap();
         let executable = package_candidate(

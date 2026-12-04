@@ -94,6 +94,8 @@ pub const USAGE: &str = "\
 
 fn gh() -> Command {
     let mut command = Command::new("gh");
+    // Discard Cargo's fixture settings so gh can find the operator's login.
+    crate::without_test_environment(&mut command);
     command.current_dir(package_root());
     command
 }
@@ -682,6 +684,18 @@ mod tests {
     use super::*;
 
     const VERSION: &str = "1.2.3";
+
+    #[test]
+    fn github_cli_uses_operator_login_configuration() {
+        let command = gh();
+        for key in ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"] {
+            assert_eq!(
+                command.get_envs().find(|(name, _)| *name == key),
+                Some((std::ffi::OsStr::new(key), None))
+            );
+        }
+        assert!(!command.get_envs().any(|(name, _)| name == "GH_CONFIG_DIR"));
+    }
 
     fn commit() -> String {
         "b".repeat(40)
