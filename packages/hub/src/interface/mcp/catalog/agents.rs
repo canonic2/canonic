@@ -22,7 +22,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_list",
-        "List the agents working in the workspace with their state and capabilities.",
+        "List the agents working in the workspace with their state and capabilities, including live agent terminals with their execution ID and attach command.",
         &["workspace", "refresh"],
         &[],
     ),

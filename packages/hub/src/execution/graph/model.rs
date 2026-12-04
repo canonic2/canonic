@@ -39,6 +39,11 @@ pub(crate) struct Execution {
     pub(crate) timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) binding: Option<String>,
+    /// The agent kind (`claude`, `codex`, ...) when this execution is an agent
+    /// terminal. Records written before the field existed omit it: they are
+    /// not listed as agent terminals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_kind: Option<String>,
     /// The registry sequence of the commit that first recorded a terminal
     /// execution; retention keeps each workspace's newest finished commands by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

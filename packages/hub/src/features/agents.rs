@@ -105,6 +105,12 @@ pub(crate) fn adapter(kind: &str) -> Result<&'static dyn AgentAdapter> {
     Err(error)
 }
 
+/// The command that attaches a terminal to the agent terminal `execution` of
+/// the project holding state `root`.
+pub(crate) fn attach_command(root: &std::path::Path, execution: &str) -> String {
+    crate::workspaces::project::command(root, &format!("agent attach {execution}"))
+}
+
 /// Refuses with `workspace_not_ready` unless Hub's agent configuration for
 /// `kind` is published in `checkout`, naming the setup that settles it. `root`
 /// is the project's state root. Generic shells, and kinds Hub publishes

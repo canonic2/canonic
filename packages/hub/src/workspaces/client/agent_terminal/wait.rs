@@ -2,10 +2,10 @@
 //! the terminal owner's endpoint for the execution's milestones. It holds no
 //! manager lock, execution worker or terminal input while it waits.
 
-use super::{Error, Result, observe, owned, project};
+use super::{Error, Result, observe, owned};
 use crate::{
     features::agents::{
-        milestones,
+        attach_command, milestones,
         wait::{self, Budget, Mode, POLL, Request, Since},
     },
     workspaces::model::now,
@@ -209,10 +209,6 @@ fn exited(snapshot: &Value, status: Option<u8>, position: Option<&(String, u64)>
 fn exit_status(root: &Path, execution: &str) -> Option<u8> {
     let view = owned::execution(root, execution).ok()?;
     super::super::terminal_phase(&view["execution"]).then(|| super::super::exit_status(&view))
-}
-
-fn attach_command(root: &Path, execution: &str) -> String {
-    project::command(root, &format!("agent attach {execution}"))
 }
 
 /// `hub agent wait` and MCP `agent_wait`: one result, with each milestone

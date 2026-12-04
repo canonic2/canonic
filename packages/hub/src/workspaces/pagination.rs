@@ -835,6 +835,7 @@ mod tests {
                     command_kind: None,
                     timeout_ms: None,
                     binding: None,
+                    agent_kind: None,
                     finished: None,
                 },
             );

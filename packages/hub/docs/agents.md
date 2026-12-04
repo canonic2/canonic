@@ -256,6 +256,19 @@ running. Reads never return transcripts.
 
 Stopped agents, and the agents of removed workspaces, stay listed.
 
+`hub agent list` also shows the workspace's live agent terminals, after the
+agents above, whoever started them: an MCP client's `agent_start` or a
+`hub agent start` in another shell. Each terminal shows its kind, execution
+ID, state and the `hub agent attach` command that opens it. In `--json`
+output, terminal entries have `"source": "terminal"` and the agents above
+`"source": "host_thread"`. A terminal leaves the list when it ends. The list
+shows the state Hub last saved: if the project manager stopped unexpectedly,
+for example in a crash or restart, a terminal keeps its last state until a
+Hub command starts the manager again and it recovers the terminal. Terminals
+started before this Hub release, or through a project manager started by one,
+aren't listed; they appear for terminals started after that manager is
+replaced.
+
 ## Message an agent
 
 ```sh

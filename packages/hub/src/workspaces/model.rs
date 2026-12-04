@@ -1085,6 +1085,10 @@ pub(crate) struct AdHoc {
     pub(crate) compose: Option<crate::execution::compose::MemberRequest>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) codex_hook_review: bool,
+    /// The agent kind of an agent terminal, recorded on its execution. Only
+    /// managers advertising `hub-agent-terminal-kind-v1` accept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_kind: Option<String>,
     pub(crate) workspace: String,
     pub(crate) request_id: String,
     pub(crate) kind: String,

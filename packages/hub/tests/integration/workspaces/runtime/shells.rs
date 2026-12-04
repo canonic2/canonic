@@ -128,6 +128,94 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
     runtime.wait(|status| status["state"] == "stopped");
 }
 
+#[test]
+fn agent_list_reports_live_agent_terminals_to_every_caller_until_they_end() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let mut started = Vec::new();
+    for kind in ["claude", "codex"] {
+        let reply = client.call("agent_start", json!({"kind":kind}));
+        assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
+        started.push((
+            kind,
+            reply["data"]["execution"].as_str().unwrap().to_owned(),
+            reply["data"]["attach_command"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let terminals = |agents: &Value| -> Vec<Value> {
+        agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|agent| agent["source"] == "terminal")
+            .cloned()
+            .collect()
+    };
+    // The starting connection, another connection and the CLI all see them.
+    let mut other = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let listed = [
+        client.call("agent_list", json!({}))["data"]["agents"].clone(),
+        other.call("agent_list", json!({}))["data"]["agents"].clone(),
+        runtime.call(&["agent", "list", "-w", "acme"])["agents"].clone(),
+    ];
+    for agents in &listed {
+        let terminals = terminals(agents);
+        assert_eq!(terminals.len(), 2, "{agents}");
+        for (kind, execution, attach) in &started {
+            let entry = terminals
+                .iter()
+                .find(|entry| entry["execution"] == execution.as_str())
+                .unwrap_or_else(|| panic!("{execution} missing from {agents}"));
+            assert_eq!(entry["kind"], *kind, "{entry}");
+            assert_eq!(entry["attach_command"], attach.as_str(), "{entry}");
+            assert!(
+                matches!(
+                    entry["state"].as_str(),
+                    Some("accepted" | "planning" | "waiting" | "running")
+                ),
+                "{entry}"
+            );
+        }
+    }
+    let page = client.call("agent_list", json!({"limit":1}));
+    let cursor = page["data"]["next_cursor"].as_str().unwrap();
+    let next = client.call("agent_list", json!({"limit":1,"cursor":cursor}));
+    assert_eq!(
+        next["data"]["agents"].as_array().unwrap().len(),
+        1,
+        "{next}"
+    );
+    assert_ne!(page["data"]["agents"][0], next["data"]["agents"][0]);
+    assert!(other.close().success());
+
+    for (_, execution, _) in &started {
+        runtime.call(&["process", "stop", "--execution", execution]);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let agents = client.call("agent_list", json!({}))["data"]["agents"].clone();
+        if terminals(&agents).is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ended terminals still listed: {agents}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(client.close().success());
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
 fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
     let checkout_tools = runtime.manager.checkout.join("tools");
     fs::create_dir(&checkout_tools).unwrap();
@@ -281,6 +369,17 @@ fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping()
             "{attach}"
         );
         assert_eq!(start(), started, "exact replay");
+        // The start command has exited; its detached terminal stays listed.
+        let agents = runtime.call(&["agent", "list", "-w", "acme"])["agents"].clone();
+        let listed = agents
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["execution"] == id)
+            .unwrap_or_else(|| panic!("{id} missing from {agents}"));
+        assert_eq!(listed["source"], "terminal", "{listed}");
+        assert_eq!(listed["kind"], kind, "{listed}");
+        assert_eq!(listed["attach_command"], attach, "{listed}");
         let changed = cli_agent_start(
             &runtime,
             &path,

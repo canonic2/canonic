@@ -4,8 +4,8 @@ pub(crate) mod detached;
 pub(crate) mod wait;
 
 use super::{
-    Error, RawMode, Result, admit_shell, check_terminal_cancellation, focus, model, owned, relay,
-    window,
+    AgentTerminal, Error, RawMode, Result, admit_shell, check_terminal_cancellation, focus, model,
+    owned, relay, window,
 };
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, RESIZE, read_frame, resize, write_frame},
@@ -154,7 +154,7 @@ impl<'a> Launch<'a> {
             "kind": self.kind,
             "workspace_id": self.workspace,
             "execution": self.id,
-            "attach_command": project::command(self.root, &format!("agent attach {}", self.id)),
+            "attach_command": crate::features::agents::attach_command(self.root, &self.id),
         });
         if let Some(prompt) = self.pending_prompt {
             result["pending_prompt"] = json!(prompt);
@@ -248,7 +248,10 @@ impl<'a> Launch<'a> {
             false,
             None,
             Some(&self.id),
-            codex_hook_review,
+            Some(AgentTerminal {
+                kind: self.kind,
+                codex_hook_review,
+            }),
             cancelled,
             &environment,
         )?;

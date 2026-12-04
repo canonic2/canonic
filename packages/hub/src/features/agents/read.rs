@@ -6,14 +6,16 @@ use super::{
     protocol::{Backend, Reply, Request},
     state,
 };
+use crate::execution::graph::Execution;
 use crate::features::pagination;
 use crate::features::task;
 use crate::features::task::model::Document;
-use crate::workspaces::model::{Registry, Workspace};
+use crate::workspaces::model::{Registry, Tag, Workspace};
 use crate::workspaces::storage::Store;
 use crate::workspaces::{Error, Result};
 use canonic_mcp_kit::page::{Builder, Limits, Position, Request as PageRequest};
 use serde_json::{Value, json};
+use std::ops::Bound;
 use std::path::Path;
 
 /// Host observations one `agent list --refresh` makes.
@@ -141,6 +143,7 @@ fn view(
     connected: Option<&Capabilities>,
 ) -> Result<Value> {
     let mut value = state::record_view(agent, observation, sequence);
+    value["source"] = json!("host_thread");
     value["capabilities"] = match connected {
         Some(capabilities) => json!(capabilities),
         None => json!(capabilities::capabilities(&agent.kind, false)?),
@@ -162,56 +165,141 @@ fn view(
     Ok(value)
 }
 
+/// One `agent list` entry: a host-thread agent record, or a live agent
+/// terminal execution of the workspace.
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    Record(&'a Agent),
+    Terminal(&'a Execution),
+}
+
+/// Records come first, in agent ID order, then terminals in execution ID
+/// order under this keyset prefix. IDs are lowercase hex, which sorts below
+/// it, so a terminal position lies after every record position.
+const TERMINAL_KEY: char = 't';
+
+impl Entry<'_> {
+    fn position(self) -> Position {
+        Position::Keyset(match self {
+            Self::Record(agent) => agent.id.clone().into_bytes(),
+            Self::Terminal(execution) => format!("{TERMINAL_KEY}{}", execution.id).into_bytes(),
+        })
+    }
+}
+
+/// The position a list page resumes after: an agent ID, or a terminal's
+/// prefixed execution ID.
+fn resume_key(key: Option<Vec<u8>>) -> Result<Option<String>> {
+    key.map(|key| {
+        String::from_utf8(key)
+            .ok()
+            .filter(|key| {
+                crate::workspaces::model::valid_id(key.strip_prefix(TERMINAL_KEY).unwrap_or(key))
+            })
+            .ok_or_else(|| canonic_mcp_kit::page::Error::InvalidCursor.into())
+    })
+    .transpose()
+}
+
+/// The workspace's agent records after `resume`; none after a terminal's
+/// position, which sorts after every agent ID.
+fn records<'a>(document: &'a Document, resume: Option<&str>) -> impl Iterator<Item = &'a Agent> {
+    document
+        .agents
+        .range::<str, _>((
+            resume.map_or(Bound::Unbounded, Bound::Excluded),
+            Bound::Unbounded,
+        ))
+        .map(|(_, agent)| agent)
+}
+
+/// The workspace's live agent terminals after `resume`: executions that
+/// recorded an agent kind and have not finished, read through the live index.
+/// One awaiting recovery stays listed; its process may still run.
+fn terminals<'a>(
+    state: &'a Registry,
+    workspace: &str,
+    resume: Option<&str>,
+) -> impl Iterator<Item = &'a Execution> {
+    let start = resume
+        .and_then(|key| key.strip_prefix(TERMINAL_KEY))
+        .map_or(Bound::Unbounded, Bound::Excluded);
+    state
+        .executions
+        .executions
+        .find_from(Tag::LiveWorkspace, workspace, start)
+        .map(|(_, execution)| execution)
+        .filter(|execution| execution.agent_kind.is_some() && !execution.phase.finished())
+}
+
+/// A live agent terminal as `agent list` reports it.
+fn terminal_view(root: &Path, execution: &Execution) -> Value {
+    json!({
+        "source": "terminal",
+        "kind": execution.agent_kind,
+        "workspace_id": execution.workspace_id,
+        "execution": execution.id,
+        "state": execution.phase,
+        "attach_command": super::attach_command(root, &execution.id),
+    })
+}
+
 /// `agent list` and `agent show`, from committed state. `--refresh` asks at
 /// most two hosts and saves what they report in the observation cache.
 pub(crate) fn inspect(root: &Path, name: &str, input: &Input) -> Result<Value> {
-    let state = Store::snapshot(root)?;
-    let workspace = task::storage::selected(&state, &input.workspace)?;
+    inspect_registry(root, &Store::snapshot(root)?, name, input)
+}
+
+/// `inspect` over `state`, which tests can hold executions in that only a
+/// full admission could commit.
+pub(in crate::features::agents) fn inspect_registry(
+    root: &Path,
+    state: &Registry,
+    name: &str,
+    input: &Input,
+) -> Result<Value> {
+    let workspace = task::storage::selected(state, &input.workspace)?;
     let address = state.address(workspace);
-    let document = task::storage::load(root, &state, workspace)?;
+    let document = task::storage::load(root, state, workspace)?;
     let reference = state.planning.get(&workspace.id);
     let scope = pagination::scope("agent_list", &(&workspace.id, &input.refresh))?;
-    let start = pagination::start(&scope, &input.page)?
-        .map(String::from_utf8)
-        .transpose()
-        .map_err(|_| canonic_mcp_kit::page::Error::InvalidCursor)?;
-    if start
-        .as_deref()
-        .is_some_and(|key| !crate::workspaces::model::valid_id(key))
-    {
-        return Err(canonic_mcp_kit::page::Error::InvalidCursor.into());
-    }
+    let resume = resume_key(pagination::start(&scope, &input.page)?)?;
     let request = PageRequest::from_cli(
         input.page.cursor.as_deref(),
         input.page.limit,
         Limits::STANDARD,
     )?;
-    let mut records: Vec<_> = if name == "agent_show" {
-        vec![state::selected(&document, input.id.as_deref())?]
+    let limit = usize::try_from(request.limit.get()).expect("validated item limit");
+    let mut entries: Vec<_> = if name == "agent_show" {
+        vec![Entry::Record(state::selected(
+            &document,
+            input.id.as_deref(),
+        )?)]
     } else {
-        document
-            .agents
-            .range::<String, _>((
-                start
-                    .as_ref()
-                    .map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
-                std::ops::Bound::Unbounded,
-            ))
-            .map(|(_, agent)| agent)
-            .take(usize::try_from(request.limit.get()).expect("validated item limit") + 1)
+        records(&document, resume.as_deref())
+            .map(Entry::Record)
+            .chain(terminals(state, &workspace.id, resume.as_deref()).map(Entry::Terminal))
+            .take(limit + 1)
             .collect()
     };
-    let mut more = name == "agent_list"
-        && records.len() > usize::try_from(request.limit.get()).expect("validated item limit");
+    let mut more = name == "agent_list" && entries.len() > limit;
     if more {
-        records.pop();
+        entries.pop();
     }
+    let records: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Record(agent) => Some(*agent),
+            Entry::Terminal(_) => None,
+        })
+        .collect();
     let Refreshed {
         cache,
         outcomes: refreshes,
         omitted,
         cache_error,
-    } = refresh_page(&records, input.refresh, &state, &document, reference)?;
+    } = refresh_page(&records, input.refresh, state, &document, reference)?;
+    let mut outcomes = refreshes.iter();
     let mut views = Vec::new();
     let mut builder = Builder::new(
         &scope,
@@ -220,23 +308,30 @@ pub(crate) fn inspect(root: &Path, name: &str, input: &Input) -> Result<Value> {
         1024 * 1024,
         "agent_show",
     )?;
-    for (agent, refreshed) in records.iter().zip(&refreshes) {
-        let connected = refreshed.as_ref().and_then(|r| r.as_ref().ok());
-        let mut value = view(
-            root,
-            &address,
-            &document,
-            agent,
-            cache.records.get(&agent.id),
-            cache.sequence,
-            connected,
-        )?;
-        if let Some(Err(error)) = refreshed {
-            value["refresh_error"] = json!({"code":error.code,"message":error.message});
-        }
+    for entry in entries {
+        let value = match entry {
+            Entry::Record(agent) => {
+                let outcome = outcomes.next().expect("one outcome per record");
+                let connected = outcome.as_ref().and_then(|r| r.as_ref().ok());
+                let mut value = view(
+                    root,
+                    &address,
+                    &document,
+                    agent,
+                    cache.records.get(&agent.id),
+                    cache.sequence,
+                    connected,
+                )?;
+                if let Some(Err(error)) = outcome {
+                    value["refresh_error"] = json!({"code":error.code,"message":error.message});
+                }
+                value
+            }
+            Entry::Terminal(execution) => terminal_view(root, execution),
+        };
         if name == "agent_show" {
             views.push(value);
-        } else if !builder.push(value, &Position::Keyset(agent.id.as_bytes().to_vec()))? {
+        } else if !builder.push(value, &entry.position())? {
             more = true;
             break;
         }

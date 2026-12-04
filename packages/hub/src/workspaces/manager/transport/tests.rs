@@ -403,6 +403,55 @@ fn workspace_runtime_uses_saved_state_when_the_manager_lacks_the_runtime_query()
 }
 
 #[test]
+fn agent_terminal_kind_reaches_only_managers_that_record_it() {
+    let input = crate::workspaces::model::AdHoc {
+        codex_hook_review: false,
+        agent_kind: Some("claude".into()),
+        secret_profile: None,
+        compose: None,
+        workspace: "acme".into(),
+        request_id: id().unwrap(),
+        kind: "exec".into(),
+        argv: vec!["claude".into()],
+        timeout_ms: None,
+        execution: None,
+        environment: std::collections::BTreeMap::new(),
+        terminal: None,
+        config: None,
+    };
+    let mut request = envelope(
+        None,
+        Payload::Action(Action::AdHoc { input }),
+        vec!["state".into()],
+    )
+    .unwrap();
+    let kind = request.payload.pointer("/action/input/agent_kind").cloned();
+    assert_eq!(kind, Some(json!("claude")));
+    let manager =
+        |capabilities: Vec<String>| Identity::new("1.0.0".into(), VERSION, capabilities).unwrap();
+
+    // An earlier manager refuses unknown fields: the kind is left out.
+    fit_agent_kind(&mut request, &manager(vec![]), kind.as_ref());
+    assert!(
+        request
+            .payload
+            .pointer("/action/input/agent_kind")
+            .is_none()
+    );
+    assert_eq!(request.requires, ["state"]);
+
+    // A later selection of a recording manager restores it and requires it.
+    request.requires = vec!["state".into()];
+    fit_agent_kind(
+        &mut request,
+        &manager(vec![AGENT_TERMINAL_KIND.into()]),
+        kind.as_ref(),
+    );
+    assert_eq!(request.payload["action"]["input"]["agent_kind"], "claude");
+    assert_eq!(request.requires, ["state", AGENT_TERMINAL_KIND]);
+}
+
+#[test]
 fn retained_manager_uses_compatible_reads_for_new_compose_and_log_requests() {
     let (_temp, root) = profile();
     let identity = Identity::new(

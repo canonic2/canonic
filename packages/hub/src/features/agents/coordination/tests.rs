@@ -44,6 +44,126 @@ fn agent_list_pages_by_identity_and_refuses_foreign_refresh_query() {
     );
 }
 
+/// An ad hoc execution of `workspace` in `phase`, recording `kind` as an
+/// agent terminal does.
+fn terminal(
+    workspace: &str,
+    phase: crate::execution::graph::ExecutionPhase,
+    kind: Option<&str>,
+) -> crate::execution::graph::Execution {
+    let id = crate::workspaces::model::id().unwrap();
+    crate::execution::graph::Execution {
+        id: id.clone(),
+        operation_id: id,
+        workspace_id: workspace.into(),
+        manager_id: "manager".into(),
+        request_digest: "fixture".into(),
+        detached: false,
+        phase,
+        roots: std::collections::BTreeMap::new(),
+        nodes: std::collections::BTreeSet::new(),
+        service_references: std::collections::BTreeSet::new(),
+        references_released: phase.finished(),
+        reason: None,
+        failure: None,
+        configuration_digest: None,
+        command_kind: Some("exec".into()),
+        timeout_ms: None,
+        binding: None,
+        agent_kind: kind.map(str::to_owned),
+        finished: None,
+    }
+}
+
+#[test]
+fn agent_list_pages_live_agent_terminals_after_host_thread_records() {
+    use crate::execution::graph::ExecutionPhase;
+    let fixture = Fixture::new();
+    for number in 0..2 {
+        let mut peer = Peer::new(&fixture.workspace);
+        peer.info.id = format!("host-{number}");
+        fixture.run("agent_start", &fixture.start(false), &mut peer);
+    }
+    let workspace = fixture.workspace.id.as_str();
+    let listed = [
+        terminal(workspace, ExecutionPhase::Running, Some("claude")),
+        terminal(workspace, ExecutionPhase::Accepted, Some("codex")),
+        // Its process may still run while recovery is pending.
+        terminal(workspace, ExecutionPhase::RecoveryRequired, Some("gemini")),
+    ];
+    let unlisted = [
+        // A shell or an execution an earlier release admitted, an ended
+        // terminal and another workspace's terminal are not this list's.
+        terminal(workspace, ExecutionPhase::Running, None),
+        terminal(workspace, ExecutionPhase::Succeeded, Some("claude")),
+        terminal("other", ExecutionPhase::Running, Some("claude")),
+    ];
+    // Committing a terminal needs the node, run and operation records only a
+    // real admission builds, which the integration tests cover; the listing
+    // reads these from the committed host-thread state plus the terminals.
+    let root = fixture.temp.path().join("profile");
+    let mut state = crate::workspaces::storage::Store::snapshot(&root).unwrap();
+    for execution in listed.iter().chain(&unlisted) {
+        state
+            .executions
+            .executions
+            .insert(execution.id.clone(), execution.clone());
+    }
+    let list = |input: &Input| {
+        crate::features::agents::read::inspect_registry(&root, &state, "agent_list", input)
+    };
+    let mut expected: Vec<_> = listed.iter().collect();
+    expected.sort_by(|a, b| a.id.cmp(&b.id));
+    for limit in [1, 2, 3, 5] {
+        let mut input = fixture.input();
+        input.page.limit = Some(limit);
+        let mut entries = Vec::new();
+        loop {
+            let page = list(&input).unwrap();
+            let items = page["agents"].as_array().unwrap();
+            assert!(u64::try_from(items.len()).unwrap() <= limit, "{page}");
+            entries.extend(items.iter().cloned());
+            match page["next_cursor"].as_str() {
+                Some(cursor) => input.page.cursor = Some(cursor.into()),
+                None => break,
+            }
+        }
+        let sources: Vec<_> = entries.iter().map(|entry| &entry["source"]).collect();
+        assert_eq!(
+            sources,
+            [
+                "host_thread",
+                "host_thread",
+                "terminal",
+                "terminal",
+                "terminal"
+            ],
+            "limit {limit}"
+        );
+        for (entry, execution) in entries[2..].iter().zip(&expected) {
+            assert_eq!(entry["execution"], execution.id);
+            assert_eq!(entry["kind"], json!(execution.agent_kind));
+            assert_eq!(entry["state"], json!(execution.phase));
+            assert_eq!(entry["workspace_id"], workspace);
+            assert!(
+                entry["attach_command"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!(" agent attach {}", execution.id)),
+                "{entry}"
+            );
+        }
+    }
+    // A terminal cursor from another query refuses.
+    let mut input = fixture.input();
+    input.page.limit = Some(3);
+    let first = list(&input).unwrap();
+    assert_eq!(first["agents"][2]["source"], "terminal");
+    input.page.cursor = first["next_cursor"].as_str().map(str::to_owned);
+    input.refresh = true;
+    assert_eq!(list(&input).unwrap_err().code, "invalid_cursor");
+}
+
 struct Fixture {
     temp: assert_fs::TempDir,
     engine: Arc<Engine>,

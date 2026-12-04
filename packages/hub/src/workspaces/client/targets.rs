@@ -244,6 +244,7 @@ pub(in crate::workspaces) fn ad_hoc_action(
     let action = Action::AdHoc {
         input: model::AdHoc {
             codex_hook_review: false,
+            agent_kind: None,
             secret_profile: None,
             compose: compose.cloned(),
             workspace: workspace.into(),

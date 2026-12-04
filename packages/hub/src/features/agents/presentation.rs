@@ -27,6 +27,17 @@ fn capabilities(value: &Value) -> String {
 }
 
 fn agent(out: &mut String, agent: &Value) {
+    if agent["source"] == "terminal" {
+        let _ = writeln!(
+            out,
+            "Terminal {}  {}  {}\n  attach        {}",
+            text(&agent["execution"]),
+            text(&agent["kind"]),
+            text(&agent["state"]),
+            text(&agent["attach_command"])
+        );
+        return;
+    }
     let _ = writeln!(
         out,
         "Agent {}  {}  {}",

@@ -138,6 +138,7 @@ fn durable_closure_wins_over_waiting_target_and_ad_hoc_admission() {
     *lock(&f.engine.runtime_admission_pause).unwrap() = Some(Arc::clone(&pause));
     let input = crate::workspaces::model::AdHoc {
         codex_hook_review: false,
+        agent_kind: None,
         secret_profile: None,
         compose: None,
         workspace: "acme".into(),
@@ -243,6 +244,7 @@ fn execution_capacity_refusals_name_every_holder_and_how_to_end_it() {
                 command_kind: (number == 0).then(|| "shell".into()),
                 timeout_ms: None,
                 binding: None,
+                agent_kind: None,
                 finished: None,
             },
         );
@@ -251,6 +253,7 @@ fn execution_capacity_refusals_name_every_holder_and_how_to_end_it() {
     drop(store);
     let command = crate::workspaces::model::AdHoc {
         codex_hook_review: false,
+        agent_kind: None,
         secret_profile: None,
         compose: None,
         workspace: "acme".into(),
@@ -1005,6 +1008,7 @@ fn retirement_wins_over_waiting_target_and_ad_hoc_admission() {
             Some(Arc::clone(&pause));
         let input = crate::workspaces::model::AdHoc {
             codex_hook_review: false,
+            agent_kind: None,
             secret_profile: None,
             compose: None,
             workspace: "acme".into(),
