@@ -5526,3 +5526,127 @@ fn a_checkout_publishes_the_projects_reviewed_hub_login_grant() {
         Some(Outcome::CheckoutReviewRequired)
     );
 }
+
+/// A new checkout of `files` whose native agent files already hold what
+/// `project` published, as when those files are tracked in the repository.
+fn prepopulated_checkout(project: &Project, files: &[(&str, &str)]) -> Project {
+    let checkout = Project::new(files);
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    let destinations: BTreeSet<_> = receipts
+        .entries
+        .values()
+        .map(|receipt| receipt.destination.as_str())
+        .collect();
+    for destination in destinations {
+        checkout.edit(destination, &project.read(destination));
+    }
+    checkout
+}
+
+#[test]
+fn a_checkout_already_holding_the_approved_values_is_configured_and_owns_them() {
+    use checkout::Outcome;
+    let files = [CONFIG, GUARD, NOTES];
+    let project = Project::new(&files);
+    setup_root(&project, true);
+    let checkout = prepopulated_checkout(&project, &files);
+    let native =
+        [".mcp.json", CLAUDE_LOCAL, ".codex/config.toml"].map(|path| (path, checkout.read(path)));
+    assert!(native.iter().all(|(_, text)| !text.is_empty()));
+
+    // Ordinary setup (`Purpose::Setup`, here in a standalone root holding the
+    // same files) still asks before taking ownership.
+    let main = prepopulated_checkout(&project, &files);
+    let review = root_plan(&main).review();
+    assert!(
+        actions(&review)
+            .iter()
+            .any(|(action, _)| action == "exact_match_unowned"),
+        "{review}"
+    );
+
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(Outcome::Configured)
+    );
+    for (path, text) in &native {
+        assert_eq!(&checkout.read(path), text, "{path}");
+    }
+    // The checkout owns each entry as its own publication would have.
+    let (_, approved) = state::receipts(&project.root()).unwrap();
+    let (_, published) = state::receipts(&checkout.root()).unwrap();
+    assert!(approved.matches_checkout(&published));
+    assert!(
+        published
+            .entries
+            .values()
+            .all(|receipt| !receipt.preexisting)
+    );
+    let fresh = Project::new(&files);
+    assert_eq!(create_checkout(&project, &fresh), Some(Outcome::Configured));
+    let (_, expected) = state::receipts(&fresh.root()).unwrap();
+    assert!(expected.matches_checkout(&published));
+    assert_eq!(
+        checkout::readiness(&project.root().path, &checkout.root().path, "claude"),
+        None
+    );
+    assert_eq!(
+        checkout::readiness(&project.root().path, &checkout.root().path, "codex"),
+        None
+    );
+
+    // Setup there afterwards has nothing to change.
+    let repeat = root_plan(&checkout);
+    assert!(!repeat.changes(), "{}", repeat.review());
+    assert!(!repeat.requires_confirmation());
+}
+
+#[test]
+fn a_checkout_holding_a_different_value_still_needs_review() {
+    use checkout::Outcome;
+    let files = [CONFIG, GUARD, NOTES];
+    let project = Project::new(&files);
+    setup_root(&project, true);
+    let checkout = prepopulated_checkout(&project, &files);
+    let mut servers = checkout.json(".mcp.json");
+    servers["mcpServers"]["acme"]["command"] = json!("other-guard");
+    checkout.edit(".mcp.json", &servers.to_string());
+    let before =
+        [".mcp.json", CLAUDE_LOCAL, ".codex/config.toml"].map(|path| (path, checkout.read(path)));
+
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(Outcome::CheckoutReviewRequired)
+    );
+    for (path, text) in &before {
+        assert_eq!(&checkout.read(path), text, "{path}");
+    }
+    let (bytes, _) = state::receipts(&checkout.root()).unwrap();
+    assert!(bytes.is_none());
+}
+
+/// An approval the project found already present stays the author's in the
+/// checkout too: the checkout records it as preexisting, as before.
+#[test]
+fn a_checkout_does_not_take_ownership_of_a_preexisting_approval() {
+    use checkout::Outcome;
+    let project = manually_approved_project();
+    setup_root(&project, true);
+    let checkout = prepopulated_checkout(&project, &[CONFIG, GUARD, NOTES]);
+    checkout.edit(
+        CLAUDE_LOCAL,
+        r#"{"enabledMcpjsonServers":["acme","acme-notes","hub"]}"#,
+    );
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(Outcome::Configured)
+    );
+    let (_, published) = state::receipts(&checkout.root()).unwrap();
+    assert!(published.entries[&approval_id("acme")].preexisting);
+    assert!(!published.entries[&approval_id("acme-notes")].preexisting);
+    assert!(
+        published
+            .owned()
+            .any(|receipt| receipt.alias == "acme" && receipt.destination == ".mcp.json")
+    );
+}

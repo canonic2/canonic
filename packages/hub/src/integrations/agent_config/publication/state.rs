@@ -138,6 +138,13 @@ impl Receipt {
             entry.managed_grant.is_none() || super::managed::detach(&mut entry).is_some();
         (entry, portable)
     }
+
+    /// Whether both receipts are portable and record the same reviewed content.
+    fn same_reviewed(&self, other: &Self) -> bool {
+        let (this, this_portable) = self.reviewed();
+        let (other, other_portable) = other.reviewed();
+        this_portable && other_portable && this == other
+    }
 }
 
 impl Receipts {
@@ -182,6 +189,17 @@ impl Receipts {
         Ok((*approved == digest || *approved == self.legacy_workspace_digest()?).then_some(digest))
     }
 
+    /// Whether these approved receipts record `entry`, the receipt a new
+    /// managed checkout would write under `id`, as a Hub-owned entry with the
+    /// same reviewed content. A checkout takes ownership of a native value
+    /// that already matches only then: never of a preexisting approval, whose
+    /// item stays its author's, nor of anything the project didn't review.
+    pub(super) fn approves_owned(&self, id: &str, entry: &Receipt) -> bool {
+        self.entries.get(id).is_some_and(|approved| {
+            !approved.preexisting && !entry.preexisting && approved.same_reviewed(entry)
+        })
+    }
+
     /// The publisher must derive the same reviewed entries in the destination.
     pub(super) fn matches_checkout(&self, checkout: &Self) -> bool {
         self.matches_checkout_except(checkout, |_| false)
@@ -211,12 +229,7 @@ impl Receipts {
             let Some((published_key, entry)) = published.next() else {
                 return false;
             };
-            if key != published_key {
-                return false;
-            }
-            let (approved, approved_portable) = approved.reviewed();
-            let (entry, published_portable) = entry.reviewed();
-            if !approved_portable || !published_portable || entry != approved {
+            if key != published_key || !approved.same_reviewed(entry) {
                 return false;
             }
         }

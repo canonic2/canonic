@@ -681,7 +681,12 @@ confirmation in its host.
 
 Hub records what it owns in `.hub/local/agent-config/`, on this machine only.
 Entries that already hold Hub's value but that Hub did not write are reported
-as `exact_match_unowned`, and `--adopt` takes ownership of them.
+as `exact_match_unowned`, and `--adopt` takes ownership of them. A new managed
+workspace is the exception: when its native agent files already hold exactly
+what the project's setup approved, for example because those files are tracked
+in the repository, Hub takes ownership of those entries when it creates the
+workspace, with no review and no file change. Any entry with a different value
+still leaves the workspace for review.
 
 Publication stops without writing when:
 

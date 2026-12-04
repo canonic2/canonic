@@ -53,7 +53,7 @@ inspection. This is the outcome at creation time. Its `status` is one of:
 | --- | --- | --- |
 | `configured` | Hub published the approved configuration into the checkout | Nothing |
 | `project_review_required` | The project's setup hasn't approved configuration for new workspaces, the configuration changed since that review, or the project paused an approved tool grant | Run `project_review` (setup at the project root) so later workspaces are set up when created, then `next_action` for this one |
-| `checkout_review_required` | The checkout's configuration differs from what the project approved, the checkout has its own setup choices, or publishing would change native agent files Hub doesn't own | Run `next_action` (setup in the checkout); `hub setup --dry-run` there shows what setup would do |
+| `checkout_review_required` | The checkout's configuration differs from what the project approved, the checkout has its own setup choices, or publishing would change native agent files Hub doesn't own. Native files that already hold exactly the approved values, such as tracked ones, don't need review | Run `next_action` (setup in the checkout); `hub setup --dry-run` there shows what setup would do |
 | `publication_failed` | Setting up the checkout failed | Run `next_action` to inspect and finish it |
 
 The approval covers the project's configuration as you reviewed it. Republishing
