@@ -1458,7 +1458,7 @@ impl Engine {
                     tmp.path.file_name().and_then(|name| name.to_str()),
                 )
             {
-                let (identity, directory) = storage::entry_identity(&tmp.path)?;
+                let (identity, directory) = inventoried_identity(&tmp.path)?;
                 items.push(Item::Entry {
                     root: key.clone(),
                     name: name.into(),
@@ -2234,7 +2234,7 @@ fn entries(key: &str, root: &Binding) -> Result<Vec<Item>> {
                 "owned entry names must be UTF-8; remove such entries explicitly",
             )
         })?;
-        let (identity, directory) = storage::entry_identity(&entry.path())?;
+        let (identity, directory) = inventoried_identity(&entry.path())?;
         items.push(Item::Entry {
             root: key.into(),
             name,
@@ -2255,8 +2255,33 @@ fn entries(key: &str, root: &Binding) -> Result<Vec<Item>> {
     Ok(items)
 }
 
+const UNVERIFIABLE: &str = "identity_unverifiable";
+
+/// The identity an inventory persists for an entry until its confirmed effect.
+/// Without evidence that tells a recreated entry from the original, such as a
+/// birth time the host could not read, nothing is confirmed.
+fn inventoried_identity(path: &Path) -> Result<(Identity, bool)> {
+    let (identity, directory) = storage::entry_identity(path)?;
+    if !identity.verifiable() {
+        return Err(Error::new(
+            UNVERIFIABLE,
+            format!(
+                "Hub could not read a file birth time for {}, so it cannot tell this entry \
+                 from one created after confirmation; nothing was deleted. Keep workspace \
+                 state on a file system that reports birth times (on Linux through statx, \
+                 for example ext4 with 256-byte inodes, XFS v5 or Btrfs; APFS on macOS). \
+                 To remove the workspace without its data, use --keep data",
+                path.display()
+            ),
+        ));
+    }
+    Ok((identity, directory))
+}
+
 /// Deletes one inventoried entry: `Ok(false)` when already absent; a replaced
-/// entry refuses and stays. Directories are removed without following symlinks.
+/// entry refuses and stays, and so does one whose recorded or current identity
+/// cannot prove it is the confirmed entry. Directories are removed without
+/// following symlinks.
 fn remove_entry(root: &Path, name: &str, identity: &Identity, directory: bool) -> Result<bool> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Err(Error::new(
@@ -2271,6 +2296,17 @@ fn remove_entry(root: &Path, name: &str, identity: &Identity, directory: bool) -
         Ok(_) => {}
     }
     let (observed, is_directory) = storage::entry_identity(&path)?;
+    // Both sides must carry a birth time before `matches`, which skips the
+    // comparison when either lacks one. A current entry without one is not
+    // necessarily a replacement (the host may no longer report birth times),
+    // so it is reported as unverifiable rather than `path_replaced`.
+    if !observed.verifiable() || !identity.verifiable() {
+        return Err(Error::new(
+            UNVERIFIABLE,
+            "an entry's identity cannot prove it is the confirmed one; it was kept. \
+             Review the operation again",
+        ));
+    }
     if !observed.matches(identity) || is_directory != directory {
         return Err(Error::new(
             "path_replaced",

@@ -650,6 +650,7 @@ mod tests {
                     device: 1,
                     inode: 2,
                     volume: None,
+                    birth: None,
                 },
             },
             label: Some("original".into()),
@@ -1149,6 +1150,7 @@ mod tests {
                     device: 7,
                     inode: 12,
                     volume: Some([3; 16]),
+                    birth: None,
                 });
             });
         }

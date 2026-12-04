@@ -466,6 +466,7 @@ fn stale_observations_and_invalid_transitions_do_not_publish() {
                     device: 0,
                     inode: 0,
                     volume: None,
+                    birth: None,
                 }),
                 None,
             )

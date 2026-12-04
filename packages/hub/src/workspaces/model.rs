@@ -142,10 +142,13 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-/// A directory's native identity, observed at runtime to guard one operation
-/// against a concurrent swap. Persisted records carry none: state format 10
-/// stores bindings as paths, and older records' identities are cleared when
-/// their state is converted. An unset identity constrains nothing.
+/// A native filesystem identity. Directory identities are observed at runtime
+/// to guard one operation against a concurrent swap; persisted records carry
+/// none: state format 10 stores bindings as paths, and older records'
+/// identities are cleared when their state is converted. An unset identity
+/// constrains nothing. The one exception is a confirmed cleanup inventory,
+/// whose entry identities persist from confirmation to effect and must both be
+/// [`Identity::verifiable`] before they are matched.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
@@ -154,15 +157,33 @@ pub(crate) struct Identity {
     /// Persistent macOS volume identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) volume: Option<[u8; 16]>,
+    /// When the file system created this inode, in nanoseconds since the Unix
+    /// epoch, where it reports one. It tells a recreated entry apart from the
+    /// original even when the file system hands it the same inode number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) birth: Option<std::num::NonZeroU64>,
 }
 
 impl Identity {
-    pub(crate) fn is_unset(&self) -> bool {
-        self.device == 0 && self.inode == 0 && self.volume.is_none()
+    /// A reported creation time; zero, pre-epoch or unrepresentable values,
+    /// which some file systems report for an unknown time, are unavailable.
+    /// Only Unix hosts observe entry identities; elsewhere this would be dead
+    /// code, which Hub's `warnings = "deny"` build rejects.
+    #[cfg(any(unix, test))]
+    pub(crate) fn birth_of(time: std::time::SystemTime) -> Option<std::num::NonZeroU64> {
+        let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+        u64::try_from(since.as_nanos())
+            .ok()
+            .and_then(std::num::NonZeroU64::new)
     }
 
-    /// Whether both observations name the same directory. An unset side,
-    /// such as one read from persisted state, constrains nothing.
+    pub(crate) fn is_unset(&self) -> bool {
+        self.device == 0 && self.inode == 0 && self.volume.is_none() && self.birth.is_none()
+    }
+
+    /// Whether both observations name the same entry. An unset side,
+    /// such as one read from persisted state, constrains nothing. Birth times
+    /// are compared when both sides have one.
     pub(crate) fn matches(&self, other: &Self) -> bool {
         if self.is_unset() || other.is_unset() {
             return true;
@@ -173,6 +194,20 @@ impl Identity {
                 (None, None) => self.device == other.device,
                 _ => false,
             }
+            && match (self.birth, other.birth) {
+                (Some(left), Some(right)) => left == right,
+                _ => true,
+            }
+    }
+
+    /// Whether this identity can be persisted as evidence that a later
+    /// observation is the same entry and not one created at a reused inode.
+    /// A birth time is required on every host: a macOS volume UUID names the
+    /// volume, not the entry, and volumes other than APFS (NFS, exFAT) can
+    /// give a freed inode number to the next file. Without this requirement a
+    /// recreated entry is deleted as the confirmed one (issue #76).
+    pub(crate) fn verifiable(&self) -> bool {
+        !self.is_unset() && self.birth.is_some()
     }
 }
 

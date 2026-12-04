@@ -791,6 +791,7 @@ exceeds the active limit, Hub returns the same terminal review command.
 | `confirmation_review_too_large` | The setup summary exceeds the session's form limit. Use the returned terminal command to review the same selection. For the full plan, call `setup_preview` with `details: true`. |
 | `confirmation_capacity` | Answer or cancel a pending confirmation, then request a new review. If Hub returns a terminal command, use it for that review. |
 | `candidate_stale` or `inventory_changed` | Start a fresh call with the same scope and options so Hub can show the current review. |
+| `identity_unverifiable` | Hub could not read a file birth time for workspace state, so it cannot tell an entry from one recreated after review. When the review reports it, nothing was deleted: keep workspace state on a file system that reports birth times, or remove the workspace with `keep: ["data"]`. When a confirmed reset or removal reports it for an entry, that entry was kept while the operation's other confirmed targets were still processed; review the operation again. |
 
 Diagnostics from Hub and the commands it runs go to the server's standard
 error, which most agents keep in their MCP logs.
