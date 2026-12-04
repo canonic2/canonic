@@ -34,6 +34,7 @@ or includes.
 | `dependencies` | Not accepted. | Optional dependency declarations; see [packs](local-registry.md#pack-dependencies). |
 | `variables`, `preconditions` | Not accepted. | Optional declarations; see [pack variables](policy-rules.md#pack-variables-preconditions-and-templates). |
 | `invocations`, `command_sets` | Not accepted. | Optional shared bodies; see [rule reuse](policy-rules.md#share-rule-bodies-in-a-pack). |
+| `code_variables` | Not accepted. | Optional environment variables that act as code for the pack's tool; see [environment assignments](policy-rules.md#environment-assignments). |
 
 Project configuration selects the rule file. Documents cannot select a project,
 operator identity, or cache root. A saved edit applies to the next request.
@@ -184,9 +185,17 @@ and [web rules](policy-rules.md#allow-searches-and-documentation-fetches).
 An argv rule can declare literal shell assignments under
 `requirements.command_environment`. Each value constraint is either
 `{exact: VALUE}` or `{within: {root: read}}`. The rule that supplies the
-Allow must cover every assignment. The read-root form uses both
+Allow must cover every assignment, and its Allow also covers variables that
+Shield or a pack treats as code. The read-root form uses both
 `location-v1` and `access-paths-v1`. See the
 [worked rule](policy-rules.md#allow-explicit-environment-assignments).
+
+A pack lists the variables that act as code for its tool under
+`code_variables`. Each entry has a `name` and an optional `reason` of at most
+512 bytes. A `*` in the name stands for any run of name characters, as in
+`CARGO_TARGET_*_RUNNER`; the name starts with a letter or underscore. Declaring
+any uses `code-variables-v1`. See
+[environment assignments](policy-rules.md#environment-assignments).
 
 ### MCP servers
 
@@ -520,6 +529,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `argument-rules-v1` | Argument selectors in argv rules. |
 | `argument-paths-v1` | Explicit argument-path checks. |
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
+| `code-variables-v1` | A pack declares `code_variables`. |
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |
 | `supabase-test-db-v1` | A `supabase_test_db` requirement verifies a reviewed local Docker database for `supabase test db`. |
 | `local-http-requests-v1` | The web `request` action selects a method and URL for a supported loopback HTTP request. |

@@ -2487,11 +2487,14 @@ fn uninspectable_shell_parts_explain_their_decision_to_agents() {
             "ask",
             Some("Write the value directly"),
         ),
+        // A literal value of a variable that runs nothing is the command's own.
+        ("NODE_ENV=test cat", "allow", None),
         (
-            "NODE_ENV=test cat",
+            "PATH=/tmp/bin cat",
             "ask",
-            Some("`NODE_ENV=test cat` sets environment variables"),
+            Some("`PATH=/tmp/bin cat` sets `PATH` (changes which programs a command finds)"),
         ),
+        ("NODE_ENV=\"$ACME\" cat", "ask", Some("sets environment")),
         // A value known only when it runs cannot be written in instead.
         (
             "cat & pid=$!; cat",

@@ -149,7 +149,12 @@ fn pagers_require_command_policy_even_when_their_input_is_readable() {
     let cwd = root.path().to_str().unwrap();
     let executables = json!({"one_of":["less", "more", "/bin/less", "/usr/bin/less", "/bin/more", "/usr/bin/more"]});
     for yielding in [false, true] {
-        let mut capabilities = vec!["location-v1", "requirements-v1", "structured-rules-v1"];
+        let mut capabilities = vec![
+            "code-variables-v1",
+            "location-v1",
+            "requirements-v1",
+            "structured-rules-v1",
+        ];
         let mut rules = vec![json!({"id":"read", "decision":"allow",
             "conditions":{"domain":"file", "action":"read"},
             "requirements":{"sources":{"all":{"within":{"root":"project"}}}},
@@ -163,6 +168,8 @@ fn pagers_require_command_policy_even_when_their_input_is_readable() {
             "description":"Acme file inspection", "license":"MIT", "maintainers":["Acme"],
             "engines":{"shield":env!("CARGO_PKG_VERSION")},
             "capabilities":capabilities,
+            // The pager's own variables run helper programs.
+            "code_variables":[{"name":"LESS"},{"name":"LESSOPEN"},{"name":"LESSCLOSE"},{"name":"MORE"}],
             "rules":rules})
         .to_string();
         for decision in [None, Some("allow"), Some("ask"), Some("deny")] {

@@ -628,6 +628,12 @@ impl Evaluator {
         self.plan.directory_options()
     }
 
+    /// Who treats an assigned environment variable as code: Shield's
+    /// built-in loader variables, then the selected packs' declarations.
+    pub(crate) fn code_variable(&self, name: &str) -> Option<policy::rules::code_variables::Match> {
+        policy::rules::code_variables::classify(name, self.plan.code_variables())
+    }
+
     /// Codex prefixes of the active rules that allow.
     pub(crate) fn codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
         self.plan.codex_prefixes()

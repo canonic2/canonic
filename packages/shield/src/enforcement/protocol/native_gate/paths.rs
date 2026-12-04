@@ -909,10 +909,13 @@ fn inspect_recorded(
 }
 
 fn checked_environment_paths(operation: &Value, cwd: &Path, guard: Guard<'_>) -> Finding {
-    if operation["coverage"] != "checked-command-environment" {
+    if !matches!(
+        operation["coverage"].as_str(),
+        Some("checked-command-environment" | "literal-command-environment" | "code-environment")
+    ) {
         return (Protection::None, None);
     }
-    // A covered assignment can select a protected path. Inspect its decoded
+    // A literal assignment can select a protected path. Inspect its decoded
     // value at the launch cwd because the whole NAME=value word is not a path
     // and the variable's name does not establish read-only access.
     strictest(

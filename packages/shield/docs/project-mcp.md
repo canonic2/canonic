@@ -877,7 +877,7 @@ different allowed argument vectors and one Ask or Deny boundary. A shell sample
 contributes its child argument vector when one command's assignments are
 covered by a [command environment rule](policy-rules.md#allow-explicit-environment-assignments).
 Use `input.kind: shell` with `source`, `dialect` and `original_input` to test
-both literal prefix assignments and optionless `env` launches. For each linked
+both literal prefix assignments and `env` launches. For each linked
 command family with multiple observed variants, include two of its observed
 argv variants as Allow checks.
 A failed expectation stops the proposal before confirmation, and successful

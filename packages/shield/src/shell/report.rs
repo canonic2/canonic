@@ -62,7 +62,7 @@ impl Report {
         } else if matches!(structure, structure::Node::Command { .. })
             && !operations
                 .iter()
-                .any(|op| op.coverage == Coverage::CheckedCommandEnvironment)
+                .any(|op| op.coverage.literal_environment())
         {
             ReportCoverage::SingleLiteralInvocation
         } else {
@@ -202,7 +202,7 @@ fn mark_private_evidence(
             }
         }
         match &mut operation.data {
-            Data::Assignments { assignments }
+            Data::Assignments { assignments, .. }
             | Data::Expression {
                 words: assignments, ..
             } => {
@@ -339,6 +339,11 @@ pub(super) struct Parent {
 pub(crate) enum Coverage {
     AssignmentPrefix,
     CheckedCommandEnvironment,
+    /// Literal assignments of variables that do not change what runs; the
+    /// launched command is decided on its own.
+    LiteralCommandEnvironment,
+    /// Literal assignments that include a variable Shield or a pack treats as code.
+    CodeEnvironment,
     ShellAssignment,
     ComputedAssignment,
     FunctionDefinition,
@@ -368,6 +373,19 @@ pub(crate) enum Coverage {
     BackgroundJob,
     LoopExecutionSetting,
     OpaqueExpression,
+}
+
+impl Coverage {
+    /// Literal launch assignments a native host passes to the command, whose
+    /// values still go through protected-path checks.
+    pub(crate) fn literal_environment(self) -> bool {
+        matches!(
+            self,
+            Self::CheckedCommandEnvironment
+                | Self::LiteralCommandEnvironment
+                | Self::CodeEnvironment
+        )
+    }
 }
 
 pub(crate) struct Operation {
@@ -441,6 +459,13 @@ impl Operation {
             Invocation::Literal { interpreter_needs_review: true, .. }
         ))
     }
+    /// The assigned variables that change what a program runs.
+    pub(crate) fn code_variables(&self) -> &[crate::policy::rules::code_variables::Match] {
+        match &self.data {
+            Data::Assignments { code_variables, .. } => code_variables,
+            _ => &[],
+        }
+    }
     pub(crate) fn argument_rewrite(&self) -> Option<&ArgumentRewrite> {
         if let Data::Invocation { detail, .. } = &self.data
             && let Invocation::Bound { rewrite, .. } = detail.as_ref()
@@ -478,6 +503,8 @@ pub(super) enum Data {
     },
     Assignments {
         assignments: Vec<structure::Word>,
+        /// The assigned variables that change what a program runs.
+        code_variables: Vec<crate::policy::rules::code_variables::Match>,
     },
     Named {
         name: String,

@@ -594,8 +594,8 @@ unwrapped, and rules decide the command they launch. An inline script run by
 shell source and each command in it is decided. A Deny inside the script blocks
 the whole request: with a rule that denies `sudo`,
 `nohup zsh -lc 'make docs; sudo true'` is denied. The wrapper or
-child shell has its own review. An optionless `env` launch with declared
-assignments can satisfy that review through the inner command's rule.
+child shell has its own review, except for the `env` forms in
+[environment assignments](#environment-assignments).
 
 Unknown options leave a child shell's script unread, and an unread script asks.
 zsh accepts only `-c`, `-e`, `-u`, `-v`, `-x`, `-l` and `-f`. Its script is read
@@ -605,11 +605,58 @@ differently: `$`, backticks, `*`, `?`, `[`, `]`, `{`, `}`, `(`, `)`, `~`, `^`,
 `<&` followed by anything but a descriptor number or `-`. These characters
 count even inside quotes.
 
+### Environment assignments
+
+A literal `NAME=value COMMAND` and an `env` that only sets literal values or
+clears variables are decided on the command they launch. `TMPDIR=/tmp cargo
+test`, `env TMPDIR=/tmp cargo test` and `env -u NAME -i cargo test` get the
+same decision as `cargo test`. `env` may use `-i`, `--ignore-environment`,
+`-u NAME`, `--unset NAME`, `--unset=NAME` and `--` before its assignments.
+`env -C DIR` and `--chdir` also unwrap, but the command runs in a folder that
+Shield does not observe, so the user decides. `env -S`, other options, a value
+known only when it runs, such as `NAME="$VALUE"` or `NAME=$(…)`, and a name
+that is not a variable name keep their own review.
+
+Assigning a variable that changes what a program runs asks and names the
+variable:
+
+- Shield's loader and startup variables: `PATH` (and zsh's `path`),
+  `DYLD_*`, `LD_*`, `GCONV_PATH`, `GLIBC_TUNABLES`, `BASH_ENV`, `ENV`,
+  `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS` and `PS4`.
+- Shield's configuration and helper variables: `HOME`, `XDG_CONFIG_HOME` and
+  `XDG_CONFIG_DIRS` change which configuration files other programs read, and
+  those files can run commands, such as Git's pager or hooks.
+  `SSH_ASKPASS` and `SUDO_ASKPASS` name a program that runs when a password
+  is needed. `HOME=/tmp/acme git status` asks and names `HOME`.
+- Variables a selected pack declares under `code_variables`, named with the
+  pack. A tool's pack declares the variables its tool runs as code, such as
+  Cargo's `RUSTC_WRAPPER`, Git's `GIT_SSH_COMMAND` or Node's `NODE_OPTIONS`.
+  A declaration applies to every command while the pack is selected, because
+  child processes inherit the variable.
+
+```yaml
+# In a pack
+capabilities: [code-variables-v1, structured-rules-v1]
+code_variables:
+  - name: RUSTC_WRAPPER
+    reason: Cargo runs this program in place of rustc.
+  - name: CARGO_TARGET_*_RUNNER
+```
+
+Other variables, such as `TMPDIR` or a test's `ACME_TEST_DIR`, need no rule.
+A tool variable that no selected pack declares is treated the same way.
+Native hooks still check assignment values that name protected paths. A rule
+for the launched command that requires environment evidence, such as
+`environment`, is not satisfied by a submitted assignment.
+
 ### Allow explicit environment assignments
 
-Add `command_environment` to an argv rule's `requirements` to cover
-`NAME=value COMMAND` and `env NAME=value COMMAND` in Bash and POSIX shell
-requests. Each variable name maps to one constraint. Use `exact` for a literal
+Add `command_environment` to an argv rule's `requirements` to explicitly
+allow assignments that would otherwise ask, such as a reviewed value of a
+variable that Shield or a pack treats as code, in `NAME=value COMMAND` and
+`env NAME=value COMMAND` Bash and POSIX shell requests. When the rule
+matches, it checks every submitted assignment, and its `on_unmet` decides any
+it does not cover. Each variable name maps to one constraint. Use `exact` for a literal
 value, including the empty string, or `within: {root: read}` for a path within
 the [approved read roots](project-review.md#additional-access-paths).
 
@@ -641,6 +688,22 @@ literal value uses `on_unmet` when Shield can inspect the launch. Expansions,
 unsupported `env` options, and other shell effects keep their own review.
 The separate `environment` predicate still requires available environment
 evidence. A submitted assignment alone cannot satisfy it.
+
+To run your test commands with a temporary `HOME`, add
+`HOME: {within: {root: read}}` to the test command's `command_environment` and
+approve a scratch folder such as `/tmp/acme-scratch` as a read root. Then
+`HOME=/tmp/acme-scratch/home acme test catalog` is allowed, while a `HOME`
+outside the approved roots asks. As with any rule that has
+`command_environment`, every variable the rule doesn't name, such as
+`TMPDIR`, also asks, so list the ones your tests set. Configuration files in
+the folder `HOME` names then act as code for the command. The read roots
+include the project and the write roots, which agents can write to, so
+`HOME=. acme test catalog` is also allowed and runs any configuration an agent
+wrote in the project. When your tests always use the same folder, use
+`HOME: {exact: /tmp/acme-scratch/home}` instead. `within` checks the whole
+value as one path, so don't use it for a list of folders such as `PATH` or
+`XDG_CONFIG_DIRS`. A `HOME` that a test harness sets on a process, rather than
+a shell assignment in the request, is not affected.
 
 When writing a policy document directly, include `command-environment-v1` and
 `requirements-v1` in its capabilities. The read-root form also uses

@@ -189,8 +189,13 @@ pub(in crate::policy) fn source_pack(document: &PackDocument) -> Option<SourceId
         preconditions,
         directory_options,
         mcp_integrations,
+        code_variables,
     } = document;
     let mut hash = Hash::new(WORK_BYTES);
+    // Hashed only when present, so documents without them keep their identity.
+    if !code_variables.is_empty() && !hash.value(code_variables) {
+        return capture(hash, false);
+    }
     let mut ok = hash.value(&(
         (
             retained_legacy,
