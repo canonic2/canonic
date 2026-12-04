@@ -128,6 +128,37 @@ pub enum Command {
         #[command(flatten)]
         selection: Selection,
     },
+    /// Print a live agent's milestones as they happen until it reports done or exits, without sending it anything.
+    Watch {
+        /// Execution ID from `agent start` or `agent_start`.
+        execution: String,
+        /// A milestone type to show; repeat for several, all by default.
+        #[arg(long = "events", value_name = "TYPE", value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new(super::wait::TYPES))]
+        events: Vec<String>,
+        /// Resume after this cursor or milestone ID from an earlier line, without repeats; by default, from now, showing a still-pending needs-input first.
+        #[arg(long, value_name = "CURSOR")]
+        since: Option<String>,
+        /// Longest watch in milliseconds, from 1 to 86400000; 3600000 by default.
+        #[arg(long, value_name = "MS")]
+        timeout_ms: Option<u64>,
+    },
+    /// Wait until a live agent needs input, settles a turn, reports done or exits, without sending it anything.
+    Wait {
+        /// Execution ID from `agent start` or `agent_start`.
+        execution: String,
+        /// A state that ends the wait: attention, idle, done or exited; repeat for several, all by default. The terminal exiting always ends it.
+        #[arg(long = "state", value_name = "STATE", value_parser = clap::builder::PossibleValuesParser::new(super::wait::STATES))]
+        states: Vec<String>,
+        /// A milestone type that also ends the wait; repeat for several.
+        #[arg(long = "events", value_name = "TYPE", value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new(super::wait::TYPES))]
+        events: Vec<String>,
+        /// Count milestones after this cursor or milestone ID, such as a previous wait's cursor; by default, from now, with a still-pending needs-input first.
+        #[arg(long, value_name = "CURSOR")]
+        since: Option<String>,
+        /// Longest wait in milliseconds, from 1 to 3600000; 300000 by default.
+        #[arg(long, value_name = "MS")]
+        timeout_ms: Option<u64>,
+    },
     /// Interact with a live agent terminal started by Hub.
     Attach {
         /// Execution ID from `agent_start`.
@@ -240,6 +271,12 @@ impl Command {
                 return Err(crate::workspaces::Error::new(
                     "terminal_required",
                     "agent attach requires an interactive terminal",
+                ));
+            }
+            Self::Wait { .. } | Self::Watch { .. } => {
+                return Err(crate::workspaces::Error::new(
+                    "invocation",
+                    "agent wait and agent watch run in their own process",
                 ));
             }
         })

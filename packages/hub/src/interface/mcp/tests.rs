@@ -593,6 +593,7 @@ fn every_tool_maps_to_a_single_result_command_or_an_owned_flow() {
                 | "process_pause"
                 | "process_resume"
                 | "agent_terminal_read"
+                | "agent_wait"
                 | "docs_list"
                 | "docs_search"
                 | "docs_read"
@@ -612,6 +613,7 @@ fn every_tool_maps_to_a_single_result_command_or_an_owned_flow() {
                 | "process_pause"
                 | "process_resume"
                 | "agent_terminal_read"
+                | "agent_wait"
                 | "docs_list"
                 | "docs_search"
                 | "docs_read"
@@ -1453,6 +1455,9 @@ fn admission_separates_reads_changes_and_owned_executions() {
     assert_eq!(admission("operation_show", &json!({"id":"op"})).lane, READS);
     let exec = admission("process_exec", &json!({"command":["true"]}));
     assert_eq!(exec.timeout, None);
+    // Parked agent waits keep their own workers, away from executions.
+    let wait = admission("agent_wait", &json!({"execution":"acme"}));
+    assert_eq!((wait.lane, wait.key, wait.timeout), (WAITS, None, None));
     // Waiting creations leave the change lane free;
     // no_wait and deferred calls return at once and stay with other changes.
     for name in ["workspace_create", "workspace_attach", "workspace_prepare"] {

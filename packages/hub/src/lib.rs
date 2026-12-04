@@ -224,6 +224,7 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
     execute(cli)
 }
 
+/// The agent commands that hold the terminal: attach, watch and wait.
 fn dispatch_agent_terminal(cli: &Cli) -> Option<ExitCode> {
     let Command::Agent {
         command:
@@ -233,7 +234,7 @@ fn dispatch_agent_terminal(cli: &Cli) -> Option<ExitCode> {
             },
     } = &cli.command
     else {
-        return None;
+        return dispatch_agent_wait(cli);
     };
     if cli.json {
         return None;
@@ -258,6 +259,160 @@ fn dispatch_agent_terminal(cli: &Cli) -> Option<ExitCode> {
             error.exit_code(),
         ),
     })
+}
+
+/// `hub agent wait` and `hub agent watch`, which follow an agent's
+/// milestones from their own process. Exit statuses: 0 ended normally, 2
+/// needs input (wait), 1 an error or failure, 124 timeout.
+fn dispatch_agent_wait(cli: &Cli) -> Option<ExitCode> {
+    use features::agents::{
+        api::Command as Agent,
+        wait::{Mode, Request},
+    };
+    let Command::Agent { command } = &cli.command else {
+        return None;
+    };
+    let request = match command {
+        Agent::Wait {
+            execution,
+            states,
+            events,
+            since,
+            timeout_ms,
+        } => Request::new(
+            Mode::Wait,
+            execution,
+            states,
+            events,
+            since.as_deref(),
+            *timeout_ms,
+        ),
+        Agent::Watch {
+            execution,
+            events,
+            since,
+            timeout_ms,
+        } => Request::new(
+            Mode::Watch,
+            execution,
+            &[],
+            events,
+            since.as_deref(),
+            *timeout_ms,
+        ),
+        _ => return None,
+    };
+    let result = request.and_then(|request| follow_agent(cli, &request));
+    Some(match result {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            // Status 2 means the agent needs input here, so every error,
+            // including an invalid cursor, exits 1.
+            let output = if cli.json {
+                failure(&CommandError::Workspace(error)).to_string()
+            } else {
+                output::error(&error, output::Style::detect())
+            };
+            write_output(&output, !cli.json, features::agents::wait::FAILURE_EXIT)
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn follow_agent(cli: &Cli, request: &features::agents::wait::Request) -> workspaces::Result<u8> {
+    use features::agents::wait::Mode;
+    use workspaces::client::agent_terminal::wait;
+    let root = workspaces::state_root(cli)?;
+    if request.mode == Mode::Wait {
+        let (data, code) = wait::wait(&root, request, |_| {}, || false)?;
+        let output = if cli.json {
+            json!({"version":2,"ok":true,"data":data}).to_string()
+        } else {
+            wait_text(&data)
+        };
+        let written = writeln!(io::stdout().lock(), "{output}");
+        return Ok(match written {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => 1,
+            _ => code,
+        });
+    }
+    // Each line is flushed as it happens, for a reader such as Monitor that
+    // acts on every line. A closed output ends the watch.
+    let closed = std::cell::Cell::new(false);
+    let code = wait::watch(
+        &root,
+        request,
+        |milestone| {
+            let line = if cli.json {
+                milestone.to_string()
+            } else {
+                milestone_text(milestone)
+            };
+            let mut stdout = io::stdout().lock();
+            if writeln!(stdout, "{line}")
+                .and_then(|()| stdout.flush())
+                .is_err()
+            {
+                closed.set(true);
+            }
+        },
+        || closed.get(),
+    )?;
+    Ok(code)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn follow_agent(_: &Cli, _: &features::agents::wait::Request) -> workspaces::Result<u8> {
+    Err(workspaces::Error::new(
+        "unsupported_platform",
+        "live agent terminals require macOS",
+    ))
+}
+
+/// One milestone as a line for a person.
+#[cfg(target_os = "macos")]
+fn milestone_text(milestone: &Value) -> String {
+    let text = |name: &str| escape_lines(milestone[name].as_str().unwrap_or_default());
+    let kind = milestone["type"].as_str().unwrap_or("unknown");
+    let detail = match kind {
+        "agent.turn_settled" => text("outcome"),
+        "agent.needs_input" => format!("{}: {}", text("kind"), text("excerpt")),
+        "agent.tool_denied" => format!("{}: {}", text("tool"), text("excerpt")),
+        "agent.report" => format!("{}: {}", text("kind"), text("text")),
+        "agent.unknown" => text("reason"),
+        "task.step_changed" => format!("{} {}", text("title"), text("status")),
+        "task.check_changed" => format!("{} {}", text("text"), text("state")),
+        "task.note_added" => text("text"),
+        "agent.exited" => format!("exit status {}", milestone["exit_status"]),
+        "watch.dropped" => format!("{} milestones collapsed", milestone["total"]),
+        "watch.ended" => format!("{} (exit {})", text("reason"), milestone["exit_code"]),
+        _ => String::new(),
+    };
+    format!("{kind} {detail}").trim_end().to_owned()
+}
+
+/// A wait result for a person: the state, the milestone and what to run next.
+#[cfg(target_os = "macos")]
+fn wait_text(data: &Value) -> String {
+    let state = data["state"].as_str().unwrap_or("unknown");
+    let mut lines = vec![if data["outcome"] == "timeout" {
+        format!("Timed out; the agent is {state}")
+    } else {
+        format!("The agent is {state}")
+    }];
+    if data["milestone"].is_object() {
+        lines.push(milestone_text(&data["milestone"]));
+    }
+    if let Some(reason) = data["reason"].as_str() {
+        lines.push(format!("Reason: {reason}"));
+    }
+    if let Some(command) = data["attach_command"].as_str() {
+        lines.push(format!("Attach to answer: {}", escape_controls(command)));
+    }
+    if let Some(cursor) = data["cursor"].as_str() {
+        lines.push(format!("Resume with --since {cursor}"));
+    }
+    lines.join("\n")
 }
 
 fn dispatch_mcp(cli: &Cli) -> Option<ExitCode> {

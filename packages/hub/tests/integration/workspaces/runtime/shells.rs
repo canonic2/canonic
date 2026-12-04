@@ -744,6 +744,266 @@ fn claude_terminal_messages_wait_for_idle_input_and_reports_notify_the_owner() {
     assert!(client.close().success());
 }
 
+/// Starts `hub agent <command> EXECUTION --json` with `arguments` as another
+/// process, the way an orchestrator runs it as a background command.
+fn spawn_agent_follow(
+    runtime: &Runtime,
+    command: &str,
+    execution: &str,
+    arguments: &[&str],
+) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_hub"))
+        .envs(scope_env(&runtime.manager.root))
+        .args(project_args(&runtime.manager.root))
+        .args(["agent", command, execution, "--json"])
+        .args(arguments)
+        .current_dir(&runtime.manager.checkout)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn spawn_agent_wait(runtime: &Runtime, execution: &str, arguments: &[&str]) -> std::process::Child {
+    spawn_agent_follow(runtime, "wait", execution, arguments)
+}
+
+/// The wait's exit status and result data.
+fn agent_wait_result(child: std::process::Child) -> (i32, Value) {
+    let output = child.wait_with_output().unwrap();
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    (output.status.code().unwrap(), envelope["data"].clone())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one agent's whole milestone sequence"
+)]
+fn agent_wait_and_watch_follow_prompts_turns_reports_and_exit_from_another_process() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let claude = tools.join("claude");
+    // A permission prompt, Claude Code's idle input prompt, then one pasted
+    // turn that works, reports done and returns to the idle prompt.
+    fs::write(
+        &claude,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "printf '\\033[2K Bash command\\r\\n rm -rf build\\r\\n Do you want to proceed?\\r\\n \\342\\235\\257 1. Yes\\r\\n Esc to cancel\\r\\n'\n",
+                "while [ ! -f release-prompt ]; do /bin/sleep 0.02; done\n",
+                "printf '\\033[2K\\033[G> \\r\\n ? for shortcuts'\n",
+                "IFS= read -r line\n",
+                "printf '\\033[2K working (esc to interrupt)'\n",
+                // Long enough for the screen to settle on working.
+                "/bin/sleep 2\n",
+                "HUB_TEST_USER_DIR='{user}' '{hub}' agent report done 'tests pass' >/dev/null || exit 9\n",
+                "printf '\\033[2K\\033[G> \\r\\n ? for shortcuts'\n",
+                "while true; do /bin/sleep 1; done\n",
+            ),
+            user = crate::workspaces::user_dir(&runtime.manager.root).display(),
+            hub = env!("CARGO_BIN_EXE_hub"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))],
+    );
+    let started = client.call("agent_start", json!({"kind":"claude"}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap().to_owned();
+    let watch = spawn_agent_follow(&runtime, "watch", &execution, &[]);
+
+    // A permission prompt ends a default wait run by another process, with
+    // exit status 2, even when it was asked before the wait began.
+    let begun = Instant::now();
+    let (status, attention) = agent_wait_result(spawn_agent_wait(&runtime, &execution, &[]));
+    assert!(begun.elapsed() < Duration::from_secs(10), "{attention}");
+    assert_eq!(
+        (status, &attention["outcome"]),
+        (2, &json!("reached")),
+        "{attention}"
+    );
+    assert_eq!(attention["state"], "attention", "{attention}");
+    let asked = &attention["milestone"];
+    assert_eq!(
+        (&asked["type"], &asked["kind"], &asked["source"]),
+        (
+            &json!("agent.needs_input"),
+            &json!("approval"),
+            &json!("terminal")
+        ),
+        "{attention}"
+    );
+    assert_eq!(asked["execution"], execution, "{attention}");
+    assert!(
+        asked["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Do you want to proceed?"),
+        "{attention}"
+    );
+    assert!(
+        attention["attach_command"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("agent attach {execution}")),
+        "{attention}"
+    );
+    let asked_id = asked["id"].as_str().unwrap().to_owned();
+
+    // A timeout is not an error, and reports the current state.
+    let (status, timeout) = agent_wait_result(spawn_agent_wait(
+        &runtime,
+        &execution,
+        &["--state", "idle", "--timeout-ms", "300"],
+    ));
+    assert_eq!(
+        (status, &timeout["outcome"]),
+        (124, &json!("timeout")),
+        "{timeout}"
+    );
+    assert_eq!(timeout["state"], "attention", "{timeout}");
+    let waited = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["done"],"timeout_ms":300}),
+    );
+    assert_eq!(waited["data"]["outcome"], "timeout", "{waited}");
+    assert_eq!(waited["data"]["state"], "attention", "{waited}");
+    assert_eq!(waited["data"]["next"]["tool"], "agent_wait", "{waited}");
+
+    // Concurrent waits on idle and done each end at their own milestone.
+    let idle = spawn_agent_wait(&runtime, &execution, &["--state", "idle"]);
+    let done = spawn_agent_wait(
+        &runtime,
+        &execution,
+        &["--state", "done", "--timeout-ms", "30000"],
+    );
+    fs::write(runtime.manager.checkout.join("release-prompt"), "").unwrap();
+    await_agent_terminal_page(&mut client, &execution, |page| {
+        terminal_output_contains(page, "? for shortcuts")
+    });
+    // The screen must stay unchanged for a second before input is allowed.
+    std::thread::sleep(Duration::from_millis(1200));
+    let delivered = client.call(
+        "agent_message",
+        json!({"agent":execution,"prompt":"Run the tests"}),
+    );
+    assert_eq!(delivered["data"]["outcome"], "delivered", "{delivered}");
+    let (status, done) = agent_wait_result(done);
+    assert_eq!((status, &done["state"]), (0, &json!("done")), "{done}");
+    assert_eq!(
+        (&done["milestone"]["type"], &done["milestone"]["source"]),
+        (&json!("agent.report"), &json!("report")),
+        "{done}"
+    );
+    assert_eq!(done["milestone"]["text"], "tests pass", "{done}");
+    let (status, idle) = agent_wait_result(idle);
+    assert_eq!((status, &idle["state"]), (0, &json!("idle")), "{idle}");
+    assert_eq!(idle["milestone"]["type"], "agent.turn_settled", "{idle}");
+    // The screen cannot tell a completed turn from a failed one.
+    assert_eq!(idle["milestone"]["outcome"], "unknown", "{idle}");
+    assert!(idle.get("attach_command").is_none(), "{idle}");
+
+    // Resuming after a milestone ID sees what followed it; resuming after
+    // the done report's cursor never repeats it.
+    let (status, resumed) = agent_wait_result(spawn_agent_wait(
+        &runtime,
+        &execution,
+        &["--state", "done", "--since", &asked_id],
+    ));
+    assert_eq!(status, 0, "{resumed}");
+    assert_eq!(
+        resumed["milestone"]["id"], done["milestone"]["id"],
+        "{resumed}"
+    );
+    let cursor = done["milestone"]["cursor"].as_str().unwrap();
+    let (status, repeated) = agent_wait_result(spawn_agent_wait(
+        &runtime,
+        &execution,
+        &["--state", "done", "--since", cursor, "--timeout-ms", "300"],
+    ));
+    assert_eq!(
+        (status, &repeated["outcome"]),
+        (124, &json!("timeout")),
+        "{repeated}"
+    );
+
+    // The watch printed one line per milestone and ended at the done report.
+    let output = watch.wait_with_output().unwrap();
+    let lines: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(output.status.code(), Some(0), "{lines:?}");
+    let types: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line["type"].as_str())
+        .collect();
+    let position = |kind: &str| {
+        types
+            .iter()
+            .position(|seen| *seen == kind)
+            .unwrap_or_else(|| panic!("no {kind} in {types:?}"))
+    };
+    assert!(
+        position("agent.needs_input") < position("agent.input_resolved"),
+        "{types:?}"
+    );
+    assert!(
+        position("agent.input_resolved") < position("agent.report"),
+        "{types:?}"
+    );
+    let ended = lines.last().unwrap();
+    assert_eq!(ended["type"], "watch.ended", "{types:?}");
+    assert_eq!(
+        (&ended["reason"], &ended["exit_code"]),
+        (&json!("done"), &json!(0))
+    );
+
+    // After the terminal ends, MCP agent_wait reports it exited.
+    let stopped = client.call("process_stop", json!({"execution":execution}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let exited = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["idle"],"timeout_ms":10000}),
+    );
+    assert_eq!(exited["data"]["outcome"], "reached", "{exited}");
+    assert_eq!(exited["data"]["state"], "exited", "{exited}");
+    assert_eq!(
+        exited["data"]["milestone"]["id"],
+        format!("agent.exited:{execution}"),
+        "{exited}"
+    );
+    // An unknown execution is an error, not a state.
+    let (status, missing) = {
+        let output = spawn_agent_wait(&runtime, &"0".repeat(32), &[])
+            .wait_with_output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        )
+    };
+    assert_eq!(status, 1, "{missing}");
+    assert_eq!(missing["error"]["code"], "terminal_missing", "{missing}");
+    assert!(client.close().success());
+}
+
 /// A `hub shell` client on a PTY that this test drives as its terminal.
 struct Terminal {
     child: OwnedChild,

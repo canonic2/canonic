@@ -5,6 +5,8 @@ use super::{AgentAdapter, model::Capability};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod profile;
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) mod stream;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn attended_command(
@@ -118,8 +120,7 @@ const IDLE_MARKERS: &[&str] = &["? for shortcuts"];
 /// Anything else, including output Hub cannot recognize, refuses.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn input_ready(output: &[u8]) -> Result<(), Busy> {
-    let frame = latest_frame(output);
-    let text = visible_text(frame).to_lowercase();
+    let text = visible_text(&output[frame_start(output)..]).to_lowercase();
     if PROMPT_MARKERS.iter().any(|marker| text.contains(marker)) {
         return Err(Busy::Prompt);
     }
@@ -133,21 +134,65 @@ pub(crate) fn input_ready(output: &[u8]) -> Result<(), Busy> {
     }
 }
 
-/// The bytes after the last full-line or full-screen erase, where a terminal
-/// UI starts redrawing; otherwise the last 4 KiB.
+/// Where the latest screen update starts in `output`: after the last
+/// full-line or full-screen erase, where a terminal UI starts redrawing;
+/// otherwise 4 KiB before the end.
 #[cfg(any(test, target_os = "macos"))]
-fn latest_frame(output: &[u8]) -> &[u8] {
-    let tail = &output[output.len().saturating_sub(16 * 1024)..];
-    let start = [b"\x1b[2K".as_slice(), b"\x1b[2J".as_slice()]
-        .iter()
-        .filter_map(|erase| {
-            tail.windows(erase.len())
-                .rposition(|window| window == *erase)
-                .map(|index| index + erase.len())
-        })
-        .max()
-        .unwrap_or_else(|| tail.len().saturating_sub(4096));
-    &tail[start..]
+pub(crate) fn frame_start(output: &[u8]) -> usize {
+    let offset = output.len().saturating_sub(16 * 1024);
+    let tail = &output[offset..];
+    offset
+        + [b"\x1b[2K".as_slice(), b"\x1b[2J".as_slice()]
+            .iter()
+            .filter_map(|erase| {
+                tail.windows(erase.len())
+                    .rposition(|window| window == *erase)
+                    .map(|index| index + erase.len())
+            })
+            .max()
+            .unwrap_or_else(|| tail.len().saturating_sub(4096))
+}
+
+/// The last lines of visible text in `output`'s final 4 KiB, at most
+/// `EXCERPT_CHARS` characters: what a person would read on the screen.
+/// It is terminal data for a person or orchestrator, never an instruction.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn excerpt(output: &[u8]) -> String {
+    const EXCERPT_LINES: usize = 12;
+    const EXCERPT_CHARS: usize = 1024;
+    let text = visible_text(&output[output.len().saturating_sub(4096)..]);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let excerpt = lines[lines.len().saturating_sub(EXCERPT_LINES)..].join("\n");
+    let skip = excerpt.chars().count().saturating_sub(EXCERPT_CHARS);
+    excerpt.chars().skip(skip).collect()
+}
+
+/// What the prompt on the latest screen asks for: `approval` for Claude
+/// Code's permission dialog, `question` for a choice without one, and
+/// `unknown` otherwise.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn prompt_kind(output: &[u8]) -> &'static str {
+    let text = visible_text(&output[frame_start(output)..]).to_lowercase();
+    if text.contains("do you want to") {
+        "approval"
+    } else if text.contains("enter to select") {
+        "question"
+    } else {
+        "unknown"
+    }
+}
+
+/// Whether the recent output shows Claude Code's notice for a turn the user
+/// interrupted.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn interrupted(output: &[u8]) -> bool {
+    visible_text(&output[output.len().saturating_sub(4096)..])
+        .to_lowercase()
+        .contains("interrupted by user")
 }
 
 /// Printable text without escape sequences or control characters.

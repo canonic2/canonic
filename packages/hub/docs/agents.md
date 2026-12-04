@@ -341,6 +341,96 @@ Reports and messages are information. A report never approves anything, and a
 message never answers a prompt: permission and confirmation prompts stay with
 the user in the agent's own terminal.
 
+## Follow an agent
+
+On macOS, Hub keeps a feed of milestones for each agent terminal it starts:
+the few events you act on while the agent works. `hub agent watch` prints them
+as they happen, `hub agent wait` stops at the first one you care about, and the
+MCP tool `agent_wait` does the same for clients that can't run a background
+command. Following only observes: it never answers a prompt, writes to the
+terminal or changes the task, and it works from any process of the same user.
+
+| Milestone | When |
+| --- | --- |
+| `agent.needs_input` | The agent is waiting for a person: `kind` is `approval`, `question` or `unknown`, with an `excerpt` of the prompt |
+| `agent.input_resolved` | That prompt went away |
+| `agent.turn_settled` | A turn ended: `outcome` is `completed`, `failed`, `interrupted` or `unknown` |
+| `agent.tool_denied` | A prompted Claude Code turn was denied a tool (`tool`, `excerpt`) |
+| `agent.report` | The agent sent `agent_report` (`kind`, `text`) |
+| `task.step_changed`, `task.check_changed`, `task.note_added` | The workspace task changed |
+| `agent.unknown` | Hub can't tell what the agent is doing (`reason`), for example while someone is attached |
+| `agent.exited` | The terminal ended (`exit_status`) |
+
+Each milestone is one JSON object with `type`, a stable `id`, `occurred_at`
+(Unix seconds), `workspace_id`, `execution`, `agent_kind`, `source` and a
+`cursor`. `source` says where Hub learned it, most trusted first:
+`structured` (Claude Code's own output in a prompted turn), `report`, `task`
+and `terminal` (Hub reading an interactive Claude Code screen). A prompted
+Claude Code turn can't stop at a permission prompt, so a tool it needed shows
+as `agent.tool_denied`; a denied question shows as `agent.needs_input`. Hub
+reads no Codex screen, so a Codex terminal's feed has reports, task changes,
+its exit and one `agent.unknown`.
+
+### Watch from Claude Code
+
+Run the watch as a background command, for example with Claude Code's Monitor
+tool, so each line reaches the model as it happens:
+
+```sh
+hub agent watch EXECUTION --json
+```
+
+```json
+{"type":"agent.report","id":"agent.report:3f…","kind":"progress","text":"Phase: review — started","source":"report","cursor":"9c….12",…}
+{"type":"agent.needs_input","kind":"approval","excerpt":"Do you want to proceed?\n ❯ 1. Yes","source":"terminal","cursor":"9c….13",…}
+{"type":"watch.ended","reason":"done","exit_code":0,"cursor":"9c….20"}
+```
+
+The watch ends when the agent reports `done`, when its terminal exits, or at
+`--timeout-ms` (one hour by default, at most 24 hours), with one
+`watch.ended` line; an error such as a stale cursor prints the error instead. `--events TYPE,…` shows only those milestones. When one
+agent is noisy, the watch prints at most a burst of 20 lines, then 5 a second,
+and folds the rest into one `watch.dropped` line with counts per type; prompts,
+`done` reports, settled turns and the exit are never folded. To continue after
+a watch ends, pass the last `cursor` or milestone `id` to `--since`: nothing is
+repeated. Without `--since`, the feed starts now, but a prompt that is still
+open is shown first.
+
+### Wait for one moment
+
+```sh
+hub agent wait EXECUTION --json --state attention --timeout-ms 600000
+```
+
+`--state` takes `attention` (needs input, or a `question` or `blocked`
+report), `idle` (a settled turn), `done` (a `done` report) or `exited`; all
+four by default. `--events` adds milestone types, and the terminal exiting
+always ends the wait. The JSON result has the `outcome` (`reached` or
+`timeout`), the `state`, the `milestone` that ended it and a `cursor` for the
+next `--since`. When the agent needs input at its screen, `attach_command`
+says how to answer it yourself. The timeout is 5 minutes by default, at most
+one hour, and a timeout is not an error: the result reports the agent's
+current state.
+
+`agent_wait` takes the same `execution`, `states`, `events`, `since` and
+`timeout_ms`. On timeout it returns `next`: the same arguments with the
+returned cursor, to call again, or end the turn and resume later. When the call carries a progress
+token, each milestone also arrives as a progress notification. Cancelling the
+call only ends the wait.
+
+| Exit status | `watch` and `wait` |
+| --- | --- |
+| 0 | Ended normally |
+| 1 | An error, a failed turn, or an exit after a failed turn or with a non-zero status |
+| 2 | The agent needs input (`wait` only; a watch keeps going) |
+| 124 | Timed out |
+
+Every error exits 1, including an invalid or stale `--since`, so 2 always
+means the agent needs input. Task text in a milestone is cut to 1000
+characters; read the task for the rest. A terminal started by an older Hub
+refuses with `agent_capability`; restart the agent with this version to
+follow it.
+
 ## Stop an agent
 
 ```sh

@@ -7,6 +7,8 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 mod generic;
 pub(crate) mod messages;
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) mod milestones;
 pub(crate) mod model;
 pub(crate) mod observation;
 pub(crate) mod operations;
@@ -16,6 +18,7 @@ pub(crate) mod protocol;
 pub(crate) mod read;
 pub(crate) mod shield;
 pub(crate) mod state;
+pub(crate) mod wait;
 
 pub(crate) mod coordination;
 #[cfg(test)]

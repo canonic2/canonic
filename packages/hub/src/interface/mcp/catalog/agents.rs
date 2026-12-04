@@ -46,7 +46,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_report",
-        "Post progress, a question, a blocker or completion from this workspace's agent to the task's messages section and notify the connection that started the agent, without granting approval.",
+        "Post progress, a question, a blocker or completion from this workspace's agent to the task's messages section and notify the connection that started the agent, without granting approval; report progress as each phase starts and ends, because orchestrators follow reports as milestones.",
         &["workspace", "kind", "text"],
         &["kind", "text"],
     ),
@@ -60,6 +60,12 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
         "agent_terminal_read",
         "Read a bounded page of output from a terminal started by this connection, with its next cursor and whether the user is attached or capture is paused.",
         &["execution", "cursor", "limit"],
+        &["execution"],
+    ),
+    (
+        "agent_wait",
+        "Wait, without sending input, until a live agent needs input, settles a turn, reports done or exits, with each milestone as a progress notification and, on timeout, the current state and next instead of an error; where the client runs background commands, prefer `hub agent watch EXECUTION --json`.",
+        &["execution", "states", "events", "since", "timeout_ms"],
         &["execution"],
     ),
 ];
@@ -100,7 +106,22 @@ fn schema(tool: &str, field: &str) -> Value {
             "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
         ),
         "agent" => text("Agent ID."),
+        "execution" if tool == "agent_wait" => text(
+            "Execution ID returned by agent_start or hub agent start; any same-user terminal of this project.",
+        ),
         "execution" => text("Execution ID returned by agent_start for this terminal."),
+        "states" => json!({"type":"array","uniqueItems":true,
+            "items":{"enum":crate::features::agents::wait::STATES},
+            "description":"States that end the wait: attention, idle, done or exited; all by default. The terminal exiting always ends it."}),
+        "timeout_ms" => json!({"type":"integer","minimum":1,
+            "maximum":crate::features::agents::wait::MAX_TIMEOUT_MS,
+            "default":crate::features::agents::wait::DEFAULT_TIMEOUT_MS,
+            "description":"Longest wait in milliseconds. A timeout returns outcome timeout with the current state, not an error."}),
+        "events" => json!({"type":"array","uniqueItems":true,
+            "items":{"enum":crate::features::agents::wait::TYPES},
+            "description":"Milestone types that also end the wait."}),
+        "since" => json!({"type":"string","minLength":1,"maxLength":256,
+            "description":"Count milestones after this cursor or milestone ID, such as a previous result's cursor; by default, from now, with a still-pending needs-input first."}),
         "cursor" => crate::features::agents::api::TERMINAL_PAGE_LIMITS.properties()[field].take(),
         "limit" => {
             let mut limit =

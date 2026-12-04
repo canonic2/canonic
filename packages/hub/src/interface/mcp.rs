@@ -44,6 +44,10 @@ const READS: usize = 0;
 const CHANGES: usize = 1;
 const EXECUTIONS: usize = 2;
 const DRAIN: usize = 3;
+/// Agent waits park for minutes, so they have their own workers.
+const WAITS: usize = 4;
+/// The agent waits one connection can have at once.
+const MAX_AGENT_WAITS: usize = 8;
 /// Reserve room for the reply when a caller supplies a bounded control.
 const WAIT_MARGIN: Duration = Duration::from_secs(10);
 
@@ -166,6 +170,7 @@ pub(crate) fn options(
             Lane::new("changes", 4, 16),
             Lane::new("executions", 4, 8),
             Lane::new("drain", 1, 4),
+            Lane::new("waits", MAX_AGENT_WAITS, MAX_AGENT_WAITS),
         ],
         budget_start: BudgetStart::Never,
         release_key_while_waiting: true,
@@ -510,6 +515,10 @@ impl Server {
                     Err(envelope) => envelope,
                 }
             }
+            "agent_wait" => match Self::state_root(&base) {
+                Ok(root) => agent_wait(&root, arguments, context),
+                Err(envelope) => envelope,
+            },
             #[cfg(not(target_os = "macos"))]
             "agent_terminal_read" => envelopes::failure(
                 2,
@@ -957,6 +966,7 @@ fn admission(name: &str, arguments: &Value) -> Admission {
     let get = Arguments(arguments);
     let (lane, keyed) = match name {
         "manager_drain" => (DRAIN, false),
+        "agent_wait" => (WAITS, false),
         "operation_show" if get.integer("wait_ms").is_some_and(|ms| ms > 0) => (EXECUTIONS, false),
         "process_run"
         | "process_exec"
@@ -984,6 +994,76 @@ fn admission(name: &str, arguments: &Value) -> Admission {
             .filter(|_| keyed)
             .map(|workspace| format!("workspace:{workspace}")),
         timeout: None,
+    }
+}
+
+/// MCP `agent_wait`, with the request and result of `hub agent wait`. Each
+/// milestone seen while waiting is sent as `notifications/progress` when the
+/// call carries a progress token. A timeout returns the current state and
+/// how to continue. Cancelling the call or losing the connection ends only
+/// the wait.
+fn agent_wait(root: &std::path::Path, arguments: &Value, context: &Context) -> Value {
+    use crate::features::agents::wait::{Mode, Request};
+    let strings = |name: &str| -> Vec<String> {
+        arguments[name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let execution = Arguments(arguments).required("execution");
+    let request = Request::new(
+        Mode::Wait,
+        &execution,
+        &strings("states"),
+        &strings("events"),
+        arguments["since"].as_str(),
+        arguments["timeout_ms"].as_u64(),
+    );
+    #[cfg(target_os = "macos")]
+    let result = request.and_then(|request| {
+        let mut seen = 0_u32;
+        workspaces::client::agent_terminal::wait::wait(
+            root,
+            &request,
+            |milestone| {
+                seen += 1;
+                let _ = context.progress(f64::from(seen), None, Some(&milestone.to_string()));
+            },
+            || context.check().is_err(),
+        )
+    });
+    #[cfg(not(target_os = "macos"))]
+    let result: workspaces::Result<(Value, u8)> = {
+        let _ = (root, context);
+        request.and_then(|_| {
+            Err(workspaces::Error::new(
+                "unsupported_platform",
+                "live agent terminals require macOS",
+            ))
+        })
+    };
+    match result {
+        Ok((mut data, _)) => {
+            if data["outcome"] == "timeout" {
+                // The same request, continuing after the returned cursor.
+                let mut again = json!({"execution": execution, "since": data["cursor"]});
+                for name in ["states", "events", "timeout_ms"] {
+                    if !arguments[name].is_null() {
+                        again[name] = arguments[name].clone();
+                    }
+                }
+                data["next"] = json!({
+                    "tool": "agent_wait",
+                    "arguments": again,
+                    "hint": "Call agent_wait again with these arguments to keep waiting, or end the turn and resume later from the cursor.",
+                });
+            }
+            envelopes::success(2, data)
+        }
+        Err(error) => envelopes::workspace_error(&error),
     }
 }
 

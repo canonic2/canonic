@@ -1,14 +1,19 @@
 //! Live agent terminals and local operator attachment.
 
 pub(crate) mod detached;
+pub(crate) mod wait;
 
 use super::{
     Error, RawMode, Result, admit_shell, check_terminal_cancellation, focus, model, owned, relay,
     window,
 };
 use crate::{
-    execution::process::terminal::{DATA, RESIZE, read_frame, resize, write_frame},
-    features::agents::api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
+    execution::process::terminal::{DATA, MAX_FRAME, RESIZE, read_frame, resize, write_frame},
+    features::agents::{
+        api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
+        claude,
+        milestones::{Event, Journal, Screen, ScreenWatch, Source, TaskWatch},
+    },
     workspaces::{manager, project, storage},
 };
 use canonic_mcp_kit::page::{self, Position, Scope};
@@ -41,6 +46,12 @@ const ATTACHED: u8 = 16;
 const ATTACH: u8 = 17;
 const RESUME_CAPTURE: u8 = 18;
 const REPLAY: u8 = 19;
+/// A follower's request for the terminal's state and milestones, answered
+/// with one JSON frame.
+const OBSERVE: u8 = 20;
+/// How long a closed terminal's owner still answers followers, so the last
+/// milestones reach them.
+const CLOSED_GRACE: Duration = Duration::from_secs(5);
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
 /// Output this recent means the screen may still be changing.
 const QUIET: Duration = Duration::from_secs(1);
@@ -93,19 +104,16 @@ impl Operator {
             &self.closed,
             replay_digest,
         );
-        if self.terminal.one_turn
-            && let Some(digest) = replay_digest
-        {
-            // A short Claude turn can finish before the CLI user attaches.
-            // Keep just its bounded transcript available after exit.
-            drop(self.launch_files);
-            detached::serve_completed(
-                &self.terminal,
-                &self.listener.socket,
-                digest,
-                detached::COMPLETED_TURN_WAIT,
-            );
-        }
+        drop(self.launch_files);
+        // A short Claude turn can finish before the CLI user attaches, so
+        // its bounded transcript stays available after exit. Followers get
+        // the last milestones either way.
+        let wait = if self.terminal.one_turn && replay_digest.is_some() {
+            detached::COMPLETED_TURN_WAIT
+        } else {
+            CLOSED_GRACE
+        };
+        detached::serve_completed(&self.terminal, &self.listener.socket, replay_digest, wait);
     }
 }
 
@@ -181,6 +189,7 @@ impl<'a> Launch<'a> {
         Ok(TerminalSetup {
             program,
             one_turn: false,
+            structured: false,
             arguments: if codex_hook_review {
                 Vec::new()
             } else {
@@ -216,7 +225,11 @@ impl<'a> Launch<'a> {
             codex_hook_review,
             launch_files,
             one_turn,
+            structured,
         } = self.prepare(&state)?;
+        // Task changes count from the terminal's start.
+        let task =
+            load_task(self.root, &state, self.workspace).map(|document| TaskWatch::new(&document));
         let mut argv = self.argv.clone();
         argv[0] = program;
         argv.splice(1..1, arguments);
@@ -241,13 +254,25 @@ impl<'a> Launch<'a> {
         )?;
         check_terminal_cancellation(cancelled)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        let mut journal = Journal::new(model::id()?, &self.id, self.workspace, self.kind);
+        if self.kind != "claude" {
+            journal.push(Event::new(
+                "agent.unknown",
+                Source::Terminal,
+                json!({"reason": "not_observable"}),
+            ));
+        }
         let terminal = Arc::new(Terminal {
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                journal,
+                ..State::default()
+            }),
             stream,
             output_scope,
             workspace: self.workspace.to_owned(),
             kind: self.kind.to_owned(),
             one_turn,
+            structured,
         });
         let session = Session {
             terminal: Arc::clone(&terminal),
@@ -259,6 +284,9 @@ impl<'a> Launch<'a> {
             capture(&output);
             drop(wake);
         })?;
+        let tracked = Arc::clone(&terminal);
+        let root = self.root.to_path_buf();
+        thread::Builder::new().spawn(move || track(&root, &tracked, task))?;
         Ok((
             session,
             Operator {
@@ -294,6 +322,9 @@ impl<'a> Launch<'a> {
 
 pub(crate) struct TerminalSetup {
     pub(crate) one_turn: bool,
+    /// The agent writes Claude Code's stream-json events, which the owner
+    /// reads for milestones and renders as text.
+    pub(crate) structured: bool,
     pub(crate) program: String,
     pub(crate) arguments: Vec<String>,
     pub(crate) codex_hook_review: bool,
@@ -348,10 +379,18 @@ struct Terminal {
     workspace: String,
     kind: String,
     one_turn: bool,
+    structured: bool,
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent terminal lifecycle flags, each read on its own"
+)]
 struct State {
+    journal: Journal,
+    /// The last milestones after the terminal closed are journaled.
+    sealed: bool,
     /// Bytes shown to the user during attachment never enter this buffer.
     output: Vec<u8>,
     start: u64,
@@ -373,6 +412,14 @@ impl State {
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
         self.start += discard as u64;
+    }
+
+    /// The retained bytes written since the last private attachment.
+    fn observed(&self) -> &[u8] {
+        let observed = usize::try_from(self.observed_from.saturating_sub(self.start))
+            .unwrap_or(usize::MAX)
+            .min(self.output.len());
+        &self.output[observed..]
     }
 
     fn available_bytes(&self) -> usize {
@@ -436,6 +483,111 @@ impl State {
 impl Terminal {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn cursor(&self, offset: u64) -> Result<String> {
+        Ok(self
+            .output_scope
+            .encode(&Position::Keyset(offset.to_be_bytes().to_vec()))?)
+    }
+
+    /// Whether Hub can read this terminal's screen: interactive Claude only.
+    fn screen_observable(&self) -> bool {
+        self.kind == "claude" && !self.one_turn
+    }
+
+    /// Hub's reading of a live interactive Claude terminal's screen, or
+    /// `None` while it is still changing. Other terminals are unknown.
+    fn read_screen(&self, state: &State, now: Instant) -> Option<Screen> {
+        if !self.screen_observable() {
+            return Some(Screen::Unknown("not_observable"));
+        }
+        let observed = state.observed();
+        Some(match screen(state, now) {
+            Ok(()) => Screen::Idle {
+                interrupted: claude::interrupted(observed),
+            },
+            Err(("waiting_prompt", _)) => Screen::Attention {
+                kind: claude::prompt_kind(observed),
+                excerpt: claude::excerpt(observed),
+            },
+            Err(("working", _)) => Screen::Working,
+            // Claude Code redraws its spinner while a turn runs, so the
+            // screen rarely settles then; its running-turn text is enough.
+            Err(("output_active", _))
+                if claude::input_ready(observed).is_err_and(|busy| busy.state() == "working") =>
+            {
+                Screen::Working
+            }
+            Err(("output_active", _)) => return None,
+            Err(("unknown", _)) => Screen::Unknown("unrecognized_screen"),
+            Err((name, _)) => Screen::Unknown(name),
+        })
+    }
+
+    /// What a follower may learn: whether the terminal is open, what its
+    /// latest screen shows with an `agent_terminal_read` cursor there, and
+    /// the milestones `request` asks for. Observing writes nothing to the
+    /// terminal.
+    fn observation(&self, request: &Value, now: Instant) -> Result<Value> {
+        let state = self.state();
+        let observed = state.observed();
+        let frame = state.start
+            + (state.output.len() - observed.len() + claude::frame_start(observed)) as u64;
+        let (screen, reason, excerpt) = match (state.closed, self.read_screen(&state, now)) {
+            (true, _) => (None, None, None),
+            (false, None) => (Some("working"), Some("output_active"), None),
+            (false, Some(Screen::Idle { .. })) => (Some("idle"), None, None),
+            (false, Some(Screen::Working)) => (Some("working"), None, None),
+            (false, Some(Screen::Attention { excerpt, .. })) => {
+                (Some("attention"), None, Some(excerpt))
+            }
+            (false, Some(Screen::Unknown(reason))) => (Some("unknown"), Some(reason), None),
+        };
+        let journal = &state.journal;
+        let mut observation = json!({
+            "kind": self.kind,
+            "workspace_id": self.workspace,
+            "closed": state.closed,
+            "sealed": state.sealed,
+            "screen": screen,
+            "terminal_cursor": self.cursor(frame)?,
+            "epoch": journal.epoch(),
+            "end": journal.end(),
+        });
+        if let Some(reason) = reason {
+            observation["reason"] = json!(reason);
+        }
+        if let Some(excerpt) = excerpt {
+            observation["excerpt"] = json!(excerpt);
+        }
+        let invalid = |message: &str| Error::new("invalid_cursor", message);
+        let since = if let Some(id) = request["since_id"].as_str() {
+            journal.position(id).ok_or_else(|| {
+                invalid("that milestone is no longer retained or belongs to another terminal; follow without since")
+            })?
+        } else if let Some(seq) = request["since"].as_u64() {
+            if request["epoch"] != journal.epoch() || seq > journal.end() {
+                return Err(invalid(
+                    "that cursor belongs to another terminal owner; follow without since",
+                ));
+            }
+            seq
+        } else if request.get("since").is_some() {
+            // An ended terminal's last prompt can no longer be answered.
+            if let Some(pending) = journal.pending().filter(|_| !state.closed) {
+                observation["pending"] = pending.clone();
+            }
+            journal.end()
+        } else {
+            return Ok(observation);
+        };
+        if let (Value::Object(observation), Value::Object(page)) =
+            (&mut observation, journal.page(since))
+        {
+            observation.extend(page);
+        }
+        Ok(observation)
     }
 
     fn send(&self, kind: u8, bytes: &[u8]) -> Result<()> {
@@ -640,13 +792,7 @@ impl Sessions {
             cursor,
             usize::try_from(limit).expect("bounded terminal page limit"),
         )?;
-        let cursor = position
-            .map(|offset| {
-                terminal
-                    .output_scope
-                    .encode(&Position::Keyset(offset.to_be_bytes().to_vec()))
-            })
-            .transpose()?;
+        let cursor = position.map(|offset| terminal.cursor(offset)).transpose()?;
         page["next_cursor"] = json!(cursor);
         if page["closed"] == true
             && let Ok(result) = owned::execution(root, id)
@@ -658,35 +804,42 @@ impl Sessions {
     }
 }
 
-/// Refuses unless the terminal's observed output shows it idle and settled.
-fn busy(state: &State, now: Instant) -> Result<()> {
-    let (state_name, message) = if state.closed {
-        return Err(Error::new("agent_stopped", "the agent terminal has ended"));
-    } else if state.operator.is_some() {
-        (
+/// Why a live terminal's observed output does not show it idle and settled:
+/// a state name and its explanation.
+type NotReady = (&'static str, &'static str);
+
+/// Judges a live Claude terminal's latest observed screen.
+fn screen(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
+    if state.operator.is_some() {
+        Err((
             "operator_attached",
             "a local user is attached with exclusive input",
-        )
+        ))
     } else if state.capture_paused {
-        (
+        Err((
             "capture_paused",
             "output after a private attachment is not observed; resume capture first",
-        )
+        ))
     } else if state.delivering {
-        ("output_active", "a message is still being delivered")
+        Err(("output_active", "a message is still being delivered"))
     } else if state
         .changed
         .is_some_and(|changed| now.duration_since(changed) < QUIET)
     {
-        ("output_active", "the terminal screen is still changing")
+        Err(("output_active", "the terminal screen is still changing"))
     } else {
-        let observed = usize::try_from(state.observed_from.saturating_sub(state.start))
-            .unwrap_or(usize::MAX)
-            .min(state.output.len());
-        match crate::features::agents::claude::input_ready(&state.output[observed..]) {
-            Ok(()) => return Ok(()),
-            Err(busy) => (busy.state(), busy.message()),
-        }
+        crate::features::agents::claude::input_ready(state.observed())
+            .map_err(|busy| (busy.state(), busy.message()))
+    }
+}
+
+/// Refuses unless the terminal's observed output shows it idle and settled.
+fn busy(state: &State, now: Instant) -> Result<()> {
+    if state.closed {
+        return Err(Error::new("agent_stopped", "the agent terminal has ended"));
+    }
+    let Err((state_name, message)) = screen(state, now) else {
+        return Ok(());
     };
     let mut error = Error::new(
         "agent_busy",
@@ -724,21 +877,117 @@ fn installed_program(name: &str) -> Result<String> {
 }
 
 fn capture(terminal: &Terminal) {
-    while let Ok(Some((DATA, bytes))) = read_frame(&terminal.stream) {
-        let mut state = terminal.state();
+    let mut reader = terminal.structured.then(claude::stream::Reader::default);
+    let (mut rendered, mut events) = (Vec::new(), Vec::new());
+    let show = |state: &mut State, bytes: &[u8]| {
+        if bytes.is_empty() {
+            return;
+        }
         if let Some(operator) = &state.operator {
-            if write_frame(operator.as_ref(), DATA, &bytes).is_err() {
+            // Rendered text can outgrow one frame when a long result ends.
+            let written = bytes
+                .chunks(MAX_FRAME)
+                .try_for_each(|chunk| write_frame(operator.as_ref(), DATA, chunk));
+            if written.is_err() {
                 let _ = operator.shutdown(Shutdown::Both);
             }
         } else if !state.capture_paused {
-            state.append(&bytes);
+            state.append(bytes);
         }
+    };
+    while let Ok(Some((DATA, bytes))) = read_frame(&terminal.stream) {
+        let shown = match &mut reader {
+            Some(reader) => {
+                reader.feed(&bytes, &mut rendered, &mut events);
+                rendered.as_slice()
+            }
+            None => bytes.as_slice(),
+        };
+        let mut state = terminal.state();
+        show(&mut state, shown);
+        for event in events.drain(..) {
+            state.journal.push(event);
+        }
+        rendered.clear();
     }
     let mut state = terminal.state();
+    if let Some(reader) = &mut reader {
+        reader.finish(&mut rendered, &mut events);
+        show(&mut state, &rendered);
+        for event in events.drain(..) {
+            state.journal.push(event);
+        }
+    }
     state.closed = true;
     if let Some(operator) = &state.operator {
         let _ = operator.shutdown(Shutdown::Both);
     }
+}
+
+/// Journals the terminal's screen and workspace task milestones every poll
+/// until it closes, then the task's last changes, and seals the journal.
+fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
+    use crate::features::agents::wait::POLL;
+    let mut screens = ScreenWatch::default();
+    loop {
+        thread::sleep(POLL);
+        let closed = {
+            let mut state = terminal.state();
+            if terminal.screen_observable()
+                && !state.closed
+                && let Some(screen) = terminal.read_screen(&state, Instant::now())
+            {
+                for event in screens.update(screen) {
+                    state.journal.push(event);
+                }
+            }
+            state.closed
+        };
+        let events = task_changes(root, terminal, &mut task);
+        let mut state = terminal.state();
+        for event in events {
+            state.journal.push(event);
+        }
+        if closed {
+            state.sealed = true;
+            return;
+        }
+    }
+}
+
+/// The task milestones since the last poll, reading the task only when its
+/// saved revision moved. An unreadable task yields none this poll.
+fn task_changes(root: &Path, terminal: &Terminal, task: &mut Option<TaskWatch>) -> Vec<Event> {
+    let Ok(state) = storage::Store::snapshot(root) else {
+        return Vec::new();
+    };
+    let revision = state
+        .planning
+        .get(&terminal.workspace)
+        .map_or(0, |planning| planning.revision);
+    if task.as_ref().is_some_and(|watch| watch.seen() >= revision) {
+        return Vec::new();
+    }
+    let Some(document) = load_task(root, &state, &terminal.workspace) else {
+        return Vec::new();
+    };
+    let execution = terminal.state().journal.execution().to_owned();
+    if let Some(watch) = task {
+        watch.changes(&document, &execution)
+    } else {
+        *task = Some(TaskWatch::new(&document));
+        Vec::new()
+    }
+}
+
+/// The workspace's task document, or `None` when it cannot be read.
+fn load_task(
+    root: &Path,
+    state: &model::Registry,
+    workspace: &str,
+) -> Option<crate::features::task::model::Document> {
+    let registered = state.workspaces.get(workspace)?;
+    crate::features::task::storage::load(root, state, registered).ok()
 }
 
 fn serve_operator(
@@ -751,29 +1000,41 @@ fn serve_operator(
         PollFd::new(closed.as_fd(), PollFlags::POLLIN),
         PollFd::new(listener.as_fd(), PollFlags::POLLIN),
     ];
-    while !terminal.state().closed {
-        match poll(&mut watched, PollTimeout::NONE) {
-            Ok(_)
-                if watched[0]
-                    .revents()
-                    .is_some_and(|events| !events.is_empty()) =>
-            {
-                break;
-            }
-            Ok(_) => {}
-            Err(Errno::EINTR) => continue,
-            Err(_) => break,
-        }
-        match listener.accept() {
-            Ok((stream, _)) => {
-                if canonic_process_kit::endpoint::check_peer(&stream).is_ok() {
-                    let _ = relay_operator(terminal, stream, replay_digest);
+    thread::scope(|scope| {
+        while !terminal.state().closed {
+            match poll(&mut watched, PollTimeout::NONE) {
+                Ok(_)
+                    if watched[0]
+                        .revents()
+                        .is_some_and(|events| !events.is_empty()) =>
+                {
+                    break;
                 }
+                Ok(_) => {}
+                Err(Errno::EINTR) => continue,
+                Err(_) => break,
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(_) => break,
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if canonic_process_kit::endpoint::check_peer(&stream).is_ok()
+                        && let Ok(Some(operator)) = handshake(terminal, stream, replay_digest)
+                    {
+                        // The attachment relays input on its own thread, so
+                        // observers are answered while someone is attached.
+                        let attached = Arc::clone(&operator);
+                        if thread::Builder::new()
+                            .spawn_scoped(scope, move || relay_input(terminal, &attached))
+                            .is_err()
+                        {
+                            end_attachment(terminal, &operator);
+                        }
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => break,
+            }
         }
-    }
+    });
 }
 
 fn connect_operator(path: &Path, missing: &str) -> Result<UnixStream> {
@@ -835,55 +1096,144 @@ fn relay_operator(
     stream: UnixStream,
     replay_digest: Option<&str>,
 ) -> Result<()> {
+    if let Some(operator) = handshake(terminal, stream, replay_digest)? {
+        relay_input(terminal, &operator);
+    }
+    Ok(())
+}
+
+/// Answers one local client: a replay check, an observation, resumed capture
+/// or a refusal, or else starts its exclusive attachment and returns it.
+fn handshake(
+    terminal: &Terminal,
+    stream: UnixStream,
+    replay_digest: Option<&str>,
+) -> Result<Option<Arc<UnixStream>>> {
     // Accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let Some((mode, payload)) = read_frame(&stream)? else {
-        return Ok(());
+        return Ok(None);
     };
+    // After the terminal ends, its owner stays only for followers, and for a
+    // completed one-turn transcript; to anything else it is gone.
+    let transcript = terminal.one_turn && replay_digest.is_some();
+    if mode != OBSERVE && !transcript && terminal.state().closed {
+        return Ok(None);
+    }
     if mode == REPLAY {
         let same = replay_digest.is_some_and(|digest| digest.as_bytes() == payload);
-        return write_frame(&stream, REPLAY, if same { b"same" } else { b"different" })
-            .map_err(Into::into);
+        write_frame(&stream, REPLAY, if same { b"same" } else { b"different" })?;
+        return Ok(None);
+    }
+    if mode == OBSERVE {
+        // An empty request asks for the state alone.
+        let request = if payload.is_empty() {
+            Ok(json!({}))
+        } else {
+            serde_json::from_slice::<Value>(&payload).map_err(Error::from)
+        };
+        let reply = request.and_then(|request| terminal.observation(&request, Instant::now()));
+        write_frame(&stream, OBSERVE, &serde_json::to_vec(&reply)?)?;
+        return Ok(None);
     }
     if !payload.is_empty() || !matches!(mode, ATTACH | RESUME_CAPTURE) {
-        return Ok(());
+        return Ok(None);
     }
     stream.set_read_timeout(None)?;
     let stream = Arc::new(stream);
-    {
-        let mut state = terminal.state();
-        if state.closed && terminal.one_turn && replay_digest.is_some() && mode == ATTACH {
-            return detached::send_transcript(stream.as_ref(), &state.output);
-        }
-        if state.closed || state.delivering {
-            return Ok(());
-        }
-        write_frame(stream.as_ref(), ATTACHED, &[])?;
-        if mode == RESUME_CAPTURE {
-            state.capture_paused = false;
-            state.observed_from = state.start + state.output.len() as u64;
-            return Ok(());
-        }
-        // Only the MCP connection keeps capture paused after a private attachment.
-        state.capture_paused = replay_digest.is_none();
-        // An incomplete public suffix cannot continue across a private gap.
-        let available = state.available_bytes();
-        state.output.truncate(available);
-        if !state.output.is_empty() {
-            write_frame(stream.as_ref(), DATA, &state.output)?;
-        }
-        state.operator = Some(Arc::clone(&stream));
+    let mut state = terminal.state();
+    if state.closed && terminal.one_turn && replay_digest.is_some() && mode == ATTACH {
+        detached::send_transcript(stream.as_ref(), &state.output)?;
+        return Ok(None);
     }
-    while let Ok(Some((kind, bytes))) = read_frame(stream.as_ref()) {
+    // One attachment at a time holds the keyboard.
+    if state.closed || state.delivering || state.operator.is_some() {
+        return Ok(None);
+    }
+    write_frame(stream.as_ref(), ATTACHED, &[])?;
+    if mode == RESUME_CAPTURE {
+        state.capture_paused = false;
+        state.observed_from = state.start + state.output.len() as u64;
+        return Ok(None);
+    }
+    // Only the MCP connection keeps capture paused after a private attachment.
+    state.capture_paused = replay_digest.is_none();
+    // An incomplete public suffix cannot continue across a private gap.
+    let available = state.available_bytes();
+    state.output.truncate(available);
+    if !state.output.is_empty() {
+        write_frame(stream.as_ref(), DATA, &state.output)?;
+    }
+    state.operator = Some(Arc::clone(&stream));
+    Ok(Some(stream))
+}
+
+/// Relays an attachment's keyboard and resize frames until it detaches.
+fn relay_input(terminal: &Terminal, stream: &UnixStream) {
+    while let Ok(Some((kind, bytes))) = read_frame(stream) {
         if !matches!(kind, DATA | RESIZE) || terminal.send(kind, &bytes).is_err() {
             break;
         }
     }
+    end_attachment(terminal, stream);
+}
+
+fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
     let _ = stream.shutdown(Shutdown::Both);
     terminal.state().operator = None;
-    Ok(())
+}
+
+/// Observes the terminal `id` through its owner's local endpoint, the one
+/// `hub agent attach` uses, with the milestones `request` asks for. It needs
+/// no MCP connection and writes nothing to the terminal. A missing endpoint
+/// means the terminal and its owner ended. The owner has at most `window`,
+/// and never more than the handshake timeout, to answer.
+pub(crate) fn observe(root: &Path, id: &str, request: &Value, window: Duration) -> Result<Value> {
+    observe_at(&socket_path(root, id)?, request, window)
+}
+
+fn observe_at(path: &Path, request: &Value, window: Duration) -> Result<Value> {
+    let missing = || Error::new("terminal_missing", "the agent terminal is unavailable");
+    let stream = connect_operator(path, "the agent terminal is unavailable")?;
+    stream.set_read_timeout(Some(
+        window.clamp(Duration::from_millis(1), HANDSHAKE_TIMEOUT),
+    ))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let reply = write_frame(&stream, OBSERVE, &serde_json::to_vec(request)?)
+        .and_then(|()| read_frame(&stream));
+    match reply {
+        Ok(Some((OBSERVE, observation))) => serde_json::from_slice::<Result<Value>>(&observation)?,
+        Ok(_) if !path.exists() => Err(missing()),
+        // An owner from an earlier Hub closes requests it does not know.
+        Ok(_) => Err(Error::new(
+            "agent_capability",
+            "this agent terminal's owner predates agent wait; restart the agent with this Hub version to wait on it",
+        )),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            Err(Error::new(
+                "terminal_busy",
+                "the terminal owner did not answer in time",
+            ))
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Err(missing())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct Listener {
@@ -941,7 +1291,8 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
             "run hub agent attach in an interactive terminal",
         ));
     }
-    let stream = connect_operator(&socket_path(root, id)?, "the agent terminal is unavailable")?;
+    let path = socket_path(root, id)?;
+    let stream = connect_operator(&path, "the agent terminal is unavailable")?;
     let attach_error = |step, error| Error::new("terminal_attach", format!("{step}: {error}"));
     stream
         .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
@@ -953,6 +1304,16 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
     };
     write_frame(&stream, mode, &[]).map_err(|error| attach_error("request attachment", error))?;
     let Ok(Some((ATTACHED, payload))) = read_frame(&stream) else {
+        // An owner still answering followers after its terminal ended
+        // refuses attachments; that terminal is gone, not busy.
+        if observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT)
+            .is_ok_and(|observed| observed["closed"] == true)
+        {
+            return Err(Error::new(
+                "terminal_missing",
+                "the agent terminal is unavailable",
+            ));
+        }
         return Err(Error::new(
             "terminal_attach",
             "the terminal closed or its input is busy; retry when idle",
@@ -1007,6 +1368,7 @@ mod tests {
             workspace: String::new(),
             kind: "claude".into(),
             one_turn: false,
+            structured: false,
         });
         terminal.state().append(b"existing output");
         sessions
@@ -1047,6 +1409,7 @@ mod tests {
             workspace: "workspace".into(),
             kind: "claude".into(),
             one_turn: false,
+            structured: false,
         });
         sessions
             .reserve((root.into(), "agent".into()), "agent")
@@ -1133,6 +1496,7 @@ mod tests {
             workspace: "workspace".into(),
             kind: "claude".into(),
             one_turn: false,
+            structured: false,
         });
         {
             let mut state = terminal.state();
@@ -1190,6 +1554,117 @@ mod tests {
     }
 
     #[test]
+    fn observers_are_answered_while_an_operator_holds_the_only_attachment() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let path = temp.path().join("terminal");
+        let listener = Listener::bind(path.clone()).unwrap();
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let terminal = Terminal {
+            state: Mutex::default(),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"observe")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "claude".into(),
+            one_turn: false,
+            structured: false,
+        };
+        let settle = |bytes: &[u8]| {
+            let mut state = terminal.state();
+            state.append(bytes);
+            state.changed = Instant::now().checked_sub(QUIET);
+        };
+        settle(b"\x1b[2K\x1b[G> \r\n ? for shortcuts");
+        let (wake, closed) = UnixStream::pair().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| serve_operator(&terminal, &listener.socket, &closed, None));
+            let observed = observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT).unwrap();
+            assert_eq!(observed["screen"], "idle", "{observed}");
+            assert_eq!(observed["workspace_id"], "workspace", "{observed}");
+            let attach = || {
+                let operator = connect_operator(&path, "missing").unwrap();
+                operator.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
+                write_frame(&operator, ATTACH, &[]).unwrap();
+                operator
+            };
+            let operator = attach();
+            assert_eq!(read_frame(&operator).unwrap().unwrap().0, ATTACHED);
+            // The attachment's replayed screen comes before anything else.
+            assert_eq!(read_frame(&operator).unwrap().unwrap().0, DATA);
+            let observed = observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT).unwrap();
+            assert_eq!(observed["screen"], "unknown", "{observed}");
+            assert_eq!(observed["reason"], "operator_attached", "{observed}");
+            // A second attachment is refused rather than queued.
+            assert_eq!(read_frame(&attach()).unwrap(), None);
+            drop(operator);
+            let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+            while terminal.state().operator.is_some() {
+                assert!(Instant::now() < deadline, "the attachment did not end");
+                thread::sleep(Duration::from_millis(1));
+            }
+            // Only the MCP owner pauses capture after a private attachment.
+            terminal.state().capture_paused = false;
+            settle(b"\x1b[2K Do you want to proceed?\r\n \xe2\x9d\xaf 1. Yes\r\n Esc to cancel");
+            let observed = observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT).unwrap();
+            assert_eq!(observed["screen"], "attention", "{observed}");
+            assert!(
+                observed["excerpt"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Do you want to proceed?\n ❯ 1. Yes\n Esc to cancel"),
+                "{observed}"
+            );
+            // The cursor reads from the start of that screen.
+            let cursor = observed["terminal_cursor"].as_str().unwrap();
+            let Position::Keyset(bytes) = terminal.output_scope.decode(cursor).unwrap() else {
+                panic!("terminal cursors are keysets");
+            };
+            let offset = u64::from_be_bytes(bytes.try_into().unwrap());
+            let (page, _) = terminal.state().page(Some(offset), 8192).unwrap();
+            assert!(
+                page["output"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(" Do you want to proceed?"),
+                "{page}"
+            );
+            terminal.state().append(b"working");
+            let observed = observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT).unwrap();
+            assert_eq!(
+                (&observed["screen"], &observed["reason"]),
+                (&json!("working"), &json!("output_active"))
+            );
+            drop(wake);
+        });
+    }
+
+    #[test]
+    fn a_redrawing_running_turn_reads_as_working_and_other_changes_wait() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let terminal = Terminal {
+            state: Mutex::default(),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"redraw")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "claude".into(),
+            one_turn: false,
+            structured: false,
+        };
+        let mut state = terminal.state();
+        // The spinner never leaves the screen quiet for a second.
+        state.append(b"\x1b[2K working (esc to interrupt)");
+        state.changed = Some(Instant::now());
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Working)
+        );
+        state.append(b"\x1b[2K Do you want to proceed?\r\n Esc to cancel");
+        state.changed = Some(Instant::now());
+        assert_eq!(terminal.read_screen(&state, Instant::now()), None);
+    }
+
+    #[test]
     fn idle_operator_listener_wakes_on_capture_close() {
         let temp = tempfile::tempdir_in("/tmp").unwrap();
         let listener = Listener::bind(temp.path().join("terminal")).unwrap();
@@ -1202,6 +1677,7 @@ mod tests {
             workspace: String::new(),
             kind: "claude".into(),
             one_turn: false,
+            structured: false,
         };
         let (wake, closed) = UnixStream::pair().unwrap();
         let (done, wait) = std::sync::mpsc::channel();

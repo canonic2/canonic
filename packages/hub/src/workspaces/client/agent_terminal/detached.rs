@@ -21,10 +21,12 @@ use std::{
 pub(super) const COMPLETED_TURN_WAIT: Duration = Duration::from_secs(30);
 const COMPLETED_TRANSCRIPT: [u8; 1] = [1];
 
+/// Answers clients of a closed terminal for `wait`: followers reading its
+/// last milestones and, with the launch `digest`, its completed transcript.
 pub(super) fn serve_completed(
     terminal: &Terminal,
     listener: &UnixListener,
-    digest: &str,
+    digest: Option<&str>,
     wait: Duration,
 ) {
     let deadline = Instant::now() + wait;
@@ -40,7 +42,7 @@ pub(super) fn serve_completed(
         match listener.accept() {
             Ok((stream, _)) => {
                 if canonic_process_kit::endpoint::check_peer(&stream).is_ok() {
-                    let _ = relay_operator(terminal, stream, Some(digest));
+                    let _ = relay_operator(terminal, stream, digest);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -201,10 +203,16 @@ mod tests {
             workspace: String::new(),
             kind: "claude".into(),
             one_turn: true,
+            structured: true,
         };
         thread::scope(|scope| {
             scope.spawn(|| {
-                serve_completed(&terminal, &listener.socket, "request", HANDSHAKE_TIMEOUT);
+                serve_completed(
+                    &terminal,
+                    &listener.socket,
+                    Some("request"),
+                    HANDSHAKE_TIMEOUT,
+                );
             });
             replay(&path, "request").unwrap();
             let client = UnixStream::connect(&path).unwrap();
