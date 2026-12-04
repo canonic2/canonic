@@ -72,13 +72,9 @@ impl Precondition {
         else {
             return false;
         };
-        let identity = &self.conditions["executable"];
-        if selectors::exact(identity).is_some_and(|name| name != executable) {
-            return false;
-        }
-        if let Some(names) = identity["one_of"].as_array()
-            && names.iter().all(Value::is_string)
-            && !names.iter().any(|name| name.as_str() == Some(executable))
+        // Literals compare as rules compare them, so `~/` names the installed path.
+        if selectors::executable_literal_decision(&self.conditions["executable"], executable)
+            == Some(false)
         {
             return false;
         }
@@ -297,7 +293,12 @@ impl Precondition {
                     }
                 }
             } else {
-                actual.map_or(Ok(false), |v| selectors::matches(selector, v, patterns))?
+                let matches = if key == "executable" {
+                    selectors::executable_matches
+                } else {
+                    selectors::matches
+                };
+                actual.map_or(Ok(false), |v| matches(selector, v, patterns))?
             };
             if !met {
                 failures.push((key.clone(), "predicate_mismatch"));

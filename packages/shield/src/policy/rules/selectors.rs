@@ -136,19 +136,32 @@ pub(in crate::policy) fn executable_literal_matches(literal: &str, value: &str) 
         .is_some_and(|absolute| absolute == value)
 }
 
+/// Decide a literal executable selector (a string, `exact` or an all-string
+/// `one_of`) without patterns, expanding `~/` as rules do. `None` means the
+/// selector needs the pattern-aware matcher.
+pub(in crate::policy) fn executable_literal_decision(
+    selector: &Value,
+    value: &str,
+) -> Option<bool> {
+    if let Some(literal) = exact(selector) {
+        return Some(executable_literal_matches(literal, value));
+    }
+    let items = selector["one_of"].as_array()?;
+    items.iter().all(Value::is_string).then(|| {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|literal| executable_literal_matches(literal, value))
+    })
+}
+
 pub(in crate::policy) fn executable_matches(
     selector: &Value,
     value: &str,
     patterns: &dyn Provider,
 ) -> Result<bool, Error> {
-    if let Some(literal) = exact(selector) {
-        return Ok(executable_literal_matches(literal, value));
-    }
-    if let Some(items) = selector["one_of"].as_array() {
-        return Ok(items
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|literal| executable_literal_matches(literal, value)));
+    if let Some(decision) = executable_literal_decision(selector, value) {
+        return Ok(decision);
     }
     if let Some(inner) = selector.get("not") {
         return Ok(!executable_matches(inner, value, patterns)?);
