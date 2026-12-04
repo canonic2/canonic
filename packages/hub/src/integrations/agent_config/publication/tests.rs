@@ -5021,20 +5021,25 @@ fn agent_readiness_follows_the_current_checkout_publication() {
 /// `hub setup` at the project root, with Hub's built-in server as setup adds
 /// it; `approve` also approves future managed checkouts, as a full setup does.
 fn setup_root(project: &Project, approve: bool) {
+    let mut plan = root_plan(project);
+    if approve {
+        plan.approve_workspaces().unwrap();
+    }
+    plan.apply(&project.environment()).unwrap();
+}
+
+/// The review `setup_root` applies, without approving checkouts.
+fn root_plan(project: &Project) -> Plan {
     let mut snapshot = Snapshot::capture(&project.root()).unwrap().with_hub();
     snapshot.agents.clone_from(&project.agents);
     let effective = resolve::resolve(snapshot).unwrap();
-    let mut plan = plan(
+    plan(
         &effective,
         &Selection::default(),
         false,
         &project.environment(),
     )
-    .unwrap();
-    if approve {
-        plan.approve_workspaces().unwrap();
-    }
-    plan.apply(&project.environment()).unwrap();
+    .unwrap()
 }
 
 /// Publication at the creation of `checkout`, after creation seeded it.
@@ -5053,11 +5058,49 @@ const NOTES: (&str, &str) = (
     "schema_version: 1\nconnection: {transport: stdio, command: acme-notes}\n",
 );
 
-#[test]
-fn fresh_checkout_inherits_claude_publication_without_adopting_native_approval() {
+/// The receipt ID of the Claude connection approval for `alias`.
+fn approval_id(alias: &str) -> String {
+    format!("{CLAUDE_LOCAL}|{APPROVED_CONNECTIONS}|{alias}|list")
+}
+
+/// A project whose developer approved `acme` in Claude Code before setup,
+/// with an unrelated native approval Hub registers nothing for.
+fn manually_approved_project() -> Project {
     let project = Project::new(&[CONFIG, GUARD, NOTES]).choosing(&["claude"]);
-    project.edit(CLAUDE_LOCAL, r#"{"enabledMcpjsonServers":["acme"]}"#);
+    project.edit(
+        CLAUDE_LOCAL,
+        r#"{"enabledMcpjsonServers":["acme","unrelated"]}"#,
+    );
+    project
+}
+
+#[test]
+fn fresh_checkout_receives_a_reviewed_approval_a_manual_item_already_satisfied() {
+    let project = manually_approved_project();
     setup_root(&project, true);
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    assert!(receipts.entries[&approval_id("acme")].preexisting);
+    assert!(!receipts.entries[&approval_id("acme-notes")].preexisting);
+    assert!(!receipts.entries.contains_key(&approval_id("unrelated")));
+    // Status lists only what Hub owns: the registration, not the approval.
+    let status = status(&project.root()).unwrap();
+    let listed = |destination: &str| {
+        status["owned_entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["alias"] == "acme" && entry["destination"] == destination)
+    };
+    assert!(listed(".mcp.json"));
+    assert!(!listed(CLAUDE_LOCAL));
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme", "unrelated", "acme-notes", "hub"])
+    );
+    // Setup again changes nothing and keeps the record.
+    let repeat = root_plan(&project);
+    assert!(!repeat.changes());
+    assert!(!repeat.requires_confirmation());
 
     let checkout = Project::new(&[CONFIG, GUARD, NOTES]);
     assert_eq!(
@@ -5065,10 +5108,192 @@ fn fresh_checkout_inherits_claude_publication_without_adopting_native_approval()
         Some(checkout::Outcome::Configured)
     );
     assert!(checkout.json(".mcp.json")["mcpServers"]["acme"].is_object());
-    let settings = checkout.json(CLAUDE_LOCAL);
-    let approvals = settings["enabledMcpjsonServers"].as_array().unwrap();
-    assert!(!approvals.contains(&json!("acme")));
-    assert!(approvals.contains(&json!("acme-notes")));
+    // Only aliases Hub registers, and the checkout owns them.
+    assert_eq!(
+        checkout.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme", "acme-notes", "hub"])
+    );
+    let (_, published) = state::receipts(&checkout.root()).unwrap();
+    assert!(!published.entries[&approval_id("acme")].preexisting);
+}
+
+#[test]
+fn withdrawal_leaves_the_manual_item_a_preexisting_approval_records() {
+    let project = manually_approved_project();
+    setup_root(&project, true);
+
+    // Withdrawing the registration forgets the record; the item stays.
+    project.edit(
+        GUARD.0,
+        "schema_version: 1\nenabled: false\nconnection: {transport: stdio, command: acme-guard}\n",
+    );
+    setup_root(&project, false);
+    assert!(
+        project.json(".mcp.json")["mcpServers"]
+            .get("acme")
+            .is_none()
+    );
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme", "unrelated", "acme-notes", "hub"])
+    );
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    assert!(!receipts.entries.contains_key(&approval_id("acme")));
+
+    // Publishing it again records it again; removing all setup still
+    // withdraws only what Hub wrote.
+    project.edit(GUARD.0, GUARD.1);
+    setup_root(&project, false);
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    assert!(receipts.entries[&approval_id("acme")].preexisting);
+    let effective = resolve::resolve(Snapshot::capture(&project.root()).unwrap()).unwrap();
+    removal(&effective, &project.environment())
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme", "unrelated"])
+    );
+}
+
+#[test]
+fn a_removed_manual_item_is_not_restored_without_review() {
+    let project = manually_approved_project();
+    setup_root(&project, true);
+    project.edit(
+        CLAUDE_LOCAL,
+        r#"{"enabledMcpjsonServers":["unrelated","acme-notes","hub"]}"#,
+    );
+    // Hub doesn't own the item, so its absence is no conflict: adding it is
+    // a new approval for the developer to review.
+    let candidate = root_plan(&project);
+    assert!(candidate.requires_confirmation());
+    assert!(
+        actions(&candidate.review()).contains(&("add".into(), format!("{CLAUDE_LOCAL}:acme"))),
+        "{}",
+        candidate.review()
+    );
+    candidate.apply(&project.environment()).unwrap();
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    assert!(!receipts.entries[&approval_id("acme")].preexisting);
+}
+
+#[test]
+fn a_rejection_still_suppresses_a_preexisting_approval_in_checkouts() {
+    let project = manually_approved_project();
+    setup_root(&project, true);
+
+    // The developer's Claude user settings reject the alias.
+    let home = TempDir::new().unwrap();
+    write(
+        home.path(),
+        &[("settings.json", r#"{"disabledMcpjsonServers":["acme"]}"#)],
+    );
+    let mut checkout = Project::new(&[CONFIG, GUARD, NOTES]);
+    checkout
+        .agent_homes
+        .insert("claude".into(), home.path().canonicalize().unwrap());
+    // The checkout leaves out the approval it rejects, recorded or derived.
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    assert_eq!(
+        checkout.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme-notes", "hub"])
+    );
+
+    // A rejection in the project records no preexisting approval at all.
+    let rejected = manually_approved_project();
+    rejected.edit(
+        ".claude/settings.json",
+        r#"{"disabledMcpjsonServers":["acme"]}"#,
+    );
+    setup_root(&rejected, true);
+    let (_, receipts) = state::receipts(&rejected.root()).unwrap();
+    assert!(!receipts.entries.contains_key(&approval_id("acme")));
+    let checkout = Project::new(&[CONFIG, GUARD, NOTES]);
+    assert_eq!(
+        create_checkout(&rejected, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    assert_eq!(
+        checkout.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme-notes", "hub"])
+    );
+}
+
+/// A preexisting approval stands for the developer's own item: once they
+/// remove or reject it in the project, new checkouts no longer receive it,
+/// before setup runs again.
+#[test]
+fn a_revoked_manual_item_stops_authorizing_new_checkouts() {
+    for settings in [
+        r#"{"enabledMcpjsonServers":["unrelated","acme-notes","hub"]}"#,
+        r#"{"enabledMcpjsonServers":["acme","unrelated","acme-notes","hub"],"disabledMcpjsonServers":["acme"]}"#,
+    ] {
+        let project = manually_approved_project();
+        setup_root(&project, true);
+        project.edit(CLAUDE_LOCAL, settings);
+        let checkout = Project::new(&[CONFIG, GUARD, NOTES]);
+        assert_eq!(
+            create_checkout(&project, &checkout),
+            Some(checkout::Outcome::Configured)
+        );
+        assert_eq!(
+            checkout.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+            json!(["acme-notes", "hub"]),
+            "{settings}"
+        );
+    }
+}
+
+/// Receipts written before Hub recorded preexisting approvals hold no record
+/// for them. Workspace creation derives it without writing the project, and
+/// the next setup records it without another review.
+#[test]
+fn receipts_without_preexisting_approvals_upgrade_on_the_next_publication() {
+    use checkout::Outcome;
+    const PATH: &str = ".hub/local/agent-config/receipts.json";
+    let project = manually_approved_project();
+    setup_root(&project, true);
+    let mut stored = project.json(PATH);
+    let entries = stored["entries"].as_object_mut().unwrap();
+    assert_eq!(entries[&approval_id("acme")]["preexisting"], true);
+    entries.remove(&approval_id("acme"));
+    project.edit(PATH, &serde_json::to_string_pretty(&stored).unwrap());
+    let legacy = project.read(PATH);
+    assert!(!legacy.contains("preexisting"));
+
+    let checkout = Project::new(&[CONFIG, GUARD, NOTES]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(Outcome::Configured)
+    );
+    assert_eq!(
+        checkout.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme", "acme-notes", "hub"])
+    );
+    assert_eq!(project.read(PATH), legacy);
+
+    // A publication outside the root review records it and keeps the
+    // project's approval for new checkouts.
+    let candidate = root_plan(&project);
+    assert!(!candidate.requires_confirmation());
+    candidate.apply(&project.environment()).unwrap();
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    assert!(receipts.entries[&approval_id("acme")].preexisting);
+    assert!(receipts.approves_workspaces().unwrap());
+    let checkout = Project::new(&[CONFIG, GUARD, NOTES]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(Outcome::Configured)
+    );
+    assert_eq!(
+        checkout.json(CLAUDE_LOCAL)[APPROVED_CONNECTIONS],
+        json!(["acme", "acme-notes", "hub"])
+    );
 }
 
 /// A publication outside the root review that leaves the reviewed content as

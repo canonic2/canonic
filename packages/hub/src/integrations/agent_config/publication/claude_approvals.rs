@@ -175,6 +175,102 @@ pub(super) fn rejections(
     Ok(rejected)
 }
 
+/// The approvals `approved` authorizes for a new checkout, judged by the
+/// project's current Claude settings. A preexisting approval stands for the
+/// developer's own item, so it holds only while that item is present and
+/// unrejected there; without this, an item they revoke would keep reaching
+/// new checkouts until setup ran again. Receipts written before Hub recorded
+/// preexisting approvals lack them; derive them from the same evidence and a
+/// Hub-owned Claude registration, without writing the project. The next
+/// setup there records them.
+pub(super) fn with_preexisting(
+    project: &Root,
+    approved: &Receipts,
+    homes: &BTreeMap<String, PathBuf>,
+) -> Result<Receipts> {
+    let mut receipts = approved.clone();
+    let file = native_file();
+    let registrations: Vec<&Receipt> = if project.scope == super::Scope::Project
+        && approved.agents.iter().any(|agent| agent == "claude")
+    {
+        approved
+            .entries
+            .values()
+            .filter(|receipt| {
+                !receipt.list
+                    && receipt.destination == file.path
+                    && receipt.key == [file.key]
+                    && receipt.surfaces.iter().any(|surface| surface == "claude")
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if registrations.is_empty() && !approved.entries.values().any(|r| r.preexisting) {
+        return Ok(receipts);
+    }
+    let mut inputs = BTreeMap::new();
+    let rejected = rejections(project, &mut inputs, homes)?;
+    let destination = projection::CLAUDE_PROJECT_SETTINGS;
+    let settings = inherited_text(&mut inputs, project.path.join(destination))
+        .map_err(|_| unreadable(destination))?;
+    let key = vec![projection::CLAUDE_CONNECTION_APPROVALS.to_owned()];
+    let present = |alias: &str| -> Result<bool> {
+        Ok(!rejected.contains(alias)
+            && observed(
+                settings,
+                hosts::Format::Json,
+                &key,
+                alias,
+                true,
+                destination,
+            )?
+            .is_some())
+    };
+    let mut revoked = Vec::new();
+    for (id, receipt) in &receipts.entries {
+        if receipt.preexisting && !present(&receipt.alias)? {
+            revoked.push(id.clone());
+        }
+    }
+    for id in revoked {
+        receipts.entries.remove(&id);
+    }
+    for registration in registrations {
+        let entry = projection::EntryKey {
+            destination: destination.into(),
+            key: key.clone(),
+            alias: registration.alias.clone(),
+            list: true,
+        };
+        if receipts.entries.contains_key(&entry.id()) || !present(&entry.alias)? {
+            continue;
+        }
+        receipts.entries.insert(
+            entry.id(),
+            Receipt {
+                bundle_root: None,
+                destination: entry.destination,
+                format: hosts::Format::Json,
+                key: entry.key,
+                alias: entry.alias,
+                list: true,
+                retired_private: super::state::RetiredPrivate,
+                server: registration.server.clone(),
+                surfaces: vec!["claude".into()],
+                value: serde_json::Value::Bool(true),
+                identity: registration.identity.clone(),
+                catalog: hosts::REVISION.into(),
+                retired_tool_review: super::state::RetiredToolReview::default(),
+                managed_grant: None,
+                operation: registration.operation.clone(),
+                preexisting: true,
+            },
+        );
+    }
+    Ok(receipts)
+}
+
 fn unreadable(label: &str) -> Error {
     Error::OwnershipConflict(format!(
         "Could not read {label}. Check the file and review again."

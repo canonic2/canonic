@@ -109,6 +109,15 @@ Hub withdraws the approvals it added when the corresponding publication is
 removed. Approvals you added yourself remain in place unless you use
 `hub setup --adopt` to give Hub ownership.
 
+If you already approved a server that setup publishes, for example in Claude
+Code's own prompt, setup records that your approval covers it and leaves the
+item yours. The full review lists it with the action `exact_match_unowned`. New
+managed workspaces still receive their own Hub-owned approval for that server,
+so unattended Claude turns there can use it, for as long as your approval stays
+in `.claude/settings.local.json` and no settings file rejects the server.
+Projects set up with an earlier Hub version get this on the next workspace
+creation or setup, without another review.
+
 If you remove a Hub-owned alias from `enabledMcpjsonServers`, setup reports an
 ownership conflict. To keep the server rejected, add its exact Claude Code
 alias to `disabledMcpjsonServers` in `.claude/settings.local.json` and rerun

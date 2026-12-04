@@ -91,6 +91,12 @@ pub(crate) struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) managed_grant: Option<super::super::managed_catalog::Grant>,
     pub(crate) operation: String,
+    /// A reviewed Claude Code connection approval that an identical item
+    /// already satisfied. It authorizes the approval in new managed
+    /// checkouts, but the item stays its author's: Hub never rewrites or
+    /// withdraws it here. Receipts written before this field read as owned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) preexisting: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -116,12 +122,15 @@ impl Receipt {
     /// The entry as a review approves it. Journal IDs and revisions of the
     /// host adapter catalog are bookkeeping, as are a managed grant's
     /// generation and the locator of the receipts holding it, which each
-    /// folder derives for itself. The flag is false when a managed grant's
-    /// entry cannot carry another folder's generation; it keeps both.
+    /// folder derives for itself. So is whether an identical item preceded
+    /// Hub: a checkout owns the approval its project found already present.
+    /// The flag is false when a managed grant's entry cannot carry another
+    /// folder's generation; it keeps both.
     fn reviewed(&self) -> (Self, bool) {
         let mut entry = self.clone();
         entry.operation.clear();
         entry.catalog.clear();
+        entry.preexisting = false;
         let portable =
             entry.managed_grant.is_none() || super::managed::detach(&mut entry).is_some();
         (entry, portable)
@@ -129,12 +138,21 @@ impl Receipt {
 }
 
 impl Receipts {
+    /// The entries Hub owns: all but preexisting approvals, whose items
+    /// stay their authors'.
+    pub(crate) fn owned(&self) -> impl Iterator<Item = &Receipt> {
+        self.entries.values().filter(|receipt| !receipt.preexisting)
+    }
+
     /// The digest a project-root review records to approve future managed
     /// checkouts: the agent choice and each entry's reviewed content.
+    /// Preexisting approvals follow from a reviewed registration and the
+    /// user's own item, so recording one leaves the approval in force.
     pub(super) fn workspace_digest(&self) -> Result<String> {
         let entries: BTreeMap<&String, Receipt> = self
             .entries
             .iter()
+            .filter(|(_, receipt)| !receipt.preexisting)
             .map(|(key, receipt)| (key, receipt.reviewed().0))
             .collect();
         digest(&(&self.agents, &entries))
