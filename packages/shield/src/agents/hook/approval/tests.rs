@@ -876,6 +876,65 @@ fn restoration_git(root: &Path, arguments: &[&str]) -> std::process::Output {
 }
 
 #[test]
+#[cfg(not(windows))]
+fn git_restoration_reviews_gate_unstaging_and_preserves_worktree_bytes() {
+    let (_folder, context) = fixture();
+    let root = Path::new(&context.project_root);
+    let entry = root.join(".gate/repos/acme");
+    fs::create_dir_all(&entry).unwrap();
+    let git = |args: &[&str]| {
+        let out = restoration_git(&entry, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    };
+    let policy = root.join(".shield/config.yml");
+    let original = fs::read(&policy).unwrap();
+    git(&["init", "-q"]);
+    git(&["config", "core.worktree", root.to_str().unwrap()]);
+    git(&["add", "--", ":/.shield/config.yml"]);
+    git(&["commit", "-qm", "Acme base"]);
+    let mut modified = original.clone();
+    modified.extend_from_slice(b"\n# Acme staged change\n");
+    fs::write(&policy, &modified).unwrap();
+    let unsupported = "git -C .gate/repos/acme restore --staged :/.shield/config.yml --worktree";
+    let refused = shell(root, "codex", unsupported);
+    assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(offered_id(&refused).is_none(), "{refused}");
+
+    for restore in [
+        &["restore", "--staged", ":/.shield/config.yml"][..],
+        &["restore", "-S", "--", ":/.shield/config.yml"],
+    ] {
+        git(&["add", "--", ":/.shield/config.yml"]);
+        assert_ne!(git(&["show", ":.shield/config.yml"]), original);
+        let command = format!("git -C .gate/repos/acme {}", restore.join(" "));
+        let ask = shell(root, "claude", &command);
+        assert_eq!(
+            ask["hookSpecificOutput"]["permissionDecision"], "ask",
+            "{ask}"
+        );
+        assert!(reason(&ask).contains("Target worktrees:"), "{ask}");
+        let blocked = shell(root, "codex", &command);
+        let id = offered_id(&blocked).unwrap_or_else(|| panic!("{command}: {blocked}"));
+        let form =
+            review::hook_approval::confirmation(&mcp(root, "codex"), &json!({"request_id":id}))
+                .unwrap();
+        assert!(form.contains(&command), "{form}");
+        assert!(form.contains(root.to_str().unwrap()), "{form}");
+        assert_eq!(
+            request_approve(root, "codex", &id, true)["data"]["status"],
+            "approved"
+        );
+        let retry = shell(root, "codex", &command);
+        assert!(agent_context(&retry).contains("allowed once"), "{retry}");
+        git(restore);
+        assert_eq!(git(&["show", ":.shield/config.yml"]), original);
+        assert_eq!(fs::read(&policy).unwrap(), modified);
+        assert_ne!(offered_id(&shell(root, "codex", &command)).unwrap(), id);
+    }
+}
+
+#[test]
 fn git_restoration_reviews_both_effects_and_allows_only_the_identical_retry() {
     let (_folder, context) = fixture();
     let root = Path::new(&context.project_root);
@@ -1443,6 +1502,7 @@ fn git_restoration_without_a_known_root_cannot_open_policy_even_for_index_only_c
     for command in [
         "git checkout --ours -- .shield/config.yml",
         "git restore --staged -- .shield/config.yml",
+        "git restore --staged :/.shield/config.yml",
     ] {
         let refused = shell(root, "codex", command);
         assert_eq!(

@@ -230,8 +230,10 @@ file writes to Shield policy still require a policy proposal.
 For conflict resolution, supported `git checkout`, `git restore` and
 `git checkout-index` forms can restore explicit files after `--`, including
 policy files. For example, `git checkout --ours -- :/.mcp.json :/.shield/shield.lock`
-can request review in a known worktree. Source revisions, ours/theirs and
-supported index restoration use the same route. The form names the actual target
+can request review in a known worktree. To unstage an explicit policy path, you
+can also use `git restore --staged :/.shield/shield.lock` with the staged flag
+as the sole option. Source revisions, ours/theirs and supported index
+restoration use the same route. The form names the actual target
 worktree and warns about both policy and settings changes. Accepting authorizes
 one identical retry; changing the target or command needs fresh approval. Broad
 selections, unknown options, runtime state, caches and `.shield/.gitignore`

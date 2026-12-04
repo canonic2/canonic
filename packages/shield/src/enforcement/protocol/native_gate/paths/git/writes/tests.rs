@@ -405,6 +405,25 @@ fn root_pathspecs_resolve_from_the_git_worktree_including_gate_entries() {
             "{spec}"
         );
     }
+    for flag in ["--staged", "-S"] {
+        assert_eq!(
+            level(&[
+                "-C",
+                ".gate/repos/public",
+                "restore",
+                flag,
+                ":/.shield/config.yml",
+            ]),
+            Protection::Undetermined
+        );
+    }
+    for spec in [":/src/*.txt", ":/.shield/cache/entry", ":/"] {
+        assert_eq!(
+            level(&["-C", ".gate/repos/public", "restore", "--staged", spec]),
+            Protection::Blocked,
+            "{spec}"
+        );
+    }
     // A different repository's own protected paths stay protected; ordinary
     // source is resolved there rather than against the enrolled project.
     git(&root.join("src"), &["init", "-q"]);
