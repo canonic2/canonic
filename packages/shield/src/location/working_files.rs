@@ -1,6 +1,14 @@
 //! Trusted integration observations, never deserialized from tool input.
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StdinSource {
+    #[default]
+    Unverified,
+    /// The shell analyzer established that this invocation receives a pipe on fd 0.
+    Pipe,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkingFiles {
     pub read: Vec<PathBuf>,
@@ -27,6 +35,7 @@ pub(crate) struct WorkingFiles {
     pub sole_operation: bool,
     /// An earlier or concurrent shell operation may create or redirect inputs.
     pub filesystem_unknown: bool,
+    pub stdin: StdinSource,
 }
 
 impl WorkingFiles {

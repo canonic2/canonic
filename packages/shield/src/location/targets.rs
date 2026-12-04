@@ -882,10 +882,24 @@ fn grep_argv(arguments: &[String], cwd: &Path, stable: bool) -> Targets {
 // -g/--iglob globs and --hidden can include hidden entries, so their footprints
 // include every existing descendant. --files lists names only: without
 // --no-ignore, every existing descendant counts, so an existing excluded
-// directory still blocks it. Without a path, ripgrep walks the working
-// directory. Types (-t) select after hidden entries are skipped.
+// directory still blocks it. Without a path, ripgrep walks the cwd unless
+// piped_rg applies. Types (-t) select after hidden entries are skipped.
 fn rg_argv(arguments: &[String], cwd: &Path, stable: bool) -> Targets {
-    rg_model(arguments, cwd, stable).0
+    rg_model(arguments, cwd, stable, false)
+}
+
+/// Model `rg` whose descriptor 0 the shell analyzer established as a pipe: a
+/// pathless content search reads stdin instead of walking the cwd.
+pub(super) fn piped_rg(input: &Input, cwd: &Path, stable: bool) -> Option<Targets> {
+    let Input::Argv {
+        executable,
+        arguments,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    (system_leaf(executable) == "rg").then(|| rg_model(arguments, cwd, stable, true))
 }
 
 /// None means the options leave the content search scope unverified.
@@ -906,10 +920,11 @@ pub(crate) fn search_paths<'a>(
     leaf: &str,
     arguments: &'a [String],
     cwd: &Path,
+    piped: bool,
 ) -> (Vec<&'a str>, ContentSearchScope<'a>) {
     let (reads, paths, recursive, complete) = if leaf == "rg" {
         let request = rg_parse(arguments);
-        if request.files && request.modeled {
+        if request.modeled && (request.files || piped && request.uses_piped_input()) {
             return (request.reads, Some(Vec::new()));
         }
         let paths = request.paths().to_vec();
@@ -1032,6 +1047,18 @@ impl<'a> RgRequest<'a> {
         }
     }
 
+    fn has_pattern(&self) -> bool {
+        self.pattern != RgPattern::Operand || !self.operands.is_empty()
+    }
+
+    fn uses_piped_input(&self) -> bool {
+        self.modeled
+            && !self.files
+            && self.has_pattern()
+            && self.pattern != RgPattern::Input
+            && self.paths().is_empty()
+    }
+
     fn value(&mut self, name: &str, value: Option<&'a str>) {
         let Some(value) = value else {
             self.modeled = false;
@@ -1141,14 +1168,13 @@ fn rg_parse(arguments: &[String]) -> RgRequest<'_> {
     request
 }
 
-pub(super) fn rg_model(arguments: &[String], cwd: &Path, stable: bool) -> (Targets, bool) {
+fn rg_model(arguments: &[String], cwd: &Path, stable: bool, piped: bool) -> Targets {
     let request = rg_parse(arguments);
-    let mut complete = cfg!(any(unix, windows)) && request.modeled;
-    // A content search needs a pattern, positional or given by -e/-f.
-    complete &=
-        request.files || request.pattern != RgPattern::Operand || !request.operands.is_empty();
+    let mut complete =
+        cfg!(any(unix, windows)) && request.modeled && (request.files || request.has_pattern());
+    let reads_input = piped && request.uses_piped_input();
     let paths = match request.paths() {
-        [] => &["."][..],
+        [] if !reads_input => &["."][..],
         paths => paths,
     };
     let descendants = request.filters.descendants();
@@ -1188,15 +1214,13 @@ pub(super) fn rg_model(arguments: &[String], cwd: &Path, stable: bool) -> (Targe
             follow: true,
         });
     }
-    (
-        Targets {
-            items,
-            complete,
-            unavailable,
-            ..Targets::default()
-        },
-        request.files,
-    )
+    Targets {
+        items,
+        complete,
+        reads_input,
+        unavailable,
+        ..Targets::default()
+    }
 }
 
 /// Why a read operand's followed metadata is not a regular file or directory,
