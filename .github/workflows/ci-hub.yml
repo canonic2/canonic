@@ -34,7 +34,7 @@ permissions:
 
 concurrency:
   group: ci-hub-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -53,13 +53,17 @@ jobs:
             command: cargo fmt --all --check
           - name: Lint
             command: cargo clippy --locked --workspace --all-targets
+            cache: lint
           - name: Tests
             command: cargo nextest run --locked
             nextest: true
+            cache: test
           - name: Doctests
             command: cargo test --doc --locked
+            cache: doctest
           - name: Release packaging
             command: cargo test --locked -p xtask
+            cache: packaging
     defaults:
       run:
         shell: bash
@@ -68,6 +72,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Only main saves, so pull requests restore main's dependencies without
+      # evicting them. Saving after a failure keeps the cache warm while a
+      # check is red.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.cache
+        with:
+          workspaces: packages/hub -> target
+          shared-key: hub-${{ matrix.cache }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: matrix.nextest
         with:
@@ -94,6 +108,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Only main saves; see the check job.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/hub -> target
+          shared-key: hub-windows-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: Build the release binary
         run: cargo build --release --locked --bin hub --target ${{ matrix.target }}
       - name: Lint and type-check the library and binaries
@@ -112,6 +133,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Only main saves; see the check job.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/hub -> target
+          shared-key: hub-recovery-macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
