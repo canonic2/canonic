@@ -426,7 +426,14 @@ fn evaluate_with_original(
             &mut value,
         )
     {
-        value = failure(Some(&input.request_id), reason);
+        value = match value["diagnostics"]["message"].as_str() {
+            // A brief lock can be retried; any other failure leaves the
+            // invalid policy files as the problem the agent must report.
+            Some(message) if value["policy_unavailable"] == true && reason != "runtime-busy" => {
+                invalid_policy_failure(Some(&input.request_id), message, reason)
+            }
+            _ => failure(Some(&input.request_id), reason),
+        };
         code = 2;
     }
     stage("native_handoff_ready");
@@ -744,12 +751,15 @@ fn evaluate_inner(
             if let Some(native) = native {
                 return match native_gate::recovery(root, input, native, &message) {
                     Ok(value) => (value, 0),
-                    Err(code) => (failure(id, code), 2),
+                    // Nothing can authorize this request until the files are
+                    // repaired, so the refusal names them, not the later step.
+                    Err(cause) => (invalid_policy_failure(id, &message, cause), 2),
                 };
             }
-            let mut value = failure(id, "policy-files-invalid");
-            value["diagnostics"] = json!({"message":message});
-            return (value, 2);
+            return (
+                invalid_policy_failure(id, &message, "policy-files-invalid"),
+                2,
+            );
         }
         Err(error) => return (failure(id, runtime_failure(&error)), 2),
     };
@@ -1414,6 +1424,24 @@ fn handoff_failure(error: &Error) -> &'static str {
         Error::Runtime(crate::runtime::Error::Locked) => "runtime-busy",
         _ => "handoff-failed",
     }
+}
+
+/// A failed exact review of a request while the policy files are invalid. It
+/// names their problem, which is what the agent must report, rather than the
+/// later step (`cause`) that could not complete. A shell form Shield cannot
+/// inspect also says how to get a review, since no approval route is offered
+/// for it and the agent would otherwise wait for one.
+fn invalid_policy_failure(id: Option<&str>, message: &str, cause: &str) -> Value {
+    let mut value = failure(id, "policy-files-invalid");
+    let message = if cause == "unsupported-shell" {
+        format!(
+            "{message}; this shell form cannot get an exact review, but a single literal command in a supported shell can"
+        )
+    } else {
+        message.to_owned()
+    };
+    value["diagnostics"] = json!({"message":message});
+    value
 }
 
 fn failure(id: Option<&str>, code: &str) -> Value {

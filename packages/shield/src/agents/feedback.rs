@@ -101,7 +101,27 @@ pub(super) fn invalid_policy_files(_adapter: &dyn AgentAdapter, message: &str) -
         reason: format!(
             "Shield: refused. The policy files in .shield/ are invalid ({message}), so policy cannot authorize this request."
         ),
-        agent_context: Some("Use the exact in-session approval route when offered. Direct policy edits and fixed runtime paths remain protected.".into()),
+        agent_context: Some(format!(
+            "{INVALID_POLICY_DIAGNOSIS} Use the exact in-session approval route when offered. Direct policy edits and fixed runtime paths remain protected."
+        )),
+    }
+}
+
+/// Shield's own MCP tools stay available while the policy files are invalid;
+/// they name the failing file and rule.
+const INVALID_POLICY_DIAGNOSIS: &str = "Inspect the problem with Shield's status or doctor tool, which name the failing policy file and rule, and report it to the user.";
+
+/// Another server's MCP tool while the policy files are invalid. Only native
+/// shell, file and web requests have an exact review, so this one waits.
+pub(super) fn invalid_policy_mcp(message: &str) -> Reply {
+    Reply {
+        decision: Decision::Deny,
+        reason: format!(
+            "Shield: refused. The policy files in .shield/ are invalid ({message}), so policy cannot authorize MCP tools until they are repaired."
+        ),
+        agent_context: Some(format!(
+            "{INVALID_POLICY_DIAGNOSIS} Retry this tool only after the user repairs the policy files. Direct policy edits and fixed runtime paths remain protected."
+        )),
     }
 }
 

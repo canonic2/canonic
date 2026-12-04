@@ -694,6 +694,24 @@ fn accepts_hostname_resolution(conditions: &Value) -> bool {
         && conditions["request_fields"][HOSTNAME_RESOLUTION]["exact"] == SYSTEM_RESOLUTION
 }
 
+/// Why one custom rules document row is refused on its own, as a custom rule,
+/// with its ID when that is a valid rule identity. Diagnosis uses this to name
+/// the rule an invalid rules file fails on; a valid row gives `None`.
+pub(crate) fn invalid_row(row: &Value) -> Option<(Option<String>, Error)> {
+    let checked = serde_json::from_value::<Rule>(row.clone())
+        .map_err(|_| Error::Syntax)
+        .and_then(|rule| {
+            rule.validate()?;
+            rule.validate_patterns()
+        });
+    let error = checked.err()?;
+    let id = row["id"]
+        .as_str()
+        .filter(|id| valid_id(id))
+        .map(str::to_owned);
+    Some((id, error))
+}
+
 pub(crate) fn document(rows: &[Value]) -> Result<Value, Error> {
     document_with(rows, &[])
 }

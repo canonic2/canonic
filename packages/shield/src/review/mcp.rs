@@ -1081,7 +1081,10 @@ pub(super) fn failure(context: &Context, error: &Error) -> Value {
             }
         }
         Error::StaleSnapshot => Some("policy_propose"),
-        Error::Io(_) | Error::PolicyFiles(_) | Error::PolicyFileConflict(_) => Some("doctor"),
+        Error::Io(_)
+        | Error::PolicyFiles(_)
+        | Error::PolicyFileConflict(_)
+        | Error::PolicyRule { .. } => Some("doctor"),
         Error::Capacity { kind, .. } => kind.operator_route(),
         Error::CacheUnavailable => {
             message = "Shield cannot use its compiled policy folder. Call doctor and ask the user to fix the folder or choose another with shield mcp setup --cache-dir, then retry the original request.".into();
@@ -1193,6 +1196,8 @@ fn error_fields(error: &Error) -> (&'static str, String) {
     match error {
         Error::PolicyFiles(cause) => policy_unavailable(match cause.downcast_ref::<Error>() {
             Some(Error::Policy(error)) => error.to_string(),
+            // A path inside the project, a validated rule ID and a static reason.
+            Some(error @ Error::PolicyRule { .. }) => error.to_string(),
             Some(Error::Invalid(reason)) => (*reason).to_owned(),
             Some(Error::Io(error)) => format!("file access failed ({})", error.kind()),
             // Other causes, including a runtime error flattened to text, may
@@ -1202,6 +1207,8 @@ fn error_fields(error: &Error) -> (&'static str, String) {
         Error::PolicyFileConflict(files) => {
             policy_unavailable(format_args!("unresolved Git conflict markers in {files}"))
         }
+        // A path inside the project, a validated rule ID and a static reason.
+        Error::PolicyRule { .. } => policy_unavailable(error),
         Error::RequiredPack { pack, dependents } => (
             "dependency_required",
             format!(

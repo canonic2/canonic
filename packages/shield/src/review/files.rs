@@ -373,9 +373,10 @@ fn error(error: application::Error) -> Error {
 /// marker blocks in one report still works when config cannot name its rules
 /// or a conflicted lock cannot name the packs that would be fetched.
 fn diagnose(root: &Path, error: Error) -> Error {
-    let files = project_sources::conflicted_files(&crate::layout::config_file(root));
+    let config = crate::layout::config_file(root);
+    let files = project_sources::conflicted_files(&config);
     if files.is_empty() {
-        return error;
+        return locate(root, &config, error);
     }
     let names = files
         .iter()
@@ -386,6 +387,28 @@ fn diagnose(root: &Path, error: Error) -> Error {
         .collect::<Vec<_>>()
         .join(", ");
     Error::PolicyFileConflict(names)
+}
+
+/// Name the rules file and rule a policy refusal comes from, when the load
+/// failed on one custom rule; other refusals, such as a missing pack, stay as
+/// they are so their own recovery route is kept.
+fn locate(root: &Path, config: &Path, error: Error) -> Error {
+    let Error::Policy(failure) = &error else {
+        return error;
+    };
+    let Some((name, rule, source)) = project_sources::invalid_rule(config, failure) else {
+        return error;
+    };
+    // A path inside the project, never a local absolute one.
+    let path = config.parent().unwrap_or(root).join(&name);
+    let file = path
+        .strip_prefix(root)
+        .map_or(name, |inside| inside.display().to_string());
+    Error::PolicyRule {
+        file,
+        rule,
+        source: Box::new(source),
+    }
 }
 
 /// The key requests are decided by: the policy files without their settings,
