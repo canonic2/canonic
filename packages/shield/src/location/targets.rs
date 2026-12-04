@@ -175,7 +175,7 @@ pub(super) fn argv(
     ) {
         return resources("read", &[file.into()], None, false, false, false, cwd);
     }
-    if let Some(targets) = super::text::collect(executable, arguments, cwd, alone) {
+    if let Some(targets) = super::text::collect(executable, arguments, cwd, alone, stable) {
         return targets;
     }
     let path = Path::new(executable);
@@ -203,7 +203,7 @@ pub(super) fn argv(
         return rg_argv(arguments, cwd, stable);
     }
     if leaf == "grep" {
-        return grep_argv(arguments, cwd);
+        return grep_argv(arguments, cwd, stable);
     }
     if leaf == "find" {
         return find_argv(arguments, cwd);
@@ -718,8 +718,14 @@ pub(crate) fn grep_parse<'a>(arguments: &'a [String], cwd: Option<&Path>) -> Gre
 // path. Without file operands grep reads only its standard input. GNU and BSD
 // grep move options written after operands to the front, unless
 // POSIXLY_CORRECT makes them operands: a later option naming an existing path,
-// or taking its value from the next word, stays unmodeled.
-fn grep_argv(arguments: &[String], cwd: &Path) -> Targets {
+// or taking its value from the next word, stays unmodeled. Without recursion
+// grep opens a directory operand and reads no entry, but BSD grep honours an
+// ambient GREP_OPTIONS that can add -r, so every directory operand is checked
+// as the walk -r would make. A missing operand or auxiliary file reads nothing
+// while no earlier shell operation can create it (`stable`); the resolver
+// still checks its ancestors, links, roots and exclusions, and a recursive
+// search keeps every possible descendant.
+fn grep_argv(arguments: &[String], cwd: &Path, stable: bool) -> Targets {
     let request = grep_parse(arguments, Some(cwd));
     let mut paths: Vec<&str> = request
         .paths()
@@ -736,32 +742,33 @@ fn grep_argv(arguments: &[String], cwd: &Path) -> Targets {
     if recursive && paths.is_empty() {
         paths.push(".");
     }
-    let mut items: Vec<Target> = reads
-        .into_iter()
-        .map(|file| Target {
-            action: "read",
-            role: "source",
-            path: super::join_operand(cwd, file, &mut complete),
-            recursive: false,
-            descendants: Descendants::Visible,
-            follow: true,
-        })
-        .collect();
     let reads_input = paths.is_empty();
-    for operand in paths {
+    let mut items = Vec::new();
+    let mut unavailable = Vec::new();
+    for (operand, searched) in reads
+        .into_iter()
+        .map(|file| (file, false))
+        .chain(paths.into_iter().map(|path| (path, true)))
+    {
         let path = super::join_operand(cwd, operand, &mut complete);
         let metadata = fs::metadata(&path);
-        let directory = recursive && metadata.as_ref().is_ok_and(std::fs::Metadata::is_dir);
-        complete &= directory || metadata.is_ok_and(|m| m.is_file());
+        let issue = metadata_issue(&metadata);
+        let missing = issue == Some("not_found");
+        let directory = metadata.is_ok_and(|m| m.is_dir());
+        let walks = searched && (directory || recursive && missing);
+        if let Some(code) = issue {
+            unavailable.push((path.clone(), code));
+        }
+        complete &= issue.is_none() || missing && stable;
         items.push(Target {
             action: "read",
             role: "source",
             path,
-            recursive: directory,
-            descendants: if directory {
-                Descendants::Present
-            } else {
-                Descendants::Visible
+            recursive: walks,
+            descendants: match (walks, missing) {
+                (true, false) => Descendants::Present,
+                (true, true) => Descendants::All,
+                (false, _) => Descendants::Visible,
             },
             follow: true,
         });
@@ -770,6 +777,7 @@ fn grep_argv(arguments: &[String], cwd: &Path) -> Targets {
         items,
         complete,
         reads_input,
+        unavailable,
         ..Targets::default()
     }
 }
@@ -1062,7 +1070,7 @@ pub(super) fn rg_model(arguments: &[String], cwd: &Path, stable: bool) -> (Targe
     {
         let path = super::join_operand(cwd, operand, &mut complete);
         let metadata = fs::metadata(&path);
-        let issue = rg_metadata_issue(&metadata);
+        let issue = metadata_issue(&metadata);
         let missing = issue == Some("not_found");
         let recursive = searched && (missing || metadata.as_ref().is_ok_and(fs::Metadata::is_dir));
         if let Some(code) = issue {
@@ -1100,7 +1108,9 @@ pub(super) fn rg_model(arguments: &[String], cwd: &Path, stable: bool) -> (Targe
     )
 }
 
-fn rg_metadata_issue(metadata: &std::io::Result<fs::Metadata>) -> Option<&'static str> {
+/// Why a read operand's followed metadata is not a regular file or directory,
+/// as a bounded cause without the raw OS error.
+pub(super) fn metadata_issue(metadata: &std::io::Result<fs::Metadata>) -> Option<&'static str> {
     match metadata {
         Ok(m) if m.is_dir() || m.is_file() => None,
         Ok(_) => Some("unsupported_file_type"),

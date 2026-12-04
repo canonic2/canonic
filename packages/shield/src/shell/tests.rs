@@ -3035,6 +3035,73 @@ fn missing_ripgrep_inputs_do_not_prove_containment_after_filesystem_mutation() {
 }
 
 #[test]
+fn missing_grep_and_nl_inputs_do_not_prove_containment_after_filesystem_mutation() {
+    use crate::{configuration::Candidate, policy::Scope};
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    std::fs::write(root.path().join("existing"), "token").unwrap();
+    let read = |executable: &str| {
+        json!({"id":format!("read-{executable}"),"decision":"allow",
+            "conditions":{"domain":"argv","executable":executable,"arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
+            "on_unmet":{"decision":"deny"}})
+    };
+    let rules = crate::policy::rules::document(&[
+        read("grep"),
+        read("nl"),
+        json!({"id":"link","decision":"allow","conditions":{"domain":"argv","executable":"ln","arguments":{"kind":"any"}}}),
+    ])
+    .unwrap();
+    let candidate =
+        Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.json\n").unwrap();
+    let engine = Evaluator::new(vec![(
+        Scope::Project,
+        candidate.capture(&[], Some(&rules.to_string())).unwrap(),
+    )])
+    .unwrap();
+    for dialect in [Dialect::Posix, Dialect::Bash] {
+        for (source, expected) in [
+            ("grep token existing missing", "allow"),
+            ("nl -ba missing", "allow"),
+            ("cd . && nl -ba missing", "allow"),
+            (
+                "ln -s /outside/secret missing; grep token existing",
+                "allow",
+            ),
+            ("ln -s /outside/secret missing; grep token missing", "deny"),
+            (
+                "ln -s /outside/secret missing && grep -r token missing",
+                "deny",
+            ),
+            ("ln -s /outside/secret missing & grep token missing", "deny"),
+            ("ln -s /outside/secret missing | grep token missing", "deny"),
+            (
+                "(ln -s /outside/secret missing); grep token missing",
+                "deny",
+            ),
+            (
+                "ln -s /outside ancestor; grep token ancestor/missing",
+                "deny",
+            ),
+            (
+                "ln -s /outside/secret patterns; grep -f patterns existing",
+                "deny",
+            ),
+            ("ln -s /outside/secret missing; nl -ba missing", "deny"),
+            ("ln -s /outside/secret missing && nl -ba missing", "deny"),
+            ("ln -s /outside/secret missing | nl -ba missing", "deny"),
+        ] {
+            let result = analyze(source, dialect, cwd, cwd, &engine).unwrap();
+            assert_eq!(
+                result["decision"], expected,
+                "{dialect:?}: {source}: {result}"
+            );
+        }
+    }
+    assert!(!root.path().join("missing").exists());
+}
+
+#[test]
 fn coprocess_commands_are_evaluated_and_ask() {
     for dialect in [Dialect::Posix, Dialect::Bash] {
         for (source, expected) in [

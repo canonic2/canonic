@@ -237,17 +237,28 @@ Ordinary staging of shared `.shield/` policy files follows the active Git or
 Gate policy. Force staging gets an additional protected-path check because it
 can include ignored runtime files. Keep `.shield/state/` out of the index.
 
-For `rg` searches, a missing file or directory within permitted locations can
-proceed when the request meets the other policy requirements. Shield checks its
-existing parent directories and links, and `rg` reports the missing path. For
-example, `rg clientId src/missing.ts` can pass policy even when that file is absent.
-The same checks apply to missing pattern files (`-f`) and `--ignore-file` paths.
-Missing paths outside permitted roots or under exclusions still fail policy.
-A missing search directory is also checked against excluded subtrees it could
-cover.
+For `rg` and `grep` searches and text readers such as `nl`, a missing file or
+directory within permitted locations can proceed when the request meets the
+other policy requirements. Shield checks its existing parent directories and
+links, and the command reports the missing path. For example,
+`rg clientId src/missing.ts` and `nl -ba docs/missing.md` can pass policy even
+when that file is absent. The same checks apply to missing `rg` pattern files
+(`-f`) and `--ignore-file` paths. Missing paths outside permitted roots or under
+exclusions still fail policy. A missing recursive search directory is also
+checked against excluded subtrees it could cover. A path is treated as absent
+only when nothing earlier in the same command could create it; otherwise the
+refusal names the path, and running the read as its own command lets Shield
+check it.
 
-For a blocked search, filesystem access failures, invalid directory components
-and unresolved links have separate messages. Correct the named path or its access
+`grep` without `-r` and `nl` on a directory read none of the files inside it,
+so Shield decides them like other permitted reads and the command reports the
+directory itself. For `grep`, Shield checks the directory as `grep -r` would
+walk it, so an excluded folder inside still blocks it; add `-r` to search the
+files inside it, or narrow the path. For `nl`, name the files to number.
+
+For a blocked search or read, filesystem access failures, invalid directory
+components, unresolved links and unverifiable absences have separate messages
+that name the operand. Correct or drop the named path, or fix its access or link,
 before retrying. Correcting one operand does not approve other paths or
 unsupported options.
 

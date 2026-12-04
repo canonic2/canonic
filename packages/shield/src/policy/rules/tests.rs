@@ -1437,6 +1437,8 @@ fn search_models_check_paths_and_reject_explicit_helpers() {
         ),
         ("grep", vec!["Acme", "item", "escape"], Decision::Deny),
         ("grep", vec!["Acme", ".aws/credentials"], Decision::Deny),
+        // A directory is checked as the walk an ambient GREP_OPTIONS=-r would
+        // make, so an existing excluded folder below it blocks.
         ("grep", vec!["Acme", "."], Decision::Deny),
         ("grep", vec!["-r", "Acme", "."], Decision::Deny),
         // A pattern file is read like an explicit file.
@@ -1630,8 +1632,8 @@ fn recursive_grep_checks_existing_descendants_without_following_links() {
             Decision::Allow,
         ),
         (vec!["-e", "Acme", "models/item.prisma"], Decision::Allow),
-        // Without -r a directory is not searched.
-        (vec!["Acme", "models"], Decision::Deny),
+        // Without -r a directory is checked as the walk -r would make.
+        (vec!["Acme", "models"], Decision::Allow),
         // Filters do not narrow the footprint: an existing excluded folder blocks.
         (
             vec!["-r", "--include=*.prisma", "Acme", "."],
@@ -1660,7 +1662,52 @@ fn recursive_grep_checks_existing_descendants_without_following_links() {
             vec!["-r", "--exclude-from=.aws/credentials", "Acme", "models"],
             Decision::Deny,
         ),
-        (vec!["-r", "Acme", "missing"], Decision::Deny),
+        (vec!["-r", "Acme", "missing"], Decision::Allow),
+    ] {
+        req.arguments = arguments.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            evaluator.evaluate(&req).unwrap().decision,
+            decision,
+            "{req:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn grep_directories_and_absences_keep_containment_and_exclusions() {
+    let dir = assert_fs::TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models/item.prisma"), "Acme").unwrap();
+    std::fs::create_dir_all(root.join("secrets/.aws")).unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+    let evaluator = prepared(vec![
+        json!({"id":"search","decision":"allow","conditions":{"domain":"argv","executable":"grep","arguments":{"kind":"any"}},"requirements":{"targets":{"action":"read","all":{"within":{"root":"project"},"exclude":[{"root":"project","path":"secrets/.aws"}]}}},"on_unmet":{"decision":"deny"}}),
+    ]);
+    let mut req = Request {
+        executable: "grep".into(),
+        arguments: vec![],
+        cwd: root.to_string_lossy().into_owned(),
+        project: root.to_string_lossy().into_owned(),
+    };
+    for (arguments, decision) in [
+        (
+            vec!["Acme", "models/item.prisma", "missing"],
+            Decision::Allow,
+        ),
+        (vec!["-f", "missing", "models/item.prisma"], Decision::Allow),
+        // An ambient GREP_OPTIONS=-r would walk into the excluded folder.
+        (vec!["Acme", "secrets"], Decision::Deny),
+        (vec!["Acme", "secrets/.aws"], Decision::Deny),
+        (vec!["Acme", "linked"], Decision::Deny),
+        (vec!["-r", "Acme", "secrets/.aws/missing"], Decision::Deny),
+        (vec!["Acme", "linked/missing"], Decision::Deny),
+        (
+            vec!["-f", "linked/missing", "models/item.prisma"],
+            Decision::Deny,
+        ),
     ] {
         req.arguments = arguments.into_iter().map(str::to_owned).collect();
         assert_eq!(

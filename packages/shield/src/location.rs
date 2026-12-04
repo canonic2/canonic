@@ -287,7 +287,7 @@ pub(crate) fn mixed_read_paths(
     cwd: &Path,
 ) -> Vec<(PathBuf, bool)> {
     let arguments: Vec<_> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
-    let targets = text::collect(executable, &arguments, cwd, false).or_else(|| {
+    let targets = text::collect(executable, &arguments, cwd, false, false).or_else(|| {
         let leaf = Path::new(executable).file_name()?.to_str()?;
         matches!(leaf, "cp" | "ln")
             .then(|| targets::argv(executable, &arguments, cwd, false, false))
@@ -972,14 +972,19 @@ impl crate::policy::rules::resources::Resources for Observer {
         }
         let targets = self.targets.get_or_init(|| self.collect());
         // ENOENT alone cannot distinguish an absent operand from a dangling
-        // ancestor link. Skip verified absences so they cannot hide a later error.
+        // ancestor link. A verified absence is a checked target unless the
+        // model refused it because another shell operation may create the
+        // path; skip it otherwise so it cannot hide a later error.
         let (path, code) = targets.unavailable.iter().find_map(|(path, code)| {
-            let code = if *code == "not_found" {
-                self.observed(path, true)
-                    .is_none()
-                    .then_some("unresolved")?
-            } else {
-                *code
+            let code = match *code {
+                "not_found" | "edit_input_absent" if self.observed(path, true).is_none() => {
+                    "unresolved"
+                }
+                "not_found" if !targets.complete && self.filesystem_unknown() => {
+                    "absence_unverified"
+                }
+                "not_found" => return None,
+                code => code,
             };
             Some((path, code))
         })?;
@@ -1414,6 +1419,98 @@ mod tests {
         let request = Observer::new(&input, path, path, None);
         assert!(request.predicate_evidence("targets").is_none());
         assert!(request.targets.get().unwrap().complete);
+    }
+
+    fn argv(executable: &str, args: &[&str]) -> Input {
+        Input::Argv {
+            executable: executable.into(),
+            arguments: args.iter().map(|word| (*word).into()).collect(),
+            original_input: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn grep_and_nl_model_missing_and_directory_operands_as_bounded_reads() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        fs::create_dir(cwd.join("docs")).unwrap();
+        fs::write(cwd.join("README.md"), "Acme").unwrap();
+        let shape = |input: &Input, stable: bool| {
+            let targets = targets::collect(input, &cwd, false, stable);
+            let items = targets
+                .items
+                .iter()
+                .map(|t| (t.path.strip_prefix(&cwd).unwrap().to_owned(), t.recursive))
+                .collect::<Vec<_>>();
+            (targets.complete, items)
+        };
+        let path = |name: &str| PathBuf::from(name);
+        // grep checks a directory as the walk an ambient GREP_OPTIONS=-r would
+        // make; nl opens it without reading entries.
+        assert_eq!(
+            shape(&argv("grep", &["-ln", "Acme", "docs", "README.md"]), true),
+            (true, vec![(path("docs"), true), (path("README.md"), false)])
+        );
+        assert_eq!(
+            shape(&argv("nl", &["-ba", "docs"]), true),
+            (true, vec![(path("docs"), false)])
+        );
+        // A recursive search keeps a missing root's possible descendants.
+        assert_eq!(
+            shape(&argv("grep", &["-rln", "Acme", "docs", "missing"]), true),
+            (true, vec![(path("docs"), true), (path("missing"), true)])
+        );
+        assert_eq!(
+            shape(&argv("nl", &["-ba", "missing/file.md"]), true),
+            (true, vec![(path("missing/file.md"), false)])
+        );
+        // An earlier shell operation may create the missing path.
+        for input in [
+            argv("grep", &["-n", "Acme", "README.md", "missing"]),
+            argv("nl", &["-ba", "missing"]),
+        ] {
+            assert!(!shape(&input, false).0);
+        }
+        // Other filters still read a directory operand's contents differently.
+        assert!(!shape(&argv("diff", &["docs", "README.md"]), true).0);
+    }
+
+    #[test]
+    fn unverified_absence_names_the_operand_only_after_filesystem_changes() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        fs::write(cwd.join("README.md"), "Acme").unwrap();
+        let cwd_text = cwd.to_str().unwrap();
+        let input = argv("grep", &["-n", "Acme", "README.md", "docs/missing.md"]);
+        let stable = Observer::new(&input, cwd_text, cwd_text, None);
+        assert!(stable.predicate_evidence("sources").is_none());
+        let changed = WorkingFiles {
+            filesystem_unknown: true,
+            ..WorkingFiles::default()
+        };
+        let request =
+            Observer::new(&input, cwd_text, cwd_text, None).with_working_files(Some(&changed));
+        assert_eq!(
+            request.predicate_evidence("sources").unwrap(),
+            serde_json::json!({"resource":{"path":"docs/missing.md","code":"absence_unverified"}})
+        );
+        fs::create_dir(cwd.join("docs")).unwrap();
+        for (input, code) in [
+            (argv("nl", &["-ba", "docs"]), None),
+            (argv("sort", &["docs"]), Some("directory")),
+            (
+                argv("sed", &["-i.bak", "s/a/b/", "missing.txt"]),
+                Some("edit_input_absent"),
+            ),
+        ] {
+            let request = Observer::new(&input, cwd_text, cwd_text, None);
+            assert_eq!(
+                request
+                    .predicate_evidence("targets")
+                    .map(|evidence| evidence["resource"]["code"].clone()),
+                code.map(|code| serde_json::json!(code))
+            );
+        }
     }
 
     fn observer(root: &Path) -> Observer {
