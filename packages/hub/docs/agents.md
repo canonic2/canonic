@@ -380,9 +380,12 @@ Each milestone is one JSON object with `type`, a stable `id`, `occurred_at`
 `structured` (Claude Code's own output in a prompted turn), `report`, `task`
 and `terminal` (Hub reading an interactive Claude Code screen). A prompted
 Claude Code turn can't stop at a permission prompt, so a tool it needed shows
-as `agent.tool_denied`; a denied question shows as `agent.needs_input`. Hub
-reads no Codex screen, so a Codex terminal's feed has reports, task changes,
-its exit and one `agent.unknown`.
+as `agent.tool_denied`; a denied question shows as `agent.needs_input`. While
+a prompted turn runs, `agent_terminal_read` and `hub agent attach` show its
+progress: a start line, Claude's text, one `> Tool: input` line per tool call
+and a line per failed tool, then the final result. Hub reads no Codex screen,
+so a Codex terminal's feed has reports, task changes, its exit and one
+`agent.unknown`.
 
 ### Watch from Claude Code
 
