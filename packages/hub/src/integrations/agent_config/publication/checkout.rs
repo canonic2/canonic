@@ -186,11 +186,13 @@ fn publish(
     // An explicitly configured checkout keeps its own choices. New publication
     // can only add entries, never alter or adopt native settings.
     if effective.snapshot.recorded {
-        return Ok(Some(if candidate.changes() {
-            Outcome::CheckoutReviewRequired
-        } else {
-            Outcome::Configured
-        }));
+        if candidate.changes_publication() {
+            return Ok(Some(Outcome::CheckoutReviewRequired));
+        }
+        if candidate.changes() {
+            candidate.apply(&environment)?;
+        }
+        return Ok(Some(Outcome::Configured));
     }
     // A preexisting approval the checkout doesn't publish, whether recorded or
     // derived, isn't required of it: one for a registration no Claude

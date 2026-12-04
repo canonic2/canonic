@@ -54,13 +54,20 @@ fn published_url(root: &Root) -> String {
 fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     let fixture = Fixture::new();
     let temp = assert_fs::TempDir::new().unwrap();
-    let (root, effective, environment) = project(
+    let (root, effective, mut environment) = project(
         &temp,
         &format!(
             "schema_version: 1\nconnection:\n  transport: http\n  url: {}\n  auth: {{owner: hub, method: oauth, client_id: acme-client}}\npermissions:\n  tools: {{echo: allow}}\n",
             fixture.mcp.url(),
         ),
     );
+    let home =
+        crate::integrations::mcp_auth::Home::locate(&crate::integrations::mcp_auth::Overrides {
+            user_dir: Some(root.path.join("hub-home")),
+            ..Default::default()
+        })
+        .unwrap();
+    environment.auth_settings = Some(home.settings());
     let record = |description: Option<&str>| {
         let mut tool = json!({"name":"echo","inputSchema":{"type":"object"}});
         if let Some(description) = description {
@@ -82,16 +89,28 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
         plan.apply(&environment).unwrap();
         Address::from_url(&published_url(&root)).unwrap()
     };
-    record(None);
-    let address = publish(true);
+    let unguarded = publish(true);
+    let mut legacy = unguarded.clone();
+    legacy.managed = None;
     let admission = Admission::new();
     let sessions = fixture.sessions_with(Settings::default(), admission.clone());
-    let key = fixture.login(&sessions, &address.key());
+    let key = fixture.login(&sessions, &unguarded.key());
     let grant = sessions.issue(&key, "hub-local").unwrap();
     let bearer = format!("Bearer {}", grant.access_token.as_str());
     let client = Arc::new(http::Client::new().unwrap());
-    let start =
-        || Passthrough::start(0, sessions.clone(), client.clone(), admission.clone()).unwrap();
+    let start = || {
+        Passthrough::start_access(
+            0,
+            crate::integrations::mcp_auth::access::Access::local(
+                sessions.clone(),
+                admission.clone(),
+            ),
+            client.clone(),
+            admission.clone(),
+            Some(home.clone()),
+        )
+        .unwrap()
+    };
     let connections = http::Connections::new();
     let send = |bridge: &Passthrough, address: &Address, message: Option<Value>| {
         client
@@ -134,9 +153,18 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     };
     let bridge = start();
     let list = || json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    assert!(body(call(&bridge, &legacy, "echo")).contains("result"));
+    assert!(body(call(&bridge, &unguarded, "echo")).contains("result"));
+    assert_eq!(forwards(), 2);
+    record(None);
+    let address = publish(false);
+    assert_eq!(address.key(), unguarded.key());
+    assert_eq!(call(&bridge, &legacy, "echo").status, 503);
+    assert_eq!(call(&bridge, &unguarded, "echo").status, 503);
+    assert_eq!(forwards(), 2);
     assert!(body(send(&bridge, &address, Some(list()))).contains("echo"));
     assert!(body(call(&bridge, &address, "echo")).contains("result"));
-    assert_eq!(forwards(), 1);
+    assert_eq!(forwards(), 3);
 
     // A different catalog accepted by setup still has to match what the
     // active server advertises. Its tools/list response uses streaming SSE.
@@ -147,20 +175,22 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     assert!(body(call(&bridge, &mismatched, "echo")).contains("catalog_review_required"));
     assert_eq!(
         forwards(),
-        1,
+        3,
         "the refused request never reached the server"
     );
     assert!(body(call(&bridge, &mismatched, "prompted")).contains("result"));
-    assert_eq!(forwards(), 2);
+    assert_eq!(forwards(), 4);
     bridge.stop();
 
     let restarted = start();
+    assert_eq!(call(&restarted, &legacy, "echo").status, 503);
+    assert_eq!(call(&restarted, &unguarded, "echo").status, 503);
     assert!(body(call(&restarted, &mismatched, "echo")).contains("catalog_review_required"));
-    assert_eq!(forwards(), 2);
+    assert_eq!(forwards(), 4);
     record(None);
     let refreshed = publish(true);
     assert!(body(call(&restarted, &refreshed, "echo")).contains("result"));
-    assert_eq!(forwards(), 3);
+    assert_eq!(forwards(), 5);
 
     // The notification is recorded before it is relayed to the agent.
     let response = send(&restarted, &refreshed, None);
@@ -181,7 +211,7 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
         }
     }
     assert!(body(call(&restarted, &refreshed, "echo")).contains("catalog_review_required"));
-    assert_eq!(forwards(), 3);
+    assert_eq!(forwards(), 5);
     drop(events);
 
     // Removal is only apparent after the final page. A call after the first
@@ -197,7 +227,7 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
     let page = json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"cursor":"next"}});
     assert!(body(send(&restarted, &paged, Some(page))).contains("tools"));
     assert!(body(call(&restarted, &paged, "echo")).contains("catalog_review_required"));
-    assert_eq!(forwards(), 4);
+    assert_eq!(forwards(), 6);
 
     record(None);
     let resumed = publish(true);
@@ -226,13 +256,17 @@ fn managed_catalog_revocation_stops_the_upstream_call_and_survives_restart() {
         let call = body(call(&restarted, &resumed, "echo"));
         assert_eq!(call.contains("catalog_review_required"), changed, "{call}");
     }
-    assert_eq!(forwards(), 5);
+    assert_eq!(forwards(), 7);
     restarted.stop();
     sessions.stop();
 }
 
 #[cfg(target_os = "macos")]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "A single relay fixture tracks both generations, restart and sibling checkout scope"
+)]
 fn managed_catalog_revocation_also_guards_workspace_http() {
     use crate::integrations::workspace_mcp;
 
@@ -246,33 +280,38 @@ fn managed_catalog_revocation_also_guards_workspace_http() {
             fixture.mcp.url(),
         ),
     );
-    catalog::save(
-        &root,
-        &effective.servers["acme"],
-        br#"[{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}]"#,
-    )
-    .unwrap();
-    publication::plan(&effective, &Selection::default(), false, &environment)
-        .unwrap()
-        .apply(&environment)
-        .unwrap();
+    let publish = || {
+        publication::plan(&effective, &Selection::default(), false, &environment)
+            .unwrap()
+            .apply(&environment)
+            .unwrap();
+        url::Url::parse(&published_url(&root)).unwrap()
+    };
+    let mut unguarded = publish();
 
     let admission = Admission::new();
     let sessions = fixture.sessions_with(Settings::default(), admission.clone());
     let client = Arc::new(http::Client::new().unwrap());
-    let bridge = Passthrough::start(0, sessions.clone(), client.clone(), admission).unwrap();
-    let mut url = url::Url::parse(&published_url(&root)).unwrap();
-    url.set_port(Some(bridge.port())).unwrap();
+    let start =
+        || Passthrough::start(0, sessions.clone(), client.clone(), admission.clone()).unwrap();
+    let bridge = start();
+    unguarded.set_port(Some(bridge.port())).unwrap();
+    let mut legacy = unguarded.clone();
+    let (_, route) = unguarded
+        .path()
+        .split_once(workspace_mcp::PROXY_PATH)
+        .unwrap();
+    legacy.set_path(&format!("{}{route}", workspace_mcp::PROXY_PATH));
     let binding = workspace_mcp::pack(&json!({"checkout":root.path,"workspace":null})).unwrap();
     let other =
         workspace_mcp::pack(&json!({"checkout":std::env::temp_dir(),"workspace":null})).unwrap();
     let connections = http::Connections::new();
-    let post = |binding: &str, message: Value| {
+    let post = |url: &url::Url, binding: &str, message: Value| {
         client
             .send(
                 &connections,
                 "POST",
-                &url,
+                url,
                 &[
                     (workspace_mcp::BINDING_HEADER, binding),
                     ("Mcp-Session-Id", "acme-session"),
@@ -282,14 +321,28 @@ fn managed_catalog_revocation_also_guards_workspace_http() {
             .unwrap()
     };
     let call = || json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}});
-    assert_eq!(post(&other, call()).status, 503);
+    assert_eq!(post(&unguarded, &other, call()).status, 503);
     assert!(fixture.mcp.seen().is_empty());
-    assert_eq!(post(&binding, call()).status, 200);
+    assert_eq!(post(&legacy, &binding, call()).status, 200);
+    assert_eq!(post(&unguarded, &binding, call()).status, 200);
+    catalog::save(
+        &root,
+        &effective.servers["acme"],
+        br#"[{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}]"#,
+    )
+    .unwrap();
+    let mut guarded = publish();
+    guarded.set_port(Some(bridge.port())).unwrap();
+    assert_eq!(post(&legacy, &binding, call()).status, 503);
+    assert_eq!(post(&unguarded, &binding, call()).status, 503);
+    assert_eq!(fixture.mcp.seen().len(), 2);
+    assert_eq!(post(&guarded, &binding, call()).status, 200);
     fixture.mcp.catalog_pages(vec![json!({"tools":[
         {"name":"echo","inputSchema":{"type":"object"}}, {"name":"write","inputSchema":{"type":"object"}}
     ]})]);
     assert_eq!(
         post(
+            &guarded,
             &binding,
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})
         )
@@ -297,17 +350,31 @@ fn managed_catalog_revocation_also_guards_workspace_http() {
         200
     );
     let mut reply = String::new();
-    post(&binding, call())
+    post(&guarded, &binding, call())
         .into_parts()
         .2
         .read_to_string(&mut reply)
         .unwrap();
     assert!(reply.contains("catalog_review_required"));
+    bridge.stop();
+    let restarted = start();
+    for url in [&mut legacy, &mut unguarded] {
+        url.set_port(Some(restarted.port())).unwrap();
+        assert_eq!(post(url, &binding, call()).status, 503);
+    }
     assert_eq!(
         fixture.mcp.seen().len(),
-        2,
-        "only the first call and the list reached the server"
+        4,
+        "only calls on the current generations and the list reached the server"
     );
-    bridge.stop();
+    let sibling = assert_fs::TempDir::new().unwrap();
+    let sibling_root = sibling.path().canonicalize().unwrap();
+    fs::create_dir(sibling_root.join(".hub")).unwrap();
+    fs::write(sibling_root.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    let sibling_binding =
+        workspace_mcp::pack(&json!({"checkout": sibling_root, "workspace": null})).unwrap();
+    assert_eq!(post(&legacy, &sibling_binding, call()).status, 200);
+    assert_eq!(fixture.mcp.seen().len(), 5);
+    restarted.stop();
     sessions.stop();
 }

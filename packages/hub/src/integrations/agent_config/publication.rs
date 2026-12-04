@@ -204,6 +204,7 @@ pub(crate) struct Plan {
     catalog_inputs: BTreeMap<PathBuf, Option<Vec<u8>>>,
     /// Pause records for new managed generations; see `managed::Managed`.
     pauses: BTreeMap<PathBuf, Vec<u8>>,
+    retirements: BTreeSet<super::managed_catalog::LegacyAddress>,
     effects: Vec<Effect>,
     operation: String,
     sequence: u64,
@@ -850,6 +851,7 @@ fn prepare(
     let mut permission_notices = BTreeSet::new();
     let managed = managed::bind(
         effective,
+        environment,
         &mut desired,
         &receipts,
         &operation,
@@ -1223,6 +1225,11 @@ fn prepare(
         hooks_changed = true;
         requires_confirmation = true;
     }
+    for entry in &managed.retired_entries {
+        if let Some(receipt) = receipts_after.entries.get_mut(entry) {
+            receipt.managed_grant = None;
+        }
+    }
     let approved_workspace_digest = receipts.approved_workspace_digest()?;
     let workspace_approved_before = approved_workspace_digest.is_some();
     // The choice is recorded with the receipts, so it changes exactly when a
@@ -1443,6 +1450,7 @@ fn prepare(
         inherited_inputs,
         catalog_inputs,
         pauses: managed.pauses,
+        retirements: managed.retirements,
         effects,
         operation,
         sequence,
@@ -1566,6 +1574,7 @@ impl Plan {
             effects: self.effects.clone(),
             source_edit: None,
             receipts: self.receipts_after.clone(),
+            retirements: self.retirements.clone(),
             failure: None,
         }
     }
@@ -1631,6 +1640,10 @@ impl Plan {
 
     /// Whether applying changes anything.
     pub(crate) fn changes(&self) -> bool {
+        self.changes_publication() || !self.retirements.is_empty()
+    }
+
+    fn changes_publication(&self) -> bool {
         !self.effects.is_empty() || self.receipts_changed
     }
 
@@ -1758,7 +1771,7 @@ impl Plan {
             files::prune(&self.root, &operation.effects)?;
             verify(&self.root, &operation)
         })();
-        finish(&self.root, &mut operation, outcome)?;
+        finish(&self.root, &mut operation, outcome, environment)?;
         review["operation"] = json!(operation.id);
         Ok(review)
     }
@@ -1891,9 +1904,32 @@ fn verify(root: &Root, operation: &Operation) -> Result<()> {
     Ok(())
 }
 
-fn finish(root: &Root, operation: &mut Operation, outcome: Result<()>) -> Result<()> {
+fn finish(
+    root: &Root,
+    operation: &mut Operation,
+    outcome: Result<()>,
+    environment: &Environment,
+) -> Result<()> {
     match outcome {
         Ok(()) => {
+            // A legacy URL must stop working before the new guarded receipt
+            // is visible. Writes and verification have already succeeded,
+            // and the accepted journal lets recovery repeat this safely.
+            for address in &operation.retirements {
+                let locator = match address {
+                    super::managed_catalog::LegacyAddress::Workspace(_) => &root.path,
+                    super::managed_catalog::LegacyAddress::OAuth(_) => environment
+                        .auth_settings
+                        .as_deref()
+                        .and_then(Path::parent)
+                        .ok_or_else(|| {
+                            Error::RecoveryRequired(
+                                "Hub OAuth state is unavailable for route retirement".into(),
+                            )
+                        })?,
+                };
+                address.retire(locator).map_err(Error::Other)?;
+            }
             state::save_receipts(root, &operation.receipts)?;
             operation.state = OperationState::Complete;
             state::save(root, operation)?;
@@ -1973,7 +2009,7 @@ pub(crate) fn finish_operation(root: &Root, id: &str, environment: &Environment)
         files::prune(root, &operation_fresh.effects)?;
         verify(root, &operation_fresh)
     })();
-    finish(root, &mut operation_fresh, outcome)?;
+    finish(root, &mut operation_fresh, outcome, environment)?;
     operation = operation_fresh;
     Ok(json!({"operation": operation.id, "state": operation.state, "applied": true}))
 }

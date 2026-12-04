@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     net::TcpStream,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -124,13 +125,18 @@ pub(super) struct Exchange<'a> {
     resuming: bool,
 }
 
+pub(super) type Admission<'a> = ControlFlow<(), Option<Exchange<'a>>>;
+
 impl State {
     pub(super) fn admit(
         &self,
-        route: Route,
+        route: Option<Route>,
         request: &Request,
         out: &mut TcpStream,
-    ) -> io::Result<Option<Exchange<'_>>> {
+    ) -> io::Result<Admission<'_>> {
+        let Some(route) = route else {
+            return Ok(ControlFlow::Continue(None));
+        };
         let Ok((server, grant)) = route.accepted(&request.target) else {
             respond_text(
                 out,
@@ -140,8 +146,11 @@ impl State {
                     route.scope_flag()
                 ),
             )?;
-            return Ok(None);
+            return Ok(ControlFlow::Break(()));
         };
+        if !grant.guarded() {
+            return Ok(ControlFlow::Continue(None));
+        }
         let session = request.header("mcp-session-id").unwrap_or_default();
         let marker = route.marker_location();
         let resume = (request.method == "GET")
@@ -162,7 +171,7 @@ impl State {
         if request.method == "POST" {
             let Ok(message) = serde_json::from_slice::<Envelope>(&request.body) else {
                 respond_text(out, 400, "Managed MCP expects a single JSON-RPC message")?;
-                return Ok(None);
+                return Ok(ControlFlow::Break(()));
             };
             match message.method.as_deref() {
                 Some("tools/call") => {
@@ -172,7 +181,7 @@ impl State {
                         .and_then(|params| params.name.as_deref())
                     else {
                         respond_text(out, 400, "Managed MCP tools/call requires a tool name")?;
-                        return Ok(None);
+                        return Ok(ControlFlow::Break(()));
                     };
                     if grant.covers(name) && self.revoked(&route, &marker) {
                         let reply = json!({"jsonrpc":"2.0", "id":message.id, "error":{
@@ -185,7 +194,7 @@ impl State {
                             &[("Content-Type", "application/json")],
                             reply.to_string().as_bytes(),
                         )?;
-                        return Ok(None);
+                        return Ok(ControlFlow::Break(()));
                     }
                 }
                 Some("tools/list") if !message.id.is_null() => {
@@ -200,9 +209,9 @@ impl State {
         }
         if !lock(&self.0).reserve(&marker) {
             respond_text(out, 503, CAPACITY_MESSAGE)?;
-            return Ok(None);
+            return Ok(ControlFlow::Break(()));
         }
-        Ok(Some(Exchange {
+        Ok(ControlFlow::Continue(Some(Exchange {
             state: self,
             route,
             marker,
@@ -210,7 +219,7 @@ impl State {
             grant,
             list,
             resuming: resume.is_some(),
-        }))
+        })))
     }
 
     fn revoked(&self, route: &Route, marker: &Path) -> bool {

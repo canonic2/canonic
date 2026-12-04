@@ -10,7 +10,10 @@ use crate::integrations::hosts::Format;
 use crate::integrations::mcp_project;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 const VERSION: u32 = 1;
 /// Aggregate ownership and recovery records can exceed any one source file.
@@ -285,6 +288,10 @@ pub(crate) struct Operation {
     /// The receipts this operation establishes once every effect is done.
     #[serde(default, skip_serializing_if = "empty_receipts")]
     pub(crate) receipts: Receipts,
+    /// Bare addresses to retire after native writes verify and before the
+    /// operation's receipts take effect.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) retirements: BTreeSet<super::super::managed_catalog::LegacyAddress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failure: Option<String>,
 }
@@ -453,6 +460,7 @@ pub(crate) fn save(root: &Root, operation: &Operation) -> Result<()> {
         compact = operation.clone();
         compact.receipts = Receipts::default();
         compact.source_edit = None;
+        compact.retirements.clear();
         &compact
     } else {
         operation

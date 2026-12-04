@@ -882,6 +882,7 @@ pub(super) fn serve(path: &Path) -> Result<()> {
         Arc::clone(&access),
         Arc::new(http::Client::new()?),
         network.clone(),
+        Some(home.clone()),
     )?;
     let state = Arc::new(State {
         home,

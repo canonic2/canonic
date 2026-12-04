@@ -96,7 +96,8 @@ impl Fixture {
             network.clone(),
         );
         let passthrough =
-            Passthrough::start_access(0, access.clone(), Arc::new(http), network.clone()).unwrap();
+            Passthrough::start_access(0, access.clone(), Arc::new(http), network.clone(), None)
+                .unwrap();
         let state = Arc::new(State {
             home,
             receipt: receipt.clone(),

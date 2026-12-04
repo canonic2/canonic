@@ -410,6 +410,13 @@ fresh complete catalog, run `hub setup --server acme-search`, then reconnect
 the server in your agent. Direct connections use the agent's native approvals
 and have no live catalog check in Hub.
 
+When setup adds a drift guard to a previously unguarded Hub-forwarded route,
+reconnect the server in your agent to use the new URL. Hub rejects requests
+to the earlier unguarded URLs, including after it restarts. Run setup again
+after upgrading Hub if the route was guarded by an earlier version. For Hub
+OAuth, run setup and reconnect in any checkout still using the legacy URL
+for the same login.
+
 Publish one configured integration with `hub setup --server acme-search`, or
 pass `servers: ["acme-search"]` to `setup`. Repeat `--server` for several
 definitions. In a configured checkout, `--agent` with `--server` narrows the
