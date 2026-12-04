@@ -243,6 +243,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         }],
         frames: Vec::new(),
         suppressed: false,
+        pipeline_writer: false,
         exit_bytes: 0,
     };
     // Shells set IFS at startup rather than importing it from the environment.
@@ -359,6 +360,10 @@ enum StandaloneArgv {
     ReaderGlob,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent analysis facts, each with its own lifetime"
+)]
 struct Analysis<'a> {
     evaluator: &'a Evaluator,
     working_files: Option<&'a crate::location::WorkingFiles>,
@@ -378,6 +383,9 @@ struct Analysis<'a> {
     source_units: Vec<SourceUnit>,
     frames: Vec<control::Frame>,
     suppressed: bool,
+    /// Set only while visiting the left side of a pipe when that side is
+    /// itself a pipeline and a stage outside it may change the filesystem.
+    pipeline_writer: bool,
     exit_bytes: usize,
 }
 

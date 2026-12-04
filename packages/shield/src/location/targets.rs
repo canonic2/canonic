@@ -16,6 +16,97 @@ pub(crate) fn container_read(executable: &str, arguments: &[String]) -> bool {
     }
 }
 
+/// Recognize a fixed reader whose arguments are fully modeled without host
+/// observations. These readers open files only for reading, so such a request
+/// cannot change the filesystem.
+pub(crate) fn fixed_reader(executable: &str, arguments: &[String]) -> bool {
+    match system_leaf(executable) {
+        leaf @ ("ls" | "cat" | "head" | "tail" | "wc") => {
+            read_operands(leaf, arguments, None).complete
+        }
+        "grep" => grep_parse(arguments, None).complete,
+        _ => false,
+    }
+}
+
+/// Recognize a fully modeled reader or text filter that names no file and
+/// starts no directory walk, so it reads only its standard input and its
+/// working directory cannot change what it does.
+pub(crate) fn stdin_reader(executable: &str, arguments: &[String]) -> bool {
+    match system_leaf(executable) {
+        leaf @ ("cat" | "head" | "tail" | "wc") => {
+            let read = read_operands(leaf, arguments, None);
+            read.complete && read.operands.is_empty()
+        }
+        "grep" => {
+            let request = grep_parse(arguments, None);
+            request.complete
+                && !request.recursive
+                && request.reads.is_empty()
+                && request.paths().iter().all(|path| *path == "-")
+        }
+        _ => super::text::stdin_only(executable, arguments),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stdin_readers_name_no_file() {
+    for (executable, args, expected) in [
+        ("tail", &["-20"][..], true),
+        ("tail", &["-n", "5", "-"][..], true),
+        ("/usr/bin/head", &["-c", "10"][..], true),
+        ("wc", &["-l"][..], true),
+        ("grep", &["-v", "warning"][..], true),
+        ("grep", &["-e", "x", "-"][..], true),
+        ("jq", &["-r", ".packages[].name"][..], true),
+        ("sort", &["-u"][..], true),
+        ("tail", &["-20", "note.txt"][..], false),
+        ("tail", &["-f"][..], false),
+        ("grep", &["-r", "x"][..], false),
+        ("grep", &["x", "note.txt"][..], false),
+        ("grep", &["-f", "patterns", "x"][..], false),
+        ("jq", &["-r", ".", "data.json"][..], false),
+        ("sed", &["-n", "w out"][..], false),
+        ("ls", &[][..], false),
+        ("./tail", &["-1"][..], false),
+    ] {
+        let arguments: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(
+            stdin_reader(executable, &arguments),
+            expected,
+            "{executable} {args:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_readers_need_fully_modeled_arguments() {
+    for (executable, args, expected) in [
+        ("tail", &["-1"][..], true),
+        ("tail", &["-20"][..], true),
+        ("/usr/bin/tail", &["-n", "+5", "note.txt"][..], true),
+        ("head", &["-c", "10"][..], true),
+        ("grep", &["-v", "x"][..], true),
+        ("grep", &["-r", "x", "sub"][..], true),
+        ("wc", &["-l"][..], true),
+        ("tail", &["-f", "log"][..], false),
+        ("tail", &["--follow", "log"][..], false),
+        ("grep", &["--unknown", "x"][..], false),
+        ("grep", &["x", "-n"][..], false),
+        ("./tail", &["-1"][..], false),
+        ("tee", &["out"][..], false),
+    ] {
+        let arguments: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(
+            fixed_reader(executable, &arguments),
+            expected,
+            "{executable} {args:?}"
+        );
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn container_ls_accepts_only_nonrecursive_reads() {
