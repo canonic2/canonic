@@ -785,8 +785,12 @@ This pair allows any search and fetches from one documentation host, and needs
 
 Hosts match exactly by default. Set `subdomains: true` in the URL predicate to
 include a domain's subdomains; this requires `url-subdomains-v1`. IP addresses
-still match exactly. A search can carry project text in
-its query, so allowing every search is a choice to make deliberately.
+still match exactly.
+
+From version 0.21.7, the `canonic/baseline` pack allows web searches in its
+Loose and Recommended profiles and asks in Strict, because a search can carry
+project text in its query. A matching custom rule, such as `search` above,
+takes precedence over the pack in either direction.
 
 Fetch rules also decide plain `curl` and `wget` downloads in shell commands.
 With the `docs` rule above and a writable project folder,
