@@ -1131,7 +1131,7 @@ fn process_work() -> Vec<Tool> {
         ),
         tool(
             "process_exec",
-            "Run one program in a workspace's environment and return its exit status and output.",
+            "Run one program in a workspace's environment and return its exit status and output. Pass workspace explicitly when project names a linked checkout that the server's working directory does not select.",
             &[
                 (
                     "command",

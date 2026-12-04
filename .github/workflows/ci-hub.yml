@@ -59,7 +59,7 @@ jobs:
           - name: Doctests
             command: cargo test --doc --locked
           - name: Release packaging
-            command: (cd scripts && python3 -B -m unittest test_release_build)
+            command: cargo test --locked -p xtask
     defaults:
       run:
         shell: bash

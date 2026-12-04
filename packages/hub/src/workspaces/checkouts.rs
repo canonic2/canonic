@@ -8,18 +8,22 @@
 //! each writer rewrites it when it opens the project state and after a commit
 //! that changes a workspace, whenever its content changed.
 
-use super::{
-    Result,
-    model::{Registry, Workspace},
-    project,
-};
+use super::model::Registry;
+#[cfg(unix)]
+use super::{Result, model::Workspace, project};
+#[cfg(unix)]
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 /// The record's file in the project's endpoint folder.
+#[cfg(unix)]
 const FILE: &str = "workspaces.json";
+#[cfg(unix)]
 const VERSION: u32 = 1;
 
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Record {
     version: u32,
@@ -29,6 +33,7 @@ struct Record {
     workspaces: Vec<Checkout>,
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Checkout {
     id: String,
@@ -39,7 +44,8 @@ struct Checkout {
 /// Whether Hub created `workspace`'s checkout: a Git or Gate checkout made for
 /// a selected source, not an attached folder, and not removed. The project
 /// root itself is never such a checkout; callers compare the folders.
-pub(crate) fn created(state: &Registry, workspace: &Workspace) -> bool {
+#[cfg(unix)]
+fn created(state: &Registry, workspace: &Workspace) -> bool {
     workspace.removal.is_none()
         && (workspace.gate_receipt.is_some() || workspace.git_receipt.is_some())
         && state

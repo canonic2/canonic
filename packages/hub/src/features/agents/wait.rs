@@ -5,11 +5,11 @@
 //! or changes the task.
 
 use crate::workspaces::{Error, Result};
+#[cfg(any(test, target_os = "macos"))]
 use serde_json::{Map, Value, json};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
+#[cfg(any(test, target_os = "macos"))]
+use std::{collections::BTreeMap, time::Instant};
 
 /// Every milestone type, in the order the documentation lists them.
 pub(crate) const TYPES: &[&str] = &[
@@ -31,11 +31,14 @@ pub(crate) const MAX_TIMEOUT_MS: u64 = 3_600_000;
 pub(crate) const WATCH_DEFAULT_TIMEOUT_MS: u64 = 3_600_000;
 pub(crate) const WATCH_MAX_TIMEOUT_MS: u64 = 86_400_000;
 /// How often a follower asks the terminal owner for new milestones.
+#[cfg(target_os = "macos")]
 pub(crate) const POLL: Duration = Duration::from_millis(250);
 /// Exit statuses: ended normally, a failure, ended on needs-input, and a
 /// timeout as `timeout(1)` and Hub's command deadline report it.
 pub(crate) const FAILURE_EXIT: u8 = 1;
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) const NEEDS_INPUT_EXIT: u8 = 2;
+#[cfg(target_os = "macos")]
 pub(crate) const TIMEOUT_EXIT: u8 = 124;
 const SINCE_BYTES: usize = 256;
 
@@ -133,6 +136,7 @@ impl Request {
     }
 
     /// Whether `milestone` is shown by a watch or ends a wait.
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn selects(&self, milestone: &Value) -> bool {
         let typed = milestone["type"].as_str().unwrap_or_default();
         if self.mode == Mode::Watch && self.events.is_empty() {
@@ -143,6 +147,7 @@ impl Request {
 
     /// Whether following ends at `milestone`: a wait at a selected milestone,
     /// a watch when the agent reports done; both when the terminal exits.
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn ends(&self, milestone: &Value) -> bool {
         match state(milestone) {
             Some("exited") => true,
@@ -179,6 +184,7 @@ fn invalid(message: impl Into<String>) -> Error {
 /// The wait state a milestone stands for: `attention` for needs-input and
 /// question or blocker reports, `idle` for a settled turn, `done` for a done
 /// report and `exited` for the end of the terminal.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn state(milestone: &Value) -> Option<&'static str> {
     match (milestone["type"].as_str()?, milestone["kind"].as_str()) {
         ("agent.needs_input", _) | ("agent.report", Some("question" | "blocked")) => {
@@ -193,6 +199,7 @@ pub(crate) fn state(milestone: &Value) -> Option<&'static str> {
 
 /// The exit status for ending at `milestone`: 2 when the agent needs input,
 /// 1 when its turn failed or it exited with a failure, otherwise 0.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn exit_code(milestone: &Value) -> u8 {
     let failed = match milestone["type"].as_str() {
         Some("agent.turn_settled") => milestone["outcome"] == "failed",
@@ -211,6 +218,7 @@ pub(crate) fn exit_code(milestone: &Value) -> u8 {
 }
 
 /// The terminal's current state from its owner's snapshot.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn current(snapshot: &Value) -> &'static str {
     if snapshot["closed"] == true {
         return "exited";
@@ -225,6 +233,7 @@ pub(crate) fn current(snapshot: &Value) -> &'static str {
 
 /// A wait's result: the milestone that ended it, or on timeout the current
 /// state, with the cursor to resume from.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn result(
     milestone: Option<&Value>,
     snapshot: &Value,
@@ -250,6 +259,7 @@ pub(crate) fn result(
 }
 
 /// The line that ends a watch.
+#[cfg(target_os = "macos")]
 pub(crate) fn ended(reason: &str, exit_code: u8, cursor: Option<&str>) -> Value {
     json!({"type": "watch.ended", "reason": reason, "exit_code": exit_code, "cursor": cursor})
 }
@@ -258,6 +268,7 @@ pub(crate) fn ended(reason: &str, exit_code: u8, cursor: Option<&str>) -> Value 
 /// shown; others spend from a 20-line burst refilled at 5 lines a second,
 /// and once it runs out they are counted and reported in one
 /// `watch.dropped` line.
+#[cfg(any(test, target_os = "macos"))]
 #[derive(Debug)]
 pub(crate) struct Budget {
     tokens: f64,
@@ -265,9 +276,12 @@ pub(crate) struct Budget {
     dropped: BTreeMap<String, u64>,
 }
 
+#[cfg(any(test, target_os = "macos"))]
 const BURST: f64 = 20.0;
+#[cfg(any(test, target_os = "macos"))]
 const RATE: f64 = 5.0;
 
+#[cfg(any(test, target_os = "macos"))]
 impl Budget {
     pub(crate) fn new(now: Instant) -> Self {
         Self {

@@ -46,6 +46,14 @@ pub(super) fn run(
     _: &Context,
     _: Option<workspaces::ManagerImage<'_>>,
 ) -> Value {
+    unsupported()
+}
+#[cfg(windows)]
+pub(super) fn exec(_: &workspaces::project::Location, _: &Value, _: &Context) -> Value {
+    unsupported()
+}
+#[cfg(windows)]
+fn unsupported() -> Value {
     envelopes::failure(
         2,
         "unsupported_platform",
@@ -53,16 +61,8 @@ pub(super) fn run(
     )
 }
 #[cfg(windows)]
-pub(super) fn exec(_: &Path, _: &Value, _: &Context) -> Value {
-    envelopes::failure(
-        2,
-        "unsupported_platform",
-        "Foreground execution is not supported by Hub's runtime on this host",
-    )
-}
-#[cfg(windows)]
-pub(super) fn restart(root: &Path, arguments: &Value, context: &Context) -> Value {
-    exec(root, arguments, context)
+pub(super) fn restart(_: &Path, _: &Value, _: &Context) -> Value {
+    unsupported()
 }
 #[cfg(windows)]
 pub(super) fn stop(_: &Owners, _: &Path, cli: &Cli, _: &Value) -> Value {
@@ -380,8 +380,16 @@ fn run_view(mut result: Value, owner: &str) -> Value {
 
 /// Runs one command owned by this connection and returns its status and output tails.
 #[cfg(unix)]
-pub(super) fn exec(root: &Path, arguments: &Value, context: &Context) -> Value {
-    exec_inner(root, arguments, context, "exec")
+pub(super) fn exec(
+    project: &workspaces::project::Location,
+    arguments: &Value,
+    context: &Context,
+) -> Value {
+    let linked = project
+        .linked_checkout
+        .as_ref()
+        .filter(|_| arguments["project"].is_string() && !arguments["workspace"].is_string());
+    exec_inner(&project.state, arguments, context, "exec", linked)
 }
 
 #[cfg(unix)]
@@ -426,7 +434,7 @@ pub(super) fn restart(root: &Path, arguments: &Value, context: &Context) -> Valu
             Err(error) => envelopes::workspace_error(&error),
         };
     }
-    exec_inner(root, arguments, context, "restart")
+    exec_inner(root, arguments, context, "restart", None)
 }
 
 pub(super) fn control(root: &Path, arguments: &Value, context: &Context, resume: bool) -> Value {
@@ -437,12 +445,13 @@ pub(super) fn control(root: &Path, arguments: &Value, context: &Context, resume:
             arguments,
             context,
             if resume { "resume" } else { "pause" },
+            None,
         )
     }
     #[cfg(windows)]
     {
-        let _ = resume;
-        exec(root, arguments, context)
+        let _ = (root, arguments, context, resume);
+        unsupported()
     }
 }
 
@@ -506,9 +515,19 @@ fn container_command(
 }
 
 #[cfg(unix)]
-fn exec_inner(root: &Path, arguments: &Value, context: &Context, operation: &str) -> Value {
+fn exec_inner(
+    root: &Path,
+    arguments: &Value,
+    context: &Context,
+    operation: &str,
+    linked: Option<&workspaces::project::LinkedCheckout>,
+) -> Value {
     let get = Arguments(arguments);
-    let workspace = match workspaces::select(root, get.text("workspace").as_deref()) {
+    let workspace = match linked {
+        Some(linked) => linked_exec_workspace(root, linked),
+        None => workspaces::select(root, get.text("workspace").as_deref()),
+    };
+    let workspace = match workspace {
         Ok(workspace) => workspace,
         Err(error) => return envelopes::workspace_error(&error),
     };
@@ -568,6 +587,43 @@ fn exec_inner(root: &Path, arguments: &Value, context: &Context, operation: &str
         }
     }
     envelopes::success(2, result)
+}
+
+#[cfg(unix)]
+fn linked_exec_workspace(
+    root: &Path,
+    linked: &workspaces::project::LinkedCheckout,
+) -> workspaces::Result<String> {
+    // A copied link can still name a live workspace. Check its path and the
+    // server's default against the same committed registry.
+    let state = workspaces::storage::Store::snapshot(root)?;
+    if !state
+        .workspaces
+        .get(&linked.workspace_id)
+        .is_some_and(|workspace| {
+            workspace.removal.is_none() && workspace.checkout.path == linked.path
+        })
+    {
+        return Err(workspaces::Error::new(
+            "workspace_link",
+            "The project path does not match its registered workspace checkout. Pass workspace explicitly to select a registered checkout.",
+        ));
+    }
+
+    let here = workspaces::selection_directory()?;
+    match workspaces::select_registered(&state, &here) {
+        Ok(selected) if selected == linked.workspace_id => Ok(selected),
+        _ => {
+            let mut error = workspaces::Error::new(
+                "workspace_required",
+                "The server's working directory does not select the checkout named by project. Pass workspace explicitly.",
+            );
+            error
+                .context
+                .insert("workspace_id".into(), json!(linked.workspace_id));
+            Err(error)
+        }
+    }
 }
 
 /// Keep the command's caller-owned channel alive while observing completion.

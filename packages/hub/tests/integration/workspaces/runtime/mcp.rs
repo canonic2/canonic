@@ -14,6 +14,78 @@ fn web_running(status: &Value) -> bool {
 }
 
 #[test]
+fn process_exec_requires_workspace_for_a_different_linked_checkout() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let manager = &runtime.manager;
+    let other = manager.checkout.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    let attached = call(
+        &manager.root,
+        &["workspace", "attach", "other", other.to_str().unwrap()],
+    );
+    assert_eq!(attached["ok"], true, "{attached}");
+    let other_id = attached["data"]["workspace"]["id"].as_str().unwrap();
+    let mut client = Client::start(
+        &manager.root,
+        &manager.checkout,
+        json!({"elicitation":{"form":{}}}),
+    );
+
+    let command = ["/usr/bin/touch", "exec-marker"];
+    let mut no_default = Client::start(
+        &manager.root,
+        manager.project.parent().unwrap(),
+        json!({"elicitation":{"form":{}}}),
+    );
+    for connection in [&mut client, &mut no_default] {
+        let id = connection.request("process_exec", json!({"project":other,"command":command}));
+        let reply = connection.recv();
+        assert_eq!(
+            reply["id"], id,
+            "expected a tool result without elicitation: {reply}"
+        );
+        let error = &reply["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "workspace_required", "{reply}");
+        assert_eq!(error["context"]["workspace_id"], other_id, "{reply}");
+    }
+    assert!(no_default.close().success());
+
+    let copy = manager.checkout.with_file_name("copied-checkout");
+    let link = ".hub/local/workspace.json";
+    fs::create_dir_all(copy.join(".hub/local")).unwrap();
+    fs::copy(manager.checkout.join(link), copy.join(link)).unwrap();
+    let result = client.call("process_exec", json!({"project":copy,"command":command}));
+    assert_eq!(result["error"]["code"], "workspace_link", "{result}");
+    assert!(!manager.checkout.join("exec-marker").exists());
+    assert!(!other.join("exec-marker").exists());
+    assert!(!copy.join("exec-marker").exists());
+
+    for (selection, expected) in [
+        (json!({"project":other,"workspace":"other"}), &other),
+        (
+            json!({"project":other,"workspace":"acme"}),
+            &manager.checkout,
+        ),
+        (json!({"project":manager.project}), &manager.checkout),
+        (json!({"project":manager.checkout}), &manager.checkout),
+        (json!({}), &manager.checkout),
+    ] {
+        let mut arguments = selection;
+        arguments["command"] = json!(["/bin/pwd", "-P"]);
+        let result = client.call("process_exec", arguments);
+        assert_eq!(result["data"]["exit_status"], 0, "{result}");
+        assert_eq!(
+            result["data"]["stdout"]["text"]
+                .as_str()
+                .unwrap()
+                .trim_end(),
+            expected.canonicalize().unwrap().to_str().unwrap(),
+        );
+    }
+    assert!(client.close().success());
+}
+
+#[test]
 fn manager_drain_reports_mcp_progress_before_owned_work_finishes() {
     let runtime = Runtime::new(json!({"version":2,"services":{"web":{
         "kind":"process",
