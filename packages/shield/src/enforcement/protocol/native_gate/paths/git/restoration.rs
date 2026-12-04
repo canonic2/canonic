@@ -5,7 +5,21 @@ pub(super) fn paths<'a>(invocation: &Invocation<'a>) -> Option<&'a [&'a str]> {
     if !invocation.ordinary || invocation.execution_override || invocation.elsewhere {
         return None;
     }
-    let separator = invocation.rest.iter().position(|word| *word == "--")?;
+    let Some(separator) = invocation.rest.iter().position(|word| *word == "--") else {
+        // Git accepts explicit paths without a separator for index-only restore.
+        // A later option could change the destination or how paths are selected.
+        return match (invocation.subcommand, invocation.rest) {
+            ("restore", ["--staged" | "-S", paths @ ..])
+                if !paths.is_empty()
+                    && paths
+                        .iter()
+                        .all(|path| !path.is_empty() && !path.starts_with('-')) =>
+            {
+                Some(paths)
+            }
+            _ => None,
+        };
+    };
     let (options, paths) = invocation.rest.split_at(separator);
     let paths = &paths[1..];
     if paths.is_empty() || paths.iter().any(|path| path.is_empty()) {

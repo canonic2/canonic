@@ -1654,6 +1654,8 @@ mod tests {
             &["restore", "--source", "HEAD~2", ".shield/rules.yml"],
             &["restore", "--source=HEAD~2", "--worktree", "--staged", "."],
             &["restore", "-s", "HEAD", "--", ".shield"],
+            // A policy path cannot be reviewed without a verified worktree.
+            &["restore", "--staged", ".shield/config.yml"],
             &["checkout-index", "-a", "-f"],
             &["checkout-index", "-f", "--", ".shield/config.yml"],
             &["-C", "src", "checkout", "HEAD~1", "--", ".."],
@@ -1691,7 +1693,6 @@ mod tests {
         // query; writes/tests.rs covers them.
         for arguments in [
             &["checkout", "HEAD~3", "--", "src"][..],
-            &["restore", "--staged", ".shield/config.yml"],
             &["restore", "src"],
             &["apply", "--check", "acme.patch"],
             &["apply", "--cached", "acme.patch"],
