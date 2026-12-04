@@ -302,7 +302,7 @@ fn defaults_addresses_and_plain_text_make_everyday_use_short() {
     assert!(!status.contains('\x1b'));
     let (listed, _) = text(&manager, &project, &["workspace", "list"]);
     assert!(
-        listed.contains("WORK STATUS") && listed.contains("PROGRESS") && listed.contains("RUNTIME"),
+        listed.contains("PROGRESS") && listed.contains("RUNTIME") && !listed.contains("STATUS"),
         "{listed}"
     );
     let row = listed
@@ -310,11 +310,8 @@ fn defaults_addresses_and_plain_text_make_everyday_use_short() {
         .find(|line| line.trim_start().starts_with("project#feature "))
         .unwrap_or_else(|| panic!("feature row missing: {listed}"));
     let columns: Vec<_> = row.split_whitespace().collect();
-    assert_eq!(
-        &columns[..5],
-        ["project#feature", "planned", "no", "steps", "stopped"]
-    );
-    assert_eq!(columns[5], checkout.to_str().unwrap());
+    assert_eq!(&columns[..4], ["project#feature", "no", "steps", "stopped"]);
+    assert_eq!(columns[4], checkout.to_str().unwrap());
     let (stopped, code) = text(&manager, &checkout, &["process", "stop"]);
     assert_eq!(code, 0);
     assert_eq!(stopped, "Stopped project#feature\n");

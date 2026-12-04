@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 const CHANGES: &[(&str, &str)] = &[
     (
         "task_update",
-        "Change the task's goal, description, priority, labels or result, or its work status, at the revision you read.",
+        "Change the task's goal, description, priority or labels at the revision you read.",
     ),
     (
         "task_import",
@@ -182,16 +182,7 @@ pub(super) fn tools() -> Vec<Tool> {
 
 fn fields(name: &str) -> &'static [&'static str] {
     match name {
-        "task_update" => &[
-            "goal",
-            "clear_goal",
-            "description",
-            "work_status",
-            "priority",
-            "labels",
-            "result",
-            "reason",
-        ],
+        "task_update" => &["goal", "clear_goal", "description", "priority", "labels"],
         "task_step_add" => &[
             "title",
             "description",
@@ -257,9 +248,6 @@ fn schema(field: &str) -> Value {
         "depends_on" => strings("Replace prerequisite step IDs."),
         "labels" => strings("Replace the labels."),
         "related" => strings("Replace related step and check IDs."),
-        "work_status" => {
-            json!({"type":"string","enum":["planned","active","complete","cancelled"],"description":"Work status; reopening complete or cancelled work needs a reason."})
-        }
         "priority" => {
             json!({"type":"string","enum":["low","normal","high","urgent"],"description":"Priority."})
         }

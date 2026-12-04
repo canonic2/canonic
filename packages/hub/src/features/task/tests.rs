@@ -65,82 +65,23 @@ fn read(doc: &Document, name: &str, section: &str) -> Value {
 }
 
 #[test]
-fn completed_task_result_annotations_preserve_the_assessment_and_reopening_rules() {
-    let (complete, _) = edit(
-        &document(),
-        vec![change(
-            "update",
-            json!({"work_status":"complete","result":"Verified"}),
-            None,
-        )],
-    );
-    let request = Input {
-        if_revision: Some(complete.revision),
-        request_id: Some("a".repeat(32)),
-        changes: vec![change(
-            "update",
-            json!({"result":"Verified; checkout and commit retained"}),
-            None,
-        )],
-        ..Input::default()
-    };
-    let (annotated, outcome) = apply(&complete, &request, "mcp").unwrap();
-    assert_eq!(annotated.work_status, WorkStatus::Complete);
-    assert_eq!(annotated.completed_at, complete.completed_at);
-    assert_eq!(annotated.revision, complete.revision + 1);
-    assert_eq!(
-        annotated.history.last().unwrap().before[&complete.workspace_id]["result"],
-        "Verified"
-    );
-    let (retried, replay) = apply(&annotated, &request, "mcp").unwrap();
-    assert_eq!(retried, annotated);
-    assert_eq!(replay, outcome);
-    let stale = Input {
-        request_id: None,
-        ..request.clone()
-    };
-    let conflict = apply(&annotated, &stale, "cli").unwrap_err();
-    assert_eq!(conflict.code, "task_conflict");
-    assert_eq!(conflict.context["revision"], annotated.revision);
-    for (fields, code) in [
-        (json!({"result":""}), "task_invalid"),
-        (
-            json!({"result":"New narrative","goal":"New scope"}),
-            "work_terminal",
-        ),
-    ] {
-        assert_eq!(
-            refuse(&annotated, vec![change("update", fields, None)]).code,
-            code
+fn task_updates_carry_no_work_status_result_or_reason() {
+    for field in ["work_status", "result", "reason", "completed_at"] {
+        let error = refuse(
+            &document(),
+            vec![change("update", json!({field: "x"}), None)],
         );
+        assert_eq!(error.code, "task_invalid", "{field}");
     }
-    // Notes stay editable on terminal work and do not reopen it.
-    let (cancelled, _) = edit(
+    let (updated, outcome) = edit(
         &document(),
-        vec![change(
-            "update",
-            json!({"work_status":"cancelled","reason":"Deferred"}),
-            None,
-        )],
+        vec![change("update", json!({"goal":"Ship the API"}), None)],
     );
-    let (noted, _) = edit(
-        &cancelled,
-        vec![change(
-            "note_add",
-            json!({"text":"Checkout retained for later"}),
-            None,
-        )],
-    );
-    assert_eq!(noted.work_status, WorkStatus::Cancelled);
-    assert_eq!(noted.reason, "Deferred");
-    assert_eq!(
-        refuse(
-            &noted,
-            vec![change("step_add", json!({"title":"More work"}), None)]
-        )
-        .code,
-        "work_terminal"
-    );
+    assert!(outcome["summary"].get("work_status").is_none());
+    let shown = read(&updated, "task_show", "");
+    for field in ["work_status", "result", "reason", "completed_at"] {
+        assert!(shown.get(field).is_none(), "{field}");
+    }
 }
 
 #[test]
@@ -712,7 +653,7 @@ fn next_steps_page_in_progress_work_first_then_to_do_by_id() {
 }
 
 #[test]
-fn task_completion_is_separate_from_leaf_progress_and_pending_checks_remain_visible() {
+fn leaf_progress_counts_steps_and_pending_checks_remain_visible() {
     let (doc, reply) = edit(
         &document(),
         vec![
@@ -733,14 +674,6 @@ fn task_completion_is_separate_from_leaf_progress_and_pending_checks_remain_visi
     assert_eq!(super::summary(&doc)["total"], 1);
     let next = read(&doc, "task_step_next", "");
     assert_eq!(next["parent_steps"][0]["id"], created(&reply, "group"));
-    assert_eq!(
-        refuse(
-            &doc,
-            vec![change("update", json!({"work_status":"complete"}), None)]
-        )
-        .code,
-        "task_precondition"
-    );
     let (all_done, _) = edit(
         &doc,
         vec![change(
@@ -752,20 +685,6 @@ fn task_completion_is_separate_from_leaf_progress_and_pending_checks_remain_visi
     let next = read(&all_done, "task_step_next", "");
     assert_eq!(next["state"], "all_terminal");
     assert_eq!(next["summary"]["pending_task_checks"], 1);
-    let error = refuse(
-        &all_done,
-        vec![change("update", json!({"work_status":"complete"}), None)],
-    );
-    assert_eq!(error.context["checks"], json!([created(&reply, "review")]));
-    // With no steps and no checks, completion needs a result.
-    assert_eq!(
-        refuse(
-            &document(),
-            vec![change("update", json!({"work_status":"complete"}), None)]
-        )
-        .code,
-        "task_invalid"
-    );
     assert_eq!(read(&document(), "task_step_next", "")["state"], "no_steps");
 }
 

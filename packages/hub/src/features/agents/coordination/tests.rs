@@ -236,7 +236,7 @@ impl Backend for Peer {
                 workspace, context, ..
             } => {
                 assert_eq!(workspace, self.workspace);
-                assert!(context.contains("work_status"));
+                assert!(context.contains("pending_checks"));
                 self.context = Some(context);
                 self.requests.push("start");
                 if let Some(f) = self.on_start.take() {

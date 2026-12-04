@@ -105,7 +105,7 @@ fn spec_kit_artifacts_keep_their_bytes_and_never_become_hub_tasks() {
 }
 
 #[test]
-fn binding_transactions_keep_cas_history_and_completion_independent() {
+fn binding_transactions_keep_cas_and_history_without_adding_steps() {
     let doc = Document {
         workspace_id: "a".repeat(32),
         ..Document::default()
@@ -122,7 +122,6 @@ fn binding_transactions_keep_cas_history_and_completion_independent() {
     let (next, result) = task::apply_plugin(&doc, &input, "cli").unwrap();
     assert_eq!(next.workflow_bindings.len(), 1);
     assert!(next.steps.is_empty());
-    assert_eq!(next.work_status, task::model::WorkStatus::Planned);
     assert_eq!(
         next.history[0].changed_ids,
         [result["created_ids"]["feature"].as_str().unwrap()]

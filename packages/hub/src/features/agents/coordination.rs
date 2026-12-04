@@ -740,12 +740,6 @@ impl Engine {
         request: Request,
     ) -> Result<Reply> {
         self.agent_change(&workspace.id, &operation.id, |doc| {
-            if effect == "turn" && doc.work_status.terminal() {
-                return Err(Error::new(
-                    "work_terminal",
-                    "the task became complete or cancelled before the turn was sent",
-                ));
-            }
             let op = doc
                 .agent_operations
                 .get_mut(&operation.id)

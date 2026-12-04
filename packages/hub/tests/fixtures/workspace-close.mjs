@@ -84,11 +84,8 @@ try {
     capabilities: { elicitation: { form: {} } },
   });
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
-  await tool('task_update', {
-    workspace: 'acme', if_revision: 0, work_status: 'complete', result: 'Verified',
-  });
-  await tool('task_update', {
-    workspace: 'acme', if_revision: 1, result: 'Verified; checkout retained',
+  await tool('task_note_add', {
+    workspace: 'acme', if_revision: 0, text: 'Verified; checkout retained',
   });
   const keep = ['checkout', 'branches', 'data'];
   const close = await tool('workspace_remove', {

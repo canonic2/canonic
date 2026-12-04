@@ -74,15 +74,6 @@ pub struct UpdateArgs {
     /// Replace the labels with this comma-separated list.
     #[arg(long, value_delimiter = ',')]
     pub(crate) labels: Option<Vec<String>>,
-    /// Set work status: planned, active, complete or cancelled.
-    #[arg(long, value_parser = ["planned", "active", "complete", "cancelled"])]
-    pub(crate) work_status: Option<String>,
-    /// Explain a cancellation or reopening.
-    #[arg(long)]
-    pub(crate) reason: Option<String>,
-    /// Record what the completed task achieved.
-    #[arg(long)]
-    pub(crate) result: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -314,7 +305,7 @@ pub enum NoteCommand {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum TaskCommand {
-    /// Show the task: goal, description, priority, work status and labels, or one section.
+    /// Show the task: goal, description, priority and labels, or one section.
     Show {
         #[command(flatten)]
         selection: Selection,
@@ -324,7 +315,7 @@ pub enum TaskCommand {
         #[command(flatten)]
         page: Page,
     },
-    /// Change goal, description, priority, labels, result or work status.
+    /// Change goal, description, priority or labels.
     Update(Box<UpdateArgs>),
     /// Read bounded revision history.
     History {
@@ -476,9 +467,6 @@ fn update_fields(args: &UpdateArgs) -> Result<Map<String, Value>> {
             ("description", description.map(Value::from)),
             ("priority", args.priority.clone().map(Value::from)),
             ("labels", args.labels.as_ref().map(|v| json!(v))),
-            ("work_status", args.work_status.clone().map(Value::from)),
-            ("reason", args.reason.clone().map(Value::from)),
-            ("result", args.result.clone().map(Value::from)),
         ],
     );
     Ok(fields)

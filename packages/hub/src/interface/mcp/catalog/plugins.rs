@@ -228,7 +228,7 @@ fn workflow_tools() -> Vec<Tool> {
         ("target", text("Finite named Hub command to execute.")),
         (
             "check",
-            text("Task check of open work that receives the evidence; a check of a done step or a complete task refuses before running."),
+            text("Task check of open work that receives the evidence; a check of a done step refuses before running."),
         ),
         (
             "workflow_operation",

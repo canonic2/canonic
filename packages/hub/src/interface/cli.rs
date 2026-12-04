@@ -407,7 +407,7 @@ pub enum WorkspaceCommand {
         #[arg(long)]
         no_wait: bool,
     },
-    /// List the project's workspaces with work status and runtime state.
+    /// List the project's workspaces with task progress and runtime state.
     List {
         #[command(flatten)]
         page: crate::features::pagination::Arguments,

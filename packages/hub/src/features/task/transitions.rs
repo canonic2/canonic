@@ -1,21 +1,16 @@
-//! Explicit work transitions and reopening rules, with no runtime effects.
+//! Explicit step transitions and reopening rules, with no runtime effects.
 
 use super::{
     graph,
-    model::{Document, Step, StepStatus, WorkStatus},
+    model::{Document, Step, StepStatus},
     records, validation,
 };
-use crate::workspaces::{Error, Result, model::now};
+use crate::workspaces::{Error, Result};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct Checks {
-    /// A change to the task's scope, steps, checks or status, as opposed to
-    /// notes, labels, priority or a complete task's result.
-    pub(super) material: bool,
-    task_reopened: bool,
-    task_completed: bool,
     reopened: BTreeSet<String>,
     started: BTreeSet<String>,
     completed: BTreeSet<String>,
@@ -26,31 +21,14 @@ pub(super) struct Checks {
     pub(super) require_reopen: BTreeSet<String>,
 }
 
-pub(super) fn task(
-    doc: &mut Document,
-    fields: &Map<String, Value>,
-    checks: &mut Checks,
-) -> Result<()> {
+pub(super) fn task(doc: &mut Document, fields: &Map<String, Value>) -> Result<()> {
     records::allowed(
         fields,
-        &[
-            "goal",
-            "clear_goal",
-            "description",
-            "work_status",
-            "priority",
-            "labels",
-            "result",
-            "reason",
-        ],
+        &["goal", "clear_goal", "description", "priority", "labels"],
     )?;
     if fields.contains_key("goal") && fields.get("clear_goal") == Some(&Value::Bool(true)) {
         return Err(Error::new("task_invalid", "goal and clear_goal conflict"));
     }
-    let goal = doc.goal.clone();
-    let description = doc.description.clone();
-    let previous_result = doc.result.clone();
-    let previous_reason = doc.reason.clone();
     if let Some(value) = fields.get("goal") {
         doc.goal = Some(records::decode(value.clone())?);
     }
@@ -66,44 +44,6 @@ pub(super) fn task(
     if let Some(value) = fields.get("labels") {
         doc.labels = records::decode(value.clone())?;
     }
-    if let Some(value) = fields.get("result") {
-        doc.result = records::decode(value.clone())?;
-    }
-    if let Some(value) = fields.get("reason") {
-        doc.reason = records::decode(value.clone())?;
-    }
-    if let Some(value) = fields.get("work_status") {
-        let next: WorkStatus = records::decode(value.clone())?;
-        if doc.work_status != next {
-            if doc.work_status.terminal() {
-                if next.terminal() {
-                    return Err(Error::new(
-                        "task_precondition",
-                        "reopen the task before changing its terminal outcome",
-                    ));
-                }
-                records::required(fields, "reason")?;
-                checks.task_reopened = true;
-                doc.completed_at = None;
-            }
-            if next == WorkStatus::Cancelled {
-                records::required(fields, "reason")?;
-            }
-            if next == WorkStatus::Complete {
-                checks.task_completed = true;
-                doc.completed_at = Some(now());
-            }
-            doc.work_status = next;
-            checks.material = true;
-        }
-    }
-    // Changing the goal or description leaves checks as they are; the caller
-    // returns an invalidated check to pending explicitly.
-    checks.material |= goal != doc.goal || description != doc.description;
-    // A complete task may amend its final result without changing the
-    // assessment. Cancelled work keeps its terminal outcome behind reopening.
-    checks.material |= (previous_result != doc.result && doc.work_status != WorkStatus::Complete)
-        || previous_reason != doc.reason;
     Ok(())
 }
 
@@ -148,17 +88,7 @@ pub(super) fn step_transition(
     Ok(())
 }
 
-pub(super) fn finish(before: &Document, doc: &mut Document, checks: &Checks) -> Result<()> {
-    if before.work_status.terminal() && checks.material && !checks.task_reopened {
-        let mut error = Error::new(
-            "work_terminal",
-            "reopen the task in this change list before editing its work",
-        );
-        error
-            .context
-            .insert("work_status".into(), serde_json::json!(before.work_status));
-        return Err(error);
-    }
+pub(super) fn finish(doc: &Document, checks: &Checks) -> Result<()> {
     // A step removed in this change list has no status left to protect.
     if let Some(id) = checks
         .require_reopen
@@ -241,11 +171,6 @@ pub(super) fn finish(before: &Document, doc: &mut Document, checks: &Checks) -> 
                 return Err(error);
             }
         }
-    }
-    if doc.work_status == WorkStatus::Complete
-        && (checks.task_completed || before.result != doc.result)
-    {
-        validation::task_complete(doc)?;
     }
     Ok(())
 }

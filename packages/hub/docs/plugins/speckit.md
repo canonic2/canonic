@@ -163,8 +163,8 @@ hub plugin check speckit verify --check CHECK_ID --workspace api --request-id 33
 
 The outcome and an evidence entry on that check (the command and its exit
 status, linked to the execution) are saved together; you need no task revision.
-The check must belong to open work: a check of a done step, or of a complete or
-cancelled task, refuses before the command runs. The related workflow is optional
+The check must belong to open work: a check of a done step refuses before the
+command runs. The related workflow is optional
 and must use the same feature binding. Retries return the same receipt and never
 add the evidence twice. A plugin check never marks the check met or completes the
 task; record that decision with `hub task check update`. Failed, aborted and

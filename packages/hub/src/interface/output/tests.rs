@@ -223,7 +223,7 @@ fn project_status_separates_directory_hosting_and_names_the_selected_workspace()
         "caller":{"cwd":"/acme-feature/src","evidence":"hinted","hosting":[],"directory_workspaces":[]},
         "workspace":{"id":"ws","address":"acme#feature","selected_by":"directory","state":"stopped",
             "checkout":"/acme-feature","processes":[{"id":"e1"}],
-            "task":{"goal":"Ship the API","summary":{"work_status":"active","done":1,"total":3},
+            "task":{"goal":"Ship the API","summary":{"done":1,"total":3},
                 "notes":[{"text":"Waiting on review"}]},
             "agents":{"items":[{"agent":"codex","title":"Review"}],"total":3,"omitted":2}},
         "agent_configuration":{"project":{"unfinished_publication":{"operation":"op1"}}}
@@ -237,7 +237,7 @@ fn project_status_separates_directory_hosting_and_names_the_selected_workspace()
         "acme#feature  runtime: stopped",
         "  via      current directory",
         "  goal     Ship the API",
-        "  work     active | 1 / 3 steps done",
+        "  work     1 / 3 steps done",
         "  note     Waiting on review",
         "  processes 1 executions",
         "  agents   codex (Review), 2 more",
@@ -680,15 +680,15 @@ fn ascii_profile_replaces_every_symbol() {
 }
 
 #[test]
-fn stopped_runtime_preserves_active_work_in_list_and_status() {
+fn stopped_runtime_preserves_step_progress_in_list_and_status() {
     let workspace = json!({"address":"acme#feature","state":"stopped",
         "checkout":{"path":"/work/a"},
-        "work":{"work_status":"active","done":1,"total":3,"pending_checks":0,"notes":0}});
+        "work":{"done":1,"total":3,"pending_checks":0,"notes":0}});
     let (status, code) = render(&status_command(), &workspace, Style::plain(false));
     assert_eq!(code, 0);
     assert!(status.starts_with("acme#feature  runtime: stopped\n"));
     assert!(
-        status.contains("  work     active · 1 / 3 steps done"),
+        status.contains("  work     1 / 3 steps done · 0 pending checks · 0 notes"),
         "{status}"
     );
     let (listed, _) = render(
@@ -702,9 +702,8 @@ fn stopped_runtime_preserves_active_work_in_list_and_status() {
         &json!({"workspaces":[workspace]}),
         Style::plain(false),
     );
-    assert!(
-        listed.contains("RUNTIME") && listed.contains("WORK STATUS") && listed.contains("PROGRESS")
-    );
+    assert!(listed.contains("RUNTIME") && listed.contains("PROGRESS"));
+    assert!(!listed.contains("STATUS"), "{listed}");
     assert_eq!(
         listed
             .lines()
@@ -712,19 +711,14 @@ fn stopped_runtime_preserves_active_work_in_list_and_status() {
             .unwrap()
             .split_whitespace()
             .collect::<Vec<_>>(),
-        ["acme#feature", "active", "1/3", "stopped", "/work/a"]
+        ["acme#feature", "1/3", "stopped", "/work/a"]
     );
 }
 
 #[test]
-fn workspace_list_shows_recorded_status_without_inventing_step_progress() {
-    let workspaces: Vec<_> = ["planned", "active", "complete", "cancelled"]
-        .into_iter()
-        .map(|status| {
-            json!({"address":format!("acme#{status}"),"state":"stopped",
-            "checkout":{"path":"/work/a"},"work":{"work_status":status,"done":0,"total":0}})
-        })
-        .collect();
+fn workspace_list_names_tasks_without_steps_instead_of_inventing_progress() {
+    let workspaces = [json!({"address":"acme#feature","state":"stopped",
+        "checkout":{"path":"/work/a"},"work":{"done":0,"total":0}})];
     let (listed, _) = render(
         &Command::Workspace {
             command: crate::interface::cli::WorkspaceCommand::List {
@@ -736,23 +730,15 @@ fn workspace_list_shows_recorded_status_without_inventing_step_progress() {
         &json!({"workspaces":workspaces}),
         Style::plain(false),
     );
-    for (row, status) in listed
-        .lines()
-        .skip(3)
-        .zip(["planned", "active", "complete", "cancelled"])
-    {
-        assert_eq!(
-            row.split_whitespace().collect::<Vec<_>>(),
-            [
-                format!("acme#{status}"),
-                status.into(),
-                "no".into(),
-                "steps".into(),
-                "stopped".into(),
-                "/work/a".into()
-            ]
-        );
-    }
+    assert_eq!(
+        listed
+            .lines()
+            .nth(3)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["acme#feature", "no", "steps", "stopped", "/work/a"]
+    );
     assert!(!listed.contains("0/0") && !listed.contains("100%"));
 }
 
@@ -785,11 +771,11 @@ fn list_is_a_table_with_a_summary_and_retired_workspaces() {
     );
     assert_eq!(
         lines[3].split_whitespace().collect::<Vec<_>>(),
-        ["acme#feature", "unknown", "unknown", "running", "/work/a"]
+        ["acme#feature", "unknown", "running", "/work/a"]
     );
     assert_eq!(
         lines[4].split_whitespace().collect::<Vec<_>>(),
-        ["acme#fix", "unknown", "unknown", "stopped", "/work/b"]
+        ["acme#fix", "unknown", "stopped", "/work/b"]
     );
     assert_eq!(lines[6], "Removed workspaces    1");
     assert_eq!(lines[8], "  WORKSPACE   ID     CHECKOUT");

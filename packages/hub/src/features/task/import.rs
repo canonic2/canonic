@@ -187,16 +187,6 @@ pub(crate) fn apply(doc: &Document, input: &Input, origin: &str) -> Result<(Docu
             key: (!existing).then_some(key),
         });
     }
-    if doc.work_status != source.work_status
-        || doc.result != source.result
-        || doc.reason != source.reason
-    {
-        changes.push(Change {
-            op: "update".into(),
-            fields: json!({"work_status":source.work_status,"result":source.result,"reason":source.reason}),
-            key: None,
-        });
-    }
     let mut request = input.clone();
     request.changes = changes;
     request.mode = format!("import_{}", input.mode);

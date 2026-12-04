@@ -50,7 +50,8 @@
     }
     const data = envelope.data, dashboard = data.dashboard;
     element("title").textContent = data.name || "Hub workspace";
-    element("notice").textContent = `Work: ${data.work?.work_status || "unknown"} · Runtime: ${data.state || "unknown"}${data.live === false ? " · Saved observation" : ""}`;
+    const progress = Number.isInteger(data.work?.total) ? `${data.work.done}/${data.work.total} steps done` : "unknown";
+    element("notice").textContent = `Work: ${progress} · Runtime: ${data.state || "unknown"}${data.live === false ? " · Saved observation" : ""}`;
     argumentsForStatus = dashboard?.arguments || null;
     const detailsAvailable = dashboard && !dashboard.error;
     const unavailable = "Task details unavailable; use task_show.";

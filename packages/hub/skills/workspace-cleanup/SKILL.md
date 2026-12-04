@@ -51,7 +51,7 @@ most 16 records with totals and a named list tool; follow that tool's pages for
 collections the assessment needs. `process_logs` continues by cursor in bytes
 and reports `running`; one page is not a complete log.
 
-Runtime state and work status are independent. A stopped runtime, old timestamp,
+Runtime state says nothing about the work. A stopped runtime, old timestamp,
 clean checkout, missing upstream or commits preserved elsewhere does not establish
 that work is complete or abandoned. A removed registration also retains resources
 that may still matter.
@@ -105,9 +105,8 @@ resolve that choice before requesting deletion confirmation; keep the affected
 resource while it is unresolved. A merged branch alone does not settle that
 choice. Add `forget` only when the user explicitly asked to delete the record.
 
-When closing the workspace hosting this agent, save the final result with
-`task_update` or a closing note with `task_note_add` first. A complete task
-accepts a result amendment without reopening. Call `workspace_remove` with the
+When closing the workspace hosting this agent, save the final result as a
+closing note with `task_note_add` first. Call `workspace_remove` with the
 selected `keep` choices; `forget` is refused from inside. When the response
 returns `closing: true`, Hub has accepted closure for after this session exits.
 Finish the response and end the session; Hub completes removal after exit
@@ -122,7 +121,7 @@ commands, before removal. Independent sessions remain blockers. A blocked closur
 keeps launch admission closed; inspect its reported blockers and relay what
 clears them, or cancel its operation, before starting new work. Shared managers retain their independent owners.
 
-Present concrete candidates with work status, integration evidence, blockers and
+Present concrete candidates with step progress, integration evidence, blockers and
 the resources proposed for deletion. Preserve active work even when an earlier
 PR was merged. If the requested scope depends on an unresolved decision, ask
 about that candidate while continuing independent assessment.

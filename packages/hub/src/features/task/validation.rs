@@ -52,8 +52,6 @@ pub(super) fn validate(doc: &Document) -> Result<()> {
         text(goal, 4096, true, "goal")?;
     }
     text(&doc.description, 32768, false, "description")?;
-    text(&doc.result, 8192, false, "result")?;
-    text(&doc.reason, 8192, false, "reason")?;
     bounds(doc)?;
     crate::features::plugins::validate_operations(doc)?;
     if doc.workflow_bindings.len() > 32 {
@@ -317,28 +315,6 @@ pub(super) fn checks_complete(doc: &Document, scope: &Scope) -> Result<()> {
             .context
             .insert("checks".into(), serde_json::json!(pending));
         return Err(error);
-    }
-    Ok(())
-}
-
-pub(super) fn task_complete(doc: &Document) -> Result<()> {
-    let open: Vec<_> = graph::ordered(doc)
-        .into_iter()
-        .filter(|id| !doc.steps[id].status.terminal())
-        .collect();
-    if !open.is_empty() {
-        let mut error = Error::new(
-            "task_precondition",
-            "every step must be done or cancelled before the task completes",
-        );
-        error
-            .context
-            .insert("steps".into(), serde_json::json!(open));
-        return Err(error);
-    }
-    checks_complete(doc, &Scope::Task)?;
-    if doc.steps.is_empty() && doc.scoped_checks(&Scope::Task).next().is_none() {
-        text(&doc.result, 8192, true, "task completion result")?;
     }
     Ok(())
 }

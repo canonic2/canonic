@@ -6,8 +6,6 @@ use serde_json::Value;
     Debug, Clone, Default, PartialEq, Eq, clap::Args, serde::Serialize, serde::Deserialize,
 )]
 pub struct Filters {
-    #[arg(long,value_parser=["planned","active","complete","cancelled"])]
-    pub(crate) work_status: Option<String>,
     #[arg(long,value_parser=["low","normal","high","urgent"])]
     pub(crate) priority: Option<String>,
     #[arg(long = "label")]
@@ -22,7 +20,6 @@ pub struct Filters {
 impl Filters {
     pub(crate) fn from_json(value: &Value) -> Self {
         Self {
-            work_status: value["work_status"].as_str().map(str::to_owned),
             priority: value["priority"].as_str().map(str::to_owned),
             labels: value["labels"]
                 .as_array()
@@ -37,13 +34,9 @@ impl Filters {
     }
     pub(crate) fn matches(&self, workspace: &Value) -> bool {
         let work = &workspace["work"];
-        self.work_status
+        self.priority
             .as_ref()
-            .is_none_or(|s| work["work_status"] == *s)
-            && self
-                .priority
-                .as_ref()
-                .is_none_or(|p| work["priority"] == *p)
+            .is_none_or(|p| work["priority"] == *p)
             && self
                 .runtime_state
                 .as_ref()
