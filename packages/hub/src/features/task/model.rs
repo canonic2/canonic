@@ -11,7 +11,6 @@ macro_rules! states {
         pub(crate) enum $name { #[default] $default, $($other),+ }
     };
 }
-states!(WorkStatus, Planned, Active, Complete, Cancelled);
 states!(StepStatus, Todo, InProgress, Done, Cancelled);
 states!(CheckState, Pending, Met, Waived);
 states!(Priority, Normal, Low, High, Urgent);
@@ -19,11 +18,6 @@ states!(Direction, FromAgent, ToAgent);
 states!(MessageKind, Progress, Question, Blocked, Done, Message);
 states!(Identity, Unknown, Verified);
 
-impl WorkStatus {
-    pub(crate) fn terminal(self) -> bool {
-        matches!(self, Self::Complete | Self::Cancelled)
-    }
-}
 impl StepStatus {
     pub(crate) fn terminal(self) -> bool {
         matches!(self, Self::Done | Self::Cancelled)
@@ -133,12 +127,8 @@ pub(crate) struct Document {
     pub(crate) revision: u64,
     pub(crate) goal: Option<String>,
     pub(crate) description: String,
-    pub(crate) work_status: WorkStatus,
     pub(crate) priority: Priority,
     pub(crate) labels: Vec<String>,
-    pub(crate) result: String,
-    pub(crate) reason: String,
-    pub(crate) completed_at: Option<u64>,
     pub(crate) steps: BTreeMap<String, Step>,
     pub(crate) order: Vec<String>,
     /// Checks in insertion order.
@@ -179,12 +169,8 @@ impl Default for Document {
             revision: 0,
             goal: None,
             description: String::new(),
-            work_status: WorkStatus::Planned,
             priority: Priority::Normal,
             labels: Vec::new(),
-            result: String::new(),
-            reason: String::new(),
-            completed_at: None,
             steps: BTreeMap::new(),
             order: Vec::new(),
             checks: Vec::new(),

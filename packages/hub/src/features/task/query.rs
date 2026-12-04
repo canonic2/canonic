@@ -18,7 +18,6 @@ pub(crate) fn summary(doc: &Document) -> Value {
         .filter(|s| graph::children(doc, Some(&s.id)).is_empty())
         .collect();
     json!({
-        "work_status": doc.work_status,
         "priority": doc.priority,
         "revision": doc.revision,
         "done": leaves.iter().filter(|s| s.status == StepStatus::Done).count(),
@@ -97,7 +96,7 @@ pub(crate) fn read(doc: &Document, name: &str, input: &Input) -> Result<Value> {
         "task_show" => match input.section.as_str() {
             "summary" => compact_summary(doc),
             "" => {
-                json!({"workspace_id":doc.workspace_id,"revision":doc.revision,"goal":doc.goal,"description":doc.description,"work_status":doc.work_status,"priority":doc.priority,"labels":doc.labels,"result":doc.result,"reason":doc.reason,"completed_at":doc.completed_at,"summary":summary(doc)})
+                json!({"workspace_id":doc.workspace_id,"revision":doc.revision,"goal":doc.goal,"description":doc.description,"priority":doc.priority,"labels":doc.labels,"summary":summary(doc)})
             }
             "steps" => return read(doc, "task_step_list", input),
             "checks" => {
@@ -257,13 +256,10 @@ fn page<T>(
     Ok(result)
 }
 
-/// Unobstructed nonterminal leaf steps of an open task, in paging order: in
-/// progress (key rank `0`), then to do (`1`), each by step ID. The key is the
-/// rank followed by the step ID.
+/// Unobstructed nonterminal leaf steps, in paging order: in progress (key
+/// rank `0`), then to do (`1`), each by step ID. The key is the rank followed
+/// by the step ID.
 pub(crate) fn actionable(doc: &Document) -> Vec<(String, &super::model::Step)> {
-    if doc.work_status.terminal() {
-        return Vec::new();
-    }
     let mut steps: Vec<_> = doc
         .steps
         .iter()
@@ -314,44 +310,40 @@ fn next(doc: &Document, limit: usize) -> Value {
     let mut omitted_obstructed = 0;
     let mut omitted_parents = 0;
     let mut steps_total = 0;
-    if !doc.work_status.terminal() {
-        for status in [StepStatus::InProgress, StepStatus::Todo] {
-            for id in &ordered {
-                let candidate = &doc.steps[id];
-                if candidate.status != status {
-                    continue;
+    for status in [StepStatus::InProgress, StepStatus::Todo] {
+        for id in &ordered {
+            let candidate = &doc.steps[id];
+            if candidate.status != status {
+                continue;
+            }
+            let causes = graph::causes(doc, id);
+            let children = graph::children(doc, Some(id));
+            if !causes.is_empty() {
+                if obstructed.len() < limit {
+                    obstructed.push(json!({"id":id,"title":candidate.title,"status":status,"causes":causes.iter().take(16).collect::<Vec<_>>(),"omitted_causes":causes.len().saturating_sub(16)}));
+                } else {
+                    omitted_obstructed += 1;
                 }
-                let causes = graph::causes(doc, id);
-                let children = graph::children(doc, Some(id));
-                if !causes.is_empty() {
-                    if obstructed.len() < limit {
-                        obstructed.push(json!({"id":id,"title":candidate.title,"status":status,"causes":causes.iter().take(16).collect::<Vec<_>>(),"omitted_causes":causes.len().saturating_sub(16)}));
-                    } else {
-                        omitted_obstructed += 1;
-                    }
-                } else if children.is_empty() {
-                    steps_total += 1;
-                    if actionable.len() < limit {
-                        actionable.push(json!({"id":id,"title":candidate.title,"status":status}));
-                    }
-                } else if children
-                    .iter()
-                    .all(|child| doc.steps[child].status.terminal())
-                {
-                    if parents.len() < limit {
-                        parents.push(json!({"id":id,"title":candidate.title,"status":status,"pending_checks":doc.scoped_checks(&Scope::Step { step_id: id.clone() }).filter(|c| c.state == CheckState::Pending).count()}));
-                    } else {
-                        omitted_parents += 1;
-                    }
+            } else if children.is_empty() {
+                steps_total += 1;
+                if actionable.len() < limit {
+                    actionable.push(json!({"id":id,"title":candidate.title,"status":status}));
+                }
+            } else if children
+                .iter()
+                .all(|child| doc.steps[child].status.terminal())
+            {
+                if parents.len() < limit {
+                    parents.push(json!({"id":id,"title":candidate.title,"status":status,"pending_checks":doc.scoped_checks(&Scope::Step { step_id: id.clone() }).filter(|c| c.state == CheckState::Pending).count()}));
+                } else {
+                    omitted_parents += 1;
                 }
             }
         }
     }
     let parent_steps_total = parents.len() + omitted_parents;
     let obstructed_total = obstructed.len() + omitted_obstructed;
-    let state = if doc.work_status.terminal() {
-        "task_terminal"
-    } else if doc.steps.is_empty() {
+    let state = if doc.steps.is_empty() {
         "no_steps"
     } else if !actionable.is_empty() || !parents.is_empty() {
         "actionable"
@@ -381,7 +373,6 @@ fn compact_summary(doc: &Document) -> Value {
         "revision": doc.revision,
         "goal": doc.goal,
         "description": doc.description,
-        "work_status": doc.work_status,
         "priority": doc.priority,
         "labels": doc.labels,
         "summary": summary(doc),
@@ -556,10 +547,9 @@ fn checks_markdown(text: &mut String, indent: &str, checks: impl Iterator<Item =
 )]
 fn markdown(doc: &Document) -> String {
     let mut text = format!(
-        "# Workspace {}\n\nRevision: {}\nWork status: {}\nPriority: {}\nLabels: {}\n\n",
+        "# Workspace {}\n\nRevision: {}\nPriority: {}\nLabels: {}\n\n",
         doc.workspace_id,
         doc.revision,
-        status(&doc.work_status),
         status(&doc.priority),
         doc.labels.join(", "),
     );
@@ -568,9 +558,6 @@ fn markdown(doc: &Document) -> String {
     }
     if !doc.description.is_empty() {
         text.push_str(&format!("## Description\n\n{}\n\n", doc.description));
-    }
-    if !doc.result.is_empty() {
-        text.push_str(&format!("Result: {}\n\n", doc.result));
     }
     if doc.scoped_checks(&Scope::Task).next().is_some() {
         text.push_str("## Checks\n\n");

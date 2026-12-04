@@ -159,7 +159,7 @@ It reports:
   Hub's ownership records, `hinted` when only inherited Hub identity variables
   are available, or `unknown`;
 - the workspace containing the current directory, otherwise the one hosting
-  this process, with its task summary (goal, work status, progress and the
+  this process, with its task summary (goal, step progress and the
   latest notes), its processes and the agents working in it. `selected_by`
   says which of the two selected it. Outside every workspace, `workspace` is
   `null` and Hub picks none;
@@ -222,15 +222,14 @@ hub workspace show -w acme#feature
 `workspace show` reports one workspace: its checkout and provider, operations,
 executions and their owners, cleanup blockers, the agents working in it and the
 task summary. It reports checkout/data observations separately from recorded
-state. Terminal lists show `WORK STATUS`, `PROGRESS`, and `RUNTIME` separately;
+state. Terminal lists show `PROGRESS` and `RUNTIME` separately;
 `workspace show` labels its runtime state separately from `work`. Progress counts done leaf
 steps against all leaf steps; a task without steps shows `no steps`. Unavailable work
-metadata shows `unknown`. See [completing the task](task.md#complete-cancel-and-reopen-the-task)
-for recording a status. JSON retains `state` for runtime/lifecycle state
-and `work.work_status` for recorded work progress. A `stopped` runtime means no
-active Hub runtime; it does not mean completed or abandoned work. Work can remain
-`active` while its runtime is stopped. A default `planned` status or a task
-without steps does not establish whether the work is finished.
+metadata shows `unknown`. See [task progress](task.md#progress). JSON retains
+`state` for runtime/lifecycle state and `work` for step progress, pending checks
+and notes. A `stopped` runtime means no active Hub runtime; it does not mean
+completed or abandoned work, and a task without steps does not establish whether
+the work is finished.
 An unreceipted Git checkout still preparing reports `unreceipted`.
 Saved failures remain available in offline `workspace show`, list and operation
 results, where checkout and data observations remain `unobserved`.
@@ -535,8 +534,8 @@ that same default selection while the inventory still matches.
 If that preview refuses, it also previews deleting the data alone under `independent_data`. Each
 preview has its own `ok` and `plan` or `error`. It deletes nothing and does not
 establish that the workspace or its PR is complete. When deciding which workspaces
-are ready for cleanup, check the task's current goal, work status, unfinished
-steps and latest notes. Use the configured remote to identify the repository.
+are ready for cleanup, check the task's current goal, unfinished steps, pending
+checks and latest notes. Use the configured remote to identify the repository.
 Preserve active work. Age, stopped runtime, a clean checkout, a deleted upstream
 and commits reachable elsewhere do not establish completion or abandonment.
 

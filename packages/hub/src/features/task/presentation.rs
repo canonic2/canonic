@@ -66,14 +66,10 @@ pub(crate) fn render(data: &Value) -> String {
             out.push_str(&format!("\n{description}\n"));
         }
         let summary = data.get("summary").unwrap_or(data);
-        if summary["work_status"].is_string() {
+        if summary["total"].is_u64() {
             out.push_str(&format!(
-                "\nWork: {} · {} / {} steps done · {} pending checks · {} notes\n",
-                text(&summary["work_status"]),
-                summary["done"],
-                summary["total"],
-                summary["pending_checks"],
-                summary["notes"]
+                "\nWork: {} / {} steps done · {} pending checks · {} notes\n",
+                summary["done"], summary["total"], summary["pending_checks"], summary["notes"]
             ));
         }
         if let (Some(state), Some(observation)) = (

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::features::task::model::{
-    Change, Check, CheckState, Evidence, Priority, Scope, Step, StepStatus, WorkStatus,
+    Change, Check, CheckState, Evidence, Priority, Scope, Step, StepStatus,
 };
 
 /// A task with an agent whose message is still in flight.
@@ -247,61 +247,17 @@ fn another_workspace_imports_checks_evidence_and_note_relations_with_new_identit
 }
 
 #[test]
-fn matching_status_import_copies_and_clears_task_result_and_reason() {
+fn imports_refuse_exports_that_carry_a_task_work_status() {
     let target = Document {
         workspace_id: "a".repeat(32),
-        work_status: WorkStatus::Active,
-        result: "Destination result".into(),
-        reason: "Destination reason".into(),
         ..Default::default()
     };
-    for workspace in [&target.workspace_id, &"c".repeat(32)] {
-        for (result, reason) in [
-            ("Source result", "Source reason"),
-            ("Source result", ""),
-            ("", "Source reason"),
-            ("", ""),
-        ] {
-            let source = Document {
-                workspace_id: workspace.clone(),
-                work_status: WorkStatus::Active,
-                result: result.into(),
-                reason: reason.into(),
-                ..Default::default()
-            };
-            for mode in ["merge", "replace"] {
-                let (next, _) =
-                    apply(&target, &input(&target, mode, exchange(&source)), "test").unwrap();
-                assert_eq!(next.work_status, WorkStatus::Active);
-                assert_eq!(next.result, result, "{mode}");
-                assert_eq!(next.reason, reason, "{mode}");
-            }
-        }
-    }
-}
-
-#[test]
-fn matching_terminal_status_import_keeps_ordinary_reopen_requirements() {
-    for status in [WorkStatus::Complete, WorkStatus::Cancelled] {
-        let target = Document {
-            workspace_id: "a".repeat(32),
-            work_status: status,
-            result: "Destination result".into(),
-            reason: "Destination reason".into(),
-            completed_at: Some(1),
-            ..Default::default()
-        };
-        let source = Document {
-            workspace_id: "c".repeat(32),
-            result: "Source result".into(),
-            reason: "Source reason".into(),
-            ..target.clone()
-        };
+    for field in ["work_status", "result", "reason", "completed_at"] {
+        let mut source = exchange(&target);
+        source[field] = json!("complete");
         for mode in ["merge", "replace"] {
-            let error =
-                apply(&target, &input(&target, mode, exchange(&source)), "test").unwrap_err();
-            assert_eq!(error.code, "work_terminal");
-            assert!(error.message.contains("reopen"));
+            let error = apply(&target, &input(&target, mode, source.clone()), "test").unwrap_err();
+            assert_eq!(error.code, "task_invalid", "{field} {mode}");
         }
     }
 }

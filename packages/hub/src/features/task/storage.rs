@@ -51,7 +51,14 @@ impl Reference {
 pub(crate) fn summary(state: &Registry, workspace_id: &str) -> Value {
     state.planning.get(workspace_id).map_or_else(
         || super::summary(&Document::default()),
-        |reference| reference.summary.clone(),
+        |reference| {
+            let mut summary = reference.summary.clone();
+            // Summaries saved with earlier tasks carry a work status.
+            if let Some(fields) = summary.as_object_mut() {
+                fields.remove("work_status");
+            }
+            summary
+        },
     )
 }
 
@@ -110,11 +117,44 @@ pub(crate) fn load_reference(
             "committed task exceeds its byte bound",
         ));
     }
-    let mut doc: Document = storage::decode(&bytes)?;
-    if doc.workspace_id != workspace.id
-        || doc.revision != reference.revision
-        || digest(&doc)? != reference.digest
-    {
+    // Hub publishes each body as its canonical encoding, so the digest of the
+    // stored bytes is the digest of the document it holds.
+    if crate::interface::hash::digest(&bytes) != reference.digest {
+        return Err(Error::new(
+            "corrupt_state",
+            "committed task identity or digest differs; preserve files for inspection",
+        ));
+    }
+    let mut body: Value = storage::decode(&bytes)?;
+    if let Some(fields) = body.as_object_mut() {
+        // Earlier bodies carried a task work status; drop it on read.
+        for key in ["work_status", "result", "reason", "completed_at"] {
+            fields.remove(key);
+        }
+        // Their retry outcomes hold the summary those builds returned. A retry
+        // replays its outcome verbatim, so without this it would return the
+        // work status again.
+        for retry in fields
+            .get_mut("retries")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(summary) = retry
+                .pointer_mut("/outcome/summary")
+                .and_then(Value::as_object_mut)
+            {
+                summary.remove("work_status");
+            }
+        }
+    }
+    let mut doc: Document = serde_json::from_value(body).map_err(|_| {
+        Error::new(
+            "corrupt_state",
+            "invalid or unsupported private record; preserve files for inspection",
+        )
+    })?;
+    if doc.workspace_id != workspace.id || doc.revision != reference.revision {
         return Err(Error::new(
             "corrupt_state",
             "committed task identity or digest differs; preserve files for inspection",

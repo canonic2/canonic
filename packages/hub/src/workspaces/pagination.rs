@@ -746,30 +746,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let fresh = vec![json!(operation.workspace_id)];
-        for filters in [
-            Filters {
-                work_status: Some("planned".into()),
-                ..Default::default()
-            },
-            Filters {
-                priority: Some("normal".into()),
-                ..Default::default()
-            },
-        ] {
-            assert_eq!(listed(filters), fresh);
-        }
-        for filters in [
-            Filters {
-                work_status: Some("active".into()),
-                ..Default::default()
-            },
-            Filters {
-                priority: Some("urgent".into()),
-                ..Default::default()
-            },
-        ] {
-            assert_eq!(listed(filters), [] as [serde_json::Value; 0]);
-        }
+        let priority = |priority: &str| Filters {
+            priority: Some(priority.into()),
+            ..Default::default()
+        };
+        assert_eq!(listed(priority("normal")), fresh);
+        assert_eq!(listed(priority("urgent")), [] as [serde_json::Value; 0]);
     }
 
     #[test]

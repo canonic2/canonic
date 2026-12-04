@@ -611,18 +611,11 @@ fn app_create_preview() -> Tool {
 fn list_tool() -> Tool {
     tool(
         "workspace_list",
-        "List work status and runtime state separately, optionally including removed records and retained resources.",
+        "List workspaces with task progress and runtime state, optionally including removed records and retained resources.",
         &[
             (
                 "removed",
                 flag("Include removed workspace records and retained resources."),
-            ),
-            (
-                "work_status",
-                choice(
-                    &["planned", "active", "complete", "cancelled"],
-                    "Filter work progress independently of runtime state.",
-                ),
             ),
             (
                 "priority",
@@ -636,10 +629,7 @@ fn list_tool() -> Tool {
                 "obstructed",
                 flag("Select workspaces with steps waiting for prerequisites that are not done."),
             ),
-            (
-                "runtime_state",
-                text("Filter the runtime state independently of work status."),
-            ),
+            ("runtime_state", text("Filter the workspace runtime state.")),
         ],
         &[],
     )

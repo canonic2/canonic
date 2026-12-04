@@ -221,9 +221,9 @@ fn apply_inner(
             return Err(error);
         }
     }
-    // Reopening and completion rules name the change to make before field
+    // Step reopening and completion rules name the change to make before field
     // validation reports what that change would leave invalid.
-    transitions::finish(doc, &mut next, &checks)?;
+    transitions::finish(&next, &checks)?;
     validation::validate(&next)?;
     let changed = next != *doc;
     if changed {
@@ -331,7 +331,7 @@ pub(super) fn previous_records(doc: &Document, ids: &[String]) -> BTreeMap<Strin
         if id == &doc.workspace_id {
             records.insert(
                 id.clone(),
-                json!({"goal":doc.goal,"description":doc.description,"work_status":doc.work_status,"result":doc.result,"reason":doc.reason,"priority":doc.priority,"labels":doc.labels}),
+                json!({"goal":doc.goal,"description":doc.description,"priority":doc.priority,"labels":doc.labels}),
             );
         }
         macro_rules! capture {
@@ -411,7 +411,7 @@ fn apply_change(
             }
         }
         "plugin_check_evidence" => check_evidence(doc, object, checks)?,
-        "update" => transitions::task(doc, object, checks)?,
+        "update" => transitions::task(doc, object)?,
         "step_add" | "step_update" | "step_remove" => {
             records::step(doc, &change.op, object, generated.as_deref(), checks)?;
         }

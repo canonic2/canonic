@@ -563,12 +563,6 @@ fn workspace_table(workspaces: &[Value], style: Style) -> String {
         .unwrap_or(0)
         .max("RUNTIME".len())
         + 3;
-    let work_status = |workspace: &Value| {
-        workspace["work"]["work_status"]
-            .as_str()
-            .unwrap_or("unknown")
-            .to_owned()
-    };
     let progress = |workspace: &Value| match (
         workspace["work"]["done"].as_u64(),
         workspace["work"]["total"].as_u64(),
@@ -577,7 +571,6 @@ fn workspace_table(workspaces: &[Value], style: Style) -> String {
         (Some(done), Some(total)) => format!("{done}/{total}"),
         _ => "unknown".to_owned(),
     };
-    let work_width = "WORK STATUS".len() + 3;
     let progress_width = workspaces
         .iter()
         .map(|w| progress(w).len())
@@ -592,8 +585,8 @@ fn workspace_table(workspaces: &[Value], style: Style) -> String {
         style.paint(
             Role::Dim,
             &format!(
-                "{:<width$}{:<work_width$}{:<progress_width$}{:<states$}CHECKOUT",
-                "WORKSPACE", "WORK STATUS", "PROGRESS", "RUNTIME"
+                "{:<width$}{:<progress_width$}{:<states$}CHECKOUT",
+                "WORKSPACE", "PROGRESS", "RUNTIME"
             )
         )
     );
@@ -603,10 +596,9 @@ fn workspace_table(workspaces: &[Value], style: Style) -> String {
         let padding = width.saturating_sub(name.chars().count());
         let _ = writeln!(
             out,
-            "  {}{}{:<work_width$}{:<progress_width$}{}{}{}",
+            "  {}{}{:<progress_width$}{}{}{}",
             style.paint(Role::Accent, &name),
             " ".repeat(padding),
-            work_status(workspace),
             progress(workspace),
             style.state(state),
             " ".repeat(states.saturating_sub(state.chars().count())),
@@ -707,12 +699,8 @@ fn workspace_show(data: &Value, style: Style) -> String {
             &mut out,
             "work",
             &format!(
-                "{} · {} / {} steps done · {} pending checks · {} notes",
-                text(&work["work_status"]),
-                work["done"],
-                work["total"],
-                work["pending_checks"],
-                work["notes"]
+                "{} / {} steps done · {} pending checks · {} notes",
+                work["done"], work["total"], work["pending_checks"], work["notes"]
             ),
         );
     }
@@ -881,13 +869,7 @@ fn project_status(data: &Value, style: Style) -> String {
             detail(
                 &mut out,
                 "work",
-                &format!(
-                    "{} {} {} / {} steps done",
-                    text(&summary["work_status"]),
-                    style.dot(),
-                    summary["done"],
-                    summary["total"]
-                ),
+                &format!("{} / {} steps done", summary["done"], summary["total"]),
             );
             for note in task["notes"].as_array().into_iter().flatten().take(3) {
                 detail(&mut out, "note", text(&note["text"]));

@@ -9,7 +9,7 @@ service, or command.
 - [Change an existing task](#edit-at-the-revision-you-read) or
   [record checks and evidence](#checks-and-evidence).
 - [Record a preview check](#record-a-preview-check) to see a complete example.
-- [Complete or reopen a task](#complete-cancel-and-reopen-the-task).
+- [Track progress](#progress).
 
 Task commands select a workspace with `-w, --workspace WORKSPACE` (an ID, an
 unambiguous name or `project#name`). Without it they use the workspace whose
@@ -41,15 +41,15 @@ edit with the new task, and retry at that revision. The examples below use
 illustrative revisions.
 
 ```sh
-hub task update -w 'acme#api' --if-revision 1 --work-status active
+hub task update -w 'acme#api' --if-revision 1 --priority high
 hub task step add -w 'acme#api' --if-revision 2 --title 'Inspect the API response'
 hub task step list -w 'acme#api'
 ```
 
 `hub task update` sets `--goal` (or `--goal-file`, or `--clear-goal`),
 `--description` (or `--description-file`; an empty string clears it),
-`--priority`, `--labels` (an exact replacement), `--work-status`, `--reason` and
-`--result`. Omitted fields stay unchanged.
+`--priority` and `--labels` (an exact replacement). Omitted fields stay
+unchanged.
 
 ## Steps
 
@@ -138,40 +138,27 @@ hub task note add -w 'acme#api' --if-revision 5 --text 'Health endpoint responds
 
 A note is plain text up to 16 KiB, with optional related step and check IDs.
 Notes are listed newest first, and `task show --section summary` includes the
-latest three, so an agent resuming the work sees where it stands. Notes can be
-added, edited and removed on complete or cancelled tasks.
+latest three, so an agent resuming the work sees where it stands. Record a
+task's outcome, such as the final commit before
+[closing the workspace](workspaces.md#close-a-workspace-from-inside-it), as a
+note.
 
 Agents in the workspace add their reports with `hub agent report`, and prompts
 sent to an agent's terminal are recorded beside them. List both with
 `hub task show --section messages`; see [Hear from an agent](agents.md#hear-from-an-agent).
 You can't edit or import them.
 
-## Complete, cancel and reopen the task
+## Progress
 
 ```sh
 hub task show --section summary -w 'acme#api'
-hub task update -w 'acme#api' --if-revision 6 --work-status complete --result 'API implementation verified'
-hub workspace list --work-status complete
+hub workspace list
 ```
 
-Work status is `planned`, `active`, `complete` or `cancelled`, separate from
-runtime state: stopped services do not complete a task, and completing a task
-stops nothing. Completing needs every step done or cancelled and every task-level
-check met or waived; with no steps and no checks it needs a `--result`.
-Cancelling needs a `--reason`. A complete or cancelled task is reopened with
-`--work-status active` (or `planned`) and a `--reason`.
-
-You can amend `--result` on a complete task without reopening it, for example to
-record the final commit before
-[closing the workspace](workspaces.md#close-a-workspace-from-inside-it). Hub keeps
-its status and completion time and saves the previous result in history. Other
-changes to a complete or cancelled task, except notes, labels and priority,
-require reopening it in the same change.
-
-`hub workspace list` shows separate `WORK STATUS`, `PROGRESS` and `RUNTIME`
-columns. Progress counts done leaf steps against all leaf steps, for example
-`2/5`; a task without steps shows `no steps`. Progress does not establish
-completion.
+`hub workspace list` shows separate `PROGRESS` and `RUNTIME` columns. Progress
+counts done leaf steps against all leaf steps, for example `2/5`; a task without
+steps shows `no steps`. Runtime state is independent: stopped services say
+nothing about the work.
 
 ## Change lists and retries
 
@@ -209,10 +196,10 @@ use `task_update_preview`, `task_import_preview` and the other `*_preview` tools
 
 `hub task step next` shows steps ready to start, parent steps whose own completion
 is outstanding and obstructed work. It distinguishes a task with no steps, steps
-that are all finished (task-level checks may still be pending), obstructed work
-and a finished task. `hub task step next --all` covers every workspace in the
-project, ordered by priority. `hub workspace list` accepts `--work-status`,
-`--priority`, `--label`, `--obstructed` and `--runtime-state` filters.
+that are all finished (task-level checks may still be pending) and obstructed
+work. `hub task step next --all` covers every workspace in the project, ordered
+by priority. `hub workspace list` accepts `--priority`, `--label`, `--obstructed`
+and `--runtime-state` filters.
 
 `hub task show --section` accepts `summary`, `steps`, `checks` or `notes`.
 Without a section, it shows the task's own fields. The summary reports the
@@ -242,9 +229,8 @@ remapped with their links. Both modes apply the export's step order. Merge keeps
 the destination's goal, description, priority and labels when the export omits
 them; `goal: null` clears the goal and empty values clear the others.
 Replacement uses defaults for omitted fields and removes what the export does
-not contain. The task's result and reason are copied even when the work status
-matches. Ordinary rules still apply: an import cannot mark a check met without a
-result or evidence, or change finished work without reopening it.
+not contain. Ordinary rules still apply: an import cannot mark a check met
+without a result or evidence, or change a done step without reopening it.
 
 Exports leave out the workspace's [agents](agents.md), and imports never
 change them.

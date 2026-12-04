@@ -393,12 +393,6 @@ fn outward_requests_check_state_sequence_and_task_status() {
         admit(&stopped, &message(None)).unwrap_err().code,
         "agent_stopped"
     );
-    let mut complete = doc.clone();
-    complete.work_status = crate::features::task::model::WorkStatus::Complete;
-    assert_eq!(
-        admit(&complete, &message(None)).unwrap_err().code,
-        "work_terminal"
-    );
     let mut moved = doc;
     moved
         .agents

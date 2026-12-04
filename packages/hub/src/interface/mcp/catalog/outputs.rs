@@ -29,7 +29,6 @@ fn object(properties: Value, required: &[&str]) -> Value {
 
 fn summary() -> Value {
     let mut properties = json!({
-        "work_status":{"enum":["planned","active","complete","cancelled"]},
         "priority":{"enum":["low","normal","high","urgent"]},
         "labels":{"type":"array","items":{"type":"string"}}
     });
@@ -47,14 +46,7 @@ fn summary() -> Value {
     }
     object(
         properties,
-        &[
-            "work_status",
-            "priority",
-            "revision",
-            "done",
-            "total",
-            "labels",
-        ],
+        &["priority", "revision", "done", "total", "labels"],
     )
 }
 
@@ -73,11 +65,10 @@ fn task() -> Value {
         &["workspace_id", "revision"],
     );
     value["oneOf"] = json!([
-        {"required":["goal","description","work_status","priority","summary"],"not":{"required":["omissions"]}},
+        {"required":["goal","description","priority","summary"],"not":{"required":["omissions"]}},
         {"required":["goal","summary","omissions"]},
         {"required":["collection","objects","total","next_cursor"]}
     ]);
-    value["properties"]["work_status"] = summary()["properties"]["work_status"].clone();
     value["properties"]["priority"] = summary()["properties"]["priority"].clone();
     value
 }

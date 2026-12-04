@@ -369,7 +369,7 @@ type Intent = (
 );
 
 /// A plugin check records evidence only on a check of open work: never on a
-/// done step or a complete task, which would need reopening first.
+/// done step, which would need reopening first.
 fn open_check(doc: &Document, id: &str) -> Result<()> {
     use crate::features::task::model::{Scope, StepStatus};
     let check = doc.check(id).ok_or_else(|| {
@@ -378,12 +378,6 @@ fn open_check(doc: &Document, id: &str) -> Result<()> {
             format!("task check {id} does not exist; read the task's checks"),
         )
     })?;
-    if doc.work_status.terminal() {
-        return Err(Error::new(
-            "work_terminal",
-            "the task is complete or cancelled; reopen it before recording new evidence",
-        ));
-    }
     if let Scope::Step { step_id } = &check.scope
         && doc
             .steps
@@ -653,7 +647,7 @@ fn finish(
             if !changes.is_empty()
                 && matches!(
                     error.code.as_str(),
-                    "task_precondition" | "work_terminal" | "task_not_found" | "task_referenced"
+                    "task_precondition" | "task_not_found" | "task_referenced"
                 ) =>
         {
             operation.evidence.clear();

@@ -135,12 +135,6 @@ pub(crate) fn admit(
     manager: &str,
     context: &str,
 ) -> Result<(Document, Operation)> {
-    if name != "agent_stop" && doc.work_status.terminal() {
-        return Err(Error::new(
-            "work_terminal",
-            "the workspace's task is complete or cancelled; reopen it before starting or messaging agents",
-        ));
-    }
     let mut next = doc.clone();
     let agent = if name == "agent_start" {
         if doc.agents.len() >= state::AGENTS {

@@ -252,7 +252,7 @@ When the user asks you to find workspaces ready for cleanup, read the bundled
 `skill://hub/workspace-cleanup/SKILL.md` workflow through MCP `resources/read`.
 Use Hub for resources it manages, including Gate checkouts. Standalone branches
 use repository tools. `state` describes runtime and lifecycle state, and
-`work.work_status` describes recorded work progress. Runtime `stopped` never
+`work` counts step progress, pending checks and notes. Runtime `stopped` never
 establishes completion or abandonment.
 
 Use MCP consistently when connected. Use the CLI for a capability the tools

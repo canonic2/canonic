@@ -718,10 +718,7 @@ pub(super) fn workspace_view(
     if let Some(close) = state.closures.get(&workspace.id) {
         value["closure"] = close.offline_view(state);
     }
-    value["work"] = state.planning.get(&workspace.id).map_or_else(
-        || crate::features::task::summary(&crate::features::task::model::Document::default()),
-        |reference| reference.summary.clone(),
-    );
+    value["work"] = crate::features::task::storage::summary(state, &workspace.id);
     value["observation"] = json!("offline");
     value["live"] = json!(false);
     value["saved_state"] = json!(workspace.state);

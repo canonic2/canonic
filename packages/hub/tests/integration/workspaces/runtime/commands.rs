@@ -745,7 +745,7 @@ fn remove_with_allow_self_stop_ends_the_session_then_closes_the_workspace() {
 }
 
 #[test]
-fn workspace_self_closure_through_mcp_preserves_the_final_result_and_outlives_the_connection() {
+fn workspace_self_closure_through_mcp_preserves_the_final_note_and_outlives_the_connection() {
     for mode in ["deferred", "immediate", "tree"] {
         let mut runtime = Runtime::new(json!({"version":2,"services":{"worker":{
             "kind":"process","command":["/bin/sleep","300"],
@@ -793,14 +793,20 @@ fn workspace_self_closure_through_mcp_preserves_the_final_result_and_outlives_th
         );
         assert!(status["data"]["removal"].is_object(), "{status}");
         assert_eq!(status["data"]["closure"]["state"], "succeeded", "{status}");
-        let content = call(
+        let notes = call(
             &runtime.manager.root,
-            &["task", "show", "--workspace", &workspace],
+            &[
+                "task",
+                "show",
+                "--workspace",
+                &workspace,
+                "--section",
+                "notes",
+            ],
         );
-        assert_eq!(content["data"]["work_status"], "complete", "{content}");
         assert_eq!(
-            content["data"]["result"], "Verified; checkout retained",
-            "{content}"
+            notes["data"]["objects"][0]["text"], "Verified; checkout retained",
+            "{notes}"
         );
         let checkout = &runtime.manager.checkout;
         assert!(checkout.is_dir());

@@ -16,7 +16,7 @@ function frame() {
   const receive = (message, origin='https://host.example.com', sender=parent) => listeners.message({source:sender, origin, data:{jsonrpc:'2.0', ...message}});
   return {sent,get,receive,timers,listeners};
 }
-const data = {version:2,ok:true,data:{id:'ws',name:'Feature',state:'stopped',live:false,work:{work_status:'active'},instances:[{kind:'service',target:'web',phase:'ready'}],executions:[{id:'exec',phase:'succeeded'}],dashboard:{arguments:{workspace:'ws',project:'/fixture'},goal:'Ship <script>alert(1)</script>',description:'Details',steps:[{id:'s',status:'in_progress',title:'Review'}],checks:[{id:'c',state:'pending',text:'Tests pass'}],operation:{ok:true,data:{operation:{id:'op',phase:'succeeded'}}}}}};
+const data = {version:2,ok:true,data:{id:'ws',name:'Feature',state:'stopped',live:false,work:{done:1,total:3},instances:[{kind:'service',target:'web',phase:'ready'}],executions:[{id:'exec',phase:'succeeded'}],dashboard:{arguments:{workspace:'ws',project:'/fixture'},goal:'Ship <script>alert(1)</script>',description:'Details',steps:[{id:'s',status:'in_progress',title:'Review'}],checks:[{id:'c',state:'pending',text:'Tests pass'}],operation:{ok:true,data:{operation:{id:'op',phase:'succeeded'}}}}}};
 async function ready(ui, tools=true) {
   ui.receive({id:1,result:{protocolVersion:'2026-01-26',hostCapabilities:tools ? {serverTools:{}} : {}}});
   await Promise.resolve();
@@ -30,7 +30,7 @@ test('dashboard renders workspace data safely and refreshes only the pinned work
   assert.equal(ui.get('checks').children[0].textContent, 'pending: Tests pass');
   assert.equal(ui.get('services').children[0].textContent, 'web: ready');
   assert.match(ui.get('operations').children[0].textContent, /op: succeeded/);
-  assert.match(ui.get('notice').textContent, /Saved observation/);
+  assert.match(ui.get('notice').textContent, /^Work: 1\/3 steps done · Runtime: stopped · Saved observation$/);
   assert.equal(ui.get('refresh').disabled, false);
   const refresh = ui.get('refresh').click();
   const call = ui.sent.at(-1).message;

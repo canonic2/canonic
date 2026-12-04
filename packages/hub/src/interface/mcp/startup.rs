@@ -35,7 +35,6 @@ fn render(envelope: &Value) -> String {
                     | "revision"
                     | "goal"
                     | "description"
-                    | "work_status"
                     | "runtime_state"
                     | "runtime_observation"
                     | "summary"

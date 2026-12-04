@@ -56,7 +56,6 @@ pub(super) fn step(
 ) -> Result<()> {
     if op == "step_remove" {
         allowed(fields, &["id", "ids"])?;
-        checks.material = true;
         let ids = if let Some(ids) = field::<Vec<String>>(fields, "ids")? {
             ids
         } else {
@@ -86,7 +85,6 @@ pub(super) fn step(
             "position",
         ],
     )?;
-    checks.material = true;
     let id = generated
         .map(str::to_owned)
         .map_or_else(|| required(fields, "id"), Ok)?;
@@ -351,11 +349,9 @@ fn edit_check(check: &mut Check, fields: &Map<String, Value>) -> Result<()> {
 }
 
 /// A changed check edits its owner: a done step must be reopened in the same
-/// change list, and a task-level check is a material task edit. A step removed
-/// earlier in the change list has no status left to protect; final validation
-/// reports any check still naming it.
+/// change list. A step removed earlier in the change list has no status left
+/// to protect; final validation reports any check still naming it.
 pub(super) fn owner_changed(doc: &Document, scope: &Scope, checks: &mut Checks) {
-    checks.material = true;
     if let Scope::Step { step_id } = scope
         && doc
             .steps
@@ -366,7 +362,6 @@ pub(super) fn owner_changed(doc: &Document, scope: &Scope, checks: &mut Checks) 
     }
 }
 
-/// Notes stay editable on terminal tasks and never count as material edits.
 pub(super) fn note(
     doc: &mut Document,
     op: &str,
@@ -425,7 +420,7 @@ pub(super) fn note(
 pub(crate) const MESSAGE_TEXT_BYTES: usize = 4096;
 
 /// Records one agent report or delivered message. Agent coordination fills
-/// identity; reports and messages stay recordable on terminal tasks.
+/// identity.
 pub(super) fn message(doc: &mut Document, fields: &Map<String, Value>, id: &str) -> Result<()> {
     allowed(
         fields,
@@ -511,11 +506,8 @@ pub(super) fn changed_ids(before: &Document, after: &Document) -> Vec<String> {
     }
     if before.goal != after.goal
         || before.description != after.description
-        || before.work_status != after.work_status
         || before.priority != after.priority
         || before.labels != after.labels
-        || before.result != after.result
-        || before.reason != after.reason
         || before.order != after.order
     {
         ids.insert(after.workspace_id.clone());

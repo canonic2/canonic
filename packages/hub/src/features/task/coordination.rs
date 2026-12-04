@@ -671,6 +671,75 @@ mod tests {
     }
 
     #[test]
+    fn bodies_saved_with_a_task_work_status_load_and_update_without_it() {
+        let fixture = Fixture::new();
+        let (engine, id) = fixture.register();
+        let mut state = lock(&engine.store).unwrap().state.clone();
+        let workspace = state.workspaces[&id].clone();
+        let created = task::storage::load(&fixture.root, &state, &workspace).unwrap();
+        let mut accepted = input(&id, created.revision, "Draft");
+        accepted.request_id = Some("0123456789abcdef0123456789abcdef".into());
+        let (current, _) = task::apply(&created, &accepted, "test").unwrap();
+        let encoded =
+            String::from_utf8(crate::workspaces::storage::encode(&current).unwrap()).unwrap();
+        // The body an earlier Hub wrote, with its fields in their saved order
+        // and the summary it returned for the accepted request.
+        let mut earlier = current.clone();
+        earlier.retries[0].outcome["summary"]["work_status"] = json!("complete");
+        let saved = String::from_utf8(crate::workspaces::storage::encode(&earlier).unwrap())
+            .unwrap()
+            .replacen(
+                "\"priority\":",
+                "\"work_status\":\"complete\",\"result\":\"Verified\",\"reason\":\"\",\"completed_at\":7,\"priority\":",
+                1,
+            );
+        assert_ne!(saved, encoded);
+        let mut reference = state.planning[&id].clone();
+        reference.digest = crate::interface::hash::digest(saved.as_bytes());
+        reference.revision = current.revision;
+        reference.summary = task::summary(&current);
+        reference.summary["work_status"] = json!("complete");
+        let path = reference
+            .directory
+            .path
+            .join(format!("{}.json", reference.digest));
+        crate::workspaces::storage::atomic(&path, saved.as_bytes()).unwrap();
+        state.planning.insert(id.clone(), reference.clone());
+
+        let loaded = task::storage::load(&fixture.root, &state, &workspace).unwrap();
+        assert_eq!(loaded, current);
+        let summary = task::storage::summary(&state, &id);
+        assert!(summary.get("work_status").is_none());
+        assert_eq!(summary["revision"], loaded.revision);
+
+        // Retrying the request accepted before the upgrade replays its outcome
+        // without the work status.
+        let (_, replayed) = task::apply(&loaded, &accepted, "test").unwrap();
+        assert_eq!(replayed["revision"], current.revision);
+        assert!(replayed["summary"].get("work_status").is_none());
+        assert_eq!(replayed["summary"]["revision"], current.revision);
+
+        let next = task::apply(&loaded, &input(&id, loaded.revision, "Ship it"), "test")
+            .unwrap()
+            .0;
+        let written = task::storage::prepare(&fixture.root, &next, Some(&reference)).unwrap();
+        assert!(written.summary.get("work_status").is_none());
+        let body = std::fs::read_to_string(
+            written
+                .directory
+                .path
+                .join(format!("{}.json", written.digest)),
+        )
+        .unwrap();
+        assert!(!body.contains("work_status"), "{body}");
+
+        // Bytes that no longer match their digest still refuse.
+        crate::workspaces::storage::atomic(&path, encoded.as_bytes()).unwrap();
+        let error = task::storage::load(&fixture.root, &state, &workspace).unwrap_err();
+        assert_eq!(error.code, "corrupt_state");
+    }
+
+    #[test]
     fn project_next_builds_a_page_before_reading_later_workspace_bodies() {
         let fixture = Fixture::new();
         let (engine, workspace) = fixture.register();

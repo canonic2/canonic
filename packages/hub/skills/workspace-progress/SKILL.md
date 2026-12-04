@@ -57,15 +57,15 @@ passed. Preserve remaining verification gaps explicitly.
 Assess the requested outcome against its checks, steps and prerequisites. Mark a
 check met or a step done only for results supported by the work; do not waive
 checks merely to finish. When a reopened prerequisite leaves done steps waiting,
-decide whether they need reopening. Finished steps do not automatically complete
-the task: use `task_update` when the task's requested outcome is established.
+decide whether they need reopening. When the requested outcome is established,
+record it in a note with `task_note_add`.
 
 For unfinished work, add a note with `task_note_add` saying what was done, the
 concrete next action and the obstacle or verification gap that changes what the
 next session should do. The latest notes appear in the task summary, so a new
 note supersedes stale ones; remove or edit a note that would send the next
-session to repeat finished work. Do not mark blocked work complete or reopen
-completed work merely because another session begins.
+session to repeat finished work. Do not mark blocked steps done or reopen done
+steps merely because another session begins.
 
 A note messages no agent and moves no session. Checkpointing or completion
 does not imply starting another agent, committing or pushing code, stopping
