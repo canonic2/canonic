@@ -980,6 +980,35 @@ fn prepare(
             .filter(|_| !preexisting)
             .map(|receipt| &receipt.value);
         let wanted = item.map(|item| &item.value);
+        let whole = document.whole;
+        let next_receipt = |item: &Desired, preexisting: bool| Receipt {
+            bundle_root: item.bundle_root.clone(),
+            destination: key.destination.clone(),
+            format: *format,
+            key: key.key.clone(),
+            alias: key.alias.clone(),
+            list: key.list,
+            retired_private: state::RetiredPrivate,
+            server: item.server.clone(),
+            surfaces: item.surfaces.clone(),
+            value: files::retained(whole, &item.value),
+            identity: item.identity.clone(),
+            catalog: hosts::REVISION.into(),
+            retired_tool_review: state::RetiredToolReview::default(),
+            managed_grant: managed.grants.get(key).cloned(),
+            operation: operation.clone(),
+            preexisting,
+        };
+        // A new managed checkout whose native file already holds exactly
+        // what the project approved Hub owning there, typically because the
+        // file is tracked, takes ownership as its publication would have.
+        // An approval the project records as preexisting stays its author's.
+        let checkout_adopts = |item: &Desired| match purpose {
+            Purpose::Checkout(approved) => {
+                approved.approves_owned(&key.id(), &next_receipt(item, false))
+            }
+            _ => false,
+        };
         let mut action = match (wanted, current.as_ref()) {
             (Some(wanted), Some(current))
                 if files::same(document.whole, Some(wanted), Some(current)) =>
@@ -990,6 +1019,7 @@ fn prepare(
                     }
                     Some(_) => Action::Adopt,
                     None if adopt => Action::Adopt,
+                    None if item.is_some_and(checkout_adopts) => Action::Adopt,
                     None => Action::ExactMatchUnowned,
                 }
             }
@@ -1135,24 +1165,7 @@ fn prepare(
                 receipts_after.entries.remove(&key.id());
             }
             (Some(item), _) => {
-                let next = Receipt {
-                    bundle_root: item.bundle_root.clone(),
-                    destination: key.destination.clone(),
-                    format: *format,
-                    key: key.key.clone(),
-                    alias: key.alias.clone(),
-                    list: key.list,
-                    retired_private: state::RetiredPrivate,
-                    server: item.server.clone(),
-                    surfaces: item.surfaces.clone(),
-                    value: files::retained(document.whole, &item.value),
-                    identity: item.identity.clone(),
-                    catalog: hosts::REVISION.into(),
-                    retired_tool_review: state::RetiredToolReview::default(),
-                    managed_grant: managed.grants.get(key).cloned(),
-                    operation: operation.clone(),
-                    preexisting: action == Action::ExactMatchUnowned,
-                };
+                let next = next_receipt(item, action == Action::ExactMatchUnowned);
                 let keep = receipt.is_some_and(|r| {
                     r.value == next.value
                         && r.bundle_root == next.bundle_root
