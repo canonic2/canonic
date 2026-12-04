@@ -1131,13 +1131,18 @@ fn process_work() -> Vec<Tool> {
         ),
         tool(
             "process_exec",
-            "Run one program in a workspace's environment and return its exit status and output. Pass workspace explicitly when project names a linked checkout that the server's working directory does not select.",
+            "Run one program in a workspace's environment and return its exit status and output.",
             &[
                 (
                     "command",
                     nonempty_strings("Program and arguments, passed exactly."),
                 ),
-                workspace(),
+                (
+                    "workspace",
+                    text(
+                        "Workspace ID, name or project#workspace; defaults to the workspace containing the server's working directory. Pass it explicitly when project names a linked checkout that the server's working directory does not select.",
+                    ),
+                ),
                 (
                     "target",
                     text("Owned Compose target; requires execution and service."),
