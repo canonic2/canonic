@@ -258,7 +258,172 @@ fn claude() {
     );
     claude_project_approvals(root);
     claude_user_approvals(root, &nested);
+    claude_hub_workspace();
 }
+
+/// A Hub workspace checkout Claude never trusted: Hub's private record of the
+/// registration it published identifies the server; Shield's policy decides.
+#[cfg(unix)]
+fn claude_hub_workspace() {
+    use crate::agents::hub_workspace::tests::{register, write_private};
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, context) = fixture("recommended");
+    let root = Path::new(&context.project_root);
+    let state_path = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+        .join(".claude.json");
+    let local = root.join(".claude/settings.local.json");
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    fs::write(claude_home().join("settings.json"), "{}").unwrap();
+    fs::write(&local, "{}").unwrap();
+    // Claude records a new checkout as untrusted until its dialog is answered.
+    fs::write(&state_path, claude_state(root, false).to_string()).unwrap();
+    configure(root, "claude", "acme", "acme-connector");
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    let receipts = root.join(".hub/local/agent-config/receipts.json");
+    let published = |command: &str| {
+        json!({"schema_version":1,"next_sequence":2,"agents":["claude"],"entries":{
+            ".mcp.json|mcpServers|acme":{"destination":".mcp.json","format":"json",
+                "key":["mcpServers"],"alias":"acme","server":"acme","surfaces":["claude"],
+                "value":{"command":command,"args":["mcp","serve"]},
+                "identity":"","catalog":"","operation":""}}})
+    };
+    // The project Hub created the checkout from, named by the checkout's link.
+    let project_dir = assert_fs::TempDir::new().unwrap();
+    let project = project_dir.path().canonicalize().unwrap();
+    write_private(
+        &root.join(".hub/local/workspace.json"),
+        &json!({"version":1,"project":project,"project_id":"acme-project","workspace_id":"w"}),
+    );
+    write_private(&receipts, &published("acme-connector"));
+    // Files in the checkout, which any repository can commit, are not enough.
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    // Hub's per-user record lists the checkout it created.
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let registry = register(&home, &project, &[root]);
+    assert_decision(
+        &call(root, "claude", "acme", "docs_search", "rename"),
+        "claude",
+        "allow",
+    );
+    let bound = find("claude")
+        .unwrap()
+        .discover_mcp(root, root)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bound.get("acme").unwrap().unwrap().source,
+        "host-hub-workspace"
+    );
+
+    claude_hub_workspace_rejections(root, &project, &state_path, &bound);
+
+    // An explicit rejection still wins over Hub's record.
+    fs::write(
+        &local,
+        json!({"disabledMcpjsonServers":["acme"]}).to_string(),
+    )
+    .unwrap();
+    assert!(bound.verify().is_err(), "rejection invalidates the match");
+    assert_decision(
+        &call(root, "claude", "acme", "docs_search", "rename"),
+        "claude",
+        "deny",
+    );
+    fs::write(&local, "{}").unwrap();
+
+    // Matching is exact: another command under the alias is not Hub's.
+    write_private(&receipts, &published("acme-other"));
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    // A record anyone could have written is not Hub's.
+    write_private(&receipts, &published("acme-connector"));
+    fs::set_permissions(&receipts, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    // Once Hub no longer lists the checkout, its files vouch for nothing.
+    fs::set_permissions(&receipts, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(&registry).unwrap();
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+}
+
+/// Hub's launch drops a server the user rejected for the project root or in
+/// their state, so Hub's record doesn't identify it either; a bad `.mcp.json`
+/// read only for the record binds nothing and refuses no other scope.
+#[cfg(unix)]
+fn claude_hub_workspace_rejections(
+    root: &Path,
+    project: &Path,
+    state_path: &Path,
+    bound: &crate::agents::mcp_scopes::Observation,
+) {
+    let mut state = claude_state(root, false);
+    state["projects"][project.to_str().unwrap()] =
+        json!({"hasTrustDialogAccepted":true,"disabledMcpjsonServers":["acme"]});
+    fs::write(state_path, state.to_string()).unwrap();
+    assert!(
+        bound.verify().is_err(),
+        "root rejection invalidates the match"
+    );
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    fs::write(state_path, claude_state(root, false).to_string()).unwrap();
+    let root_settings = project.join(".claude/settings.local.json");
+    fs::create_dir_all(root_settings.parent().unwrap()).unwrap();
+    fs::write(
+        &root_settings,
+        json!({"disabledMcpjsonServers":["acme"]}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    fs::remove_file(&root_settings).unwrap();
+    let mut state = claude_state(root, false);
+    state["disabledMcpServers"] = json!(["acme"]);
+    fs::write(state_path, state.to_string()).unwrap();
+    assert_eq!(
+        call(root, "claude", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    fs::write(state_path, claude_state(root, false).to_string()).unwrap();
+    assert_decision(
+        &call(root, "claude", "acme", "docs_search", "rename"),
+        "claude",
+        "allow",
+    );
+
+    let mcp = root.join(".mcp.json");
+    let declared = fs::read_to_string(&mcp).unwrap();
+    for broken in ["{", r#"{"mcpServers":[]}"#] {
+        fs::write(&mcp, broken).unwrap();
+        let observed = find("claude")
+            .unwrap()
+            .discover_mcp(root, root)
+            .unwrap()
+            .unwrap();
+        assert!(observed.get("acme").unwrap().is_none(), "{broken}");
+    }
+    fs::write(&mcp, declared).unwrap();
+}
+
+#[cfg(not(unix))]
+fn claude_hub_workspace() {}
 
 fn claude_project_approvals(root: &Path) {
     let state_path = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
@@ -476,7 +641,123 @@ fn codex() {
         call_at(root, &nested, "codex", "nested", "docs_search", "rename"),
         json!({})
     );
+    codex_hub_workspace();
 }
+
+/// A Hub workspace checkout Codex has no trust entry for: Hub trusts it for
+/// its launch, and Hub's per-user record and receipts identify the servers
+/// Codex then loads; Shield's policy decides.
+#[cfg(unix)]
+fn codex_hub_workspace() {
+    use crate::agents::hub_workspace::tests::{register, write_private};
+    let (_root, context) = fixture("recommended");
+    let root = Path::new(&context.project_root);
+    let user =
+        std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
+    fs::write(&user, "").unwrap();
+    let config = root.join(".codex/config.toml");
+    let entry = "[mcp_servers.acme]\ncommand = \"acme-connector\"\nargs = [\"mcp\", \"serve\"]\n";
+    fs::write(&config, entry).unwrap();
+    let project_dir = assert_fs::TempDir::new().unwrap();
+    let project = project_dir.path().canonicalize().unwrap();
+    write_private(
+        &root.join(".hub/local/workspace.json"),
+        &json!({"version":1,"project":project,"project_id":"acme-project","workspace_id":"w"}),
+    );
+    let receipts = root.join(".hub/local/agent-config/receipts.json");
+    let published = |command: &str| {
+        json!({"schema_version":1,"next_sequence":2,"agents":["codex"],"entries":{
+            ".codex/config.toml|mcp_servers|acme":{"destination":".codex/config.toml",
+                "format":"toml","key":["mcp_servers"],"alias":"acme","server":"acme",
+                "surfaces":["codex"],"value":{"command":command,"args":["mcp","serve"]},
+                "identity":"","catalog":"","operation":""}}})
+    };
+    write_private(&receipts, &published("acme-connector"));
+    assert_eq!(
+        call(root, "codex", "acme", "docs_search", "rename"),
+        json!({}),
+        "files in the checkout alone are not Hub's record"
+    );
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    register(&home, &project, &[root]);
+    if !cfg!(target_os = "macos") {
+        // Hub trusts the checkout of a project the user hasn't trusted for
+        // its launch on macOS only.
+        assert_eq!(
+            call(root, "codex", "acme", "docs_search", "rename"),
+            json!({})
+        );
+        trust_codex(&project, "trusted");
+    }
+    assert_decision(
+        &call(root, "codex", "acme", "docs_search", "rename"),
+        "codex",
+        "allow",
+    );
+    let bound = find("codex")
+        .unwrap()
+        .discover_mcp(root, root)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bound.get("acme").unwrap().unwrap().source,
+        "host-hub-workspace"
+    );
+
+    // The user's refusal of the project, or a decision for the checkout,
+    // still wins.
+    for folder in [project.as_path(), root] {
+        trust_codex(folder, "untrusted");
+        assert!(bound.verify().is_err(), "{}", folder.display());
+        assert_eq!(
+            call(root, "codex", "acme", "docs_search", "rename"),
+            json!({})
+        );
+        fs::write(&user, "").unwrap();
+    }
+
+    // Codex loads unreviewed project settings only from a project the user
+    // trusts, so Hub doesn't trust such a checkout for its launch.
+    fs::write(
+        &config,
+        format!("{entry}[mcp_servers.other]\ncommand = \"other\"\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        call(root, "codex", "acme", "docs_search", "rename"),
+        json!({})
+    );
+    trust_codex(&project, "trusted");
+    assert_decision(
+        &call(root, "codex", "acme", "docs_search", "rename"),
+        "codex",
+        "allow",
+    );
+    fs::write(&user, "").unwrap();
+    fs::write(&config, entry).unwrap();
+
+    // Nor when a server Hub published is missing from the file.
+    let mut both = published("acme-connector");
+    both["entries"][".codex/config.toml|mcp_servers|beta"] = json!({
+        "destination":".codex/config.toml","format":"toml","key":["mcp_servers"],
+        "alias":"beta","server":"beta","surfaces":["codex"],
+        "value":{"command":"beta"},"identity":"","catalog":"","operation":""});
+    write_private(&receipts, &both);
+    assert_eq!(
+        call(root, "codex", "acme", "docs_search", "rename"),
+        json!({})
+    );
+
+    // Matching is exact: another command under the alias is not Hub's.
+    write_private(&receipts, &published("acme-other"));
+    assert_eq!(
+        call(root, "codex", "acme", "docs_search", "rename"),
+        json!({})
+    );
+}
+
+#[cfg(not(unix))]
+fn codex_hub_workspace() {}
 
 fn reserved() {
     let (_root, context) = fixture("recommended");

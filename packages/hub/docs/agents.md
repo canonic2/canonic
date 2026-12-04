@@ -69,11 +69,24 @@ the 32 KiB limit for one argument. Attach and enter the prompt in the agent.
 A requested model must have a supported interactive flag. If Hub rejects the
 model option, omit it and select the model in the terminal.
 
-When you already trust the project in Codex, Hub trusts the workspace checkout
-for each Codex launch it makes there, through Codex's `-c projects=...`
-option, so Codex does not ask about the folder. Hub reads `config.toml` in
-`CODEX_HOME` (or `~/.codex`) and never changes it. For a project you have not
-trusted, Codex asks as usual.
+Hub trusts a workspace checkout it created for each Codex launch it makes
+there, through Codex's `-c projects=...` option, so Codex does not ask about
+the folder. It does so when you already trust the project in Codex, or when
+the checkout's `.codex/config.toml` holds only the MCP servers Hub set up there
+from the project's current setup. Hub reads `config.toml` in `CODEX_HOME` (or
+`~/.codex`) and never changes it. If you marked the project untrusted, or
+already decided about the workspace folder in Codex, Codex asks as usual.
+
+A Claude Code start with a prompt in a workspace Hub created needs no Claude
+Code trust decision for any folder: you set the project up with Hub, Hub
+created the workspace from it, and the launch loads only your own settings and
+the servers Hub reviewed. Hub reads your profile and never changes it.
+
+Hub lists the workspaces it created for each project in your per-user folder,
+`~/.hub/projects/`, where no repository can add one. Hub brings the list up to
+date on its next ordinary run, such as starting the project's manager, setup
+or creating a workspace. Shield reads the same list to recognize the servers
+Hub set up in a workspace.
 
 For managed Git and Gate checkouts where Hub publishes Codex hooks, the macOS
 launcher checks the hook inventory before starting a terminal. A hook

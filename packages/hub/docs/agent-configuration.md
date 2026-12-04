@@ -124,6 +124,17 @@ and MCP servers as session configuration and preserves explicit rejections.
 Claude Code owns sign-in and folder trust. A start without a prompt opens an
 interactive session where Claude may ask you to trust the workspace.
 
+A start with a prompt in a workspace Hub created needs no Claude Code trust
+decision, for the workspace, the project root or a folder above them. Your
+Hub setup of the project and Hub's record of the workspace it created are the
+authority, and the launch loads only your user settings and the servers Hub
+reviewed. To keep agents from a server, add it to `disabledMcpServers` or
+`disabledMcpjsonServers` for the project root or the workspace in your Claude
+Code profile, or to `disabledMcpjsonServers` in the workspace's
+`.claude/settings.local.json`. If Shield protects the project, it identifies
+the MCP servers Hub set up in the workspace from Hub's record, so their tools
+get Shield's policy decisions without extra configuration.
+
 If the project uses Hub's write guard, add the profile to `sandbox.writable`
 so Claude can save its session state. Use `~/.claude*` for the default profile,
 or the directory that `CLAUDE_CONFIG_DIR` selects in the Hub host environment.

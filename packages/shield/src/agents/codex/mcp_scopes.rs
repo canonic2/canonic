@@ -36,26 +36,129 @@ pub(super) fn discover(root: &Path, cwd: &Path) -> Result<mcp_scopes::Observatio
     let mut observed = mcp_scopes::Observation::new("codex", root, cwd);
     let layers = mcp_scopes::project_layers(root, cwd)?;
     let user = mcp_scopes::configuration("CODEX_HOME", ".codex")?.join("config.toml");
-    let mut trusted = false;
-    if let Some(doc) = document(&mut observed, &user)? {
-        add_servers(&mut observed, &doc, "host-user")?;
-        if let Some(projects) = doc.get("projects") {
-            let projects = projects
+    let user = document(&mut observed, &user)?;
+    let projects = match user.as_ref().and_then(|doc| doc.get("projects")) {
+        Some(projects) => Some(
+            projects
                 .as_table_like()
-                .ok_or(Error::Invalid("invalid Codex project trust table"))?;
-            let trust = |path: &Path| projects.get(path.to_str()?)?.get("trust_level")?.as_str();
-            trusted = trust(&layers[0]) == Some("trusted")
-                && !layers.iter().any(|path| trust(path) == Some("untrusted"));
-        }
+                .ok_or(Error::Invalid("invalid Codex project trust table"))?,
+        ),
+        None => None,
+    };
+    let trust = |path: &Path| projects?.get(path.to_str()?)?.get("trust_level")?.as_str();
+    if let Some(doc) = &user {
+        add_servers(&mut observed, doc, "host-user")?;
     }
-    if trusted {
+    let refused = layers.iter().any(|path| trust(path) == Some("untrusted"));
+    let root_trust = trust(&layers[0]);
+    if root_trust == Some("trusted") && !refused {
         for directory in layers {
             if let Some(doc) = document(&mut observed, &directory.join(".codex/config.toml"))? {
                 add_servers(&mut observed, &doc, "host-project")?;
             }
         }
+    } else if !refused && root_trust.is_none() {
+        add_hub_servers(&mut observed, &layers[0], trust)?;
     }
     Ok(observed)
+}
+
+/// Binds the Codex MCP servers Hub published in its workspace checkout
+/// `root`, exactly as its receipts record them. Hub trusts a checkout it
+/// created for one launch, through an argument this observation can't see,
+/// when the user trusts the project or, on macOS, when the checkout's Codex
+/// configuration holds exactly Hub's own servers; that is what Codex then
+/// loads. `trust` reads the user's trust decision for a folder: a
+/// decision for the checkout, made by the caller, or the user's refusal of
+/// the project binds nothing from Hub. Any problem with these sources binds
+/// nothing from Hub rather than refusing other scopes.
+fn add_hub_servers<'a>(
+    observed: &mut mcp_scopes::Observation,
+    root: &Path,
+    trust: impl Fn(&Path) -> Option<&'a str>,
+) -> Result<(), Error> {
+    use crate::agents::hub_workspace::{self, CODEX as destination};
+    let Some(hub) = hub_workspace::record(observed, root, &destination) else {
+        return Ok(());
+    };
+    let project_trust = trust(&hub.project);
+    if hub.servers.is_empty() || project_trust == Some("untrusted") {
+        return Ok(());
+    }
+    let Ok(Some(doc)) = document(observed, &root.join(destination.file)) else {
+        return Ok(());
+    };
+    let Some(servers) = doc
+        .get(destination.key)
+        .and_then(toml_edit::Item::as_table_like)
+    else {
+        return Ok(());
+    };
+    let published: Vec<_> = servers
+        .iter()
+        .map(|(alias, entry)| {
+            let exact = hub
+                .servers
+                .get(alias)
+                .is_some_and(|value| json(entry).as_ref() == Some(value));
+            (alias, entry, exact)
+        })
+        .collect();
+    // Hub grants its own launch trust, on macOS only, when the file holds
+    // exactly its published servers: nothing else, none changed, none removed.
+    let only_hub = cfg!(target_os = "macos")
+        && doc.iter().all(|(key, _)| key == destination.key)
+        && published.len() == hub.servers.len()
+        && published.iter().all(|(_, _, exact)| *exact);
+    if project_trust != Some("trusted") && !only_hub {
+        return Ok(());
+    }
+    for (alias, entry, exact) in published {
+        if exact {
+            // Host-observed evidence, like the other `host-` scopes.
+            observed.add(
+                alias,
+                super::setup::observe_connection(entry),
+                "host-hub-workspace",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A TOML item as the JSON value Hub records for it; `None` for values JSON
+/// cannot hold, which then match nothing.
+fn json(item: &toml_edit::Item) -> Option<serde_json::Value> {
+    if let Some(value) = item.as_value() {
+        return value_json(value);
+    }
+    let table = item.as_table_like()?;
+    table
+        .iter()
+        .map(|(key, item)| Some((key.to_owned(), json(item)?)))
+        .collect::<Option<serde_json::Map<_, _>>>()
+        .map(serde_json::Value::Object)
+}
+
+fn value_json(value: &toml_edit::Value) -> Option<serde_json::Value> {
+    use toml_edit::Value;
+    Some(match value {
+        Value::String(text) => text.value().clone().into(),
+        Value::Integer(number) => (*number.value()).into(),
+        Value::Float(number) => serde_json::Number::from_f64(*number.value())?.into(),
+        Value::Boolean(flag) => (*flag.value()).into(),
+        Value::Datetime(_) => return None,
+        Value::Array(items) => items
+            .iter()
+            .map(value_json)
+            .collect::<Option<Vec<_>>>()?
+            .into(),
+        Value::InlineTable(table) => table
+            .iter()
+            .map(|(key, value)| Some((key.to_owned(), value_json(value)?)))
+            .collect::<Option<serde_json::Map<_, _>>>()
+            .map(serde_json::Value::Object)?,
+    })
 }
 
 fn check_file(path: &Path, alias: &str) -> Result<(), Error> {

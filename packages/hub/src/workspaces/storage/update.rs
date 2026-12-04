@@ -276,6 +276,9 @@ impl Store {
         self.entries += 1;
         self.journal_bytes += bytes.len();
         self.refresh_owner();
+        if !originals.workspaces.is_empty() {
+            super::super::checkouts::publish(&self.root, &self.root_id, &self.state);
+        }
         // Readers see this version once the entry is durable.
         let version = Version {
             state: self.state.clone(),

@@ -989,6 +989,9 @@ impl Store {
             portability::relink(&root, &format.root_id, &state);
         }
         let capability = claim_capability(&root)?;
+        // Every writer brings the per-user checkout record up to date, so
+        // existing workspaces are listed on the next ordinary run.
+        super::checkouts::publish(&root, &format.root_id, &state);
         let versions = Versions::new(Version {
             state: state.clone(),
             root: root.clone(),

@@ -118,9 +118,13 @@ fn prepare_reviewed(
     if let Some(sandbox) = &recipe.sandbox {
         check_writable(sandbox, &profile)?;
     }
-    let git_main = git.then_some(project);
-    let mut rejected = profile_rejections(&profile, git_main, checkout)?;
-    carry_workspace_restrictions(git_main, checkout, &mut rejected, &mut reviewed.settings)?;
+    let mut rejected = profile_rejections(&profile, project, checkout)?;
+    carry_workspace_restrictions(
+        git.then_some(project),
+        checkout,
+        &mut rejected,
+        &mut reviewed.settings,
+    )?;
     reviewed
         .servers
         .retain(|alias, _| !rejected.contains(alias));
@@ -215,9 +219,18 @@ fn launch(
     })
 }
 
+/// The MCP rejections the profile records for the project root and the
+/// checkout.
+///
+/// The launch's authority is Hub's own reviewed record, verified by the
+/// caller: the user set up Claude for `project` with Hub, and Hub created
+/// `checkout` from it. The prompted launch loads only the user's settings and
+/// Hub's reviewed servers, never the checkout's Claude settings or
+/// `.mcp.json`, so no Claude trust entry is read for any folder. The user's
+/// explicit MCP rejections still apply.
 fn profile_rejections(
     profile: &ClaudeUserConfigDir,
-    git_main: Option<&Path>,
+    project: &Path,
     checkout: &Path,
 ) -> Result<BTreeSet<String>> {
     let state = config_document(profile.state_dir())?;
@@ -231,22 +244,19 @@ fn profile_rejections(
                 .ok_or_else(|| review("Malformed Claude project decisions"))
         })
         .transpose()?;
-    for folder in git_main.into_iter().chain([checkout]) {
+    let decision = |folder: &Path| -> Result<Option<&Value>> {
         let key = utf8(folder)?;
-        if let Some(settings) = projects.and_then(|projects| projects.get(key)) {
-            if !settings.is_object() {
-                return Err(review("Malformed Claude project decision"));
-            }
-            collect_rejections(settings, &mut denied)?;
-            if settings
-                .get("hasTrustDialogAccepted")
-                .is_some_and(|value| value != &Value::Bool(true))
-            {
-                return Err(review(
-                    "Your Claude Code profile records a trust decision for this workspace that only an attended session can change",
-                ));
-            }
+        let settings = projects.and_then(|projects| projects.get(key));
+        if settings.is_some_and(|settings| !settings.is_object()) {
+            return Err(review("Malformed Claude project decision"));
         }
+        Ok(settings)
+    };
+    for settings in [decision(project)?, decision(checkout)?]
+        .into_iter()
+        .flatten()
+    {
+        collect_rejections(settings, &mut denied)?;
     }
     if let Some(settings) = read_document(mcp_project::read(
         &profile.settings_dir(),
@@ -418,6 +428,44 @@ mod tests {
                 "CLAUDE_CONFIG_DIR=/acme/claude".to_owned(),
                 "/bin/claude".into()
             ]
+        );
+    }
+
+    #[test]
+    fn a_hub_checkout_launches_without_any_claude_trust_entry() {
+        let profile = tempfile::tempdir().unwrap();
+        let selected = ClaudeUserConfigDir::Override(profile.path().into());
+        let (project, checkout) = (Path::new("/srv/acme"), Path::new("/srv/acme-feature"));
+        let write = |projects: Value| {
+            fs::write(
+                profile.path().join(CONFIG),
+                json!({"projects": projects}).to_string(),
+            )
+            .unwrap();
+        };
+        // Claude records the new checkout as untrusted before any dialog, and
+        // the project may be trusted only through a parent folder, or not at
+        // all: Hub's record is the authority. Rejections still apply.
+        for root in [
+            json!({"hasTrustDialogAccepted": true, "disabledMcpServers": ["acme-db"]}),
+            json!({"hasTrustDialogAccepted": false, "disabledMcpServers": ["acme-db"]}),
+            json!({"disabledMcpServers": ["acme-db"]}),
+        ] {
+            write(json!({
+                "/srv": {"hasTrustDialogAccepted": true},
+                "/srv/acme": root,
+                "/srv/acme-feature": {"hasTrustDialogAccepted": false, "disabledMcpjsonServers": ["acme-mail"]},
+            }));
+            assert_eq!(
+                profile_rejections(&selected, project, checkout).unwrap(),
+                BTreeSet::from(["acme-db".to_owned(), "acme-mail".to_owned()])
+            );
+        }
+        write(json!({"/srv": {"hasTrustDialogAccepted": true}}));
+        assert!(
+            profile_rejections(&selected, project, checkout)
+                .unwrap()
+                .is_empty()
         );
     }
 

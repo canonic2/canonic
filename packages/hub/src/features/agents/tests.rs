@@ -119,8 +119,12 @@ fn trusted_by(arguments: &[String]) -> String {
 }
 
 #[test]
-fn codex_launches_trust_a_workspace_checkout_only_when_the_project_is_trusted() {
-    use super::codex::trust::arguments;
+fn codex_launches_trust_a_workspace_checkout_the_user_or_hubs_record_vouches_for() {
+    use super::codex::trust::{arguments as reviewed_arguments, grant};
+    // The user's own trust decides here; Hub's record vouches for nothing.
+    let arguments = |home: &std::path::Path, root: &std::path::Path, checkout: &std::path::Path| {
+        reviewed_arguments(home, root, checkout, || false)
+    };
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("acme");
     let checkout = folder.path().join(r#"acme "api" 'b'"#);
@@ -186,6 +190,24 @@ fn codex_launches_trust_a_workspace_checkout_only_when_the_project_is_trusted() 
     );
     write(&both.to_string());
     assert_eq!(arguments(&home, &root, &checkout), Vec::<String>::new());
+    assert_eq!(grant(&home, &root, &checkout, || true), None);
+
+    // Hub's record vouches for its checkout without any trust entry, and the
+    // root stays out of the launch; the user's refusal still wins.
+    write("model = \"example-model\"\n");
+    assert_eq!(grant(&home, &root, &checkout, || true), Some(false));
+    assert_eq!(
+        trusted_by(&reviewed_arguments(&home, &root, &checkout, || true)),
+        resolved.to_string_lossy()
+    );
+    write(&project(&root, "trusted"));
+    assert_eq!(grant(&home, &root, &checkout, || true), Some(true));
+    write(&project(&root, "untrusted"));
+    assert_eq!(grant(&home, &root, &checkout, || true), None);
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(grant(&home, &root, &checkout, || true), Some(false));
+    write("[projects\n");
+    assert_eq!(grant(&home, &root, &checkout, || true), None);
 }
 
 #[test]

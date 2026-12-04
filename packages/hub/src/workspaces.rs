@@ -1,6 +1,7 @@
 //! Workspace registration, durable operations and the local lifecycle owner.
 
 pub(crate) mod base64;
+pub(crate) mod checkouts;
 #[cfg(unix)]
 pub(crate) mod client;
 pub(crate) mod closure;
