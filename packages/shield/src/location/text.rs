@@ -192,6 +192,13 @@ pub(super) fn read_only(executable: &str, arguments: &[String]) -> bool {
     parse(executable, arguments).is_some_and(|parsed| parsed.read_only())
 }
 
+/// Whether the filter is fully modeled, writes nothing and names no file, so it
+/// reads only its standard input.
+pub(super) fn stdin_only(executable: &str, arguments: &[String]) -> bool {
+    parse(executable, arguments)
+        .is_some_and(|parsed| parsed.read_only() && parsed.files().is_empty())
+}
+
 /// Every file a modeled filter names, with whether it writes it; None when its
 /// form is not modeled.
 pub(super) fn files(executable: &str, arguments: &[String]) -> Option<Vec<(bool, String)>> {

@@ -525,6 +525,139 @@ fn derived_directories_apply_to_typed_reads_redirections_and_mutation_invalidati
 }
 
 #[test]
+fn derived_directories_reach_pipeline_stages_when_no_sibling_may_change_the_filesystem() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    let sub = base.join("sub");
+    let sequential = analyze("cd -P -- ./sub && acme read", root.path());
+    assert_eq!(sequential["decision"], "allow", "{sequential}");
+    for source in [
+        "cd -P -- ./sub && acme read | tail -1",
+        "cd -P -- ./sub && acme read | jq -r .name",
+        "cd -P -- ./sub && acme read 2>&1 | tail -1",
+        "cd -P -- ./sub && acme read |& tail -1",
+        "cd -P -- ./sub && acme read 2>&1 | grep -v x | tail -1",
+        "cd -P -- ./sub && tail -1 < note.txt | acme read",
+    ] {
+        let value = analyze(source, root.path());
+        let acme = commands(&value, "acme");
+        assert_eq!(acme.len(), 1, "{source}: {value}");
+        // The fixture has no rule for the filters, so compare the checked
+        // command's own decision with the sequential form.
+        assert_eq!(
+            acme[0]["decision"],
+            commands(&sequential, "acme")[0]["decision"],
+            "{source}: {value}"
+        );
+        assert_eq!(acme[0]["cwd"], sub.to_str().unwrap(), "{source}: {value}");
+        assert_eq!(acme[0]["context"]["cwd_known"], true, "{source}: {value}");
+    }
+    // The read-only stages themselves also keep the derived directory when
+    // their only sibling cannot change the filesystem.
+    let value = analyze("cd -P -- ./sub && tail -1 note.txt | jq -r .", root.path());
+    for executable in ["tail", "jq"] {
+        let stage = commands(&value, executable);
+        assert_eq!(stage[0]["cwd"], sub.to_str().unwrap(), "{value}");
+        assert_eq!(stage[0]["context"]["cwd_known"], true, "{value}");
+    }
+    // A sibling that may change the filesystem still invalidates the others,
+    // and nothing after the pipeline reuses the derived directory.
+    for source in [
+        "cd -P -- ./sub && acme read | mkdir existing",
+        "cd -P -- ./sub && mkdir existing | acme read",
+        "cd -P -- ./sub && acme read | tail -1 > out.txt",
+        "cd -P -- ./sub && acme read | tail -1 >& out.txt",
+        "cd -P -- ./sub && acme read | echo \"$(mkdir existing)\"",
+        "cd -P -- ./sub && acme read | tail -1 | mkdir existing",
+        "cd -P -- ./sub && acme read | { tail -1; }",
+        "f() { mkdir existing; }; cd -P -- ./sub && acme read | f",
+        "cd -P -- ./sub && echo x | tail -1; acme read",
+        "cd -P -- ./sub && acme read | tail -f note.txt",
+        "cd -P -- ./sub && acme read | ./tail -1",
+        "cd -P -- ./sub && acme read |& mkdir existing",
+        "cd -P -- ./sub && acme read | mkdir existing | tail -1",
+        "cd -P -- ./sub && acme read | tail -1 | grep -v x | mkdir existing",
+        // `cd` inside a stage still derives nothing new.
+        "cd -P -- ./sub && echo x | (cd -P -- .. && acme read)",
+    ] {
+        let value = analyze(source, root.path());
+        let acme = commands(&value, "acme");
+        assert_ne!(acme[0]["decision"], "allow", "{source}: {value}");
+        assert_eq!(acme[0]["context"]["cwd_known"], false, "{source}: {value}");
+    }
+    // `cd .` in a stage that kept the directory changes nothing.
+    let value = analyze(
+        "cd -P -- ./sub && echo x | (cd . && acme read)",
+        root.path(),
+    );
+    let acme = commands(&value, "acme");
+    assert_eq!(acme[0]["cwd"], sub.to_str().unwrap(), "{value}");
+    assert_eq!(acme[0]["context"]["cwd_known"], true, "{value}");
+}
+
+#[test]
+fn stdin_only_pipeline_stages_keep_derived_directories_beside_writers() {
+    let root = fixture();
+    let sub = root.path().canonicalize().unwrap().join("sub");
+    // A stage that reads only its standard input opens no path, so it keeps
+    // the derived directory even beside a sibling that may change files.
+    for (source, executables) in [
+        ("cd -P -- ./sub && acme read 2>&1 | tail -20", &["tail"][..]),
+        ("cd -P -- ./sub && acme read | jq -r .name", &["jq"][..]),
+        (
+            "cd -P -- ./sub && acme read 2>&1 | grep -v x | tail -20",
+            &["grep", "tail"][..],
+        ),
+        ("cd -P -- ./sub && head -c 10 | acme read", &["head"][..]),
+        ("cd -P -- ./sub && acme read | tail -1 2>&1", &["tail"][..]),
+        ("cd -P -- ./sub && acme read | tail -1 <&0", &["tail"][..]),
+        ("cd -P -- ./sub && acme read |& tail -1", &["tail"][..]),
+        (
+            "cd -P -- ./sub && acme read | mkdir existing | tail -1",
+            &["tail"][..],
+        ),
+        // The exemption is per stage, whatever the writer's position.
+        (
+            "cd -P -- ./sub && acme read 2>&1 | tail -20 | mkdir existing",
+            &["tail"][..],
+        ),
+        (
+            "cd -P -- ./sub && head -c 10 | grep -v x | mkdir existing",
+            &["head", "grep"][..],
+        ),
+    ] {
+        let value = analyze(source, root.path());
+        for executable in executables {
+            let stage = commands(&value, executable);
+            assert_eq!(stage[0]["cwd"], sub.to_str().unwrap(), "{source}: {value}");
+            assert_eq!(stage[0]["context"]["cwd_known"], true, "{source}: {value}");
+        }
+    }
+    // A stage that names a path still loses it beside such a sibling.
+    for (source, executable) in [
+        ("cd -P -- ./sub && acme read | tail -1 note.txt", "tail"),
+        ("cd -P -- ./sub && acme read | tail -1 < note.txt", "tail"),
+        ("cd -P -- ./sub && acme read | grep -r x", "grep"),
+        ("cd -P -- ./sub && acme read | jq -r . note.txt", "jq"),
+        ("cd -P -- ./sub && acme read | ls", "ls"),
+        ("cd -P -- ./sub && acme read | grep -d recurse x", "grep"),
+        ("cd -P -- ./sub && acme read | grep -f patterns x", "grep"),
+        (
+            "cd -P -- ./sub && tail -1 note.txt | grep -v x | mkdir existing",
+            "tail",
+        ),
+        (
+            "cd -P -- ./sub && mkdir existing | tail -1 note.txt | grep -v x",
+            "tail",
+        ),
+    ] {
+        let value = analyze(source, root.path());
+        let stage = commands(&value, executable);
+        assert_eq!(stage[0]["context"]["cwd_known"], false, "{source}: {value}");
+    }
+}
+
+#[test]
 fn redirected_groups_resolve_every_possible_directory() {
     let root = fixture();
     let base = root.path().canonicalize().unwrap();
@@ -579,4 +712,60 @@ fn directory_alternative_widening_and_observation_limits_are_bounded() {
             .observe(&base, &|| Err(crate::policy::Error::Interrupted)),
         Err(crate::policy::Error::Interrupted)
     ));
+}
+
+#[test]
+fn filtered_build_output_keeps_cwd_conditioned_allow_rules() {
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"cargo-in-sub","decision":"allow","conditions":{"domain":"argv","executable":"cargo","arguments":{"kind":"any"}},"requirements":{"cwd":{"within":{"root":"project","path":"sub"}}},"on_unmet":{"decision":"ask"}}),
+        json!({"id":"filters","decision":"allow","conditions":{"domain":"argv","executable":{"one_of":["tail","jq","grep","mkdir"]},"arguments":{"kind":"any"}}}),
+    ])
+    .expect("valid filter rules")
+    .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .expect("valid filter configuration")
+        .capture(&[], Some(&rules))
+        .expect("capture filter rules");
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).expect("prepare filter rules");
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    let decide = |source: &str| {
+        shell::analyze(
+            source,
+            Dialect::Bash,
+            base.to_str().unwrap(),
+            base.to_str().unwrap(),
+            &evaluator,
+        )
+        .unwrap()
+    };
+    for (source, expected) in [
+        ("cd sub && cargo build --release --locked", "allow"),
+        (
+            "cd sub && cargo build --release --locked 2>&1 | tail -20",
+            "allow",
+        ),
+        (
+            "cd sub && cargo metadata --format-version 1 --no-deps | jq -r '.packages[].name'",
+            "allow",
+        ),
+        (
+            "cd sub && cargo build --release --locked 2>&1 | grep -v warning | tail -20",
+            "allow",
+        ),
+        // The rule's directory condition still decides.
+        ("cargo build --release --locked 2>&1 | tail -20", "ask"),
+        // A sibling that may change files, or a filter that writes one, asks.
+        (
+            "cd sub && cargo build --release --locked 2>&1 | mkdir x",
+            "ask",
+        ),
+        (
+            "cd sub && cargo build --release --locked 2>&1 | tail -20 > out.txt",
+            "ask",
+        ),
+    ] {
+        let value = decide(source);
+        assert_eq!(value["decision"], expected, "{source}: {value}");
+    }
 }

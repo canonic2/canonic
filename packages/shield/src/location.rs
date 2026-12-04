@@ -21,7 +21,7 @@ pub(crate) use git::noop_editor as git_noop_editor;
 mod node;
 mod supabase;
 mod targets;
-pub(crate) use targets::{container_grep_read, container_read};
+pub(crate) use targets::{container_grep_read, container_read, fixed_reader, stdin_reader};
 pub(crate) use targets::{find_launch_action, rg_lists_names, search_paths};
 mod text;
 pub(crate) mod touch;
