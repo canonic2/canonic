@@ -119,6 +119,7 @@ pub(crate) enum After {
 
 pub(crate) struct Passthrough {
     port: u16,
+    auth_home: Option<super::home::Home>,
     sessions: Arc<super::access::Access>,
     client: Arc<http::Client>,
     admission: Admission,
@@ -172,6 +173,7 @@ impl Passthrough {
             super::access::Access::local(sessions, admission.clone()),
             client,
             admission,
+            None,
         )
     }
 
@@ -180,6 +182,7 @@ impl Passthrough {
         sessions: Arc<super::access::Access>,
         client: Arc<http::Client>,
         admission: Admission,
+        auth_home: Option<super::home::Home>,
     ) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let port = listener.local_addr()?.port();
@@ -188,6 +191,7 @@ impl Passthrough {
         authorization_gate.ready();
         let passthrough = Arc::new(Self {
             port,
+            auth_home,
             sessions,
             client,
             admission,
@@ -400,12 +404,18 @@ impl Passthrough {
             }
         };
         let gateway = endpoint.gateway.is_some();
-        let exchange = match managed
-            .map(|route| self.catalog.admit(route, request, out))
-            .transpose()?
+        if managed.is_none()
+            && let Some(after) = Self::check_legacy_retirement(
+                out,
+                &managed_catalog::LegacyAddress::workspace(&route).retired(&binding.checkout),
+            )?
         {
-            Some(None) => return Ok(After::KeepAlive),
-            admitted => admitted.flatten(),
+            return Ok(after);
+        }
+        let std::ops::ControlFlow::Continue(exchange) =
+            self.catalog.admit(managed, request, out)?
+        else {
+            return Ok(After::KeepAlive);
         };
         match self.send(request, &endpoint.url, None, exchange.is_some()) {
             Ok(response)
@@ -424,6 +434,19 @@ impl Passthrough {
             Err(_) => respond_text(out, 502, "Workspace MCP fallback is unreachable")
                 .map(|()| After::KeepAlive),
         }
+    }
+
+    fn check_legacy_retirement(
+        out: &mut TcpStream,
+        retired: &anyhow::Result<bool>,
+    ) -> io::Result<Option<After>> {
+        let message = match retired {
+            Ok(false) => return Ok(None),
+            Ok(true) => "Hub retired this MCP route. Run `hub setup` and reconnect this server.",
+            Err(_) => "Hub cannot read its MCP route retirement state.",
+        };
+        respond_text(out, 503, message)?;
+        Ok(Some(After::KeepAlive))
     }
 
     /// Only requests addressed to the loopback origin, from no web page or
@@ -548,6 +571,15 @@ impl Passthrough {
             respond_text(out, 404, "Unknown passthrough address")?;
             return Ok(After::KeepAlive);
         };
+        if address.managed.is_none()
+            && let Some(home) = &self.auth_home
+            && let Some(after) = Self::check_legacy_retirement(
+                out,
+                &managed_catalog::LegacyAddress::OAuth(address.path()).retired(home.dir()),
+            )?
+        {
+            return Ok(after);
+        }
         let presented = request
             .header("authorization")
             .and_then(|value| {
@@ -587,13 +619,10 @@ impl Passthrough {
             .as_deref()
             .and_then(managed_catalog::Route::decode);
         loop {
-            let exchange = match managed
-                .clone()
-                .map(|route| self.catalog.admit(route, request, out))
-                .transpose()?
-            {
-                Some(None) => return Ok(After::KeepAlive),
-                admitted => admitted.flatten(),
+            let std::ops::ControlFlow::Continue(exchange) =
+                self.catalog.admit(managed.clone(), request, out)?
+            else {
+                return Ok(After::KeepAlive);
             };
             let response = match self.send(request, &url, Some(&bearer), exchange.is_some()) {
                 Ok(response) => response,

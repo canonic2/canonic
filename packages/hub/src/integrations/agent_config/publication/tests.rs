@@ -754,6 +754,104 @@ fn workspace_mcp_publication_generates_portable_claude_and_codex_entries() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn workspace_route_recovery_retires_legacy_and_keeps_the_unapproved_agent_connected() {
+    use crate::integrations::agent_config::managed_catalog::{LegacyAddress, PREFIX, Route};
+
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: http, url: {owner: hub, route: web, path: /mcp}}\npermissions: {agents: [codex], tools: {echo: allow}}\n",
+        ),
+    ]);
+    project.sync().unwrap();
+    let claude_url = || {
+        project.json(".mcp.json")["mcpServers"]["acme"]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let legacy_url = claude_url();
+    assert!(!legacy_url.contains(&format!("/{PREFIX}")));
+    project.record_catalog("acme", &["echo"]);
+    let root = project.root();
+    let plan = project.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&project, &plan);
+    let legacy = LegacyAddress::Workspace("web\0/mcp".into());
+    assert!(!legacy.retired(&root.path).unwrap());
+    assert_eq!(claude_url(), legacy_url);
+
+    finish_operation(&root, &id, &project.environment()).unwrap();
+    assert!(legacy.retired(&root.path).unwrap());
+    for (url, guarded) in [
+        (claude_url(), false),
+        (
+            codex_server(&project, "acme")["url"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            true,
+        ),
+    ] {
+        let url = url::Url::parse(&url).unwrap();
+        let locator = url.path().strip_prefix(&format!("/{PREFIX}")).unwrap();
+        let (encoded, _) = locator.split_once('/').unwrap();
+        let route = Route::decode(encoded).unwrap();
+        assert_eq!(route.accepted(url.path()).unwrap().1.guarded(), guarded);
+    }
+}
+
+#[test]
+fn narrow_setup_retires_the_previous_generation_shared_by_an_unselected_agent() {
+    use crate::integrations::{
+        agent_config::managed_catalog::Route, mcp_auth::passthrough::Address,
+    };
+
+    let project = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/acme.yml",
+            "schema_version: 1\nconnection: {transport: http, url: 'https://mcp.example.com/mcp', auth: {owner: hub, method: oauth}}\npermissions: {tools: {echo: allow}}\n",
+        ),
+    ]);
+    let root = project.root();
+    let mut environment = project.environment();
+    environment.auth_settings = Some(root.path.join("hub-home/settings.yml"));
+    let plan = |selection| {
+        let mut snapshot = Snapshot::capture(&root).unwrap();
+        snapshot.agents.clone_from(&project.agents);
+        super::plan(
+            &resolve::resolve(snapshot).unwrap(),
+            &selection,
+            false,
+            &environment,
+        )
+        .unwrap()
+    };
+    plan(Selection::default()).apply(&environment).unwrap();
+    let claude_url = || project.json(".mcp.json")["mcpServers"]["acme"]["url"].clone();
+    let before = claude_url();
+    let address = Address::from_url(before.as_str().unwrap()).unwrap();
+    let route = Route::decode(address.managed.as_deref().unwrap()).unwrap();
+    assert!(!route.accepted(&address.path()).unwrap().1.guarded());
+
+    project.record_catalog("acme", &["echo"]);
+    let narrow = plan(Selection {
+        agents: vec!["codex".into()],
+        servers: vec!["acme".into()],
+    });
+    narrow.apply(&environment).unwrap();
+    assert!(route_is_guarded(&project));
+    assert_eq!(claude_url(), before);
+    assert!(route.accepted(&address.path()).is_err());
+
+    plan(Selection::default()).apply(&environment).unwrap();
+    assert_ne!(claude_url(), before);
+    assert!(route.accepted(&address.path()).is_err());
+}
+
 #[test]
 fn workspace_mcp_refuses_unsupported_agent_before_writing_other_entries() {
     let project = Project::new(&[
@@ -2903,7 +3001,7 @@ fn a_catalog_without_the_allowed_tools_drops_the_guard_through_review() {
         "{notices}"
     );
     plan.apply(&project.environment()).unwrap();
-    assert!(managed().is_none());
+    assert!(!route_is_guarded(&project));
 }
 
 #[test]
@@ -2965,18 +3063,12 @@ fn a_catalog_made_unsafe_after_review_refuses_as_stale() {
 
 #[test]
 fn an_unsafe_catalog_is_unavailable_evidence_rather_than_a_refusal() {
-    use crate::integrations::mcp_auth::passthrough::Address;
-
     let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow}\n";
     let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
-    let managed = || {
-        Address::from_url(codex_server(&project, "acme")["url"].as_str().unwrap())
-            .unwrap()
-            .managed
-    };
+    let managed = || route_is_guarded(&project);
     project.record_catalog("acme", &["echo"]);
     project.sync().unwrap();
-    assert!(managed().is_some());
+    assert!(managed());
 
     // An oversized catalog is never read, and the guard it held is dropped
     // only through the review.
@@ -2991,7 +3083,7 @@ fn an_unsafe_catalog_is_unavailable_evidence_rather_than_a_refusal() {
         "{notices}"
     );
     plan.apply(&project.environment()).unwrap();
-    assert!(managed().is_none());
+    assert!(!managed());
     assert_eq!(
         codex_server(&project, "acme")["tools"]["echo"]["approval_mode"].as_str(),
         Some("approve")
@@ -3003,19 +3095,13 @@ fn an_unsafe_catalog_is_unavailable_evidence_rather_than_a_refusal() {
 
 #[test]
 fn a_stale_catalog_leaves_a_managed_route_unguarded_rather_than_refusing() {
-    use crate::integrations::mcp_auth::passthrough::Address;
-
     let source = "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.example.com/mcp\n  auth: {owner: hub, method: oauth}\npermissions:\n  tools: {echo: allow, absent: allow}\n";
     let project = Project::new(&[CONFIG, (".hub/mcp/acme.yml", source)]).choosing(&["codex"]);
     // A tool missing from the catalog is only left out of the drift guard.
     project.record_catalog("acme", &["echo"]);
     project.sync().unwrap();
-    let managed = || {
-        Address::from_url(codex_server(&project, "acme")["url"].as_str().unwrap())
-            .unwrap()
-            .managed
-    };
-    assert!(managed().is_some());
+    let managed = || route_is_guarded(&project);
+    assert!(managed());
 
     // Evidence for another connection is ignored with a notice. Dropping the
     // existing guard goes through the review.
@@ -3035,11 +3121,22 @@ fn a_stale_catalog_leaves_a_managed_route_unguarded_rather_than_refusing() {
         "{notices}"
     );
     plan.apply(&project.environment()).unwrap();
-    assert!(managed().is_none());
+    assert!(!managed());
     assert_eq!(
         codex_server(&project, "acme")["tools"]["echo"]["approval_mode"].as_str(),
         Some("approve")
     );
+}
+
+fn route_is_guarded(project: &Project) -> bool {
+    use crate::integrations::{
+        agent_config::managed_catalog::Route, mcp_auth::passthrough::Address,
+    };
+
+    let server = codex_server(project, "acme");
+    let address = Address::from_url(server["url"].as_str().unwrap()).unwrap();
+    let route = Route::decode(address.managed.as_deref().unwrap()).unwrap();
+    route.accepted(&address.path()).unwrap().1.guarded()
 }
 
 #[test]

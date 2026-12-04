@@ -3,7 +3,7 @@
 
 use super::{
     catalog,
-    layout::{Root, Scope},
+    layout::{PROJECT_STATE, Root, Scope},
     publication::state,
 };
 use crate::{integrations::mcp_project, interface::hash::digest};
@@ -15,6 +15,53 @@ use std::{
 };
 
 pub(crate) const PREFIX: &str = "g/";
+
+/// The identity of a pre-generation address. Journal records identify an
+/// address, never a filesystem destination.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LegacyAddress {
+    OAuth(String),
+    Workspace(String),
+}
+
+impl LegacyAddress {
+    pub(crate) fn workspace(route: &super::model::RouteReference) -> Self {
+        Self::Workspace(format!("{}\0{}", route.route, route.path))
+    }
+
+    fn marker(&self) -> PathBuf {
+        let (state, identity) = match self {
+            Self::OAuth(target) => ("state", target),
+            Self::Workspace(target) => (PROJECT_STATE, target),
+        };
+        Path::new(state)
+            .join("retired-mcp-routes")
+            .join(digest(identity.as_bytes()))
+    }
+
+    pub(crate) fn retired(&self, root: &Path) -> anyhow::Result<bool> {
+        Ok(mcp_project::read_bounded(root, &self.marker(), 1)?.is_some())
+    }
+
+    pub(crate) fn retire(&self, root: &Path) -> anyhow::Result<()> {
+        if matches!(self, Self::OAuth(_)) {
+            use crate::integrations::mcp_auth::{Home, Overrides};
+
+            let home = Home::locate(&Overrides {
+                user_dir: Some(root.to_owned()),
+                ..Overrides::default()
+            })?;
+            home.private_dir(home.dir())?;
+        }
+        match mcp_project::publish_bounded(root, &self.marker(), b"1", false, 1) {
+            // Two checkouts can independently finish setup for the same
+            // legacy address. Either writer's identical record suffices.
+            Err(_) if self.retired(root).unwrap_or(false) => Ok(()),
+            result => result,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +195,12 @@ pub(crate) fn accepts_target(value: &Value, target: &str) -> bool {
 }
 
 impl Grant {
+    /// An empty exact grant binds only the route generation. Default-Allow
+    /// can be guarded even when the upstream reported an empty catalog.
+    pub(crate) fn guarded(&self) -> bool {
+        self.default_allow || !self.approved.is_empty()
+    }
+
     pub(crate) fn covers(&self, name: &str) -> bool {
         (self.default_allow && !self.exceptions.contains(name)) || self.approved.contains_key(name)
     }

@@ -95,6 +95,18 @@ impl Passthrough {
         let Ok(address) = workspace_mcp::unpack::<Address>(encoded) else {
             return text(out, 400, "Invalid Hub workspace catalog address");
         };
+        if managed.is_none() && address.approval.is_none() {
+            if let Err(error) = binding.verify() {
+                return text(out, 403, &crate::escape_controls(&error.to_string()));
+            }
+            if let Some(after) = Self::check_legacy_retirement(
+                out,
+                &managed_catalog::LegacyAddress::workspace(&address.route)
+                    .retired(&binding.checkout),
+            )? {
+                return Ok(after);
+            }
+        }
         let message = if request.method == "POST" {
             let Ok(message) = serde_json::from_slice::<Value>(&request.body) else {
                 return rpc_error(out, &Value::Null, -32700, "Invalid JSON-RPC message");
@@ -371,7 +383,7 @@ impl State {
     }
 
     fn call(&self, session: &Session, name: &str, message: &Value) -> anyhow::Result<Value> {
-        session.admit(name)?;
+        let guarded = session.admit(name)?;
         let mut endpoint =
             match workspace_mcp::route_endpoint(&session.binding, &session.address.route) {
                 Ok(endpoint) => endpoint,
@@ -386,7 +398,7 @@ impl State {
             };
         let mut upstream = lock(&session.upstream);
         for attempt in 0..2 {
-            session.connect_at(&mut upstream, endpoint, session.managed.is_some())?;
+            session.connect_at(&mut upstream, endpoint, guarded)?;
             session.admit(name)?;
             let active = upstream.as_mut().expect("connected upstream");
             if active.tools.get(name) != session.saved.get(name) {
@@ -594,10 +606,11 @@ impl Session {
         let tools = Arc::new(tools_from_pages(pages)?);
         if let Some(route) = &self.managed {
             let (server, grant) = route.accepted(&self.request_path)?;
-            if tools
-                .values()
-                .any(|tool| grant.observe_tool(tool).is_none())
-                || grant.approved.keys().any(|name| !tools.contains_key(name))
+            if grant.guarded()
+                && (tools
+                    .values()
+                    .any(|tool| grant.observe_tool(tool).is_none())
+                    || grant.approved.keys().any(|name| !tools.contains_key(name)))
             {
                 route.revoke(&server)?;
             }
@@ -610,7 +623,7 @@ impl Session {
         Ok(tools)
     }
 
-    fn admit(&self, name: &str) -> anyhow::Result<()> {
+    fn admit(&self, name: &str) -> anyhow::Result<bool> {
         anyhow::ensure!(
             !self.closed.load(Ordering::Acquire),
             "Workspace MCP session is closed"
@@ -621,8 +634,9 @@ impl Session {
                 !grant.covers(name) || !route.revoked()?,
                 "Managed MCP approvals for {server} are paused. Run `hub mcp catalog probe {server}`, review `hub setup --server {server}`, then reload the server in your agent."
             );
+            return Ok(grant.guarded());
         }
-        Ok(())
+        Ok(false)
     }
 }
 

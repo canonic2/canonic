@@ -7,7 +7,7 @@ use crate::{
     integrations::{
         agent_config::{
             layout::Root,
-            managed_catalog::{Grant, PREFIX, Route},
+            managed_catalog::{Grant, LegacyAddress, PREFIX, Route},
             model::{Auth, Authority, Connection, Decision, DefaultDecision, Http, HttpUrl},
             resolve::Server,
         },
@@ -19,13 +19,15 @@ use crate::{
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Default)]
 pub(super) struct Managed {
     pub(super) grants: BTreeMap<EntryKey, Grant>,
     pub(super) review: bool,
+    pub(super) retirements: BTreeSet<LegacyAddress>,
+    pub(super) retired_entries: BTreeSet<String>,
     /// Pause records, relative to the root, for new generations that replace
     /// a paused one. Publication writes them before the receipts name the
     /// new generation, so the relay never sees it unpaused.
@@ -133,10 +135,9 @@ fn shrink_guard(
     ));
 }
 
-/// The server and connection of a native entry Hub forwards (a Hub OAuth
-/// login or a workspace route) whose definition allows at least one tool on
-/// that entry's agents. Only these can carry a managed grant.
-fn guardable<'a>(effective: &'a Effective, item: &Desired) -> Option<(&'a Server, &'a Http)> {
+/// The connection Hub forwards and whether its permissions allow any tool on
+/// the entry's agents.
+fn forwarded<'a>(effective: &'a Effective, item: &Desired) -> Option<(&'a Server, &'a Http, bool)> {
     // Skill entries name no server.
     let server = effective.servers.get(&item.server)?;
     let Connection::Http(http) = &server.connection else {
@@ -150,18 +151,229 @@ fn guardable<'a>(effective: &'a Effective, item: &Desired) -> Option<(&'a Server
             .tools
             .values()
             .any(|decision| decision.value == Decision::Allow);
-    (forwarded
-        && allows
-        && is_server_entry(item, &effective.snapshot.root)
+    let allows = allows
         && permissions
             .agents
             .as_ref()
-            .is_none_or(|agents| agents.iter().any(|agent| item.surfaces.contains(agent))))
-    .then_some((server, http))
+            .is_none_or(|agents| agents.iter().any(|agent| item.surfaces.contains(agent)));
+    (forwarded && is_server_entry(item, &effective.snapshot.root)).then_some((server, http, allows))
+}
+
+fn legacy_address<'a>(
+    root: &'a Root,
+    environment: &'a super::Environment,
+    item: &Desired,
+    http: &Http,
+) -> Result<Option<(LegacyAddress, &'a Path)>> {
+    if let HttpUrl::Route(workspace) = &http.url {
+        return Ok(Some((LegacyAddress::workspace(workspace), &root.path)));
+    }
+    let Some(home) = environment.auth_settings.as_deref().and_then(Path::parent) else {
+        return Ok(None);
+    };
+    let url = item.value["url"].as_str().expect("projected HTTP URL");
+    let address = Address::from_url(url).map_err(Error::Other)?;
+    Ok(Some((LegacyAddress::OAuth(address.path()), home)))
+}
+
+fn previous_address(receipt: &Receipt) -> Option<LegacyAddress> {
+    let url = receipt.value["url"].as_str()?;
+    if let Ok(mut address) = Address::from_url(url) {
+        address.managed = None;
+        return Some(LegacyAddress::OAuth(address.path()));
+    }
+    let (_, encoded) = url.split_once(workspace_mcp::PROXY_PATH)?;
+    let workspace = if let Some(encoded) = encoded.strip_prefix(workspace_mcp::catalog::PREFIX) {
+        workspace_mcp::unpack::<workspace_mcp::catalog::Address>(encoded)
+            .ok()?
+            .route
+    } else {
+        workspace_mcp::unpack(encoded).ok()?
+    };
+    Some(LegacyAddress::workspace(&workspace))
+}
+
+fn unguarded(operation: &str) -> Grant {
+    Grant {
+        generation: operation.into(),
+        approved: BTreeMap::new(),
+        default_allow: false,
+        exceptions: BTreeSet::new(),
+    }
+}
+
+fn guard_from_evidence<'a>(
+    evidence: Option<(BTreeMap<String, String>, &'a [u8])>,
+    server: &Server,
+    operation: &str,
+) -> std::result::Result<(Grant, &'a [u8]), &'static str> {
+    let (approved, recorded) = evidence.ok_or("no usable catalog is recorded")?;
+    let default_allow = server.permissions.default.value == DefaultDecision::Allow;
+    if !default_allow && approved.is_empty() {
+        return Err("the recorded catalog lists none of the allowed tools");
+    }
+    let exceptions = server
+        .permissions
+        .tools
+        .iter()
+        .filter(|(_, decision)| default_allow && decision.value != Decision::Allow)
+        .map(|(name, _)| name.clone())
+        .collect();
+    Ok((
+        Grant {
+            generation: operation.into(),
+            approved,
+            default_allow,
+            exceptions,
+        },
+        recorded,
+    ))
+}
+
+fn reconcile_pause(
+    managed: &mut Managed,
+    notices: &mut BTreeSet<String>,
+    server: &str,
+    prior: &Route,
+    observed: &[u8],
+    recorded: &[u8],
+    replacement: Option<Route>,
+) -> bool {
+    if observed != digest(recorded).as_bytes() {
+        managed.review = true;
+        notices.insert(format!(
+            "{server}: review the refreshed catalog to resume managed MCP approvals"
+        ));
+        return false;
+    }
+    notices.insert(format!(
+        "{server}: managed MCP approvals are paused after catalog drift. {}",
+        prior.recovery(server),
+    ));
+    if let Some(route) = replacement {
+        // The changed grant retires the old URL. Carry its pause so that the
+        // tools covered by the new grant stay paused on the same evidence.
+        managed.pauses.insert(route.marker(), observed.to_vec());
+    }
+    true
+}
+
+struct Previous<'a> {
+    root: &'a Root,
+    entry: &'a str,
+    receipt: &'a Receipt,
+    grant: &'a Grant,
+}
+
+impl Previous<'_> {
+    fn reconcile(
+        &self,
+        managed: &mut Managed,
+        notices: &mut BTreeSet<String>,
+        server: &Server,
+        item: &Desired,
+        next: &mut Grant,
+        recorded: Option<&[u8]>,
+    ) -> Result<Option<(PathBuf, Option<Vec<u8>>)>> {
+        let Self {
+            root,
+            entry,
+            receipt,
+            grant,
+        } = self;
+        if next.guarded() {
+            shrink_guard(managed, notices, server, grant, next);
+        }
+        let unchanged = receipt.identity == item.identity
+            && grant.approved == next.approved
+            && grant.default_allow == next.default_allow
+            && grant.exceptions == next.exceptions;
+        let mut reuse = unchanged;
+        let mut marker = None;
+        if grant.guarded()
+            && let Some(recorded) = recorded
+        {
+            let prior = Route::new(root, entry, grant);
+            let revoked = prior.revocation().map_err(Error::Other)?;
+            if let Some(observed) = &revoked {
+                reuse &= reconcile_pause(
+                    managed,
+                    notices,
+                    &server.id,
+                    &prior,
+                    observed,
+                    recorded,
+                    (!unchanged).then(|| Route::new(root, entry, next)),
+                );
+            }
+            marker = Some((prior.marker(), revoked));
+        }
+        if reuse {
+            next.generation.clone_from(&grant.generation);
+        }
+        Ok(marker)
+    }
+}
+
+struct Pending<'a> {
+    address: LegacyAddress,
+    key: &'a EntryKey,
+    item: &'a mut Desired,
+    http: &'a Http,
+    grant: Option<Grant>,
+}
+
+fn finish_unguarded(
+    root: &Root,
+    operation: &str,
+    receipts: &Receipts,
+    transitions: &BTreeSet<LegacyAddress>,
+    entries: Vec<Pending<'_>>,
+    managed: &mut Managed,
+    notices: &mut BTreeSet<String>,
+) -> Result<()> {
+    for Pending {
+        address,
+        key,
+        item,
+        http,
+        grant,
+    } in entries
+    {
+        let grant = if transitions.contains(&address) || managed.retirements.contains(&address) {
+            unguarded(operation)
+        } else if let Some(grant) = grant {
+            grant
+        } else {
+            continue;
+        };
+        bind_entry(root, item, http, &key.id(), &grant)?;
+        managed.grants.insert(key.clone(), grant);
+    }
+    if !transitions.is_empty() {
+        let published: BTreeSet<_> = managed.grants.keys().map(EntryKey::id).collect();
+        for (id, receipt) in &receipts.entries {
+            if receipt
+                .managed_grant
+                .as_ref()
+                .is_some_and(|grant| !grant.guarded())
+                && !published.contains(id)
+                && previous_address(receipt).is_some_and(|address| transitions.contains(&address))
+            {
+                managed.retired_entries.insert(id.clone());
+                notices.insert(format!(
+                    "{}: run setup and reconnect agents using an earlier unguarded URL",
+                    receipt.server
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn bind(
     effective: &Effective,
+    environment: &super::Environment,
     desired: &mut BTreeMap<EntryKey, Desired>,
     receipts: &Receipts,
     operation: &str,
@@ -170,31 +382,42 @@ pub(super) fn bind(
 ) -> Result<Managed> {
     let root = &effective.snapshot.root;
     let mut managed = Managed::default();
-    if effective.authority.requested != Authority::Hub {
-        return Ok(managed);
-    }
+    let mut unguarded_entries = Vec::new();
+    let mut transitions = BTreeSet::new();
     for (key, item) in desired {
-        let Some((server, http)) = guardable(effective, item) else {
+        let Some((server, http, allows)) = forwarded(effective, item) else {
             continue;
         };
-        let oauth = matches!(http.auth, Auth::HubOAuth { .. });
-        let default_allow = server.permissions.default.value == DefaultDecision::Allow;
+        let allows = allows && effective.authority.requested == Authority::Hub;
         let entry = key.id();
-        let previous = receipts
-            .entries
-            .get(&entry)
-            .and_then(|receipt| receipt.managed_grant.as_ref());
-        let found = match evidence(root, server, inputs, notices) {
-            Some((approved, _)) if !default_allow && approved.is_empty() => {
-                Err("the recorded catalog lists none of the allowed tools")
+        let receipt = receipts.entries.get(&entry);
+        let previous = receipt.and_then(|receipt| receipt.managed_grant.as_ref());
+        let legacy = legacy_address(root, environment, item, http)?;
+        let retired = legacy
+            .as_ref()
+            .map(|(address, root)| address.retired(root))
+            .transpose()
+            .map_err(Error::Other)?
+            .unwrap_or(false);
+        if !allows && previous.is_none() && !retired {
+            if let Some((address, _)) = legacy {
+                unguarded_entries.push(Pending {
+                    address,
+                    key,
+                    item,
+                    http,
+                    grant: None,
+                });
             }
-            Some(found) => Ok(found),
-            None => Err("no usable catalog is recorded"),
-        };
-        let (approved, recorded) = match found {
-            Ok(found) => found,
+            continue;
+        }
+        let found = allows
+            .then(|| evidence(root, server, inputs, notices))
+            .flatten();
+        let (mut grant, recorded) = match guard_from_evidence(found, server, operation) {
+            Ok((grant, recorded)) => (grant, Some(recorded)),
             Err(reason) => {
-                if let Some(previous) = previous {
+                if let Some(previous) = previous.filter(|grant| allows && grant.guarded()) {
                     lose_guard(
                         &mut managed,
                         notices,
@@ -205,72 +428,73 @@ pub(super) fn bind(
                         reason,
                     );
                 }
-                continue;
+                (unguarded(operation), None)
             }
         };
-        let mut grant = Grant {
-            generation: operation.into(),
-            approved,
-            default_allow,
-            exceptions: server
-                .permissions
-                .tools
-                .iter()
-                .filter(|(_, decision)| default_allow && decision.value != Decision::Allow)
-                .map(|(name, _)| name.clone())
-                .collect(),
-        };
-        if let Some(receipt) = receipts.entries.get(&entry)
-            && let Some(previous) = &receipt.managed_grant
+        if let (Some(receipt), Some(prior)) = (receipt, previous)
+            && let Some((marker, revoked)) = (Previous {
+                root,
+                entry: &entry,
+                receipt,
+                grant: prior,
+            })
+            .reconcile(&mut managed, notices, server, item, &mut grant, recorded)?
         {
-            shrink_guard(&mut managed, notices, server, previous, &grant);
-            let unchanged = receipt.identity == item.identity
-                && previous.approved == grant.approved
-                && previous.default_allow == grant.default_allow
-                && previous.exceptions == grant.exceptions;
-            let previous_route = Route::new(root, &entry, previous);
-            let revoked = previous_route.revocation().map_err(Error::Other)?;
-            if let Some(observed) = &revoked {
-                if observed == digest(recorded).as_bytes() {
+            inputs.insert(marker, revoked);
+        }
+
+        if let Some((address, _)) = legacy {
+            if !grant.guarded() {
+                unguarded_entries.push(Pending {
+                    address,
+                    key,
+                    item,
+                    http,
+                    grant: Some(grant),
+                });
+                continue;
+            }
+            if previous.is_none_or(|grant| !grant.guarded()) {
+                transitions.insert(address.clone());
+            }
+            if !retired {
+                if matches!(address, LegacyAddress::OAuth(_)) {
                     notices.insert(format!(
-                        "{}: managed MCP approvals are paused after catalog drift. {}",
-                        server.id,
-                        previous_route.recovery(&server.id)
-                    ));
-                    if unchanged {
-                        grant.generation.clone_from(&previous.generation);
-                    } else {
-                        // A changed grant never reuses the paused generation:
-                        // the relay checks the pause only for tools the
-                        // current grant covers, so an agent still on the old
-                        // URL could call a tool the new grant no longer
-                        // allows. The new generation retires the old URL and
-                        // starts paused on the same catalog evidence.
-                        let route = Route::new(root, &entry, &grant);
-                        managed.pauses.insert(route.marker(), observed.clone());
-                    }
-                } else {
-                    managed.review = true;
-                    notices.insert(format!(
-                        "{}: review the refreshed catalog to resume managed MCP approvals",
+                        "{}: agents using the legacy Hub OAuth URL for this login must reconnect with current setup settings",
                         server.id
                     ));
                 }
-            } else if unchanged {
-                grant.generation.clone_from(&previous.generation);
+                managed.retirements.insert(address);
             }
-            inputs.insert(previous_route.marker(), revoked);
         }
-
-        let route = Route::new(root, &entry, &grant);
-        if matches!(&http.url, HttpUrl::Route(workspace) if workspace.catalog) {
-            bind_workspace_catalog(item, &entry, &grant)?;
-        } else {
-            bind_url(item, &route, oauth)?;
-        }
+        bind_entry(root, item, http, &entry, &grant)?;
         managed.grants.insert(key.clone(), grant);
     }
+    finish_unguarded(
+        root,
+        operation,
+        receipts,
+        &transitions,
+        unguarded_entries,
+        &mut managed,
+        notices,
+    )?;
     Ok(managed)
+}
+
+fn bind_entry(
+    root: &Root,
+    item: &mut Desired,
+    http: &Http,
+    entry: &str,
+    grant: &Grant,
+) -> Result<()> {
+    if matches!(&http.url, HttpUrl::Route(workspace) if workspace.catalog) {
+        bind_workspace_catalog(item, entry, grant)
+    } else {
+        let route = Route::new(root, entry, grant);
+        bind_url(item, &route, matches!(http.auth, Auth::HubOAuth { .. }))
+    }
 }
 
 /// Sets the generation on a receipt's workspace catalog grant and address
