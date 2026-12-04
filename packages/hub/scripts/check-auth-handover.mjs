@@ -1,4 +1,4 @@
-import { buildReleases, cargoExecutable, fixtureTest } from './check-handover-releases.mjs';
+import { buildReleases, fixtureTest } from './check-handover-releases.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +31,7 @@ if(flags.includes('--store') && process.platform==='darwin'){
   }
 }
 const filter=focused ?? (flags.includes('--store')?'auth_handover_native_store_independent_releases':'auth_handover_independent_releases');
-const child=spawn(cargoExecutable(),fixtureTest(filter),{
+const child=spawn('cargo',fixtureTest(filter),{
   cwd:hub,stdio:'inherit',env:{...process.env,HUB_TEST_AUTH_BINARIES:JSON.stringify(binaries)},
 });
 const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',resolve);});

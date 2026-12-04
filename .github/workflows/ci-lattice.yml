@@ -28,9 +28,33 @@ concurrency:
 
 jobs:
   check:
-    name: Lattice checks
+    name: Lattice • ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Release selection
+            command: (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p 'test_*release_version.py')
+            node: false
+          - name: Lint
+            command: pnpm run lint
+            node: true
+          - name: Format
+            command: pnpm run format:check
+            node: true
+          - name: Typecheck
+            command: pnpm run typecheck
+            node: true
+          - name: Unit tests
+            command: pnpm test
+            node: true
+          - name: Browser tests
+            command: |
+              pnpm run browser:install --with-deps
+              pnpm run test:browser
+            node: true
     defaults:
       run:
         shell: bash
@@ -39,25 +63,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test automatic release selection
-        working-directory: .
-        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*release_version.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.node
         with:
           node-version: 24
           package-manager-cache: false
       - name: Install locked dependencies
+        if: matrix.node
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-      - name: Check lint, formatting, and types
-        run: |
-          pnpm run lint
-          pnpm run format:check
-          pnpm run typecheck
-      - name: Run unit tests
-        run: pnpm test
-      - name: Run browser tests
-        run: |
-          pnpm run browser:install --with-deps
-          pnpm run test:browser
+      - name: Run ${{ matrix.name }}
+        run: ${{ matrix.command }}

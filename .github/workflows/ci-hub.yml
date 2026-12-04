@@ -42,9 +42,24 @@ jobs:
   check:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Hub checks
+    name: Hub • ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Format
+            command: cargo fmt --all --check
+          - name: Lint
+            command: cargo clippy --locked --workspace --all-targets
+          - name: Tests
+            command: cargo nextest run --locked
+            nextest: true
+          - name: Doctests
+            command: cargo test --doc --locked
+          - name: Release packaging
+            command: (cd scripts && python3 -B -m unittest test_release_build)
     defaults:
       run:
         shell: bash
@@ -54,19 +69,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        if: matrix.nextest
         with:
           tool: cargo-nextest
-      - name: Check formatting
-        run: cargo fmt --all --check
-      - name: Lint and type-check
-        run: cargo clippy --locked --workspace --all-targets
-      - name: Run tests
-        run: cargo nextest run --locked
-      - name: Test documentation examples
-        run: cargo test --doc --locked
-      - name: Test release packaging
-        working-directory: packages/hub/scripts
-        run: python3 -B -m unittest test_release_build
+      - name: Run ${{ matrix.name }}
+        run: ${{ matrix.command }}
 
   windows:
     needs: changes

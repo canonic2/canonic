@@ -422,8 +422,7 @@ directory, where rustup selects the pinned toolchain.
 `cargo test --locked` also runs the behavioral tests. `cargo llvm-cov nextest
 --locked` produces a coverage report; it is not a coverage threshold. Cargo
 nextest, deny, and llvm-cov are optional developer tools installed separately.
-Use `~/.cargo/bin/cargo` when Cargo is not on PATH and `--offline` only with a
-populated dependency cache.
+Use `--offline` only with a populated dependency cache.
 
 | Area | Configuration and behavior |
 | --- | --- |
@@ -568,8 +567,7 @@ are not installed-host acceptance evidence. Interactive Ask acceptance/cancel,
 other platforms, OpenCode V2 and hook/plugin startup failure protection remain
 separate targets and limits.
 
-Run Cargo through rustup, from this package, so it selects the pinned
-toolchain; use `~/.cargo/bin/cargo` when another Cargo comes first on PATH.
+Run Cargo from this package, so rustup selects the pinned toolchain.
 
 ## Debug builds and diagnostics
 

@@ -875,7 +875,7 @@ strictly advancing decoded timestamps. It sends no phone input. Point
 `TESTRUN_TEST_BINARY` at the installed command to verify that installation:
 
 ```sh
-TESTRUN_TEST_DEVICE=SELECTED-UDID TESTRUN_TEST_BINARY="$HOME/.local/bin/testrun" ~/.cargo/bin/cargo test --manifest-path packages/testrun/Cargo.toml --features acceptance-ios-device --test integration managed_readonly_repeated_connect_observe_disconnect -- --nocapture --test-threads=1
+TESTRUN_TEST_DEVICE=SELECTED-UDID TESTRUN_TEST_BINARY="$HOME/.local/bin/testrun" cargo test --manifest-path packages/testrun/Cargo.toml --features acceptance-ios-device --test integration managed_readonly_repeated_connect_observe_disconnect -- --nocapture --test-threads=1
 ```
 
 ## Individual Rust verification

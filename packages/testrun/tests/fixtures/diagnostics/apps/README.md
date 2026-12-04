@@ -479,7 +479,7 @@ before collecting runtime evidence. This verifies one simple logging bridge,
 not arbitrary native plugins or their failure behavior.
 
 ```sh
-node tools/pin-diagnostic-cli.mjs ~/.cargo/bin/cargo /absolute/new-pinned-testrun
+node tools/pin-diagnostic-cli.mjs /absolute/bin/cargo /absolute/new-pinned-testrun
 node tools/build-diagnostic-react-native.mjs expo /absolute/owned/expo-root /absolute/bin/pnpm /absolute/android-sdk /absolute/jdk /absolute/gradle-cache 8097
 node tools/build-diagnostic-react-native.mjs react-native /absolute/owned/rn-root /absolute/bin/pnpm /absolute/android-sdk /absolute/jdk /absolute/gradle-cache 8097
 node tools/accept-diagnostic-react-native.mjs /absolute/pinned/testrun /absolute/owned/expo-or-rn-root /absolute/bin/pnpm /absolute/android-sdk /absolute/jdk /absolute/new-run 8097

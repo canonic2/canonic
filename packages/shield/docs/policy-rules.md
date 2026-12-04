@@ -460,11 +460,15 @@ includes existing hidden descendants; declared policy exclusions still apply.
 Native callbacks check explicitly named protected paths and auxiliary files,
 without scanning search descendants or imposing directory-size or depth limits.
 A search of an approved folder follows policy even when protected files exist
-below it. Direct reads of Shield state or caches remain blocked, and direct
-agent-settings reads retain their approval requirements.
+below it. Inside the project, direct reads and listings of Shield's project
+state and agent settings follow ordinary policy and declared read exclusions;
+writes to them stay blocked. Shield's per-user state and caches stay blocked.
 `--no-ignore` without glob filters supplies a visible-only footprint.
 A `--files` listing supports `--hidden` and globs and skips the native
-content check; declared policy exclusions still apply. Hidden listings retain
+content check; declared policy exclusions still apply. Shield recognizes a
+listing the way ripgrep parses it, so `rg -e --files src` is a content search
+for the text `--files`. The program a listing runs is checked like a write, so
+an executable inside Shield's project state stays blocked. Hidden listings retain
 the existing-entry footprint even with `--no-ignore`. A `-` operand, helper programs (`--pre`,
 `--pre-glob`, `-z`, `--hostname-bin`), `-L`/`--follow`, informational modes such
 as `--version` and options ripgrep does not define remain unverified. `--no-config` is optional. Shield trusts ambient ripgrep configuration
