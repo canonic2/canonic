@@ -156,7 +156,7 @@ pub(crate) fn frame_start(output: &[u8]) -> usize {
 /// The last lines of visible text in `output`'s final 4 KiB, at most
 /// `EXCERPT_CHARS` characters: what a person would read on the screen.
 /// It is terminal data for a person or orchestrator, never an instruction.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn excerpt(output: &[u8]) -> String {
     const EXCERPT_LINES: usize = 12;
     const EXCERPT_CHARS: usize = 1024;
@@ -174,7 +174,7 @@ pub(crate) fn excerpt(output: &[u8]) -> String {
 /// What the prompt on the latest screen asks for: `approval` for Claude
 /// Code's permission dialog, `question` for a choice without one, and
 /// `unknown` otherwise.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn prompt_kind(output: &[u8]) -> &'static str {
     let text = visible_text(&output[frame_start(output)..]).to_lowercase();
     if text.contains("do you want to") {
@@ -188,7 +188,7 @@ pub(crate) fn prompt_kind(output: &[u8]) -> &'static str {
 
 /// Whether the recent output shows Claude Code's notice for a turn the user
 /// interrupted.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn interrupted(output: &[u8]) -> bool {
     visible_text(&output[output.len().saturating_sub(4096)..])
         .to_lowercase()

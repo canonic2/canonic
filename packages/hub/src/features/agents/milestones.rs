@@ -119,6 +119,7 @@ impl Journal {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn epoch(&self) -> &str {
         &self.epoch
     }

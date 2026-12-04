@@ -2,7 +2,12 @@
 //! wait` and MCP `agent_wait`.
 //!
 //! Following only observes. It never answers a prompt, writes to a terminal
-//! or changes the task.
+//! or changes the task. Requests are validated on every platform; only the
+//! macOS agent terminal follows them.
+#![cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "used only by the macOS agent terminal")
+)]
 
 use crate::workspaces::{Error, Result};
 use serde_json::{Map, Value, json};
