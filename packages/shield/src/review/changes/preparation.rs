@@ -23,14 +23,14 @@ pub(in crate::review) struct Capture {
 
 /// Whether a call can prepare in the background. Input that is invalid on its
 /// own is refused here, before any task exists.
-pub(in crate::review) fn eligible(context: &Context, arguments: &Value) -> Result<bool, Error> {
+pub(in crate::review) fn eligible(arguments: &Value) -> Result<bool, Error> {
     if arguments.get("preparation_task_id").is_some() {
         return Ok(false);
     }
     let input: Input = serde_json::from_value(arguments.clone())
         .map_err(|_| Error::Invalid("invalid preparation arguments"))?;
     validate_input(&input)?;
-    validate_changes(context, &input.changes()?)?;
+    validate_changes(&input.changes()?)?;
     Ok(true)
 }
 
@@ -39,7 +39,7 @@ pub(in crate::review) fn capture(
     arguments: &Value,
     checkpoint: Checkpoint<'_>,
 ) -> Result<Capture, Error> {
-    if !eligible(context, arguments)? {
+    if !eligible(arguments)? {
         return Err(Error::Invalid("this change requires synchronous review"));
     }
     let input: Input = serde_json::from_value(arguments.clone())

@@ -115,7 +115,7 @@ pub(super) fn create(
     {
         return None;
     }
-    match review::preparation_tasks::eligible(review, &call.arguments) {
+    match review::preparation_tasks::eligible(&call.arguments) {
         Ok(false) => return None,
         Err(error) => {
             return Some(Outcome::Tool(response::tool_result(

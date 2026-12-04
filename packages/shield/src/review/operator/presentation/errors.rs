@@ -91,15 +91,6 @@ pub(in crate::review::operator) fn recovery(
     let report = report(command, error);
     serde_json::json!({"details":report.cause(),"recovery":report.help})
 }
-/// A rule naming this machine's folders; the cause says what to write instead.
-fn not_portable() -> Report {
-    Report::detailed(
-        "The rule names a folder on this machine",
-        "A project rule must match on every checkout and machine.",
-        &["Write the rule as the cause describes, then retry."],
-    )
-}
-
 fn invalid_policy_files(problem: &str) -> Report {
     let mut report = Report::new(
         "The policy files are invalid",
@@ -167,7 +158,6 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
         Error::UnsupportedReleases(pack) => unsupported_releases(pack),
         Error::StateCorrupt { path } => corrupt_state(path),
         Error::StateFormat { path, observed } => state_format(path, observed),
-        Error::NotPortable(_) => not_portable(),
         // Only the agent's MCP group approval refuses this way.
         Error::Grouped { reason, .. } => Report::new(
             "The requests cannot be approved together",
@@ -881,9 +871,6 @@ mod tests {
             Error::Policy(crate::policy::Error::Limit),
             Error::Io(io::Error::new(io::ErrorKind::NotFound, "acme.yml missing")),
             Error::UnsupportedReleases("0123456789abcdef/acme/git".into()),
-            Error::NotPortable(
-                "the rule names /Users/acme/project; write it relative to the project".into(),
-            ),
             Error::Dependency(canonic_registry_kit::resolution::Error::Limit),
             Error::Policy(crate::policy::Error::Interrupted),
             Error::Policy(crate::policy::Error::Contract("invalid requirement")),

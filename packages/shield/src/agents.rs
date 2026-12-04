@@ -54,16 +54,6 @@ impl ToolMapping {
     }
 }
 
-/// The folders a portable rule must not name, discovered the way every adapter
-/// discovers its working files, with no agent session.
-pub(crate) fn machine_roots(project: &Path) -> Vec<crate::policy::rules::portability::Root> {
-    let scopes: Vec<_> = ADAPTERS
-        .iter()
-        .map(|adapter| adapter.working_files(&Value::Null, project))
-        .collect();
-    working_files::machine_roots(&scopes, project)
-}
-
 pub(crate) fn names() -> clap::builder::PossibleValuesParser {
     clap::builder::PossibleValuesParser::new(ADAPTERS.iter().map(|a| a.spec().id))
 }

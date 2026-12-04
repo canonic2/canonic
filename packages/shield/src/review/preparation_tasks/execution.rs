@@ -8,8 +8,8 @@ use serde_json::json;
 
 type Publish = Box<dyn Fn(&Record, Value) -> Result<Value, Error> + Send + 'static>;
 
-pub(crate) fn eligible(context: &Context, arguments: &Value) -> Result<bool, Error> {
-    super::super::changes::preparation::eligible(context, arguments)
+pub(crate) fn eligible(arguments: &Value) -> Result<bool, Error> {
+    super::super::changes::preparation::eligible(arguments)
 }
 
 #[cfg(test)]

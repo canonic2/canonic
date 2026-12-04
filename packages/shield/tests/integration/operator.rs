@@ -1319,46 +1319,41 @@ fn rule_edit_preserves_conditions_and_only_changes_explicit_values() {
 
 #[test]
 #[cfg(any(unix, windows))]
-fn rule_add_and_edit_refuse_rules_naming_the_checkout() {
-    let root = TempDir::new().expect("project");
-    let checkout = root.path().canonicalize().expect("project path");
-    let arguments = json!(["--prefix", checkout, "start"]).to_string();
-    assert_eq!(interactive(&root, &["init"], "yes\n")["code"], 0);
-    let before = query(&root, &["status"])["active"].clone();
-    let refused = interactive(
-        &root,
-        &["rule", "add"],
-        &format!("start\nargv\nnpm\n{arguments}\nallow\nStart Acme\n\nyes\n"),
-    );
-    assert_ne!(refused["code"], 0, "{refused}");
-    let stderr = refused["stderr"].as_str().expect("stderr");
-    assert!(
-        stderr.contains("names a folder on this machine"),
-        "{refused}"
-    );
-    assert_eq!(query(&root, &["status"])["active"], before);
-    // A portable rule is accepted; editing it to name the checkout is not.
-    let added = interactive(
-        &root,
-        &["rule", "add"],
-        "start\nargv\nnpm\n[\"start\"]\nallow\nStart Acme\n\nyes\n",
-    );
-    assert_eq!(added["code"], 0, "{added}");
-    let before = query(&root, &["status"])["active"].clone();
-    let refused = interactive(
-        &root,
-        &["rule", "edit", "start"],
-        &format!("\n\n{arguments}\n\n\nyes\n"),
-    );
-    assert_ne!(refused["code"], 0, "{refused}");
-    assert!(
-        refused["stderr"]
-            .as_str()
-            .expect("stderr")
-            .contains("names a folder on this machine"),
-        "{refused}"
-    );
-    assert_eq!(query(&root, &["status"])["active"], before);
+fn rule_add_and_edit_accept_absolute_node_arguments_in_both_layers() {
+    for (flags, rules_file) in [
+        (&[][..], ".shield/rules.yml"),
+        (&["--local"][..], ".shield/rules.local.yml"),
+    ] {
+        let root = TempDir::new().expect("project");
+        let checkout = root.path().canonicalize().expect("project path");
+        let arguments = json!([checkout.join("scripts/start.mjs")]);
+        let edited = json!([checkout.join("scripts/release.mjs")]);
+        assert_eq!(interactive(&root, &["init"], "yes\n")["code"], 0);
+        let add = ["rule", "add"]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .collect::<Vec<_>>();
+        let result = interactive(
+            &root,
+            &add,
+            &format!("acme-script\nargv\nnode\n{arguments}\nallow\nRun Acme script\n\nyes\n"),
+        );
+        assert_eq!(result["code"], 0, "{result}");
+        let persisted_arguments = || {
+            let source = std::fs::read_to_string(root.path().join(rules_file)).unwrap();
+            let rules: Value = serde_saphyr::from_str(&source).unwrap();
+            rules["rules"][0]["conditions"]["arguments"]["values"].clone()
+        };
+        assert_eq!(persisted_arguments(), arguments);
+
+        let edit = ["rule", "edit", "acme-script"]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .collect::<Vec<_>>();
+        let result = interactive(&root, &edit, &format!("\n\n{edited}\n\n\nyes\n"));
+        assert_eq!(result["code"], 0, "{result}");
+        assert_eq!(persisted_arguments(), edited);
+    }
 }
 
 #[test]

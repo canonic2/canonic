@@ -3,7 +3,7 @@
 //! The pure policy core is grouped by family, each a self-named module:
 //! - `model`: version-1 documents, schema, templates, variables, legacy forms.
 //! - `rules`: structured predicates, argv grammars, patterns, selectors,
-//!   directory options and portability.
+//!   directory options.
 //! - `resolution`: compiled plans, executable index, partitions, provenance
 //!   and resolver evidence feeding the Allow/Ask/Deny decision.
 //! - `dependencies`: pack dependencies and profiles as ordered levels.

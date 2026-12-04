@@ -67,7 +67,7 @@ pub(super) fn mutate(
         }
         RuleCommand::List { .. } => return Err(Error::Invalid("invalid operator command")),
     };
-    let (next, meta, _) = crate::review::changes::custom_rule(context, &before, &change, None)?;
+    let (next, meta, _) = crate::review::changes::custom_rule(&before, &change, None)?;
     state::write_reviewed(context, &before, next, meta, &mut tty, &base)
 }
 fn guided_rule(id: &str, existing: Option<&Value>, tty: &mut Terminal) -> Result<Value, Error> {
@@ -195,7 +195,7 @@ fn rule_entries(
 }
 
 fn operation_conditions(tty: &mut Terminal) -> Result<Value, Error> {
-    let executable = tty.prompt("Executable (name or portable path)")?;
+    let executable = tty.prompt("Executable (name or path)")?;
     let prefix: Vec<String> = serde_json::from_str(
         &tty.prompt("Operation words as JSON, for example [\"nextest\",\"run\"]")?,
     )

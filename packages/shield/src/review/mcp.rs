@@ -1292,10 +1292,7 @@ fn invalid_input_message(error: &Error) -> String {
         Error::Invalid(reason) | Error::Policy(crate::policy::Error::Contract(reason)) => {
             format!("Invalid input: {reason}")
         }
-        // The path in the message is one the caller submitted. Directory
-        // conflicts name a bounded option, tool file and sources; no machine paths.
-        Error::NotPortable(message)
-        | Error::Policy(crate::policy::Error::DirectoryOptionConflict(message)) => {
+        Error::Policy(crate::policy::Error::DirectoryOptionConflict(message)) => {
             format!("Invalid input: {message}")
         }
         // Bounded selection and variable identifiers and a static reason; never a value.
