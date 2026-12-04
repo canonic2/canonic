@@ -1072,8 +1072,10 @@ impl Store {
     }
 
     /// The registry with every workspace's retained history, for tests that
-    /// inspect records after they settled.
+    /// inspect records after they settled. Its callers admit runs, which needs
+    /// the native process runtime.
     #[cfg(test)]
+    #[cfg(target_os = "macos")]
     pub(crate) fn retained_state(&self) -> Registry {
         let mut bundles = Vec::new();
         for workspace in self.state.workspaces.keys() {

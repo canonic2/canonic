@@ -63,6 +63,19 @@ fn declared_paths_expand_home_tokens_and_keep_a_partial_prefix_name() {
     assert_eq!(traversal.code, "sandbox_path");
 }
 
+#[cfg(unix)]
+#[test]
+fn lenient_resolution_resolves_the_deepest_existing_ancestor_and_keeps_missing_names() {
+    let temp = TempDir::new().unwrap();
+    let real = temp.path().canonicalize().unwrap().join("real");
+    fs::create_dir(&real).unwrap();
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let resolved = lenient(&link.join("absent/child")).unwrap();
+    assert_eq!(resolved, real.join("absent/child"));
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn lenient_resolution_matches_the_canonical_form_seatbelt_checks() {
     // Seatbelt sees /private/tmp, not the /tmp symlink.

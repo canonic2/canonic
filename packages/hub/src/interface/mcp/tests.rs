@@ -239,7 +239,12 @@ fn discard_maps_to_removal_and_keeps_host_confirmation_and_terminal_remedies() {
     let removal = removal_of(&args);
     assert!(removal.discard_changes);
     assert_eq!(removal.keep, [crate::interface::cli::Keep::Branches]);
+    // MCP pins the project before deciding; discovery from the test's folder
+    // would depend on the checkout around it.
+    let temp = tempfile::tempdir().unwrap();
     let cli = Cli {
+        root: temp.path().to_path_buf(),
+        root_explicit: true,
         command: commands::command("workspace_remove", &args).unwrap(),
         ..cli()
     };

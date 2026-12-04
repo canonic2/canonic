@@ -1,6 +1,8 @@
 //! Public plugin workflows in disposable projects; no installed Spec Kit or agent needed.
 
-use assert_cmd::cargo::{cargo_bin, cargo_bin_cmd};
+use assert_cmd::cargo::cargo_bin;
+#[cfg(target_os = "macos")]
+use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
@@ -132,11 +134,13 @@ impl Fixture {
         self.write("hub.yml", "version: 2\nservices: {}\ncommands:\n  verify:\n    command: [/usr/bin/true]\n  fail:\n    command: [/usr/bin/false]\n");
     }
 
+    #[cfg(target_os = "macos")]
     fn peer_state(&self) -> Value {
         serde_json::from_slice(&fs::read(self.checkout.join(".specify/test-runs.json")).unwrap())
             .unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     fn verify_publisher_coexistence(&self, specify: &std::ffi::OsStr) {
         let skill = self
             .checkout
@@ -243,6 +247,7 @@ fn mcp_binding_preview_inspects_the_selected_change() {
     assert!(client.close().success());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -519,6 +524,7 @@ fn ambiguity_disable_and_unbind_preserve_external_work() {
     assert!(fixture.checkout.join("specs/002-web/spec.md").is_file());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn reconcile_during_admission_does_not_steal_the_launchers_version_or_owner() {
     let fixture = Fixture::new();
@@ -620,21 +626,26 @@ fn workflow_confirmation_shows_the_program_and_refuses_changed_selection() {
         ])["ok"],
         true
     );
-    let id = client.request("plugin_workflow_run", arguments.clone());
-    let form = client.recv();
-    assert_eq!(form["method"], "elicitation/create");
-    client.answer(&form, "accept");
-    let accepted = client.result(id);
-    assert_eq!(
-        accepted["data"]["workflow_operation"]["phase"], "paused",
-        "{accepted}"
-    );
-    let id = client.request("plugin_workflow_run", arguments);
-    assert_eq!(client.result(id), accepted);
-    assert_eq!(fixture.peer_state()["calls"], json!([["run", "review"]]));
+    // An accepted run launches through the native process runtime.
+    #[cfg(target_os = "macos")]
+    {
+        let id = client.request("plugin_workflow_run", arguments.clone());
+        let form = client.recv();
+        assert_eq!(form["method"], "elicitation/create");
+        client.answer(&form, "accept");
+        let accepted = client.result(id);
+        assert_eq!(
+            accepted["data"]["workflow_operation"]["phase"], "paused",
+            "{accepted}"
+        );
+        let id = client.request("plugin_workflow_run", arguments);
+        assert_eq!(client.result(id), accepted);
+        assert_eq!(fixture.peer_state()["calls"], json!([["run", "review"]]));
+    }
     assert!(client.close().success());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn colliding_runtime_ids_cannot_supply_plugin_outcomes() {
     for command in ["exec", "run"] {
@@ -719,6 +730,7 @@ fn colliding_runtime_ids_cannot_supply_plugin_outcomes() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn workflow_gate_resume_and_retries_keep_one_external_run() {
     let fixture = Fixture::new();
@@ -793,6 +805,7 @@ fn workflow_gate_resume_and_retries_keep_one_external_run() {
     assert_eq!(stale["error"]["code"], "plugin_operation");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn unknown_workflow_outcome_requires_reconciliation_and_never_replays() {
     let fixture = Fixture::new();
@@ -849,6 +862,7 @@ fn unknown_workflow_outcome_requires_reconciliation_and_never_replays() {
     assert_eq!(blocked["error"]["code"], "plugin_disabled", "{blocked}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn finite_hub_checks_record_evidence_on_the_task_check_once_without_meeting_it() {
     let fixture = Fixture::new();
@@ -977,6 +991,7 @@ fn finite_hub_checks_refuse_checks_of_done_work_before_running() {
     assert_eq!(missing["error"]["code"], "task_not_found", "{missing}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a pinned Spec Kit CLI: specify on PATH, or HUB_TEST_SPECIFY=/path/to/specify"]
 fn speckit_real_workflow_preserves_gates_and_resumes_without_repeating_steps() {

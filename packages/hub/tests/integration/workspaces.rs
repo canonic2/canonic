@@ -167,6 +167,7 @@ fn project_args(root: &Path) -> [std::ffi::OsString; 2] {
 }
 
 /// The shell words that run Hub against `root`'s project from any folder.
+#[cfg(target_os = "macos")]
 fn shell_hub(root: &Path) -> String {
     use std::fmt::Write as _;
     let mut command = String::new();

@@ -70,6 +70,16 @@ fn question(
         .map_err(|_| fallback())
 }
 
+/// The agent picker, marking `marked`. With no agent installed nothing is
+/// marked, and an empty default would violate `minItems`.
+fn agents_field(agents: &[String], marked: &[String]) -> Value {
+    let mut field = json!({"type":"array","items":{"type":"string","enum":agents},"minItems":1});
+    if !marked.is_empty() {
+        field["default"] = json!(marked);
+    }
+    field
+}
+
 pub(super) fn prepare(
     cli: &Cli,
     name: &str,
@@ -89,7 +99,7 @@ pub(super) fn prepare(
                 return Err(fallback());
             }
             fields.push("agents");
-            properties["agents"] = json!({"type":"array","items":{"type":"string","enum":agents},"minItems":1,"default":marked});
+            properties["agents"] = agents_field(&agents, &marked);
         }
         if arguments["select_servers"] == true {
             let servers = configuration::server_choices(&root)?;
@@ -372,6 +382,17 @@ mod tests {
             assert!(matches!(prepare(&cli, name, &json!({})), Ok(None)));
         }
         assert!(!absent.exists());
+    }
+
+    #[test]
+    fn the_agent_picker_asks_even_when_no_agent_is_installed() {
+        let agents = ["claude".to_owned(), "codex".to_owned()];
+        for marked in [vec![], vec!["codex".to_owned()]] {
+            let field = agents_field(&agents, &marked);
+            assert_eq!(field.get("default").is_some(), !marked.is_empty());
+            question(json!({"agents":field}), &["agents"], "Choose", json!({}))
+                .unwrap_or_else(|_| panic!("a valid picker with {marked:?} marked"));
+        }
     }
 
     #[test]
