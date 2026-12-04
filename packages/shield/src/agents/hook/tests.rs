@@ -1505,6 +1505,88 @@ fn ripgrep_missing_operands_allow_within_bounds_and_preserve_other_guards() {
 
 #[test]
 #[cfg(unix)]
+fn grep_and_nl_read_verified_absences_and_name_operands_they_cannot_check() {
+    use std::os::unix::fs::symlink;
+    let root = assert_fs::TempDir::new().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let requirement = json!({"targets":{"action":"read","all":{"within":{"root":"read"},
+        "exclude":[{"root":"project","path":"secret"}]}}});
+    let rule = |executable: &str| {
+        json!({"id":format!("read-{executable}"),"decision":"allow",
+            "conditions":{"domain":"argv","executable":executable,"arguments":{"kind":"any"}},
+            "requirements":requirement,
+            "on_unmet":{"decision":"deny","message":"Use approved paths."}})
+    };
+    let rules = crate::policy::rules::document(&[rule("grep"), rule("nl")])
+        .unwrap()
+        .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: custom.json\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(root.path(), &bundle);
+    fs::create_dir_all(root.path().join("docs/guides")).unwrap();
+    fs::create_dir(root.path().join("secret")).unwrap();
+    fs::write(root.path().join("README.md"), "Acme").unwrap();
+    fs::write(root.path().join("docs/guide.md"), "Acme").unwrap();
+    symlink("docs", root.path().join("docs-link")).unwrap();
+    symlink(outside.path(), root.path().join("outside-link")).unwrap();
+    symlink("absent", root.path().join("dangling")).unwrap();
+    for agent in ["codex", "claude"] {
+        for source in [
+            "grep -n Acme README.md AGENTS.md CLAUDE.md",
+            "grep -rln Acme docs missing",
+            "grep -n Acme missing/parents/file.md",
+            "grep -n Acme docs-link/missing.md",
+            "cd docs && grep -n Acme missing.md",
+            // Without recursion grep opens the directory and reads no entry.
+            "grep -ln Acme docs",
+            "grep -n Acme README.md docs",
+            "nl -ba docs/missing.md",
+            "cd docs && nl -ba missing.md",
+            "nl -ba docs",
+        ] {
+            assert_permitted(&call(root.path(), agent, source), agent);
+        }
+        for (source, operand) in [
+            ("grep -n Acme README.md dangling", "dangling"),
+            ("grep -rn Acme dangling/child docs", "dangling/child"),
+            ("nl -ba dangling", "dangling"),
+        ] {
+            let value = call(root.path(), agent, source);
+            assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
+            let summary = value["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap();
+            for text in [summary, reason(&value)] {
+                assert!(
+                    text.contains(&format!("Read operand `{operand}`")),
+                    "{source}: {value}"
+                );
+                assert!(!text.contains("A required check could not be completed"));
+            }
+        }
+        // Absence never bypasses containment or exclusions.
+        for source in [
+            format!("grep -n Acme '{}/missing.md'", outside.path().display()),
+            "grep -n Acme outside-link/missing.md".into(),
+            "grep -n Acme secret/missing.md".into(),
+            "grep -n Acme secret".into(),
+            // An ambient GREP_OPTIONS=-r would walk into the excluded folder.
+            "grep -n Acme .".into(),
+            "nl -ba secret/missing.md".into(),
+        ] {
+            let value = call(root.path(), agent, &source);
+            assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
+        }
+    }
+    assert!(!root.path().join("missing").exists());
+}
+
+#[test]
+#[cfg(unix)]
 fn ripgrep_missing_operands_do_not_hide_other_metadata_failures() {
     use std::os::unix::fs::PermissionsExt;
     let root = assert_fs::TempDir::new().unwrap();

@@ -169,10 +169,21 @@ fn describe_unavailable_resource(resource: &Value) -> Option<String> {
         "unsupported_file_type" => {
             "is not a regular file or directory. Use regular files or directories."
         }
-        "unresolved" => "could not be resolved. Check its path and links before retrying.",
+        "unresolved" => {
+            "could not be resolved. Check its path and links before retrying, or drop it."
+        }
+        "absence_unverified" => {
+            "does not exist, and another operation in this request could create it. Correct or drop the path, or run the read as its own command."
+        }
+        "edit_input_absent" => {
+            "does not exist, and this edit or another operation could create it before it is edited in place. Correct or drop the path."
+        }
+        "directory" => {
+            "is a directory, which Shield does not check for this command. Name the files to read instead."
+        }
         _ => return None,
     };
-    Some(format!("Search operand `{path}` {detail}"))
+    Some(format!("Read operand `{path}` {detail}"))
 }
 
 /// The alternative sharing the most options with the request, so `rg --files`
@@ -385,7 +396,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_operand_failures_give_bounded_recovery_without_raw_errors() {
+    fn read_operand_failures_give_bounded_recovery_without_raw_errors() {
         let mut explanation = json!({"requirement_checks":[{
             "code":"evidence_unavailable", "status":"unknown",
             "evidence":{"resource":{"path":".agents", "code":"unresolved"}}
@@ -393,25 +404,40 @@ mod tests {
         assert_eq!(
             resource_failure(&explanation).as_deref(),
             Some(
-                "Search operand `.agents` could not be resolved. Check its path and links before retrying."
+                "Read operand `.agents` could not be resolved. Check its path and links before retrying, or drop it."
             )
         );
         assert!(
             detail(&explanation)
                 .unwrap()
-                .starts_with("Search operand `.agents`")
+                .starts_with("Read operand `.agents`")
         );
         for (code, expected) in [
             ("permission_denied", "filesystem access was denied"),
             ("not_directory", "not a directory"),
             ("unsupported_file_type", "not a regular file or directory"),
             ("unresolved", "Check its path and links"),
+            ("directory", "Name the files to read"),
         ] {
             explanation["requirement_checks"][0]["evidence"]["resource"]["code"] = json!(code);
             let message = resource_failure(&explanation).unwrap();
             assert!(message.contains(expected), "{message}");
             assert!(!message.contains("does not exist"), "{message}");
         }
+        // Only an absence another operation could invalidate says so.
+        explanation["requirement_checks"][0]["evidence"]["resource"]["code"] =
+            json!("edit_input_absent");
+        let message = resource_failure(&explanation).unwrap();
+        assert!(message.contains("does not exist"), "{message}");
+        assert!(message.contains("edited in place"), "{message}");
+        explanation["requirement_checks"][0]["evidence"]["resource"]["code"] =
+            json!("absence_unverified");
+        let message = resource_failure(&explanation).unwrap();
+        assert!(message.contains("does not exist"), "{message}");
+        assert!(
+            message.contains("run the read as its own command"),
+            "{message}"
+        );
         for path in ["\nforged", "`forged`", ""] {
             explanation["requirement_checks"][0]["evidence"]["resource"]["path"] = json!(path);
             assert!(resource_failure(&explanation).is_none());

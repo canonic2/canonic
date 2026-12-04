@@ -432,9 +432,13 @@ and let the grammar parse those options individually.
 
 Shield models a bounded set of GNU and BSD `grep` options. Options that only
 shape matching or output, such as `-A1`, `-o`, `-m 3` or `--color=always`, need
-no listing. The checked paths are the files grep reads: explicit regular files,
-or with `-r`/`--recursive`, regular files and directories, plus `-f` pattern
-files and `--exclude-from` files. A pattern given with `-e` or `-f` makes every
+no listing. The checked paths are the files grep reads: explicit regular files
+and directories, plus `-f` pattern files and `--exclude-from` files. Without
+`-r`/`--recursive`, grep reads none of the files inside a directory operand, but
+Shield checks the directory as `grep -r` would walk it, since an ambient
+`GREP_OPTIONS` can add recursion. A missing operand or pattern file inside
+permitted locations is checked through its existing parent directories and
+links, and grep reports it. A pattern given with `-e` or `-f` makes every
 operand a path. A grep that names no file, such as `git show HEAD:yarn.lock |
 grep -n -A1 PATTERN`, reads only its input and meets a read requirement. A
 recursive search reads every existing entry below each directory, hidden ones
@@ -510,9 +514,11 @@ to standard output continue through the pack's ordinary rules.
 
 Fixed `sed`, `awk`, `jq`, `sort`, `uniq`, `cut`, `diff` and `cmp` forms model
 explicit regular-file inputs, including contained symlink targets. Read-only
-forms accept missing inputs too: Shield checks their paths and lets the
-tool return its normal file-not-found error. Outside or excluded paths,
-dangling symlinks and other unverifiable inputs remain restricted. Sed supports
+forms accept missing inputs too, unless an earlier command in the same request
+could create them: Shield checks their paths and lets the
+tool return its normal file-not-found error. `nl` also accepts a directory
+operand, which it reports without reading the files inside. Outside or excluded
+paths, dangling symlinks and other unverifiable inputs remain restricted. Sed supports
 scripts of `p`, `d`, `s`, `y`, `w`, `W`, `r` and `R` commands separated by `;` or
 newlines, each with an optional numeric, `$` or slash-delimited regex address
 or range, including mixed ranges, escaped slashes, `I`/`M` regex flags and `!`

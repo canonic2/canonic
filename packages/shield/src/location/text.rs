@@ -121,12 +121,15 @@ impl Parsed {
 /// failure or a present non-regular input, the footprint is incomplete.
 /// Read-only filters retain missing operands as read targets: the shared path
 /// resolver still checks their ancestors, links, read roots and exclusions.
-/// This requires a standalone request: another operation could create the input.
+/// This requires that no earlier shell operation could create the input
+/// (`stable`, or `alone`). `nl` opens a directory operand itself and reads no
+/// entry, so that operand is a plain read of the directory.
 pub(super) fn collect(
     executable: &str,
     arguments: &[String],
     cwd: &Path,
     alone: bool,
+    stable: bool,
 ) -> Option<Targets> {
     let parsed = parse(executable, arguments)?;
     let mut complete = parsed.complete
@@ -139,16 +142,30 @@ pub(super) fn collect(
             && fs::symlink_metadata(cwd.join(operand))
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
-    complete &=
-        parsed
-            .inputs(&missing)
-            .iter()
-            .all(|operand| match fs::metadata(cwd.join(operand)) {
-                Ok(metadata) => metadata.is_file(),
-                Err(error) => {
-                    alone && parsed.read_only() && error.kind() == std::io::ErrorKind::NotFound
-                }
-            });
+    let reads_directories = Path::new(executable)
+        .file_name()
+        .is_some_and(|leaf| leaf == "nl");
+    let mut unavailable = Vec::new();
+    for operand in parsed.inputs(&missing) {
+        let path = cwd.join(operand);
+        let metadata = fs::metadata(&path);
+        let issue = match super::targets::metadata_issue(&metadata) {
+            None if !reads_directories && metadata.as_ref().is_ok_and(fs::Metadata::is_dir) => {
+                Some("directory")
+            }
+            issue => issue,
+        };
+        let Some(code) = issue else { continue };
+        let read_only = parsed.read_only();
+        complete &= code == "not_found" && (alone || stable) && read_only;
+        // A missing input an edit could create first stays unverified even
+        // when nothing else in the request runs.
+        let code = match code {
+            "not_found" if !read_only => "edit_input_absent",
+            code => code,
+        };
+        unavailable.push((path, code));
+    }
     let items = parsed
         .entries(&missing)
         .into_iter()
@@ -166,7 +183,7 @@ pub(super) fn collect(
         complete,
         reads_input: parsed.stream,
         exhaustive_actions: parsed.stream,
-        ..Targets::default()
+        unavailable,
     })
 }
 
@@ -668,8 +685,14 @@ fn jq_path(value: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The footprint when earlier shell operations may have changed the tree,
+    /// so only `alone` can make a missing input absent.
+    fn collect(executable: &str, arguments: &[String], cwd: &Path, alone: bool) -> Option<Targets> {
+        super::collect(executable, arguments, cwd, alone, false)
+    }
+
     #[test]
-    fn missing_filter_inputs_require_a_standalone_request() {
+    fn missing_filter_inputs_require_a_standalone_or_stable_request() {
         let root = assert_fs::TempDir::new().unwrap();
         let arguments = vec!["missing.txt".into()];
         assert!(
@@ -679,6 +702,16 @@ mod tests {
         );
         assert!(
             !collect("sort", &arguments, root.path(), false)
+                .unwrap()
+                .complete
+        );
+        let stable = super::collect("sort", &arguments, root.path(), false, true).unwrap();
+        assert!(stable.complete);
+        assert_eq!(stable.items[0].path, root.path().join("missing.txt"));
+        // A missing in-place input still needs a standalone request.
+        let edit = vec!["-i".into(), "s/a/b/".into(), "missing.txt".into()];
+        assert!(
+            !super::collect("sed", &edit, root.path(), false, true)
                 .unwrap()
                 .complete
         );
