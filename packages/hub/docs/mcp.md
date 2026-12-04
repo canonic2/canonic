@@ -716,7 +716,11 @@ Legacy hosts use server-originated forms while the original request stays open.
   If the wait loses observation, `wait_error` accompanies the admitted handle.
 - `process_exec` runs one program in the workspace's environment and returns its exit
   status with the end of its stdout and stderr (`output_bytes`, 16 KiB by
-  default). Its `timeout_ms` defaults to ten minutes.
+  default). Its `timeout_ms` defaults to ten minutes. If `project` points to a
+  linked checkout that the server's working directory does not select, pass
+  `workspace` explicitly. Without it, the call returns `workspace_required`
+  before running the command. A link that no longer matches its registration
+  returns `workspace_link`.
 - `process_stop` needs exactly one of `workspace` and `execution`; without either it
   returns `invocation`. With `workspace` it stops every execution of that workspace,
   including ones started in a terminal. Only workspace-wide stop accepts

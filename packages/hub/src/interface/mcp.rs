@@ -573,8 +573,12 @@ impl Server {
                     json!({ "terminal_command": command, "requires_user": true }),
                 )
             }
-            "process_run" | "process_exec" | "process_restart" | "process_pause"
-            | "process_resume" | "process_stop" => match Self::state_root(&base) {
+            "process_exec" => match workspaces::project::locate(&base.root, base.root_explicit) {
+                Ok(project) => executions::exec(&project, arguments, context),
+                Err(error) => envelopes::workspace_error(&error),
+            },
+            "process_run" | "process_restart" | "process_pause" | "process_resume"
+            | "process_stop" => match Self::state_root(&base) {
                 Err(envelope) => envelope,
                 Ok(root) if name == "process_run" => executions::run(
                     &self.owners,
@@ -583,7 +587,6 @@ impl Server {
                     context,
                     self.worker.as_deref().map(update::Native::manager_image),
                 ),
-                Ok(root) if name == "process_exec" => executions::exec(&root, arguments, context),
                 Ok(root) if name == "process_restart" => {
                     executions::restart(&root, arguments, context)
                 }

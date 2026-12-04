@@ -4,7 +4,9 @@
 //! allowing mode needs, so Hub never answers or skips it.
 
 use crate::workspaces::{Error, Result};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(test, target_os = "macos"))]
+use serde_json::json;
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -34,6 +36,7 @@ pub(crate) fn loosens(mode: &str) -> bool {
 
 /// Refuses an allowing preset where Shield's terminal form cannot be shown
 /// (an MCP call), naming the terminal command that shows it.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn confirmation_required(command: &str) -> Error {
     let mut error = Error::new(
         "shield_confirmation_required",
@@ -47,6 +50,7 @@ pub(crate) fn confirmation_required(command: &str) -> Error {
 
 /// The `hub agent start` command that shows Shield's form on the person's
 /// terminal for the same MCP start request.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn start_command(project: &Path, arguments: &Value, mode: &str) -> String {
     use crate::interface::output::shell_quote;
     let mut command = format!(
@@ -72,6 +76,7 @@ pub(crate) fn start_command(project: &Path, arguments: &Value, mode: &str) -> St
 /// confirmation for an allowing mode belongs on the person's terminal, which
 /// an MCP call cannot show, so it is refused here with the `hub agent start`
 /// command for `project` that shows it, after Shield checks enforcement.
+#[cfg(target_os = "macos")]
 pub(crate) fn mcp_environment(
     checkout: &Path,
     project: &Path,
