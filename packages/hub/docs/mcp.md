@@ -107,7 +107,10 @@ attended Claude Code terminal with the workspace environment.
 `agent_message` can send a follow-up prompt to a Claude Code terminal the
 session started while it waits for input. Agents report back with
 `agent_report`; subscribe to `hub://agents/reports` to be notified.
-See [Agents in workspaces](agents.md) for the full workflow.
+To follow an agent as it works, run `hub agent watch EXECUTION --json` as a
+background command, or call `agent_wait`, which returns at the agent's next
+milestone and never sends it input.
+See [Agents in workspaces](agents.md#follow-an-agent) for the full workflow.
 
 ## Installed implementation updates
 
@@ -191,7 +194,7 @@ The table lists common tools. Run `hub mcp serve --check` for the full catalog.
 | Run things | `process_list`, `process_run`, `process_exec`, `process_stop`, `process_forget`, `process_restart`, `process_pause`, `process_resume`, `process_logs`, `process_url`, `process_gateway_enable`, `process_gateway_disable`, `process_gateway_status` |
 | Connect public routes | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
 | Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
-| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_report`; on an explicit user request `agent_start`, `agent_message`, `agent_stop` |
+| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_message`, `agent_stop` |
 | Project configuration | `init`, `config_check`, `config_check_compose`, `config_plan`, `config_schema` |
 | Agent configuration | `setup`, `mcp_catalog_show`, `mcp_catalog_probe`, `mcp_app_create_preview` |
 | Project | `doctor`, `manager_status`, `manager_stop`, `manager_drain` |

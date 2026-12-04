@@ -104,6 +104,7 @@ fn prepare_reviewed(
             program,
             arguments,
             one_turn: false,
+            structured: false,
             codex_hook_review: false,
             launch_files: None,
         });
@@ -142,8 +143,13 @@ fn prepare_reviewed(
             &serde_json::to_vec(&value).map_err(std::io::Error::other)?,
         )?;
     }
+    // Structured events give the turn's milestones; the terminal owner
+    // renders the final text that plain `--print` would show.
     let session = vec![
         "--print".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
         "--setting-sources".into(),
         "user".into(),
         "--strict-mcp-config".into(),
@@ -157,6 +163,7 @@ fn prepare_reviewed(
         program,
         arguments,
         one_turn: true,
+        structured: true,
         codex_hook_review: false,
         launch_files: Some(files),
     })
