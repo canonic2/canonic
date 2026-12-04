@@ -134,6 +134,14 @@ fn window() -> crate::execution::process::model::Terminal {
         )
 }
 
+/// What an agent terminal adds to its shell admission.
+#[derive(Clone, Copy)]
+struct AgentTerminal<'a> {
+    /// The agent kind recorded on the execution, so `agent list` finds it.
+    kind: &'a str,
+    codex_hook_review: bool,
+}
+
 /// Admits a shell command and attaches to its terminal socket with the token.
 #[expect(
     clippy::too_many_arguments,
@@ -150,7 +158,7 @@ fn admit_shell(
     inherit_all: bool,
     secret_profile: Option<&str>,
     request_id: Option<&str>,
-    codex_hook_review: bool,
+    agent: Option<AgentTerminal<'_>>,
     cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     added: &[(String, String)],
 ) -> Result<(
@@ -199,7 +207,8 @@ fn admit_shell(
         root,
         Action::AdHoc {
             input: model::AdHoc {
-                codex_hook_review,
+                codex_hook_review: agent.is_some_and(|agent| agent.codex_hook_review),
+                agent_kind: agent.map(|agent| agent.kind.to_owned()),
                 compose: None,
                 workspace: workspace.into(),
                 request_id: request_id.clone(),
@@ -329,7 +338,7 @@ pub(crate) fn attached(
                     inherit_all,
                     secret_profile,
                     None,
-                    false,
+                    None,
                     None,
                     &[],
                 )

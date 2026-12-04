@@ -70,7 +70,7 @@ pub enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// List the agents working in the workspace with their state and capabilities.
+    /// List the agents working in the workspace with their state and capabilities, including live agent terminals.
     List {
         #[command(flatten)]
         page: crate::features::pagination::Arguments,

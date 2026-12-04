@@ -34,6 +34,8 @@ const COMPOSE_REPLACEMENT: &str = "hub-compose-replacement-v2";
 const SAVED_LOG_TAIL: &str = "hub-saved-log-tail-v1";
 const PROCESS_RESTART: &str = "hub-process-restart-v1";
 const PROCESS_LIST_RUNNING: &str = "hub-process-list-running-v1";
+/// The manager records an agent terminal's kind on its execution.
+const AGENT_TERMINAL_KIND: &str = "hub-agent-terminal-kind-v1";
 /// Reply deadline for requests performing provider checks, above the tool bound.
 /// It also bounds manager startup, which replays project state before readiness.
 const PROVIDER_ADMISSION: Duration = Duration::from_secs(35);
@@ -1735,8 +1737,18 @@ fn begin_compatible_execution(
         }
         Ok::<_, Error>((identity, requires))
     };
-    let (mut manager, requires) = requirements()?;
-    envelope.requires = requires;
+    let agent_kind = envelope
+        .payload
+        .pointer("/action/input/agent_kind")
+        .cloned();
+    // Selects a manager and fits the envelope's requirements to it.
+    let select = |envelope: &mut Request| {
+        let (manager, requires) = requirements()?;
+        envelope.requires = requires;
+        fit_agent_kind(envelope, &manager, agent_kind.as_ref());
+        Ok::<_, Error>(manager)
+    };
+    let mut manager = select(envelope)?;
     let mut opened = deliver(envelope);
     if matches!(
         &opened,
@@ -1744,13 +1756,42 @@ fn begin_compatible_execution(
     ) {
         // A manager can leave after the identity reply. These refusals precede
         // admission, so selection can be repeated with the same request ID.
-        (manager, envelope.requires) = requirements()?;
+        manager = select(envelope)?;
         opened = deliver(envelope);
     }
     if refreshed(&opened, root, &mut envelope.requires[0]) {
+        // Another manager now serves; an agent kind fits only its capabilities.
+        if agent_kind.is_some() {
+            manager = select(envelope)?;
+        }
         opened = deliver(envelope);
     }
     Ok((manager, opened))
+}
+
+/// Sends an agent terminal's kind, `kind`, only to a manager that records it,
+/// and then requires that capability. An earlier manager refuses unknown
+/// request fields, so its terminal starts without the kind and `agent list`
+/// does not show it.
+fn fit_agent_kind(envelope: &mut Request, manager: &Identity, kind: Option<&Value>) {
+    let Some(kind) = kind else { return };
+    let Some(input) = envelope
+        .payload
+        .pointer_mut("/action/input")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    if manager
+        .capabilities
+        .iter()
+        .any(|capability| capability == AGENT_TERMINAL_KIND)
+    {
+        input.insert("agent_kind".into(), kind.clone());
+        envelope.requires.push(AGENT_TERMINAL_KIND.into());
+    } else {
+        input.remove("agent_kind");
+    }
 }
 
 pub(crate) fn mutation(action: &Action) -> bool {

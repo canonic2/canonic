@@ -109,6 +109,14 @@ impl Engine {
                 .executions
                 .admit_command_into(&admission)
                 .map_err(|error| super::conflicts::capacity(error, state, &root))?;
+            if let Some(kind) = &input.agent_kind {
+                state
+                    .executions
+                    .executions
+                    .get_mut(&input.request_id)
+                    .expect("admitted execution")
+                    .agent_kind = Some(kind.clone());
+            }
             super::register_node(
                 state,
                 super::NodeRegistration {
@@ -600,6 +608,9 @@ fn command_timeout(input: &AdHoc) -> Result<u64> {
     if !valid_id(&input.request_id)
         || !matches!(input.kind.as_str(), "exec" | "shell" | "compose")
         || (input.kind == "shell" && input.terminal.is_none())
+        || input.agent_kind.as_deref().is_some_and(|kind| {
+            input.terminal.is_none() || input.compose.is_some() || !agent_kind_format(kind)
+        })
     {
         return Err(Error::new("invocation", "invalid ad hoc execution request"));
     }
@@ -628,6 +639,15 @@ fn command_timeout(input: &AdHoc) -> Result<u64> {
     Ok(timeout_ms)
 }
 
+/// An agent kind's shape. The client resolved the kind itself; a manager from
+/// another build may not know a newer kind, so it checks only the format.
+fn agent_kind_format(kind: &str) -> bool {
+    (1..=64).contains(&kind.len())
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
 fn command_request_digest(
     workspace: &crate::workspaces::model::Workspace,
     input: &AdHoc,
@@ -645,6 +665,16 @@ fn command_request_digest(
     if let Some(compose) = &input.compose {
         return process::digest(&(request, compose, &input.config));
     }
+    // Requests without an agent kind keep the digest earlier releases computed.
+    if let Some(kind) = &input.agent_kind {
+        return process::digest(&(
+            request,
+            &input.config,
+            input.codex_hook_review,
+            "agent_terminal",
+            kind,
+        ));
+    }
     if input.codex_hook_review {
         return process::digest(&(request, &input.config, "codex_hook_review"));
     }
@@ -654,5 +684,67 @@ fn command_request_digest(
     match &input.config {
         None => process::digest(&request),
         Some(file) => process::digest(&(request, file)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A kind that fails the format refuses the whole terminal start, so every
+    /// kind the client can send must fit it.
+    #[test]
+    fn every_agent_kind_hub_can_start_fits_the_recorded_format() {
+        for kind in crate::integrations::hosts::ids() {
+            assert!(agent_kind_format(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn agent_kinds_need_a_plain_terminal_and_an_id_shape_not_a_known_kind() {
+        let terminal = AdHoc {
+            codex_hook_review: false,
+            agent_kind: Some("a-kind-from-a-newer-hub".into()),
+            secret_profile: None,
+            compose: None,
+            workspace: "acme".into(),
+            request_id: id().unwrap(),
+            kind: "exec".into(),
+            argv: vec!["agent".into()],
+            timeout_ms: None,
+            execution: None,
+            environment: BTreeMap::new(),
+            terminal: Some(process::model::Terminal {
+                rows: 24,
+                cols: 80,
+                pipe: false,
+            }),
+            config: None,
+        };
+        assert!(command_timeout(&terminal).is_ok());
+        for refused in [
+            AdHoc {
+                terminal: None,
+                ..terminal.clone()
+            },
+            AdHoc {
+                agent_kind: Some(String::new()),
+                ..terminal.clone()
+            },
+            AdHoc {
+                agent_kind: Some("Claude Code".into()),
+                ..terminal.clone()
+            },
+            AdHoc {
+                agent_kind: Some("x".repeat(65)),
+                ..terminal.clone()
+            },
+        ] {
+            assert_eq!(
+                command_timeout(&refused).unwrap_err().code,
+                "invocation",
+                "{refused:?}"
+            );
+        }
     }
 }

@@ -154,6 +154,7 @@ impl Book {
                 command_kind: Some(input.kind.into()),
                 timeout_ms: (input.timeout_ms != u64::MAX).then_some(input.timeout_ms),
                 binding: input.binding.map(str::to_owned),
+                agent_kind: None,
                 finished: None,
             },
         );
@@ -253,6 +254,7 @@ impl Book {
                 command_kind: None,
                 timeout_ms: None,
                 binding: None,
+                agent_kind: None,
                 finished: None,
             },
         );

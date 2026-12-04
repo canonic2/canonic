@@ -27,6 +27,32 @@ fn selection(roots: &[&str]) -> Selection {
         .unwrap()
 }
 
+/// An execution record as format-19 state written before agent kinds were
+/// recorded holds it: a running MCP agent terminal admitted as `exec`.
+const EARLIER_EXECUTION: &str = r#"{"id":"0123456789abcdef0123456789abcdef","operation_id":"fedcba9876543210fedcba9876543210","workspace_id":"acme","manager_id":"manager","request_digest":"digest","detached":false,"phase":"running","roots":{"command":"00112233445566778899aabbccddeeff"},"nodes":["00112233445566778899aabbccddeeff"],"service_references":[],"references_released":false,"reason":null,"failure":null,"command_kind":"exec"}"#;
+
+#[test]
+fn earlier_execution_records_load_unchanged_as_non_agent_executions() {
+    let execution: Execution = serde_json::from_str(EARLIER_EXECUTION).unwrap();
+    assert_eq!(execution.agent_kind, None);
+    assert_eq!(execution.phase, ExecutionPhase::Running);
+    // The same bytes, so saved checksums and journal digests still verify.
+    assert_eq!(
+        serde_json::to_string(&execution).unwrap(),
+        EARLIER_EXECUTION
+    );
+    let recorded = Execution {
+        agent_kind: Some("claude".into()),
+        ..execution
+    };
+    let encoded = serde_json::to_value(&recorded).unwrap();
+    assert_eq!(encoded["agent_kind"], "claude");
+    assert_eq!(
+        serde_json::from_value::<Execution>(encoded).unwrap(),
+        recorded
+    );
+}
+
 #[test]
 fn compose_repairs_borrow_an_unready_group_and_retain_it_until_completion() {
     let mut book = admit(&Book::default(), "first", "workspace", &["database"]).unwrap();
