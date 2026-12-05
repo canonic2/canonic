@@ -55,6 +55,7 @@ pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) const CAPABILITIES: &[&str] = &[
     "trust-execution-v1",
     "argument-path-file-kind-v1",
+    "executable-location-v1",
     "environment-unset-or-empty-v1",
     rules::command_environment::CAPABILITY,
     rules::code_variables::CAPABILITY,

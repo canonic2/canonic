@@ -182,6 +182,63 @@ path operands without claiming a complete model of the tool's effects.
 See [path restrictions and supported operations](policy-rules.md#restrict-paths)
 and [web rules](policy-rules.md#allow-searches-and-documentation-fetches).
 
+### Executable location
+
+Use `executable_location` in an argv rule's conditions or requirements to
+check where an explicit executable path resolves. Keep the regular
+`conditions.executable` selector to scope the rule by the submitted argv
+token. The example uses `structured-rules-v1`, `argument-rules-v1`,
+`executable-location-v1`, `location-v1`, `access-paths-v1`, `regex-v1`, and
+`requirements-v1`.
+
+```yaml
+conditions:
+  domain: argv
+  executable: {regex: '.*'}
+  arguments: {kind: exact, values: [--version]}
+requirements:
+  executable_location:
+    path:
+      within: {root: write}
+      exclude: [{root: project, path: protected}]
+      match: {regex: '(?:.*/)?target/(?:debug|release)/[A-Za-z0-9_-]+'}
+    marker: {file: Cargo.toml, levels_above: 3}
+decision: ask
+on_unmet: {decision: deny}
+```
+
+The token must contain a native path separator. Shield resolves relative
+paths against the known launch cwd and follows symlinks through all
+components. Bare names have no location evidence from this predicate.
+Partial shell analysis with uncertain arguments reports unavailable evidence.
+The resolved entry must be a regular file with at least one Unix execute bit.
+Other platforms report unavailable evidence for the executable check.
+The bits describe the file mode. Mount policy and the caller's access can
+still prevent execution.
+
+`path.within` takes a bare `project`, `read`, or `write` root. An optional
+`exclude` list uses normal path references. It applies to the resolved
+executable and marker in addition to Shield's protected locations. The
+optional `match` text selector sees the resolved executable relative to the
+approved root, with forward slashes.
+
+The optional marker names a single file and a depth from 1 through 16.
+Depth 1 means the executable's containing directory. The marker must
+resolve to an existing regular file inside the approved roots and outside
+exclusions. The marker establishes layout only.
+
+In `conditions`, a mismatch or unavailable evidence makes Shield skip the
+rule. In `requirements`, both outcomes take the `on_unmet` branch and
+`policy_evaluate` describes the failed check. Set that branch to Deny to
+reject the request when the location check fails.
+Location checks are filesystem observations at policy evaluation time. The
+native hooks return a decision to the host, which still owns launch and can
+resolve the filename again. Paths, symlinks, and marker files can change
+between those events. Shield admits this predicate only in ordinary Ask and
+Deny rules, with the same restriction across all profiles.
+
+### Command environment
+
 An argv rule can declare literal shell assignments under
 `requirements.command_environment`. Each value constraint is either
 `{exact: VALUE}` or `{within: {root: read}}`. The rule that supplies the
@@ -528,6 +585,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `structured-rules-v1` | Every document. |
 | `argument-rules-v1` | Argument selectors in argv rules. |
 | `argument-paths-v1` | Explicit argument-path checks. |
+| `executable-location-v1` | Resolved executable path and optional marker checks in ordinary argv Ask/Deny rules. |
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
 | `code-variables-v1` | A pack declares `code_variables`. |
 | `docker-isolated-bind-v1` | A `docker_isolated_bind` requirement checks a Docker image invocation and its single read-only project file bind. |

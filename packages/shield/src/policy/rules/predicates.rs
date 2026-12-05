@@ -181,6 +181,7 @@ fn predicate_codes(
             _ => codes.push("evidence_unavailable"),
         },
         "argument_paths" => codes.extend(argument_paths(predicate, facts, patterns)?),
+        "executable_location" => codes.extend(executable_location(predicate, facts, patterns)?),
         command_environment::KEY => {
             codes.extend(command_environment::check(predicate, facts, patterns)?);
         }
@@ -217,6 +218,23 @@ fn predicate_codes(
         _ => return typed_codes(key, predicate, facts, patterns),
     }
     Ok(codes)
+}
+
+fn executable_location(
+    predicate: &Value,
+    facts: &Facts<'_>,
+    patterns: &dyn Provider,
+) -> Result<Option<&'static str>, Error> {
+    // Partial shell analysis lacks the operation's filesystem state and
+    // protected working files, even when it knows the executable token.
+    if !facts.known_arguments || !facts.known_cwd {
+        return Ok(Some("evidence_unavailable"));
+    }
+    facts
+        .locations
+        .map_or(Ok(Some("evidence_unavailable")), |locations| {
+            locations.executable_location(predicate, patterns)
+        })
 }
 
 fn supabase_test_db(predicate: &Value, facts: &Facts<'_>) -> Result<Option<&'static str>, Error> {

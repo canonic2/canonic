@@ -124,6 +124,14 @@ impl Precondition {
         if domain == "exact_request" {
             return Err(Error::Contract("preconditions cannot bind exact requests"));
         }
+        if std::iter::once(&self.conditions)
+            .chain(&self.requires_any)
+            .any(|value| value.get("executable_location").is_some())
+        {
+            return Err(Error::Contract(
+                "executable location cannot control preconditions",
+            ));
+        }
         validate_predicates(&self.conditions, domain, false, false)?;
         if ((!bound || domain != "mcp") && self.requires_any.is_empty())
             || self.requires_any.len() > MAX_ALTERNATIVES

@@ -5,6 +5,121 @@ mod trusted_execution;
 
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one isolated shell fixture covers both partial context and directory-option retry"
+)]
+fn executable_location_requires_full_shell_evidence() {
+    use crate::{configuration::Candidate, policy::Scope};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let executable = cwd.join("runner");
+    fs::write(&executable, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let mut rule = json!({
+        "id": "review-runner",
+        "conditions": {
+            "domain": "argv",
+            "executable": "./runner",
+            "arguments": {"kind": "any"}
+        },
+        "requirements": {"executable_location": {"path": {"within": {"root": "project"}}}},
+        "decision": "ask",
+        "on_unmet": {"decision": "deny"}
+    });
+    let engine = |document: Value| {
+        let candidate = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+            .unwrap()
+            .capture(&[], Some(&document.to_string()))
+            .unwrap();
+        Evaluator::new(vec![(Scope::Project, candidate)]).unwrap()
+    };
+    let evaluator = engine(crate::policy::rules::document(std::slice::from_ref(&rule)).unwrap());
+    let protected = crate::location::WorkingFiles {
+        protected: vec![executable],
+        ..Default::default()
+    };
+    for (source, scope, decision, code) in [
+        ("./runner read", None, "ask", "requirement_met"),
+        (
+            "./runner read",
+            Some(&protected),
+            "deny",
+            "location_excluded",
+        ),
+        (
+            "mkdir scratch && ./runner \"$UNKNOWN\"",
+            None,
+            "deny",
+            "evidence_unavailable",
+        ),
+        (
+            "./runner \"$UNKNOWN\"",
+            Some(&protected),
+            "deny",
+            "evidence_unavailable",
+        ),
+    ] {
+        let report = analyze_with_working_files(
+            source,
+            Dialect::Posix,
+            cwd,
+            None,
+            cwd,
+            &evaluator,
+            &|| Ok(()),
+            scope,
+        )
+        .unwrap();
+        let operation = report["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|operation| operation["request"]["executable"] == "./runner")
+            .unwrap_or_else(|| panic!("{source}: {report}"));
+        assert_eq!(operation["decision"], decision, "{source}: {report}");
+        assert!(
+            report.to_string().contains(&format!("\"code\":\"{code}\"")),
+            "{source}: {report}"
+        );
+    }
+
+    let nested = root.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    rule["conditions"]["arguments"] = json!({"kind": "exact", "values": ["read"]});
+    let document = crate::policy::rules::document_with(
+        &[rule],
+        &[json!({"executable":"./runner","option":"-C","repeat":"chain","paths":"follow"})],
+    )
+    .unwrap();
+    let report = analyze(
+        "./runner -C nested read",
+        Dialect::Posix,
+        cwd,
+        cwd,
+        &engine(document),
+    )
+    .unwrap();
+    let operation = &report["operations"][0];
+    assert_eq!(
+        operation["policy_request"]["cwd"],
+        json!(nested.canonicalize().unwrap()),
+        "{report}"
+    );
+    assert_eq!(operation["decision"], "ask", "{report}");
+    assert!(
+        operation
+            .to_string()
+            .contains("\"code\":\"requirement_met\""),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn project_reader_globs_preserve_reader_and_path_policy() {
     use crate::configuration::Candidate;
     use crate::policy::Scope;
