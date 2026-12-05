@@ -28,12 +28,14 @@ fn install_initial_manager(runtime: &mut Runtime, binary: &Path) -> PathBuf {
     let image = publish(binary, &installed);
     runtime.manager.child = Some(
         Command::new(image)
+            // The fixture holds its own ownership lease, even inside a Hub session.
+            .env_remove("_HUB_SESSION_OWNER")
             .envs(scope_env(&runtime.manager.root))
             .args(project_args(&runtime.manager.root))
             .args(["manager", "start"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()
             .expect("initialize release fixture"),
     );
@@ -70,6 +72,18 @@ fn handover_published_image_accepts_its_installed_anchor_and_preserves_work() {
     await_deferral(&runtime, "installed executable differs from its receipt");
     assert_eq!(runtime.stop()["state"], "stopped");
     runtime.manager.stop();
+    // The child handle belongs to the predecessor. Wait for the successor
+    // to release its manager lease after acknowledging shutdown.
+    let root =
+        canonic_process_kit::endpoint::Root::explicit(endpoints(&runtime.manager.root)).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while root.leased().unwrap() {
+        assert!(
+            Instant::now() < until,
+            "successor retained the manager lease"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     runtime.manager.start();
     let retained = runtime.call(&["manager", "status"]);
     assert_eq!(retained["handover"]["id"], refused);

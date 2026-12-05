@@ -2063,6 +2063,11 @@ fn caller_context_and_self_stop_follow_native_ownership_after_cwd_and_environmen
         assert_eq!(caller["evidence"], "verified", "{context}");
         assert_eq!(caller["directory_workspaces"], json!([]));
         assert_eq!(caller["hosting"].as_array().unwrap().len(), 1);
+        // The shell can answer before the manager publishes its running phase.
+        let shell_execution = caller["hosting"][0]["execution_id"].as_str().unwrap();
+        super::targets::wait_execution(&runtime, shell_execution, |state| {
+            state["execution"]["phase"] == "running"
+        });
         let selected = if exact {
             "--execution \"$E\""
         } else {

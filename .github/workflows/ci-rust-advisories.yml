@@ -1,0 +1,33 @@
+name: Rust dependency advisories
+
+on:
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: ${{ matrix.package }} • Dependency advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [agent-kit, hub, mcp-kit, process-kit, registry-kit, shield, testrun, tui-kit]
+    defaults:
+      run:
+        working-directory: packages/${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.20.2
+      - name: Fetch current RustSec advisories
+        run: cargo deny fetch db
+      - name: Check the locked dependency graph
+        run: cargo deny --locked check advisories

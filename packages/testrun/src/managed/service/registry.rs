@@ -69,8 +69,8 @@ impl Release {
         let shift = self.attempts.saturating_sub(1).min(4);
         (Duration::from_secs(2) * (1 << shift)).min(RETRY_CEILING)
     }
-    fn due(&self) -> bool {
-        !self.running && self.failed.elapsed() >= self.delay()
+    fn due(&self, now: Awake) -> bool {
+        !self.running && self.failed.elapsed_at(now) >= self.delay()
     }
     fn summary(&self) -> Value {
         json!({
@@ -408,21 +408,27 @@ impl Registry {
     }
     /// Targets whose failed release is due for its next attempt.
     pub(crate) fn due_releases(&self) -> Vec<String> {
+        self.due_releases_at(Awake::now())
+    }
+    fn due_releases_at(&self, now: Awake) -> Vec<String> {
         self.pool.as_ref().map_or_else(Vec::new, |pool| {
             pool.targets
                 .iter()
-                .filter(|(_, held)| held.release.as_ref().is_some_and(Release::due))
+                .filter(|(_, held)| {
+                    held.release
+                        .as_ref()
+                        .is_some_and(|release| release.due(now))
+                })
                 .map(|(target, _)| target.clone())
                 .collect()
         })
     }
-    /// Connected devices idle past [`IDLE_RELEASE`] with nothing running on
-    /// them: the manager releases them. Browsers close on disconnect or drain.
-    #[cfg(test)]
-    pub(crate) fn idle(&self) -> Vec<String> {
-        self.idle_after(IDLE_RELEASE)
-    }
+    /// Connected devices idle for at least `limit` with nothing running on them.
+    /// Browsers close on disconnect or drain.
     pub(crate) fn idle_after(&self, limit: Duration) -> Vec<String> {
+        self.idle_at(Awake::now(), limit)
+    }
+    fn idle_at(&self, now: Awake, limit: Duration) -> Vec<String> {
         self.pool.as_ref().map_or_else(Vec::new, |pool| {
             pool.targets
                 .iter()
@@ -432,7 +438,7 @@ impl Registry {
                             || !target.starts_with(crate::browser::runtime::TARGET_PREFIX))
                         && held.temporary == 0
                         && held.release.is_none()
-                        && held.last_use.elapsed() >= limit
+                        && held.last_use.elapsed_at(now) >= limit
                         && !pool.busy(target)
                 })
                 .map(|(target, _)| target.clone())

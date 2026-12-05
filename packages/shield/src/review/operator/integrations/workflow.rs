@@ -109,7 +109,7 @@ pub(super) fn setup_choices(
         && let Some(host) = registration
             .as_ref()
             .and_then(|r| r.definition.as_ref())
-            .map(|d| d.host())
+            .map(crate::review::integrations::host_definition::Definition::host)
         && super::host_definition::find(host.id).is_none()
     {
         let mut choice = canonic_tui_kit::picker::Choice::new(host.id, "Retired publisher");

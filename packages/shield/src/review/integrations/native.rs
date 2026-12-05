@@ -216,7 +216,15 @@ pub(super) fn migrate_owned(
         .retain(|event, _| previous.groups.contains_key(event));
     desired.settings.clone_from(&previous.settings);
     desired.mcp_borrowed = previous.mcp_borrowed;
-    let permitted = known_groups(adapter, binary, roots, &desired.groups)?;
+    let permitted: agents::setup::PortableHookGroups = desired
+        .groups
+        .iter()
+        .map(|(event, group)| (event.clone(), vec![group.clone()]))
+        .collect();
+    #[cfg(not(windows))]
+    let permitted = with_historical_groups(adapter, binary, roots, permitted)?;
+    #[cfg(windows)]
+    let _ = roots;
     if previous.groups.iter().any(|(event, group)| {
         !permitted
             .get(event)
@@ -257,28 +265,17 @@ pub(super) fn migrate_owned(
     Ok(desired)
 }
 
-fn known_groups(
+#[cfg(not(windows))]
+fn with_historical_groups(
     adapter: &dyn AgentAdapter,
     binary: &Path,
     roots: &[&Path],
-    portable: &HookGroups,
+    mut groups: agents::setup::PortableHookGroups,
 ) -> Result<agents::setup::PortableHookGroups, Error> {
-    #[cfg_attr(
-        windows,
-        expect(
-            unused_mut,
-            reason = "historical POSIX hook forms are added only off Windows"
-        )
-    )]
-    let mut result: agents::setup::PortableHookGroups = portable
-        .iter()
-        .map(|(event, group)| (event.clone(), vec![group.clone()]))
-        .collect();
-    #[cfg(not(windows))]
     for root in roots.iter().take(3) {
         let binary = quoted(binary)?;
         let root = quoted(root)?;
-        for event in portable.keys() {
+        for (event, entries) in &mut groups {
             let commands = [
                 posix_hook_command(&binary, &root, adapter.spec().id, event),
                 format!(
@@ -288,16 +285,13 @@ fn known_groups(
             ];
             for command in commands {
                 let group = adapter.hook_group(&command);
-                let entries = result.get_mut(event).expect("portable event");
                 if !entries.contains(&group) {
                     entries.push(group);
                 }
             }
         }
     }
-    #[cfg(windows)]
-    let _ = (adapter, binary, roots);
-    Ok(result)
+    Ok(groups)
 }
 
 /// Inspect published callbacks without claiming ownership of the publisher's files.
@@ -644,25 +638,26 @@ fn compatible_historical_hooks(
                 .all(|event| installed.groups.contains_key(*event))
     });
     let Some(profile) = profile else { return false };
-    if profile.iter().all(|event| {
+    let matches = profile.iter().all(|event| {
         hook_command(root, adapter.spec().id, event).is_ok_and(|command| {
             installed.groups.get(*event) == Some(&adapter.hook_group(&command))
         })
-    }) {
-        return true;
-    }
+    });
     #[cfg(not(windows))]
-    if let (Ok(binary), Ok(project)) = (quoted(binary), quoted(root)) {
+    let matches = matches || {
+        let (Ok(binary), Ok(project)) = (quoted(binary), quoted(root)) else {
+            return false;
+        };
         let command = format!(
             "{binary} __internal native-hook --project {project} --agent {} || exit 2",
             adapter.spec().id
         );
         let group = adapter.hook_group(&command);
-        return profile
+        profile
             .iter()
-            .all(|event| installed.groups.get(*event) == Some(&group));
-    }
-    false
+            .all(|event| installed.groups.get(*event) == Some(&group))
+    };
+    matches
 }
 
 #[cfg(test)]

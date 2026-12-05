@@ -142,7 +142,7 @@ fn projects_legacy_read_is_lossless_and_does_not_rewrite_files() {
 
 #[test]
 fn projects_validate_service_graphs_resources_and_execution_owners() {
-    let value = json!({"version":2,"services":{"api":{"adapter":"http","execution":{"kind":"external"}}},"resources":{"shared":{"path":"libs"}},"projects":{"web":{"root":".","kind":"vite","tasks":{"sync":{"command":["make","sync"],"resources":["shared"]}},"services":{"vite":{"adapter":"http","execution":{"kind":"command","run":{"command":["pnpm","dev"]}},"depends_on":["workspace/api"]}},"profiles":{"dev":{"platform":"web","target_kind":"browser","services":["vite"],"open":{"kind":"browser","service":"vite"}}}}}});
+    let value = json!({"version":2,"services":{"api":{"adapter":"http","execution":{"kind":"external","reference":"local-api"}}},"resources":{"shared":{"path":"libs"}},"projects":{"web":{"root":".","kind":"vite","tasks":{"sync":{"command":["make","sync"],"resources":["shared"]}},"services":{"vite":{"adapter":"http","execution":{"kind":"command","run":{"command":["pnpm","dev"]}},"depends_on":["workspace/api"]}},"profiles":{"dev":{"platform":"web","target_kind":"browser","services":["vite"],"open":{"kind":"browser","service":"vite"}}}}}});
     let dir = fixture(value.clone());
     assert!(select(dir.path(), "web").is_ok());
     for change in ["cycle", "resource", "owner"] {
@@ -190,7 +190,6 @@ fn projects_unsupported_service_execution_names_supported_owners() {
             error.message.contains("command") && error.message.contains("external"),
             "{error}"
         );
-        assert!(error.message.contains("reference"), "{error}");
         let expected = if shared {
             "/services/app/execution/kind"
         } else {

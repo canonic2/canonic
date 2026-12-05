@@ -245,7 +245,7 @@ impl LeafBinding {
         if normalized(&request.cwd).get(..3) != normalized(&system.to_string_lossy()).get(..3)
             || cwd.canonicalize()? != cwd
             || !cwd.starts_with(&request.project)
-            || crate::layout::in_shield_files(Path::new(&request.project), &cwd)
+            || crate::layout::in_shield_files(Path::new(&request.project), cwd)
         {
             return Err(Error::Unsupported);
         }

@@ -16,30 +16,20 @@ struct Receipt {
     file_version: String,
 }
 
-fn version(file: &std::fs::File) -> Result<Option<String>, Error> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let metadata = file.metadata()?;
-        Ok(Some(
-            crate::json::fingerprint(&(
-                metadata.dev(),
-                metadata.ino(),
-                metadata.len(),
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-                metadata.ctime(),
-                metadata.ctime_nsec(),
-            ))
-            .map_err(|_| Error::Invalid("history attribution version"))?,
-        ))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        // A modified timestamp alone cannot detect preserved-mtime writes.
-        Ok(None)
-    }
+#[cfg(unix)]
+fn version(file: &std::fs::File) -> Result<String, Error> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = file.metadata()?;
+    crate::json::fingerprint(&(
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    ))
+    .map_err(|_| Error::Invalid("history attribution version"))
 }
 
 fn digest(name: &str) -> Option<&str> {
@@ -63,6 +53,7 @@ pub(super) fn receipt(name: &str) -> bool {
 
 /// Conversion already owns these exact bytes. Borrow the original JSON span,
 /// including its whitespace, rather than measuring a smaller re-encoding.
+#[cfg(unix)]
 pub(in crate::review::storage) fn retain(store: &Store, bytes: &[u8]) {
     #[derive(Deserialize)]
     struct Fields<'a> {
@@ -77,7 +68,7 @@ pub(in crate::review::storage) fn retain(store: &Store, bytes: &[u8]) {
     let name = format!("upgrade-{source_digest}.json");
     let Some(file_version) = objects::read_file(&store.directory.join(&name))
         .ok()
-        .and_then(|file| version(&file).ok().flatten())
+        .and_then(|file| version(&file).ok())
     else {
         return;
     };
@@ -96,6 +87,9 @@ pub(in crate::review::storage) fn retain(store: &Store, bytes: &[u8]) {
         RECEIPT_BYTES,
     );
 }
+
+#[cfg(not(unix))]
+pub(in crate::review::storage) fn retain(_: &Store, _: &[u8]) {}
 
 pub(in crate::review::storage) fn remove(store: &Store, source_digest: &str) {
     let path = store
@@ -122,7 +116,11 @@ pub(super) fn charge(store: &Store, path: &Path, name: &str) -> Result<Option<u6
     };
     let file = objects::read_file(path)?;
     let length = file.metadata()?.len();
-    let file_version = version(&file)?;
+    #[cfg(unix)]
+    let file_version = Some(version(&file)?);
+    // A modified timestamp alone cannot detect preserved-mtime writes.
+    #[cfg(not(unix))]
+    let file_version: Option<String> = None;
     let value = private_files::read(&store.directory.join(receipt_name(name)), RECEIPT_BYTES)
         .ok()
         .and_then(|value| serde_json::from_value::<Receipt>(value).ok())

@@ -603,35 +603,34 @@ mod tests {
 
     #[test]
     fn host_reviews_and_receipts_name_the_host_publication_step() {
-        for (id, label, publish) in [("hub", "Hub", "hub setup")] {
-            let path = format!(".{id}/mcp/shield.yml");
-            let plan = json!({"operation":"set up agent integrations","binary":"/opt/acme/shield",
-            "agents":[{"agent":id,"change":"added","mcp_server":"shield"}],
-            "host":{"agent":id,"publish":publish,"direct_installations":false},
-            "files":[{"path":".mcp.json","before":null,"after":""},
-                {"path":path,"before":null,"after":"schema_version: 1\n"}]});
-            let text = review(&plan).expect("integration review");
-            assert!(
-                text.contains(&format!("{label:<12}added · Shield MCP server")),
-                "{text}"
-            );
-            assert!(
-                text.contains(&format!("{path}  created    {label} MCP definition")),
-                "{text}"
-            );
-            assert!(
-                text.contains(&format!("Then run {publish} so {label} publishes")),
-                "{text}"
-            );
-            assert!(!text.contains("--adopt"), "{text}");
-            let receipt = configured(&json!({"coverage":{"installed_integrations":[],
-                "host_integration":{"agent":id,"status":"installed"}}}));
-            assert!(!receipt.contains("No agent is connected"), "{receipt}");
-            assert!(
-                receipt.contains(&format!("Run {publish} so {label}")),
-                "{receipt}"
-            );
-        }
+        let (id, label, publish) = ("hub", "Hub", "hub setup");
+        let path = format!(".{id}/mcp/shield.yml");
+        let plan = json!({"operation":"set up agent integrations","binary":"/opt/acme/shield",
+        "agents":[{"agent":id,"change":"added","mcp_server":"shield"}],
+        "host":{"agent":id,"publish":publish,"direct_installations":false},
+        "files":[{"path":".mcp.json","before":null,"after":""},
+            {"path":path,"before":null,"after":"schema_version: 1\n"}]});
+        let text = review(&plan).expect("integration review");
+        assert!(
+            text.contains(&format!("{label:<12}added · Shield MCP server")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("{path}  created    {label} MCP definition")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("Then run {publish} so {label} publishes")),
+            "{text}"
+        );
+        assert!(!text.contains("--adopt"), "{text}");
+        let receipt = configured(&json!({"coverage":{"installed_integrations":[],
+            "host_integration":{"agent":id,"status":"installed"}}}));
+        assert!(!receipt.contains("No agent is connected"), "{receipt}");
+        assert!(
+            receipt.contains(&format!("Run {publish} so {label}")),
+            "{receipt}"
+        );
     }
 
     #[test]

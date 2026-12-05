@@ -19,11 +19,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Format
+          - name: Rustfmt
             check: format
-          - name: Lint
+          - name: Clippy (Linux x64)
             check: lint
-          - name: Tests
+          - name: Tests (Linux x64)
             check: test
           - name: Doctests
             check: doctest
@@ -67,6 +67,8 @@ jobs:
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
       - name: Run ${{ matrix.name }}
+        env:
+          NEXTEST_STATUS_LEVEL: fail
         run: |
           workspace=false
           if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
@@ -82,10 +84,11 @@ jobs:
                 cargo clippy --locked --all-targets --all-features
               fi ;;
             test)
+              printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
               case "$PACKAGE" in
-                shield) cargo nextest run --locked ;;
-                testrun) cargo test --locked --all-targets -- --test-threads=4 ;;
-                *) cargo nextest run --locked --all-features ;;
+                shield) cargo nextest run --locked --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
+                testrun) cargo test --locked --all-targets --timings -- --test-threads=4 ;;
+                *) cargo nextest run --locked --all-features --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
               esac ;;
             doctest)
               if $workspace; then
@@ -96,7 +99,7 @@ jobs:
             packaging)
               case "$PACKAGE" in
                 shield) cargo nextest run --locked --package xtask ;;
-                testrun) (cd tools && python3 -B -m unittest test_release_build) ;;
+                testrun) cargo test --locked --package xtask ;;
                 *)
                   if [[ "$PACKAGE" == process-kit || "$PACKAGE" == mcp-kit ]]; then
                     (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py)
@@ -104,3 +107,12 @@ jobs:
                   cargo package --list --locked ;;
               esac ;;
           esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.check == 'test' }}
+        with:
+          name: ${{ inputs.package }}-linux-x64-tests-${{ github.run_attempt }}
+          path: |
+            packages/${{ inputs.package }}/target/nextest/default/ci-*.xml
+            packages/${{ inputs.package }}/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7

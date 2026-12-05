@@ -313,6 +313,8 @@ fn mcp_updates_restarts_an_exited_idle_worker_on_the_same_connection() {
     );
     fault(temp.path(), "exit_idle", old_id);
     let workers = wait_for(temp.path(), "serving", 2);
+    // The worker acknowledges activation before the frontend reopens admission.
+    wait_fault(temp.path(), "phase", "Replaced");
     let new = workers
         .iter()
         .find(|worker| worker["worker"] != old_id)

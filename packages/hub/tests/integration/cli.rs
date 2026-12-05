@@ -1,7 +1,11 @@
 //! Checks CLI discovery, identity and argument refusals.
 
 use assert_cmd::cargo::cargo_bin_cmd;
+use canonic_hub::interface::cli::{Cli, Command, ProcessCommand, shortcut};
+use clap::Parser;
 use predicates::str::contains;
+
+const HUB_EXE: &str = if cfg!(windows) { "hub.exe" } else { "hub" };
 
 /// A temporary folder short enough for manager endpoint socket paths below it.
 pub(crate) fn short_temp() -> assert_fs::TempDir {
@@ -293,7 +297,7 @@ fn help_lists_available_commands() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(contains("Usage: hub [OPTIONS] <COMMAND>"))
+        .stdout(contains(format!("Usage: {HUB_EXE} [OPTIONS] <COMMAND>")))
         .stdout(contains("init"))
         .stdout(contains("config"))
         .stdout(contains("setup"))
@@ -353,7 +357,9 @@ fn explicit_target_usage_and_legacy_launch_refusals_are_discoverable() {
         .arg("workspace")
         .assert()
         .code(2)
-        .stderr(contains("Usage: hub workspace [OPTIONS] <COMMAND>"));
+        .stderr(contains(format!(
+            "Usage: {HUB_EXE} workspace [OPTIONS] <COMMAND>"
+        )));
     for arguments in [
         vec!["workspace", "create", "feature", "--start"],
         vec!["process", "run"],
@@ -361,5 +367,101 @@ fn explicit_target_usage_and_legacy_launch_refusals_are_discoverable() {
         vec!["process", "watch"],
     ] {
         cargo_bin_cmd!("hub").args(arguments).assert().code(2);
+    }
+}
+
+#[test]
+fn windows_cli_groups_workspace_lifecycle_commands() {
+    for arguments in [
+        &["create", "feature"][..],
+        &["attach", "feature", "checkout"],
+        &["list"],
+        &["show", "-w", "feature"],
+        &["remove", "-w", "feature"],
+        &["data-reset", "-w", "feature"],
+    ] {
+        let grouped = Cli::try_parse_from(
+            ["hub", "workspace"]
+                .into_iter()
+                .chain(arguments.iter().copied()),
+        );
+        assert!(matches!(
+            grouped.unwrap().command,
+            Command::Workspace { .. }
+        ));
+        cargo_bin_cmd!("hub")
+            .args(arguments)
+            .assert()
+            .code(2)
+            .stderr(contains("unrecognized subcommand"));
+    }
+}
+
+#[test]
+fn windows_cli_preserves_terminal_workspace_and_child_arguments() {
+    for selector in [
+        &["--workspace", "acme#feature"][..],
+        &["--workspace=acme#feature"],
+        &["-w", "acme#feature"],
+    ] {
+        let arguments = ["hub", "--json"]
+            .into_iter()
+            .chain(selector.iter().copied())
+            .chain(["--", "acme-tool", "a b", "--child-option"]);
+        let cli = Cli::try_parse_from(shortcut(arguments.map(Into::into))).unwrap();
+        let Command::Shell {
+            workspace, command, ..
+        } = cli.command
+        else {
+            panic!("expected terminal shortcut to select a shell");
+        };
+        assert!(cli.json);
+        assert_eq!(workspace.as_deref(), Some("acme#feature"));
+        assert_eq!(command, ["acme-tool", "a b", "--child-option"]);
+    }
+}
+
+#[test]
+fn windows_cli_requires_unambiguous_process_selectors() {
+    let cli = Cli::try_parse_from([
+        "hub",
+        "process",
+        "run",
+        "api",
+        "web",
+        "-w",
+        "acme#feature",
+        "--detach",
+    ])
+    .unwrap();
+    let Command::Process {
+        command:
+            ProcessCommand::Run {
+                targets,
+                workspace,
+                detach,
+                ..
+            },
+    } = cli.command
+    else {
+        panic!("expected target execution");
+    };
+    assert_eq!(targets, ["api", "web"]);
+    assert_eq!(workspace.as_deref(), Some("acme#feature"));
+    assert!(detach);
+
+    for verb in ["pause", "resume", "stats"] {
+        assert!(Cli::try_parse_from(["hub", "process", verb, "--execution", "e"]).is_ok());
+        assert!(Cli::try_parse_from(["hub", "process", verb]).is_err());
+    }
+    for selectors in [
+        &["--target", "stack", "--service", "api"][..],
+        &["--execution", "e", "--service", "api"],
+    ] {
+        let arguments = ["hub", "process", "exec"]
+            .into_iter()
+            .chain(selectors.iter().copied())
+            .chain(["--", "acme-tool"]);
+        assert!(Cli::try_parse_from(arguments).is_err());
     }
 }

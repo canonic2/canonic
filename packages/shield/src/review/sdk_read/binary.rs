@@ -68,7 +68,7 @@ fn stamp(file: &fs::File) -> Result<Stamp, Error> {
         #[cfg(unix)]
         device: metadata.dev(),
         #[cfg(windows)]
-        device: u64::from(identity.volume_serial_number()),
+        device: identity.volume_serial_number(),
         #[cfg(unix)]
         inode: metadata.ino(),
         #[cfg(windows)]

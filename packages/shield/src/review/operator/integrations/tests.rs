@@ -596,7 +596,13 @@ fn mcp_connections_hub_setup_repairs_bindings_and_retains_handover_ownership() {
                 fs::write(root.path().join(".mcp.json"), "{\"mcpServers\":{}}").unwrap();
                 let doctor = crate::review::project::doctor(&context).unwrap();
                 assert_eq!(doctor["repair_needed"], true, "{doctor}");
-                assert_eq!(doctor["repair_route"], "shield mcp setup --agent hub");
+                let route = if handover {
+                    // OpenCode stays directly installed alongside Hub.
+                    "shield mcp setup"
+                } else {
+                    "shield mcp setup --agent hub"
+                };
+                assert_eq!(doctor["repair_route"], route, "{doctor}");
                 let preview = workflow::review(&context, Some(choice), true, false).unwrap();
                 assert!(
                     preview["files"].as_array().unwrap().iter().any(|file| {
