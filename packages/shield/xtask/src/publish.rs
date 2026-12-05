@@ -1,6 +1,6 @@
 //! `cargo xtask release VERSION`: build Shield's release candidates in the
-//! Shield Release workflow, check them and sign the Linux archives here, and
-//! publish the GitHub release. The signing key never leaves this machine.
+//! Shield Release workflow, which signs the Linux archives and publishes the
+//! verified GitHub release. The signing key remains in Azure Key Vault.
 //!
 //! Progress is kept in `dist/release/VERSION/run.json`, so rerunning the
 //! same command resumes the saved Actions run and an existing draft.
@@ -26,10 +26,12 @@ const API_TIMEOUT: Duration = Duration::from_secs(120);
 pub const USAGE: &str = "\
   release VERSION [--only check|build] [--run-id ID]
       Check the prepared VERSION, build its candidates in the Shield Release
-      workflow on public main, sign the Linux archives with Cosign and
-      publish the GitHub release. Rerun to resume. --only check checks the
+      workflow on public main, and verify the published GitHub release.
+      Rerun to resume. --only check checks the
       manifests and changelog; --only build stops after checking the
-      candidates; --run-id resumes an Actions run that was not saved.";
+      candidates; --run-id resumes an Actions run that was not saved.
+  release VERSION --artifacts DIR --commit SHA
+      Sign verified Linux archives and publish the release from Actions.";
 
 fn gh() -> Command {
     let mut command = Command::new("gh");
@@ -141,8 +143,8 @@ fn committed_notes(commit: &str, version: &str) -> Result<String> {
     prepared_release(folder.path(), version)
 }
 
-fn dispatch(version: &str, commit: &str) -> Result<u64> {
-    let body = json!({"ref": "main", "inputs": {"version": version, "commit": commit}});
+fn dispatch(version: &str, commit: &str, publish: bool) -> Result<u64> {
+    let body = json!({"ref": "main", "inputs": {"version": version, "commit": commit, "publish": publish}});
     let reply = api_post(
         &format!("actions/workflows/{}/dispatches", WORKFLOWS[0]),
         &body,
@@ -193,7 +195,13 @@ fn wait_for_run(id: u64, run_value: Value) -> Result<()> {
 
 /// Dispatches or resumes the build for `commit` and returns its downloaded
 /// artifacts folder.
-fn build(version: &str, commit: &str, work: &Path, run_id: Option<u64>) -> Result<PathBuf> {
+fn build(
+    version: &str,
+    commit: &str,
+    work: &Path,
+    run_id: Option<u64>,
+    publish: bool,
+) -> Result<PathBuf> {
     let state = work.join("run.json");
     let saved = read_state(&state)?;
     let id = match (&saved, run_id) {
@@ -209,7 +217,7 @@ fn build(version: &str, commit: &str, work: &Path, run_id: Option<u64>) -> Resul
             ));
         }
         (None, Some(id)) => id,
-        (None, None) => dispatch(version, commit)?,
+        (None, None) => dispatch(version, commit, publish)?,
     };
     let run_value = api(&format!("actions/runs/{id}"))?;
     if !matches_run(&run_value, commit) {
@@ -379,7 +387,13 @@ fn verify_assets(
         }
     }
     let names: BTreeSet<String> = actual.keys().cloned().collect();
-    if names != expected_assets(version) || expected.is_some_and(|expected| *expected != actual) {
+    if names != expected_assets(version)
+        || expected.is_some_and(|expected| {
+            expected
+                .iter()
+                .any(|(name, digest)| actual.get(name) != Some(digest))
+        })
+    {
         return Err(format!(
             "GitHub assets differ from the expected Shield {version} release"
         ));
@@ -448,6 +462,11 @@ fn asset_digests(assets: &[PathBuf]) -> Result<BTreeMap<String, String>> {
         .collect()
 }
 
+fn candidate_digests(mut assets: Vec<PathBuf>) -> Result<BTreeMap<String, String>> {
+    assets.retain(|path| !(file_name(path).ends_with(".sigstore.json") && !path.exists()));
+    asset_digests(&assets)
+}
+
 /// The saved run's commit and the expected asset digests, when `work` holds
 /// the verified candidates of an earlier run.
 fn saved_candidates(
@@ -462,7 +481,7 @@ fn saved_candidates(
         return Ok(None);
     }
     let (assets, _) = candidate_files(&artifacts, version, &commit)?;
-    Ok(Some((commit, asset_digests(&assets)?)))
+    Ok(Some((commit, candidate_digests(assets)?)))
 }
 
 fn publish(
@@ -551,7 +570,51 @@ fn check_draft(
 }
 
 fn website_step(tag: &str) {
-    println!("Next: deploy the website for {tag}.");
+    println!("The website workflow detects {tag} after publication.");
+}
+
+fn publish_candidates(root: &Path, version: &str, commit: &str) -> Result<()> {
+    let tag = format!("shield/v{version}");
+    let notes = committed_notes(commit, version)?;
+    let (assets, sign) = candidate_files(root, version, commit)?;
+    let existing = release_by_tag(&tag)?;
+    if let Some(release) = existing
+        .as_ref()
+        .filter(|release| release["draft"] == false)
+    {
+        verify_tag(&tag, commit)?;
+        verify_published(release, version, None)?;
+        println!("Verified existing release {}", release["html_url"]);
+        return Ok(());
+    }
+    signing::check()?;
+    for (archive, sha256) in &sign {
+        let bundle = signing::bundle_path(archive);
+        let name = file_name(&bundle);
+        if !bundle.exists()
+            && existing.as_ref().is_some_and(|draft| {
+                draft["assets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|asset| asset["name"] == name && asset["state"] == "uploaded")
+            })
+        {
+            run(gh()
+                .args(["release", "download", &tag, "--pattern", &name, "--dir"])
+                .arg(
+                    bundle
+                        .parent()
+                        .ok_or("Signature bundle has no parent folder")?,
+                )
+                .args(["--repo", REPO]))?;
+        }
+        signing::sign_artifact(archive, sha256)?;
+    }
+    let release = publish(&tag, version, commit, &notes, &assets, existing)?;
+    println!("Published {}", release["html_url"]);
+    website_step(&tag);
+    Ok(())
 }
 
 /// `cargo xtask release VERSION [--only check|build] [--run-id ID]`.
@@ -571,6 +634,15 @@ pub fn main(options: &Options) -> Result<()> {
         })
         .transpose()?;
     check_version(version)?;
+    if let Some(artifacts) = options.get("artifacts") {
+        if only.is_some() || run_id.is_some() {
+            return Err("--artifacts cannot be combined with --only or --run-id".into());
+        }
+        return publish_candidates(Path::new(artifacts), version, options.require("commit")?);
+    }
+    if options.get("commit").is_some() {
+        return Err("--commit requires --artifacts".into());
+    }
     let package = package_root();
     if only == Some("check") {
         prepared_release(&package, version)?;
@@ -599,9 +671,6 @@ pub fn main(options: &Options) -> Result<()> {
         website_step(&tag);
         return Ok(());
     }
-    if only.is_none() {
-        signing::check()?;
-    }
     fs::create_dir_all(&work)
         .map_err(|error| format!("cannot create {}: {error}", work.display()))?;
     let lock = fs::OpenOptions::new()
@@ -623,9 +692,9 @@ pub fn main(options: &Options) -> Result<()> {
             .to_owned(),
     };
     check_available_tag(&tag, &commit)?;
-    let notes = committed_notes(&commit, version)?;
-    let artifacts = build(version, &commit, &work, run_id)?;
-    let (assets, sign) = candidate_files(&artifacts, version, &commit)?;
+    committed_notes(&commit, version)?;
+    let artifacts = build(version, &commit, &work, run_id, only.is_none())?;
+    let (assets, _) = candidate_files(&artifacts, version, &commit)?;
     println!(
         "Verified all {} build candidates in {}",
         TARGETS.len(),
@@ -634,17 +703,10 @@ pub fn main(options: &Options) -> Result<()> {
     if only == Some("build") {
         return Ok(());
     }
-    for (archive, sha256) in &sign {
-        signing::sign_artifact(archive, sha256)?;
-    }
-    let release = publish(
-        &tag,
-        version,
-        &commit,
-        &notes,
-        &assets,
-        release_by_tag(&tag)?,
-    )?;
+    let release = release_by_tag(&tag)?
+        .ok_or("The Actions run did not publish the release; dispatch with publish enabled")?;
+    verify_tag(&tag, &commit)?;
+    verify_published(&release, version, Some(&candidate_digests(assets)?))?;
     println!(
         "Published {}",
         release["html_url"].as_str().unwrap_or_default()
@@ -835,8 +897,8 @@ mod tests {
             json!({"commit": commit(), "run": 9}).to_string(),
         )
         .unwrap();
-        let error = saved_candidates(work.path(), VERSION).unwrap_err();
-        assert!(error.contains("sigstore.json"), "{error}");
+        let (_, unsigned) = saved_candidates(work.path(), VERSION).unwrap().unwrap();
+        assert_eq!(unsigned.len(), expected_assets(VERSION).len() - 2);
 
         for target in TARGETS
             .iter()
@@ -849,12 +911,15 @@ mod tests {
         }
         let (saved_commit, expected) = saved_candidates(work.path(), VERSION).unwrap().unwrap();
         assert_eq!(saved_commit, commit());
+        assert_eq!(expected.len(), unsigned.len() + 2);
         let assets = |digests: &BTreeMap<String, String>| -> Vec<Value> {
             digests
                 .iter()
                 .map(|(name, sha256)| json!({"name": name, "state": "uploaded", "digest": format!("sha256:{sha256}")}))
                 .collect()
         };
+        let published = json!({"draft": false, "prerelease": false, "assets": assets(&expected)});
+        verify_published(&published, VERSION, Some(&unsigned)).unwrap();
         let release = json!({"draft": false, "prerelease": false, "assets": assets(&expected)});
         verify_published(&release, VERSION, Some(&expected)).unwrap();
 

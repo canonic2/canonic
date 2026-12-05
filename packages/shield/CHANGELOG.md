@@ -1,5 +1,15 @@
 # Shield changelog
 
+## 0.74.0
+
+- Choose a Shield session mode through the agent or a Hub preset to control how the session handles approval requests.
+- Recognize verified Hub-managed worktrees in project read and write scopes, using the live checkout registration to verify each worktree.
+- Check where a command's executable resolves and how explicit environment assignments reach the launched command when a rule declares those checks.
+- Match bounded operand patterns after a literal script or subcommand, and keep reviewed directory changes and checked file searches working with Baseline 0.21.4.
+- Apply repository path rules after supported Git working-directory switches, allow user-home paths in custom rules, and distinguish verified-absent paths from unchecked operands.
+- Name the policy file and rule behind invalid-policy refusals, and keep request history complete during bursts of native hook activity.
+- Build and publish six native archives through GitHub Actions. Linux archives are signed and verified with the existing Canonic release key.
+
 ## 0.67.0
 
 - Keep `cd DIR && …`, `git -C DIR`, `npm --prefix DIR` and other declared directory options, and checked `find -exec … wc` batches, working with Baseline 0.21.4.
