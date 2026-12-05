@@ -6,10 +6,15 @@ import { fileURLToPath } from 'node:url';
 
 const hub=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const flags=process.argv.slice(2);
-if (flags.length > 1 || flags.some((flag) => !['--reuse', '--state-upgrade', '--state-upgrade-from-17'].includes(flag))) {
-  throw new Error('Expected no arguments, --reuse, --state-upgrade or --state-upgrade-from-17');
+const sources = new Map([
+  ['--state-upgrade-from-17', 17],
+  ['--state-upgrade', 18],
+  ['--state-upgrade-from-19', 19],
+]);
+if (flags.length > 1 || flags.some((flag) => flag !== '--reuse' && !sources.has(flag))) {
+  throw new Error('Expected no arguments, --reuse, --state-upgrade, --state-upgrade-from-17 or --state-upgrade-from-19');
 }
-const sourceState = flags.includes('--state-upgrade-from-17') ? 17 : flags.includes('--state-upgrade') ? 18 : undefined;
+const sourceState = sources.get(flags[0]);
 const stateUpgrade = sourceState !== undefined;
 if(stateUpgrade && process.platform!=='darwin')throw new Error('Live project-manager handover requires macOS');
 // --reuse is only for fixture-only edits after a successful native build; code,

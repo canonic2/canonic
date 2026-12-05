@@ -36,7 +36,7 @@ async function cargo(directory, args, env = {}) {
 
 export async function buildReleases(purpose = 'handover-releases', { sourceState } = {}) {
 const stateUpgrade = sourceState !== undefined;
-if (stateUpgrade && ![17, 18].includes(sourceState)) throw new Error('Unsupported source state fixture');
+if (stateUpgrade && ![17, 18, 19].includes(sourceState)) throw new Error('Unsupported source state fixture');
 if (!/^[a-z][a-z0-9-]{0,48}$/.test(purpose)) throw new Error('Invalid fixture cache name');
 const cache = path.join(hub, 'target', purpose);
 const source = path.join(cache, 'source');
@@ -69,8 +69,9 @@ const versions = (stateUpgrade ? [0, 1] : [0, 1, 2])
   .map((step) => `${match[1]}.${match[2]}.${Number(match[3]) + step}`);
 const stateModel = path.join(source, 'packages/hub/src/workspaces/model.rs');
 const model = stateUpgrade ? await readFile(stateModel, 'utf8') : null;
-if (stateUpgrade && !model.includes('const STATE_VERSION: u32 = 19;')) {
-  throw new Error('State handover fixture requires the maintained format-19 successor');
+const stateVersion = model?.match(/const STATE_VERSION: u32 = (\d+);/);
+if (stateUpgrade && (!stateVersion || Number(stateVersion[1]) <= sourceState)) {
+  throw new Error('State handover fixture requires a successor with a newer format');
 }
 const binaries = [];
 for (const [index, version] of versions.entries()) {
@@ -80,7 +81,7 @@ for (const [index, version] of versions.entries()) {
   if (!lock.includes(packageEntry)) throw new Error('Hub lock entry does not match the package version');
   await writeFile(path.join(packageRoot, 'Cargo.lock'), lock.replace(packageEntry, `name = "canonic-hub"\nversion = "${version}"`));
   if (stateUpgrade) {
-    await writeFile(stateModel, index === 0 ? model.replace('const STATE_VERSION: u32 = 19;', `const STATE_VERSION: u32 = ${sourceState};`) : model);
+    await writeFile(stateModel, index === 0 ? model.replace(stateVersion[0], `const STATE_VERSION: u32 = ${sourceState};`) : model);
   }
   await cargo(packageRoot, ['build', '--locked']);
   const target=process.env.CARGO_TARGET_DIR || path.join(packageRoot,'target');

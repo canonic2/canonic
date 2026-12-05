@@ -10,7 +10,7 @@ pub(crate) use records::{Indexed, Records, Tag};
 #[cfg(test)]
 pub(crate) use records::{index_reads, scanned};
 
-pub(crate) const STATE_VERSION: u32 = 19;
+pub(crate) const STATE_VERSION: u32 = 20;
 pub(crate) const IPC_VERSION: u32 = 23;
 /// Existing receipt bytes retain an independent codec across registry revisions.
 pub(crate) const RECEIPT_VERSION: u32 = 3;

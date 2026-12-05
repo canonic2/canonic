@@ -816,8 +816,8 @@ whenever it opens the project's state and when a workspace changes, so
 existing workspaces are listed on the next ordinary run and a deleted or
 loosened list is restored. Hub never reads its own state back from it.
 
-Project state uses format 19 and reads formats 8 through 18. The next state-changing
-command converts earlier state to format 19 under the writer lock, moving each
+Project state uses format 20 and reads formats 8 through 19. The next state-changing
+command converts earlier state to format 20 under the writer lock, moving each
 workspace's older finished work to `history/<workspace>.jsonl` in the state
 folder; inspection
 uses an in-memory view without changing files and reports
@@ -827,6 +827,7 @@ command. For older unsupported state,
 the error reports that automatic migration is unavailable; restore the Hub
 executable that last opened the project for temporary inspection. For newer
 state, use the build that wrote it or a newer build supporting that format.
+Reconnect a running Hub MCP session to load a compatible build.
 Run the error's `hub --project ... doctor` command with that executable.
 Preserve the state files; changing a version marker does not convert their
 records or checksums.
@@ -1049,7 +1050,7 @@ when the journal is compacted.
 Hub automatically recognizes a historical JSON key-order defect in state from
 before format 16 when every original checksum still verifies. Inspection reads
 it without writing anything. Before another write, the state owner converts
-the recovered state to format 19 in a new record set through an atomic switch,
+the recovered state to format 20 in a new record set through an atomic switch,
 keeping the original files, and the requested write then continues. Altered
 values, incomplete journals and unverifiable state still refuse mutation; no
 files need manual editing.

@@ -1115,6 +1115,15 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
     wait_workspace_state(&mut old, "stopped");
     let source = source_state_format();
     assert_eq!(state_format(directory), source);
+    let summary = json!({"workspace":"review","section":"summary"});
+    let task = old.envelope("task_show", summary.clone());
+    assert_eq!(task["ok"], true, "{task}");
+    let goal = "Preserve the task through the upgrade";
+    let saved = old.envelope(
+        "task_update",
+        json!({"workspace":"review","if_revision":task["data"]["revision"],"goal":goal}),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
 
     install(&successor, &anchor);
     wait_fault(directory, "phase", "Deferred");
@@ -1131,13 +1140,17 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
         String::from_utf8_lossy(&mutation.stdout),
         String::from_utf8_lossy(&mutation.stderr)
     );
-    assert_eq!(state_format(directory), 19);
+    let target = state_format(directory).as_u64().unwrap();
+    assert!(
+        target > u64::from(source),
+        "state format stayed at {target}"
+    );
 
-    let stale = old.envelope("workspace_list", json!({}));
+    let stale = old.envelope("task_show", summary.clone());
     let error = &stale["error"];
     assert_eq!(error["code"], "state_version", "{stale}");
     assert_eq!(error["context"]["supported_version"], source);
-    assert_eq!(error["context"]["observed_version"], 19);
+    assert_eq!(error["context"]["observed_version"], target);
     assert_eq!(error["context"]["recovery_action"], "reconnect_mcp");
     let receipt: Value =
         serde_json::from_slice(&fs::read(directory.join("hub.mcp-update.json")).unwrap()).unwrap();
@@ -1157,6 +1170,9 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
     let mut fresh = Host::start(&anchor, directory);
     fresh.initialize();
     wait_for(directory, "serving", 2);
+    let task = fresh.envelope("task_show", summary);
+    assert_eq!(task["ok"], true, "{task}");
+    assert_eq!(task["data"]["goal"], goal);
     let status = fresh.envelope("manager_status", json!({}));
     let manager = &status["data"];
     assert_ne!(manager["manager_id"], predecessor, "{status}");

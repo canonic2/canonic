@@ -4,7 +4,7 @@ use super::{Error, Format, Result, VERSION, decode};
 use std::path::Path;
 
 /// Decode the format selector without granting authority to rewrite state.
-/// Formats 8 through 18 retain their checksum codecs; the storage owner
+/// Historical formats retain their checksum codecs; the storage owner
 /// publishes their conversion under the existing project writer lease.
 pub(super) fn format(root: &Path, bytes: &[u8]) -> Result<Format> {
     let header: serde_json::Value = decode(bytes)?;
@@ -76,7 +76,7 @@ mod tests {
 
     #[test]
     fn handover_older_formats_remain_read_only_until_writer_converts_to_current() {
-        for source_version in [10, 11, 12, 13, 14, 15, 16, 17, 18] {
+        for source_version in 10..VERSION {
             let temporary = tempfile::tempdir().unwrap();
             let root = temporary.path().join("state");
             let store = super::super::Store::open(&root).unwrap();
