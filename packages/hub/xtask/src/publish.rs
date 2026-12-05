@@ -594,6 +594,46 @@ fn check_draft(
     Ok(missing)
 }
 
+fn publish_candidates(tag: &str, version: &str, commit: &str, directory: &Path) -> Result<()> {
+    let notes = committed_notes(commit, version)?;
+    let existing = release_by_tag(tag)?;
+    let (assets, sign) = candidate_files(directory, version, commit)?;
+    if let Some(current) = existing
+        .as_ref()
+        .filter(|release| release["draft"] == false)
+    {
+        verify_published(current, version, None)?;
+        verify_tag(tag, commit)?;
+        return Ok(());
+    }
+    signing::check()?;
+    for (archive, sha256) in &sign {
+        let bundle = signing::bundle_path(archive);
+        if let Some(asset) = existing.as_ref().and_then(|draft| {
+            draft["assets"].as_array()?.iter().find(|asset| {
+                asset["name"].as_str() == bundle.file_name().and_then(|name| name.to_str())
+            })
+        }) {
+            let id = asset["id"].as_u64().ok_or("Invalid draft asset ID")?;
+            run(gh()
+                .args([
+                    "api",
+                    "-H",
+                    "Accept: application/octet-stream",
+                    &format!("repos/{REPO}/releases/assets/{id}"),
+                ])
+                .stdout(fs::File::create(&bundle).map_err(|error| error.to_string())?))?;
+        }
+        signing::sign_artifact(archive, sha256)?;
+    }
+    let release = publish(tag, version, commit, &notes, &assets, existing)?;
+    println!(
+        "Published {}",
+        release["html_url"].as_str().unwrap_or_default()
+    );
+    Ok(())
+}
+
 /// `cargo xtask release VERSION [--only check|build] [--run-id ID]`.
 pub fn main(options: &Options) -> Result<()> {
     let [version] = &options.positional[..] else {
@@ -625,43 +665,7 @@ pub fn main(options: &Options) -> Result<()> {
         let commit = options
             .get("commit")
             .ok_or("--artifacts requires --commit")?;
-        let notes = committed_notes(commit, version)?;
-        let existing = release_by_tag(&tag)?;
-        let (assets, sign) = candidate_files(Path::new(directory), version, commit)?;
-        if let Some(current) = existing
-            .as_ref()
-            .filter(|release| release["draft"] == false)
-        {
-            verify_published(current, version, None)?;
-            verify_tag(&tag, commit)?;
-            return Ok(());
-        }
-        signing::check()?;
-        for (archive, sha256) in &sign {
-            let bundle = signing::bundle_path(archive);
-            if let Some(asset) = existing.as_ref().and_then(|draft| {
-                draft["assets"].as_array()?.iter().find(|asset| {
-                    asset["name"].as_str() == bundle.file_name().and_then(|name| name.to_str())
-                })
-            }) {
-                let id = asset["id"].as_u64().ok_or("Invalid draft asset ID")?;
-                run(gh()
-                    .args([
-                        "api",
-                        "-H",
-                        "Accept: application/octet-stream",
-                        &format!("repos/{REPO}/releases/assets/{id}"),
-                    ])
-                    .stdout(fs::File::create(&bundle).map_err(|error| error.to_string())?))?;
-            }
-            signing::sign_artifact(archive, sha256)?;
-        }
-        let release = publish(&tag, version, commit, &notes, &assets, existing)?;
-        println!(
-            "Published {}",
-            release["html_url"].as_str().unwrap_or_default()
-        );
-        return Ok(());
+        return publish_candidates(&tag, version, commit, Path::new(directory));
     }
     if options.get("commit").is_some() {
         return Err("--commit requires --artifacts".into());
