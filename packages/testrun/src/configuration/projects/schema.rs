@@ -21,14 +21,13 @@ pub(crate) fn command(local: bool) -> Value {
 }
 pub(crate) fn service(local: bool) -> Value {
     let mut execution = object(
-        json!({"kind":{"enum":["command","external","box"]},"run":command(local),"reference":text(),"workspace":text(),"service":text()}),
+        json!({"kind":{"enum":["command","external"]},"run":command(local),"reference":text()}),
         if local { &[] } else { &["kind"] },
     );
     if !local {
         execution["anyOf"] = json!([
             {"properties":{"kind":{"const":"command"}},"required":["run"]},
-            {"properties":{"kind":{"const":"external"}}},
-            {"properties":{"kind":{"const":"box"}},"required":["workspace","service"]}
+            {"properties":{"kind":{"const":"external"}}}
         ]);
     }
     object(

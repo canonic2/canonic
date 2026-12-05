@@ -56,7 +56,7 @@ pub(super) fn host_hooks(
         .iter()
         .filter_map(|adapter| {
             let agent = adapter.spec().id;
-            if !adapter.supports_box_hooks() || registration.agents.contains_key(agent) {
+            if !adapter.supports_published_hooks() || registration.agents.contains_key(agent) {
                 return None;
             }
             let status =
@@ -65,13 +65,13 @@ pub(super) fn host_hooks(
                     Ok(Some(true)) => "installed",
                     Ok(Some(false)) => {
                         diagnostics.push(
-                        "Hub- or Box-published native hooks or agent settings are incomplete or disabled",
+                        "Publisher-managed native hooks or agent settings are incomplete or disabled",
                     );
                         "degraded"
                     }
                     Err(_) => {
                         diagnostics.push(
-                            "Hub- or Box-published native hooks are unreadable, conflicting or changed",
+                            "Publisher-managed native hooks are unreadable, conflicting or changed",
                         );
                         "degraded"
                     }
@@ -98,7 +98,7 @@ pub(in crate::review) fn integration_state(coverage: &Value) -> &'static str {
     } else if coverage["host_integration"]["agent"] == "hub" {
         "defined-for-hub"
     } else if !coverage["host_integration"].is_null() {
-        "defined-for-box"
+        "retired-publisher"
     } else {
         "not-installed"
     }

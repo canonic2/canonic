@@ -138,7 +138,7 @@ pub(in crate::review) struct Registration {
     pub(in crate::review) approved_tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(in crate::review) connections: std::collections::BTreeMap<String, Value>,
-    /// The exact Hub or Box definition files Shield wrote, when one is set up.
+    /// The exact publisher definition files Shield wrote, when one is set up.
     /// The record key predates Hub and stays `box_definition`.
     #[serde(
         default,
@@ -163,7 +163,7 @@ pub(in crate::review) struct Plan {
     pub(in crate::review) desired: Option<Registration>,
     pub(in crate::review) files: Vec<files::Change>,
     /// Direct installations whose records the plan drops while their native
-    /// files stay in place for Hub or Box to adopt.
+    /// files stay in place for the publisher to adopt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::review) handed_over: Vec<String>,
 }
@@ -438,7 +438,7 @@ pub(in crate::review) fn mcp_after(
 
 impl Registration {
     /// Whether this record installs `agent`'s hooks, directly or through the
-    /// Hub or Box definition, for adapters its publisher supports.
+    /// publisher definition, for adapters its publisher supports.
     pub(in crate::review) fn covers(&self, agent: &str) -> bool {
         self.native_covers(agent) || (agent == "claude" && self.interceptor.is_some())
     }
@@ -446,7 +446,7 @@ impl Registration {
     pub(in crate::review) fn native_covers(&self, agent: &str) -> bool {
         self.agents.contains_key(agent)
             || (self.definition.is_some()
-                && agents::find(agent).is_some_and(agents::AgentAdapter::supports_box_hooks))
+                && agents::find(agent).is_some_and(agents::AgentAdapter::supports_published_hooks))
     }
 }
 
@@ -689,7 +689,7 @@ pub(in crate::review) fn publish(root: &Path, plan: &Plan) -> Result<(), Error> 
     Ok(())
 }
 
-/// The recorded Hub or Box definition's state and the default modes it carries.
+/// The recorded publisher definition's state and the default modes it carries.
 fn host_status(
     root: &Path,
     project: &State,
@@ -702,7 +702,7 @@ fn host_status(
     // can read, which `shield mcp setup --agent <host>` repairs in place.
     if state == "installed" && files::private_exposed(root, host) {
         diagnostics.push(
-            "the private Shield definition is readable by other users, so Hub and Box refuse it",
+            "the private Shield definition is readable by other users, so the publisher refuses it",
         );
         state = "changed";
     }
@@ -1055,7 +1055,7 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
                     "default_mode":if adapter.is_some_and(|a|a.spec().needs_default_mode) { json!(default_mode(&meta,&state.settings,agent).unwrap_or_default()) } else { Value::Null }})
             }).collect::<Vec<_>>()),
             "diagnostics":diagnostics,"repair_needed":!healthy,"hook_ownership_conflicts":ownership_conflicts,
-            "tool_interception":if registered.as_ref().is_some_and(|r|!r.agents.is_empty()) {"native hooks installed; host loading is unverified"} else if !legacy_interceptor.is_null() {"legacy text-read interceptor installed; host loading is unverified"} else if host_integration.is_null() {"not installed"} else if host_integration["agent"] == host_definition::HUB.id {"native hooks defined for Hub to publish; host loading is unverified"} else {"native hooks defined for Box to publish; host loading is unverified"},
+            "tool_interception":if registered.as_ref().is_some_and(|r|!r.agents.is_empty()) {"native hooks installed; host loading is unverified"} else if !legacy_interceptor.is_null() {"legacy text-read interceptor installed; host loading is unverified"} else if host_integration.is_null() {"not installed"} else if host_integration["agent"] == host_definition::HUB.id {"native hooks defined for Hub to publish; host loading is unverified"} else {"retired publisher registration; host loading is unverified"},
             "live_host_verification":"unverified",
             "discovery":"restart host; trust project, review native hooks and approve MCP",
             "operator_protection":"native hooks can be skipped or fail open on host timeout/startup failure; no same-user OS isolation"
@@ -1081,7 +1081,7 @@ fn diagnose_publisher_outputs(
     let mut discovery_issues = Vec::new();
     for agent in agents::ADAPTERS
         .iter()
-        .filter(|adapter| adapter.supports_box_hooks())
+        .filter(|adapter| adapter.supports_published_hooks())
         .map(|adapter| adapter.spec().id)
         .filter(|agent| !registration.agents.contains_key(*agent))
     {

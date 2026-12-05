@@ -36,9 +36,8 @@ fn home_prefix_ignore(root: &Path) -> Result<Option<files::Change>, Error> {
     }))
 }
 
-/// Whether `registration` keeps `agent`'s prefix rules file. Box publishes
-/// Codex's hooks but not this file, so Shield keeps writing it for an agent it
-/// covers through Box. Preview and publication both decide here.
+/// Shield maintains the prefix rules file for covered agents, including agents
+/// whose hooks are publisher-owned. Preview and publication both decide here.
 fn installed(registration: Option<&Registration>, agent: &str) -> bool {
     registration.is_some_and(|r| r.covers(agent))
 }

@@ -8,7 +8,7 @@ pub(super) use crate::review::integrations::setup::preview;
 pub(super) use crate::review::integrations::setup::with_default_modes;
 use crate::review::integrations::setup::{finish, setup_preview};
 
-/// The agent page rows: Hub, then Box, then each native agent adapter.
+/// The agent page rows: Hub, then each native agent adapter.
 pub(super) fn rows(
     host_description: impl Fn(&super::host_definition::Host) -> &'static str,
     agent_description: &'static str,
@@ -47,7 +47,7 @@ fn choice(
             return Ok(Step::Back);
         };
         return Ok(Step::Done(IntegrationChoice::RemoveAgents(
-            IntegrationChoice::bits(&ids)?,
+            IntegrationChoice::removal_bits(&ids)?,
         )));
     }
     if let Some(selected) = selected {
@@ -71,14 +71,8 @@ pub(super) fn setup_choices(
     remove: bool,
 ) -> Result<Vec<canonic_tui_kit::picker::Choice>, Error> {
     let registration = super::registration(meta)?;
-    Ok(rows(
-        |host| {
-            if host == &super::host_definition::HUB {
-                "Hub publishes Shield hooks, MCP and permissions to each developer's agents"
-            } else {
-                "Box publishes Shield hooks, MCP and permissions to each developer's agents"
-            }
-        },
+    let mut choices: Vec<_> = rows(
+        |_| "Hub publishes Shield hooks, MCP and permissions to each developer's agents",
         "Manage project hooks, Shield MCP and permission settings together",
     )
     .into_iter()
@@ -110,23 +104,36 @@ pub(super) fn setup_choices(
         }
         choice
     })
-    .collect())
+    .collect();
+    if remove
+        && let Some(host) = registration
+            .as_ref()
+            .and_then(|r| r.definition.as_ref())
+            .map(|d| d.host())
+        && super::host_definition::find(host.id).is_none()
+    {
+        let mut choice = canonic_tui_kit::picker::Choice::new(host.id, "Retired publisher");
+        choice.detail = "Remove the owned Shield MCP definition after review".into();
+        choices.push(choice);
+    }
+    Ok(choices)
 }
 
 /// The agents the guided page marks first: those already set up, otherwise
-/// Hub alone in a Hub project, Box alone in a Box project, otherwise the
+/// Hub alone in a Hub project, otherwise the
 /// detected agent CLIs.
 pub(super) fn preselected(root: &Path, meta: &Value) -> Result<Vec<String>, Error> {
-    let registered = crate::review::setup::saved_agents(meta)?;
-    // Hub and Box setup are disabled on Windows, so neither is the preselection there.
-    Ok(if !registered.is_empty() {
-        registered
-    } else if let Some(host) = super::host_definition::project_host(root).filter(|_| !cfg!(windows))
-    {
-        vec![host.id.to_owned()]
-    } else {
-        detected()
-    })
+    if let Some(registered) = crate::review::setup::saved_agents(root, meta)? {
+        return Ok(registered);
+    }
+    // Hub setup is disabled on Windows.
+    Ok(
+        if let Some(host) = super::host_definition::project_host(root).filter(|_| !cfg!(windows)) {
+            vec![host.id.to_owned()]
+        } else {
+            detected()
+        },
+    )
 }
 
 /// The agents whose CLIs are on `PATH`.
@@ -204,47 +211,7 @@ fn plan(
     } else {
         None
     };
-    // Only guided Box setup asks; `--agent box` keeps the default hand-over, which
-    // the review states, and Hub always hands over. Init has no earlier
-    // installations to hand over.
-    let guided = back && !initial;
-    let handover = approved.is_none() || !guided || handover(tty, meta, selected)?;
-    prepare_approving(root, meta, selected, initial, approved, handover).map(Step::Done)
-}
-
-/// Whether a Box install hands Shield's direct installations over to it;
-/// asked only when there are some, with hand-over as the default. Hub installs
-/// alone, so a Hub install always hands them over without asking.
-fn handover(tty: &mut Terminal, meta: &Value, selected: IntegrationChoice) -> Result<bool, Error> {
-    let direct = super::handed_over(super::registration(meta)?.as_ref(), selected, true);
-    if direct.is_empty() || selected.host() == Some(&super::host_definition::HUB) {
-        return Ok(true);
-    }
-    let names: Vec<_> = direct.iter().map(|id| crate::agents::label(id)).collect();
-    // Hub and Box do not publish Codex's prefix rules, so Shield keeps writing them.
-    let handover_effect = if direct.iter().any(|id| id == "codex") {
-        "Shield stops managing their hooks and MCP entries; it keeps Codex's prefix rules in step with your policy"
-    } else {
-        "Shield stops managing them and changes none of their files"
-    };
-    let title = "Hand over to Box";
-    let answer = tty.choose(
-        title,
-        &format!(
-            "Shield also manages direct installations for {}. Handing them over keeps their hooks, MCP entries and settings in place for box config sync --adopt.",
-            names.join(" and ")
-        ),
-        &[
-            ("handover", title, handover_effect),
-            (
-                "keep",
-                "Keep direct installations",
-                "Shield keeps managing them; removing them later deletes their entries",
-            ),
-        ],
-        "handover",
-    )?;
-    Ok(answer == "handover")
+    prepare_approving(root, meta, selected, initial, approved, true).map(Step::Done)
 }
 
 /// The review `setup` would confirm, without writing. New installations use
@@ -395,7 +362,7 @@ fn onboarding_answers(
                 let marked: Vec<&str> = agents.iter().map(String::as_str).collect();
                 match tty.choose_many_step(
                     "Agent integrations",
-                    "Hub is preselected in a Hub project, Box in a Box project, otherwise detected CLIs. Select agents. Enter with nothing selected: Skip for now. You can configure agents later with shield mcp setup.",
+                    "Hub is preselected in a Hub project, otherwise detected CLIs. Select agents. Enter with nothing selected: Skip for now. You can configure agents later with shield mcp setup.",
                     &rows,
                     &marked,
                     "Skip for now",

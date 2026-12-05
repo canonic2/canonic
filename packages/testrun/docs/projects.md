@@ -158,7 +158,7 @@ manager's four-operation limit. Testrun refuses to start when the configured
 endpoint already responds or cannot be safely classified. It never stops an
 existing server merely because you inspected it.
 
-For a service managed by Box or other tooling, omit `development.server` and set
+For an externally managed service, omit `development.server` and set
 `development.expo.owner` to its service reference. Use that tool to start, stop
 and read service logs. Testrun inspects the endpoint; it does not delegate service
 commands automatically.

@@ -640,23 +640,20 @@ fn diagnostic_evidence_requirements(name: &str, args: &Value, message: &mut Valu
             .push(json!("diagnostic_observability_v1"));
     }
     if name == "diagnostics_start"
-        && (matches!(
-            args["source"]["kind"].as_str(),
-            Some("host_process" | "box_logs")
-        ) || matches!(
-            args["source"]["format"].as_str(),
-            Some(
-                "service-evidence-v1"
-                    | "host-process-v1"
-                    | "box-log-v1"
-                    | "js-cpu-profile"
-                    | "jfr-json"
-                    | "pprof"
-                    | "stackprof-json"
-                    | "xdebug-cachegrind"
-                    | "windows-minidump"
-            )
-        ))
+        && (args["source"]["kind"] == "host_process"
+            || matches!(
+                args["source"]["format"].as_str(),
+                Some(
+                    "service-evidence-v1"
+                        | "host-process-v1"
+                        | "js-cpu-profile"
+                        | "jfr-json"
+                        | "pprof"
+                        | "stackprof-json"
+                        | "xdebug-cachegrind"
+                        | "windows-minidump"
+                )
+            ))
     {
         message["requires"]
             .as_array_mut()

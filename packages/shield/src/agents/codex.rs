@@ -47,10 +47,10 @@ impl AgentAdapter for Codex {
     ) -> Result<Option<super::mcp_scopes::Observation>, Error> {
         mcp_scopes::discover(root, cwd).map(Some)
     }
-    fn supports_box_permissions(&self) -> bool {
+    fn supports_published_permissions(&self) -> bool {
         true
     }
-    fn supports_box_hooks(&self) -> bool {
+    fn supports_published_hooks(&self) -> bool {
         true
     }
     fn check_mcp_scopes(&self, root: &Path, cwd: &Path, alias: &str) -> Result<(), Error> {

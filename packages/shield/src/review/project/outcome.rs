@@ -1,5 +1,7 @@
 //! Shared status and doctor outcomes with project-bound recovery.
+use crate::review::integrations::host_definition::{self, BOX, HUB};
 use serde_json::{Value, json};
+use std::path::Path;
 
 type Notice = (String, &'static str, Value);
 
@@ -14,17 +16,6 @@ pub(in crate::review) fn project_action(
     command.extend(argv.iter().map(|arg| json!(arg)));
     json!({"server":server,"tool":tool,"project":project,"arguments":arguments,
         "command":server,"argv":command})
-}
-
-pub(in crate::review) fn box_config_sync_action(
-    project: &Value,
-    repair_agents: Option<&[&str]>,
-) -> Value {
-    let arguments = match repair_agents {
-        Some(agents) => json!({"project":project,"repair_hooks":true,"agents":agents}),
-        None => json!({"project":project,"servers":["shield"]}),
-    };
-    json!({"server":"box","tool":"config_sync","project":project,"arguments":arguments})
 }
 
 /// The summary, guidance and next action for policy files that do not load.
@@ -178,27 +169,31 @@ fn publisher_notice(value: &Value, doctor: bool) -> Option<Notice> {
     let coverage = &value["coverage"];
     let host = &coverage["host_integration"];
     let project = &value["project_root"];
-    if host["agent"] == "hub" {
-        return hub_notice(value, project, doctor);
-    }
-    if value["integration_state"] == "defined-for-box" {
+    if host["agent"] == BOX.id {
+        let can_move = !cfg!(windows)
+            && project
+                .as_str()
+                .is_some_and(|root| host_definition::configured(&HUB, Path::new(root)));
+        let (guidance, arguments, argv) = if can_move {
+            (
+                "Review Shield setup to move the registration to Hub.",
+                json!({"agents":[HUB.id]}),
+                vec!["mcp", "setup", "--agent", HUB.id],
+            )
+        } else {
+            (
+                "Review removing the retired Shield definition before setting up a supported integration.",
+                json!({"agents":[BOX.id], "remove":true}),
+                vec!["mcp", "setup", "--remove", "--agent", BOX.id],
+            )
+        };
         return Some((
-            "Box publication pending.".into(),
-            "Run Box config sync for this project.",
-            box_config_sync_action(project, None),
+            "Shield has a retired publisher registration.".into(),
+            guidance,
+            project_action(project, "shield", "mcp_setup", &arguments, &argv),
         ));
     }
-    if host["agent"] != "box" || host["status"] != "installed" {
-        return None;
-    }
-    let (_, drift) = managed_hooks(coverage, "box");
-    (!drift.is_empty()).then(|| {
-        (
-            "Box-published Shield hooks need repair.".into(),
-            "Review hook repair through Box config sync.",
-            box_config_sync_action(project, Some(&drift)),
-        )
-    })
+    hub_notice(value, project, doctor)
 }
 
 fn managed_hooks<'a>(coverage: &'a Value, manager: &str) -> (bool, Vec<&'a str>) {
@@ -409,27 +404,26 @@ mod tests {
     }
 
     #[test]
-    fn box_publication_and_hook_repair_keep_their_action_arguments() {
-        let mut report = json!({"project_root":"/srv/acme","enforcement":"enabled",
-            "integration_state":"defined-for-box","coverage":{"host_integration":{"agent":"box","status":"installed"}}});
-        describe(&mut report, false);
-        assert_eq!(
-            report["next"],
-            json!({"server":"box","tool":"config_sync","project":"/srv/acme",
-            "arguments":{"project":"/srv/acme","servers":["shield"]}})
-        );
-
-        report["integration_state"] = json!("degraded");
-        report["coverage"]["installed_integrations"] = json!([
-            {"agent":"claude","managed_by":"box","status":"degraded"},
-            {"agent":"codex","managed_by":"box","status":"installed"}
-        ]);
-        describe(&mut report, true);
-        assert_eq!(
-            report["next"],
-            json!({"server":"box","tool":"config_sync","project":"/srv/acme",
-            "arguments":{"project":"/srv/acme","repair_hooks":true,"agents":["claude"]}})
-        );
+    fn retired_publisher_offers_a_recovery_supported_by_the_project() {
+        let root = assert_fs::TempDir::new().unwrap();
+        for doctor in [false, true] {
+            let mut report = json!({"project_root":root.path(),"enforcement":"enabled",
+                "coverage":{"host_integration":{"agent":BOX.id,"status":"installed"}}});
+            describe(&mut report, doctor);
+            assert_eq!(report["next"]["server"], "shield");
+            assert_eq!(
+                report["next"]["arguments"],
+                json!({"agents":[BOX.id],"remove":true})
+            );
+        }
+        if !cfg!(windows) {
+            std::fs::create_dir(root.path().join(".hub")).unwrap();
+            std::fs::write(root.path().join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+            let mut report = json!({"project_root":root.path(),"enforcement":"enabled",
+                "coverage":{"host_integration":{"agent":BOX.id,"status":"installed"}}});
+            describe(&mut report, true);
+            assert_eq!(report["next"]["arguments"], json!({"agents":[HUB.id]}));
+        }
     }
 
     #[test]

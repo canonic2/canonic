@@ -288,8 +288,7 @@ fn diagnostic_services_minidump_module_names_and_codeview_stay_raw_identities() 
     assert!(decode::decode("windows-minidump", &raw).is_err());
 }
 #[test]
-fn diagnostic_services_workload_generations_and_box_ownership_do_not_authorize_exec_or_relabel_hosts()
- {
+fn diagnostic_services_workload_generations_preserve_import_scope() {
     let mut p = scope("node", "js-cpu-profile", js());
     p["selection"]["transport"] = json!("kubernetes_export");
     p["selection"]["scope"] = json!({"kind":"kubernetes","cluster":"acme","namespace":"qa","podUid":"pod-1","containerId":"container-1","restartCount":3,"imageId":"sha256:image-a"});
@@ -304,17 +303,7 @@ fn diagnostic_services_workload_generations_and_box_ownership_do_not_authorize_e
     );
     p["selection"]["scope"]["exec"] = json!(["never"]);
     assert!(parse("service-evidence-v1", &p).is_err());
-    let mut p = scope(
-        "node",
-        "box-log-v1",
-        json!({"workspace":"acme#feature","operation":"node-1","stream":"stderr","tail_only":true,"text":"Acme failure"}),
-    );
-    p["selection"]["transport"] = json!("box_export");
-    p["selection"]["owner"] = json!({"kind":"box","projectId":"project-1","workspace":"acme#feature","operationId":"node-1","generationId":"generation-1"});
-    let i = parse("service-evidence-v1", &p).unwrap();
-    assert_eq!(i.rows[1].data["tail_only"], true);
-    p["payload"]["operation"] = json!("another-operation");
-    assert!(parse("service-evidence-v1", &p).is_err());
+    let mut p = scope("node", "js-cpu-profile", js());
     p["format"] = json!("service-evidence-v1");
     assert!(parse("service-evidence-v1", &p).is_err());
 }

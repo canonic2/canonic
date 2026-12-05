@@ -66,121 +66,43 @@ Call `mcp_setup` with the same selectors to request the exact host confirmation.
 For example: `{"project":"/projects/acme","agents":["claude","codex"],"repair":true}`.
 The review names the target project; ordinary tools remain bound to the original
 connection. Relative paths, unenrolled targets, removal and pending-plan actions
-cannot use this target selector. When Hub or Box manages the selected hooks,
-Shield directs repair to that host with the same project and
-`repair_hooks: true`: Hub's `setup`, or Box's `config_show` and `config_sync`,
-preserving the host's publication ownership.
+cannot use this target selector. When Hub owns the selected hooks, review their
+repair through Hub setup with the same project, explicit agents and
+`repair_hooks: true`.
 
-## Set up through Hub or Box
+## Set up through Hub
 
-In a project that uses Hub or Box, Shield can hand its integration to that host
-instead of writing each agent's files. The host then publishes Shield to
-whichever agents each developer chose, so nobody runs `shield mcp setup` per
-agent. Hub and Box read the same definition format from their own folders:
+In a Hub project, Shield can prepare the integration for Hub to publish to
+the agents each developer selects.
 
 ```sh
-# Hub project (.hub/config.yml, created by hub setup)
 shield setup --agent hub
 hub setup
-
-# Box project (.box/config.yml, created by box config init)
-shield setup --agent box
-box config sync
 ```
 
-`hub` and `box` are the first rows on the agent page. In a folder with
-`.hub/config.yml` only `hub` is marked until you set something up; in a folder
-with `.box/config.yml` and no Hub configuration, only `box`. Hub installs
-alone: setup refuses `--agent hub` together with `box` or a native agent,
-because both routes would publish competing Shield entries. Choosing one host
-while Shield owns the other's definition replaces it, and the review lists the
-old definition as removed. Setup writes two files in the host's folder, shown
-here for Box; Hub's are `.hub/mcp/shield.yml` and `.hub/local/mcp/shield.yml`:
+Setup requires the Hub configuration created by `hub setup`. It writes
+two files.
 
-- `.box/mcp/shield.yml` is shared with everyone who uses the project. It names
-  the bare `shield` command, so it holds no path from your machine. It tells Box
-  to run Shield's MCP server for each agent with `--project .`, to allow the
-  tools you marked on
-  the Tool permissions page except `policy_apply`, which always asks, and to
-  install Shield's hooks for Claude Code (`pre_tool_use`, `post_tool_use`,
-  `post_tool_use_failure`) and Codex (`pre_tool_use`, `permission_request`,
-  `post_tool_use`), Gemini and Antigravity (`pre_tool_use`, `post_tool_use`).
-  Native tool approvals are scoped to Claude and Codex; Google hosts retain
-  native permissions and use separate Shield confirmation. The hooks start
-  with `{command}`, which Box replaces with
-  the command it launches for the server.
-- `.box/local/mcp/shield.yml` is in Box's private local layer. It pins the
-  Shield binary you ran setup with, so Box launches that binary and its hooks
-  call it. Box accepts this layer only when it is private, so Shield keeps the
-  file readable by you alone and creates the folder owner-only when it is
-  missing. If `shield status` reports the Box integration as `changed` because
-  others can read this file, run `shield mcp setup --agent box` to restrict it.
+- `.hub/mcp/shield.yml` is the shared definition. It names `shield` on PATH,
+  includes the reviewed tool approvals and defines native hooks for Claude
+  Code, Codex, Gemini and Antigravity. Native tool approvals apply to Claude
+  Code and Codex. Google hosts keep their own permissions.
+- `.hub/local/mcp/shield.yml` pins the Shield executable locally. Shield
+  restricts the file to the owner and creates a private parent directory
+  when needed.
 
-With both files the host writes the same hook entries a direct setup writes.
-After confirming, run `hub setup` for Hub (again after a change), or for Box
-`box setup` the first time and `box config sync` later, then restart and trust
-the agent as below.
+Hub setup through Shield requires POSIX hook commands. Use direct agent
+setup on Windows. Run `shield doctor` to check for missing or changed files,
+then review repairs with `shield mcp setup --agent hub`. Shield preserves
+unrecognized definitions. A fresh worktree can recognize a committed
+definition on first use if its connection, hooks and permissions match.
 
-Setup refuses `--agent hub` when the project has no `.hub/config.yml` (run
-`hub setup` first) and `--agent box` when it has no `.box/config.yml` (run
-`box config init` first). Neither is available on Windows, because the hook
-commands are POSIX shell commands. Shield adopts either file when it already
-has the generated connection, hooks and permissions. YAML formatting and
-known retired tool entries do not change that contract. Shield preserves an
-unrecognized definition for review.
-
-`shield status` lists the host with the other integrations, and `shield doctor`
-reports a file as missing or changed. `shield mcp setup --agent hub` or
-`--agent box` rewrites both. `shield mcp setup --remove --agent hub` (or `box`)
-deletes them only while they still hold what Shield wrote; restore or delete an
-edited file yourself first. Removing one host never touches the other's
-definition. Removing them does not remove entries the host already published;
-the host manages those.
-
-Moving or copying a project on the same developer account can reuse a current
-private setup receipt. Shield keeps the shared definition portable and can
-refresh its exact owned local pin when the running binary's contents still match
-the review. A fresh worktree or clone with a committed definition and no
-recorded setup registers it on first use, Hub's before Box's. Formatting changes
-and entries for the retired `cache_prepare`, `policy_receipt` and `policy_repair`
-tools retain that registration. Omitted current tools get no automatic approval;
-changed launchers, hooks, unknown tools or a foreign binary pin need review.
-Replacing the executable retries recognition at its next runtime startup.
-The host continues to own the
-agent files it publishes; copying a workspace needs no Shield enrollment
-callback in Hub or Box.
-
-Codex cannot ask at its hook, so the review shows the same
-[default mode](#codex-approval-handling) a direct Codex setup uses, `allow-asks`
-for a new choice. The host carries it for the Codex hooks it publishes.
-
-If Claude Code or Codex already has a direct Shield installation, installing
-Hub or Box hands it over: Shield stops managing that installation and leaves
-its hooks, MCP entry, approvals and settings exactly as they are. Run
-`hub setup --adopt` or `box config sync --adopt` so the host takes those
-identical entries over. The review lists the hand-over.
-
-Hub always hands direct installations over, and while Hub is set up, setting
-up Claude Code or Codex directly refuses: run `shield mcp setup --agent hub`,
-or remove Hub first with `shield mcp setup --remove --agent hub`.
-
-Box hands them over by default. Guided setup asks first; choose **Keep direct
-installations** to keep managing them. Naming an agent too, as in
-`shield mcp setup --agent box --agent claude`, keeps that agent's direct
-installation. A kept direct installation can still be removed with
-`shield mcp setup --remove`, which deletes its entries, including those Box
-then uses.
-
-Neither host publishes Codex's prefix rules file, so Shield keeps writing it
-from your active policy while Codex is set up through Hub or Box.
-
-Shield manages declared [project MCP connections](mcp-connections.md) in the
-native agent files, including when Hub or Box supplies the hooks. Hub or Box
-setup reviews and repairs those entries, and retains their ownership during
-hand-over. Removing the host definition removes these Shield-owned connections
-when no direct integration still covers the agent. Entries the host published
-remain managed by it. Claude Code cannot pre-approve `policy_apply` through Hub
-or Box; use direct setup when you need that setting.
+Hub setup takes over matching direct installations. Shield retains the
+native entries during the handover and continues writing Codex prefix rules.
+Run `hub setup --adopt` to take ownership of existing matching entries.
+Shield still owns its declared [project MCP connections](mcp-connections.md).
+A direct setup can proceed after `shield mcp setup --remove --agent hub`
+removes the owned definition. Hub manages the agent entries it published.
 
 ## Load the hooks
 
@@ -191,8 +113,7 @@ override host trust or administrator restrictions.
 Setup's Tool permissions page marks tools that can run without prompting.
 All except `policy_apply` are marked by default; later setup preserves
 your choices and labels them as a saved selection. To start from the current
-defaults, run `shield mcp setup --reset-tool-permissions` (add `--agent hub`
-or `--agent box` for a host definition). Add `--dry-run` to inspect the reset without changing files. Setup
+defaults, run `shield mcp setup --reset-tool-permissions` (add `--agent hub` for a Hub definition). Add `--dry-run` to inspect the reset without changing files. Setup
 still reviews the changes before confirmation.
 Codex uses a `prompt` server setting with `approve` for marked
 tools. Claude adds `mcp__shield__<tool>` entries to `permissions.allow` and
@@ -211,9 +132,7 @@ are preserved. Check `shield doctor --json` for missing or changed files and
 binaries. Status reports configured hooks with separate fields for host loading
 and interception, both unchecked. Use `shield history list` to inspect retained
 hook activity.
-Hub- or Box-published callbacks appear with `managed_by: hub` or
-`managed_by: box` when their generated
-settings match. Duplicate, changed or incomplete callbacks report degradation.
+Hub-published callbacks appear with `managed_by: hub` when their settings match. Duplicate, changed or incomplete callbacks report degradation.
 Follow the `next` action to review repair with the publisher that owns them.
 
 ## Intercepted requests

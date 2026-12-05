@@ -1,5 +1,5 @@
 //! The project setup defaults shared by the CLI and MCP.
-use super::{Error, integrations, project};
+use super::{Error, integrations, integrations::host_definition, project};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -46,14 +46,12 @@ pub(crate) fn agents(
     if !requested.is_empty() {
         return Ok(requested.to_vec());
     }
-    let saved = saved_agents(metadata)?;
-    if saved.iter().any(|agent| agent == "hub") {
-        // OpenCode can keep its separately owned plugin alongside Hub. Repeat
-        // the publisher route without submitting a competing mixed selection.
-        return Ok(vec!["hub".into()]);
-    }
-    if !saved.is_empty() {
-        return Ok(saved);
+    if let Some(saved) = saved_agents(root, metadata)? {
+        return if saved.is_empty() {
+            Err(Error::Invalid(host_definition::RETIRED_SETUP))
+        } else {
+            Ok(saved)
+        };
     }
     if let Some(host) = integrations::host_definition::project_host(root) {
         return Ok(vec![host.id.into()]);
@@ -79,18 +77,25 @@ fn choose_detected(installed: &[&str]) -> Result<Vec<String>, Error> {
     }
 }
 
-pub(in crate::review) fn saved_agents(metadata: &Value) -> Result<Vec<String>, Error> {
-    Ok(
-        integrations::registration(metadata)?.map_or_default(|registration| {
-            registration
-                .definition
-                .as_ref()
-                .map(|definition| definition.host().id.to_owned())
-                .into_iter()
-                .chain(registration.agents.into_keys())
-                .collect()
-        }),
-    )
+/// An empty selection identifies a retired receipt with no supported saved route.
+pub(in crate::review) fn saved_agents(
+    root: &Path,
+    metadata: &Value,
+) -> Result<Option<Vec<String>>, Error> {
+    let Some(registration) = integrations::registration(metadata)? else {
+        return Ok(None);
+    };
+    if let Some(definition) = registration.definition.as_ref() {
+        if definition.host() == &host_definition::HUB
+            || (!cfg!(windows) && host_definition::project_host(root).is_some())
+        {
+            // Separately owned native plugins keep their registration. Review
+            // only the publisher route, which can replace the retired receipt.
+            return Ok(Some(vec![host_definition::HUB.id.into()]));
+        }
+        return Ok(Some(registration.agents.into_keys().collect()));
+    }
+    Ok((!registration.agents.is_empty()).then(|| registration.agents.into_keys().collect()))
 }
 
 pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
@@ -113,12 +118,6 @@ pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {
     });
     let (summary, next_action, next) = if let Some((summary, guidance, next)) = hub_notice {
         (Some(summary), guidance, next)
-    } else if host == "box" && changed {
-        (
-            None,
-            "Run Box setup or Box config sync to publish the Shield definition in this project.",
-            project::box_config_sync_action(&project, None),
-        )
     } else if status["enforcement"] == "disabled" {
         (
             None,

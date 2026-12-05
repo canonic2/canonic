@@ -214,11 +214,11 @@ fn keys(answer: &Value, view: &[u8]) -> Vec<u8> {
     let selected = if (contains(view, b"Agentintegrations") || contains(view, b"Selectagents"))
         && contains(view, b"spaceselect")
     {
-        // The agent page lists Hub, Box and every adapter, more rows than
+        // The agent page lists Hub and every adapter, more rows than
         // digit shortcuts allow, so it filters: type each name, mark it with
         // Space and clear the filter with Backspace before the next one.
         return match answer {
-            "hub" | "box" | "claude" | "codex" | "claude,codex" => {
+            "hub" | "claude" | "codex" | "claude,codex" => {
                 let mut keys = Vec::new();
                 for name in answer.split(',') {
                     keys.extend_from_slice(name.as_bytes());

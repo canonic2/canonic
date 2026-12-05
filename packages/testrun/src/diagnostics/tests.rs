@@ -735,6 +735,42 @@ async fn diagnostic_recovery_retries_finalization_without_reading_the_source() {
 }
 
 #[tokio::test]
+async fn diagnostic_reopens_saved_service_logs_without_allowing_new_capture() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("state");
+    let input = tmp.path().join("input");
+    std::fs::write(&input, b"Acme evidence").unwrap();
+    let initial = owner();
+    let id = open(&initial, &root, "acme", "case");
+    import(&initial, &root, &id, &input, json!({})).await;
+
+    let path = directory(&root, "acme", &id).unwrap().join("session.json");
+    let source = json!({
+        "kind":"box_logs", "targetId":"service:Acme:api", "serviceId":"api",
+        "project":tmp.path(), "workspace":"acme", "operationId":"node-1", "stream":"stderr"
+    });
+    let mut record: Value = storage::read(&path).unwrap().unwrap();
+    record["collectors"][0]["source"] = source.clone();
+    storage::write(&path, &record).unwrap();
+
+    let next = Owners::new("next".into());
+    let status = next
+        .inspect(&root, "acme", "diagnostics_status", &select(&id))
+        .unwrap();
+    let collector = &status["collectors"][0];
+    assert_eq!(collector["phase"], "complete");
+    assert_eq!(collector["sourceKind"], "box_logs");
+    assert_eq!(collector["format"], "box-log-v1");
+
+    let args = json!({"investigationId":id,"submissionId":"new","source":source});
+    let error = next
+        .start(&root, "acme", &args, &builds::Owners::default())
+        .err()
+        .expect("archived sources cannot capture new logs");
+    assert_eq!(error.code, "UNSUPPORTED_SOURCE");
+}
+
+#[tokio::test]
 async fn diagnostic_damaged_record_cannot_remove_files_outside_its_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("state");

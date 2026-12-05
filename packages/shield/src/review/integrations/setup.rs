@@ -112,7 +112,7 @@ pub(in crate::review) fn prepare_initial(
 
 /// Prepare with the operator's tool approvals; `None` keeps the saved ones,
 /// or the defaults for a first setup. `handover` drops the records of direct
-/// installations a Box install replaces, leaving their files in place.
+/// installations the publisher replaces, leaving their files in place.
 pub(in crate::review) fn prepare_approving(
     root: &Path,
     meta: &Value,
@@ -151,6 +151,16 @@ pub(in crate::review) fn prepare_with(
     let mut previous = registration(meta)?;
     if matches!(choice, IntegrationChoice::Keep) {
         return Ok(None);
+    }
+    if choice.contains(host_definition::BOX.id)
+        && previous
+            .as_ref()
+            .and_then(|registration| registration.definition.as_ref())
+            .is_none_or(|definition| definition.host() != &host_definition::BOX)
+    {
+        return Err(Error::Invalid(
+            "no retired publisher definition is registered",
+        ));
     }
     let fresh = matches!(choice, IntegrationChoice::Agents(_))
         .then(|| desired(root))
@@ -259,7 +269,7 @@ fn check_hub_alone(choice: IntegrationChoice, desired: Option<&Registration>) ->
                 .as_ref()
                 .is_some_and(|definition| definition.host() == &host_definition::HUB)
                 && registration.agents.keys().any(|agent| {
-                    agents::find(agent).is_some_and(agents::AgentAdapter::supports_box_hooks)
+                    agents::find(agent).is_some_and(agents::AgentAdapter::supports_published_hooks)
                 })
         });
     if competing {
@@ -290,7 +300,7 @@ fn file_selection(
 }
 
 fn selected_targets(choice: IntegrationChoice) -> Vec<String> {
-    host_definition::HOSTS
+    host_definition::RECEIPT_HOSTS
         .into_iter()
         .map(|host| host.id)
         .chain(agents::ADAPTERS.iter().map(|a| a.spec().id))
@@ -345,16 +355,14 @@ fn next_registration(
     next
 }
 
-/// The direct installations an install of Hub or Box hands over: those recorded and
-/// not selected again, when the operator keeps Box's default hand-over. Hub
-/// installs alone, so it always hands them over.
+/// The direct installations transferred to the selected publisher.
 pub(in crate::review) fn handed_over(
     previous: Option<&Registration>,
     choice: IntegrationChoice,
     handover: bool,
 ) -> Vec<String> {
     handed_over_with(previous, choice, handover, |agent| {
-        agents::find(agent).is_some_and(agents::AgentAdapter::supports_box_hooks)
+        agents::find(agent).is_some_and(agents::AgentAdapter::supports_published_hooks)
     })
 }
 
@@ -362,7 +370,7 @@ fn handed_over_with(
     previous: Option<&Registration>,
     choice: IntegrationChoice,
     handover: bool,
-    supports_box_hooks: impl Fn(&str) -> bool,
+    supports_published_hooks: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     match previous {
         Some(registration)
@@ -374,7 +382,7 @@ fn handed_over_with(
                 .agents
                 .keys()
                 .filter(|agent| !choice.contains(agent))
-                .filter(|agent| supports_box_hooks(agent))
+                .filter(|agent| supports_published_hooks(agent))
                 .cloned()
                 .collect()
         }
@@ -382,7 +390,7 @@ fn handed_over_with(
     }
 }
 
-/// Plan native and Hub or Box files, then keep only the default modes of agents the
+/// Plan native and publisher files, then keep only the default modes of agents the
 /// desired record still covers.
 pub(in crate::review) fn prepare_files(
     root: &Path,
@@ -429,7 +437,7 @@ pub(in crate::review) fn prepare_files(
                     || !(choice.contains(agent)
                         || choice.host().is_some()
                             && agents::find(agent)
-                                .is_some_and(agents::AgentAdapter::supports_box_hooks))
+                                .is_some_and(agents::AgentAdapter::supports_published_hooks))
             })
             .cloned()
             .collect();
@@ -497,7 +505,7 @@ pub(in crate::review) fn prepare_native(
     Ok(())
 }
 
-/// Add the Hub or Box MCP definition to the plan: written when its host is
+/// Add the publisher's MCP definition to the plan: written when its host is
 /// selected, replacing the other host's owned definition, or removed on
 /// request. Omitted definitions are preserved without inspection.
 pub(in crate::review) fn prepare_host(
@@ -584,7 +592,7 @@ pub(in crate::review) fn with_default_modes(
         let id = adapter.spec().id;
         let chosen = !removing
             && (selected.contains(id)
-                || (selected.host().is_some() && adapter.supports_box_hooks()));
+                || (selected.host().is_some() && adapter.supports_published_hooks()));
         let kept = plan.previous.as_ref().and_then(|r| r.default_mode.get(id));
         if chosen {
             desired.default_mode.insert(
@@ -621,12 +629,12 @@ pub(in crate::review) fn setup_preview(root: &Path, plan: Option<&Plan>) -> Resu
     Ok(review)
 }
 
-/// The Hub and Box rows of an integration review. A switch between hosts shows
+/// The publisher rows of an integration review. A switch between hosts shows
 /// the old host removed and the new one added.
 fn host_rows(p: &Plan) -> Vec<Value> {
     let before = p.previous.as_ref().and_then(|r| r.definition.as_ref());
     let after = p.desired.as_ref().and_then(|r| r.definition.as_ref());
-    host_definition::HOSTS
+    host_definition::RECEIPT_HOSTS
         .into_iter()
         .filter(|_| p.affects_definition())
         .filter_map(|host| {
@@ -1009,29 +1017,5 @@ mod tests {
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
         assert!(!root.path().join(".codex/rules/shield.rules").exists());
-    }
-
-    #[test]
-    fn box_handover_preserves_adapters_without_box_hooks() {
-        let root = assert_fs::TempDir::new().unwrap();
-        let mut previous = desired(root.path()).unwrap();
-        for id in ["claude", "codex"] {
-            previous.agents.insert(
-                id.into(),
-                serde_json::from_value(json!({"groups":{}})).unwrap(),
-            );
-        }
-        let choice = IntegrationChoice::Agents(IntegrationChoice::bits(&["box"]).unwrap());
-        // Model an unsupported adapter without changing the global registry.
-        let handed = handed_over_with(Some(&previous), choice, true, |id| id == "claude");
-        assert_eq!(handed, ["claude"]);
-        assert_eq!(
-            handed_over_with(Some(&previous), choice, true, |_| false),
-            [] as [std::string::String; 0]
-        );
-        assert_eq!(
-            handed_over_with(Some(&previous), choice, false, |_| true),
-            [] as [std::string::String; 0]
-        );
     }
 }

@@ -1,10 +1,9 @@
-//! Shield's MCP definition for an agent manager, Hub or Box: the shared
+//! Shield's MCP definition for Hub: the shared
 //! `<folder>/mcp/shield.yml` the manager publishes to the agents each
 //! developer chose, and the private `<folder>/local/mcp/shield.yml` that pins
 //! this Shield binary. The shared file names the bare `shield` command and its
 //! hooks name `{command}`, which the manager expands to the pinned binary, so
-//! it renders the same hook groups Shield writes directly. Hub and Box share
-//! the definition format; only their folders and commands differ.
+//! it renders the same hook groups Shield writes directly.
 use super::{
     Error,
     files::{self, Change},
@@ -20,7 +19,7 @@ use std::path::Path;
 /// because review errors and diagnostics carry static text.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Host {
-    /// The integration ID `shield mcp setup --agent` accepts.
+    /// The integration ID used in selection or saved ownership records.
     pub(crate) id: &'static str,
     pub(crate) label: &'static str,
     /// The shared, portable definition.
@@ -124,33 +123,44 @@ macro_rules! host {
 }
 
 pub(crate) const HUB: Host = host!("hub", "Hub", ".hub", "hub setup", "hub setup");
-pub(crate) const BOX: Host = host!(
-    "box",
-    "Box",
-    ".box",
-    "box config init",
-    "box setup (first time) or box config sync"
-);
+pub(in crate::review) const RETIRED_SETUP: &str = "A retired publisher owns Shield's definition. Configure Hub to review moving it, or run shield mcp setup --remove --agent box to review removing it";
 
-/// Every host in selection order: Hub, Box's successor, comes first and is the
-/// default where both are configured.
-pub(crate) const HOSTS: [&Host; 2] = [&HUB, &BOX];
+// The retired publisher is recognized only for existing ownership receipts.
+pub(crate) const BOX: Host = Host {
+    publish: "",
+    write_note: "Review removal of the retired publisher definition",
+    next_step: RETIRED_SETUP,
+    edited_removal: "the retired publisher definition was edited; restore its recorded content or remove the edited files yourself before retrying removal",
+    edited_switch: "the retired publisher definition was edited; restore its recorded content or remove the edited files yourself before retrying Hub setup",
+    missing_config: RETIRED_SETUP,
+    ..host!("box", "Box", ".box", "", "")
+};
+
+/// Hosts available for new registrations.
+pub(crate) const HOSTS: [&Host; 1] = [&HUB];
+
+pub(super) const RECEIPT_HOSTS: [&Host; 2] = [&HUB, &BOX];
 
 /// The host an integration ID names.
 pub(crate) fn find(id: &str) -> Option<&'static Host> {
     HOSTS.into_iter().find(|host| host.id == id)
 }
 
+/// The publisher a persisted ownership record names.
+pub(in crate::review) fn find_receipt(id: &str) -> Option<&'static Host> {
+    RECEIPT_HOSTS.into_iter().find(|host| host.id == id)
+}
+
 /// Every host's shared and private definition paths.
 pub(crate) fn paths() -> impl Iterator<Item = &'static str> {
-    HOSTS
+    RECEIPT_HOSTS
         .into_iter()
         .flat_map(|host| [host.path, host.local_path])
 }
 
 /// The host whose definition files include `path`.
 pub(crate) fn owning(path: &str) -> Option<&'static Host> {
-    HOSTS
+    RECEIPT_HOSTS
         .into_iter()
         .find(|host| host.path == path || host.local_path == path)
 }
@@ -300,7 +310,7 @@ fn portable(event: &str) -> Result<String, Error> {
     }
     if !EVENTS.contains(&name.as_str()) {
         return Err(Error::Invalid(
-            "an agent hook event has no Hub or Box equivalent; set the agent up directly",
+            "an agent hook event has no Hub equivalent; set the agent up directly",
         ));
     }
     Ok(name)
@@ -312,7 +322,7 @@ const COMMAND: &str = "shield";
 /// The launch arguments the host expands with the project root and agent ID.
 #[cfg(not(windows))]
 const ARGS: [&str; 6] = ["mcp", "serve", "--project", ".", "--agent", "{agent}"];
-/// The portable hook event names Hub and Box accept.
+/// The portable hook event names Hub accepts.
 #[cfg(not(windows))]
 const EVENTS: &[&str] = &[
     "pre_tool_use",
@@ -341,12 +351,12 @@ fn hook(adapter: &dyn AgentAdapter, binary: &Path) -> Result<Value, Error> {
             .is_some()
     }) {
         return Err(Error::Invalid(
-            "an agent's direct executable hooks have no Hub or Box equivalent; set the agent up directly",
+            "an agent's direct executable hooks have no Hub equivalent; set the agent up directly",
         ));
     }
     let command = super::native::posix_hook_command("{command}", ".", "{agent}", "{event}");
-    let mut settings = adapter.box_hook(&command).ok_or(Error::Invalid(
-        "an agent's hook settings have no Hub or Box equivalent; set the agent up directly",
+    let mut settings = adapter.published_hook(&command).ok_or(Error::Invalid(
+        "an agent's hook settings have no Hub equivalent; set the agent up directly",
     ))?;
     let events = spec
         .events
@@ -360,8 +370,7 @@ fn hook(adapter: &dyn AgentAdapter, binary: &Path) -> Result<Value, Error> {
 
 /// The definition texts: the shared file with Shield's server for each agent,
 /// every tool's decision (`approved` tools allow, the rest ask) and every
-/// adapter's hooks, and the local file pinning `binary`. Hub and Box receive
-/// identical texts.
+/// adapter's hooks, and the local file pinning `binary`.
 pub(in crate::review) fn render(
     host: &Host,
     binary: &Path,
@@ -371,7 +380,7 @@ pub(in crate::review) fn render(
     {
         let _ = (host, binary, approved);
         Err(Error::Invalid(
-            "the Hub and Box integrations need POSIX hook commands and are not available on Windows; set up claude or codex directly",
+            "the Hub integration needs POSIX hook commands and is not available on Windows; set up claude or codex directly",
         ))
     }
     #[cfg(not(windows))]
@@ -383,7 +392,7 @@ pub(in crate::review) fn render(
         super::native::quoted(binary)?;
         let hooks = agents::ADAPTERS
             .iter()
-            .filter(|adapter| adapter.supports_box_hooks())
+            .filter(|adapter| adapter.supports_published_hooks())
             .map(|adapter| hook(*adapter, binary))
             .collect::<Result<Vec<_>, _>>()?;
         let mut shared = json!({"schema_version":1,
@@ -400,7 +409,7 @@ pub(in crate::review) fn render(
             .collect();
         let permission_agents: Vec<_> = agents::ADAPTERS
             .iter()
-            .filter(|adapter| adapter.supports_box_permissions())
+            .filter(|adapter| adapter.supports_published_permissions())
             .map(|adapter| adapter.spec().id)
             .collect();
         shared["permissions"] = json!({"agents":permission_agents,"tools": tools});
@@ -517,7 +526,7 @@ pub(in crate::review) fn prepare(
     };
     if !crate::layout::launch_args(root)?.is_empty() {
         return Err(Error::Invalid(
-            "the Hub or Box definition selects the default configuration; move it to .config/shield/ instead of --config, or set the agents up directly",
+            "the Hub definition selects the default configuration; move it to .config/shield/ instead of --config, or set the agents up directly",
         ));
     }
     let unchanged = (0..2).all(|i| current[i].as_deref() == owned.map(|o| o[i]));

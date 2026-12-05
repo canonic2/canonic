@@ -23,7 +23,7 @@ enum Kind {
     Server,
     Approvals,
     PromptHook,
-    /// A whole Hub or Box server definition.
+    /// A whole Hub server definition.
     Definition,
 }
 
@@ -565,7 +565,7 @@ fn validate_policy(options: &Options, policy: SetupPolicy) -> Result<()> {
             && ids.any(|a| a != host.id)
         {
             return Err(Error::selection(
-                "Choose only --agent hub, only --agent box, or native agents alone; combined routes would publish competing server entries",
+                "Choose only --agent hub or native agents alone; combined routes would publish competing server entries",
             ));
         }
     }
@@ -655,7 +655,7 @@ fn server_change(
     }))
 }
 
-/// The change to the product's Hub or Box definition: a whole file setup owns,
+/// The change to the product's Hub definition: a whole file setup owns,
 /// or `None` when removing one that is absent and unowned. An unowned file with
 /// exactly the desired text, or exactly what an older release wrote, is taken
 /// over; any other unowned file refuses.
@@ -1515,7 +1515,7 @@ fn permissions(
     Ok(canonic_tui_kit::runtime::prompts::choose_many(
         "Tool permissions",
         &format!(
-            "{source} Marked tools run without asking in Claude Code, Codex and the agents Hub or Box publishes to; unmarked tools ask each time. Other agents keep their own approval settings."
+            "{source} Marked tools run without asking in Claude Code, Codex and the agents Hub publishes to; unmarked tools ask each time. Other agents keep their own approval settings."
         ),
         choices,
         &marked,

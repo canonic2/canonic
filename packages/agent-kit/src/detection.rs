@@ -20,8 +20,7 @@ pub fn defaults_on_path(
     if options.remove || !options.agents.is_empty() {
         return options.agents.clone();
     }
-    // In a Hub or Box project, that host publishes to each developer's
-    // agents; Hub, Box's successor, wins where both are configured.
+    // In a Hub project, Hub publishes to each developer's agents.
     if let Some(host) = agents::CONFIG_HOSTS
         .iter()
         .find(|host| agents::definition_path(host, context, options.scope, false).is_ok())

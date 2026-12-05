@@ -37,10 +37,10 @@ impl AgentAdapter for Gemini {
     fn native_forms_unavailable(&self, version: Option<&str>) -> bool {
         version == Some("0.67.0")
     }
-    fn supports_box_hooks(&self) -> bool {
+    fn supports_published_hooks(&self) -> bool {
         true
     }
-    fn box_hook(&self, command: &str) -> Option<Value> {
+    fn published_hook(&self, command: &str) -> Option<Value> {
         Some(json!({"matcher":".*","command":command,"timeout":10,
             "name":"shield-project-enforcement","description":"Shield project enforcement"}))
     }

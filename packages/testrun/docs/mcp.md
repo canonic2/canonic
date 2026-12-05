@@ -141,33 +141,26 @@ agent runs their own installed `testrun` from PATH. Make sure the agent can find
 it there, such as `~/.local/bin` for an agent started outside a shell. User
 scope registers the absolute installed path.
 
-### Through Hub's or Box's configuration
+### Through Hub's configuration
 
-In a project that uses Hub's or Box's agent configuration, choose `hub` or
-`box`. They are the first two agents in the list, and the configured one is
-preselected; Hub is preselected where both are configured:
+Select `hub` in a project configured for Hub. Hub publishes the definition to
+the agents each developer selects.
 
 ```sh
 testrun mcp setup --agent hub
 hub setup
 ```
 
-```sh
-testrun mcp setup --agent box
-box setup
-```
+Setup writes `.hub/mcp/testrun.yml` with the tools you approve set to `allow`.
+With `--scope user`, it writes `~/.hub/mcp/testrun.yml` and you publish it with
+`hub setup --scope user`. In project scope, `.config/hub/` also works when
+the project uses that location. Run `hub setup` first if the Hub configuration
+is missing. Rerun it to publish later changes.
 
-Setup then writes `.hub/mcp/testrun.yml` or `.box/mcp/testrun.yml`
-(`~/.hub/mcp/testrun.yml` or `~/.box/mcp/testrun.yml` with `--scope user`), a
-server definition with the tools you approve set to `allow`, instead of an
-agent's own file. `hub setup` or `box setup` publishes it to every agent each
-developer chose; after a later change, rerun `hub setup`, or run
-`box config sync` for Box. Setup refuses `hub` in a folder without
-`.hub/config.yml` (run `hub setup` first) and `box` in a folder without
-`.box/config.yml` (run `box config init` first). It also refuses a definition
-it did not write, unless the file is exactly what it would write, and one
-edited since setup wrote it. `testrun mcp setup --remove --agent hub` or
-`--agent box` deletes the file.
+Setup preserves unrecognized and edited definitions for review. Use `hub`
+alone when installing through the publisher. To switch from native setup,
+remove the native entry first. Use `testrun mcp setup --remove --agent hub`
+to remove the owned definition.
 
 The setup review and `--dry-run --json` show each agent's identifier,
 configuration location and any scope it cannot configure. Setup never substitutes user
@@ -177,7 +170,7 @@ entries it will write or recover. Goose user configuration is normalized from
 YAML to equivalent JSON, preserving values but discarding comments and formatting;
 the review calls this out before writes.
 
-Use `--tool-permissions` to open the permissions page for Hub, Box, Claude Code
+Use `--tool-permissions` to open the permissions page for Hub, Claude Code
 or Codex. Ordinary setup uses saved choices or the product defaults.
 Marked tools run without asking; unmarked tools ask each time. Every tool is
 marked by default, and a later setup starts from the approvals already
@@ -189,7 +182,7 @@ Press Space to unmark a tool and Enter to continue. Codex gets an
 `approval_mode` for every tool in its `testrun` entry. Claude Code gets one
 `mcp__testrun__<tool>` rule per marked tool in `.claude/settings.local.json`
 (`~/.claude/settings.json` at user scope). Setup removes only the rules it added.
-Box's definition lists each marked tool as `allow`. Other agents keep their own approval settings. Without a terminal, setup uses
+Hub's definition lists each marked tool as `allow`. Other agents keep their own approval settings. Without a terminal, setup uses
 the configured or default approvals.
 
 MCP reads such as `observe`, `wait`, and UI inspection use an existing
@@ -201,7 +194,7 @@ The three read-only documentation tools share these defaults. When an existing
 install has saved approvals, setup keeps the tools you unmarked, also when a
 release drops one and a later release offers it again, and approves tools
 added to Testrun since, after you review the change. Re-run
-`testrun mcp setup` after an update, then reload the host. Hub, Box and
+`testrun mcp setup` after an update, then reload the host. Hub and
 Claude Code approvals saved by a release that did not record its offered
 tools keep every unmarked tool until you choose once with `--tool-permissions`
 or `--reset-tool-permissions`; Codex approvals from any release approve the

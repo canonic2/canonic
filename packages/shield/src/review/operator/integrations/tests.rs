@@ -570,7 +570,7 @@ fn mcp_connections_setup_repair_and_removal_preserve_manual_servers() {
 
 #[cfg(not(windows))]
 #[test]
-fn mcp_connections_box_setup_repairs_bindings_and_retains_handover_ownership() {
+fn mcp_connections_hub_setup_repairs_bindings_and_retains_handover_ownership() {
     for handover in [false, true] {
         let (root, context) = cloud_fixture(false);
         let state = crate::review::project::load(&context).unwrap();
@@ -581,8 +581,8 @@ fn mcp_connections_box_setup_repairs_bindings_and_retains_handover_ownership() {
             json!(["project MCP binding needs reviewed setup"])
         );
         assert_eq!(report["mcp_connections"].as_array().unwrap().len(), 2);
-        fs::create_dir_all(root.path().join(".box")).unwrap();
-        fs::write(root.path().join(".box/config.yml"), "schema_version: 1\n").unwrap();
+        fs::create_dir_all(root.path().join(".hub")).unwrap();
+        fs::write(root.path().join(".hub/config.yml"), "schema_version: 1\n").unwrap();
         if handover {
             let before = meta(&context);
             let plan = prepare(root.path(), &before, IntegrationChoice::all())
@@ -590,20 +590,13 @@ fn mcp_connections_box_setup_repairs_bindings_and_retains_handover_ownership() {
                 .unwrap();
             apply(&context, &before, &plan).unwrap();
         }
-        let choice = IntegrationChoice::Agents(IntegrationChoice::bits(&["box"]).unwrap());
+        let choice = IntegrationChoice::Agents(IntegrationChoice::bits(&["hub"]).unwrap());
         for repair in [false, true] {
             if repair {
                 fs::write(root.path().join(".mcp.json"), "{\"mcpServers\":{}}").unwrap();
                 let doctor = crate::review::project::doctor(&context).unwrap();
                 assert_eq!(doctor["repair_needed"], true, "{doctor}");
-                assert_eq!(
-                    doctor["repair_route"],
-                    if handover {
-                        "shield mcp setup"
-                    } else {
-                        "shield mcp setup --agent box"
-                    }
-                );
+                assert_eq!(doctor["repair_route"], "shield mcp setup --agent hub");
                 let preview = workflow::review(&context, Some(choice), true, false).unwrap();
                 assert!(
                     preview["files"].as_array().unwrap().iter().any(|file| {
@@ -637,7 +630,7 @@ fn mcp_connections_box_setup_repairs_bindings_and_retains_handover_ownership() {
         let plan = prepare(
             root.path(),
             &before,
-            IntegrationChoice::RemoveAgents(IntegrationChoice::bits(&["box"]).unwrap()),
+            IntegrationChoice::RemoveAgents(IntegrationChoice::bits(&["hub"]).unwrap()),
         )
         .unwrap()
         .unwrap();

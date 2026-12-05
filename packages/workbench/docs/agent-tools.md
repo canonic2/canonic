@@ -16,9 +16,8 @@ workbench mcp setup
 
 Choose the agents to configure and review the paths, launch command and tool
 approvals before applying. Project scope is the default. A project configured
-for Hub or Box offers a server definition for that host (`hub` or `box`); the
-host publishes it to the agents each developer selects. When a project has
-both, setup preselects `hub`. The picker shows the available agents and
+for Hub offers a server definition for `hub`, which publishes it to the agents
+each developer selects. The picker shows the available agents and
 identifies any that require user-scope or manual setup.
 
 For an explicit, noninteractive workflow, inspect first:
@@ -32,7 +31,7 @@ For Codex and Claude Code, setup also installs the `UserPromptSubmit` hook
 `workbench hook user-prompt`. It supplies the current canvas reference on each
 prompt while a canvas is open. Codex uses `.codex/hooks.json` beside its MCP
 configuration; Claude Code uses `.claude/settings.local.json` in project scope
-and `~/.claude/settings.json` in user scope. A Hub or Box definition includes
+and `~/.claude/settings.json` in user scope. A Hub definition includes
 this hook for the host to publish to Codex and Claude Code. Other agents use
 `view_show`.
 

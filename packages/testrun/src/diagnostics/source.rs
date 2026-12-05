@@ -15,7 +15,6 @@ use std::{
 pub(crate) enum Reader {
     Observability(Box<super::observability::Capture>),
     Host(Box<super::host::Capture>),
-    BoxLogs(super::host::BoxOptions),
     Embedded(Box<super::embedded::Capture>),
     Import {
         file: File,
@@ -60,7 +59,6 @@ impl Reader {
             Self::Android(_)
                 | Self::Host(_)
                 | Self::Observability(_)
-                | Self::BoxLogs(_)
                 | Self::Embedded(_)
                 | Self::Apple(_)
                 | Self::ReactNative(_)
@@ -97,16 +95,10 @@ impl Reader {
                     super::digest(serde_json::to_string(options).unwrap().as_bytes())
                 ),
             )),
-            Source::BoxLogs { options } => {
-                options.validate()?;
-                Ok((
-                    Self::BoxLogs(options.clone()),
-                    format!(
-                        "box-logs:{}",
-                        super::digest(serde_json::to_string(options).unwrap().as_bytes())
-                    ),
-                ))
-            }
+            Source::ArchivedServiceLogs { .. } => Err(Error::new(
+                "UNSUPPORTED_SOURCE",
+                "This historical source cannot collect new logs",
+            )),
             Source::EmbeddedCdp { options } => Ok((
                 Self::Embedded(Box::new(super::embedded::Capture::new(options.clone())?)),
                 format!(
@@ -431,19 +423,6 @@ impl Reader {
                     true,
                     json!({"adapter":"host-process/1","ownership":"borrowed","coverage":"snapshot","signalsSent":false}),
                     "host_process_snapshot",
-                ))
-            }
-            Self::BoxLogs(options) => {
-                if stopped.borrow().is_some() {
-                    return Err(Error::new("CANCELLED", "Box log read cancelled"));
-                }
-                let bytes = options.read(budget).await?;
-                Ok(Chunk::observed(
-                    offset,
-                    bytes,
-                    true,
-                    json!({"adapter":"box-log/1","lifecycleOwner":"Box","coverage":"retained_tail","lifecycleChanged":false}),
-                    "box_retained_log_tail",
                 ))
             }
             Self::Embedded(capture) => {

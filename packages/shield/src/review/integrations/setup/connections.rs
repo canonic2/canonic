@@ -151,7 +151,8 @@ pub(in crate::review::integrations) fn prepare_configured(
 fn selected(targets: &[String], adapter: &dyn crate::agents::AgentAdapter) -> bool {
     targets.iter().any(|target| {
         target == adapter.spec().id
-            || super::host_definition::find(target).is_some() && adapter.supports_box_hooks()
+            || super::host_definition::find_receipt(target).is_some()
+                && adapter.supports_published_hooks()
     })
 }
 

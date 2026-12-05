@@ -793,7 +793,7 @@ fn operator_denial(receipt: &Value) -> Reply {
             "Use the doctor or status MCP tool for this connection. To inspect registration repair in another enrolled project, use mcp_setup_preview with that absolute project, explicit agents and repair: true. This preview writes nothing."
         }
         Some("registration") => {
-            "Use mcp_setup_preview with explicit agents and repair: true to inspect conflicting registrations, then mcp_setup for the user's exact confirmation. An absolute project can select another enrolled registration-repair target. Box-managed hooks use Box config_show and config_sync with the same project and repair_hooks: true."
+            "Use mcp_setup_preview with explicit agents and repair: true to inspect conflicting registrations, then mcp_setup for the user's exact confirmation. An absolute project can select another enrolled registration-repair target. Hub-managed hooks use hub setup --repair-hooks in the same project."
         }
         Some("policy") => {
             "Inspect with rule_list or policy_show. Use policy_propose for a change and copy apply_arguments unchanged into policy_apply for the user's confirmation."

@@ -106,8 +106,8 @@ if the host still uses the previous build.
 ## Remove Shield
 
 In each project, run `shield mcp setup --remove`, select the owned integrations,
-and review the changes. A Hub or Box installation also needs the host to remove
+and review the changes. A Hub installation also needs the host to remove
 its published entries. Follow
-[managed integration removal](claude-project.md#set-up-through-hub-or-box).
+[managed integration removal](claude-project.md#set-up-through-hub).
 Once the agents stop using Shield, remove the installed executable or portable
 folder. Keep `.shield/` if you want to retain the project's policy and history.

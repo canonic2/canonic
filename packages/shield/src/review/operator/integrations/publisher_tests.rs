@@ -1,10 +1,10 @@
-//! Box MCP definition setup against real project files and state: refusal,
+//! Hub MCP definition setup against real project files and state: refusal,
 //! exact content, dry runs, owned removal and repair of edited definitions.
-//! Box hook commands are POSIX command lines, so Windows refuses Box setup.
+//! Hub hook commands are POSIX command lines, so Windows refuses Hub setup.
 #![cfg(not(windows))]
 use super::tests::fixture;
 use super::*;
-use crate::review::integrations::host_definition::{BOX, HUB};
+use crate::review::integrations::host_definition::HUB;
 use crate::review::integrations::{default_mode, status};
 
 fn meta(context: &Context) -> Value {
@@ -29,17 +29,17 @@ fn removal(ids: &[&str]) -> IntegrationChoice {
     IntegrationChoice::RemoveAgents(IntegrationChoice::bits(ids).unwrap())
 }
 
-fn box_project(root: &Path) {
-    fs::create_dir_all(root.join(".box")).unwrap();
-    fs::write(root.join(".box/config.yml"), "schema_version: 1\n").unwrap();
+fn hub_project(root: &Path) {
+    fs::create_dir_all(root.join(".hub")).unwrap();
+    fs::write(root.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
 }
 
 fn definition(root: &Path) -> Option<String> {
-    fs::read_to_string(root.join(BOX.path)).ok()
+    fs::read_to_string(root.join(HUB.path)).ok()
 }
 
 fn local(root: &Path) -> Option<String> {
-    fs::read_to_string(root.join(BOX.local_path)).ok()
+    fs::read_to_string(root.join(HUB.local_path)).ok()
 }
 
 /// Prepare and apply `choice` like a confirmed `shield mcp setup`.
@@ -53,6 +53,102 @@ fn setup(context: &Context, choice: IntegrationChoice) -> Result<Plan, Error> {
 
 fn coverage(context: &Context) -> Value {
     status(context, &crate::review::project::load(context).unwrap())
+}
+
+#[test]
+fn retired_publisher_receipt_defaults_to_reviewed_hub_migration() {
+    let (root, context) = fixture();
+    let before = retired_publisher(&context);
+    assert!(
+        crate::review::setup::agents(root.path(), &before, &[], Some("claude"))
+            .unwrap_err()
+            .to_string()
+            .contains("--remove")
+    );
+    assert!(
+        super::workflow::preselected(root.path(), &before)
+            .unwrap()
+            .is_empty()
+    );
+    hub_project(root.path());
+    let defaults = crate::review::setup::agents(root.path(), &before, &[], None).unwrap();
+    assert_eq!(defaults, ["hub"]);
+    assert_eq!(
+        super::workflow::preselected(root.path(), &before).unwrap(),
+        ["hub"]
+    );
+    let plan = prepare(root.path(), &before, choice(&["hub"]))
+        .unwrap()
+        .unwrap();
+    let preview = crate::review::integrations::setup::preview(root.path(), Some(&plan));
+    let rendered = super::super::presentation::review(&preview);
+    assert!(rendered.contains("retired publisher definition"));
+    assert!(rendered.contains(".box/mcp/shield.yml"));
+}
+
+#[test]
+fn edited_retired_publisher_receipt_preserves_the_operator_edit() {
+    let (root, context) = fixture();
+    let before = retired_publisher(&context);
+    hub_project(root.path());
+    let path = root.path().join(".box/mcp/shield.yml");
+    fs::write(&path, "operator edit\n").unwrap();
+    let Err(error) = prepare(root.path(), &before, choice(&["hub"])) else {
+        panic!("edited definition must stop migration");
+    };
+    let message = error.to_string();
+    assert!(message.contains("recorded content"), "{message}");
+    assert_eq!(fs::read_to_string(path).unwrap(), "operator edit\n");
+    assert!(definition(root.path()).is_none());
+}
+
+#[test]
+fn retired_publisher_receipt_can_be_removed_without_hub() {
+    let (root, context) = fixture();
+    let before = retired_publisher(&context);
+    let report = crate::review::project::status(&context).unwrap();
+    assert_eq!(report["integration_state"], "retired-publisher");
+    let path = root.path().join(".mcp.json");
+    let unrelated = "{\"mcpServers\":{\"unrelated\":{\"command\":\"fixture\"}}}";
+    fs::write(&path, unrelated).unwrap();
+    let targets = ["box"];
+    let selected =
+        IntegrationChoice::RemoveAgents(IntegrationChoice::removal_bits(&targets).unwrap());
+    let plan = prepare(root.path(), &before, selected).unwrap().unwrap();
+    assert_eq!(plan.targets.as_deref(), Some(["box".to_owned()].as_slice()));
+    assert!(plan.affects("claude"));
+    apply(&context, &before, &plan).unwrap();
+    assert!(registration(&meta(&context)).unwrap().is_none());
+    assert!(!root.path().join(".box/mcp/shield.yml").exists());
+    assert!(!root.path().join(".box/local/mcp/shield.yml").exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), unrelated);
+
+    hub_project(root.path());
+    setup(&context, choice(&["hub"])).unwrap();
+    assert!(matches!(
+        prepare(root.path(), &meta(&context), selected),
+        Err(Error::Invalid(
+            "no retired publisher definition is registered"
+        ))
+    ));
+}
+
+fn retired_publisher(context: &Context) -> Value {
+    let root = Path::new(&context.project_root);
+    let shared = root.join(".box/mcp/shield.yml");
+    let local = root.join(".box/local/mcp/shield.yml");
+    for path in [&shared, &local] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "owned definition\n").unwrap();
+    }
+    let mut owned =
+        serde_json::to_value(crate::review::integrations::setup::desired(root).unwrap()).unwrap();
+    owned["box_definition"] = json!({"shared":"owned definition\n","local":"owned definition\n"});
+    crate::review::update_operator_fixture(context, |operator| {
+        operator["integration"] = owned;
+    })
+    .unwrap();
+    meta(context)
 }
 
 #[test]
@@ -117,17 +213,17 @@ fn hub_opencode_plugin_setup_preserves_host_definition_and_published_mcp() {
 }
 
 #[test]
-fn box_portability_copy_keeps_its_registration_and_local_pin() {
+fn hub_portability_copy_keeps_its_registration_and_local_pin() {
     let (root, context) = fixture();
-    box_project(root.path());
-    let plan = setup(&context, choice(&["box"])).unwrap();
+    hub_project(root.path());
+    let plan = setup(&context, choice(&["hub"])).unwrap();
     let mut owned = plan.desired.unwrap();
     owned.binary = Path::new("/acme/previous-install/shield").to_path_buf();
     let previous =
-        host_definition::render(&BOX, &owned.binary, &crate::review::mcp::default_approved())
+        host_definition::render(&HUB, &owned.binary, &crate::review::mcp::default_approved())
             .unwrap();
-    fs::write(root.path().join(BOX.path), &previous.shared).unwrap();
-    fs::write(root.path().join(BOX.local_path), &previous.local).unwrap();
+    fs::write(root.path().join(HUB.path), &previous.shared).unwrap();
+    fs::write(root.path().join(HUB.local_path), &previous.local).unwrap();
     owned.definition = Some(previous.clone());
     crate::review::update_operator_fixture(&context, |operator| {
         operator["integration"] = json!(owned);
@@ -167,15 +263,15 @@ fn box_portability_copy_keeps_its_registration_and_local_pin() {
     let edited = assert_fs::TempDir::new().unwrap();
     crate::test_support::copy_fixture_directory(root.path(), edited.path());
     let text = "schema_version: 1\nconnection:\n  command: acme-user-connector\n";
-    fs::write(edited.path().join(BOX.local_path), text).unwrap();
+    fs::write(edited.path().join(HUB.local_path), text).unwrap();
     crate::review::open(edited.path()).unwrap();
     assert_eq!(local(edited.path()).unwrap(), text);
     assert_eq!(definition(edited.path()).unwrap(), previous.shared);
 }
 
-/// Box's expansion of the definition's hooks: the quoted pinned binary and an
+/// Hub's expansion of the definition's hooks: the quoted pinned binary and an
 /// unquoted `--project .`.
-fn box_published_claude_hooks(root: &Path, binary: &Path) {
+fn hub_published_claude_hooks(root: &Path, binary: &Path) {
     let adapter = agents::find("claude").unwrap();
     let pinned = crate::review::integrations::native::quoted(binary).unwrap();
     let hooks: serde_json::Map<String, Value> = adapter
@@ -198,11 +294,11 @@ fn box_published_claude_hooks(root: &Path, binary: &Path) {
 }
 
 #[test]
-fn box_published_hooks_with_the_pinned_binary_are_installed() {
+fn hub_published_hooks_with_the_pinned_binary_are_installed() {
     let (root, context) = fixture();
-    box_project(root.path());
-    let registered = setup(&context, choice(&["box"])).unwrap().desired.unwrap();
-    box_published_claude_hooks(root.path(), &registered.binary);
+    hub_project(root.path());
+    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    hub_published_claude_hooks(root.path(), &registered.binary);
     let report = coverage(&context);
     let claude = report["installed_integrations"]
         .as_array()
@@ -217,24 +313,24 @@ fn box_published_hooks_with_the_pinned_binary_are_installed() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|d| d.as_str().is_some_and(|d| d.contains("Box-published"))),
+            .any(|d| d.as_str().is_some_and(|d| d.contains("Hub-published"))),
         "{report}"
     );
 }
 
 #[test]
-fn a_fresh_worktree_adopts_its_committed_box_definition() {
+fn a_fresh_worktree_adopts_its_committed_hub_definition() {
     let (root, context) = fixture();
-    box_project(root.path());
-    let registered = setup(&context, choice(&["box"])).unwrap().desired.unwrap();
-    box_published_claude_hooks(root.path(), &registered.binary);
+    hub_project(root.path());
+    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    hub_published_claude_hooks(root.path(), &registered.binary);
     let shared = definition(root.path()).unwrap();
     let pin = local(root.path()).unwrap();
-    // A worktree carries the committed files and Box's publications, but its
-    // own review state records no registration and Box's private layer is empty.
+    // A worktree carries the committed files and Hub's publications, but its
+    // own review state records no registration and Hub's private layer is empty.
     let worktree = assert_fs::TempDir::new().unwrap();
     crate::test_support::copy_fixture_directory(root.path(), worktree.path());
-    fs::remove_file(worktree.path().join(BOX.local_path)).unwrap();
+    fs::remove_file(worktree.path().join(HUB.local_path)).unwrap();
     let copied = crate::review::open(worktree.path()).unwrap();
     crate::review::update_operator_fixture(&copied, |operator| {
         operator["integration"] = Value::Null;
@@ -271,7 +367,7 @@ fn a_fresh_worktree_adopts_its_committed_box_definition() {
     })
     .unwrap();
     fs::write(
-        edited.path().join(BOX.path),
+        edited.path().join(HUB.path),
         shared.replace("timeout: 10", "timeout: 11"),
     )
     .unwrap();
@@ -296,7 +392,7 @@ fn a_fresh_worktree_adopts_its_committed_box_definition() {
         state
     );
     fs::write(
-        edited.path().join(BOX.path),
+        edited.path().join(HUB.path),
         shared.replace("timeout: 10", "timeout: 12"),
     )
     .unwrap();
@@ -306,40 +402,39 @@ fn a_fresh_worktree_adopts_its_committed_box_definition() {
 }
 
 #[test]
-fn hub_and_box_are_listed_first_on_every_agent_page() {
+fn hub_is_listed_first_on_every_agent_page() {
     let rows = workflow::rows(|_| "Acme host", "Acme agent");
     assert_eq!((rows[0].0, rows[0].1), ("hub", "Hub"));
-    assert_eq!((rows[1].0, rows[1].1), ("box", "Box"));
-    let rest: Vec<_> = rows[2..].iter().map(|row| row.0).collect();
+    let rest: Vec<_> = rows[1..].iter().map(|row| row.0).collect();
     let adapters: Vec<_> = agents::ADAPTERS.iter().map(|a| a.spec().id).collect();
     assert_eq!(rest, adapters);
 }
 
 #[test]
-fn box_setup_refuses_projects_without_box_configuration() {
+fn hub_setup_refuses_projects_without_hub_configuration() {
     let (root, context) = fixture();
-    let refused = prepare(root.path(), &meta(&context), choice(&["box"]))
+    let refused = prepare(root.path(), &meta(&context), choice(&["hub"]))
         .err()
         .expect("refusal")
         .to_string();
-    assert!(refused.contains("box config init"), "{refused}");
-    assert!(!root.path().join(".box").exists());
+    assert!(refused.contains("hub setup"), "{refused}");
+    assert!(!root.path().join(".hub").exists());
     assert!(meta(&context)["integration"].is_null());
 }
 
-/// An earlier setup left the exact private pin readable by others, which Box
+/// An earlier setup left the exact private pin readable by others, which Hub
 /// refuses. Status reports it and setup repairs the mode without rewriting it.
 #[test]
-fn box_setup_restricts_an_unchanged_private_pin_left_readable() {
+fn hub_setup_restricts_an_unchanged_private_pin_left_readable() {
     use std::os::unix::fs::PermissionsExt;
     let (root, context) = fixture();
-    box_project(root.path());
-    setup(&context, choice(&["box"])).unwrap();
-    let pin = root.path().join(BOX.local_path);
+    hub_project(root.path());
+    setup(&context, choice(&["hub"])).unwrap();
+    let pin = root.path().join(HUB.local_path);
     let text = local(root.path()).unwrap();
     fs::set_permissions(&pin, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(coverage(&context)["host_integration"]["status"], "changed");
-    setup(&context, choice(&["box"])).unwrap();
+    setup(&context, choice(&["hub"])).unwrap();
     let mode = fs::metadata(&pin).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "{mode:o}");
     assert_eq!(local(root.path()).unwrap(), text);
@@ -350,10 +445,10 @@ fn box_setup_restricts_an_unchanged_private_pin_left_readable() {
 }
 
 #[test]
-fn box_definition_renders_the_hooks_and_server_shield_installs_directly() {
+fn hub_definition_renders_the_hooks_and_server_shield_installs_directly() {
     let (root, context) = fixture();
-    box_project(root.path());
-    let plan = setup(&context, choice(&["box"])).unwrap();
+    hub_project(root.path());
+    let plan = setup(&context, choice(&["hub"])).unwrap();
     let registered = plan.desired.as_ref().unwrap();
     assert!(registered.agents.is_empty());
     let text = definition(root.path()).unwrap();
@@ -370,7 +465,7 @@ fn box_definition_renders_the_hooks_and_server_shield_installs_directly() {
         written["connection"],
         json!({"transport":"stdio","command":"shield","args":args})
     );
-    // Box's private layer pins this binary with a complete connection only.
+    // Hub's private layer pins this binary with a complete connection only.
     assert_eq!(
         crate::policy::parse::<Value>(&pinned).unwrap(),
         json!({"schema_version":1,"connection":{"transport":"stdio","command":binary,"args":args}})
@@ -378,12 +473,12 @@ fn box_definition_renders_the_hooks_and_server_shield_installs_directly() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for path in [".box/local/mcp", BOX.local_path] {
+        for path in [".hub/local/mcp", HUB.local_path] {
             let mode = fs::metadata(root.path().join(path))
                 .unwrap()
                 .permissions()
                 .mode();
-            // Box refuses its private layer unless it is owner-only.
+            // Hub refuses its private layer unless it is owner-only.
             assert_eq!(mode & 0o077, 0, "{path}: {mode:o}");
         }
     }
@@ -422,7 +517,7 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
     let hooks = written["hooks"].as_array().unwrap();
     let supported: Vec<_> = agents::ADAPTERS
         .iter()
-        .filter(|adapter| adapter.supports_box_hooks())
+        .filter(|adapter| adapter.supports_published_hooks())
         .collect();
     assert_eq!(hooks.len(), supported.len());
     for (hook, adapter) in hooks.iter().zip(supported) {
@@ -443,7 +538,7 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
             assert!(template.starts_with("{command} "), "{template}");
             assert!(!template.contains("{project}"), "{template}");
             // Quoting the literal dot does not change the shell argument;
-            // direct hooks quote it while the Box template leaves it bare.
+            // direct hooks quote it while the Hub template leaves it bare.
             let command = template
                 .replace("{command}", &pinned_word)
                 .replace("--project . ", "--project '.' ")
@@ -496,13 +591,13 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
                     .collect();
             }
             "gemini" | "agy" => {}
-            other => panic!("no Box projection modelled for {other}"),
+            other => panic!("no Hub projection modelled for {other}"),
         }
         assert_eq!(direct_entry, projected, "{}", spec.id);
     }
 }
 
-/// A Codex TOML entry as the JSON value Box compares.
+/// A Codex TOML entry as the JSON value Hub compares.
 fn toml_json(item: &toml_edit::Item) -> Value {
     fn scalar(toml: &toml_edit::Value) -> Value {
         match toml {
@@ -529,12 +624,12 @@ fn toml_json(item: &toml_edit::Item) -> Value {
 fn reset_tool_permissions_previews_current_defaults_and_preserves_saved_choices() {
     for saved in [vec![], vec!["status".to_owned()]] {
         let (root, context) = fixture();
-        box_project(root.path());
+        hub_project(root.path());
         let before = meta(&context);
         let plan = prepare_approving(
             root.path(),
             &before,
-            choice(&["box"]),
+            choice(&["hub"]),
             false,
             Some(saved.clone()),
             true,
@@ -545,15 +640,15 @@ fn reset_tool_permissions_previews_current_defaults_and_preserves_saved_choices(
         let saved_meta = meta(&context);
         let saved_definition = definition(root.path()).unwrap();
 
-        let kept = workflow::review(&context, Some(choice(&["box"])), true, false).unwrap();
+        let kept = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
         assert_eq!(kept["tool_approvals"]["approved"], json!(saved));
-        let reset = workflow::review(&context, Some(choice(&["box"])), true, true).unwrap();
+        let reset = workflow::review(&context, Some(choice(&["hub"])), true, true).unwrap();
         assert_eq!(reset["tool_approvals"]["ask"], json!(["policy_apply"]));
         let file = reset["files"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|file| file["path"] == BOX.path)
+            .find(|file| file["path"] == HUB.path)
             .unwrap();
         let projected: Value = crate::policy::parse(file["after"].as_str().unwrap()).unwrap();
         for (tool, _) in crate::review::mcp::tool_summaries() {
@@ -573,18 +668,18 @@ fn reset_tool_permissions_previews_current_defaults_and_preserves_saved_choices(
 }
 
 #[test]
-fn box_dry_run_reviews_the_definition_without_writing() {
+fn hub_dry_run_reviews_the_definition_without_writing() {
     let (root, context) = fixture();
-    box_project(root.path());
-    let review = workflow::review(&context, Some(choice(&["box", "claude"])), true, false).unwrap();
+    hub_project(root.path());
+    let review = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
     assert_eq!(review["dry_run"], true);
-    assert_eq!(review["agents"][0]["agent"], "box");
+    assert_eq!(review["agents"][0]["agent"], "hub");
     assert_eq!(review["agents"][0]["change"], "added");
     let file = review["files"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["path"] == BOX.path)
+        .find(|f| f["path"] == HUB.path)
         .unwrap();
     assert!(file["before"].is_null() && file["after"].is_string());
     assert!(
@@ -592,25 +687,24 @@ fn box_dry_run_reviews_the_definition_without_writing() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["path"] == BOX.local_path)
+            .any(|f| f["path"] == HUB.local_path)
     );
     let text = super::super::presentation::review(&review);
-    assert!(text.contains("box config sync"), "{text}");
-    assert!(text.contains("box config sync --adopt"), "{text}");
-    assert!(text.contains("Box MCP definition"), "{text}");
-    assert!(text.contains("Box local Shield path"), "{text}");
+    assert!(text.contains("hub setup"), "{text}");
+    assert!(text.contains("Hub MCP definition"), "{text}");
+    assert!(text.contains("Hub local Shield path"), "{text}");
     assert!(definition(root.path()).is_none());
-    assert!(!root.path().join(".box/mcp").exists());
-    assert!(!root.path().join(".box/local").exists());
+    assert!(!root.path().join(".hub/mcp").exists());
+    assert!(!root.path().join(".hub/local").exists());
     assert!(!root.path().join(".claude").exists());
     assert!(meta(&context)["integration"].is_null());
 }
 
 #[test]
-fn box_removal_deletes_only_the_definition_shield_wrote() {
+fn hub_removal_deletes_only_the_definition_shield_wrote() {
     let (root, context) = fixture();
-    box_project(root.path());
-    for folder in [".box/mcp", ".box/local/mcp"] {
+    hub_project(root.path());
+    for folder in [".hub/mcp", ".hub/local/mcp"] {
         fs::create_dir_all(root.path().join(folder)).unwrap();
         fs::write(
             root.path().join(folder).join("acme.yml"),
@@ -618,26 +712,27 @@ fn box_removal_deletes_only_the_definition_shield_wrote() {
         )
         .unwrap();
     }
-    setup(&context, choice(&["box", "claude"])).unwrap();
+    setup(&context, choice(&["hub"])).unwrap();
+    hub_published_claude_hooks(
+        root.path(),
+        &registration(&meta(&context)).unwrap().unwrap().binary,
+    );
     let claude = root.path().join(".claude/settings.local.json");
     let hooks = fs::read(&claude).unwrap();
-    setup(&context, removal(&["box"])).unwrap();
+    setup(&context, removal(&["hub"])).unwrap();
     assert!(definition(root.path()).is_none() && local(root.path()).is_none());
     assert_eq!(fs::read(&claude).unwrap(), hooks);
-    assert!(root.path().join(".box/config.yml").is_file());
-    assert!(root.path().join(".box/mcp/acme.yml").is_file());
-    assert!(root.path().join(".box/local/mcp/acme.yml").is_file());
-    let registered = registration(&meta(&context)).unwrap().unwrap();
-    assert!(registered.definition.is_none());
-    assert!(registered.agents.contains_key("claude"));
+    assert!(root.path().join(".hub/config.yml").is_file());
+    assert!(root.path().join(".hub/mcp/acme.yml").is_file());
+    assert!(root.path().join(".hub/local/mcp/acme.yml").is_file());
+    assert!(registration(&meta(&context)).unwrap().is_none());
 
     // An edited file of the pair is never deleted, nor is its partner.
-    // Selecting Claude again keeps its direct installation.
-    setup(&context, choice(&["box", "claude"])).unwrap();
+    setup(&context, choice(&["hub"])).unwrap();
     let edited = "schema_version: 1\n# Acme edit\n";
-    fs::write(root.path().join(BOX.local_path), edited).unwrap();
+    fs::write(root.path().join(HUB.local_path), edited).unwrap();
     let shared = definition(root.path()).unwrap();
-    let refused = setup(&context, removal(&["box"]))
+    let refused = setup(&context, removal(&["hub"]))
         .err()
         .expect("refusal")
         .to_string();
@@ -646,28 +741,25 @@ fn box_removal_deletes_only_the_definition_shield_wrote() {
     assert_eq!(definition(root.path()), Some(shared));
     // Once the operator deletes the edited file, removal deletes only the
     // unchanged one.
-    fs::remove_file(root.path().join(BOX.local_path)).unwrap();
-    let forgotten = setup(&context, removal(&["box"])).unwrap();
+    fs::remove_file(root.path().join(HUB.local_path)).unwrap();
+    let forgotten = setup(&context, removal(&["hub"])).unwrap();
     assert_eq!(
         forgotten
             .files
             .iter()
             .map(|f| f.path.as_str())
             .collect::<Vec<_>>(),
-        [BOX.path]
+        [HUB.path]
     );
     assert!(definition(root.path()).is_none());
-    let registered = registration(&meta(&context)).unwrap().unwrap();
-    assert!(registered.definition.is_none());
-    setup(&context, IntegrationChoice::remove_all()).unwrap();
-    assert!(meta(&context)["integration"].is_null());
+    assert!(registration(&meta(&context)).unwrap().is_none());
 }
 
 #[test]
 fn edited_or_deleted_definitions_are_reported_and_repaired() {
     let (root, context) = fixture();
-    box_project(root.path());
-    setup(&context, choice(&["box"])).unwrap();
+    hub_project(root.path());
+    setup(&context, choice(&["hub"])).unwrap();
     let owned = (
         definition(root.path()).unwrap(),
         local(root.path()).unwrap(),
@@ -682,10 +774,10 @@ fn edited_or_deleted_definitions_are_reported_and_repaired() {
     let pair = recorded();
     assert_eq!((pair.shared, pair.local), owned.clone());
     for (path, damage) in [
-        (BOX.path, Some("schema_version: 1\n# Acme edit\n")),
-        (BOX.path, None),
-        (BOX.local_path, Some("schema_version: 1\n# Acme edit\n")),
-        (BOX.local_path, None),
+        (HUB.path, Some("schema_version: 1\n# Acme edit\n")),
+        (HUB.path, None),
+        (HUB.local_path, Some("schema_version: 1\n# Acme edit\n")),
+        (HUB.local_path, None),
     ] {
         let path = root.path().join(path);
         match damage {
@@ -701,14 +793,17 @@ fn edited_or_deleted_definitions_are_reported_and_repaired() {
         assert_eq!(report["host_integration"]["status"], expected);
         assert_eq!(report["repair_needed"], true);
         let route = crate::review::project::status(&context).unwrap()["repair_route"].clone();
-        assert_eq!(route, "shield mcp setup --agent box");
-        // Setting up another agent keeps the damaged definition as it is.
-        let other = prepare(root.path(), &meta(&context), choice(&["claude"]))
-            .unwrap()
-            .unwrap();
-        assert!(other.files.iter().all(|f| !f.path.starts_with(".box/")));
-        assert!(other.desired.unwrap().definition == Some(recorded()));
-        setup(&context, choice(&["box"])).unwrap();
+        assert_eq!(route, "shield mcp setup --agent hub");
+        // A second native route may not replace Hub or its damaged definition.
+        let error = prepare(root.path(), &meta(&context), choice(&["claude"]))
+            .err()
+            .expect("competing native route");
+        assert!(
+            error.to_string().contains("--remove --agent hub"),
+            "{error}"
+        );
+        assert!(registration(&meta(&context)).unwrap().unwrap().definition == Some(recorded()));
+        setup(&context, choice(&["hub"])).unwrap();
         assert_eq!(
             (
                 definition(root.path()).unwrap(),
@@ -724,19 +819,19 @@ fn edited_or_deleted_definitions_are_reported_and_repaired() {
 }
 
 #[test]
-fn box_setup_never_replaces_a_definition_shield_did_not_write() {
+fn hub_setup_never_replaces_a_definition_shield_did_not_write() {
     let (root, context) = fixture();
-    box_project(root.path());
-    fs::create_dir_all(root.path().join(".box/mcp")).unwrap();
+    hub_project(root.path());
+    fs::create_dir_all(root.path().join(".hub/mcp")).unwrap();
     let foreign = "schema_version: 1\n# Acme server\n";
-    fs::write(root.path().join(BOX.path), foreign).unwrap();
-    assert!(prepare(root.path(), &meta(&context), choice(&["box"])).is_err());
+    fs::write(root.path().join(HUB.path), foreign).unwrap();
+    assert!(prepare(root.path(), &meta(&context), choice(&["hub"])).is_err());
     assert_eq!(definition(root.path()).as_deref(), Some(foreign));
     // A foreign private pin refuses too, and identical files are adopted.
-    fs::remove_file(root.path().join(BOX.path)).unwrap();
-    fs::create_dir_all(root.path().join(".box/local/mcp")).unwrap();
-    fs::write(root.path().join(BOX.local_path), foreign).unwrap();
-    assert!(prepare(root.path(), &meta(&context), choice(&["box"])).is_err());
+    fs::remove_file(root.path().join(HUB.path)).unwrap();
+    fs::create_dir_all(root.path().join(".hub/local/mcp")).unwrap();
+    fs::write(root.path().join(HUB.local_path), foreign).unwrap();
+    assert!(prepare(root.path(), &meta(&context), choice(&["hub"])).is_err());
     assert_eq!(local(root.path()).as_deref(), Some(foreign));
     let expected = prepare(root.path(), &json!({}), choice(&["claude"]))
         .unwrap()
@@ -745,32 +840,32 @@ fn box_setup_never_replaces_a_definition_shield_did_not_write() {
         .unwrap()
         .binary;
     let rendered =
-        host_definition::render(&BOX, &expected, &crate::review::mcp::default_approved()).unwrap();
-    fs::write(root.path().join(BOX.path), &rendered.shared).unwrap();
-    fs::write(root.path().join(BOX.local_path), &rendered.local).unwrap();
-    let adopted = setup(&context, choice(&["box"])).unwrap();
+        host_definition::render(&HUB, &expected, &crate::review::mcp::default_approved()).unwrap();
+    fs::write(root.path().join(HUB.path), &rendered.shared).unwrap();
+    fs::write(root.path().join(HUB.local_path), &rendered.local).unwrap();
+    let adopted = setup(&context, choice(&["hub"])).unwrap();
     assert!(adopted.files.iter().all(|f| f.before == f.after));
 }
 
 #[test]
-fn box_definition_files_are_protected_integration_files() {
-    for path in [BOX.path, BOX.local_path] {
+fn hub_definition_files_are_protected_integration_files() {
+    for path in [HUB.path, HUB.local_path] {
         assert!(crate::review::integrations::protected_files().contains(&path));
     }
 }
 
 #[test]
-fn box_carries_the_codex_default_mode_used_at_hook_time() {
+fn hub_carries_the_codex_default_mode_used_at_hook_time() {
     let (root, context) = fixture();
-    box_project(root.path());
-    // Without a confirmed choice, a Box-only Codex refuses Ask requests.
-    setup(&context, choice(&["box"])).unwrap();
+    hub_project(root.path());
+    // Without a confirmed choice, a Hub-only Codex refuses Ask requests.
+    setup(&context, choice(&["hub"])).unwrap();
     assert!(matches!(
         default_mode_in(&context, "codex").unwrap(),
         DefaultMode::DenyAsks
     ));
-    // Setup offers Box the same allow-asks default it offers a direct Codex.
-    let review = workflow::review(&context, Some(choice(&["box"])), true, false).unwrap();
+    // Setup offers Hub the same allow-asks default it offers a direct Codex.
+    let review = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
     assert_eq!(review["default_modes"]["codex"]["after"], "allow-asks");
     let text = super::super::presentation::review(&review);
     assert!(
@@ -778,13 +873,13 @@ fn box_carries_the_codex_default_mode_used_at_hook_time() {
         "{text}"
     );
     let before = meta(&context);
-    let mut plan = prepare(root.path(), &before, choice(&["box"]))
+    let mut plan = prepare(root.path(), &before, choice(&["hub"]))
         .unwrap()
         .unwrap();
     let settings = crate::review::project::load(&context).unwrap().settings;
     crate::review::integrations::setup::with_default_modes(
         &settings,
-        choice(&["box"]),
+        choice(&["hub"]),
         Some(&mut plan),
     );
     apply(&context, &before, &plan).unwrap();
@@ -806,8 +901,8 @@ fn box_carries_the_codex_default_mode_used_at_hook_time() {
             .default_mode
             .contains_key("claude")
     );
-    // Removing Box drops the default mode it carried.
-    setup(&context, removal(&["box"])).unwrap();
+    // Removing Hub drops the default mode it carried.
+    setup(&context, removal(&["hub"])).unwrap();
     assert!(matches!(
         default_mode_in(&context, "codex").unwrap(),
         DefaultMode::DenyAsks
@@ -815,9 +910,9 @@ fn box_carries_the_codex_default_mode_used_at_hook_time() {
 }
 
 #[test]
-fn box_install_hands_direct_installations_over_without_touching_their_files() {
+fn hub_install_hands_direct_installations_over_without_touching_their_files() {
     let (root, context) = fixture();
-    box_project(root.path());
+    hub_project(root.path());
     setup(&context, choice(&["claude", "codex"])).unwrap();
     let native = [
         ".mcp.json",
@@ -832,11 +927,11 @@ fn box_install_hands_direct_installations_over_without_touching_their_files() {
             .collect::<Vec<_>>()
     };
     let before = snapshot();
-    // Declining the hand-over keeps Shield managing the direct installations.
+    // The Hub route always takes over compatible direct installations.
     let kept = prepare_with(
         root.path(),
         &meta(&context),
-        choice(&["box"]),
+        choice(&["hub"]),
         false,
         None,
         false,
@@ -844,20 +939,20 @@ fn box_install_hands_direct_installations_over_without_touching_their_files() {
     )
     .unwrap()
     .unwrap();
-    assert_eq!(kept.handed_over, Vec::<String>::new());
-    assert_eq!(kept.desired.as_ref().unwrap().agents.len(), 2);
+    assert_eq!(kept.handed_over, ["claude", "codex"]);
+    assert!(kept.desired.as_ref().unwrap().agents.is_empty());
     // The default hand-over is part of the reviewed plan.
-    let review = workflow::review(&context, Some(choice(&["box"])), true, false).unwrap();
+    let review = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
     assert_eq!(review["host"]["handed_over"], json!(["claude", "codex"]));
     assert_eq!(review["agents"][1]["change"], "handed over");
     let text = super::super::presentation::review(&review);
-    assert!(text.contains("box config sync --adopt"), "{text}");
-    let plan = setup(&context, choice(&["box"])).unwrap();
+    assert!(text.contains("hub setup --adopt"), "{text}");
+    let plan = setup(&context, choice(&["hub"])).unwrap();
     assert_eq!(plan.handed_over, ["claude", "codex"]);
     assert!(
         plan.files
             .iter()
-            .all(|f| [BOX.path, BOX.local_path].contains(&f.path.as_str()))
+            .all(|f| [HUB.path, HUB.local_path].contains(&f.path.as_str()))
     );
     assert_eq!(snapshot(), before);
     let registered = registration(&meta(&context)).unwrap().unwrap();
@@ -867,8 +962,8 @@ fn box_install_hands_direct_installations_over_without_touching_their_files() {
     assert_eq!(
         report["installed_integrations"],
         json!([
-            {"agent":"claude","surface":"native-hooks","managed_by":"box","status":"installed","default_mode":null},
-            {"agent":"codex","surface":"native-hooks","managed_by":"box","status":"installed","default_mode":null}
+            {"agent":"claude","surface":"native-hooks","managed_by":"hub","status":"installed","default_mode":null},
+            {"agent":"codex","surface":"native-hooks","managed_by":"hub","status":"installed","default_mode":null}
         ])
     );
     assert_eq!(report["repair_needed"], false, "{report}");
@@ -882,9 +977,9 @@ fn box_install_hands_direct_installations_over_without_touching_their_files() {
 }
 
 #[test]
-fn google_adapters_hand_over_to_box_with_native_hooks() {
+fn google_adapters_hand_over_to_hub_with_native_hooks() {
     let (root, context) = fixture();
-    box_project(root.path());
+    hub_project(root.path());
     let direct = setup(&context, IntegrationChoice::all())
         .unwrap()
         .desired
@@ -892,11 +987,11 @@ fn google_adapters_hand_over_to_box_with_native_hooks() {
     let retained: Vec<_> = direct
         .agents
         .keys()
-        .filter(|id| !agents::find(id).is_some_and(agents::AgentAdapter::supports_box_hooks))
+        .filter(|id| !agents::find(id).is_some_and(agents::AgentAdapter::supports_published_hooks))
         .map(String::as_str)
         .collect();
     let before = fs::read(root.path().join(".gemini/settings.json")).unwrap();
-    let plan = setup(&context, choice(&["box"])).unwrap();
+    let plan = setup(&context, choice(&["hub"])).unwrap();
     assert_eq!(plan.handed_over, ["agy", "claude", "codex", "gemini"]);
     let registered = registration(&meta(&context)).unwrap().unwrap();
     assert_eq!(
@@ -914,8 +1009,8 @@ fn google_adapters_hand_over_to_box_with_native_hooks() {
     let config: Value = crate::policy::parse(&definition(root.path()).unwrap()).unwrap();
     assert_eq!(config["hooks"].as_array().unwrap().len(), 4);
     let (root, context) = fixture();
-    box_project(root.path());
-    setup(&context, choice(&["box"])).unwrap();
+    hub_project(root.path());
+    setup(&context, choice(&["hub"])).unwrap();
     let registered = registration(&meta(&context)).unwrap().unwrap();
     assert!(registered.covers("gemini"));
     assert!(registered.covers("agy"));
@@ -923,17 +1018,17 @@ fn google_adapters_hand_over_to_box_with_native_hooks() {
 }
 
 #[test]
-fn guided_setup_preselects_only_box_in_a_box_project() {
+fn guided_setup_preselects_only_hub_in_a_hub_project() {
     let (root, context) = fixture();
     assert!(
         !workflow::preselected(root.path(), &meta(&context))
             .unwrap()
-            .contains(&"box".to_owned())
+            .contains(&"hub".to_owned())
     );
-    box_project(root.path());
+    hub_project(root.path());
     assert_eq!(
         workflow::preselected(root.path(), &meta(&context)).unwrap(),
-        ["box"]
+        ["hub"]
     );
     // Recorded integrations still take precedence.
     setup(&context, choice(&["claude"])).unwrap();
@@ -944,54 +1039,11 @@ fn guided_setup_preselects_only_box_in_a_box_project() {
 }
 
 #[test]
-fn guided_setup_rows_report_registration_and_box_availability() {
+fn codex_covered_through_hub_keeps_its_prefix_rules() {
     let (root, context) = fixture();
-    let choices = workflow::setup_choices(root.path(), &meta(&context), false).unwrap();
-    for (index, project) in [(0, "Hub project"), (1, "Box project")] {
-        assert!(
-            choices[index]
-                .disabled
-                .as_deref()
-                .unwrap()
-                .contains(project)
-        );
-    }
-    assert!(
-        choices
-            .iter()
-            .find(|row| row.id == "claude")
-            .unwrap()
-            .detail
-            .starts_with("not registered")
-    );
-    // Removal stays available even after the Box marker is gone.
-    assert!(
-        workflow::setup_choices(root.path(), &meta(&context), true).unwrap()[1]
-            .disabled
-            .is_none()
-    );
-    box_project(root.path());
-    setup(&context, choice(&["claude"])).unwrap();
-    let choices = workflow::setup_choices(root.path(), &meta(&context), false).unwrap();
-    assert!(choices[1].disabled.is_none());
-    // Hub stays unavailable until the project is a Hub project.
-    assert!(choices[0].disabled.is_some());
-    assert!(
-        choices
-            .iter()
-            .find(|row| row.id == "claude")
-            .unwrap()
-            .detail
-            .starts_with("configured; ownership checked on review")
-    );
-}
-
-#[test]
-fn codex_covered_through_box_keeps_its_prefix_rules() {
-    let (root, context) = fixture();
-    box_project(root.path());
-    setup(&context, choice(&["box"])).unwrap();
-    // Box has no form for Codex's prefix rules, so Shield writes them itself
+    hub_project(root.path());
+    setup(&context, choice(&["hub"])).unwrap();
+    // Hub has no form for Codex's prefix rules, so Shield writes them itself
     // whenever the active policy has some.
     allow_acme_logs(&context);
     let text = fs::read_to_string(root.path().join(PREFIX_RULES)).unwrap();
@@ -1033,13 +1085,13 @@ fn previewed_prefix_rules(review: &Value) -> (Value, Value) {
 }
 
 #[test]
-fn setup_previews_codex_prefix_rules_box_writes_or_keeps() {
-    // A first Box setup previews the prefix rules file it then creates.
+fn setup_previews_codex_prefix_rules_hub_writes_or_keeps() {
+    // A first Hub setup previews the prefix rules file it then creates.
     let (root, context) = fixture();
-    box_project(root.path());
+    hub_project(root.path());
     allow_acme_logs(&context);
     assert!(!root.path().join(PREFIX_RULES).exists());
-    let review = workflow::review(&context, Some(choice(&["box"])), true, false).unwrap();
+    let review = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
     let (before, after) = previewed_prefix_rules(&review);
     assert!(before.is_null());
     assert!(after.as_str().unwrap().contains("acme"), "{after}");
@@ -1050,14 +1102,14 @@ fn setup_previews_codex_prefix_rules_box_writes_or_keeps() {
         after.as_str().unwrap()
     );
 
-    // Handing a direct Codex installation over to Box keeps the file, and
+    // Handing a direct Codex installation over to Hub keeps the file, and
     // the preview says so instead of reporting its deletion.
     let (root, context) = fixture();
-    box_project(root.path());
+    hub_project(root.path());
     setup(&context, choice(&["codex"])).unwrap();
     allow_acme_logs(&context);
     let existing = fs::read_to_string(root.path().join(PREFIX_RULES)).unwrap();
-    let review = workflow::review(&context, Some(choice(&["box"])), true, false).unwrap();
+    let review = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
     assert_eq!(review["host"]["handed_over"], json!(["codex"]));
     assert_eq!(
         previewed_prefix_rules(&review),
@@ -1068,109 +1120,6 @@ fn setup_previews_codex_prefix_rules_box_writes_or_keeps() {
         fs::read_to_string(root.path().join(PREFIX_RULES)).unwrap(),
         existing
     );
-}
-
-fn hub_project(root: &Path) {
-    fs::create_dir_all(root.join(".hub")).unwrap();
-    fs::write(root.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
-}
-
-#[test]
-fn hub_setup_writes_the_box_format_into_hub_folders_and_removes_only_its_own() {
-    let (root, context) = fixture();
-    // Hub needs its own configuration; a Box project is not enough.
-    box_project(root.path());
-    let refused = prepare(root.path(), &meta(&context), choice(&["hub"]))
-        .err()
-        .expect("refusal")
-        .to_string();
-    assert!(refused.contains("hub setup"), "{refused}");
-    hub_project(root.path());
-    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
-    let owned = registered.definition.as_ref().unwrap();
-    assert_eq!(owned.host(), &HUB);
-    // Hub receives exactly the texts Box would, in its own folders only.
-    let expected = host_definition::render(
-        &BOX,
-        &registered.binary,
-        registered.approved_tools.as_deref().unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        fs::read_to_string(root.path().join(HUB.path)).unwrap(),
-        expected.shared
-    );
-    assert_eq!(
-        fs::read_to_string(root.path().join(HUB.local_path)).unwrap(),
-        expected.local
-    );
-    assert!(definition(root.path()).is_none() && local(root.path()).is_none());
-    assert!(registered.covers("claude") && registered.covers("codex"));
-    let report = coverage(&context);
-    assert_eq!(report["host_integration"]["agent"], "hub", "{report}");
-    assert_eq!(
-        report["host_integration"]["status"], "installed",
-        "{report}"
-    );
-    assert_eq!(report["host_integration"]["publish"], "hub setup");
-    // Removing Box leaves the Hub definition alone; removing Hub deletes it.
-    let unchanged = prepare(root.path(), &meta(&context), removal(&["box"])).unwrap();
-    assert!(unchanged.is_none_or(|plan| plan.files.is_empty()));
-    setup(&context, removal(&["hub"])).unwrap();
-    assert!(!root.path().join(HUB.path).exists());
-    assert!(!root.path().join(HUB.local_path).exists());
-}
-
-#[test]
-fn hub_installs_alone_and_replaces_an_owned_box_definition() {
-    let (root, context) = fixture();
-    box_project(root.path());
-    hub_project(root.path());
-    for agents in [&["hub", "box"][..], &["hub", "codex"]] {
-        let refused = prepare(root.path(), &meta(&context), choice(agents))
-            .err()
-            .expect("refusal")
-            .to_string();
-        assert!(refused.contains("hub"), "{refused}");
-    }
-    setup(&context, choice(&["box"])).unwrap();
-    assert!(definition(root.path()).is_some());
-    let review = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
-    let rows: Vec<_> = review["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| (row["agent"].clone(), row["change"].clone()))
-        .collect();
-    assert!(rows.contains(&(json!("hub"), json!("added"))), "{review}");
-    assert!(rows.contains(&(json!("box"), json!("removed"))), "{review}");
-    assert_eq!(review["host"]["agent"], "hub", "{review}");
-    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
-    assert_eq!(registered.definition.as_ref().unwrap().host(), &HUB);
-    assert!(definition(root.path()).is_none() && local(root.path()).is_none());
-    assert!(root.path().join(HUB.path).is_file());
-}
-
-#[test]
-fn hub_always_hands_direct_installations_over() {
-    let (root, context) = fixture();
-    hub_project(root.path());
-    setup(&context, choice(&["claude", "codex"])).unwrap();
-    // Declining the hand-over, as guided setup's Box question allows, still
-    // hands every covered direct installation over to Hub.
-    let plan = prepare_with(
-        root.path(),
-        &meta(&context),
-        choice(&["hub"]),
-        false,
-        None,
-        false,
-        false,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(plan.handed_over, ["claude", "codex"]);
-    assert!(plan.desired.as_ref().unwrap().agents.is_empty());
 }
 
 #[test]
@@ -1198,70 +1147,9 @@ fn a_direct_installation_refuses_while_hub_is_recorded() {
     assert!(registered.definition.is_none());
 }
 
-#[test]
-fn switching_hosts_over_an_edited_definition_names_the_switch() {
-    let (root, context) = fixture();
-    box_project(root.path());
-    hub_project(root.path());
-    setup(&context, choice(&["box"])).unwrap();
-    fs::write(root.path().join(BOX.path), "edited: true\n").unwrap();
-    let refused = prepare(root.path(), &meta(&context), choice(&["hub"]))
-        .err()
-        .expect("refusal")
-        .to_string();
-    assert!(refused.contains("before switching hosts"), "{refused}");
-    assert!(refused.contains("--agent box"), "{refused}");
-    assert!(!refused.contains("before removal"), "{refused}");
-    // Plain removal keeps its own wording.
-    let refused = prepare(root.path(), &meta(&context), removal(&["box"]))
-        .err()
-        .expect("refusal")
-        .to_string();
-    assert!(refused.contains("before removal"), "{refused}");
-}
-
-#[test]
-fn guided_setup_preselects_hub_where_hub_and_box_are_configured() {
-    let (root, context) = fixture();
-    box_project(root.path());
-    hub_project(root.path());
-    assert_eq!(
-        workflow::preselected(root.path(), &meta(&context)).unwrap(),
-        ["hub"]
-    );
-    let choices = workflow::setup_choices(root.path(), &meta(&context), false).unwrap();
-    assert!(choices[0].disabled.is_none() && choices[1].disabled.is_none());
-    setup(&context, choice(&["hub"])).unwrap();
-    let choices = workflow::setup_choices(root.path(), &meta(&context), false).unwrap();
-    assert!(choices[0].detail.starts_with("configured"));
-    assert!(choices[1].detail.starts_with("not registered"));
-}
-
-#[test]
-fn a_fresh_worktree_adopts_its_committed_hub_definition() {
-    let (root, context) = fixture();
-    hub_project(root.path());
-    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
-    let worktree = assert_fs::TempDir::new().unwrap();
-    crate::test_support::copy_fixture_directory(root.path(), worktree.path());
-    fs::remove_file(worktree.path().join(HUB.local_path)).unwrap();
-    let copied = crate::review::open(worktree.path()).unwrap();
-    crate::review::update_operator_fixture(&copied, |operator| {
-        operator["integration"] = Value::Null;
-    })
-    .unwrap();
-    let adopted = crate::review::open(worktree.path()).unwrap();
-    let current = registration(&meta(&adopted)).unwrap().unwrap();
-    assert!(current.definition == registered.definition);
-    assert_eq!(
-        fs::read_to_string(worktree.path().join(HUB.local_path)).unwrap(),
-        registered.definition.unwrap().local
-    );
-}
-
-/// Set Box up, then bring prefix rules in line as a confirmed setup does.
+/// Set Hub up, then bring prefix rules in line as a confirmed setup does.
 fn setup_and_publish_prefix_rules(context: &Context) {
-    setup(context, choice(&["box"])).unwrap();
+    setup(context, choice(&["hub"])).unwrap();
     let root = Path::new(&context.project_root);
     prefix_rules::sync(
         root,

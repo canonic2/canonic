@@ -10,15 +10,15 @@ fn agent_name(agent: &Value) -> String {
         .map_or_else(|| label(agent), |name| crate::agents::label(name).into())
 }
 
-/// Each connected integration, Hub or Box first, with any repair or default
+/// Each connected integration, publisher first, with any repair or default
 /// mode note.
 fn integrations(coverage: &Value) -> Vec<String> {
-    let boxed = coverage["host_integration"].as_object().map(|row| {
+    let publisher = coverage["host_integration"].as_object().map(|row| {
         let name = row
             .get("agent")
             .and_then(Value::as_str)
             .and_then(crate::review::integrations::host_definition::find)
-            .map_or("Box", |host| host.label);
+            .map_or("Retired publisher", |host| host.label);
         if row.get("status").is_some_and(|s| s == "installed") {
             name.to_owned()
         } else {
@@ -38,7 +38,7 @@ fn integrations(coverage: &Value) -> Vec<String> {
             }
             name
         });
-    boxed.into_iter().chain(agents).collect()
+    publisher.into_iter().chain(agents).collect()
 }
 
 /// `shield status` and, with `doctor`, `shield doctor`.
@@ -586,14 +586,14 @@ mod tests {
     #[test]
     fn doctor_distinguishes_integration_repair_from_project_file_review() {
         let mut value = json!({"project_root":"/srv/acme","repair_needed":true,
-            "repair_route":"shield mcp setup --agent box","enforcement":"enabled","integration_state":"degraded",
+            "repair_route":"shield mcp setup --agent hub","enforcement":"enabled","integration_state":"degraded",
             "coverage":{"repair_needed":true,"installed_integrations":[]}});
         crate::review::project::describe(&mut value, true);
         let text = status(&value, true);
         assert!(text.contains("Shield agent configuration needs attention."));
         assert_eq!(
             value["next"]["argv"],
-            json!(["--project", "/srv/acme", "mcp", "setup", "--agent", "box"])
+            json!(["--project", "/srv/acme", "mcp", "setup", "--agent", "hub"])
         );
         value["policy_files"] = json!({"error":"Git conflict","code":"conflict"});
         crate::review::project::describe(&mut value, true);

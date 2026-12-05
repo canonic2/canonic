@@ -181,7 +181,6 @@ const SUPPORTED_FORMATS: &[&str] = &[
     "play-vitals-json",
     "deployment-evidence-v1",
     "host-process-v1",
-    "box-log-v1",
     "js-cpu-profile",
     "jfr-json",
     "pprof",
@@ -210,7 +209,6 @@ fn decode_into(format: &str, bytes: &[u8], index: &mut Index) -> Result<()> {
     } else if matches!(
         format,
         "host-process-v1"
-            | "box-log-v1"
             | "js-cpu-profile"
             | "jfr-json"
             | "pprof"

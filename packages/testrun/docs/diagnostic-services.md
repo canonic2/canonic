@@ -43,31 +43,6 @@ a rate without a measured window, compatible birth and counter semantics.
 The [native trace](diagnostic-native-traces.md) and [Apple](diagnostic-apple.md)
 owners retain their separate profile/report, attach, permission and symbol rules.
 
-## Keep Box as the service owner
-
-When Box owns the workspace/service, use its run/status/operation interfaces to
-identify and manage it. Testrun can retain an exact operation's existing log tail:
-
-```sh
-testrun diagnostics open --submission-id box-api --question 'Inspect Acme service failure' --binding '{"targetId":"service:Acme:api","appId":"api"}'
-testrun diagnostics start INVESTIGATION --submission-id log --source '{"kind":"box_logs","targetId":"service:Acme:api","serviceId":"api","project":"/work/acme","workspace":"acme#feature","operationId":"EXACT_NODE_OPERATION","stream":"stderr"}'
-```
-
-This invokes only installed trusted Box's bounded `logs --operation ... --json`
-read, with the selected project, workspace and stream. There is no `--follow`,
-service start, stop, recovery or command-forwarding option. Selectors cannot be
-flags. The response's workspace/operation/stream must match; mismatch refuses.
-Box remains responsible for runtime configuration, launch generations, log
-rotation, liveness and cleanup. Its native host limits still apply.
-
-`box-log-v1` also accepts explicit Box JSON exports. Operation-tail fields are
-`workspace`, `operation`, `stream`, `tail_only`, `text`. Service-tail exports use
-`generation_id`, `service`, `stream`, `tail_only`, `text`, with optional native
-`live`/`observation` metadata. Up to 64 KiB text is indexed in UTF-8-safe 8 KiB
-chunks with byte offsets. A false `tail_only` does not establish complete history
-across rotation. Offline logs do not prove a process is alive. Logs stay private
-and can contain credentials or customer data.
-
 ## Select a runtime artifact
 
 Use the runtime's existing authorized profiler/exporter, then import its explicit
@@ -134,7 +109,7 @@ evidence. Independent clocks do not become aligned just because they share a PID
 The envelope accepts `encoding:"json"`, `"utf8"` or `"base64"` as appropriate for
 its artifact. Binary pprof/minidump use base64; Xdebug text uses utf8. Recursive
 service/framework envelopes, commands and unknown fields refuse. Contradictory
-decoded PID/host/build/architecture/generation or Box operation identity refuses.
+decoded PID/host/build/architecture/generation or operation identity refuses.
 Each indexed row keeps `data.serviceEvidence`, payload digest and source witness.
 Imported identity and ownership remain producer claims, not authenticated receipts.
 
@@ -143,7 +118,7 @@ macos/windows/linux. Scope and transport must agree:
 
 | Scope | Required identity | Transport |
 | --- | --- | --- |
-| `{"kind":"host"}` | Host ID and process birth | `local_export`, `remote_export` or `box_export` |
+| `{"kind":"host"}` | Host ID and process birth | `local_export` or `remote_export` |
 | `{"kind":"container",...}` | `containerId`, `namespaceId`, `imageId` | `container_export` |
 | `{"kind":"kubernetes",...}` | `cluster`, `namespace`, `podUid`, `containerId`, `restartCount`, `imageId` | `kubernetes_export` |
 
@@ -152,10 +127,8 @@ relabeled as container or pod metrics. The same PID after a container restart is
 a new selection. Remote/container/Kubernetes fields do not authorize SSH, exec,
 deployment, credential discovery or privileged tracing; transfer is external.
 
-Owner is `{"kind":"borrowed"}`, `{"kind":"external","invocationRef":"..."}`
-or `{"kind":"box","projectId":"...","workspace":"...","operationId":"...","generationId":"..."}`.
-Box ownership requires `box_export`; keep Box's exact node generation/operation,
-not only a service name. Testrun never starts or stops an imported owner.
+Owner is `{"kind":"borrowed"}` or `{"kind":"external","invocationRef":"..."}`.
+Testrun never starts or stops an imported owner.
 
 Limits include 10,000 JS nodes/samples, depth 256, 10,000 selected JFR events,
 4,096 pprof samples with up to 16 value types, 256 resolved frames per sample,

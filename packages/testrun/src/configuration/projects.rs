@@ -317,15 +317,8 @@ fn validate_service_execution(service: &Value, document: &Value) -> Result<()> {
     let kind = service["execution"]["kind"].as_str().unwrap_or_default();
     let execution = &service["execution"];
     let incompatible = match kind {
-        "command" => ["workspace", "service", "reference"]
-            .iter()
-            .any(|key| execution.get(key).is_some()),
-        "external" => ["run", "workspace", "service"]
-            .iter()
-            .any(|key| execution.get(key).is_some()),
-        "box" => ["run", "reference"]
-            .iter()
-            .any(|key| execution.get(key).is_some()),
+        "command" => execution.get("reference").is_some(),
+        "external" => execution.get("run").is_some(),
         _ => true,
     };
     if incompatible {

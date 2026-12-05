@@ -234,7 +234,7 @@ fn connected(value: &Value) -> String {
         .collect();
     let host = coverage["host_integration"]["agent"]
         .as_str()
-        .and_then(crate::review::integrations::host_definition::find)
+        .and_then(crate::review::integrations::host_definition::find_receipt)
         .filter(|host| selected(host.id));
     let mut output = if agents.is_empty() && host.is_none() && targets.is_some() {
         "Selected agent integrations removed.\n".to_owned()
@@ -279,7 +279,7 @@ fn integrations(output: &mut String, value: &Value) {
     for agent in value["agents"].as_array().into_iter().flatten() {
         if let Some(host) = agent["agent"]
             .as_str()
-            .and_then(crate::review::integrations::host_definition::find)
+            .and_then(crate::review::integrations::host_definition::find_receipt)
         {
             host_row(output, host, agent, &value["default_modes"]);
             continue;
@@ -357,13 +357,22 @@ fn integrations(output: &mut String, value: &Value) {
     host_steps(output, &value["host"]);
 }
 
-/// The Hub or Box line: its change and the default modes it carries for its agents.
+/// The publisher line: its change and the default modes it carries for its agents.
 fn host_row(
     output: &mut String,
     host: &crate::review::integrations::host_definition::Host,
     agent: &Value,
     modes: &Value,
 ) {
+    if host == &crate::review::integrations::host_definition::BOX {
+        let _ = writeln!(
+            output,
+            "  {:<12}{} · retired publisher definition",
+            host.label,
+            label(&agent["change"])
+        );
+        return;
+    }
     let _ = write!(
         output,
         "  {:<12}{} · Shield MCP server, tool approvals and hooks for {} to publish",
@@ -386,7 +395,7 @@ fn host_row(
     output.push('\n');
 }
 
-/// What Hub or Box still has to do with the definition, and how the direct
+/// What Hub still has to do with the definition, and how the direct
 /// installations relate to the entries it publishes.
 fn host_steps(output: &mut String, value: &Value) {
     let Some(host) = value["agent"]
@@ -395,14 +404,8 @@ fn host_steps(output: &mut String, value: &Value) {
     else {
         return;
     };
-    let (name, adopt) = (
-        host.label,
-        if host == &crate::review::integrations::host_definition::HUB {
-            "hub setup --adopt"
-        } else {
-            "box config sync --adopt"
-        },
-    );
+    let name = host.label;
+    let adopt = "hub setup --adopt";
     let _ = writeln!(
         output,
         "Then run {} so {name} publishes Shield to the agents each developer chose.",
@@ -512,14 +515,14 @@ fn file_change(output: &mut String, file: &Value, width: usize) {
         (Some(_), Some(_)) => "updated",
     };
     let path = file["path"].as_str().unwrap_or_default();
-    let boxed = crate::review::integrations::host_definition::owning(path).map(|host| {
+    let publisher = crate::review::integrations::host_definition::owning(path).map(|host| {
         if path == host.path {
             format!("{} MCP definition", host.label)
         } else {
             format!("{} local Shield path", host.label)
         }
     });
-    let holds = boxed
+    let holds = publisher
         .or_else(|| {
             crate::agents::ADAPTERS.iter().find_map(|a| {
                 let spec = a.spec();
@@ -559,12 +562,12 @@ mod tests {
     }
 
     #[test]
-    fn configured_receipt_scopes_restart_and_box_instructions() {
+    fn configured_receipt_scopes_restart_instructions() {
         let mut receipt = json!({"maintenance_scope":{"targets":["claude"]},
-            "coverage":{"installed_integrations":[{"agent":"claude"},{"agent":"codex"}],"host_integration":{"agent":"box","status":"installed"}}});
+            "coverage":{"installed_integrations":[{"agent":"claude"},{"agent":"codex"}],"host_integration":{"agent":"hub","status":"installed"}}});
         let shown = configured(&receipt);
         assert!(shown.contains("Connected Claude Code"));
-        assert!(!shown.contains("Codex") && !shown.contains("box config sync"));
+        assert!(!shown.contains("Codex") && !shown.contains("hub setup"));
         receipt["coverage"]["installed_integrations"] = json!([{"agent":"codex"}]);
         let shown = configured(&receipt);
         assert!(shown.contains("Selected agent integrations removed."));
@@ -600,10 +603,7 @@ mod tests {
 
     #[test]
     fn host_reviews_and_receipts_name_the_host_publication_step() {
-        for (id, label, publish) in [
-            ("hub", "Hub", "hub setup"),
-            ("box", "Box", "box setup (first time) or box config sync"),
-        ] {
+        for (id, label, publish) in [("hub", "Hub", "hub setup")] {
             let path = format!(".{id}/mcp/shield.yml");
             let plan = json!({"operation":"set up agent integrations","binary":"/opt/acme/shield",
             "agents":[{"agent":id,"change":"added","mcp_server":"shield"}],

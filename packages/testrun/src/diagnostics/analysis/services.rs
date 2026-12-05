@@ -60,15 +60,6 @@ enum Owner {
         #[serde(rename = "invocationRef")]
         invocation_ref: String,
     },
-    Box {
-        #[serde(rename = "projectId")]
-        project_id: String,
-        workspace: String,
-        #[serde(rename = "operationId")]
-        operation_id: String,
-        #[serde(rename = "generationId")]
-        generation_id: String,
-    },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -91,7 +82,6 @@ fn formats(runtime: &str, format: &str) -> bool {
     if matches!(
         format,
         "host-process-v1"
-            | "box-log-v1"
             | "native-trace-v1"
             | "apple-ips"
             | "apple-crash-text"
@@ -145,10 +135,7 @@ fn validate(s: &Selection) -> Result<()> {
     }
     match &s.scope {
         Scope::Host => {
-            if !matches!(
-                s.transport.as_str(),
-                "local_export" | "remote_export" | "box_export"
-            ) {
+            if !matches!(s.transport.as_str(), "local_export" | "remote_export") {
                 return Err(invalid());
             }
         }
@@ -180,22 +167,8 @@ fn validate(s: &Selection) -> Result<()> {
             }
         }
     }
-    match &s.owner {
-        Owner::Borrowed => {}
-        Owner::External { invocation_ref } => label(invocation_ref)?,
-        Owner::Box {
-            project_id,
-            workspace,
-            operation_id,
-            generation_id,
-        } => {
-            for t in [project_id, workspace, operation_id, generation_id] {
-                label(t)?;
-            }
-            if s.transport != "box_export" {
-                return Err(invalid());
-            }
-        }
+    if let Owner::External { invocation_ref } = &s.owner {
+        label(invocation_ref)?;
     }
     Ok(())
 }
@@ -259,7 +232,6 @@ pub(super) fn decode(bytes: &[u8], index: &mut Index) -> Result<()> {
 pub(super) fn artifact(format: &str, bytes: &[u8], index: &mut Index) -> Result<()> {
     match format {
         "host-process-v1" => host(bytes, index),
-        "box-log-v1" => box_log(bytes, index),
         "js-cpu-profile" => profiles::javascript(bytes, index),
         "jfr-json" => profiles::jfr(bytes, index),
         "stackprof-json" => profiles::ruby(bytes, index),
@@ -319,50 +291,6 @@ fn host(bytes: &[u8], index: &mut Index) -> Result<()> {
     index.unsupported.push("host resource snapshot; no process tree census, rates, native heap ownership, profiler or app-health inference".into());
     Ok(())
 }
-fn box_log(bytes: &[u8], index: &mut Index) -> Result<()> {
-    let v = decode::bounded_json(bytes, 512 * 1024)?;
-    if !matches!(v["stream"].as_str(), Some("stdout" | "stderr")) || !v["tail_only"].is_boolean() {
-        return Err(invalid());
-    }
-    if v["operation"].as_str().is_none()
-        && (v["generation_id"].as_str().is_none() || v["service"].as_str().is_none())
-    {
-        return Err(invalid());
-    }
-    for key in ["workspace", "operation", "generation_id", "service"] {
-        if let Some(s) = v.get(key) {
-            label(s.as_str().ok_or_else(invalid)?)?;
-        }
-    }
-    let text = v["text"]
-        .as_str()
-        .filter(|s| s.len() <= 65536)
-        .ok_or_else(invalid)?;
-    let mut start = 0;
-    while start < text.len() {
-        let mut end = (start + 8192).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        let mut data = v.clone();
-        data["text"] = json!(&text[start..end]);
-        data["byteOffsetWithinTail"] = json!(start);
-        data["lifecycleOwner"] = json!("Box; no start/stop/recover authority transferred");
-        decode::push(
-            index,
-            decode::row(
-                "event",
-                "Box retained log tail",
-                format!("/text/bytes/{start}"),
-                data,
-            ),
-        )?;
-        start = end;
-    }
-    index.unsupported.push("Box retained tail; rotation/earlier output may be absent; offline observation does not establish process liveness".into());
-    Ok(())
-}
-
 fn validate_artifact_row(row: &Row, selection: &Selection) -> Result<()> {
     if row
         .data
@@ -394,30 +322,5 @@ fn validate_artifact_row(row: &Row, selection: &Selection) -> Result<()> {
             ));
         }
     }
-    if let Owner::Box {
-        workspace,
-        operation_id,
-        generation_id,
-        ..
-    } = &selection.owner
-    {
-        for (key, expected) in [
-            ("workspace", workspace),
-            ("operation", operation_id),
-            ("generation_id", generation_id),
-        ] {
-            if row
-                .data
-                .get(key)
-                .is_some_and(|v| !v.is_null() && v.as_str() != Some(expected))
-            {
-                return Err(Error::new(
-                    "SCOPE_MISMATCH",
-                    "Box log identity contradicts selected operation/generation",
-                ));
-            }
-        }
-    }
-
     Ok(())
 }

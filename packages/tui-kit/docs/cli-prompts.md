@@ -92,7 +92,7 @@ zero marks; that is separate from the setup agent page's minimum of one.
 
 Keep supported agent lists, discovery, per-tool approval defaults, file formats,
 ownership checks, plan preparation and publication in the product. Shield also
-reviews native hooks, policy settings and Box handover. These facts belong in
+reviews native hooks, policy settings and publisher handover. These facts belong in
 descriptors and complete reviews, not alternate picker implementations.
 
 ## Terminal lifecycle and custom screens

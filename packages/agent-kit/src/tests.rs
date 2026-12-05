@@ -4,21 +4,20 @@ use std::fs;
 
 #[test]
 fn reset_tool_permissions_restores_defaults_without_changing_saved_choices_on_preview() {
-    for agent in ["hub", "box", "claude", "codex"] {
+    for agent in ["hub", "claude", "codex"] {
         for saved in [vec![], vec!["app_uninstall".to_owned()]] {
             let (_temp, context) = fixture();
             let context = context.with_tools(vec![
                 Tool::new("observe", "Inspect.", true),
                 Tool::new("app_uninstall", "Remove an app.", false),
             ]);
-            for host in [".hub", ".box"] {
-                fs::create_dir_all(context.root.join(host)).unwrap();
-                fs::write(
-                    context.root.join(host).join("config.yml"),
-                    "schema_version: 1\n",
-                )
-                .unwrap();
-            }
+            let host = ".hub";
+            fs::create_dir_all(context.root.join(host)).unwrap();
+            fs::write(
+                context.root.join(host).join("config.yml"),
+                "schema_version: 1\n",
+            )
+            .unwrap();
             // Establish owned permission settings before saving a revised set.
             prepare(&context, &options(&[agent]))
                 .unwrap()
@@ -95,34 +94,25 @@ fn shared_policy_exclusive_routes_refuse_install_and_allow_combined_removal() {
         exclusive_routes: true,
         ..SetupPolicy::default()
     };
-    fs::create_dir_all(context.root.join(".box")).unwrap();
-    fs::write(context.root.join(".box/config.yml"), "schema_version: 1\n").unwrap();
     fs::create_dir_all(context.root.join(".hub")).unwrap();
     fs::write(context.root.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
-    for agents in [
-        &["box", "codex"][..],
-        &["codex", "box"],
-        &["hub", "codex"],
-        &["codex", "hub"],
-        &["hub", "box"],
-    ] {
+    for agents in [&["hub", "codex"][..], &["codex", "hub"]] {
         assert!(matches!(
             prepare_with_policy(&context, &options(agents), policy),
             Err(Error::InvalidSelection(_))
         ));
     }
-    // Hub, Box's successor, is the default where both are configured.
+    // Hub is selected when its project marker exists.
     assert_eq!(
         detection::defaults_on_path(&context, &Options::default(), &[]),
         ["hub"]
     );
-    let definition = context.root.join(".box/mcp/acme.yml");
+    let definition = context.root.join(".hub/mcp/acme.yml");
     let native = context.root.join(".codex/config.toml");
     assert!(!definition.exists());
-    assert!(!context.root.join(".hub/mcp/acme.yml").exists());
     assert!(!native.exists());
     assert!(!context.state.exists());
-    for agent in ["box", "codex"] {
+    for agent in ["hub", "codex"] {
         prepare_with_policy(&context, &options(&[agent]), policy)
             .unwrap()
             .apply()
@@ -132,7 +122,7 @@ fn shared_policy_exclusive_routes_refuse_install_and_allow_combined_removal() {
     assert!(native.is_file());
     let removal = Options {
         remove: true,
-        ..options(&["box", "codex"])
+        ..options(&["hub", "codex"])
     };
     let result = prepare_with_policy(&context, &removal, policy)
         .unwrap()
@@ -152,35 +142,34 @@ fn shared_policy_exclusive_routes_refuse_install_and_allow_combined_removal() {
 
 #[test]
 fn shared_policy_config_host_removal_does_not_require_the_configuration_marker() {
-    for agent in ["hub", "box"] {
-        let (_temp, context) = fixture();
-        let marker = context.root.join(format!(".{agent}/config.yml"));
-        fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        fs::write(&marker, "schema_version: 1\n").unwrap();
-        let selected = options(&[agent]);
-        prepare(&context, &selected).unwrap().apply().unwrap();
-        let definition = context.root.join(format!(".{agent}/mcp/acme.yml"));
-        assert!(definition.is_file());
-        fs::remove_file(&marker).unwrap();
-        assert!(matches!(
-            prepare(&context, &selected),
-            Err(Error::InvalidSelection(_))
-        ));
-        let session = PreparationSession::new(&context, Scope::Project, SetupPolicy::default());
-        assert!(session.inspect(agent, true).unavailable.is_none());
-        let removal = Options {
-            remove: true,
-            ..selected
-        };
-        session.prepare(&removal).unwrap().apply().unwrap();
-        assert!(!definition.exists());
-        assert!(!marker.exists());
-        let ledger = context
-            .state
-            .join("acme")
-            .join(format!("{}.json", storage::identity(&definition)));
-        assert!(!ledger.exists());
-    }
+    let agent = "hub";
+    let (_temp, context) = fixture();
+    let marker = context.root.join(format!(".{agent}/config.yml"));
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "schema_version: 1\n").unwrap();
+    let selected = options(&[agent]);
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    let definition = context.root.join(format!(".{agent}/mcp/acme.yml"));
+    assert!(definition.is_file());
+    fs::remove_file(&marker).unwrap();
+    assert!(matches!(
+        prepare(&context, &selected),
+        Err(Error::InvalidSelection(_))
+    ));
+    let session = PreparationSession::new(&context, Scope::Project, SetupPolicy::default());
+    assert!(session.inspect(agent, true).unavailable.is_none());
+    let removal = Options {
+        remove: true,
+        ..selected
+    };
+    session.prepare(&removal).unwrap().apply().unwrap();
+    assert!(!definition.exists());
+    assert!(!marker.exists());
+    let ledger = context
+        .state
+        .join("acme")
+        .join(format!("{}.json", storage::identity(&definition)));
+    assert!(!ledger.exists());
 }
 
 #[test]
@@ -432,18 +421,16 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
 
 #[test]
 fn config_host_setup_writes_an_owned_definition_the_host_accepts() {
-    // Hub and Box are offered first, Hub before Box.
+    // Hub is offered before native agents.
     assert_eq!(
         agents::CATALOG
             .iter()
-            .take(2)
+            .take(1)
             .map(|(id, _)| *id)
             .collect::<Vec<_>>(),
-        ["hub", "box"]
+        ["hub"]
     );
-    for (agent, init) in [("hub", "hub setup"), ("box", "box config init")] {
-        config_host_definition_round_trip(agent, init);
-    }
+    config_host_definition_round_trip("hub", "hub setup");
 }
 
 fn config_host_definition_round_trip(agent: &str, init: &str) {
@@ -532,12 +519,6 @@ fn config_host_definition_round_trip(agent: &str, init: &str) {
         report.contains(&format!("run `{agent} setup --scope user`")),
         "{report}"
     );
-    if agent == "box" {
-        assert!(
-            report.contains("`box config sync --scope user` after a change"),
-            "{report}"
-        );
-    }
 }
 
 #[test]
@@ -570,21 +551,14 @@ fn hub_uses_its_grouped_folder_when_the_root_folder_has_no_marker() {
     assert!(context.root.join(".hub/mcp/acme.yml").is_file());
     assert!(!definition.exists());
 
-    // Box has no grouped folder, and user scope always uses the home folder.
+    // User scope always uses the home folder.
     let (_temp, context) = fixture();
-    fs::create_dir_all(context.root.join(".config/box")).unwrap();
-    fs::write(
-        context.root.join(".config/box/config.yml"),
-        "schema_version: 1\n",
-    )
-    .unwrap();
     fs::create_dir_all(context.home.join(".config/hub")).unwrap();
     fs::write(
         context.home.join(".config/hub/config.yml"),
         "schema_version: 1\n",
     )
     .unwrap();
-    assert!(prepare(&context, &options(&["box"])).is_err());
     let user = Options {
         scope: Scope::User,
         ..options(&["hub"])
@@ -848,9 +822,8 @@ fn prompt_hook_composes_with_existing_claude_permission_ownership_and_codex_home
 
 #[test]
 fn prompt_hook_host_definition_carries_only_supported_agent_events_and_removes_owned_file() {
-    for agent in ["hub", "box"] {
-        prompt_hook_host_definition(agent);
-    }
+    let agent = "hub";
+    prompt_hook_host_definition(agent);
 }
 
 fn prompt_hook_host_definition(agent: &str) {
@@ -1052,7 +1025,7 @@ fn prompt_hook_commands_with_expansion_tokens_refuse_before_writes() {
         let Err(Error::Invalid(message)) = prepare(&context, &options(&["claude", "codex"])) else {
             panic!("{token} must refuse");
         };
-        assert!(message.contains("Hub and Box expand them"));
+        assert!(message.contains("Hub expands them and native hosts do not"));
         assert!(!context.root.join(".mcp.json").exists());
     }
 }
@@ -1992,16 +1965,15 @@ fn claude_remembers_an_explicit_empty_tool_selection() {
 
 #[test]
 fn tools_added_after_a_saved_selection_take_their_defaults() {
-    for agent in ["hub", "box", "claude", "codex"] {
+    for agent in ["hub", "claude", "codex"] {
         let (_temp, mut context) = fixture();
-        for host in [".hub", ".box"] {
-            fs::create_dir_all(context.root.join(host)).unwrap();
-            fs::write(
-                context.root.join(host).join("config.yml"),
-                "schema_version: 1\n",
-            )
-            .unwrap();
-        }
+        let host = ".hub";
+        fs::create_dir_all(context.root.join(host)).unwrap();
+        fs::write(
+            context.root.join(host).join("config.yml"),
+            "schema_version: 1\n",
+        )
+        .unwrap();
         context.tools = vec![
             Tool::new("observe", "Inspect", true),
             Tool::new("act", "Change", true),
@@ -2064,41 +2036,40 @@ fn claude_selection_saved_without_offered_tools_keeps_new_tools_unapproved() {
 
 #[test]
 fn definition_saved_without_offered_tools_keeps_new_tools_unapproved() {
-    for agent in ["hub", "box"] {
-        let (_temp, mut context) = fixture();
-        let folder = context.root.join(format!(".{agent}"));
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
-        context.tools = vec![
-            Tool::new("observe", "Inspect", true),
-            Tool::new("drop", "Delete", false),
-        ];
-        let selected = options(&[agent]);
-        prepare(&context, &selected).unwrap().apply().unwrap();
-        // An older release wrote the same definition without the comment.
-        let path = folder.join("mcp/acme.yml");
-        let legacy: String = fs::read_to_string(&path)
-            .unwrap()
-            .lines()
-            .filter(|line| !line.starts_with("# Offered"))
-            .flat_map(|line| [line, "\n"])
-            .collect();
-        fs::write(&path, &legacy).unwrap();
-        let ledger = context
-            .state
-            .join("acme")
-            .join(format!("{}.json", storage::identity(&path)));
-        let record = storage::Record {
-            version: 1,
-            path: path.clone(),
-            product: "acme".into(),
-            previous: Some(json!(legacy)),
-            desired: Some(json!(legacy)),
-            pending: false,
-        };
-        fs::write(&ledger, serde_json::to_string(&record).unwrap()).unwrap();
-        assert_legacy_selection_until_chosen(&mut context, &selected);
-    }
+    let agent = "hub";
+    let (_temp, mut context) = fixture();
+    let folder = context.root.join(format!(".{agent}"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
+    context.tools = vec![
+        Tool::new("observe", "Inspect", true),
+        Tool::new("drop", "Delete", false),
+    ];
+    let selected = options(&[agent]);
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    // An older release wrote the same definition without the comment.
+    let path = folder.join("mcp/acme.yml");
+    let legacy: String = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("# Offered"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    fs::write(&path, &legacy).unwrap();
+    let ledger = context
+        .state
+        .join("acme")
+        .join(format!("{}.json", storage::identity(&path)));
+    let record = storage::Record {
+        version: 1,
+        path: path.clone(),
+        product: "acme".into(),
+        previous: Some(json!(legacy)),
+        desired: Some(json!(legacy)),
+        pending: false,
+    };
+    fs::write(&ledger, serde_json::to_string(&record).unwrap()).unwrap();
+    assert_legacy_selection_until_chosen(&mut context, &selected);
 }
 
 /// A selection saved without its offered tools settles quietly and keeps
@@ -2188,18 +2159,17 @@ fn claude_and_codex_each_keep_their_own_saved_selection() {
 
 #[test]
 fn unapproved_tools_stay_unapproved_after_leaving_and_returning() {
-    for agent in ["hub", "box", "claude", "codex"] {
+    for agent in ["hub", "claude", "codex"] {
         // A tool leaves alone, or the whole catalog empties for a release.
         for keep in [&["observe"][..], &[]] {
             let (_temp, mut context) = fixture();
-            for host in [".hub", ".box"] {
-                fs::create_dir_all(context.root.join(host)).unwrap();
-                fs::write(
-                    context.root.join(host).join("config.yml"),
-                    "schema_version: 1\n",
-                )
-                .unwrap();
-            }
+            let host = ".hub";
+            fs::create_dir_all(context.root.join(host)).unwrap();
+            fs::write(
+                context.root.join(host).join("config.yml"),
+                "schema_version: 1\n",
+            )
+            .unwrap();
             let catalog = vec![
                 Tool::new("observe", "Inspect", true),
                 Tool::new("act", "Change", true),
@@ -2256,45 +2226,43 @@ fn approves_act(context: &Context, agent: &str) -> bool {
 
 #[test]
 fn unowned_definitions_are_adopted_only_in_an_exact_generated_form() {
-    for agent in ["hub", "box"] {
-        let (_temp, mut context) = fixture();
-        let folder = context.root.join(format!(".{agent}"));
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
-        context.tools = vec![
-            Tool::new("observe", "Inspect", true),
-            Tool::new("drop", "Delete", false),
-        ];
-        let host = agents::config_host(agent).unwrap();
-        let approved = ["observe".to_owned()];
-        // A teammate's checkout holds the definition an older release wrote,
-        // without a local ownership record.
-        let legacy =
-            agents::definition(host, &context, Scope::Project, &approved, &[], false).unwrap();
-        let path = folder.join("mcp/acme.yml");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, &legacy).unwrap();
-        let selected = options(&[agent]);
-        prepare(&context, &selected).unwrap().apply().unwrap();
-        // Adopted in its existing shape, and settled on the next run.
-        assert_eq!(fs::read_to_string(&path).unwrap(), legacy, "{agent}");
-        let repeat = prepare(&context, &selected).unwrap();
-        assert!(!repeat.requires_confirmation(), "{agent}");
-        assert_eq!(repeat.apply().unwrap()["status"], "unchanged", "{agent}");
+    let agent = "hub";
+    let (_temp, mut context) = fixture();
+    let folder = context.root.join(format!(".{agent}"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("config.yml"), "schema_version: 1\n").unwrap();
+    context.tools = vec![
+        Tool::new("observe", "Inspect", true),
+        Tool::new("drop", "Delete", false),
+    ];
+    let host = agents::config_host(agent).unwrap();
+    let approved = ["observe".to_owned()];
+    // A teammate's checkout holds the definition an older release wrote,
+    // without a local ownership record.
+    let legacy = agents::definition(host, &context, Scope::Project, &approved, &[], false).unwrap();
+    let path = folder.join("mcp/acme.yml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &legacy).unwrap();
+    let selected = options(&[agent]);
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    // Adopted in its existing shape, and settled on the next run.
+    assert_eq!(fs::read_to_string(&path).unwrap(), legacy, "{agent}");
+    let repeat = prepare(&context, &selected).unwrap();
+    assert!(!repeat.requires_confirmation(), "{agent}");
+    assert_eq!(repeat.apply().unwrap()["status"], "unchanged", "{agent}");
 
-        // An edited legacy file is the user's.
-        let removal = Options {
-            remove: true,
-            ..selected.clone()
-        };
-        prepare(&context, &removal).unwrap().apply().unwrap();
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, format!("{legacy}# mine\n")).unwrap();
-        assert!(
-            matches!(prepare(&context, &selected), Err(Error::Conflict(_))),
-            "{agent}"
-        );
-    }
+    // An edited legacy file is the user's.
+    let removal = Options {
+        remove: true,
+        ..selected.clone()
+    };
+    prepare(&context, &removal).unwrap().apply().unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("{legacy}# mine\n")).unwrap();
+    assert!(
+        matches!(prepare(&context, &selected), Err(Error::Conflict(_))),
+        "{agent}"
+    );
 }
 
 #[test]

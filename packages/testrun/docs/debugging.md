@@ -234,7 +234,7 @@ reports, case/attempt associations and fixed predicates over retained evidence.
 Use [framework and embedded evidence](diagnostic-frameworks.md) for explicitly
 selected CDP pages, runtime exports and witnessed native/runtime composition.
 Use [desktop and service diagnostics](diagnostic-services.md) for selected host
-process snapshots, Box-owned log tails and concrete runtime profile imports.
+process snapshots, saved log artifacts and concrete runtime profile imports.
 Use [remote observability](diagnostic-observability.md) for configured provider
 GETs, retained OTLP/field exports, deployment declarations and exact trace joins.
 These operations require manager feature `diagnostic_observability_v1`.

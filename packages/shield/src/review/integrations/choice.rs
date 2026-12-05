@@ -1,19 +1,12 @@
 //! Registry-indexed integration selection shared by interfaces.
 use crate::review::integrations::host_definition::{self, Host};
 
-/// The selection bits of the Box and Hub integrations, above the adapter indexes.
-const BOX_BIT: u64 = 1 << 63;
+/// The Hub integration bit, above the adapter indexes.
 const HUB_BIT: u64 = 1 << 62;
+/// Retired ownership can be selected only for removal.
+const RETIRED_BIT: u64 = 1 << 63;
 /// Adapter indexes stay below the host bits.
 const ADAPTER_LIMIT: usize = 62;
-
-fn host_bit(host: &Host) -> u64 {
-    if host.id == host_definition::HUB.id {
-        HUB_BIT
-    } else {
-        BOX_BIT
-    }
-}
 
 /// Plan-engine selection; no selection authorizes tool execution.
 #[derive(Clone, Copy)]
@@ -21,7 +14,7 @@ pub(crate) enum IntegrationChoice {
     /// Preserve existing registration, resuming any confirmed repair plan.
     Keep,
     /// Install the agents in this set, indexed by the immutable adapter
-    /// registry, with Box and Hub as the highest bits.
+    /// registry, with Hub above the native adapters.
     Agents(u64),
     /// Remove selected adapters while preserving the others; zero opens selection.
     RemoveAgents(u64),
@@ -58,10 +51,13 @@ impl IntegrationChoice {
 
 impl IntegrationChoice {
     pub(crate) fn contains(self, agent: &str) -> bool {
+        if agent == host_definition::BOX.id {
+            return matches!(self, Self::RemoveAgents(bits) if bits & RETIRED_BIT != 0);
+        }
         match self {
             Self::Agents(bits) | Self::RemoveAgents(bits) => {
-                if let Some(host) = host_definition::find(agent) {
-                    return bits & host_bit(host) != 0;
+                if agent == host_definition::HUB.id {
+                    return bits & HUB_BIT != 0;
                 }
                 crate::agents::ADAPTERS
                     .iter()
@@ -72,27 +68,20 @@ impl IntegrationChoice {
         }
     }
 
-    /// The selected agent manager, Hub or Box; a selection names at most one.
+    /// The selected agent manager.
     pub(crate) fn host(self) -> Option<&'static Host> {
-        host_definition::HOSTS
+        host_definition::RECEIPT_HOSTS
             .into_iter()
             .find(|host| self.contains(host.id))
     }
 
-    /// Refuse an installation that combines Hub with Box or with native
-    /// agents: those routes would publish competing Shield entries to the
-    /// same agents. Box keeps its earlier hand-over alongside native agents.
+    /// Keep publisher setup separate from direct native setup.
     pub(crate) fn check_routes(self) -> Result<(), crate::review::Error> {
         use crate::review::Error;
         let Self::Agents(bits) = self else {
             return Ok(());
         };
-        if bits & (HUB_BIT | BOX_BIT) == HUB_BIT | BOX_BIT {
-            return Err(Error::Invalid(
-                "choose hub or box, not both; each publishes its own Shield entries to the same agents",
-            ));
-        }
-        if bits & HUB_BIT != 0 && bits & !(HUB_BIT | BOX_BIT) != 0 {
+        if bits & HUB_BIT != 0 && bits & !HUB_BIT != 0 {
             return Err(Error::Invalid(
                 "choose only --agent hub, or native agents without Hub; both routes would publish competing Shield entries",
             ));
@@ -102,11 +91,26 @@ impl IntegrationChoice {
 
     /// The registry-indexed set of `agents`.
     pub(crate) fn bits(agents: &[impl AsRef<str>]) -> Result<u64, crate::review::Error> {
+        Self::target_bits(agents, false)
+    }
+
+    pub(crate) fn removal_bits(agents: &[impl AsRef<str>]) -> Result<u64, crate::review::Error> {
+        Self::target_bits(agents, true)
+    }
+
+    fn target_bits(agents: &[impl AsRef<str>], remove: bool) -> Result<u64, crate::review::Error> {
         use crate::review::Error;
         let mut bits = 0u64;
         for id in agents {
-            if let Some(host) = host_definition::find(id.as_ref()) {
-                bits |= host_bit(host);
+            if id.as_ref() == host_definition::BOX.id {
+                if !remove {
+                    return Err(Error::Invalid(host_definition::RETIRED_SETUP));
+                }
+                bits |= RETIRED_BIT;
+                continue;
+            }
+            if id.as_ref() == host_definition::HUB.id {
+                bits |= HUB_BIT;
                 continue;
             }
             let index = crate::agents::ADAPTERS
@@ -114,7 +118,7 @@ impl IntegrationChoice {
                 .position(|a| a.spec().id == id.as_ref())
                 .filter(|index| *index < ADAPTER_LIMIT)
                 .ok_or(Error::Invalid(
-                    "unknown Shield integration; select a registered agent, Hub or Box",
+                    "unknown Shield integration; select a registered agent or Hub",
                 ))?;
             bits |= 1u64
                 .checked_shl(

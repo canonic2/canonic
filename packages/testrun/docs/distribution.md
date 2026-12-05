@@ -81,7 +81,6 @@ affects only that source's sections; other commands and sources keep working.
 | Apple symbolication | Xcode (`dwarfdump`, `atos`) | `TESTRUN_XCRUN` |
 | Native traces on Apple targets | Xcode Instruments (`xctrace`) or macOS `sample` | `toolPath` |
 | Perfetto or simpleperf conversion | Perfetto `trace_processor` or the NDK's simpleperf scripts | `toolPath` (required) |
-| Box logs | The Box CLI, on PATH | none |
 
 Apple sources need macOS. On another host they return `APPLE_HOST_UNSUPPORTED`.
 React Native, Flutter and Dart sources connect to the app's own endpoint and

@@ -129,7 +129,7 @@ fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
     )
 }
 
-/// Record the committed Hub or Box definition of a folder that has no
+/// Record the committed Hub definition of a folder that has no
 /// registration, such as a fresh worktree or clone, so its agents are set up
 /// as the definition says. A folder without one, or with an edited one, is unchanged.
 fn adopt_host(context: &Context, initial: &State) -> Result<(), Error> {
@@ -163,7 +163,7 @@ fn adopt_host(context: &Context, initial: &State) -> Result<(), Error> {
     }
 }
 
-/// Operator metadata naming the last Hub or Box adoption attempt that adopted
+/// Operator metadata naming the last publisher adoption attempt that adopted
 /// nothing. The key predates Hub.
 const ADOPTION_CHECKED: &str = "box_adoption_checked";
 
