@@ -984,30 +984,30 @@ else:
 trust = json.loads((profile / ".claude.json").read_text())
 assert not trust.get("projects", {}).get(str(Path.cwd().resolve()), {}).get("hasTrustDialogAccepted")
 args = sys.argv[1:]
-if not args:
+# An interactive session that loads the checkout's own configuration, with
+# the servers the user reviewed approved through session settings.
+assert not {"--print", "--setting-sources", "--strict-mcp-config", "--mcp-config"} & set(args)
+assert args[0] == "--settings"
+config = Path(args[1])
+assert config.stat().st_mode & 0o777 == 0o600
+session = json.loads(config.read_text())
+approved = session["enabledMcpjsonServers"]
+# A server Hub withholds is disabled for the session, since Claude also
+# counts the approval Hub copied into the checkout at creation.
+disabled = session["disabledMcpjsonServers"]
+assert ("workspace-parity" in approved) != ("workspace-parity" in disabled)
+if "--" not in args:
     local = json.loads(Path(".claude/settings.local.json").read_text())
     assert len(local["hooks"]["PreToolUse"]) == 2
     print("PARITY-READY", flush=True)
     for line in sys.stdin:
         pass
     sys.exit(0)
-assert "--strict-mcp-config" in args
-assert args[args.index("--setting-sources") + 1] == "user"
-config = Path(args[args.index("--mcp-config") + 1])
-assert config.stat().st_mode & 0o777 == 0o600
-servers = json.loads(config.read_text())["mcpServers"]
-if Path(".expect-reviewed-server").exists():
-    assert servers["workspace-parity"]["command"] == "/usr/bin/python3"
-else:
-    assert "workspace-parity" not in servers
-settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
-assert len(settings["hooks"]["PreToolUse"]) == 1
-if "--" in args:
-    assert "--print" in args
-    result = Path(".fixture-prompt.json")
-    temporary = result.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"prompt": args[-1], "config": str(config)}))
-    temporary.rename(result)
+assert ("workspace-parity" in approved) == Path(".expect-reviewed-server").exists()
+result = Path(".fixture-prompt.json")
+temporary = result.with_suffix(".tmp")
+temporary.write_text(json.dumps({"prompt": args[-1], "config": str(config)}))
+temporary.rename(result)
 print("PARITY-READY", flush=True)
 for line in sys.stdin:
     pass
@@ -1107,11 +1107,22 @@ fn workspace_claude_managed_profile_launch_preserves_explicit_rejections() {
         serde_json::to_vec(&changed).unwrap(),
     )
     .unwrap();
-    let attempt = client.call("agent_start", json!({"kind": "claude", "prompt": PROMPT}));
-    assert_eq!(
-        attempt["error"]["code"], "agent_claude_profile_review_required",
-        "{attempt}"
-    );
+    // With a prompt or without, Hub vouches for no server after drift, and
+    // points to the review that restores it.
+    for request in [
+        json!({"kind": "claude", "prompt": PROMPT}),
+        json!({"kind": "claude"}),
+    ] {
+        let attempt = client.call("agent_start", request);
+        assert_eq!(
+            attempt["error"]["code"], "agent_claude_setup_review_required",
+            "{attempt}"
+        );
+        assert_eq!(
+            attempt["error"]["context"]["next"]["tool"], "setup",
+            "{attempt}"
+        );
+    }
     assert!(client.close().success());
 }
 
@@ -1181,7 +1192,7 @@ fn workspace_claude_managed_profile_refuses_a_profile_the_project_environment_se
         let refused = client.call("agent_start", json!({"kind": "claude", "prompt": PROMPT}));
         assert!(client.close().success());
         assert_eq!(
-            refused["error"]["code"], "agent_claude_profile_review_required",
+            refused["error"]["code"], "agent_claude_profile_unavailable",
             "{key}: {refused}"
         );
         assert!(refused["error"].to_string().contains(key), "{refused}");
@@ -1215,7 +1226,7 @@ fn workspace_claude_managed_profile_requires_a_writable_profile_under_the_write_
             assert_eq!(stop["ok"], true, "{stop}");
         } else {
             assert_eq!(
-                start["error"]["code"], "agent_claude_profile_review_required",
+                start["error"]["code"], "agent_claude_profile_unavailable",
                 "{start}"
             );
             assert!(start["error"].to_string().contains("~/.claude*"), "{start}");
@@ -1241,7 +1252,7 @@ fn workspace_claude_managed_profile_refuses_a_profile_without_state() {
     let refused = client.call("agent_start", json!({"kind": "claude", "prompt": PROMPT}));
     assert!(client.close().success());
     assert_eq!(
-        refused["error"]["code"], "agent_claude_profile_review_required",
+        refused["error"]["code"], "agent_claude_profile_unavailable",
         "{refused}"
     );
     assert!(
@@ -1317,6 +1328,33 @@ fn workspace_claude_managed_profile_preserves_regular_user_rejections() {
 }
 
 #[test]
+fn workspace_claude_launch_drops_an_approval_the_user_withdrew_at_the_root() {
+    let project = managed_claude_fixture();
+    let main = project.manager.project.canonicalize().unwrap();
+    // The user approved the server in Claude before setup, so setup records
+    // the approval as theirs and gives each new checkout its own copy.
+    let file = ".claude/settings.local.json";
+    let mut root = if main.join(file).is_file() {
+        read_json(&main, file)
+    } else {
+        fs::create_dir_all(main.join(".claude")).unwrap();
+        json!({})
+    };
+    root["enabledMcpjsonServers"] = json!([SERVER]);
+    fs::write(main.join(file), root.to_string()).unwrap();
+    setup_claude_trust(&project);
+    let checkout = project.create("withdrawn-approval", "configured");
+    // Withdrawing it at the root, with no rejection anywhere, is a revocation.
+    let mut root = read_json(&main, file);
+    root["enabledMcpjsonServers"] = json!([]);
+    fs::write(main.join(file), root.to_string()).unwrap();
+    let mut client = project.mcp(&checkout);
+    let outcome = check_terminal(&mut client, "claude");
+    assert!(client.close().success());
+    outcome.unwrap();
+}
+
+#[test]
 fn workspace_claude_managed_profile_preserves_worktree_local_rejections() {
     let project = managed_claude_fixture();
     setup_claude_trust(&project);
@@ -1379,12 +1417,19 @@ fn native_claude_workspace(gate: bool) {
         format!("from pathlib import Path\nPath('.claude-fixture-started').touch()\n{fixture}"),
     )
     .unwrap();
-    // The user's own profile, selected with CLAUDE_CONFIG_DIR by the harness.
+    // The user's own profile, selected with CLAUDE_CONFIG_DIR by the harness,
+    // with the folder holding the project and its checkouts trusted.
     let profile = project.home().join(".claude");
     fs::create_dir_all(&profile).unwrap();
+    let projects = main.parent().unwrap().to_str().unwrap().to_owned();
     fs::write(
         profile.join(".claude.json"),
-        r#"{"hasCompletedOnboarding":true,"theme":"dark"}"#,
+        json!({
+            "hasCompletedOnboarding": true,
+            "theme": "dark",
+            "projects": {projects: {"hasTrustDialogAccepted": true}},
+        })
+        .to_string(),
     )
     .unwrap();
     fs::write(
@@ -1436,7 +1481,6 @@ fn native_claude_workspace(gate: bool) {
     let stop = client.call("process_stop", json!({"execution": execution}));
     assert_eq!(stop["ok"], true, "{stop}");
     assert!(client.close().success());
-    assert_eq!(claude_trust(&project, &checkout), None);
     ready.unwrap_or_else(|error| panic!("{error}: {}", terminal_text(&output)));
 }
 

@@ -34,8 +34,6 @@ fn clip(text: &str) -> String {
 /// Where a milestone came from, in order of trust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// The agent's own structured output.
-    Structured,
     /// An `agent_report` call.
     Report,
     /// A change to the workspace task.
@@ -47,7 +45,6 @@ pub(crate) enum Source {
 impl Source {
     fn name(self) -> &'static str {
         match self {
-            Self::Structured => "structured",
             Self::Report => "report",
             Self::Task => "task",
             Self::Terminal => "terminal",

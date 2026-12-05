@@ -16,7 +16,6 @@ pub(crate) const TYPES: &[&str] = &[
     "agent.turn_settled",
     "agent.needs_input",
     "agent.input_resolved",
-    "agent.tool_denied",
     "agent.report",
     "agent.unknown",
     "task.step_changed",

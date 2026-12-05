@@ -102,8 +102,9 @@ retry. If Codex launch returns `agent_hook_review_required`, the command in
 `next` opens an attended Codex terminal with the workspace environment.
 Review the hooks there when review is required. If Codex cannot provide an
 inventory, use the attended terminal or check the installation.
-For `agent_claude_profile_review_required`, use `next.command` to open an
-attended Claude Code terminal with the workspace environment.
+For `agent_claude_profile_unavailable`, use `next.command` to open an
+attended Claude Code terminal with the workspace environment. For
+`agent_claude_setup_review_required`, run the `setup` in `next`, then retry.
 `agent_message` can send a follow-up prompt to a Claude Code terminal the
 session started while it waits for input. Agents report back with
 `agent_report`; subscribe to `hub://agents/reports` to be notified.

@@ -8,7 +8,7 @@ use crate::integrations::{
 };
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -257,14 +257,31 @@ fn paused_grant(project: &Root, approved: &state::Receipts) -> bool {
     })
 }
 
-/// Freeze the precise Claude MCP entries from the current reviewed publication.
-/// Native MCP approval lists contain names, so they do not authorize this data.
+/// The project MCP servers Hub published in a checkout, split by whether the
+/// user still approves their connection.
 #[cfg(target_os = "macos")]
-pub(crate) fn claude_launch_configuration(
-    project: &Path,
-    checkout: &Path,
-) -> Result<ClaudeLaunchConfiguration> {
-    use super::claude_approvals::{is_project_connection_approval, native_file};
+#[derive(Debug, Default)]
+pub(crate) struct ClaudeServers {
+    pub(crate) approved: BTreeSet<String>,
+    pub(crate) withheld: BTreeSet<String>,
+}
+
+/// The project MCP servers Hub published in `checkout`, when every Claude
+/// entry Hub published there is still in place.
+///
+/// A server is approved only while the checkout holds Hub's approval for it
+/// and the project still approves it as of its current Claude settings. A
+/// registration alone approves nothing, a preexisting approval the user
+/// withdrew at the project root is revoked, and a rejection in the root's
+/// settings or the user settings applies to every checkout. Every other
+/// server Hub published is withheld. The checkout's own settings file still
+/// holds the approval Hub copied at creation, and Claude counts it, so the
+/// caller must disable the withheld servers, not only leave them out.
+#[cfg(target_os = "macos")]
+pub(crate) fn claude_reviewed_servers(project: &Path, checkout: &Path) -> Result<ClaudeServers> {
+    use super::claude_approvals::{
+        is_project_connection_approval, native_file, rejections, user_config_dir, with_preexisting,
+    };
 
     let review = || {
         super::Error::OwnershipConflict(
@@ -290,8 +307,7 @@ pub(crate) fn claude_launch_configuration(
         return Err(review());
     }
     let file = native_file();
-    let mut servers = serde_json::Map::new();
-    let mut settings = "{}".to_owned();
+    let mut servers = BTreeSet::new();
     let mut texts = BTreeMap::new();
     for receipt in published.entries.values().filter(|receipt| {
         receipt.surfaces.iter().any(|surface| surface == "claude")
@@ -300,38 +316,29 @@ pub(crate) fn claude_launch_configuration(
         if super::drift(&checkout, receipt, &mut texts) != "in_sync" {
             return Err(review());
         }
-        if receipt.destination == super::projection::CLAUDE_PROJECT_SETTINGS
-            && receipt.list
-            && matches!(
-                receipt.key.first().map(String::as_str),
-                Some("hooks" | "permissions")
-            )
-        {
-            settings = super::list_edit(&settings, &receipt.key, &receipt.alias, true)
-                .map_err(|error| super::codec(&error, &receipt.destination))?
-                .1;
-        }
-        if receipt.destination != file.path || receipt.key != [file.key] || receipt.list {
-            continue;
-        }
-        if !receipt.value.is_object()
-            || servers
-                .insert(receipt.alias.clone(), receipt.value.clone())
-                .is_some()
+        if receipt.destination == file.path
+            && receipt.key == [file.key]
+            && !receipt.list
+            && !servers.insert(receipt.alias.clone())
         {
             return Err(review());
         }
     }
-    if servers
-        .values()
-        .any(|value| value.get("headersHelper").is_some())
-    {
-        return Err(super::Error::OwnershipConflict(
-            "A reviewed Claude MCP server requires native project header-helper isolation; open this workspace in an attended Claude session".into(),
-        ));
-    }
-    let settings = serde_json::from_str(&settings).map_err(|_| review())?;
-    Ok(ClaudeLaunchConfiguration { servers, settings })
+    let homes = BTreeMap::from([("claude".to_owned(), user_config_dir()?.settings_dir())]);
+    let current = with_preexisting(&project, &approved, &homes)?;
+    let rejected = rejections(&project, &mut BTreeMap::new(), &homes)?;
+    let holds_approval = |receipts: &state::Receipts, alias: &str| {
+        receipts
+            .entries
+            .values()
+            .any(|receipt| is_project_connection_approval(receipt) && receipt.alias == alias)
+    };
+    let (approved, withheld) = servers.into_iter().partition(|alias| {
+        holds_approval(&published, alias)
+            && holds_approval(&current, alias)
+            && !rejected.contains(alias)
+    });
+    Ok(ClaudeServers { approved, withheld })
 }
 
 /// Whether Hub's current reviewed publication accounts for everything Codex
@@ -401,12 +408,6 @@ fn codex_reviewed(project: &Path, checkout: &Path) -> Result<bool> {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn codex_launch_reviewed(_: &Path, _: &Path) -> bool {
     false
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) struct ClaudeLaunchConfiguration {
-    pub(crate) servers: serde_json::Map<String, serde_json::Value>,
-    pub(crate) settings: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Native Codex hook identities, keyed by the published receipt ID.

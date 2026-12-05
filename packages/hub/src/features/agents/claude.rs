@@ -5,8 +5,6 @@ use super::{AgentAdapter, model::Capability};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod profile;
-#[cfg(any(test, target_os = "macos"))]
-pub(crate) mod stream;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn attended_command(

@@ -377,7 +377,6 @@ fn milestone_text(milestone: &Value) -> String {
     let detail = match kind {
         "agent.turn_settled" => text("outcome"),
         "agent.needs_input" => format!("{}: {}", text("kind"), text("excerpt")),
-        "agent.tool_denied" => format!("{}: {}", text("tool"), text("excerpt")),
         "agent.report" => format!("{}: {}", text("kind"), text("text")),
         "agent.unknown" => text("reason"),
         "task.step_changed" => format!("{} {}", text("title"), text("status")),
