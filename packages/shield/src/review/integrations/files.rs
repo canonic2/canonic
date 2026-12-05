@@ -246,17 +246,13 @@ pub(super) fn private_exposed(root: &Path, host: &super::host_definition::Host) 
 }
 
 /// Make an existing private-layer file owner-only without rewriting it.
+#[cfg(unix)]
 fn restrict_private(path: &Path) -> Result<(), Error> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = fs::symlink_metadata(path)?;
-        if metadata.is_file() && metadata.permissions().mode() & 0o077 != 0 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        }
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_file() && metadata.permissions().mode() & 0o077 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
-    #[cfg(not(unix))]
-    let _ = path;
     Ok(())
 }
 
@@ -282,7 +278,11 @@ fn publish_with(root: &Path, files: &[Change], legacy: bool) -> Result<(), Error
         if current == after {
             // An earlier setup may have left the right text with a mode the host refuses.
             if current.is_some() && private_layer(&f.path) {
-                restrict_private(&checked_path(root, &f.path, legacy)?)?;
+                let path = checked_path(root, &f.path, legacy)?;
+                #[cfg(unix)]
+                restrict_private(&path)?;
+                #[cfg(not(unix))]
+                let _ = path;
             }
             continue;
         }

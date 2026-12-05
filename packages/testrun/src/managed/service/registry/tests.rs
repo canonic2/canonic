@@ -13,14 +13,14 @@ fn open(registry: &mut Registry) -> String {
         .unwrap()
 }
 
-fn idle(registry: &mut Registry, target: &str) {
+fn set_last_use(registry: &mut Registry, target: &str, last_use: Awake) {
     registry
         .pool_mut()
         .unwrap()
         .targets
         .get_mut(target)
         .unwrap()
-        .last_use = Awake::now().earlier(IDLE_RELEASE);
+        .last_use = last_use;
 }
 
 #[test]
@@ -59,32 +59,41 @@ fn a_temporary_claim_leaves_unless_someone_connected_the_target() {
 fn idle_release_waits_for_operations_media_viewers_and_temporary_claims() {
     let mut registry = Registry::default();
     open(&mut registry);
+    let start = Awake::now();
+    let deadline = start.later(IDLE_RELEASE);
     registry.claim("android:Acme").unwrap();
     registry.claim("browser:acme").unwrap();
-    assert!(registry.idle().is_empty());
-    idle(&mut registry, "android:Acme");
-    idle(&mut registry, "browser:acme");
+    set_last_use(&mut registry, "android:Acme", start);
+    set_last_use(&mut registry, "browser:acme", start);
+    assert!(registry.idle_at(start, IDLE_RELEASE).is_empty());
     // Browsers close on disconnect, never on idle.
-    assert_eq!(registry.idle(), ["android:Acme"]);
+    assert_eq!(registry.idle_at(deadline, IDLE_RELEASE), ["android:Acme"]);
     registry.begin_operation("op-1", "act", None, Kind::Mcp, Some("android:Acme"));
-    assert!(registry.idle().is_empty());
+    assert!(registry.idle_at(deadline, IDLE_RELEASE).is_empty());
     registry.end_operation("op-1");
     registry.viewer("android:Acme", true);
-    idle(&mut registry, "android:Acme");
-    assert!(registry.idle().is_empty());
+    set_last_use(&mut registry, "android:Acme", start);
+    assert!(registry.idle_at(deadline, IDLE_RELEASE).is_empty());
     registry.viewer("android:Acme", false);
-    idle(&mut registry, "android:Acme");
+    set_last_use(&mut registry, "android:Acme", start);
     registry
         .reserve_media(Media::Recording, "starting-1")
         .unwrap();
     registry.settle_media("starting-1", Some("acme-recording"), Some("android:Acme"));
-    assert!(registry.idle().is_empty());
+    assert!(registry.idle_at(deadline, IDLE_RELEASE).is_empty());
     registry.release_media("acme-recording");
-    assert_eq!(registry.idle(), ["android:Acme"]);
+    assert_eq!(registry.idle_at(deadline, IDLE_RELEASE), ["android:Acme"]);
+    let claimed = registry.claim_temporary("android:Acme").unwrap();
+    set_last_use(&mut registry, "android:Acme", start);
+    assert!(registry.idle_at(deadline, IDLE_RELEASE).is_empty());
+    registry.settle_temporary(&claimed);
+    assert_eq!(registry.idle_at(deadline, IDLE_RELEASE), ["android:Acme"]);
     // Use from any client renews it.
+    let before_use = Awake::now();
     registry.admit(Some("android:Acme")).unwrap();
     registry.finish();
-    assert!(registry.idle().is_empty());
+    assert!(registry.pool().unwrap().targets["android:Acme"].last_use >= before_use);
+    assert!(registry.idle_at(before_use, IDLE_RELEASE).is_empty());
 }
 
 #[test]
@@ -98,21 +107,19 @@ fn a_failed_release_keeps_only_its_target_and_backs_off_between_attempts() {
     let release = registry.pending_release("device:Acme-locked").unwrap();
     assert_eq!(release.attempts, 1);
     // Not due before its delay, and never idle-released meanwhile.
-    assert!(registry.due_releases().is_empty());
-    idle(&mut registry, "device:Acme-locked");
-    assert!(!registry.idle().contains(&"device:Acme-locked".to_owned()));
-    let held = registry
-        .pool_mut()
-        .unwrap()
-        .targets
-        .get_mut("device:Acme-locked")
-        .unwrap();
-    held.release.as_mut().unwrap().failed = Awake::now().earlier(Duration::from_secs(2));
-    assert_eq!(registry.due_releases(), ["device:Acme-locked"]);
+    assert!(registry.due_releases_at(release.failed).is_empty());
+    set_last_use(&mut registry, "device:Acme-locked", release.failed);
+    assert!(
+        !registry
+            .idle_at(release.failed.later(IDLE_RELEASE), IDLE_RELEASE)
+            .contains(&"device:Acme-locked".to_owned())
+    );
+    let retry = release.failed.later(Duration::from_secs(2));
+    assert_eq!(registry.due_releases_at(retry), ["device:Acme-locked"]);
     // One attempt at a time.
     assert!(registry.release_started("device:Acme-locked"));
     assert!(!registry.release_started("device:Acme-locked"));
-    assert!(registry.due_releases().is_empty());
+    assert!(registry.due_releases_at(retry).is_empty());
     registry.release_failed("device:Acme-locked", json!({"code":"CLEANUP_FAILED"}));
     assert_eq!(
         registry

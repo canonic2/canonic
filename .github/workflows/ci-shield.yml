@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/ci-shield.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-rust.yml'
       - 'LICENSE'
       - 'packages/shield/**'
@@ -17,6 +18,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/ci-shield.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-rust.yml'
       - 'LICENSE'
       - 'packages/shield/**'
@@ -39,3 +41,9 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: shield
+
+  windows:
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: shield
+      tests: test(execution::windows_process::tests::windows_owned_job_)

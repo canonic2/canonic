@@ -164,11 +164,9 @@ impl Store {
             )
             .details(json!({"cause":error.code}))
         })?;
-        let result = fs::rename(&temporary, &self.path).and_then(|()| {
-            #[cfg(unix)]
-            artifacts::sync(&File::open(parent)?)?;
-            Ok(())
-        });
+        let result = fs::rename(&temporary, &self.path);
+        #[cfg(unix)]
+        let result = result.and_then(|()| artifacts::sync(&File::open(parent)?));
         if let Err(error) = result {
             let cleanup = fs::remove_file(&temporary);
             return Err(Error::new("HOST_IO", "Cannot publish Testrun settings")

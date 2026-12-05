@@ -30,15 +30,13 @@ pub(crate) struct Pending {
 }
 impl Pending {
     pub(crate) fn commit(self) -> bool {
-        if crate::review::storage::replace(&self.staged, &self.path).is_err() {
-            return false;
-        }
+        let replaced = crate::review::storage::replace(&self.staged, &self.path).is_ok();
         #[cfg(unix)]
-        if let Some(parent) = self.path.parent() {
+        if replaced && let Some(parent) = self.path.parent() {
             let _ =
                 std::fs::File::open(parent).and_then(|file| crate::review::storage::sync(&file));
         }
-        true
+        replaced
     }
 }
 impl Drop for Pending {

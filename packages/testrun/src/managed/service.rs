@@ -154,7 +154,7 @@ impl Queue {
             _queue: self,
         })
     }
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
     }

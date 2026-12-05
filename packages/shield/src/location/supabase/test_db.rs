@@ -16,21 +16,17 @@ pub(in crate::location) struct Inspection {
 }
 
 impl Inspection {
-    pub(in crate::location) fn verified(
-        &self,
-        observer: &Observer,
-        container: &str,
-        path: &str,
-    ) -> bool {
+    pub(in crate::location) fn verified(observer: &Observer, container: &str, path: &str) -> bool {
         #[cfg(unix)]
         {
             let Some(scope) = &observer.working_files else {
                 return false;
             };
             let deadline = scope.docker_deadline();
-            self.observe(container, || {
+            let inspection = &observer.supabase_test_db;
+            inspection.observe(container, || {
                 std::time::Instant::now() < deadline
-                    && self
+                    && inspection
                         .target
                         .get_or_init(|| local::target(observer, path))
                         .as_ref()

@@ -407,6 +407,7 @@ pub(crate) struct Observer {
     #[cfg(any(unix, windows))]
     entries: RefCell<BTreeMap<PathBuf, EntryIdentity>>,
     targets: OnceCell<Targets>,
+    #[cfg(unix)]
     supabase_test_db: supabase::test_db::Inspection,
     observations: Cell<usize>,
     unverified: Cell<bool>,
@@ -460,6 +461,7 @@ impl Observer {
             #[cfg(any(unix, windows))]
             entries: RefCell::new(BTreeMap::new()),
             targets: OnceCell::new(),
+            #[cfg(unix)]
             supabase_test_db: supabase::test_db::Inspection::default(),
             observations: Cell::new(0),
             unverified: Cell::new(false),
@@ -1254,7 +1256,7 @@ impl crate::policy::rules::resources::Resources for Observer {
         Self::executable_location(self, predicate, patterns)
     }
     fn supabase_test_db(&self, container: &str, path: &str) -> bool {
-        self.supabase_test_db.verified(self, container, path)
+        supabase::test_db::Inspection::verified(self, container, path)
     }
     fn project_file(
         &self,

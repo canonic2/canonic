@@ -13,7 +13,10 @@ impl Stamp {
     pub(super) fn capture() -> Result<Self, Error> {
         Ok(Self {
             utc: super::super::clock::now_ms()?,
+            #[cfg(unix)]
             ticks: ticks()?,
+            #[cfg(windows)]
+            ticks: winsafe::GetTickCount64(),
         })
     }
     pub(super) fn valid(&self, lifetime: u64) -> Result<bool, Error> {
@@ -49,10 +52,6 @@ fn ticks() -> Result<u64, Error> {
         .ok_or(Error::Invalid(
             "authorization_unavailable: monotonic clock unavailable",
         ))
-}
-#[cfg(windows)]
-fn ticks() -> Result<u64, Error> {
-    Ok(winsafe::GetTickCount64())
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/ci-testrun.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-agent-kit-consumers.yml'
       - '.github/scripts/agent_kit_consumer_checks.py'
@@ -19,6 +20,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/ci-testrun.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-agent-kit-consumers.yml'
       - '.github/scripts/agent_kit_consumer_checks.py'
@@ -47,3 +49,11 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: testrun
+
+  windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: testrun
+      tests: test(browser::profiles::windows::tests::)

@@ -152,16 +152,7 @@ pub(in crate::review) fn prepare_with(
     if matches!(choice, IntegrationChoice::Keep) {
         return Ok(None);
     }
-    if choice.contains(host_definition::BOX.id)
-        && previous
-            .as_ref()
-            .and_then(|registration| registration.definition.as_ref())
-            .is_none_or(|definition| definition.host() != &host_definition::BOX)
-    {
-        return Err(Error::Invalid(
-            "no retired publisher definition is registered",
-        ));
-    }
+    check_retired_publisher(choice, previous.as_ref())?;
     let fresh = matches!(choice, IntegrationChoice::Agents(_))
         .then(|| desired(root))
         .transpose()?;
@@ -254,6 +245,22 @@ pub(in crate::review) fn prepare_with(
     };
     super::maintenance::validate(&plan)?;
     Ok(Some(plan))
+}
+
+fn check_retired_publisher(
+    choice: IntegrationChoice,
+    previous: Option<&Registration>,
+) -> Result<(), Error> {
+    if choice.contains(host_definition::BOX.id)
+        && previous
+            .and_then(|registration| registration.definition.as_ref())
+            .is_none_or(|definition| definition.host() != &host_definition::BOX)
+    {
+        return Err(Error::Invalid(
+            "no retired publisher definition is registered",
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse an installation whose result records Hub next to a direct

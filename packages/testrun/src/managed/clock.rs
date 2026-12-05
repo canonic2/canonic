@@ -52,11 +52,17 @@ impl Awake {
 
     /// Awake time elapsed since `self`; zero if the clock reads earlier.
     pub(crate) fn elapsed(self) -> Duration {
-        Self::now().0.saturating_sub(self.0)
+        self.elapsed_at(Self::now())
     }
+
+    /// Awake time elapsed at a captured clock reading.
+    pub(crate) fn elapsed_at(self, now: Self) -> Duration {
+        now.0.saturating_sub(self.0)
+    }
+
     #[cfg(test)]
-    pub(crate) fn earlier(self, by: Duration) -> Self {
-        Self(self.0.saturating_sub(by))
+    pub(crate) fn later(self, by: Duration) -> Self {
+        Self(self.0 + by)
     }
 }
 
@@ -75,6 +81,8 @@ mod tests {
         }
         assert!(later > start);
         assert!(start.elapsed() > Duration::ZERO);
-        assert!(later.earlier(Duration::from_secs(600)).elapsed() >= Duration::from_secs(600));
+        let window = Duration::from_secs(600);
+        assert_eq!(later.elapsed_at(later.later(window)), window);
+        assert_eq!(later.elapsed_at(start), Duration::ZERO);
     }
 }

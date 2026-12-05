@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/cd-hub.yml'
       - '.github/workflows/ci-hub.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-agent-kit-consumers.yml'
       - '.github/scripts/agent_kit_consumer_checks.py'
       - 'LICENSE'
@@ -19,6 +20,7 @@ on:
     paths:
       - '.github/workflows/cd-hub.yml'
       - '.github/workflows/ci-hub.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/ci-agent-kit-consumers.yml'
       - '.github/scripts/agent_kit_consumer_checks.py'
       - 'LICENSE'
@@ -49,13 +51,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Format
+          - name: Rustfmt
             command: cargo fmt --all --check
-          - name: Lint
+          - name: Clippy (Linux x64)
             command: cargo clippy --locked --workspace --all-targets
             cache: lint
-          - name: Tests
-            command: cargo nextest run --locked
+          - name: Tests (Linux x64)
+            command: cargo nextest run --locked --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
             nextest: true
             cache: test
           - name: Doctests
@@ -86,39 +88,31 @@ jobs:
         if: matrix.nextest
         with:
           tool: cargo-nextest
+      - name: Configure Nextest reporting
+        if: matrix.nextest
+        run: printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
       - name: Run ${{ matrix.name }}
+        env:
+          NEXTEST_STATUS_LEVEL: fail
         run: ${{ matrix.command }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.nextest }}
+        with:
+          name: hub-linux-x64-tests-${{ github.run_attempt }}
+          path: |
+            packages/hub/target/nextest/default/ci-*.xml
+            packages/hub/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
 
   windows:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Hub on ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
-    defaults:
-      run:
-        working-directory: packages/hub
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Only main saves; see the check job.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: packages/hub -> target
-          shared-key: hub-windows-${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
-      - name: Build the release binary
-        run: cargo build --release --locked --bin hub --target ${{ matrix.target }}
-      - name: Lint and type-check the library and binaries
-        run: cargo clippy --locked --lib --bins --target ${{ matrix.target }}
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: hub
+      test-target: integration
+      tests: test(/^cli::(windows_cli_|explicit_target_usage_and_legacy_launch_refusals_are_discoverable|help_lists_available_commands)/)
 
   recovery-macos:
     needs: changes
@@ -143,11 +137,27 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
+      - name: Configure retained-cleanup test reporting
+        run: printf '[profile.default.junit]\npath = "ci-retained-cleanup.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
       - name: Test retained cleanup and confirmed release
+        env:
+          NEXTEST_STATUS_LEVEL: fail
         run: >-
-          cargo nextest run --locked --lib --no-tests=fail
+          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" --lib --no-tests=fail
           -E 'test(/^execution::coordination::tests::(retained_compose_cleanup_|confirmed_forget_|corrupt_frozen_plan_recovery_)/)'
+      - name: Configure runtime test reporting
+        run: printf '[profile.default.junit]\npath = "ci-runtime.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
       - name: Test runtime and scaling integration
+        env:
+          NEXTEST_STATUS_LEVEL: fail
         run: >-
-          cargo nextest run --locked --test integration --no-tests=fail
+          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" --test integration --no-tests=fail
           -E 'test(workspaces::runtime::) | test(workspaces::scaling::)'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: hub-macos-runtime-tests-${{ github.run_attempt }}
+          path: |
+            packages/hub/target/nextest/default/ci-*.xml
+          if-no-files-found: ignore
+          retention-days: 7

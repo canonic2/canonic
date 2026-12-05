@@ -300,10 +300,12 @@ pub(in crate::review) fn read_file(root: &Path) -> Result<Option<String>, Error>
 /// so an unchanged file is hashed once. Any later write, replacement or rename
 /// changes the inode or the change time, so it is hashed again; a file that
 /// changed too recently for that to hold is not remembered (see [`settled`]).
+#[cfg(unix)]
 static DIGESTS: std::sync::Mutex<Vec<(FileIdentity, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Device, inode, size, and modification and change times in seconds and
 /// nanoseconds.
+#[cfg(unix)]
 type FileIdentity = (u64, u64, u64, i64, i64, i64, i64);
 
 /// The identity of the open file itself, so it names the bytes read from it;
@@ -323,16 +325,12 @@ fn file_identity(file: &fs::File) -> std::io::Result<Option<FileIdentity>> {
     )))
 }
 
-#[cfg(not(unix))]
-fn file_identity(_: &fs::File) -> std::io::Result<Option<FileIdentity>> {
-    Ok(None)
-}
-
 /// Whether the file last changed at least a second before hashing started.
 /// File systems with coarse timestamps, such as Linux before 6.13, give writes
 /// within one clock tick the same change time, so only a file that settled
 /// before the read is sure to get a new identity from any later write. This is
 /// Git's rule for "racily clean" index entries.
+#[cfg(unix)]
 fn settled(identity: &FileIdentity, started: std::time::SystemTime) -> bool {
     let changed = identity.5;
     started
@@ -349,18 +347,24 @@ pub(in crate::review) fn binary_digest(binary: &Path) -> Result<String, Error> {
 fn binary_digest_started(binary: &Path, started: std::time::SystemTime) -> Result<String, Error> {
     let _trace = crate::diagnostics::trace::span("integration.binary_digest");
     let file = fs::File::open(binary)?;
+    #[cfg(unix)]
     let identity = file_identity(&file)?;
+    #[cfg(not(unix))]
+    let _ = started;
+    #[cfg(unix)]
     let digests = || {
         DIGESTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
+    #[cfg(unix)]
     let known = identity.and_then(|identity| {
         digests()
             .iter()
             .find(|(key, _)| *key == identity)
             .map(|(_, digest)| digest.clone())
     });
+    #[cfg(unix)]
     if let Some(digest) = known {
         crate::diagnostics::trace::count("integration.binary_hash_reuses", 1);
         return Ok(digest);
@@ -375,9 +379,11 @@ fn binary_digest_started(binary: &Path, started: std::time::SystemTime) -> Resul
     }
     let digest = policy::fingerprint(&bytes);
     // Remember it only if nothing changed the file while it was read.
+    #[cfg(unix)]
     let unchanged = identity.filter(|identity| {
         settled(identity, started) && file_identity(&file).ok().flatten() == Some(*identity)
     });
+    #[cfg(unix)]
     if let Some(identity) = unchanged {
         let mut known = digests();
         // A process compares a handful of executables; keep the newest few.
