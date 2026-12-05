@@ -1,0 +1,61 @@
+name: CLI release preflight
+
+on:
+  workflow_call:
+    inputs:
+      product:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRODUCT: ${{ inputs.product }}
+      RELEASE_COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: Require successful product CI on the release commit
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != canonic2/canonic ||
+                "$GITHUB_REF" != refs/heads/main || "$RELEASE_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "::error::Dispatch the release from public main with its full current commit SHA."
+            exit 1
+          fi
+
+          workflow="ci-$PRODUCT.yml"
+          run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+            -f branch=main -f head_sha="$RELEASE_COMMIT" --paginate \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | .id' |
+            jq -s 'first // empty')
+          if [[ -z "$run_id" ]]; then
+            echo "::error::Run $workflow on main for $RELEASE_COMMIT before dispatching this release."
+            exit 1
+          fi
+
+          gh run view "$run_id" -R "$GITHUB_REPOSITORY" --json url,status,conclusion,jobs |
+            jq -e --arg product "$PRODUCT" '
+              . as $run |
+              ((if $product == "shield" then
+                ["check / shield • Rustfmt", "check / shield • Clippy (Linux x64)",
+                 "check / shield • Tests (Linux x64)", "check / shield • Doctests",
+                 "check / shield • Packaging"]
+              else
+                ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
+                 "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"]
+              end) + ["windows / \($product) on x86_64-pc-windows-msvc",
+                      "windows / \($product) on aarch64-pc-windows-msvc"]) as $required |
+              if $run.status == "completed" and $run.conclusion == "success" and
+                 all($required[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success"))
+              then $run.url
+              else error("Required jobs must pass in \($run.url). Check CI and rerun the release.")
+              end'

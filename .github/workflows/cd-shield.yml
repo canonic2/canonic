@@ -24,7 +24,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    uses: ./.github/workflows/cd-cli-preflight.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      product: shield
+      commit: ${{ inputs.commit }}
+
   build:
+    needs: preflight
     if: github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -48,9 +58,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check release packaging
-        working-directory: packages/shield
-        run: cargo test --locked --package xtask
       - name: Build and verify Unix archive
         if: runner.os != 'Windows'
         working-directory: packages/shield
@@ -74,6 +81,13 @@ jobs:
           Set-Location packages/shield
           cargo xtask release-build $env:RELEASE_VERSION $env:RELEASE_TARGET --output ..\..\release-output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Linux Cargo timings
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-timings-shield-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ~/.cache/shield-release/*/target/cargo-timings/cargo-timing.html
+          if-no-files-found: error
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

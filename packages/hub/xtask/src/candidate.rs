@@ -172,7 +172,7 @@ fn native(version: &str, target: &str, commit: &str, out: &Path) -> Result<()> {
             "Expected the Hub version from Cargo.toml ({declared})"
         ));
     }
-    run_within(&mut build(), Duration::from_mins(70))?;
+    build_binary(build(), target, &target_directory)?;
     let binary = target_directory
         .join(target)
         .join("release")
@@ -220,6 +220,26 @@ fn native(version: &str, target: &str, commit: &str, out: &Path) -> Result<()> {
         return Err("The extracted Hub executable has an unexpected version".into());
     }
     fs::rename(&pending, out).map_err(|error| format!("cannot publish {}: {error}", out.display()))
+}
+
+/// Keep the Linux report in the mounted cache after the work directory is removed.
+fn build_binary(mut command: Command, target: &str, target_directory: &Path) -> Result<()> {
+    let linux = target.ends_with("-linux-gnu");
+    command.args(linux.then_some("--timings"));
+    run_within(&mut command, Duration::from_mins(70))?;
+    if linux {
+        let cache = std::env::var_os("CARGO_TARGET_DIR")
+            .ok_or("The Linux builder must set CARGO_TARGET_DIR")?;
+        let timings = PathBuf::from(cache).join("cargo-timings");
+        fs::create_dir_all(&timings)
+            .map_err(|error| format!("cannot create {}: {error}", timings.display()))?;
+        fs::copy(
+            target_directory.join("cargo-timings/cargo-timing.html"),
+            timings.join("cargo-timing.html"),
+        )
+        .map_err(|error| format!("cannot keep the Linux Cargo timing report: {error}"))?;
+    }
+    Ok(())
 }
 
 /// The Hub executable's file name on `target`.

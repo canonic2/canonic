@@ -755,6 +755,7 @@ fn build_candidate(target: Target) -> Result<()> {
         .collect::<Vec<_>>();
     run(Command::new("cargo")
         .arg(format!("build-linux-{}", target.name))
+        .arg("--timings")
         .current_dir(&package)
         .env("LC_ALL", "C")
         .env("CARGO_ENCODED_RUSTFLAGS", remap_flags(&mappings))

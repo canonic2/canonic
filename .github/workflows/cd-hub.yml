@@ -24,7 +24,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    uses: ./.github/workflows/cd-cli-preflight.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      product: hub
+      commit: ${{ inputs.commit }}
+
   build:
+    needs: preflight
     if: github.ref == 'refs/heads/main' && github.sha == inputs.commit
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -55,8 +65,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check release packaging
-        run: cargo test --locked --package xtask
       - name: Build and verify archive
         if: runner.os != 'Windows'
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
@@ -73,6 +81,13 @@ jobs:
           & $devShell -Arch $env:RELEASE_ARCH -HostArch $env:RELEASE_ARCH -SkipAutomaticLocation
           cargo xtask release-build $env:RELEASE_VERSION $env:RELEASE_TARGET --output ..\..\release-output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Linux Cargo timings
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-timings-hub-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ~/.cache/hub-release/*/target/cargo-timings/cargo-timing.html
+          if-no-files-found: error
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
