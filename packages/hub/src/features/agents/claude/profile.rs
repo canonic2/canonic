@@ -6,7 +6,8 @@ use crate::{
     features::configuration::model::{Recipe, Sandbox},
     integrations::{
         agent_config::publication::checkout::{
-            ClaudeUserConfigDir, claude_launch_configuration, claude_user_config_dir, setup_action,
+            ClaudeServers, ClaudeUserConfigDir, claude_reviewed_servers, claude_user_config_dir,
+            setup_action,
         },
         mcp_project,
     },
@@ -17,14 +18,19 @@ use crate::{
         project,
     },
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 
 const CONFIG: &str = ".claude.json";
 /// Claude Code keeps per-project history in `.claude.json`, so a long-used
 /// profile outgrows the project-file bound.
 const CONFIG_LIMIT: u64 = 32 * 1024 * 1024;
-const REVIEW_REQUIRED: &str = "agent_claude_profile_review_required";
+/// The profile or a Claude settings file stops a managed launch; an attended
+/// session in the checkout is the way on.
+const PROFILE_UNAVAILABLE: &str = "agent_claude_profile_unavailable";
+/// The checkout no longer matches what the user reviewed, so Hub can vouch
+/// for none of its servers until the project's setup is reviewed again.
+const SETUP_REVIEW_REQUIRED: &str = "agent_claude_setup_review_required";
 
 /// The launch with reviewed settings for a managed checkout,
 /// or `None` to launch Claude Code as usual.
@@ -33,7 +39,6 @@ pub(crate) fn prepare(
     state: &Registry,
     workspace: &Workspace,
     executable: &str,
-    print: bool,
 ) -> Result<Option<TerminalSetup>> {
     let operation = state
         .operations
@@ -58,33 +63,26 @@ pub(crate) fn prepare(
     crate::execution::coordination::verify_checkout(workspace, operation)?;
     // The terminal runs with the project's environment and write guard.
     let recipe = crate::execution::coordination::command_recipe(workspace, None)?;
-    prepare_reviewed(
-        &project,
-        &checkout,
-        workspace.git_receipt.is_some(),
-        executable,
-        &recipe,
-        print,
-    )
-    .map(Some)
-    .map_err(|mut error| {
-        if error.code == REVIEW_REQUIRED {
-            let command = attended_command(root, &workspace.id, executable);
+    prepare_reviewed(&project, &checkout, executable, &recipe)
+        .map(Some)
+        .map_err(|mut error| {
+            let next = match error.code.as_str() {
+                PROFILE_UNAVAILABLE => {
+                    json!({"command": attended_command(root, &workspace.id, executable)})
+                }
+                SETUP_REVIEW_REQUIRED => setup_action(&project),
+                _ => return error,
+            };
+            error.context.insert("next".into(), next);
             error
-                .context
-                .insert("next".into(), json!({"command": command}));
-        }
-        error
-    })
+        })
 }
 
 fn prepare_reviewed(
     project: &Path,
     checkout: &Path,
-    git: bool,
     executable: &str,
     recipe: &Recipe,
-    print: bool,
 ) -> Result<TerminalSetup> {
     // Hub reads rejections in the MCP host's profile. A
     // project environment that sets HOME or CLAUDE_CONFIG_DIR would start
@@ -93,77 +91,57 @@ fn prepare_reviewed(
         .into_iter()
         .find(|key| recipe.env.contains_key(*key))
     {
-        return Err(review(format!(
+        return Err(unavailable(format!(
             "The project environment sets {key}, which selects a Claude Code profile other than yours. Use an attended session"
         )));
     }
-    let profile = claude_user_config_dir().map_err(|error| review(error.to_string()))?;
-    if !print {
-        let (program, arguments) = launch(executable, &profile, Vec::new())?;
-        return Ok(TerminalSetup {
-            program,
-            arguments,
-            one_turn: false,
-            structured: false,
-            codex_hook_review: false,
-            launch_files: None,
-        });
-    }
-    let mut reviewed = claude_launch_configuration(project, checkout).map_err(|error| {
-        let mut error = review(error.to_string());
-        error
-            .context
-            .insert("project_setup".into(), setup_action(project));
-        error
-    })?;
+    let profile = claude_user_config_dir().map_err(|error| unavailable(error.to_string()))?;
+    // Problems with the profile come first: reviewing setup again fixes none.
     if let Some(sandbox) = &recipe.sandbox {
         check_writable(sandbox, &profile)?;
     }
     let mut rejected = profile_rejections(&profile, project, checkout)?;
-    carry_workspace_restrictions(
-        git.then_some(project),
-        checkout,
-        &mut rejected,
-        &mut reviewed.settings,
-    )?;
-    reviewed
-        .servers
-        .retain(|alias, _| !rejected.contains(alias));
+    workspace_rejections(checkout, &mut rejected)?;
+    // Without a current review Hub refuses rather than launching without its
+    // approvals: the checkout still holds the approvals Hub copied at
+    // creation, which Claude would count even after the user withdrew them
+    // at the project root.
+    let ClaudeServers {
+        approved,
+        mut withheld,
+    } = claude_reviewed_servers(project, checkout)
+        .map_err(|error| Error::new(SETUP_REVIEW_REQUIRED, error.to_string()))?;
+    let (refused, approved): (BTreeSet<_>, BTreeSet<_>) = approved
+        .into_iter()
+        .partition(|alias| rejected.contains(alias));
+    withheld.extend(refused);
+    // Claude Code loads the checkout's own configuration and decides folder
+    // trust itself. Its session settings carry the servers the user still
+    // approves, since Claude may not count the checkout's own approvals.
+    // They also disable every server Hub withholds: Claude does count the
+    // approval Hub copied into the checkout at creation, and a disabled entry
+    // outranks it. Without that, a server the user rejected at the project
+    // root would still connect in an existing checkout.
     let files = tempfile::Builder::new()
         .prefix("hub-claude-config-")
         .tempdir()?;
-    let mcp = files.path().join("mcp.json");
     let settings = files.path().join("settings.json");
-    for (path, value) in [
-        (&mcp, json!({"mcpServers": reviewed.servers})),
-        (&settings, Value::Object(reviewed.settings)),
-    ] {
-        crate::workspaces::storage::atomic(
-            path,
-            &serde_json::to_vec(&value).map_err(std::io::Error::other)?,
-        )?;
-    }
-    // Structured events give the turn's milestones; the terminal owner
-    // renders the final text that plain `--print` would show.
-    let session = vec![
-        "--print".into(),
-        "--output-format".into(),
-        "stream-json".into(),
-        "--verbose".into(),
-        "--setting-sources".into(),
-        "user".into(),
-        "--strict-mcp-config".into(),
-        "--mcp-config".into(),
-        utf8(&mcp)?.to_owned(),
-        "--settings".into(),
-        utf8(&settings)?.to_owned(),
-    ];
-    let (program, arguments) = launch(executable, &profile, session)?;
+    crate::workspaces::storage::atomic(
+        &settings,
+        &serde_json::to_vec(&json!({
+            "enabledMcpjsonServers": approved,
+            "disabledMcpjsonServers": withheld,
+        }))
+        .map_err(std::io::Error::other)?,
+    )?;
+    let (program, arguments) = launch(
+        executable,
+        &profile,
+        vec!["--settings".into(), utf8(&settings)?.to_owned()],
+    )?;
     Ok(TerminalSetup {
         program,
         arguments,
-        one_turn: true,
-        structured: true,
         codex_hook_review: false,
         launch_files: Some(files),
     })
@@ -192,7 +170,7 @@ fn check_writable(sandbox: &Sandbox, profile: &ClaudeUserConfigDir) -> Result<()
     let home = std::env::var("HOME").unwrap_or_default();
     for path in &paths {
         if !sandbox::declares_writable(sandbox, &home, path)? {
-            let mut error = review(format!(
+            let mut error = unavailable(format!(
                 "The project's write guard keeps Claude Code from saving your profile at {}. Add {entry} to sandbox.writable, or use an attended session",
                 path.display(),
             ));
@@ -229,12 +207,8 @@ fn launch(
 /// The MCP rejections the profile records for the project root and the
 /// checkout.
 ///
-/// The launch's authority is Hub's own reviewed record, verified by the
-/// caller: the user set up Claude for `project` with Hub, and Hub created
-/// `checkout` from it. The prompted launch loads only the user's settings and
-/// Hub's reviewed servers, never the checkout's Claude settings or
-/// `.mcp.json`, so no Claude trust entry is read for any folder. The user's
-/// explicit MCP rejections still apply.
+/// Hub approves only servers the user reviewed with `hub setup` for
+/// `project`, never one the user rejected in either folder.
 fn profile_rejections(
     profile: &ClaudeUserConfigDir,
     project: &Path,
@@ -248,14 +222,14 @@ fn profile_rejections(
         .map(|value| {
             value
                 .as_object()
-                .ok_or_else(|| review("Malformed Claude project decisions"))
+                .ok_or_else(|| unavailable("Malformed Claude project decisions"))
         })
         .transpose()?;
     let decision = |folder: &Path| -> Result<Option<&Value>> {
         let key = utf8(folder)?;
         let settings = projects.and_then(|projects| projects.get(key));
         if settings.is_some_and(|settings| !settings.is_object()) {
-            return Err(review("Malformed Claude project decision"));
+            return Err(unavailable("Malformed Claude project decision"));
         }
         Ok(settings)
     };
@@ -274,76 +248,12 @@ fn profile_rejections(
     Ok(denied)
 }
 
-fn carry_workspace_restrictions(
-    git_main: Option<&Path>,
-    checkout: &Path,
-    denied: &mut BTreeSet<String>,
-    reviewed: &mut Map<String, Value>,
-) -> Result<()> {
-    let local_settings = ".claude/settings.local.json";
-    for (dir, name) in [
-        (checkout, ".claude/settings.json"),
-        (checkout, local_settings),
-    ]
-    .into_iter()
-    .chain(
-        git_main
-            .into_iter()
-            .flat_map(|main| [(main, ".claude/settings.json"), (main, local_settings)]),
-    ) {
-        if let Some(settings) = read_document(mcp_project::read(dir, Path::new(name)))? {
+/// The MCP rejections in the checkout's Claude settings files. The project
+/// root's apply through `claude_reviewed_servers`.
+fn workspace_rejections(checkout: &Path, denied: &mut BTreeSet<String>) -> Result<()> {
+    for name in [".claude/settings.json", ".claude/settings.local.json"] {
+        if let Some(settings) = read_document(mcp_project::read(checkout, Path::new(name)))? {
             collect_rejections(&settings, denied)?;
-            carry_restrictive_permissions(&settings, reviewed)?;
-        }
-    }
-    Ok(())
-}
-
-fn carry_restrictive_permissions(
-    settings: &Value,
-    reviewed: &mut Map<String, Value>,
-) -> Result<()> {
-    if [
-        "sandbox",
-        "disableAllHooks",
-        "allowedMcpServers",
-        "deniedMcpServers",
-    ]
-    .iter()
-    .any(|key| settings.get(*key).is_some())
-    {
-        return Err(review(
-            "Native workspace sandbox, hook, or MCP policy needs an attended Claude session",
-        ));
-    }
-    let Some(permissions) = settings.get("permissions") else {
-        return Ok(());
-    };
-    let malformed = || review("Malformed Claude workspace permissions");
-    let permissions = permissions.as_object().ok_or_else(malformed)?;
-    if permissions.contains_key("defaultMode") {
-        return Err(review(
-            "Native workspace permission mode needs an attended Claude session",
-        ));
-    }
-    for decision in ["deny", "ask"] {
-        if let Some(rules) = permissions.get(decision) {
-            let rules = rules.as_array().ok_or_else(malformed)?;
-            let decisions = reviewed.entry("permissions").or_insert_with(|| json!({}));
-            let selected = decisions
-                .as_object_mut()
-                .ok_or_else(malformed)?
-                .entry(decision)
-                .or_insert_with(|| json!([]));
-            let selected = selected.as_array_mut().ok_or_else(malformed)?;
-            for rule in rules {
-                if !rule.is_string() {
-                    return Err(malformed());
-                }
-                if !selected.contains(rule) {
-                    selected.push(rule.clone());
-                }
-            }
         }
     }
     Ok(())
@@ -358,17 +268,15 @@ fn config_document(state: &Path) -> Result<Value> {
         CONFIG_LIMIT,
     ))?
     .ok_or_else(|| {
-        review(format!(
+        unavailable(format!(
             "Your Claude Code profile has no {CONFIG} in {}. Sign in to Claude Code once, then retry",
             state.display()
         ))
     })
 }
 
-const UNREADABLE: &str = "Could not read Claude trust or MCP decisions";
-
 fn read_document(read: anyhow::Result<Option<Vec<u8>>>) -> Result<Option<Value>> {
-    read.map_err(|_| review(UNREADABLE))?
+    read.map_err(|_| unavailable("Could not read your Claude MCP decisions"))?
         .as_deref()
         .map(parse)
         .transpose()
@@ -378,7 +286,7 @@ fn parse(bytes: &[u8]) -> Result<Value> {
     serde_json::from_slice::<Value>(bytes)
         .ok()
         .filter(Value::is_object)
-        .ok_or_else(|| review("Malformed Claude trust or MCP decisions"))
+        .ok_or_else(|| unavailable("Malformed Claude MCP decisions"))
 }
 
 fn collect_rejections(value: &Value, denied: &mut BTreeSet<String>) -> Result<()> {
@@ -386,7 +294,7 @@ fn collect_rejections(value: &Value, denied: &mut BTreeSet<String>) -> Result<()
         let Some(aliases) = value.get(key) else {
             continue;
         };
-        let malformed = || review("Malformed Claude MCP rejection list");
+        let malformed = || unavailable("Malformed Claude MCP rejection list");
         for alias in aliases.as_array().ok_or_else(malformed)? {
             denied.insert(alias.as_str().ok_or_else(malformed)?.into());
         }
@@ -396,11 +304,11 @@ fn collect_rejections(value: &Value, denied: &mut BTreeSet<String>) -> Result<()
 
 fn utf8(path: &Path) -> Result<&str> {
     path.to_str()
-        .ok_or_else(|| review("Claude workspace and profile paths must be UTF-8"))
+        .ok_or_else(|| unavailable("Claude workspace and profile paths must be UTF-8"))
 }
 
-fn review(message: impl Into<String>) -> Error {
-    Error::new(REVIEW_REQUIRED, message)
+fn unavailable(message: impl Into<String>) -> Error {
+    Error::new(PROFILE_UNAVAILABLE, message)
 }
 
 #[cfg(test)]
@@ -410,7 +318,7 @@ mod tests {
 
     #[test]
     fn claude_launch_uses_the_users_own_profile() {
-        let session = ["--mcp-config", "/acme/mcp.json", "--settings", "{}"]
+        let session = ["--settings", "/acme/settings.json"]
             .map(String::from)
             .to_vec();
         // The default profile keeps `.claude.json` in the home folder, and the
@@ -439,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_checkout_launches_without_any_claude_trust_entry() {
+    fn rejections_apply_whatever_either_folders_trust() {
         let profile = tempfile::tempdir().unwrap();
         let selected = ClaudeUserConfigDir::Override(profile.path().into());
         let (project, checkout) = (Path::new("/srv/acme"), Path::new("/srv/acme-feature"));
@@ -452,7 +360,7 @@ mod tests {
         };
         // Claude records the new checkout as untrusted before any dialog, and
         // the project may be trusted only through a parent folder, or not at
-        // all: Hub's record is the authority. Rejections still apply.
+        // all. Claude Code decides trust; the rejections apply either way.
         for root in [
             json!({"hasTrustDialogAccepted": true, "disabledMcpServers": ["acme-db"]}),
             json!({"hasTrustDialogAccepted": false, "disabledMcpServers": ["acme-db"]}),
