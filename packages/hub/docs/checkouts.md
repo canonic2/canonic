@@ -495,12 +495,15 @@ workspace's worktree. Otherwise runtime checks and cleanup refuse with
 `gate_changed`; the checkout is preserved, so inspect it with Gate. A missing
 source refuses cleanup.
 
-Gate creation and confirmed checkout deletion have a five-minute deadline;
-inspection and deletion previews have a 30-second deadline. If deletion times
-out, inspect the saved operation with `hub operation show ID`, then repeat the
-removal and confirm it with the same digest to continue the same confirmed
-removal. Gate may have renamed the checkout before deleting its
-copied dependencies, so an absent checkout path alone does not prove completion.
+Gate creation and confirmed checkout deletion have a five-minute deadline.
+Inspection and deletion previews have a 30-second deadline. A `gate_timeout`
+error names the Gate CLI operation and reports the elapsed time. If the removal
+preview times out before Hub records an operation, retry the preview. If
+confirmed deletion times out, inspect the saved operation with
+`hub operation show ID`, then repeat the removal and confirm it with the same
+digest to continue the same confirmed removal. Gate may have renamed the checkout
+before deleting its copied dependencies, so an absent checkout path alone does
+not prove completion.
 
 In the main worktree's `hub.yml`, select the checkout provider:
 

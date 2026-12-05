@@ -1671,6 +1671,103 @@ fn confirmed_cleanup(engine: &Arc<Engine>, workspace: &str, selection: CleanupSe
 }
 
 #[test]
+fn checkout_gate_removal_after_squash_merge_and_upstream_prune() {
+    for has_unmerged_work in [false, true] {
+        let f = Fixture::new();
+        let engine = Arc::new(Engine::open(&f.profile).unwrap());
+        let (operation, _) = engine
+            .reserve_gate(
+                "review".into(),
+                &f.source,
+                &f.target,
+                "review",
+                &id().unwrap(),
+            )
+            .unwrap();
+        engine
+            .work(&operation.id, &operation.generation_id, true)
+            .unwrap();
+        let entry = f.executable.parent().unwrap().join("entries/review");
+        fs::write(entry.join("feature"), "squashed work").unwrap();
+        git(&entry, &["add", "feature"]);
+        git(&entry, &["commit", "-m", "feature"]);
+        let source = &f.git.source;
+        git(source, &["remote", "add", "origin", "."]);
+        git(
+            source,
+            &["update-ref", "refs/remotes/origin/review", "review"],
+        );
+        git(
+            source,
+            &["branch", "--set-upstream-to=origin/review", "review"],
+        );
+        git(source, &["merge", "--squash", "review"]);
+        git(source, &["commit", "-m", "squash"]);
+        let tip = git(source, &["rev-parse", "review"]);
+        assert!(
+            !git(source, &["rev-list", "HEAD"])
+                .lines()
+                .any(|commit| commit == tip),
+            "the target history must exclude the original feature commit"
+        );
+        git(source, &["update-ref", "-d", "refs/remotes/origin/review"]);
+        if has_unmerged_work {
+            fs::write(entry.join("extra"), "unmerged work").unwrap();
+            git(&entry, &["add", "extra"]);
+            git(&entry, &["commit", "-m", "extra work"]);
+        }
+
+        let result = confirmed_cleanup(
+            &engine,
+            &operation.workspace_id,
+            CleanupSelection {
+                worktree: true,
+                branches: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(result["operation"]["phase"], "succeeded", "{result}");
+        assert!(!f.target.exists());
+        let removal_timeouts: Vec<_> = f
+            .calls()
+            .iter()
+            .filter_map(|call| {
+                let args: Vec<_> = call["args"]
+                    .as_array()?
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap())
+                    .collect();
+                args.starts_with(&["--json", "worktree", "remove"])
+                    .then(|| super::super::process::timeout_error(&args, Duration::ZERO, 0).message)
+            })
+            .collect();
+        assert!(removal_timeouts.iter().any(|message| {
+            message.starts_with("Gate worktree remove preview timed out")
+                && !message.contains("saved Hub operation")
+        }));
+        assert!(removal_timeouts.iter().any(|message| {
+            message.starts_with("Gate worktree remove confirmation timed out")
+                && message.contains("Inspect the saved Hub operation")
+        }));
+        let branch = &result["operation"]["cleanup"]["results"]["branch/0"];
+        assert_eq!(
+            !git(source, &["for-each-ref", "refs/heads/review"]).is_empty(),
+            has_unmerged_work,
+        );
+        if has_unmerged_work {
+            assert!(
+                branch["kept"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("branch_unmerged")
+            );
+        } else {
+            assert_eq!(branch["deleted"], 1, "{result}");
+        }
+    }
+}
+
+#[test]
 fn checkout_gate_already_removed_finishes_as_absent_only_when_gate_lists_nothing() {
     let f = Fixture::new();
     let (engine, workspace) = removed_by_gate_under_an_older_path(&f, false);
