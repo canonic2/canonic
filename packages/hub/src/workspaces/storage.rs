@@ -1,9 +1,8 @@
 //! Private filesystem boundaries, a single-writer lease and checksummed durable state.
 
+use self::STATE_VERSION as VERSION;
 use super::manager::admission::{Pin, Pins};
-use super::model::{
-    Binding, Error, Identity, MAX_STATE, Registry, Result, STATE_VERSION as VERSION, id,
-};
+use super::model::{Binding, Error, Identity, MAX_STATE, Registry, Result, id};
 use canonic_process_kit::endpoint::Lease;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -23,6 +22,7 @@ mod writer;
 pub(crate) use writer::Pending;
 pub(crate) mod history;
 mod upgrades;
+pub(crate) const STATE_VERSION: u32 = 20;
 #[cfg(target_os = "macos")]
 mod volume;
 #[cfg(unix)]

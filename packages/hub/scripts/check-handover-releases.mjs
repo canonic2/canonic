@@ -67,9 +67,9 @@ const match = manifest.match(/^version = "(\d+)\.(\d+)\.(\d+)"$/m);
 if (!match) throw new Error('acceptance builder needs a stable semantic Hub package version');
 const versions = (stateUpgrade ? [0, 1] : [0, 1, 2])
   .map((step) => `${match[1]}.${match[2]}.${Number(match[3]) + step}`);
-const stateModel = path.join(source, 'packages/hub/src/workspaces/model.rs');
-const model = stateUpgrade ? await readFile(stateModel, 'utf8') : null;
-const stateVersion = model?.match(/const STATE_VERSION: u32 = (\d+);/);
+const stateStorage = path.join(source, 'packages/hub/src/workspaces/storage.rs');
+const storage = stateUpgrade ? await readFile(stateStorage, 'utf8') : null;
+const stateVersion = storage?.match(/const STATE_VERSION: u32 = (\d+);/);
 if (stateUpgrade && (!stateVersion || Number(stateVersion[1]) <= sourceState)) {
   throw new Error('State handover fixture requires a successor with a newer format');
 }
@@ -81,7 +81,7 @@ for (const [index, version] of versions.entries()) {
   if (!lock.includes(packageEntry)) throw new Error('Hub lock entry does not match the package version');
   await writeFile(path.join(packageRoot, 'Cargo.lock'), lock.replace(packageEntry, `name = "canonic-hub"\nversion = "${version}"`));
   if (stateUpgrade) {
-    await writeFile(stateModel, index === 0 ? model.replace(stateVersion[0], `const STATE_VERSION: u32 = ${sourceState};`) : model);
+    await writeFile(stateStorage, index === 0 ? storage.replace(stateVersion[0], `const STATE_VERSION: u32 = ${sourceState};`) : storage);
   }
   await cargo(packageRoot, ['build', '--locked']);
   const target=process.env.CARGO_TARGET_DIR || path.join(packageRoot,'target');

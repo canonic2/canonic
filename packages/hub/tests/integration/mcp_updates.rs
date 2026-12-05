@@ -1041,6 +1041,7 @@ fn assert_state_upgrade_defers(detach: bool, reason: &str) {
     let births = directory.join("births");
     let original_birth = fs::read(&births).unwrap();
     install(&successor, &anchor);
+    wait_fault(directory, "phase", "Replaced");
     let mutation = trigger_state_upgrade(directory, &anchor);
     assert!(
         !mutation.status.success(),
@@ -1126,8 +1127,13 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
     assert_eq!(saved["ok"], true, "{saved}");
 
     install(&successor, &anchor);
-    wait_fault(directory, "phase", "Deferred");
-    assert_eq!(events(directory, "serving"), vec![original_worker]);
+    wait_fault(directory, "phase", "Replaced");
+    let workers = wait_for(directory, "serving", 2);
+    let replacement = workers
+        .iter()
+        .find(|worker| worker["worker"] != original_worker["worker"])
+        .unwrap();
+    assert_eq!(replacement["frontend"], original_worker["frontend"]);
     assert_eq!(
         state_format(directory),
         source,
@@ -1146,39 +1152,27 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
         "state format stayed at {target}"
     );
 
-    let stale = old.envelope("task_show", summary.clone());
-    let error = &stale["error"];
-    assert_eq!(error["code"], "state_version", "{stale}");
-    assert_eq!(error["context"]["supported_version"], source);
-    assert_eq!(error["context"]["observed_version"], target);
-    assert_eq!(error["context"]["recovery_action"], "reconnect_mcp");
+    let listed = old.envelope("workspace_list", json!({}));
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert!(
+        listed["data"]["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|workspace| { workspace["name"] == "follow-up" }),
+        "{listed}"
+    );
     let receipt: Value =
         serde_json::from_slice(&fs::read(directory.join("hub.mcp-update.json")).unwrap()).unwrap();
-    assert_eq!(
-        error["context"]["installed_version"], receipt["build"],
-        "{stale}"
-    );
-    assert!(
-        error["context"]["recovery"]
-            .as_str()
-            .unwrap()
-            .contains("Reconnect")
-    );
-    old.send(&json!({"jsonrpc":"2.0","id":"ping","method":"ping"}));
-    assert_eq!(old.receive()["id"], "ping");
-
-    let mut fresh = Host::start(&anchor, directory);
-    fresh.initialize();
-    wait_for(directory, "serving", 2);
-    let task = fresh.envelope("task_show", summary);
+    let task = old.envelope("task_show", summary);
     assert_eq!(task["ok"], true, "{task}");
     assert_eq!(task["data"]["goal"], goal);
-    let status = fresh.envelope("manager_status", json!({}));
+    let status = old.envelope("manager_status", json!({}));
     let manager = &status["data"];
     assert_ne!(manager["manager_id"], predecessor, "{status}");
     assert_eq!(manager["binary_version"], receipt["build"], "{status}");
     assert_eq!(manager["handover"]["phase"], "active", "{status}");
-    let shown = fresh.envelope("workspace_show", json!({"workspace":"review"}));
+    let shown = old.envelope("workspace_show", json!({"workspace":"review"}));
     assert_eq!(shown["ok"], true, "{shown}");
     assert_eq!(shown["data"]["state"], "stopped", "{shown}");
     assert!(
@@ -1189,9 +1183,6 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
             .any(|item| item["id"] == execution),
         "{shown}"
     );
-    let attached = fresh.envelope("workspace_show", json!({"workspace":"follow-up"}));
-    assert_eq!(attached["ok"], true, "{attached}");
-    fresh.close();
     old.close();
     wait_for(directory, "stopped", 2);
 }

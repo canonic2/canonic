@@ -16,8 +16,8 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         "src/workspaces/client.rs",
         "src/workspaces/client/agent_terminal.rs",
         "src/workspaces/client/relay.rs",
-        "src/workspaces/storage.rs",
-        "src/workspaces/storage",
+        // State codecs run in the replaceable command implementation and
+        // manager. Their on-disk version is independent of the MCP wire.
         "src/workspaces/manager/transport/upgrade.rs",
         "src/workspaces/manager/transport.rs",
         "build_mcp.rs",

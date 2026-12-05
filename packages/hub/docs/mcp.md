@@ -132,8 +132,10 @@ selections and confirmations stay answerable across a compatible switch.
 During cutover a new call can receive a busy refusal. Retry
 that refused call after active work settles.
 
-Changed tool schemas, resident policy, bundled guides or skills require a host
-reconnect. If an open connection cannot read the project's newer state format,
+For a storage-only update, the replacement worker can read the migrated project
+on the existing connection. Changes to tool schemas, resident policy, bundled
+guides or skills require a host reconnect. If an open connection cannot read
+the project's newer state format,
 the tool result includes `recovery_action: reconnect_mcp`. It also names the
 installed build when the connection has verified its update receipt. Reconnect
 Hub in the MCP host to load that build. A development binary or installation
