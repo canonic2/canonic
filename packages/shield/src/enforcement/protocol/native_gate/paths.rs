@@ -52,6 +52,7 @@ impl Guard<'_> {
 pub(super) struct ProjectReads<'a> {
     root: &'a Path,
     denied: Vec<(&'a str, PathBuf, PathBuf)>,
+    managed: std::cell::OnceCell<crate::agents::hub_workspace::ManagedRoots>,
 }
 
 impl<'a> ProjectReads<'a> {
@@ -64,7 +65,11 @@ impl<'a> ProjectReads<'a> {
                 (entry.as_str(), declared, resolved)
             })
             .collect();
-        Self { root, denied }
+        Self {
+            root,
+            denied,
+            managed: std::cell::OnceCell::new(),
+        }
     }
 
     fn denies(&self, path: &Path, descendants: bool) -> Option<&'a str> {
@@ -1654,6 +1659,14 @@ mod portable_policy_guards {
 pub(super) fn removal(path: &Path, root: &Path, guard: Guard<'_>) -> bool {
     let path = resolve_existing(path);
     let locked = |path: &Path| classify(path, guard, Access::Write) == Protection::Blocked;
+    // A project or managed checkout, or one of its protected files, lies below `path`.
+    let holds = |base: &Path| {
+        base.starts_with(&path)
+            || protected_files().iter().any(|owned| {
+                let owned = base.join(owned);
+                owned.starts_with(&path) && locked(&owned)
+            })
+    };
     locked(&path)
         || user_state_root().is_some_and(|private| private.starts_with(&path))
         || guard.working_files.is_some_and(|scope| {
@@ -1670,10 +1683,13 @@ pub(super) fn removal(path: &Path, root: &Path, guard: Guard<'_>) -> bool {
             })
         })
         || guard.cache.is_some_and(|cache| cache.starts_with(&path))
-        || root.starts_with(&path)
-        || protected_files().iter().any(|owned| {
-            let owned = root.join(owned);
-            owned.starts_with(&path) && locked(&owned)
+        || holds(root)
+        || guard.project_reads.is_some_and(|reads| {
+            reads
+                .managed
+                .get_or_init(|| crate::agents::hub_workspace::ManagedRoots::new(reads.root))
+                .paths(Some(&path))
+                .any(holds)
         })
 }
 

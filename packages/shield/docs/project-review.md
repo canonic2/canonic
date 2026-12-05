@@ -366,7 +366,11 @@ change, which you confirm in the host. These settings are retained when
 installing, updating or removing packs and when changing custom rules.
 
 Rules with `{root: read}` use the project plus additional read and write roots.
-`{root: write}` uses the project plus additional write roots. At most 64
+`{root: write}` uses the project plus additional write roots. Both include live
+Git and Gate checkouts created by Hub for the owning project, when Shield can
+verify Hub's private account record and the provider's worktree registration.
+Each checkout still has its own Shield policy for sessions launched there.
+Gate remote operations still follow their approval rules. At most 64
 entries are accepted across the three lists. The `read` and `write` lists take
 native absolute paths. A configured root that does not exist when evaluated contains
 nothing, so it leaves the union and the remaining roots still decide. Exclusions

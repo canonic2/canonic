@@ -94,6 +94,8 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
         "automatic_mcp_matching_host_scope_fixture",
         "automatic_mcp_matching_large_admin_fixture",
         "automatic_mcp_matching_preview_fixture",
+        #[cfg(unix)]
+        "managed_workspace_locations_fixture",
     ] {
         let environment = assert_fs::TempDir::new().unwrap();
         let home = environment.path().join("home");
@@ -133,6 +135,177 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
             eprint!("{}", String::from_utf8_lossy(&output.stderr));
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run by parent with isolated HOME"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each request observes the same checkout before and after its binding changes"
+)]
+fn managed_workspace_locations_fixture() {
+    use crate::agents::hub_workspace::tests::{register, write_private};
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = assert_fs::TempDir::new().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let home = std::env::home_dir().unwrap();
+    let (project, checkout, other) = (
+        base.join("acme"),
+        base.join("workspace"),
+        base.join("other"),
+    );
+    for directory in [&project, &checkout, &other] {
+        fs::create_dir(directory).unwrap();
+    }
+    let rules = json!({"schema_version":1,"kind":"custom",
+        "capabilities":["structured-rules-v1","argument-rules-v1","location-v1","field-paths-v1","access-paths-v1","requirements-v1"],
+    "rules":[
+        {"id":"edit","decision":"allow","conditions":{"domain":"file","action":"write"},
+         "requirements":{"destination":{"within":{"root":"write"}}},"on_unmet":{"decision":"deny"}},
+            {"id":"remove","decision":"allow","conditions":{"domain":"argv","executable":"rm","arguments":{"kind":"any"}}},
+        {"id":"gate-add","decision":"allow","conditions":{"domain":"mcp","server":"host:gate","tool":"add"},
+         "requirements":{"field_paths":{"/project":{"path":{"within":{"root":"write"}},"absolute":true}}},"on_unmet":{"decision":"ask"}},
+            {"id":"gate-docs","decision":"allow","conditions":{"domain":"mcp","server":"host:gate","tool":"docs"},
+             "requirements":{"field_paths":{"/project":{"path":{"within":{"root":"write","path":"docs"}},"absolute":true}}},"on_unmet":{"decision":"ask"}},
+        {"id":"gate-push","decision":"ask","conditions":{"domain":"mcp","server":"host:gate","tool":"push"}}
+    ]});
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: [{id: acme/connector, version: 1.0.0, profile: recommended, path: pack.yml}]\nrules: rules.yml\n",
+        &[pack()],
+        Some(&rules.to_string()),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(&project, &bundle);
+    configure(&project, "claude", "gate", "acme-connector");
+    fs::write(
+        claude_home().join("settings.json"),
+        json!({"enabledMcpjsonServers":["gate"]}).to_string(),
+    )
+    .unwrap();
+    let write = |path: &Path| {
+        tool(
+            &project,
+            "claude",
+            "Write",
+            &json!({"file_path":path,"content":"acme"}),
+        )
+    };
+    let gate = |name: &str, path: &Path| {
+        translate_for(&project, "claude", Event::Before, &serde_json::to_vec(&json!({
+            "hook_event_name":"PreToolUse", "cwd":project, "session_id":"acme-workspace",
+            "tool_use_id":"acme-gate", "tool_name":format!("mcp__gate__{name}"), "tool_input":{"project":path}
+        })).unwrap())
+    };
+    let link = json!({"version":1,"project":"../acme","project_id":"r","workspace_id":"w"});
+    write_private(&checkout.join(".hub/local/workspace.json"), &link);
+    write_private(&other.join(".hub/local/workspace.json"), &link);
+    let file = checkout.join("note.txt");
+    assert_eq!(denial_decision(&write(&file)), "deny");
+    let registry = register(&home, &project, &[&checkout]);
+    assert_eq!(
+        denial_decision(&write(&file)),
+        "deny",
+        "an older record has no location binding"
+    );
+
+    let common = project.join(".gate/repos/acme/.git");
+    let registration = common.join("worktrees/feature");
+    let gitfile = checkout.join(".gate/worktrees-acme/feature/.git");
+    let entry = checkout.join(".gate/repos/acme");
+    fs::create_dir_all(&registration).unwrap();
+    fs::create_dir_all(gitfile.parent().unwrap()).unwrap();
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("../worktrees-acme/feature", &entry).unwrap();
+    fs::write(&gitfile, format!("gitdir: {}\n", registration.display())).unwrap();
+    fs::write(
+        registration.join("gitdir"),
+        format!("{}\n", gitfile.display()),
+    )
+    .unwrap();
+    fs::write(registration.join("commondir"), "../..\n").unwrap();
+    let metadata = fs::metadata(&checkout).unwrap();
+    let birth = metadata
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut record: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    record["workspaces"][0]["binding"] = json!({"device":metadata.dev(),"inode":metadata.ino(),
+        "birth":u64::try_from(birth).unwrap(),"gitfiles":[".gate/repos/acme/.git"]});
+    write_private(&registry, &record);
+
+    assert_permitted(&write(&file), "claude");
+    let checkout_rules = crate::policy::rules::document(&[
+        json!({"id":"checkout-deny","decision":"deny","conditions":{"domain":"file","action":"write"}}),
+    ]).unwrap();
+    let checkout_policy = Bundle::capture(
+        "schema_version: 1\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&checkout_rules.to_string()),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(&checkout, &checkout_policy);
+    assert_eq!(
+        denial_decision(&tool(
+            &checkout,
+            "claude",
+            "Write",
+            &json!({"file_path":file,"content":"acme"})
+        )),
+        "deny"
+    );
+    assert_eq!(
+        denial_decision(&shell_tool(
+            &project,
+            "claude",
+            &format!("rm -rf '{}'", checkout.display())
+        )),
+        "deny"
+    );
+    assert_decision(&gate("add", &checkout), "claude", "allow");
+    assert_decision(&gate("push", &checkout), "claude", "ask");
+    fs::create_dir(project.join("docs")).unwrap();
+    fs::create_dir(other.join("docs")).unwrap();
+    std::os::unix::fs::symlink(other.join("docs"), checkout.join("docs")).unwrap();
+    assert_decision(&gate("docs", &project.join("docs")), "claude", "allow");
+    assert_decision(&gate("docs", &checkout.join("docs")), "claude", "ask");
+    assert_decision(&gate("add", &other), "claude", "ask");
+    assert_decision(&gate("add", Path::new("../workspace")), "claude", "ask");
+    assert_eq!(denial_decision(&write(&other.join("note.txt"))), "deny");
+    assert_eq!(
+        denial_decision(&write(&checkout.join(".shield/config.yml"))),
+        "deny"
+    );
+    std::os::unix::fs::symlink(&other, checkout.join("escape")).unwrap();
+    assert_eq!(
+        denial_decision(&write(&checkout.join("escape/note.txt"))),
+        "deny"
+    );
+    let mut forged = link.clone();
+    forged["workspace_id"] = json!("different");
+    write_private(&checkout.join(".hub/local/workspace.json"), &forged);
+    assert_eq!(denial_decision(&write(&file)), "deny");
+    write_private(&checkout.join(".hub/local/workspace.json"), &link);
+    fs::remove_file(registration.join("gitdir")).unwrap();
+    assert_eq!(denial_decision(&write(&file)), "deny");
+    assert_decision(&gate("add", &checkout), "claude", "ask");
+
+    // Even copied link and provider files cannot re-authorize a replacement.
+    fs::rename(&checkout, base.join("removed")).unwrap();
+    write_private(&checkout.join(".hub/local/workspace.json"), &link);
+    fs::create_dir_all(gitfile.parent().unwrap()).unwrap();
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("../worktrees-acme/feature", &entry).unwrap();
+    fs::write(&gitfile, format!("gitdir: {}\n", registration.display())).unwrap();
+    fs::write(
+        registration.join("gitdir"),
+        format!("{}\n", gitfile.display()),
+    )
+    .unwrap();
+    assert_eq!(denial_decision(&write(&file)), "deny");
 }
 
 #[test]
