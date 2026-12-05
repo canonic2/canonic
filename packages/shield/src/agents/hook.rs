@@ -359,6 +359,8 @@ fn decide_operations(
     let mut refusals = Vec::new();
     let mut authorities: Vec<crate::review::runtime::consumer::NativeAuthority> = Vec::new();
     let mut pending = Vec::new();
+    // Keep batched decisions on the one-shot path, including mixed outcomes.
+    let wait_for_history = operations.len() == 1;
     for (index, operation) in operations.into_iter().enumerate() {
         if request.event.post()
             && !["read-text", "shell", "file", "web", "mcp"]
@@ -388,7 +390,13 @@ fn decide_operations(
         )
         else {
             drop(authorities);
-            record_native_history(root, pending, Some("protection-failure"), log);
+            record_native_history(
+                root,
+                pending,
+                Some("protection-failure"),
+                wait_for_history,
+                log,
+            );
             return None;
         };
         pending.extend(pending_history);
@@ -399,7 +407,13 @@ fn decide_operations(
                         adapter.reply(request.event, &feedback::deny("policy-changed"))
                     });
                     drop(authority);
-                    record_native_history(root, pending, Some("policy-changed"), log);
+                    record_native_history(
+                        root,
+                        pending,
+                        Some("policy-changed"),
+                        wait_for_history,
+                        log,
+                    );
                     return Some(response);
                 }
                 // One exact source guard covers the whole batch. Do not
@@ -459,7 +473,7 @@ fn decide_operations(
             })
         }
     });
-    record_native_history(root, pending, blocked, log);
+    record_native_history(root, pending, blocked, wait_for_history, log);
     response
 }
 
@@ -467,10 +481,11 @@ fn record_native_history(
     root: &Path,
     pending: Vec<protocol::PendingNativeHistory>,
     blocked: Option<&str>,
+    wait_for_history: bool,
     log: &crate::diagnostics::Log,
 ) {
     for history in pending {
-        let receipt = history.record(root, blocked, &|stage| {
+        let receipt = history.record(root, blocked, wait_for_history, &|stage| {
             log.event("hook_stage", || json!({"stage":stage}));
         });
         log.event("hook_history", || json!({"status":receipt["status"]}));

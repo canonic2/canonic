@@ -284,6 +284,7 @@ impl PendingNativeHistory {
         mut self,
         root: &Path,
         blocked: Option<&str>,
+        wait_for_history: bool,
         stage: &dyn Fn(&'static str),
     ) -> Value {
         stage("history_start");
@@ -293,8 +294,13 @@ impl PendingNativeHistory {
             self.details["code"] = json!(code);
             self.details["authorization"] = Value::Null;
         }
+        let record = if wait_for_history {
+            observations::native_handoff_decision
+        } else {
+            observations::decision
+        };
         let result = observations::context(root, &self.project_id, &self.cwd, &self.host)
-            .and_then(|context| observations::decision(&context, self.details));
+            .and_then(|context| record(&context, self.details));
         let receipt = history_receipt(result, stage);
         stage("history_ready");
         receipt
@@ -355,8 +361,9 @@ pub(crate) fn evaluate_native(
     stage: &dyn Fn(&'static str),
 ) -> (Value, u8) {
     let mut outcome = evaluate_native_guarded(root, bytes, original, native, prepared, stage);
+    drop(outcome.authority);
     if let Some(history) = outcome.pending_history {
-        outcome.receipt["history"] = history.record(root, None, stage);
+        outcome.receipt["history"] = history.record(root, None, true, stage);
     }
     (outcome.receipt, outcome.code)
 }
