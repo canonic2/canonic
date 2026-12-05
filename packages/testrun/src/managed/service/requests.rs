@@ -173,6 +173,18 @@ impl Drop for Admitted {
 
 impl Service {
     pub(super) async fn call(self: &Arc<Self>, request: Value) -> Result<Value> {
+        if crate::program::handles(request["name"].as_str().unwrap_or_default()) {
+            let result = self
+                .programs
+                .call(
+                    request["name"].as_str().unwrap_or_default(),
+                    request["args"].clone(),
+                )
+                .await;
+            // A connected program keeps the manager; the last disconnect lets it go.
+            self.keep(None);
+            return result;
+        }
         if crate::diagnostics::handles(request["name"].as_str().unwrap_or_default()) {
             return self.diagnostic_call(&request).await;
         }

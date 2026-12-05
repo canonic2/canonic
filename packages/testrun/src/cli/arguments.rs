@@ -41,6 +41,141 @@ pub struct MediaFixtureArgs {
     camera_fixture: Option<String>,
 }
 
+/// Connect options for command, terminal and MCP program targets.
+#[derive(Args, Default)]
+pub struct ProgramConnectArgs {
+    /// Start a program instead of a device: command (pipes), terminal (PTY) or mcp (MCP client).
+    #[arg(long, value_parser = ["command", "terminal", "mcp"], conflicts_with = "engine")]
+    pub(crate) kind: Option<String>,
+    /// A binary declared under cli.binaries, or an absolute path; its arguments follow `--`.
+    #[arg(long, requires = "kind")]
+    pub(crate) program: Option<String>,
+    /// Streamable HTTP endpoint of a running MCP server, instead of --program.
+    #[arg(long, requires = "kind", conflicts_with = "program")]
+    pub(crate) url: Option<String>,
+    /// HTTP header NAME=VALUE for --url; repeatable.
+    #[arg(long = "header", value_name = "NAME=VALUE", requires = "url")]
+    pub(crate) headers: Vec<String>,
+    /// Project directory holding testrun.yml; default: the current directory.
+    #[arg(long, requires = "kind")]
+    pub(crate) root: Option<PathBuf>,
+    /// Project in testrun.yml whose cli block applies.
+    #[arg(long, requires = "kind")]
+    pub(crate) project: Option<String>,
+    /// Configuration file to use instead of testrun.yml or .config/testrun.yml.
+    #[arg(long, requires = "kind")]
+    pub(crate) config: Option<PathBuf>,
+    /// Fixture from cli.fixtures that seeds the run's work directory.
+    #[arg(long, requires = "kind")]
+    pub(crate) fixture: Option<String>,
+    /// Fixture parameter NAME=VALUE; repeatable.
+    #[arg(long = "param", value_name = "NAME=VALUE", requires = "fixture")]
+    pub(crate) params: Vec<String>,
+    /// Service fixture to start first; repeatable.
+    #[arg(long = "service", value_name = "NAME", requires = "kind")]
+    pub(crate) services: Vec<String>,
+    /// Environment variable NAME=VALUE added after isolation; repeatable.
+    #[arg(long = "env", value_name = "NAME=VALUE", requires = "kind")]
+    pub(crate) env: Vec<String>,
+    /// Working directory relative to the run's work directory.
+    #[arg(long, requires = "kind")]
+    pub(crate) cwd: Option<String>,
+    /// Terminal size as COLSxROWS; default 80x24.
+    #[arg(long, value_name = "COLSxROWS", requires = "kind")]
+    pub(crate) size: Option<String>,
+    /// command: text written to stdin, which then closes.
+    #[arg(long, requires = "kind")]
+    pub(crate) stdin: Option<String>,
+    /// Skip a declared binary's build command.
+    #[arg(long, requires = "kind")]
+    pub(crate) no_build: bool,
+    /// mcp: protocol version; by default Testrun negotiates.
+    #[arg(long, value_parser = ["2025-06-18", "2025-11-25", "2026-07-28"], requires = "kind")]
+    pub(crate) protocol: Option<String>,
+    /// Program arguments, after `--`.
+    #[arg(last = true, requires = "program")]
+    pub(crate) args: Vec<String>,
+}
+
+fn pairs(
+    values: &[String],
+    flag: &str,
+) -> crate::error::Result<serde_json::Map<String, serde_json::Value>> {
+    values
+        .iter()
+        .map(|pair| {
+            pair.split_once('=')
+                .filter(|(name, _)| !name.is_empty())
+                .map(|(name, value)| (name.to_owned(), serde_json::json!(value)))
+                .ok_or_else(|| {
+                    crate::error::Error::invalid(format!("--{flag} takes NAME=VALUE, not `{pair}`"))
+                })
+        })
+        .collect()
+}
+
+impl ProgramConnectArgs {
+    /// The program `connect` arguments, or None without --kind.
+    pub(crate) fn arguments(&self) -> Option<crate::error::Result<serde_json::Value>> {
+        use serde_json::json;
+        let kind = self.kind.as_ref()?;
+        let build = || -> crate::error::Result<serde_json::Value> {
+            let root = match &self.root {
+                Some(root) => std::path::absolute(root),
+                None => std::env::current_dir(),
+            }
+            .map_err(|error| {
+                crate::error::Error::invalid(format!(
+                    "Cannot resolve the project directory: {error}"
+                ))
+            })?;
+            let mut args = json!({"kind":kind,"root":root,"build":!self.no_build});
+            for (field, value) in [
+                ("program", &self.program),
+                ("url", &self.url),
+                ("project", &self.project),
+                ("fixture", &self.fixture),
+                ("cwd", &self.cwd),
+                ("stdin", &self.stdin),
+                ("protocol", &self.protocol),
+            ] {
+                if let Some(value) = value {
+                    args[field] = json!(value);
+                }
+            }
+            if let Some(config) = &self.config {
+                args["config"] = json!(config);
+            }
+            if !self.args.is_empty() {
+                args["args"] = json!(self.args);
+            }
+            if !self.services.is_empty() {
+                args["services"] = json!(self.services);
+            }
+            for (field, values, flag) in [
+                ("headers", &self.headers, "header"),
+                ("params", &self.params, "param"),
+                ("env", &self.env, "env"),
+            ] {
+                if !values.is_empty() {
+                    args[field] = serde_json::Value::Object(pairs(values, flag)?);
+                }
+            }
+            if let Some(size) = &self.size {
+                let (cols, rows) = size
+                    .split_once('x')
+                    .and_then(|(c, r)| Some((c.parse::<u16>().ok()?, r.parse::<u16>().ok()?)))
+                    .ok_or_else(|| {
+                        crate::error::Error::invalid("--size takes COLSxROWS, such as 100x30")
+                    })?;
+                args["size"] = json!({"cols":cols,"rows":rows});
+            }
+            Ok(args)
+        };
+        Some(build())
+    }
+}
+
 #[derive(Args)]
 pub struct BrowserConnectionArgs {
     /// Select installed Chrome Stable or Edge Stable with --engine chrome.
@@ -120,8 +255,10 @@ impl MediaFixtureArgs {
 pub enum Action {
     /// Check whether the --target iPhone or Android device is ready, without connecting.
     Doctor,
-    /// Connect a device with --target or a browser with --engine.
+    /// Connect a device with --target, a browser with --engine, or a program with --kind.
     Connect {
+        #[command(flatten)]
+        program: Box<ProgramConnectArgs>,
         /// Launch or attach to a browser with the selected engine.
         #[arg(long, value_parser = ["chrome", "firefox", "webkit"])]
         engine: Option<String>,
@@ -163,8 +300,17 @@ pub enum Action {
         runner_team_id: Option<String>,
     },
     /// Release the --target device, or the only connected one, for every client.
-    Disconnect,
-    /// Show connected devices and their last action, or one action with --action-id.
+    Disconnect {
+        /// Program targets: save the session as a goal file at this path; never overwrites.
+        #[arg(long, value_name = "PATH")]
+        save_goal: Option<String>,
+        /// Program targets: keep the run root for inspection.
+        #[arg(long)]
+        keep_root: bool,
+    },
+    /// Show connected devices and their last action, one action with --action-id, or a program --target's state.
+    ///
+    /// A program --target reports its exit, findings and applied isolation.
     Status {
         #[command(flatten)]
         page: PageArgs,
@@ -191,11 +337,26 @@ pub enum Action {
         page: Option<String>,
         #[arg(long, value_parser = ["fast", "evidence"])]
         profile: Option<String>,
+        /// Program targets: read output after this nextCursor.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Program targets: maximum output bytes (default 16384).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=262144))]
+        limit: Option<u64>,
     },
-    /// Perform one JSON action, or up to 8 in order, on the connected device or the --target.
+    /// Perform one JSON action, or several in order, on the connected device or the --target.
     ///
-    /// A browser --target submits typed actions asynchronously without implicit
-    /// screenshots.
+    /// Devices and browsers take up to 8 actions. A browser --target submits
+    /// typed actions asynchronously without implicit screenshots.
+    ///
+    /// A program --target takes up to 32: type, press, paste, resize, signal,
+    /// click and close_stdin, or mcp_list, mcp_call, mcp_request and mcp_answer.
+    /// Each action is an object whose "action" key names it, for example
+    /// '[{"action":"type","text":"demo"},{"action":"press","keys":["Enter"]}]',
+    /// '{"action":"resize","cols":100,"rows":30}',
+    /// '{"action":"mcp_list","what":"tools"}' (what: tools, resources, prompts
+    /// or templates) or
+    /// '{"action":"mcp_call","tool":"greet","arguments":{"name":"Ada"}}'.
     ///
     /// On a physical iPhone over HID, the first type_text or key action attaches a
     /// hardware keyboard, and iOS hides the on-screen keyboard until disconnect.
@@ -221,10 +382,18 @@ pub enum Action {
         #[arg(long)]
         action_id: String,
     },
-    /// Wait until any of 1..8 JSON conditions holds, without sending input.
+    /// Wait until a condition holds, without sending input.
+    ///
+    /// A device or browser takes a JSON array of 1..8 conditions and waits
+    /// until any of them holds.
+    ///
+    /// A program --target takes exactly one condition as a JSON object, such
+    /// as '{"text":"Ready"}', '{"idleMs":500}', '{"exit":0}' or
+    /// '{"message":"notifications/progress"}', and waits up to 600000 ms. Add
+    /// "cursor" with an earlier nextCursor to get only the output after it.
     Wait {
         conditions: String,
-        #[arg(long, default_value = "10000", value_parser = clap::value_parser!(u64).range(0..=30000))]
+        #[arg(long, default_value = "10000", value_parser = clap::value_parser!(u64).range(0..=600000))]
         timeout_ms: u64,
         #[arg(long)]
         allow_partial: bool,
@@ -699,7 +868,7 @@ pub enum ManagerOperationCommand {
 #[command(
     name = "testrun",
     version,
-    about = "QA for mobile devices and isolated browser sessions, from the command line or as an MCP server"
+    about = "QA for mobile devices, isolated browser sessions and command-line programs, from the command line or as an MCP server"
 )]
 pub struct CommandLine {
     /// Print one JSON result or error, with no prompts or human notices.
@@ -743,6 +912,12 @@ pub(super) enum Command {
     /// Collect and inspect bounded application diagnostic evidence.
     #[command(subcommand)]
     Diagnostics(super::diagnostics::DiagnosticCommand),
+    /// Run goal files for command, terminal and MCP programs.
+    #[command(subcommand)]
+    Suite(SuiteCommand),
+    /// Accept the pending snapshots a suite run wrote.
+    #[command(subcommand)]
+    Snapshot(SnapshotCommand),
     /// Run Testrun's MCP server or register it with agents.
     #[command(subcommand)]
     Mcp(McpCommand),
@@ -778,6 +953,67 @@ pub(super) enum Command {
     #[command(hide = true)]
     NativeAccessibility(Native),
 }
+/// Where goal files live.
+#[derive(Args, Clone, Debug, Default)]
+pub(super) struct GoalLocation {
+    /// Goal files or directories; default: cli.goals (tests/goals).
+    pub(super) goals: Vec<String>,
+    /// Project directory holding testrun.yml.
+    #[arg(long, default_value = ".")]
+    pub(super) root: PathBuf,
+    /// Project in testrun.yml whose cli block applies.
+    #[arg(long)]
+    pub(super) project: Option<String>,
+    /// Configuration file to use instead of testrun.yml or .config/testrun.yml.
+    #[arg(long)]
+    pub(super) config: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub(super) enum SuiteCommand {
+    /// Run goals in parallel isolated runs; exits 1 when a goal fails.
+    Run {
+        #[command(flatten)]
+        location: GoalLocation,
+        /// Run only goals with this tag; repeatable.
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// Run only goals whose path contains this text.
+        #[arg(long)]
+        filter: Option<String>,
+        /// Run one shard, INDEX/TOTAL (1-based).
+        #[arg(long, value_name = "INDEX/TOTAL")]
+        shard: Option<String>,
+        /// Goals run at once; default: up to 8.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=64))]
+        jobs: Option<u32>,
+        /// Retries of a failed goal; a goal that passes on retry is flaky.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=5))]
+        retries: Option<u32>,
+        /// Write new and changed snapshots in place; refused under CI.
+        #[arg(long)]
+        update_snapshots: bool,
+        /// Write junit.xml, ctrf.json, summary.json and failure evidence here.
+        #[arg(long, value_name = "DIR")]
+        report_dir: Option<PathBuf>,
+        /// Remove the run roots of failed goals too.
+        #[arg(long)]
+        no_keep_failed: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum SnapshotCommand {
+    /// Promote pending snapshots of the selected goals.
+    Accept {
+        #[command(flatten)]
+        location: GoalLocation,
+        /// Accept only this snapshot name; repeatable.
+        #[arg(long = "name")]
+        names: Vec<String>,
+    },
+}
+
 #[derive(Subcommand)]
 pub(super) enum BuildCommand {
     /// Read a bounded private operation log; it may contain project secrets.

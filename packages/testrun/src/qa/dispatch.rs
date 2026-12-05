@@ -15,7 +15,13 @@ impl Server {
         if crate::documentation::handles(name) {
             return crate::documentation::call(name, &args, None).await;
         }
-        if name == "cancel" || crate::browser::api::selected(name, &args) {
+        if crate::suite::handles(name) {
+            return crate::suite::call(name, &args).await;
+        }
+        if name == "cancel"
+            || crate::browser::api::selected(name, &args)
+            || crate::program::selected(name, &args)
+        {
             return self.managed.call(name, args).await;
         }
         if matches!(name, "browser_list" | "browser_doctor") {

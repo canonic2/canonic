@@ -4,6 +4,8 @@
 
 Inspect and control iOS, Android, and browser targets from a CLI or coding
 agent. Read the UI, send input, capture evidence, and investigate failures.
+Test command-line programs, terminal UIs and MCP servers end to end in
+isolated runs; see [Test command-line programs](docs/cli-targets.md).
 
 [Install Testrun](docs/distribution.md) · [Inspect your first target](docs/getting-started.md) · [Browse the guides](docs/README.md)
 

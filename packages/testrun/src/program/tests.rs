@@ -1,0 +1,347 @@
+use super::*;
+
+/// A minimal stdio MCP server: answers initialize, tools/list and
+/// tools/call by method, echoing the request id.
+#[cfg(unix)]
+const MCP_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"acme","version":"1.0.0"}}}\n' "$id";;
+    *'"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"greet","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"greeting":{"type":"string"}},"required":["greeting"]}},{"name":"fail","inputSchema":{"type":"object"}}]}}\n' "$id";;
+    *'"name":"greet"'*)
+      printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"hi"}],"structuredContent":{"greeting":"hi"}}}\n' "$id";;
+    *'"name":"fail"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"no such user"}]}}\n' "$id";;
+    *'"id"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown"}}\n' "$id";;
+  esac
+done
+"#;
+
+fn root() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+async fn connect(owners: &Owners, args: Value) -> Value {
+    owners.call("program_connect", args).await.unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn command_sessions_report_exit_and_output() {
+    let dir = root();
+    let owners = Owners::default();
+    let connected = connect(
+        &owners,
+        json!({"kind":"command","program":"/bin/sh","args":["-c","echo out; echo err >&2; pwd; exit 3"],"root":dir.path()}),
+    )
+    .await;
+    let id = connected["targetId"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("command:"));
+    assert_eq!(connected["environment"]["TZ"], "UTC");
+    // The inherited PATH never shows the host user's home.
+    let home = dirs::home_dir().unwrap();
+    assert!(
+        !connected
+            .to_string()
+            .contains(home.to_string_lossy().as_ref()),
+        "{connected}"
+    );
+    let waited = owners
+        .call(
+            "program_wait",
+            json!({"targetId":id,"exit":3,"timeoutMs":20000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waited["outcome"], "settled", "{waited}");
+    let observed = owners
+        .call("program_observe", json!({"targetId":id}))
+        .await
+        .unwrap();
+    let text = observed["output"]["text"].as_str().unwrap();
+    assert!(text.contains("out") && text.contains("err"), "{text}");
+    assert!(
+        text.contains("/work"),
+        "the program starts in the run's work directory: {text}"
+    );
+    assert_eq!(observed["exit"]["code"], 3);
+    let cursor = observed["nextCursor"].as_str().unwrap();
+    let again = owners
+        .call("program_observe", json!({"targetId":id,"cursor":cursor}))
+        .await
+        .unwrap();
+    assert_eq!(again["noOutput"], true);
+    // A wait with a cursor returns only the output after it.
+    let waited = owners
+        .call(
+            "program_wait",
+            json!({"targetId":id,"exit":3,"cursor":cursor,"timeoutMs":1000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waited["outcome"], "settled", "{waited}");
+    assert_eq!(waited["noOutput"], true, "{waited}");
+    let closed = owners
+        .call("program_disconnect", json!({"targetId":id}))
+        .await
+        .unwrap();
+    assert_eq!(closed["closed"], true);
+    assert!(!owners.active());
+    let missing = owners
+        .call("program_status", json!({"targetId":id}))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_CONNECTED");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_sessions_drive_a_prompt_and_save_a_goal() {
+    let dir = root();
+    let owners = Owners::default();
+    let connected = connect(
+        &owners,
+        json!({"kind":"terminal","program":"/bin/sh","args":["-c","printf 'Name: '; read name; printf '\\033[1mHello %s\\033[0m\\n' \"$name\"; sleep 1"],"root":dir.path(),"size":{"cols":60,"rows":10}}),
+    )
+    .await;
+    let id = connected["targetId"].as_str().unwrap().to_owned();
+    let waited = owners
+        .call(
+            "program_wait",
+            json!({"targetId":id,"text":"Name:","timeoutMs":20000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waited["outcome"], "settled", "{waited}");
+    assert_eq!(waited["screen"]["cols"], 60);
+    owners
+        .call("program_act", json!({"targetId":id,"actions":[{"action":"type","text":"Ada"},{"action":"press","keys":["Enter"]}]}))
+        .await
+        .unwrap();
+    let waited = owners
+        .call(
+            "program_wait",
+            json!({"targetId":id,"text":"Hello Ada","timeoutMs":20000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waited["outcome"], "settled", "{waited}");
+    let styles = waited["screen"]["styles"].as_array().unwrap();
+    assert!(
+        styles.iter().any(|s| s["style"]["bold"] == true),
+        "{styles:?}"
+    );
+    let refused = owners
+        .call(
+            "program_act",
+            json!({"targetId":id,"actions":[{"action":"mcp_call","tool":"x"}]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "INVALID_ARGUMENT");
+    assert_eq!(refused.details.unwrap()["dispatched"], false);
+    // The program never enabled mouse reporting, so the click sends nothing.
+    let refused = owners
+        .call(
+            "program_act",
+            json!({"targetId":id,"actions":[{"action":"click","text":"Hello"}]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "MOUSE_DISABLED");
+    assert_eq!(refused.details.unwrap()["dispatched"], false);
+    let goal = dir.path().join("tests/goals/recorded.goal");
+    let closed = owners
+        .call(
+            "program_disconnect",
+            json!({"targetId":id,"saveGoal":goal.to_string_lossy()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed["savedGoal"]["path"], json!(goal));
+    let text = std::fs::read_to_string(&goal).unwrap();
+    assert!(text.contains("terminal --size 60x10 /bin/sh"), "{text}");
+    assert!(
+        text.contains("wait text Name:\ntype Ada\npress Enter"),
+        "{text}"
+    );
+    crate::goal::syntax::parse(&text).unwrap();
+}
+
+/// A refused `saveGoal` leaves the target connected and its run root in
+/// place, so a retry can save elsewhere and still stop the program.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_save_goal_keeps_the_session() {
+    let dir = root();
+    let owners = Owners::default();
+    let connected = connect(
+        &owners,
+        json!({"kind":"command","program":"/bin/sh","args":["-c","sleep 30"],"root":dir.path()}),
+    )
+    .await;
+    let id = connected["targetId"].as_str().unwrap().to_owned();
+    let run_root = PathBuf::from(connected["runRoot"].as_str().unwrap());
+    let existing = dir.path().join("tests/goals/explored.goal");
+    std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    std::fs::write(&existing, "# kept\n").unwrap();
+    let refused = owners
+        .call(
+            "program_disconnect",
+            json!({"targetId":id,"saveGoal":existing.to_string_lossy()}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "GOAL_EXISTS");
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "# kept\n");
+    let status = owners
+        .call("program_status", json!({"targetId":id}))
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "running", "{status}");
+    assert!(
+        run_root.exists(),
+        "the run root stays while the program runs"
+    );
+    let other = dir.path().join("tests/goals/other.goal");
+    let closed = owners
+        .call(
+            "program_disconnect",
+            json!({"targetId":id,"saveGoal":other.to_string_lossy()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed["savedGoal"]["path"], json!(other));
+    assert_eq!(closed["exit"]["killed"], true, "{closed}");
+    assert!(!run_root.exists());
+    assert!(!owners.active());
+}
+
+/// `status` reports guard findings while the program still runs.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn status_reports_live_violations() {
+    let dir = root();
+    let outside = dir.path().canonicalize().unwrap().join("outside.txt");
+    let owners = Owners::default();
+    let script = format!("echo out > '{}'; sleep 30", outside.display());
+    let connected = connect(
+        &owners,
+        json!({"kind":"command","program":"/bin/sh","args":["-c",script],"root":dir.path()}),
+    )
+    .await;
+    assert_eq!(
+        connected["isolation"]["violationReporting"], true,
+        "{connected}"
+    );
+    let id = connected["targetId"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        let status = owners
+            .call("program_status", json!({"targetId":id}))
+            .await
+            .unwrap();
+        if !status["violations"].as_array().unwrap().is_empty() || Instant::now() > deadline {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(status["state"], "running", "{status}");
+    let violations = status["violations"].as_array().unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v["operation"] == "write"
+                && v["target"].as_str().unwrap().ends_with("outside.txt")),
+        "{status}"
+    );
+    assert!(!outside.exists());
+    owners
+        .call("program_disconnect", json!({"targetId":id}))
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_sessions_classify_results() {
+    let dir = root();
+    let server = dir.path().join("acme-mcp");
+    std::fs::write(&server, MCP_SERVER).unwrap();
+    std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let owners = Owners::default();
+    let connected = connect(
+        &owners,
+        json!({"kind":"mcp","program":server,"root":dir.path()}),
+    )
+    .await;
+    let id = connected["targetId"].as_str().unwrap().to_owned();
+    let status = owners
+        .call("program_status", json!({"targetId":id}))
+        .await
+        .unwrap();
+    assert_eq!(status["mcp"]["server"]["name"], "acme");
+    assert_eq!(status["mcp"]["negotiation"], "initialize");
+    let acted = owners
+        .call(
+            "program_act",
+            json!({"targetId":id,"actions":[
+                {"action":"mcp_call","tool":"greet","arguments":{}},
+                {"action":"mcp_call","tool":"fail"},
+                {"action":"mcp_request","method":"acme/unknown"},
+            ]}),
+        )
+        .await
+        .unwrap();
+    let results = acted["results"].as_array().unwrap();
+    assert_eq!(results[0]["result"]["ok"], true, "{acted}");
+    assert_eq!(results[1]["result"]["errorClass"], "tool");
+    assert_eq!(results[2]["result"]["errorClass"], "protocol");
+    let waited = owners
+        .call(
+            "program_wait",
+            json!({"targetId":id,"message":"notifications/progress","timeoutMs":5000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waited["outcome"], "settled");
+    assert_eq!(waited["message"]["params"]["progress"], 1);
+    owners
+        .call("program_disconnect", json!({"targetId":id}))
+        .await
+        .unwrap();
+}
+
+#[test]
+fn selects_program_calls() {
+    assert!(selected("connect", &json!({"kind":"terminal"})));
+    assert!(!selected("connect", &json!({"engine":"chromium"})));
+    assert!(selected("wait", &json!({"targetId":"mcp:1"})));
+    assert!(!selected("wait", &json!({"targetId":"browser:1"})));
+    assert!(handles("program_act"));
+    assert_eq!(
+        signal_number("sigint").unwrap(),
+        signal_number("INT").unwrap()
+    );
+    assert!(signal_number("NOPE").is_err());
+}
+
+#[test]
+fn wait_conditions_need_exactly_one() {
+    assert!(matches!(
+        WaitFor::from_args(&json!({"exit":true})).unwrap(),
+        WaitFor::Exit(None)
+    ));
+    assert!(matches!(
+        WaitFor::from_args(&json!({"exit":2})).unwrap(),
+        WaitFor::Exit(Some(2))
+    ));
+    assert!(WaitFor::from_args(&json!({})).is_err());
+    assert!(WaitFor::from_args(&json!({"text":"a","regex":"b"})).is_err());
+    assert!(WaitFor::from_args(&json!({"regex":"("})).is_err());
+}

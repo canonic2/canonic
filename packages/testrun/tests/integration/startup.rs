@@ -645,3 +645,30 @@ async fn android_managed_connect_act_observe_status_disconnect_uses_only_its_sel
     let closed = fixture.call(&["disconnect"]).await;
     assert_eq!(closed["closed"], true, "{closed}");
 }
+
+/// The hidden-helper preflight runs before Clap on every invocation, so it must
+/// not decode arguments as UTF-8: a raw-byte Unix path reaches ordinary parsing
+/// and fails as a normal error instead of a panic (exit 101).
+#[cfg(unix)]
+#[tokio::test]
+async fn non_utf8_path_argument_is_an_ordinary_error_not_a_panic() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let directory = tempfile::tempdir().unwrap();
+    let mut root = directory.path().as_os_str().to_owned();
+    root.push(std::ffi::OsStr::from_bytes(b"/acme-\xff-missing"));
+    let output = Command::new(binary())
+        .args(["--json", "suite", "run", "--root"])
+        .arg(&root)
+        .env("HOME", directory.path())
+        .env("TESTRUN_DATA_ROOT", directory.path().join("data"))
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(101), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(!output.status.success(), "{stderr}");
+    let error: Value =
+        serde_json::from_slice(&output.stderr).unwrap_or_else(|_| panic!("{stderr}"));
+    assert!(error["error"]["code"].is_string(), "{error}");
+}

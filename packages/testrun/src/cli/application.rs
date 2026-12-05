@@ -112,6 +112,8 @@ pub async fn run(input: CommandLine) -> Result<()> {
             super::projects::run(command, config, input.target, machine).await
         }
         Command::Diagnostics(command) => super::diagnostics::run(command, machine).await,
+        Command::Suite(command) => super::suites::run(command, machine).await,
+        Command::Snapshot(command) => super::suites::snapshot(command, machine),
         Command::Build(command) => run_build_command(command, input.target, machine).await,
         Command::Mcp(McpCommand::Setup(options)) => super::setup::run_mcp(options, machine).await,
         Command::Signing(SigningCommand::Setup {
@@ -372,7 +374,7 @@ fn operation_name(action: &Action) -> &'static str {
         Action::DeveloperMode(DeveloperModeCommand::Reveal) => "Developer Mode",
         Action::DeveloperSupport(DeveloperSupportCommand::Install) => "Install developer support",
         Action::Connect { .. } => "Connect",
-        Action::Disconnect => "Disconnect",
+        Action::Disconnect { .. } => "Disconnect",
         Action::Status { .. } => "Status",
         Action::Observe { .. } => "Observation",
         Action::Act { .. } => "Actions",

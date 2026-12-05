@@ -28,13 +28,15 @@ manager. The main tool groups are:
 | Diagnostic analysis | `diagnostics_analyze`, `diagnostics_analysis_status`, `diagnostics_analysis_cancel`, `diagnostics_query`, `diagnostics_compare` |
 | Diagnostic access | `diagnostics_capabilities`, `diagnostics_plan`, `diagnostics_prepare`, `diagnostics_project`, `diagnostics_export` |
 | Browser | `browser_list`, `browser_doctor`, `browser_connect`, `browser_status`, `browser_send`, `browser_cancel`, `browser_disconnect` |
+| Command-line programs | `connect` with `kind`, then `act`, `observe`, `wait`, `status`, `disconnect`; goal suites: `suite_run`, `snapshot_accept` |
 
-One tool set covers mobile and browser targets. Each target reports its own
+One tool set covers mobile, browser and command-line targets. Each target reports its own
 capabilities. Use a known connected target directly. When connecting a device,
 use the returned screenshot if it is current. Use `observe` when the view is
 missing or stale. Unsupported requests are refused before input is sent. See the
 [CLI guide](cli.md) for target selection and shared command behavior, and the
-[browser guide](browser.md) for engine-specific support.
+[browser guide](browser.md) for engine-specific support. For command, terminal
+and MCP-server programs, see [Test command-line programs](cli-targets.md).
 
 For a mobile action, use `status` with its `actionId` for the full outcome.
 Use `status` with `targetId` and `history: true` to page through retained action

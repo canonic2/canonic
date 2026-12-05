@@ -1,7 +1,7 @@
 # Testrun documentation
 
-Testrun lets you inspect and control iOS, Android and browser targets from a CLI
-or a coding agent. Use it to reproduce behavior, capture evidence, and investigate
+Testrun lets you inspect and control iOS, Android and browser targets, and test
+command-line programs, from a CLI or a coding agent. Use it to reproduce behavior, capture evidence, and investigate
 app failures.
 
 ## Get started
@@ -18,6 +18,8 @@ app failures.
 - [iOS QA](ios.md) covers simulators, physical iPhones, and XCTest setup.
 - [Android QA](android.md) covers devices, emulators, and screen and app operations.
 - [Browsers](browser.md) covers isolated Chrome, Firefox and WebKit sessions.
+- [Test command-line programs](cli-targets.md) covers commands, terminal UIs
+  and MCP servers in isolated runs, with goal files, snapshots and CI suites.
 - [Build, install and launch an app](builds.md) explains how to run a configured build.
 - [Prepare an Expo project for device testing](projects.md) covers simulator and device preparation.
 - [Playback state, controls and volume](playback.md) covers inspecting and controlling playback.

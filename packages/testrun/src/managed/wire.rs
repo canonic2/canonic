@@ -69,7 +69,11 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "diagnostic_services_v1",
     "diagnostic_observability_v1",
     "diagnostic_reports_v1",
+    PROGRAM_TARGETS,
 ];
+
+/// Command, terminal and MCP program targets.
+pub(crate) const PROGRAM_TARGETS: &str = "program_targets_v1";
 
 /// The structured error a frame carries.
 pub(crate) fn error(value: &Value) -> Error {

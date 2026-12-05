@@ -46,6 +46,9 @@ pub(crate) struct Project {
     pub profiles: BTreeMap<String, NamedProfile>,
     #[serde(default)]
     pub options: Value,
+    /// Command-line testing settings, decoded by `crate::program::config`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<Value>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

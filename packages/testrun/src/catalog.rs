@@ -181,6 +181,8 @@ fn build() -> Vec<Value> {
     result.extend(crate::project::schema::tools());
     result.extend(crate::diagnostics::tools());
     crate::browser::api::extend(&mut result);
+    crate::program::schema::extend(&mut result);
+    result.extend(crate::program::schema::tools());
     result.extend(crate::documentation::tools());
     declare_pages(&mut result);
     result
