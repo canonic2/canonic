@@ -1,13 +1,31 @@
 # Install and update Hub
 
 The same Hub executable provides the command-line interface and MCP server.
-For binary downloads and release notes, see the
-[Hub downloads page](https://canonic.sh/hub/releases/).
 
+## Install from a release
+
+On macOS or Linux, run:
+
+```sh
+curl -fsSL https://canonic.sh/hub/install.sh | sh
+```
+
+The installer puts `hub` in `~/.local/bin`. Add that directory to your PATH if prompted.
+
+On Windows, run in PowerShell:
+
+```powershell
+irm -UseBasicParsing https://canonic.sh/hub/install.ps1 | iex
+```
+
+Open a new PowerShell window to pick up the updated user PATH. Run `hub --version`
+to confirm the installation. Rerun the same command to update Hub.
+
+For manual downloads, see the [Hub Install page](https://canonic.sh/hub/install/).
 Extract the archive for your platform and add the directory containing
-`hub` or `hub.exe` to your PATH. Run `hub --version` to confirm the
-installation. To update a binary installation, replace the executable with
-one from the newer archive.
+`hub` or `hub.exe` to your PATH. Replace the executable with one from a
+newer archive to update a manual installation. See the
+[changelog](https://canonic.sh/hub/changelog/) for release notes.
 
 ## Before building from source
 
