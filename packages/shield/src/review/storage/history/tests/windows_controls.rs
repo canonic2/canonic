@@ -19,13 +19,13 @@ fn restrict(path: &Path, denied: u32) {
         format!("D:P(D;;0x{denied:x};;;{sid})(A;;FA;;;{sid})(A;;FA;;;SY)")
             .parse()
             .unwrap();
-    let file = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)
         .unwrap();
     wrappers::SetSecurityInfo(
-        &file,
+        &mut file,
         SeObjectType::SE_FILE_OBJECT,
         SecurityInformation::Dacl | SecurityInformation::ProtectedDacl,
         None,

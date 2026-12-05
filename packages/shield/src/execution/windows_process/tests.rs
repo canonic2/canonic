@@ -1,5 +1,6 @@
 //! Native Job lifecycle checks keep exact owned process handles through cleanup.
 use super::*;
+use crate::policy;
 use std::{
     fs,
     io::{Read, Write},
