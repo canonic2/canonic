@@ -400,6 +400,7 @@ pub(crate) struct Observer {
     access_paths: crate::configuration::AccessPaths,
     working_files: Option<WorkingFiles>,
     command_root: OnceCell<Option<PathBuf>>,
+    managed_roots: OnceCell<crate::agents::hub_workspace::ManagedRoots>,
     cache: RefCell<BTreeMap<(PathBuf, bool), Option<PathBuf>>>,
     directories: RefCell<BTreeMap<PathBuf, Option<bool>>>,
     #[cfg(any(unix, windows))]
@@ -437,6 +438,7 @@ impl Observer {
                 &serde_json::json!({"root":if read { "read" } else { "write" }}),
                 true,
                 false,
+                None,
             )?;
         Some(roots.into_iter().map(|root| root.path).collect())
     }
@@ -450,6 +452,7 @@ impl Observer {
             access_paths: crate::configuration::AccessPaths::default(),
             working_files: None,
             command_root: OnceCell::new(),
+            managed_roots: OnceCell::new(),
             cache: RefCell::new(BTreeMap::new()),
             directories: RefCell::new(BTreeMap::new()),
             #[cfg(any(unix, windows))]
@@ -511,6 +514,7 @@ impl Observer {
         reference: &Value,
         follow: bool,
         include_missing: bool,
+        target: Option<&Path>,
     ) -> Option<Vec<ReferenceRoot>> {
         let suffix = reference["path"].as_str().unwrap_or(".");
         let mut paths = match reference["root"].as_str()? {
@@ -535,6 +539,17 @@ impl Observer {
             }
             "read" | "write" => {
                 let mut roots = vec![self.project.join(suffix).into()];
+                let managed = self
+                    .managed_roots
+                    .get_or_init(|| crate::agents::hub_workspace::ManagedRoots::new(&self.project));
+                for root in managed.paths(target) {
+                    let path = self.observed(&root.join(suffix), follow)?;
+                    if !path.starts_with(root) {
+                        self.unverified.set(true);
+                        return None;
+                    }
+                    roots.push(path.into());
+                }
                 if let Some(scope) = &self.working_files {
                     for root in scope.roots(reference["root"] == "read") {
                         let base = self.observed(root, true)?;
@@ -621,7 +636,7 @@ impl Observer {
             self.unverified.set(true);
             return Some("evidence_unavailable");
         };
-        let Some(expected) = self.reference(reference, true, false) else {
+        let Some(expected) = self.reference(reference, true, false, Some(&path)) else {
             return Some("evidence_unavailable");
         };
         if !fs::metadata(&path).is_ok_and(|m| m.is_file()) {
@@ -680,7 +695,12 @@ impl Observer {
             .iter()
             .find_map(|key| predicate.get(*key).map(|v| (*key, v)))
             .ok_or(Error::Syntax)?;
-        let Some(roots) = self.reference(reference, kind != "exact" || target.follow, false) else {
+        let Some(roots) = self.reference(
+            reference,
+            kind != "exact" || target.follow,
+            false,
+            Some(&path),
+        ) else {
             return Ok(Some(Unavailable("roots_unverified")));
         };
         let inside = roots.iter().any(|root| root.relative(&path).is_some());
@@ -694,7 +714,8 @@ impl Observer {
             return Ok(Some(Mismatch("location_outside")));
         }
         for reference in predicate["exclude"].as_array().into_iter().flatten() {
-            let Some(exclusions) = self.reference(reference, target.follow, true) else {
+            let Some(exclusions) = self.reference(reference, target.follow, true, Some(&path))
+            else {
                 return Ok(Some(Unavailable("exclusions_unverified")));
             };
             for ReferenceRoot { path: excluded, .. } in exclusions {

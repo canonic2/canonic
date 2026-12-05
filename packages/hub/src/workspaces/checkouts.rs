@@ -30,15 +30,59 @@ struct Record {
     /// The canonical project root.
     project: PathBuf,
     root_id: String,
-    workspaces: Vec<Checkout>,
+    workspaces: Vec<ListedCheckout>,
+    /// Known identities that did not match a live checkout on publication.
+    /// They prevent re-attestation and are invisible to registry consumers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retained_bindings: Vec<ListedCheckout>,
 }
 
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Checkout {
+struct ListedCheckout {
     id: String,
     /// The canonical checkout folder.
     checkout: PathBuf,
+    /// Identity observed alongside a live provider receipt. Older records
+    /// remain readable, but cannot authorize a Shield location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<Binding>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Binding {
+    device: u64,
+    inode: u64,
+    birth: std::num::NonZeroU64,
+    gitfiles: Vec<PathBuf>,
+}
+
+#[cfg(unix)]
+impl Binding {
+    fn same_directory(&self, other: &Self) -> bool {
+        (self.device, self.inode, self.birth) == (other.device, other.inode, other.birth)
+    }
+}
+
+#[cfg(unix)]
+fn binding(checkout: &Path, workspace: &Workspace) -> Option<Binding> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = checkout.symlink_metadata().ok()?;
+    if !metadata.is_dir() {
+        return None;
+    }
+    let gitfiles = if let Some(receipt) = &workspace.gate_receipt {
+        receipt.checkout_gitfiles()?
+    } else {
+        vec![PathBuf::from(".git")]
+    };
+    Some(Binding {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        birth: super::model::Identity::birth_of(metadata.created().ok()?)?,
+        gitfiles,
+    })
 }
 
 /// Whether Hub created `workspace`'s checkout: a Git or Gate checkout made for
@@ -73,27 +117,78 @@ fn record(
     }
     let root = project::root_of(root);
     let project = root.canonicalize().ok()?;
-    let previous = previous.filter(|previous| previous.project == project);
+    let previous =
+        previous.filter(|previous| previous.project == project && previous.root_id == root_id);
+    let mut retained_bindings = Vec::new();
     let workspaces = state
         .workspaces
         .values()
         .filter(|workspace| created(state, workspace))
         .filter_map(|workspace| {
+            let saved = previous.and_then(|previous| {
+                previous
+                    .workspaces
+                    .iter()
+                    .chain(&previous.retained_bindings)
+                    .find(|entry| entry.id == workspace.id)
+            });
+            let bound = saved.filter(|entry| entry.binding.is_some());
             // A checkout not yet on disk is listed once it is. A stored
             // location relative to the project resolves against it.
-            let checkout = Checkout {
+            let Ok(path) = root.join(&workspace.checkout.path).canonicalize() else {
+                retained_bindings.extend(bound.cloned());
+                return None;
+            };
+            let mut checkout = ListedCheckout {
                 id: workspace.id.clone(),
-                checkout: root.join(&workspace.checkout.path).canonicalize().ok()?,
+                checkout: path,
+                binding: None,
             };
             if checkout.checkout == project {
                 return None;
             }
-            let listed = previous.is_some_and(|previous| previous.workspaces.contains(&checkout));
-            let verified = || {
-                let operation = state.operations.get(&workspace.operation_id)?;
-                crate::execution::coordination::verify_checkout(workspace, operation).ok()
-            };
-            (listed || verified().is_some()).then_some(checkout)
+            let listed = saved.is_some_and(|entry| entry.checkout == checkout.checkout);
+            // Observe the identity before and after verification, so a
+            // replacement during the check binds nothing.
+            let observed = binding(&checkout.checkout, workspace);
+            if let Some(saved) = bound
+                && let Some(previous_binding) = &saved.binding
+            {
+                if !observed
+                    .as_ref()
+                    .is_some_and(|binding| previous_binding.same_directory(binding))
+                {
+                    // A missing or different directory cannot replace an old
+                    // attestation, even on a later registry write.
+                    retained_bindings.push(saved.clone());
+                    return None;
+                }
+                if saved.checkout == checkout.checkout && observed == saved.binding {
+                    return Some(saved.clone());
+                }
+            }
+            if listed && observed.is_none() {
+                return Some(checkout);
+            }
+            let verified = state
+                .operations
+                .get(&workspace.operation_id)
+                .is_some_and(|operation| {
+                    crate::execution::coordination::verify_checkout(workspace, operation).is_ok()
+                });
+            if verified {
+                checkout.binding = observed.filter(|before| {
+                    binding(&checkout.checkout, workspace).as_ref() == Some(before)
+                });
+            }
+            if checkout.binding.is_none() && bound.is_some() {
+                retained_bindings.extend(bound.cloned());
+                return None;
+            }
+            if !verified && !listed {
+                return None;
+            }
+            Some(checkout)
         })
         .collect();
     Some(Record {
@@ -101,6 +196,7 @@ fn record(
         project,
         root_id: root_id.to_owned(),
         workspaces,
+        retained_bindings,
     })
 }
 
@@ -189,7 +285,7 @@ mod tests {
         let mut state = Registry::default();
         assert_eq!(
             record(&root, "r", &state, None).unwrap().workspaces,
-            Vec::<Checkout>::new()
+            Vec::<ListedCheckout>::new()
         );
         assert!(
             record(temp.path(), "r", &state, None).is_none(),
@@ -209,16 +305,18 @@ mod tests {
             version: VERSION,
             project: project.clone(),
             root_id: "r".into(),
-            workspaces: vec![Checkout {
+            workspaces: vec![ListedCheckout {
                 id: "w".into(),
                 checkout: checkout.clone(),
+                binding: None,
             }],
+            retained_bindings: Vec::new(),
         };
         assert_eq!(
             record(&root, "r", &state, Some(&previous))
                 .unwrap()
                 .workspaces,
-            Vec::<Checkout>::new()
+            Vec::<ListedCheckout>::new()
         );
     }
 }

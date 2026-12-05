@@ -66,6 +66,20 @@ struct BranchSource {
 }
 
 impl Receipt {
+    #[cfg(unix)]
+    pub(crate) fn checkout_gitfiles(&self) -> Option<Vec<PathBuf>> {
+        let observed = report(&self.report).ok()?;
+        self.repositories
+            .iter()
+            .map(|id| {
+                let entry = entry_path(&observed.repository_details, id, "worktree_entry").ok()?;
+                // Both paths come from the same provider observation. The
+                // relative entry survives a lexical alias or a project move.
+                Some(entry.strip_prefix(&observed.location).ok()?.join(".git"))
+            })
+            .collect()
+    }
+
     /// Map Hub-owned location fields only; Gate's opaque reports and plans
     /// remain historical provider evidence rather than rewritten authority.
     pub(crate) fn map_locations(

@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod locations;
+pub(crate) use locations::ManagedRoots;
+
 const LINK: &str = ".hub/local/workspace.json";
 const RECEIPTS: &str = ".hub/local/agent-config/receipts.json";
 /// Hub's project state folder, which names the project's per-user folder.

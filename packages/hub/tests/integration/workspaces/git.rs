@@ -127,6 +127,59 @@ fn invoke(manager: &Manager, args: &[String]) -> Value {
 }
 
 #[test]
+fn managed_checkout_attestation_follows_verified_directory_lifecycle() {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut manager = Manager::create(true);
+    initialize(&manager);
+    let path = endpoints(&manager.root).join("workspaces.json");
+    let registry = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(registry()["workspaces"], json!([]));
+    let created = invoke(&manager, &args(&manager, "alpha", &fresh_id()));
+    assert_eq!(
+        created["data"]["operation"]["phase"], "succeeded",
+        "{created}"
+    );
+    let checkout = manager
+        .project
+        .with_file_name("alpha")
+        .canonicalize()
+        .unwrap();
+    let metadata = fs::metadata(&checkout).unwrap();
+    let live = registry();
+    let entry = &live["workspaces"][0];
+    assert_eq!(entry["checkout"], json!(checkout));
+    assert_eq!(entry["binding"]["inode"], metadata.ino());
+    assert_eq!(entry["binding"]["gitfiles"], json!([".git"]));
+    assert!(entry["binding"]["birth"].as_u64().is_some());
+
+    manager.stop();
+    let moved = checkout.with_file_name("moved-aside");
+    fs::rename(&checkout, &moved).unwrap();
+    manager.start();
+    assert_eq!(registry()["workspaces"], json!([]));
+    manager.stop();
+    fs::create_dir(&checkout).unwrap();
+    manager.start();
+    assert_eq!(registry()["workspaces"], json!([]));
+    assert_eq!(registry()["retained_bindings"][0], *entry);
+    manager.stop();
+    fs::remove_dir(&checkout).unwrap();
+    fs::rename(&moved, &checkout).unwrap();
+    manager.start();
+    assert_eq!(registry()["workspaces"][0], *entry);
+
+    let removed = settled(&manager, call(&manager.root, &keep_all("alpha")));
+    assert_eq!(
+        removed["data"]["operation"]["phase"], "succeeded",
+        "{removed}"
+    );
+    assert_eq!(registry()["workspaces"], json!([]));
+    assert!(checkout.is_dir(), "registration removal keeps the checkout");
+    manager.stop();
+}
+
+#[test]
 fn checkout_hooks_sync_ignored_files_and_can_be_disabled_locally() {
     let manager = Manager::new();
     initialize(&manager);
