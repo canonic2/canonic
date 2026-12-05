@@ -57,6 +57,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "argument-path-file-kind-v1",
     "environment-unset-or-empty-v1",
     rules::command_environment::CAPABILITY,
+    rules::code_variables::CAPABILITY,
     "project-node-tests-v1",
     "project-node-scripts-v1",
     "structured-rules-v1",

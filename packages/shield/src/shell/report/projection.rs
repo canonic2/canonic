@@ -132,8 +132,14 @@ impl Serialize for Operation {
                     fields.serialize_entry("context", context)?;
                 }
             }
-            Data::Assignments { assignments } => {
+            Data::Assignments {
+                assignments,
+                code_variables,
+            } => {
                 fields.serialize_entry("assignments", assignments)?;
+                if !code_variables.is_empty() {
+                    fields.serialize_entry("code_variables", code_variables)?;
+                }
             }
             Data::Named { name } => fields.serialize_entry("name", &Private::new(name, private))?,
             Data::Operator { operator } => fields.serialize_entry("operator", operator)?,

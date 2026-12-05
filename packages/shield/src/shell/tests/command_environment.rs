@@ -10,7 +10,8 @@ fn rule(executable: &str, arguments: &[&str]) -> Value {
         "requirements":{"command_environment":{
             "ACME_MODE":{"exact":"test mode"},
             "ACME_REGISTRY":{"within":{"root":"read"}},
-            "ACME_EMPTY":{"exact":""}
+            "ACME_EMPTY":{"exact":""},
+            "HOME":{"within":{"root":"read"}}
         }},
         "on_unmet":{"decision":"ask"}
     })
@@ -67,12 +68,28 @@ fn command_environment_covers_exact_assignments_for_both_shell_forms() {
     for source in [
         "env -i ACME_MODE='test mode' acme inspect",
         "env -u HOME ACME_MODE='test mode' acme inspect",
-        "env -S \"ACME_MODE='test mode' acme inspect\"",
-        "env -- ACME_MODE='test mode' acme inspect",
-        "env ACME_MODE='test mode' 'unsupported-name=other' acme inspect",
+        "env --unset=HOME -i ACME_MODE='test mode' acme inspect",
         "env acme inspect",
-        "ACME_MODE='test mode'",
+        "env -i acme inspect",
         "ACME_MODE='test mode' env ACME_MODE='test mode' acme inspect",
+        // env reads NAME=value operands after `--` too.
+        "env -- ACME_MODE='test mode' acme inspect",
+        "env -i -- ACME_MODE='test mode' acme inspect",
+    ] {
+        assert_eq!(
+            analyze(source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap()["decision"],
+            "allow",
+            "{source}"
+        );
+    }
+    for source in [
+        "env -S \"ACME_MODE='test mode' acme inspect\"",
+        "env -- LD_PRELOAD=/tmp/hook.so acme inspect",
+        "env -- -u HOME acme inspect",
+        "env ACME_MODE='test mode' 'unsupported-name=other' acme inspect",
+        "env ACME_MODE='test mode' -u HOME acme inspect",
+        "ACME_MODE='test mode'",
+        "ACME_MODE='test mode' nice acme inspect",
     ] {
         assert_eq!(
             analyze(source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap()["decision"],
@@ -111,6 +128,20 @@ fn command_environment_checks_physical_read_roots_in_both_forms() {
             (String::new(), "ask"),
         ] {
             let source = format!("{launcher}ACME_REGISTRY='{value}' acme inspect");
+            let result = analyze(&source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
+            assert_eq!(result["decision"], expected, "{source}: {result}");
+        }
+        // A temporary HOME, a code variable, is allowed within an approved root.
+        let home = approved.join("data").display().to_string();
+        let other = outside.join("data").display().to_string();
+        for (source, expected) in [
+            (format!("{launcher}HOME={home} acme inspect"), "allow"),
+            (format!("{launcher}HOME={other} acme inspect"), "ask"),
+            (
+                format!("{launcher}HOME={home} XDG_CONFIG_HOME={home} acme inspect"),
+                "ask",
+            ),
+        ] {
             let result = analyze(&source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
             assert_eq!(result["decision"], expected, "{source}: {result}");
         }
@@ -153,7 +184,12 @@ fn command_environment_preserves_applied_restrictions_and_independent_review() {
                 "arguments":{"kind":"exact","values":["inspect"]}}});
         let evaluator = engine(&[declaration, overriding], None);
         for launcher in ["", "env "] {
+            // ACME_MODE changes nothing that runs, so the applied rule decides.
             let source = format!("{launcher}ACME_MODE='test mode' acme inspect");
+            let result = analyze(&source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+            assert_eq!(result["decision"], decision, "{result}");
+            // A code variable keeps its own review under any applied rule.
+            let source = format!("{launcher}LD_PRELOAD=/tmp/hook.so acme inspect");
             let result = analyze(&source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
             assert_eq!(
                 result["decision"],
@@ -211,4 +247,270 @@ fn command_environment_preserves_applied_restrictions_and_independent_review() {
     )
     .unwrap();
     assert_eq!(result["decision"], "allow", "{result}");
+}
+
+/// Baseline's reviewed catch-all, a Cargo test rule and an Acme refusal, with
+/// an optional tool pack declaring Acme's code variables.
+fn packs(tool: bool) -> Evaluator {
+    let catch_all = json!({"id":"unclassified-argv","conditions":{"domain":"argv",
+        "executable":{"not":{"one_of":["rm","/bin/rm"]}},"arguments":{"kind":"any"}},
+        "decision":"deny","fallback":true,
+        "reason":"No installed baseline rule established the effects of this command form."});
+    let rules = [
+        catch_all,
+        json!({"id":"cargo-nextest","decision":"allow","conditions":{"domain":"argv",
+            "executable":"cargo","arguments":{"kind":"prefix","values":["nextest","run"]}}}),
+        json!({"id":"hub-setup","decision":"allow","conditions":{"domain":"argv",
+            "executable":"hub","arguments":{"kind":"prefix","values":["--project"]}}}),
+        json!({"id":"acme-write","decision":"deny","conditions":{"domain":"argv",
+            "executable":"acme","arguments":{"kind":"exact","values":["write"]}}}),
+    ];
+    let baseline = crate::policy::baseline::tests::source("canonic/baseline", "0.21.5", &rules);
+    let mut texts = vec![baseline];
+    let mut selections = vec![json!({"id":"canonic/baseline","version":"0.21.5",
+        "profile":"recommended","path":"baseline.yml","registry_identity":"main"})];
+    if tool {
+        texts.push(
+            json!({"schema_version":1,"kind":"pack","id":"acme/tool","version":"1.0.0",
+            "description":"Acme","license":"MIT","maintainers":["Acme"],
+            "engines":{"shield":env!("CARGO_PKG_VERSION")},
+            "capabilities":["code-variables-v1","structured-rules-v1"],"rules":[],
+            "code_variables":[
+                {"name":"ACME_HOOK","reason":"Acme runs this program before each step."},
+                {"name":"ACME_TARGET_*_RUNNER"},
+                {"name":"RUSTC_WRAPPER","reason":"Cargo runs this program in place of rustc."}
+            ]})
+            .to_string(),
+        );
+        selections.push(
+            json!({"id":"acme/tool","version":"1.0.0","profile":"recommended","path":"tool.yml"}),
+        );
+    }
+    let config = json!({"schema_version":1,"packs":selections});
+    let snapshot = Candidate::from_yaml(&config.to_string())
+        .unwrap()
+        .capture(&texts, None)
+        .unwrap();
+    Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap()
+}
+
+const NEXTEST: &str = "cargo nextest run --locked --lib 'checkout::'";
+
+#[test]
+fn literal_environment_is_decided_on_the_launched_command() {
+    let evaluator = packs(false);
+    let decide = |source: &str| {
+        analyze(source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap()["decision"].clone()
+    };
+    for (command, expected) in [
+        (NEXTEST, "allow"),
+        ("hub --project /tmp/acme setup --dry-run --json", "allow"),
+        ("acme write", "deny"),
+        ("acme unknown", "deny"),
+    ] {
+        assert_eq!(decide(command), expected, "{command}");
+        for prefix in [
+            "TMPDIR=/tmp ",
+            "TMPDIR=/tmp ACME_TEST_DIR=/tmp/acme ",
+            "env TMPDIR=/tmp ",
+            "/usr/bin/env TMPDIR=/tmp ",
+            "env -u _HUB_SESSION_OWNER TMPDIR=/tmp ",
+            "env --unset=_HUB_SESSION_OWNER --unset _HUB_OTHER ",
+            "env -i TMPDIR=/tmp ",
+            "env --ignore-environment -- ",
+            "env -- TMPDIR=/tmp ",
+            "env -i -- TMPDIR=/tmp ",
+            "env HUB_TEST_USER_DIR=/tmp/acme-user ",
+            "env ",
+            "TMPDIR=/tmp env -u HOME ",
+        ] {
+            let source = format!("{prefix}{command}");
+            let result = analyze(&source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+            assert_eq!(result["decision"], expected, "{source}: {result}");
+            if expected == "allow" {
+                assert_ne!(result["coverage"], "partial", "{source}: {result}");
+            }
+        }
+    }
+    let result = analyze(
+        &format!("env TMPDIR=/tmp {NEXTEST}"),
+        Dialect::Bash,
+        "/acme",
+        "/acme",
+        &evaluator,
+    )
+    .unwrap();
+    let operations = result["operations"].as_array().unwrap();
+    assert!(
+        operations
+            .iter()
+            .any(|op| op["coverage"] == "literal-command-environment" && op["decision"] == "allow"),
+        "{result}"
+    );
+    assert!(
+        operations
+            .iter()
+            .any(|op| op["request"]["executable"] == "env"
+                && op["evaluation"]["evaluation"]["reason"] == "literal-command-environment"),
+        "{result}"
+    );
+    // The assignment evidence holds only NAME=value words, not env's options,
+    // so reports and native path checks never read an option as a value.
+    let source = format!("env -u HOME --unset=.shield -- TMPDIR=/tmp {NEXTEST}");
+    let result = analyze(&source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+    let recorded: Vec<_> = result["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["coverage"] == "literal-command-environment")
+        .flat_map(|op| op["assignments"].as_array().unwrap().clone())
+        .map(|word| word["literal"].clone())
+        .collect();
+    assert_eq!(recorded, [json!("TMPDIR=/tmp")], "{result}");
+    // Forms env does not only set, unset or reset keep their review.
+    for (source, expected) in [
+        (format!("env -S 'TMPDIR=/tmp {NEXTEST}'"), "deny"),
+        (
+            format!("env --split-string='TMPDIR=/tmp {NEXTEST}'"),
+            "deny",
+        ),
+        (format!("env -C /tmp {NEXTEST}"), "ask"),
+        (format!("env --chdir=/tmp {NEXTEST}"), "ask"),
+        (format!("TMPDIR=\"$UNKNOWN\" {NEXTEST}"), "ask"),
+        (format!("env TMPDIR=\"$UNKNOWN\" {NEXTEST}"), "deny"),
+        (format!("env TMPDIR=/tmp -u HOME {NEXTEST}"), "deny"),
+        (format!("env 'not-a-name=1' {NEXTEST}"), "deny"),
+    ] {
+        let result = analyze(&source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+        assert_eq!(result["decision"], expected, "{source}: {result}");
+    }
+}
+
+#[test]
+fn code_variables_ask_and_name_the_variable() {
+    for tool in [false, true] {
+        let evaluator = packs(tool);
+        for (variable, source) in [
+            ("PATH", "shield"),
+            ("path", "shield"),
+            ("DYLD_INSERT_LIBRARIES", "shield"),
+            ("LD_PRELOAD", "shield"),
+            ("LD_LIBRARY_PATH", "shield"),
+            ("BASH_ENV", "shield"),
+            ("ENV", "shield"),
+            ("ZDOTDIR", "shield"),
+            ("HOME", "shield"),
+            ("XDG_CONFIG_HOME", "shield"),
+            ("XDG_CONFIG_DIRS", "shield"),
+            ("SSH_ASKPASS", "shield"),
+            ("SUDO_ASKPASS", "shield"),
+            ("RUSTC_WRAPPER", "acme/tool"),
+            ("ACME_HOOK", "acme/tool"),
+            ("ACME_TARGET_X86_64_RUNNER", "acme/tool"),
+        ] {
+            for launcher in ["", "env ", "env -u HOME "] {
+                let command = format!("{launcher}{variable}=/tmp/acme {NEXTEST}");
+                let result =
+                    analyze(&command, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+                if source == "acme/tool" && !tool {
+                    assert_eq!(result["decision"], "allow", "{command}: {result}");
+                    continue;
+                }
+                assert_eq!(result["decision"], "ask", "{command}: {result}");
+                let named = named_code_variable(&command, &result);
+                assert_eq!(named["name"], variable, "{command}");
+                assert_eq!(named["source"], source, "{command}");
+            }
+        }
+        // A code variable does not soften a refusal of the command it launches.
+        for source in [
+            "PATH=/tmp acme write",
+            "env LD_PRELOAD=/tmp/x.so acme write",
+        ] {
+            let result = analyze(source, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+            assert_eq!(result["decision"], "deny", "{source}: {result}");
+        }
+    }
+}
+
+/// The first variable an Ask names, from the assignments' `code-environment`
+/// operation.
+fn named_code_variable(command: &str, result: &Value) -> Value {
+    let code = result["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["coverage"] == "code-environment")
+        .unwrap_or_else(|| panic!("{command}: {result}"));
+    assert_eq!(code["decision"], "ask", "{command}");
+    code["code_variables"][0].clone()
+}
+
+#[test]
+fn a_temporary_config_home_asks_for_any_command() {
+    let git = json!({"id":"git-status","decision":"allow","conditions":{"domain":"argv",
+        "executable":"git","arguments":{"kind":"exact","values":["status"]}}});
+    let evaluator = engine(&[git], None);
+    for (command, variable) in [
+        ("HOME=/tmp/acme git status", "HOME"),
+        (
+            "env XDG_CONFIG_HOME=/tmp/acme git status",
+            "XDG_CONFIG_HOME",
+        ),
+    ] {
+        let result = analyze(command, Dialect::Bash, "/acme", "/acme", &evaluator).unwrap();
+        assert_eq!(result["decision"], "ask", "{command}: {result}");
+        assert_eq!(named_code_variable(command, &result)["name"], variable);
+    }
+}
+
+#[test]
+fn code_variable_guidance_names_the_variable_and_its_pack() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    let evaluator = packs(true);
+    let evaluate = |source: &str| {
+        evaluator
+            .evaluate_normalized(
+                &crate::policy::resolution::normalized::Input::Shell {
+                    dialect: "bash".into(),
+                    dialect_version: None,
+                    source: source.into(),
+                    original_input: json!({}),
+                },
+                &crate::policy::resolution::normalized::Context {
+                    cwd: cwd.into(),
+                    environment: None,
+                    working_files: None,
+                },
+                cwd,
+                None,
+                &crate::evidence::now(),
+                &|| Ok(()),
+            )
+            .unwrap()
+    };
+    for (source, expected) in [
+        (
+            format!("env DYLD_INSERT_LIBRARIES=/tmp/x.dylib {NEXTEST}"),
+            "`DYLD_INSERT_LIBRARIES` (makes the dynamic loader load other code)",
+        ),
+        (
+            format!("PATH=/tmp/bin {NEXTEST}"),
+            "`PATH` (changes which programs a command finds)",
+        ),
+        (
+            format!("env RUSTC_WRAPPER=/tmp/wrap {NEXTEST}"),
+            "`RUSTC_WRAPPER` (Cargo runs this program in place of rustc, declared by the acme/tool pack)",
+        ),
+    ] {
+        let value = evaluate(&source);
+        assert_eq!(value["decision"], "ask", "{source}: {value}");
+        let message = value["explanation"]["guidance"][0]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{source}: {value}"));
+        assert!(message.contains(expected), "{source}: {message}");
+    }
+    let value = evaluate(&format!("env TMPDIR=/tmp {NEXTEST}"));
+    assert_eq!(value["decision"], "allow", "{value}");
 }

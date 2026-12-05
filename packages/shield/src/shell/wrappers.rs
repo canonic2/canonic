@@ -279,6 +279,18 @@ fn launcher_offset<'a>(word: impl Fn(usize) -> Option<&'a str>) -> Option<Wrappe
                 } else if value.starts_with("--unset=") || value.starts_with("--chdir=") {
                     cwd_unknown |= value.starts_with("--chdir=");
                     offset += 1;
+                } else if value == "--" {
+                    // env still reads NAME=value operands after `--`; the
+                    // command is the first word that is not one. Treating the
+                    // first assignment as the command would misname the child.
+                    offset += 1;
+                    while word(offset).is_some_and(assignment) {
+                        offset += 1;
+                    }
+                    return (!word(offset)?.starts_with('-')).then_some(Wrapper {
+                        offset,
+                        cwd_unknown,
+                    });
                 } else {
                     break;
                 }

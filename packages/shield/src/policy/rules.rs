@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 pub(crate) mod agent_outputs;
 pub(super) mod argument_rules;
+pub(crate) mod code_variables;
 pub(crate) mod command_environment;
 pub(crate) mod directories;
 pub(crate) mod patterns;

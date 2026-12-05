@@ -360,6 +360,9 @@ fn reason(
         }
         C::Partial => (2,"runs a program whose effects Shield cannot inspect, so the user decides".into(),vec![]),
         C::AssignmentPrefix => (2,"sets environment variables that can change what the command does, so the user decides".into(),vec![]),
+        C::CodeEnvironment => (2, code_environment(operation.code_variables()), vec![
+            "If the variable is not needed, run the command without it. For a recurring reviewed value, a rule's command_environment requirement can cover it.".into(),
+        ]),
         C::ComputedAssignment => (2,"sets a shell variable from a value known only when it runs, so the user decides".into(),vec![]),
         C::BackgroundJobKill => (2,"signals a PID originating from a background job in this request; runtime ownership is unverified, so the user decides".into(),vec![]),
         C::RuntimeStatusArguments => (2,"uses an exit status known only when it runs, so the user decides".into(),vec![]),
@@ -448,6 +451,28 @@ fn item(
         }
     }
     item
+}
+/// Names each code variable an assignment sets, who treats it as code and why.
+fn code_environment(variables: &[policy::rules::code_variables::Match]) -> String {
+    let named: Vec<_> = variables
+        .iter()
+        .map(|variable| {
+            let owner = if variable.source == policy::rules::code_variables::BUILT_IN_SOURCE {
+                String::new()
+            } else {
+                format!(", declared by the {} pack", variable.source)
+            };
+            format!(
+                "`{}` ({}{owner})",
+                variable.name,
+                variable.reason.trim_end_matches('.')
+            )
+        })
+        .collect();
+    format!(
+        "sets {}, which can change what the command runs, so the user decides",
+        named.join(", ")
+    )
 }
 fn rule_ask(evaluation: &policy::Evaluation) -> (u8, String, Vec<String>) {
     if evaluation.matches.is_empty() {

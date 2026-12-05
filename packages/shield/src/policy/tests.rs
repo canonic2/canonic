@@ -88,6 +88,37 @@ fn rule_and_precondition_nul_validation_preserves_literal_escape_matching() {
 }
 
 #[test]
+fn code_variables_require_their_capability_and_valid_patterns() {
+    let mut doc = document("acme/code", vec![rule("inspect", "any", &[], "allow")]);
+    doc["code_variables"] = json!([
+        {"name":"ACME_HOOK","reason":"Acme runs this program before each step."},
+        {"name":"ACME_TARGET_*_RUNNER"}
+    ]);
+    // A declaration without the capability is refused, as every feature is.
+    assert!(Pack::from_yaml(&doc.to_string()).is_err());
+    let mut capabilities = doc["capabilities"].as_array().unwrap().clone();
+    capabilities.push(json!("code-variables-v1"));
+    doc["capabilities"] = json!(capabilities);
+    let pack = Pack::from_yaml(&doc.to_string()).unwrap();
+    assert_eq!(pack.document.code_variables.len(), 2);
+    for invalid in [
+        json!([{"name":"*"}]),
+        json!([{"name":"ACME HOOK"}]),
+        json!([{"name":"ACME_HOOK"},{"name":"ACME_HOOK"}]),
+        json!([{"name":"ACME_HOOK","reason":""}]),
+        json!([{"name":"ACME_HOOK","run":"always"}]),
+    ] {
+        let mut bad = doc.clone();
+        bad["code_variables"] = invalid.clone();
+        assert!(Pack::from_yaml(&bad.to_string()).is_err(), "{invalid}");
+    }
+    // The capability without a declaration is refused too.
+    let mut unused = doc.clone();
+    unused.as_object_mut().unwrap().remove("code_variables");
+    assert!(Pack::from_yaml(&unused.to_string()).is_err());
+}
+
+#[test]
 fn option_allowlists_preserve_values_boundaries_and_unknown_options() {
     let mut safe = rule("inspect", "any", &[], "allow");
     safe["conditions"]["arguments"] = json!({"kind":"options","prefix":["log"],"flags":["--oneline","-p","-z"],"values":["-n","--format"],"operands":true});

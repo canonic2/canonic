@@ -452,6 +452,17 @@ impl Plan {
     ) -> &[crate::policy::rules::directories::DirectoryOption] {
         &self.directory_options
     }
+    /// Each selected pack's code variable declarations, in selection order.
+    pub(crate) fn code_variables(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[crate::policy::rules::code_variables::CodeVariable])> {
+        self.metadata.packs.iter().map(|pack| {
+            (
+                pack.document.id.as_str(),
+                pack.document.code_variables.as_slice(),
+            )
+        })
+    }
     pub(crate) fn time_sensitive(&self) -> bool {
         self.metadata
             .custom

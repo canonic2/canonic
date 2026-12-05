@@ -6,6 +6,7 @@ use super::{
     Error, resolution,
     rules::{
         Precondition, Rule,
+        code_variables::{self, CodeVariable},
         directories::{self, DirectoryOption},
         patterns,
     },
@@ -53,6 +54,8 @@ pub(super) struct PackDocument {
     pub(super) directory_options: Vec<DirectoryOption>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) mcp_integrations: BTreeMap<String, crate::mcp_connections::Integration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) code_variables: Vec<CodeVariable>,
 }
 
 /// The program versions a pack requires, keyed by program name. Shield is the
@@ -90,6 +93,7 @@ impl PackDocument {
             preconditions,
             directory_options: self.directory_options.clone(),
             mcp_integrations: self.mcp_integrations.clone(),
+            code_variables: self.code_variables.clone(),
         }
     }
     pub(super) fn templates_enabled(&self) -> bool {
@@ -358,6 +362,10 @@ impl PackDocument {
         directories::validate(&self.directory_options)?;
         if !self.directory_options.is_empty() {
             expected.insert(DIRECTORY_OPTIONS.into());
+        }
+        code_variables::validate(&self.code_variables)?;
+        if !self.code_variables.is_empty() {
+            expected.insert(code_variables::CAPABILITY.into());
         }
         if let Some(extra) = extra {
             if self.dependencies.is_some() {

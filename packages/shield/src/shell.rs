@@ -544,6 +544,7 @@ impl Analysis<'_> {
                     Decision::Ask,
                     Data::Assignments {
                         assignments: words[..prefix].to_vec(),
+                        code_variables: Vec::new(),
                     },
                 )
                 .at(span),
@@ -593,15 +594,8 @@ impl Analysis<'_> {
             if launch.filesystem_unknown {
                 state.filesystem_mutation();
             }
-            let assignment_decision = if assignments.is_some_and(|review| review.allowed) {
-                self.operations[assignment_operation].coverage =
-                    Coverage::CheckedCommandEnvironment;
-                self.operations[assignment_operation].decision = Decision::Allow;
-                Decision::Allow
-            } else {
-                self.complete = false;
-                Decision::Ask
-            };
+            let assignment_decision =
+                self.prefix_assignments(assignment_operation, assignments.as_ref());
             return Ok(decision
                 .max(expansions)
                 .max(redirects)
@@ -610,6 +604,29 @@ impl Analysis<'_> {
         Ok(self
             .command(span, words, state, depth, CommandContext::default())?
             .max(redirects))
+    }
+
+    /// Literal assignments to a command evaluated on its own are decided by
+    /// their variables; any other prefix keeps the user's review.
+    fn prefix_assignments(
+        &mut self,
+        operation: usize,
+        review: Option<&AssignmentReview<'_>>,
+    ) -> Decision {
+        let Some((review, (coverage, decision))) =
+            review.and_then(|review| review.outcome().map(|outcome| (review, outcome)))
+        else {
+            self.complete = false;
+            return Decision::Ask;
+        };
+        let operation = &mut self.operations[operation];
+        operation.coverage = coverage;
+        operation.decision = decision;
+        if let Data::Assignments { code_variables, .. } = &mut operation.data {
+            code_variables.clone_from(&review.code);
+        }
+        self.complete &= decision == Decision::Allow;
+        decision
     }
 
     fn define_function(
@@ -932,7 +949,7 @@ impl Analysis<'_> {
             state,
             depth,
         )?;
-        let mut env_wrapper_allowed = false;
+        let mut env_wrapper = None;
         if let Some(wrapper) = wrapper {
             let mut assignments = wrapper.env_assignments(written, &words[wrapper.offset]);
             expansions = expansions.max(self.wrapper(
@@ -947,18 +964,38 @@ impl Analysis<'_> {
                     ..Default::default()
                 },
             )?);
-            env_wrapper_allowed = assignments.is_some_and(|review| review.allowed);
-            if env_wrapper_allowed {
+            // An env that only sets literal values, unsets variables or
+            // changes folder adds no decision of its own once its command was
+            // evaluated; its assignments are decided by their variables.
+            if let Some(review) = &assignments
+                && let Some((coverage, decision)) = review.outcome()
+            {
+                env_wrapper = Some(if review.allowed {
+                    "checked-command-environment"
+                } else {
+                    "literal-command-environment"
+                });
                 self.record(
                     Operation::new(
-                        Coverage::CheckedCommandEnvironment,
-                        Decision::Allow,
+                        coverage,
+                        decision,
                         Data::Assignments {
-                            assignments: words[1..wrapper.offset].to_vec(),
+                            // Only the trailing NAME=value words: env's options
+                            // come first, and an option such as
+                            // `--unset=NAME` is not a value whose path native
+                            // hooks should inspect.
+                            assignments: words
+                                [wrapper.offset - review.values.len()..wrapper.offset]
+                                .to_vec(),
+                            code_variables: review.code.clone(),
                         },
                     )
                     .at(span),
                 )?;
+                if decision != Decision::Allow {
+                    self.complete = false;
+                    expansions = expansions.max(decision);
+                }
             }
         }
         if let Some(name) = words[0].literal.as_deref()
@@ -1028,7 +1065,7 @@ impl Analysis<'_> {
                 depth,
                 LiteralLaunch {
                     piped,
-                    env_wrapper_allowed,
+                    env_wrapper,
                     assignments,
                 },
             )?
@@ -1235,15 +1272,22 @@ impl Analysis<'_> {
             self.contextual_evaluation(&request, state, launch.assignments.as_deref())?;
         if let Some(review) = launch.assignments {
             review.allowed = evaluation.evaluation().allows_command_environment();
+            review.evaluated = true;
+            for &(name, _) in &review.values {
+                if !review.code.iter().any(|known| known.name == name)
+                    && let Some(code) = self.evaluator.code_variable(name)
+                {
+                    review.code.push(code);
+                }
+            }
         }
-        if launch.env_wrapper_allowed
+        // The env launcher itself yields to the command it runs; authored
+        // Ask and Deny rules for env still apply.
+        if let Some(reason) = launch.env_wrapper
             && (evaluation.unmatched_ask()
                 || evaluation.decision == Decision::Deny && evaluation.unmatched_fallback())
         {
-            evaluation.allow_checked_fallback(
-                "checked-command-environment",
-                "checked-command-environment",
-            );
+            evaluation.allow_checked_fallback(reason, reason);
         }
         let trusted_node = self.direct_node == Some(span)
             && opaque
@@ -1257,7 +1301,7 @@ impl Analysis<'_> {
             && bindings::script_interpreter(executable_name)
             && evaluation.evaluation().allows_trusted_execution();
         let needs_review =
-            opaque && !trusted_node && !trusted_execution && !launch.env_wrapper_allowed;
+            opaque && !trusted_node && !trusted_execution && launch.env_wrapper.is_none();
         let interpreter_needs_review = needs_review
             && evaluation.decision == Decision::Allow
             && bindings::script_interpreter(executable_name);
@@ -1396,12 +1440,14 @@ impl Analysis<'_> {
             !state.cwd_unknown,
             changed.as_ref().or(self.working_files),
             environment,
-            assignments.map(
-                |review| crate::policy::rules::command_environment::Assignments {
-                    values: &review.values,
-                    launch_cwd: &request.cwd,
-                },
-            ),
+            assignments
+                .filter(|review| !review.values.is_empty())
+                .map(
+                    |review| crate::policy::rules::command_environment::Assignments {
+                        values: &review.values,
+                        launch_cwd: &request.cwd,
+                    },
+                ),
         )
     }
 
@@ -2174,7 +2220,9 @@ impl Analysis<'_> {
         if parent_builtin {
             *state = nested_state;
         }
-        let reviewed = context.assignments.is_some_and(|review| review.allowed);
+        let reviewed = context
+            .assignments
+            .is_some_and(|review| review.outcome().is_some_and(|(_, d)| d == Decision::Allow));
         self.complete &= reviewed;
         Ok(if unchanged_directory || reviewed {
             decision
@@ -2343,31 +2391,83 @@ impl Wrapper {
         {
             return None;
         }
-        AssignmentReview::literal(&words[1..self.offset])
+        // Options come first, as env parses them: -i, -u NAME and -C DIR in
+        // their long forms, then literal NAME=value words. Any other word,
+        // including -S, leaves env to its own rules.
+        let mut values = Vec::new();
+        let mut at = 1;
+        while at < self.offset {
+            let word = &words[at];
+            let text = word.literal.as_deref().filter(|_| !word.resolved)?;
+            let options = values.is_empty();
+            match text {
+                "-i" | "--ignore-environment" | "--" if options => at += 1,
+                "-u" | "--unset" | "-C" | "--chdir" if options => {
+                    words
+                        .get(at + 1)
+                        .filter(|value| !value.resolved && value.literal.is_some())?;
+                    at += 2;
+                }
+                _ if options && (text.starts_with("--unset=") || text.starts_with("--chdir=")) => {
+                    at += 1;
+                }
+                _ => {
+                    values.push(AssignmentReview::assignment(word)?);
+                    at += 1;
+                }
+            }
+        }
+        Some(AssignmentReview::new(values))
     }
 }
 
+/// Literal assignments for one launched command, and what was learned when
+/// that command was evaluated.
 struct AssignmentReview<'a> {
     values: Vec<(&'a str, &'a str)>,
+    /// A matched rule's `command_environment` requirement covers every value.
     allowed: bool,
+    /// The launched command was evaluated as a literal invocation.
+    evaluated: bool,
+    /// Assigned variables that change what a program runs.
+    code: Vec<crate::policy::rules::code_variables::Match>,
 }
 
 impl<'a> AssignmentReview<'a> {
-    fn literal(words: &'a [structure::Word]) -> Option<Self> {
-        if words.is_empty() {
-            return None;
-        }
-        let values = words
-            .iter()
-            .map(|word| {
-                let (name, value) = word.literal.as_deref()?.split_once('=')?;
-                (!word.resolved && words::identifier(name)).then_some((name, value))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
+    fn new(values: Vec<(&'a str, &'a str)>) -> Self {
+        Self {
             values,
             allowed: false,
-        })
+            evaluated: false,
+            code: Vec::new(),
+        }
+    }
+
+    fn assignment(word: &'a structure::Word) -> Option<(&'a str, &'a str)> {
+        let (name, value) = word.literal.as_deref()?.split_once('=')?;
+        (!word.resolved && words::identifier(name)).then_some((name, value))
+    }
+
+    fn literal(words: &'a [structure::Word]) -> Option<Self> {
+        let values = words
+            .iter()
+            .map(Self::assignment)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::new(values))
+    }
+
+    /// The coverage and decision for these assignments, once their command
+    /// was evaluated: covered by a rule, transparent, or naming code variables.
+    fn outcome(&self) -> Option<(Coverage, Decision)> {
+        if self.allowed {
+            Some((Coverage::CheckedCommandEnvironment, Decision::Allow))
+        } else if !self.evaluated {
+            None
+        } else if self.code.is_empty() {
+            Some((Coverage::LiteralCommandEnvironment, Decision::Allow))
+        } else {
+            Some((Coverage::CodeEnvironment, Decision::Ask))
+        }
     }
 }
 
@@ -2381,7 +2481,8 @@ struct CommandContext<'a, 'b> {
 #[derive(Default)]
 struct LiteralLaunch<'a, 'b> {
     piped: bool,
-    env_wrapper_allowed: bool,
+    /// The reason an env launcher yields to this command, when it does.
+    env_wrapper: Option<&'static str>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
 }
 

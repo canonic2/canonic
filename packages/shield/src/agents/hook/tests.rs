@@ -6276,16 +6276,23 @@ fn interpreter_review_explains_why_an_allowed_argv_still_asks() {
 #[test]
 fn command_environment_passes_native_hooks_and_keeps_protected_state() {
     let root = assert_fs::TempDir::new().unwrap();
-    let rules = crate::policy::rules::document(&[json!({
-        "id":"fixture-command","decision":"allow",
-        "conditions":{"domain":"argv","executable":"acme",
-            "arguments":{"kind":"exact","values":["inspect"]}},
-        "requirements":{"command_environment":{
-            "ACME_MODE":{"exact":"fixture"},
-            "ACME_REGISTRY":{"within":{"root":"read"}}
-        }},
-        "on_unmet":{"decision":"ask"}
-    })])
+    let rules = crate::policy::rules::document(&[
+        json!({
+            "id":"fixture-command","decision":"allow",
+            "conditions":{"domain":"argv","executable":"acme",
+                "arguments":{"kind":"exact","values":["inspect"]}},
+            "requirements":{"command_environment":{
+                "ACME_MODE":{"exact":"fixture"},
+                "ACME_REGISTRY":{"within":{"root":"read"}}
+            }},
+            "on_unmet":{"decision":"ask"}
+        }),
+        json!({
+            "id":"fixture-list","decision":"allow",
+            "conditions":{"domain":"argv","executable":"acme",
+                "arguments":{"kind":"exact","values":["list"]}}
+        }),
+    ])
     .unwrap()
     .to_string();
     let bundle = Bundle::capture(
@@ -6296,6 +6303,23 @@ fn command_environment_passes_native_hooks_and_keeps_protected_state() {
     .unwrap();
     review::mcp::initialize_fixture(root.path(), &bundle);
     fs::create_dir(root.path().join("fixtures")).unwrap();
+    // A transparent assignment passes with its command and keeps the
+    // protected-path check on its value.
+    for agent in ["claude", "codex"] {
+        for launcher in ["", "env ", "env -u HOME "] {
+            let source = format!("{launcher}ACME_CACHE=fixtures acme list");
+            assert_permitted(&call(root.path(), agent, &source), agent);
+            let protected = format!("{launcher}ACME_CACHE=.shield/config.yml acme list");
+            let reply = call(root.path(), agent, &protected);
+            assert_eq!(denial_decision(&reply), "deny", "{protected}: {reply}");
+            assert!(reason(&reply).contains("protected path"), "{reply}");
+        }
+        // With -C the child resolves a relative value from another folder,
+        // so a value reaching protected state from there is refused too.
+        let protected = "env -C fixtures/deep ACME_CACHE=../../.shield/config.yml acme list";
+        let reply = call(root.path(), agent, protected);
+        assert_eq!(denial_decision(&reply), "deny", "{protected}: {reply}");
+    }
     #[cfg(unix)]
     std::os::unix::fs::symlink(".shield/config.yml", root.path().join("linked")).unwrap();
     for agent in ["claude", "codex"] {
