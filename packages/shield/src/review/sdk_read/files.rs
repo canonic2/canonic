@@ -10,12 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 thread_local! {
     static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(super) fn with_home<T>(
     home: &Path,
     operation: impl FnOnce() -> Result<T, Error>,
@@ -42,7 +42,7 @@ pub(super) fn directory(name: &str, create: bool) -> Result<PathBuf, Error> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or(Error::Invalid("SDK read private storage unavailable"))?;
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
     let base = TEST_HOME.with(|slot| slot.borrow().clone()).unwrap_or(base);
     let parent = base.join(".shield");
     private_files::directory(&parent, create)?;

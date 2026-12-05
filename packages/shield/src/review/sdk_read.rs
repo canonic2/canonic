@@ -5,7 +5,7 @@ mod mapping;
 mod model;
 mod proofs;
 mod setup;
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) mod testing;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests;
@@ -108,7 +108,7 @@ impl RegisteredReadConsumer {
         Self::admit_with_secret(project, secret, checkpoint)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
     fn admit_secret(project: &Path, secret: Secret) -> Result<Self, Error> {
         Self::admit_with_secret(project, secret, &|| Ok(()))
     }

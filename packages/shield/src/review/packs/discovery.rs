@@ -217,6 +217,7 @@ pub(super) fn candidate(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn bind(
         artifact: &str,
         settings: &mut Settings,
@@ -238,6 +239,7 @@ mod tests {
         }).to_string()
     }
 
+    #[cfg(unix)]
     fn empty() -> Settings {
         Settings {
             shared: policy::Binding::default(),

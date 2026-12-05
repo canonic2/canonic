@@ -4,20 +4,20 @@ use ring::digest::{Context as DigestContext, SHA256};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Read as _, path::PathBuf};
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 thread_local! {
     static TEST_EXECUTABLE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 fn executable() -> Result<PathBuf, Error> {
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
     if let Some(path) = TEST_EXECUTABLE.with(|slot| slot.borrow().clone()) {
         return Ok(path);
     }
     Ok(std::env::current_exe()?.canonicalize()?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(super) fn with_executable<T>(
     path: &std::path::Path,
     operation: impl FnOnce() -> Result<T, Error>,
