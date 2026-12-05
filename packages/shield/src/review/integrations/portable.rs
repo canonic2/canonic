@@ -1,16 +1,15 @@
-//! Exact registration maintenance: direct installations, the Hub or Box pin,
-//! and a folder's committed Hub or Box definition. Never publisher or
+//! Exact registration maintenance: direct installations, the publisher pin,
+//! and a folder's committed Hub definition. Never publisher or
 //! permission adoption.
 use super::{Error, Plan, State, files, host_definition, native, pending, registration};
 use std::path::{Path, PathBuf};
 
 pub(super) const REASON: &str = "equivalent native registration portability";
-/// A folder with no registration whose committed Hub or Box definition is
+/// A folder with no registration whose committed publisher definition is
 /// exactly the one this executable renders, as in a fresh worktree or clone.
-pub(super) const ADOPT_REASON: &str = "committed Hub or Box definition";
+pub(super) const ADOPT_REASON: &str = "committed publisher definition";
 
-/// The configured host whose committed definition a folder carries: Hub
-/// before Box, as in setup's default.
+/// The configured host whose committed definition a folder carries.
 fn committed_host(root: &Path) -> Option<&'static host_definition::Host> {
     host_definition::HOSTS.into_iter().find(|host| {
         host_definition::configured(host, root)
@@ -20,7 +19,7 @@ fn committed_host(root: &Path) -> Option<&'static host_definition::Host> {
 
 /// The identity of one adoption attempt: the committed definition's bytes,
 /// the private pin's bytes and the executable that would adopt them. `None`
-/// without a Hub or Box project or a committed definition, where there is
+/// without a publisher project or a committed definition, where there is
 /// nothing to adopt. Small reads and a hash, so an unchanged attempt that
 /// already failed costs no parsing, rendering or binary hashing.
 pub(in crate::review) fn adoption_key(root: &Path, executable: &Path) -> Option<String> {
@@ -127,25 +126,30 @@ pub(super) fn needed(state: &State) -> bool {
             .flatten()
             .is_some_and(|owned| {
                 (owned.definition.is_none() && !owned.agents.is_empty())
-                    || owned.definition.as_ref().is_some_and(|definition| {
-                        // A pin already naming this executable needs no re-pin.
-                        // Avoid rendering and decoding every host/adapter field
-                        // on each ordinary native project open.
-                        if std::env::current_exe().is_ok_and(|binary| definition.pinned_to(&binary))
-                        {
-                            return false;
-                        }
-                        let defaults = crate::review::mcp::default_approved();
-                        definition
-                            .portable_codec(owned.approved_tools.as_deref().unwrap_or(&defaults))
-                            && std::env::current_exe()
+                    || owned
+                        .definition
+                        .as_ref()
+                        .filter(|d| d.host() == &host_definition::HUB)
+                        .is_some_and(|definition| {
+                            // A pin already naming this executable needs no re-pin.
+                            // Avoid rendering and decoding every host/adapter field
+                            // on each ordinary native project open.
+                            if std::env::current_exe()
+                                .is_ok_and(|binary| definition.pinned_to(&binary))
+                            {
+                                return false;
+                            }
+                            let defaults = crate::review::mcp::default_approved();
+                            definition.portable_codec(
+                                owned.approved_tools.as_deref().unwrap_or(&defaults),
+                            ) && std::env::current_exe()
                                 .is_ok_and(|binary| !definition.pinned_to(&binary))
-                    })
+                        })
             })
 }
 
 /// Shield owns only its two definition files. Host projections and their ledger
-/// remain with Hub or Box; equivalent pin maintenance does not republish them.
+/// remain with publisher; equivalent pin maintenance does not republish them.
 pub(in crate::review) fn prepare_pin(
     root: &Path,
     state: &State,
@@ -158,13 +162,18 @@ pub(in crate::review) fn prepare_pin(
         return Ok(None);
     };
     let host = owned.host();
+    if host != &host_definition::HUB {
+        // Keep existing ownership for reviewed migration or removal. An
+        // automatic re-pin must not refresh the retired publisher.
+        return Ok(None);
+    }
     let defaults = crate::review::mcp::default_approved();
     let approved = previous.approved_tools.as_deref().unwrap_or(&defaults);
     // Unknown/edited definitions are preserved for their explicit review owner.
     let status = host_definition::diagnose(root, owned, &mut Vec::new());
     if status == "missing" || !host_definition::configured(host, root) {
         return Err(Error::Invalid(
-            "owned Hub or Box definition temporarily unavailable",
+            "owned publisher definition temporarily unavailable",
         ));
     }
     if !owned.portable_codec(approved) || status != "installed" {

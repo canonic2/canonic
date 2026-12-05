@@ -46,7 +46,6 @@ loads a local checkout, downloads symbols or recollects the source.
 | `embedded-cdp-v1` | Bounded selected-page discovery and Runtime/Page/Log/optional Network events; native association remains unverified |
 | `service-evidence-v1` | Exact declared host/process/runtime/workload and lifecycle owner around one supported artifact; [service diagnostics](diagnostic-services.md) |
 | `host-process-v1` | Selected native process birth, parent where available and resource counters with explicit snapshot semantics |
-| `box-log-v1` | Existing Box operation/service JSON log tails; rotation and offline liveness remain unknown |
 | `js-cpu-profile` | Compatible Node/Bun/Deno CPU-profile tree, sampled stacks and optional producer microsecond deltas |
 | `jfr-json` | Selected `jfr print --json` events, raw thread/GC/lock/allocation/I/O values and execution-sample stacks |
 | `pprof` | Raw/gzip profile.proto samples with separate type/unit columns, labels, mapping and producer function identities |

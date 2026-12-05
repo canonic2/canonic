@@ -16,13 +16,13 @@ confidence-threshold = 0.9
 name = "foldhash"
 allow = ["Zlib"]
 
-# Same scoped exception as Box and Gate for native home-directory discovery.
+# Same scoped exception as Gate for native home-directory discovery.
 [[licenses.exceptions]]
 name = "option-ext"
 version = "0.2.0"
 allow = ["MPL-2.0"]
 
-# Same scoped exception as Box, Gate and Shield for YAML encoding tables.
+# Same scoped exception as Gate and Shield for YAML encoding tables.
 [[licenses.exceptions]]
 name = "encoding_rs"
 allow = ["BSD-3-Clause"]

@@ -658,15 +658,15 @@ fn parity_admin_explicit_project_repair_is_bound_to_caller_and_target() {
 }
 
 #[test]
-fn parity_admin_box_managed_hook_repair_preserves_publication_ownership() {
+fn parity_admin_hub_managed_hook_repair_preserves_publication_ownership() {
     let (root, context) = enrolled();
-    root.child(".box/config.yml")
+    root.child(".hub/config.yml")
         .write_str("schema_version: 1\n")
         .unwrap();
     prepare(
         &context,
         "mcp_setup",
-        &json!({"agents":["box"]}),
+        &json!({"agents":["hub"]}),
         &|| Ok(()),
     )
     .unwrap()
@@ -681,7 +681,7 @@ fn parity_admin_box_managed_hook_repair_preserves_publication_ownership() {
     )
     .err()
     .unwrap();
-    assert!(error.to_string().contains("config_sync"), "{error}");
+    assert!(error.to_string().contains("Hub setup"), "{error}");
     assert!(error.to_string().contains("repair_hooks"), "{error}");
     assert_eq!(
         project::metadata(&project::checkpoint(&context).unwrap()),

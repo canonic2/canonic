@@ -157,19 +157,19 @@ fn pending_setup_blocks_only_affected_agent_default_mode_and_status() {
 }
 
 #[cfg(not(windows))]
-fn with_publisher(publisher: &str, handover: bool) -> (assert_fs::TempDir, Context, State) {
+fn with_hub() -> (assert_fs::TempDir, Context, State) {
     let (root, context, _) = installed();
-    let config = root.path().join(format!(".{publisher}"));
+    let config = root.path().join(".hub");
     fs::create_dir(&config).unwrap();
     fs::write(config.join("config.yml"), "schema_version: 1\n").unwrap();
     let metadata = review::project::metadata(&review::project::checkpoint(&context).unwrap());
     let plan = setup::prepare_with(
         root.path(),
         &metadata,
-        IntegrationChoice::agent(publisher),
+        IntegrationChoice::agent("hub"),
         false,
         None,
-        handover,
+        true,
         false,
     )
     .unwrap()
@@ -181,8 +181,8 @@ fn with_publisher(publisher: &str, handover: bool) -> (assert_fs::TempDir, Conte
 
 #[cfg(not(windows))]
 #[test]
-fn box_only_prefix_and_binary_drift_are_attributed_to_box() {
-    let (root, context, mut state) = with_publisher("box", true);
+fn hub_only_prefix_and_binary_drift_are_attributed_to_hub() {
+    let (root, context, mut state) = with_hub();
     assert!(
         state.operator["integration"]["agents"]
             .as_object()
@@ -206,27 +206,8 @@ fn box_only_prefix_and_binary_drift_are_attributed_to_box() {
 
 #[cfg(not(windows))]
 #[test]
-fn healthy_box_is_not_blamed_for_damage_to_a_retained_direct_agent() {
-    let (root, context, state) = with_publisher("box", false);
-    fs::write(
-        root.path().join(".codex/config.toml"),
-        "{ malformed direct Codex configuration",
-    )
-    .unwrap();
-    let report = status(&context, &state);
-    assert_eq!(report["repair_needed"], true, "{report}");
-    assert_eq!(
-        report["host_integration"]["status"], "installed",
-        "{report}"
-    );
-    assert_agent(&report, "codex", "degraded", "degraded");
-    assert_agent(&report, "claude", "installed", "registered");
-}
-
-#[cfg(not(windows))]
-#[test]
 fn hub_definition_with_local_shield_drift_routes_to_shield_setup() {
-    let (root, context, mut state) = with_publisher("hub", true);
+    let (root, context, mut state) = with_hub();
     let healthy = review::project::status(&context).unwrap();
     assert_eq!(healthy["integration_state"], "installed", "{healthy}");
     assert!(healthy["next"].is_null(), "{healthy}");

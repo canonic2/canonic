@@ -20,7 +20,7 @@ use std::fs;
 use std::path::Path;
 mod workflow;
 
-use crate::review::integrations::setup::{approved_tools, handed_over, prepare_approving};
+use crate::review::integrations::setup::{approved_tools, prepare_approving};
 #[cfg(test)]
 use crate::review::integrations::setup::{prepare, prepare_initial, prepare_with};
 
@@ -221,6 +221,6 @@ pub(crate) fn configure_fixture(root: &Path, choice: IntegrationChoice, setting:
 }
 
 #[cfg(test)]
-mod box_tests;
+mod publisher_tests;
 #[cfg(test)]
 mod tests;

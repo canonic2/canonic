@@ -8,7 +8,6 @@ use std::path::PathBuf;
 /// ambiguous names have none.
 pub(crate) const CATALOG: &[(&str, &[&str])] = &[
     (HUB.id, &[]),
-    (BOX.id, &[]),
     ("claude", &["claude"]),
     ("codex", &["codex"]),
     ("copilot-vscode", &[]),
@@ -249,21 +248,18 @@ fn entry(context: &Context, id: &str, program: &str) -> Value {
 
 /// A choice that writes a server definition into an agent manager's folder
 /// instead of an agent's own file; the manager then publishes it to every
-/// agent each developer chose. Hub and Box share the definition format.
+/// agent each developer chose.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ConfigHost {
     pub(crate) id: &'static str,
     pub(crate) name: &'static str,
-    /// The folder in the project or home folder: `.hub` or `.box`.
+    /// The folder in the project or home folder: `.hub`.
     folder: &'static str,
     /// The project folder the host reads instead when `folder` has no
     /// `config.yml`; user scope always uses `folder`.
     grouped: Option<&'static str>,
     /// The command that creates the configuration marker.
     init: &'static str,
-    /// The command that republishes a changed definition, when it is not
-    /// `<id> setup` again.
-    sync: Option<&'static str>,
 }
 
 impl ConfigHost {
@@ -274,12 +270,8 @@ impl ConfigHost {
             Scope::Project => ("each developer's agents", ""),
             Scope::User => ("your agents", " --scope user"),
         };
-        let after = match self.sync {
-            Some(sync) => format!(", or `{sync}{flag}` after a change"),
-            None => " now and after each change".into(),
-        };
         format!(
-            "{} publishes it to {agents}: run `{} setup{flag}`{after}",
+            "{} publishes it to {agents}: run `{} setup{flag}` now and after each change",
             self.name, self.id
         )
     }
@@ -291,20 +283,10 @@ pub(crate) const HUB: ConfigHost = ConfigHost {
     folder: ".hub",
     grouped: Some(".config/hub"),
     init: "hub setup",
-    sync: None,
-};
-
-pub(crate) const BOX: ConfigHost = ConfigHost {
-    id: "box",
-    name: "Box",
-    folder: ".box",
-    grouped: None,
-    init: "box config init",
-    sync: Some("box config sync"),
 };
 
 /// The configuration hosts in catalog and default-selection order.
-pub(crate) const CONFIG_HOSTS: &[&ConfigHost] = &[&HUB, &BOX];
+pub(crate) const CONFIG_HOSTS: &[&ConfigHost] = &[&HUB];
 
 /// The configuration host an agent ID names, if any.
 pub(crate) fn config_host(id: &str) -> Option<&'static ConfigHost> {
@@ -514,7 +496,7 @@ pub(crate) fn prompt_handlers(group: &Value) -> Result<&Vec<Value>> {
             "Prompt hook requires command handlers with optional timeout, statusMessage and group matcher",
         ));
     }
-    // Hub and Box expand these tokens in hook commands and native hosts do
+    // Hub expands these tokens in hook commands and native hosts do
     // not, so one group would run different commands depending on the route.
     if handlers.into_iter().flatten().any(|hook| {
         hook["command"]
@@ -522,16 +504,16 @@ pub(crate) fn prompt_handlers(group: &Value) -> Result<&Vec<Value>> {
             .is_some_and(|command| HOST_HOOK_TOKENS.iter().any(|token| command.contains(token)))
     }) {
         return Err(Error::invalid(
-            "Prompt hook commands cannot contain {project}, {agent}, {event} or {command}; Hub and Box expand them and native hosts do not",
+            "Prompt hook commands cannot contain {project}, {agent}, {event} or {command}; Hub expands them and native hosts do not",
         ));
     }
     handlers.ok_or_else(|| Error::invalid("Prompt hook must contain command hooks"))
 }
 
 /// Agents whose tool approvals setup writes: Codex in its server entry, Claude
-/// Code as `permissions.allow` rules in a separate settings file, and Hub and
-/// Box in the definition each publishes.
-pub(crate) const APPROVALS: &[&str] = &[HUB.id, BOX.id, "claude", "codex"];
+/// Code as `permissions.allow` rules in a separate settings file, and Hub in
+/// the definition it publishes.
+pub(crate) const APPROVALS: &[&str] = &[HUB.id, "claude", "codex"];
 
 /// Codex asks before every tool except those approved here. The entry names
 /// every offered tool; remembered tools left the catalog unapproved and stay

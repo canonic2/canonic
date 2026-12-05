@@ -244,24 +244,30 @@ pub(crate) trait AgentAdapter: Sync {
     fn is_installed(&self, _search_path: &[std::path::PathBuf]) -> bool {
         false
     }
-    /// The host's hook schema is representable by the current Box publisher.
-    fn supports_box_hooks(&self) -> bool {
+    /// The host's hook schema is representable by the publisher.
+    fn supports_published_hooks(&self) -> bool {
         false
     }
-    /// Whether Box can publish this host's native MCP tool approval settings.
+    /// Whether the publisher can publish this host's native MCP tool approval settings.
     #[cfg_attr(
         windows,
-        allow(dead_code, reason = "Box definitions are rendered only off Windows")
+        allow(
+            dead_code,
+            reason = "publisher definitions are rendered only off Windows"
+        )
     )]
-    fn supports_box_permissions(&self) -> bool {
+    fn supports_published_permissions(&self) -> bool {
         false
     }
-    /// Portable Box hook settings, with timeout measured in seconds.
+    /// Portable publisher hook settings, with timeout measured in seconds.
     #[cfg_attr(
         windows,
-        allow(dead_code, reason = "Box definitions are rendered only off Windows")
+        allow(
+            dead_code,
+            reason = "publisher definitions are rendered only off Windows"
+        )
     )]
-    fn box_hook(&self, command: &str) -> Option<Value> {
+    fn published_hook(&self, command: &str) -> Option<Value> {
         let group = self.hook_group(command);
         let (matcher, settings) = (&group["matcher"], &group["hooks"][0]);
         (matcher.is_string()

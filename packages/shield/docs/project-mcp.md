@@ -164,9 +164,7 @@ exact capture. Stale reviews require a fresh decision.
   An absolute `project` may select another enrolled root for explicit agent
   repair only. The review and frozen plan bind that target; the connection's
   policy tools retain their original project. Inspect with `mcp_setup_preview`
-  before requesting confirmation. Hub-managed hooks use Hub's `setup`, and
-  Box-managed hooks Box's `config_sync`, with the same project, agents and
-  `repair_hooks: true` instead of direct setup.
+  before requesting confirmation. Hub-managed hooks use Hub's `setup`.
   If cross-project publication is interrupted, the result uses
   `repair_route: operator_cli`. `operator_recovery` names the target project and
   gives `review` and `cancel` commands as executable/argument records. Ask the
@@ -211,7 +209,7 @@ hunk boundaries so each patch can be shown in full.
 Only the agent that made a native hook request can approve it, and only when
 this project has that agent's integration. A copy carrying Shield's runtime
 state retains its registration, including direct Claude/Codex setup, while its
-agent entries still match the recorded ownership. In a Hub or Box project, a Git
+agent entries still match the recorded ownership. In a Hub project, a Git
 worktree, clone or copy carrying Shield's generated MCP definition is registered
 automatically when MCP starts, before the first tool hook. The definition and
 any private binary pin must match Shield's generated configuration. A folder

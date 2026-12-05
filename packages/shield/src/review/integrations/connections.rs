@@ -245,7 +245,7 @@ fn automatic(
             if definition.host() == &super::host_definition::HUB {
                 "defined for Hub; host loading unverified"
             } else {
-                "defined for Box; host loading unverified"
+                "retired publisher registration; host loading unverified"
             }
         } else {
             "not registered"

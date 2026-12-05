@@ -69,9 +69,18 @@ pub(crate) enum Source {
         #[serde(flatten)]
         options: super::host::Options,
     },
-    BoxLogs {
-        #[serde(flatten)]
-        options: super::host::BoxOptions,
+    /// Kept for reading diagnostic runs recorded before this source retired.
+    #[serde(rename = "box_logs")]
+    ArchivedServiceLogs {
+        #[serde(rename = "targetId")]
+        target_id: String,
+        #[serde(rename = "serviceId")]
+        service_id: String,
+        project: std::path::PathBuf,
+        workspace: String,
+        #[serde(rename = "operationId")]
+        operation_id: String,
+        stream: String,
     },
     EmbeddedCdp {
         #[serde(flatten)]
@@ -196,7 +205,7 @@ impl Source {
         match self {
             Self::HostProcess { .. } => "host_process",
             Self::ObservabilityHttp { .. } => "observability_http",
-            Self::BoxLogs { .. } => "box_logs",
+            Self::ArchivedServiceLogs { .. } => "box_logs",
             Self::EmbeddedCdp { .. } => "embedded_cdp",
             Self::Marker { .. } => "marker",
             Self::Import { .. } => "import",
@@ -214,7 +223,7 @@ impl Source {
         match self {
             Self::HostProcess { .. } => "host-process-v1",
             Self::ObservabilityHttp { .. } => "observability-evidence-v1",
-            Self::BoxLogs { .. } => "box-log-v1",
+            Self::ArchivedServiceLogs { .. } => "box-log-v1",
             Self::EmbeddedCdp { .. } => "embedded-cdp-v1",
             Self::Marker { .. } => "testrun-events-v1",
             Self::Import { format, .. } => format,

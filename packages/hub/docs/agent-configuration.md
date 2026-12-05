@@ -490,7 +490,7 @@ uses its own route. The transparent passthrough returns HTTP 503 while the route
 in the agent file stays the same across target restarts. If the agent reports
 an expired MCP session, reconnect the server or start a new agent session.
 `hub setup` writes the local passthrough port into the agent entry. It defaults
-to 4850. If Box or another tool already uses that port, set `mcp_auth.port` to
+to 4850. If another tool already uses that port, set `mcp_auth.port` to
 an available port such as 4851 in `~/.hub/settings.yml`, then rerun setup and
 reconnect the agent. Keep the generated native files local when using a custom
 port so teammates can generate entries for their own settings. Commit the

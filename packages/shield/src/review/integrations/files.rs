@@ -208,13 +208,13 @@ pub(in crate::review) fn create_like(temporary: &Path, target: &Path) -> Result<
     Ok(file)
 }
 
-/// Whether `name` is a Hub or Box private local layer file.
+/// Whether `name` is a publisher's private local layer file.
 fn private_layer(name: &str) -> bool {
     super::host_definition::owning(name).is_some_and(|host| host.local_path == name)
 }
 
-/// Create a file's missing parent folders. Folders created for a Hub or Box
-/// private local layer are owner-only; existing folders keep their permissions.
+/// Create a file's missing parent folders. Private publisher layers get
+/// owner-only folders. Existing folders keep their permissions.
 fn create_parent(name: &str, parent: &Path) -> Result<(), Error> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -230,7 +230,7 @@ fn create_parent(name: &str, parent: &Path) -> Result<(), Error> {
 }
 
 /// Whether the host's private local file grants group or other access, which
-/// Hub and Box refuse. Absent files and non-Unix hosts report no exposure.
+/// publisher setup refuses. Absent files and non-Unix hosts report no exposure.
 pub(super) fn private_exposed(root: &Path, host: &super::host_definition::Host) -> bool {
     #[cfg(unix)]
     {
@@ -295,7 +295,7 @@ fn publish_with(root: &Path, files: &[Change], legacy: bool) -> Result<(), Error
         if let Some(after) = &after {
             let tmp = parent.join(format!(".shield-{}.tmp", std::process::id()));
             let mut file = create_like(&tmp, &path)?;
-            // Hub and Box refuse their private local layer unless it is owner-only.
+            // Publisher setup requires an owner-only private local layer.
             #[cfg(unix)]
             if private_layer(&f.path) || (super::legacy::asset_path(&f.path) && f.before.is_none())
             {

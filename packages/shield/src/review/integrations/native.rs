@@ -99,7 +99,7 @@ fn windows_command(
 }
 
 /// The POSIX hook command line from already quoted binary and project words.
-/// Box definitions pass its placeholders for the project, agent and event.
+/// Publisher definitions pass placeholders for the project, agent and event.
 #[cfg(not(windows))]
 pub(super) fn posix_hook_command(binary: &str, project: &str, agent: &str, event: &str) -> String {
     format!(
@@ -178,7 +178,7 @@ fn installation(
 }
 
 /// Same-binary maintenance preserves the installed event profile and settings.
-/// Box publications are excluded by the caller; their publisher owns those files.
+/// The caller excludes publisher-owned files.
 pub(super) fn migrate_owned(
     root: &Path,
     agent: &str,
@@ -300,7 +300,7 @@ fn known_groups(
     Ok(result)
 }
 
-/// Inspect Box's published callbacks without claiming ownership of its files.
+/// Inspect published callbacks without claiming ownership of the publisher's files.
 pub(super) fn published_hooks(
     root: &Path,
     agent: &str,
@@ -338,9 +338,8 @@ pub(super) fn published_hooks(
     Ok(Some(captured == groups && diagnostics.is_empty()))
 }
 
-/// Older Box publications pinned the same executable and a checkout root.
-/// Recognize exact historical callbacks without adopting duplicate or edited
-/// groups, and without asking Box to rewrite working host files.
+/// Recognize exact historical callbacks tied to their executable and checkout
+/// root while preserving duplicate or edited groups and publisher-owned files.
 fn published_groups(
     adapter: &dyn AgentAdapter,
     binary: &Path,
@@ -366,7 +365,7 @@ fn published_groups(
                         })
                         .collect()
                 };
-                // Box expands the definition's `{command} ... --project .` with
+                // Historical callbacks expanded `{command} ... --project .` with
                 // the quoted pinned binary, or the bare command without a pin.
                 let pinned = quoted(binary)?;
                 let historical_roots = std::iter::once(root)

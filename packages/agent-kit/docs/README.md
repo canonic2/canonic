@@ -66,14 +66,14 @@ supplies prompt context, for example
 `serde_json::json!({"hooks":[{"type":"command","command":"acme hook user-prompt","timeout":5}]})`.
 Setup reviews and publishes it alongside the selected Claude Code and Codex
 registrations. Claude hooks share its permission settings file; Codex hooks use
-`hooks.json` beside its MCP configuration. Hub and Box definitions carry the equivalent
+`hooks.json` beside its MCP configuration. Hub definitions carry the equivalent
 portable hook restricted to those two agents. Other hosts receive MCP only.
 The consumer owns hook behavior, launch quoting, timeout and host compatibility.
 Groups support `hooks` and an optional string `matcher`; handlers support
 `type: "command"`, a nonempty `command`, an optional positive integer `timeout`
 in seconds and an optional string `statusMessage`. Unsupported fields refuse
-before publication rather than being dropped from a Hub or Box definition. Commands
-cannot contain `{project}`, `{agent}`, `{event}` or `{command}`: Hub and Box expand
+before publication rather than being dropped from a Hub definition. Commands
+cannot contain `{project}`, `{agent}`, `{event}` or `{command}`: Hub expands
 those tokens and native hosts do not, so the same group would run differently.
 Reruns repair missing owned groups; removal preserves unrelated and pre-existing
 equivalent groups. A matching command in a different group conflicts for review.
@@ -90,7 +90,7 @@ opens the permissions picker before applying. Ordinary setup reuses each
 agent's saved approvals or the product defaults. A saved selection keeps the
 tools the user left unmarked, also when a product release drops one and a
 later release offers it again; tools the product added since it was saved
-take their defaults, which setup reviews before writing. A Hub or Box
+take their defaults, which setup reviews before writing. A Hub
 definition or Claude Code selection saved by an Agent Kit release up to 0.8.0
 keeps every unmarked tool until the user chooses again with
 `--tool-permissions` or `--reset-tool-permissions`; a Codex selection from any
@@ -108,7 +108,7 @@ Use `Context::local_at_root` when the consumer already selected an explicit root
 it canonicalizes that root without replacing it with an enclosing checkout.
 `run_with_policy` and `prepare_with_policy` accept `SetupPolicy` for terminal-only
 authorization, optional project cwd on supported adapters, and exclusive install routes
-(Hub alone, Box alone, or native agents alone). `Authorization::TerminalOnly`
+(Hub alone or native agents alone). `Authorization::TerminalOnly`
 rejects `yes` on every request and requires confirmation for material changes
 and removal. A repeat verifies existing registrations or repairs an exact value
 from its owned record without a new prompt.
@@ -125,8 +125,8 @@ apply still reads fresh bytes. `catalog` supplies stable IDs/discovery names and
 The host catalog covers Claude Code, Codex, Copilot in VS Code and its CLI,
 Cursor, Gemini, Kilo, Kiro, Kimi, OpenCode, Qwen, Amp, Droid, Windsurf,
 Cline, Augment and Goose. Unsupported automatic scopes return a manual-setup
-reason. The `hub` and `box` choices write a whole server definition to
-`.hub/mcp/<product>.yml` or `.box/mcp/<product>.yml`; installation requires
+reason. The `hub` choice writes a whole server definition to
+`.hub/mcp/<product>.yml`; installation requires
 that host's `config.yml` marker in the selected scope (a project's Hub
 configuration may instead be in `.config/hub/`, which then holds the
 definition), and removal can

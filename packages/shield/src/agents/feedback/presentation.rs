@@ -70,7 +70,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         "unsupported-operation" => "This tool or request form is not supported.".into(),
         "hub-shield-confirmation" | "operator-cli" if code == "hub-shield-confirmation" || receipt["operator_route"] == "hub-shield-confirmation" => "Run this Hub launch in your own terminal to confirm the Shield mode.".into(),
         "operator-cli" if receipt["operator_route"] == "diagnostics" => "This diagnostic uses Shield's MCP inspection tools. The agent has the inspection and project-repair routes; the command was not executed.".into(),
-        "operator-cli" if receipt["operator_route"] == "registration" => "Registration changes use Shield's reviewed MCP setup, or Box's publication review for Box-managed hooks. The command was not executed.".into(),
+        "operator-cli" if receipt["operator_route"] == "registration" => "Registration changes use Shield's reviewed MCP setup, or Hub's publication review for Hub-managed hooks. The command was not executed.".into(),
         "operator-cli" => "Agents use Shield's MCP tools for diagnostics and reviewed administration. This command was not executed; the agent has the corresponding recovery routes.".into(),
         "invalid-host-input" | "invalid-host-event" | "invalid-input" => "The tool input is invalid. The agent must correct the request.".into(),
         "invalid-context" => "The working directory is unavailable or outside this project's permitted context. External folder access requires your approval.".into(),

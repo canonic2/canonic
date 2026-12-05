@@ -34,7 +34,7 @@ pub(super) fn scoped(registration: &Registration, agent: &str) -> Option<String>
             "tools":tools,"entry":shared.then_some(&registration.entry),
             "legacy":(agent=="claude").then_some(&registration.interceptor),
             // The key predates Hub; Box definitions keep their earlier encoding.
-            "box":adapter.supports_box_hooks().then_some(&registration.definition)
+            "box":adapter.supports_published_hooks().then_some(&registration.definition)
         }))
     ))
 }

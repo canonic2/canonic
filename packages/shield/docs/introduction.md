@@ -78,8 +78,8 @@ the intercepted tools, platform verification, and setup and approval steps.
 | [Copilot CLI](copilot-cli.md) | Prompt mode refuses Ask when it cannot show a prompt. |
 | [OpenCode V1](opencode.md) | The plugin uses a standing Ask decision, Deny by default. |
 
-Projects that publish integrations through Hub or Box can use
-[managed setup](claude-project.md#set-up-through-hub-or-box). Hosts that embed
+Projects that publish integrations through Hub can use
+[managed setup](claude-project.md#set-up-through-hub). Hosts that embed
 Shield directly can use the [SDK adapter](claude-read-only.md),
 [bounded native execution](native-run.md), or the
 [Rust handoff API](enforcement-handoff.md).

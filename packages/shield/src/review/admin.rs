@@ -586,7 +586,7 @@ fn setup(
             if definition.host() == &integrations::host_definition::HUB {
                 "Hub manages these hooks. Use Hub setup with the same project, explicit agents and repair_hooks: true for a reviewed reconciliation that preserves Hub ownership"
             } else {
-                "Box manages these hooks. Use Box config_show for this project, then config_sync with the same project, explicit agents, servers: [shield], and repair_hooks: true for a reviewed reconciliation that preserves Box ownership"
+                integrations::host_definition::RETIRED_SETUP
             },
         ));
     }
@@ -600,13 +600,10 @@ fn setup(
         } else {
             return Err(Error::Invalid("choose agents to set up"));
         }
+    } else if remove {
+        IntegrationChoice::RemoveAgents(IntegrationChoice::removal_bits(agents)?)
     } else {
-        let bits = IntegrationChoice::bits(agents)?;
-        if remove {
-            IntegrationChoice::RemoveAgents(bits)
-        } else {
-            IntegrationChoice::Agents(bits)
-        }
+        IntegrationChoice::Agents(IntegrationChoice::bits(agents)?)
     };
     let mut plan = integrations::setup::prepare_with(
         root,

@@ -834,15 +834,6 @@ fn validate_source_binding(source: &Source, binding: &Binding) -> Result<()> {
             "Bind matching targetId/appId (serviceId), process ID and optional expectedGeneration before host reads",
         ));
     }
-    if let Source::BoxLogs { options } = source
-        && (binding.target_id.as_ref() != Some(&options.target_id)
-            || binding.app_id.as_ref() != Some(&options.service_id))
-    {
-        return Err(Error::new(
-            "DIAGNOSTIC_BINDING_REQUIRED",
-            "Bind matching targetId and appId (serviceId) before reading Box logs",
-        ));
-    }
     if let Source::EmbeddedCdp { options } = source
         && (binding.target_id.as_ref() != Some(&options.target_id)
             || binding.app_id.as_ref() != Some(&options.app_id))

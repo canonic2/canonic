@@ -21,12 +21,7 @@ fn selected_files(plan: &Plan) -> Vec<&str> {
 fn omitted_snapshot(root: &Path, context: &Context) -> Value {
     let registration = &meta(context)["integration"];
     let mut files = serde_json::Map::new();
-    for path in [
-        ".mcp.json",
-        ".claude/settings.local.json",
-        host_definition::BOX.path,
-        host_definition::BOX.local_path,
-    ] {
+    for path in [".mcp.json", ".claude/settings.local.json"] {
         files.insert(path.into(), json!(fs::read(root.join(path)).unwrap()));
     }
     for path in registration["interceptor"]["assets"]
@@ -39,30 +34,15 @@ fn omitted_snapshot(root: &Path, context: &Context) -> Value {
     json!({"native":registration["agents"]["claude"],
         "connection":registration["connections"]["claude"],
         "default_mode":registration["default_mode"]["claude"],
-        "box":registration["box_definition"],"legacy":registration["interceptor"],
+        "legacy":registration["interceptor"],
         "files":files})
 }
 
 #[cfg(not(windows))]
 #[test]
-fn codex_install_and_removal_preserve_omitted_native_box_and_legacy_exactly() {
+fn codex_install_and_removal_preserve_omitted_native_and_legacy_exactly() {
     let (root, context) = fixture();
-    fs::create_dir(root.path().join(".box")).unwrap();
-    fs::write(root.path().join(".box/config.yml"), "schema_version: 1\n").unwrap();
     install(&context, &["claude"]);
-    let before = meta(&context);
-    let plan = prepare_with(
-        root.path(),
-        &before,
-        IntegrationChoice::agent("box"),
-        false,
-        None,
-        false,
-        false,
-    )
-    .unwrap()
-    .unwrap();
-    apply(&context, &before, &plan).unwrap();
     let mut assets = serde_json::Map::new();
     for suffix in [
         ".claude-plugin/plugin.json",

@@ -155,12 +155,48 @@ fn projects_validate_service_graphs_resources_and_execution_owners() {
                 invalid["projects"]["web"]["tasks"]["sync"]["resources"] = json!(["missing"])
             }
             _ => {
-                invalid["projects"]["web"]["services"]["vite"]["execution"]["workspace"] =
+                invalid["projects"]["web"]["services"]["vite"]["execution"]["reference"] =
                     json!("acme")
             }
         }
         let invalid = fixture(invalid);
-        assert!(select(invalid.path(), "web").is_err(), "{change}");
+        let error = select(invalid.path(), "web").err().expect(change);
+        if change == "owner" {
+            assert_eq!(
+                error.message,
+                "Service declares incompatible execution owners"
+            );
+        }
+    }
+}
+
+#[test]
+fn projects_unsupported_service_execution_names_supported_owners() {
+    let unsupported =
+        json!({"adapter":"http","execution":{"kind":"remote","workspace":"acme","service":"app"}});
+    for shared in [false, true] {
+        let mut document = json!({"version":2,"projects":{"web":{"root":".","kind":"vite"}}});
+        if shared {
+            document["services"]["app"] = unsupported.clone();
+        } else {
+            document["projects"]["web"]["services"]["app"] = unsupported.clone();
+        }
+        let dir = fixture(document);
+        let error = select(dir.path(), "web")
+            .err()
+            .expect("unknown execution kind");
+        assert_eq!(error.code, "CONFIG_INVALID");
+        assert!(
+            error.message.contains("command") && error.message.contains("external"),
+            "{error}"
+        );
+        assert!(error.message.contains("reference"), "{error}");
+        let expected = if shared {
+            "/services/app/execution/kind"
+        } else {
+            "/projects/web/services/app/execution/kind"
+        };
+        assert_eq!(error.details.unwrap()["pointer"], expected);
     }
 }
 

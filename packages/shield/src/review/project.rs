@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 mod doctor;
 mod outcome;
 pub(super) use doctor::report as doctor;
-pub(super) use outcome::{
-    box_config_sync_action, describe, hub_notice, hub_publication, project_action,
-};
+pub(super) use outcome::{describe, hub_notice, hub_publication, project_action};
 
 pub(super) fn metadata(state: &State) -> Value {
     state.operator.clone()
@@ -286,6 +284,12 @@ fn integration_route(coverage: &Value) -> String {
 
 /// Setting up the installed agent again, or guided setup for several or none.
 pub(super) fn agent_setup_route(coverage: &Value) -> String {
+    if coverage["host_integration"]["agent"] == integrations::host_definition::BOX.id {
+        return format!(
+            "shield mcp setup --remove --agent {}",
+            integrations::host_definition::BOX.id
+        );
+    }
     let agents: Vec<_> = coverage["host_integration"]["agent"]
         .as_str()
         .into_iter()

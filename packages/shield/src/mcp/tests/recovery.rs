@@ -40,15 +40,15 @@ fn installed_hooks(agent: &str, modern: bool, handover: bool) -> (Transport, Pro
     let result = answer(&transport, "mcp_setup", &args, &form, "accept", modern);
     assert_eq!(result["result"]["isError"], false, "{result}");
     if handover && !cfg!(windows) {
-        // Model a project handover: Box keeps publishing these native
+        // Model a project handover: Hub keeps publishing these native
         // files after Shield drops its direct-install ownership.
-        std::fs::create_dir_all(project.root.path().join(".box")).unwrap();
+        std::fs::create_dir_all(project.root.path().join(".hub")).unwrap();
         std::fs::write(
-            project.root.path().join(".box/config.yml"),
+            project.root.path().join(".hub/config.yml"),
             "schema_version: 1\n",
         )
         .unwrap();
-        let args = json!({"agents":["box"]});
+        let args = json!({"agents":["hub"]});
         let form = begin(&transport, "mcp_setup", &args, modern);
         let result = answer(&transport, "mcp_setup", &args, &form, "accept", modern);
         assert_eq!(result["result"]["isError"], false, "{result}");
@@ -166,7 +166,7 @@ fn recovery_stale_hooks_reach_reviewed_reconciliation_and_native_retry() {
 
 #[cfg(not(windows))]
 #[test]
-fn recovery_box_managed_hooks_route_to_box_without_writing() {
+fn recovery_hub_managed_hooks_route_to_hub_without_writing() {
     for agent in ["claude", "codex"] {
         for modern in [false, true] {
             let (transport, project) = installed_hooks(agent, modern, true);
@@ -198,7 +198,7 @@ fn recovery_box_managed_hooks_route_to_box_without_writing() {
             let message = result["result"]["structuredContent"]["error"]["message"]
                 .as_str()
                 .unwrap();
-            assert!(message.contains("config_sync"), "{result}");
+            assert!(message.contains("Hub setup"), "{result}");
             assert!(message.contains("repair_hooks: true"), "{result}");
             assert_eq!(std::fs::read_to_string(&hooks_path).unwrap(), broken);
             assert_eq!(std::fs::read(&mcp_path).unwrap(), before);

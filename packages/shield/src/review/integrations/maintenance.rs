@@ -48,18 +48,19 @@ impl Plan {
         self.targets.as_ref().is_none_or(|targets| {
             targets.iter().any(|target| target == agent)
                 || (self.affects_definition()
-                    && agents::find(agent).is_some_and(agents::AgentAdapter::supports_box_hooks))
+                    && agents::find(agent)
+                        .is_some_and(agents::AgentAdapter::supports_published_hooks))
         })
     }
 
-    /// Whether the plan may change the recorded Hub or Box definition. The
+    /// Whether the plan may change the recorded publisher definition. The
     /// registration holds one, so a plan targeting either host may replace
     /// the other's.
     pub(in crate::review) fn affects_definition(&self) -> bool {
         self.targets.as_ref().is_none_or(|targets| {
             targets
                 .iter()
-                .any(|target| host_definition::find(target).is_some())
+                .any(|target| host_definition::find_receipt(target).is_some())
         })
     }
 
@@ -80,7 +81,7 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
         || unique.len() != targets.len()
         || targets
             .iter()
-            .any(|id| host_definition::find(id).is_none() && agents::find(id).is_none())
+            .any(|id| host_definition::find_receipt(id).is_none() && agents::find(id).is_none())
     {
         return Err(Error::Invalid("invalid integration maintenance targets"));
     }
@@ -125,7 +126,7 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
             || (old.is_some() && shared_changed(plan.previous.as_ref(), plan.desired.as_ref()))
         {
             return Err(Error::Invalid(
-                "maintenance changed omitted Hub or Box settings",
+                "maintenance changed omitted publisher settings",
             ));
         }
     }

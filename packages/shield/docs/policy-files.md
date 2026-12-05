@@ -69,7 +69,7 @@ in. Without `--project`, the project is the nearest folder above you that
 holds the `--config` file or Shield's own files, so a checkout whose only
 configuration is that file works from its root or any subfolder. When you set agents up with `--config`, Shield adds the same file, relative
 to the project, to the hooks and MCP entries it writes, so agents enforce the
-same policy. That file must be inside the project. The Box integration uses a
+same policy. That file must be inside the project. The Hub integration uses a
 default location; use `.config/shield/` there instead of `--config`.
 
 Folders that earlier releases set up keep their state in `.shield/review/`;

@@ -279,14 +279,13 @@ projects:
 
 Commands declare exact `command` argv, optional `cwd`, `env`, `inherit_env`,
 `timeout_ms`, `effects`, `resources` and `expected_output`. Service execution
-declares one owner: `command` with `run`, `external` with an optional reference,
-or `box` with workspace/service references. Local service names are project-local;
+declares one owner, `command` with `run` or `external` with an optional reference.
+Local service names are project-local.
 `workspace/NAME` selects a shared service. Dependencies and resource references
 are validated, including dependency cycles.
 
 These declarations are currently available for configuration and inspection.
-Version-2 task execution, shared-resource admission, service supervision/Box
-delegation, readiness probes and project opening are not implemented. Named
+Version-2 task execution, shared-resource admission, service supervision, readiness probes and project opening are not implemented. Named
 builds refuse `--prepare` and unsupported build extension options rather than
 ignoring them. Version-1 [Expo workflows](projects.md) continue to provide their
 existing preparation, server, check, readiness and opening operations.

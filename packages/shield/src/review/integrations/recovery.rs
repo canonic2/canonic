@@ -386,7 +386,8 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
             .collect();
         registered.connections.retain(|agent, _| {
             retained.contains(agent)
-                || crate::agents::find(agent).is_none_or(|adapter| !adapter.supports_box_hooks())
+                || crate::agents::find(agent)
+                    .is_none_or(|adapter| !adapter.supports_published_hooks())
         });
     }
     if registered.agents.is_empty()

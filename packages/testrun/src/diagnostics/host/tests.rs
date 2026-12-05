@@ -79,32 +79,3 @@ async fn diagnostic_services_owned_child_snapshot_fences_birth_and_never_signals
         "PROCESS_UNAVAILABLE"
     );
 }
-#[cfg(unix)]
-#[tokio::test]
-async fn diagnostic_services_box_reader_uses_only_exact_log_argv_and_rejects_changed_operation() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("box-peer");
-    let script = "#!/bin/sh\n[ \"$1\" = --project ] || exit 2\n[ \"$2\" = '/private/tmp/Acme project;literal' ] || exit 2\n[ \"$3\" = logs ] || exit 2\n[ \"$4\" = 'acme#feature' ] || exit 2\n[ \"$5\" = --operation ] || exit 2\n[ \"$6\" = node-1 ] || exit 2\n[ \"$7\" = --stream ] || exit 2\n[ \"$8\" = stderr ] || exit 2\n[ \"$9\" = --json ] || exit 2\nprintf '%s' '{\"workspace\":\"acme#feature\",\"operation\":\"node-1\",\"stream\":\"stderr\",\"tail_only\":true,\"text\":\"Acme fixture failure\"}'\n";
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let o = BoxOptions {
-        target_id: "service:Acme:api".into(),
-        service_id: "api".into(),
-        project: "/private/tmp/Acme project;literal".into(),
-        workspace: "acme#feature".into(),
-        operation_id: "node-1".into(),
-        stream: "stderr".into(),
-    };
-    let bytes = o.read_with(&program, Duration::from_secs(3)).await.unwrap();
-    let index = crate::diagnostics::analysis::decode::decode("box-log-v1", &bytes).unwrap();
-    assert_eq!(index.rows[0].data["tail_only"], true);
-    std::fs::write(&program,"#!/bin/sh\nprintf '%s' '{\"workspace\":\"acme#feature\",\"operation\":\"other\",\"stream\":\"stderr\"}'\n").unwrap();
-    assert_eq!(
-        o.read_with(&program, Duration::from_secs(3))
-            .await
-            .unwrap_err()
-            .code,
-        "SCOPE_MISMATCH"
-    );
-}

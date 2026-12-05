@@ -117,17 +117,17 @@ fn status_reports_the_session_mode_and_a_retired_claude_fallback() {
 
 #[cfg(not(windows))]
 #[test]
-fn status_reporting_inspects_box_hooks_and_detects_foreign_duplicates() {
+fn status_reporting_inspects_hub_hooks_and_detects_foreign_duplicates() {
     let (root, context) = fixture();
-    fs::create_dir_all(root.path().join(".box")).unwrap();
-    fs::write(root.path().join(".box/config.yml"), "schema_version: 1\n").unwrap();
+    fs::create_dir_all(root.path().join(".hub")).unwrap();
+    fs::write(root.path().join(".hub/config.yml"), "schema_version: 1\n").unwrap();
     let before = meta(&context);
-    let plan = prepare(root.path(), &before, IntegrationChoice::agent("box"))
+    let plan = prepare(root.path(), &before, IntegrationChoice::agent("hub"))
         .unwrap()
         .unwrap();
     apply(&context, &before, &plan).unwrap();
     let report = crate::review::project::status(&context).unwrap();
-    assert_eq!(report["integration_state"], "defined-for-box", "{report}");
+    assert_eq!(report["integration_state"], "defined-for-hub", "{report}");
     assert!(
         crate::review::integrations::registration(&meta(&context))
             .unwrap()
@@ -163,7 +163,7 @@ fn status_reporting_inspects_box_hooks_and_detects_foreign_duplicates() {
     assert_eq!(report["integration_state"], "installed", "{report}");
     assert_eq!(
         report["coverage"]["installed_integrations"][0]["managed_by"],
-        "box"
+        "hub"
     );
     let mut hooks: Value = serde_json::from_str(&hooks).unwrap();
     hooks["disableAllHooks"] = json!(true);

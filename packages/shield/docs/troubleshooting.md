@@ -57,10 +57,10 @@ or an unowned MCP entry means the hook is checking requests without a registered
 approval connection. Use the reported setup repair route and restart the agent
 after publication. Keep unrelated hooks and MCP servers intact.
 
-Hub and Box definitions in a fresh worktree are recognized on runtime startup.
+Hub definitions in a fresh worktree are recognized on runtime startup.
 Harmless YAML formatting and the known retired tool entries are compatible;
 changed launchers, hooks, permissions or a foreign private executable pin remain
-subject to review. See [Hub and Box setup](claude-project.md#set-up-through-hub-or-box).
+subject to review. See [Hub setup](claude-project.md#set-up-through-hub).
 
 ## A pack proposal reports `candidate_error`
 
@@ -112,9 +112,9 @@ connection. Codex also requires reviewing hook definitions through `/hooks`.
 Use `shield doctor` to check for missing or changed owned files and binaries.
 
 In JSON output, `integration_state` reports `installed`, `defined-for-hub` or
-`defined-for-box` (the Hub or Box definition exists but no published hooks were
+`defined-for-hub` (the Hub definition exists but no published hooks were
 found), `degraded`, or `not-installed`. `coverage.host_integration` describes
-that definition, with `agent` naming `hub` or `box`. Policy-only inspection
+that definition, with `agent` naming `hub`. Policy-only inspection
 reports `not-checked` because it does not inspect agent integration files.
 `enforcement` reports the project's setting, `enabled` or `disabled`; disabling
 it leaves `integration_state` unchanged, since the hooks stay installed.
@@ -140,8 +140,7 @@ These checks cover Shield's own hooks and registration. For a Codex approval
 prompt on another MCP server published by Hub, inspect that server's native
 approval settings through Hub.
 
-Use `hub setup --dry-run` to inspect a publication plan or
-`box config sync --server shield --dry-run` for Box.
+Use `hub setup --dry-run` to inspect a publication plan or.
 If Hub reports that published hooks were removed, review their restoration
 with Hub's returned action or run `hub setup --adopt` in the same project.
 

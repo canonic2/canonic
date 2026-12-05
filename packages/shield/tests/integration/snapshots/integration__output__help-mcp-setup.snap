@@ -16,7 +16,7 @@ Options:
           Select a project; otherwise discover the nearest enrolled ancestor
 
       --agent <AGENTS>
-          Agent to set up or remove, or hub or box for a Hub or Box MCP definition; repeat for several. Omission asks
+          Agent to set up or remove, or hub for a Hub MCP definition; repeat for several. Omission asks
 
           [possible values: hub, box, claude, codex, gemini, agy, copilot, opencode]
 
