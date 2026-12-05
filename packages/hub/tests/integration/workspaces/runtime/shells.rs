@@ -129,6 +129,67 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
 }
 
 #[test]
+fn managed_codex_terminal_uses_its_generation_storage_for_temp() {
+    let runtime = Runtime::new(json!({
+        "version": 2,
+        "env": {"ACME_TEMP": "${hub.paths.tmp}"}
+    }));
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let codex = tools.join("codex");
+    fs::write(
+        &codex,
+        concat!(
+            "#!/bin/sh\n",
+            "printf 'TMPDIR=%s\\nTMP=%s\\nTEMP=%s\\nACME_TEMP=%s\\n' \\\n",
+            "  \"$TMPDIR\" \"$TMP\" \"$TEMP\" \"$ACME_TEMP\"\n",
+            "printf '%s\\n' \"$HUB_GENERATION_ID\" > \"$TMPDIR/marker\" || exit 1\n",
+            "printf 'temporary storage ready\\n'\n",
+            "IFS= read -r line\n",
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(codex, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let reply = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
+    let execution = reply["data"]["execution"].as_str().unwrap();
+    let page = await_agent_terminal_page(&mut client, execution, |page| {
+        terminal_output_contains(page, "temporary storage ready")
+    });
+    let state = committed_state(&runtime.manager.root);
+    let generation = state["executions"]["executions"][execution]["roots"]["command"]
+        .as_str()
+        .unwrap();
+    let plan = state["runs"][generation]["plan_path"].as_str().unwrap();
+    let plan = project_of(&runtime.manager.root).join(plan);
+    let temporary = plan.parent().unwrap().join(".tmp");
+    assert_eq!(temporary.canonicalize().unwrap(), temporary);
+    for name in ["TMPDIR", "TMP", "TEMP", "ACME_TEMP"] {
+        let expected = format!("{name}={}", temporary.display());
+        assert!(
+            page["output"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .any(|line| line == expected),
+            "{page}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(temporary.join("marker")).unwrap().trim(),
+        generation
+    );
+    assert!(client.close().success());
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+#[test]
 fn agent_list_reports_live_agent_terminals_to_every_caller_until_they_end() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = agent_terminal_fixture_path(&runtime);

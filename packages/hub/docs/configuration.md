@@ -321,9 +321,12 @@ ordinary shell variables such as `$HOME` and `${OTHER}` remain unchanged by Hub.
 Every workspace has its own `config`, `data` and `cache` folders. Processes receive
 them as `HUB_CONFIG_DIR`, `HUB_DATA_DIR` and `HUB_CACHE_DIR`, and a temporary
 folder for their generation as `TMPDIR`, `TMP` and `TEMP`. On macOS these
-variables and `${hub.paths.tmp}` use a short path for tools that create Unix
-sockets. The files live with the generation and remain eligible for workspace
-data reset after it stops.
+variables and `${hub.paths.tmp}` usually use a short path for tools that create
+Unix sockets. Managed local Codex terminals receive the generation directory's
+`.tmp` path directly so Codex can use it as a sandbox writable root. Tools
+started from those terminals still need to respect the macOS Unix socket path
+length limit. The files live with the generation and remain eligible for
+workspace data reset after it stops.
 
 By default, Hub carries `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
 `XDG_STATE_HOME`, and `XDG_CACHE_HOME` from the requesting client when they
