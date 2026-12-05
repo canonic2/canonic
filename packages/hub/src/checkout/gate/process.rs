@@ -139,6 +139,57 @@ fn refusal(envelope: &Value) -> Error {
     error
 }
 
+/// Return a fixed label. Argument values may resemble command words or flags.
+fn operation(args: &[&str]) -> &'static str {
+    match args {
+        ["--version"] => "--version",
+        ["worktree", "add", "--help"] => "worktree add --help",
+        ["--json", "worktree", "remove", _, "--confirm", _]
+        | [
+            "--json",
+            "worktree",
+            "remove",
+            _,
+            "--discard-changes",
+            "--confirm",
+            _,
+        ] => "worktree remove confirmation",
+        ["--json", "worktree", "remove", _]
+        | ["--json", "worktree", "remove", _, "--discard-changes"] => "worktree remove preview",
+        ["--json", "worktree", "add", ..] => "worktree add",
+        ["--json", "worktree", "list"] => "worktree list",
+        RUNTIME_STATUS => "worktree status --runtime",
+        ["--json", "worktree", "status"] => "worktree status",
+        ["--json", "status", "--all-repos", "--entries-only"] => {
+            "status --all-repos --entries-only"
+        }
+        ["--json", "status"] => "status",
+        ["--json", "remote", "show", "-r", _, _] => "remote show -r",
+        ["--json", "explain", "--stdin"] => "explain --stdin",
+        _ => "CLI command",
+    }
+}
+
+pub(super) fn timeout_error(args: &[&str], elapsed: Duration, seconds: u64) -> Error {
+    let operation = operation(args);
+    let recovery = match operation {
+        "worktree remove confirmation" => {
+            " Gate may have partially removed the checkout. Inspect the saved Hub operation before retrying."
+        }
+        "worktree add" => {
+            " Gate may have partially created the checkout. Inspect the retained worktree before recovery."
+        }
+        _ => "",
+    };
+    Error::new(
+        "gate_timeout",
+        format!(
+            "Gate {operation} timed out after {} ms (deadline: {seconds} s){recovery}",
+            elapsed.as_millis()
+        ),
+    )
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "One owned subprocess lifecycle settles stdin, both output streams and its process group before returning"
@@ -185,7 +236,8 @@ fn execute(
         .stdin
         .take()
         .map(|mut stdin| std::thread::spawn(move || stdin.write_all(&input.unwrap_or_default())));
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(seconds);
     let mut wait_error = None;
     let status = loop {
         match child.try_wait() {
@@ -196,7 +248,7 @@ fn execute(
                         .as_ref()
                         .is_none_or(std::thread::JoinHandle::is_finished) =>
             {
-                break Some(status);
+                break Ok(status);
             }
             Ok(_) => {}
             Err(error) => {
@@ -204,6 +256,7 @@ fn execute(
             }
         }
         if wait_error.is_some() || Instant::now() >= deadline {
+            let elapsed = started.elapsed();
             #[cfg(unix)]
             {
                 let _ = nix::sys::signal::killpg(
@@ -219,7 +272,7 @@ fn execute(
             if let Err(error) = child.wait() {
                 wait_error.get_or_insert(error);
             }
-            break None;
+            break Err(elapsed);
         }
         std::thread::sleep(Duration::from_millis(5));
     };
@@ -249,11 +302,8 @@ fn execute(
         ));
     }
     match status {
-        None => Err(Error::new(
-            "gate_timeout",
-            "Gate exceeded its deadline; inspect the retained worktree before recovery",
-        )),
-        Some(status) if !status.success() => {
+        Err(elapsed) => Err(timeout_error(args, elapsed, seconds)),
+        Ok(status) if !status.success() => {
             if let Ok(envelope) = serde_json::from_slice::<Value>(&stdout)
                 && matches!(envelope["version"].as_u64(), Some(1 | 2))
                 && envelope["ok"] == false
@@ -283,7 +333,7 @@ fn execute(
                 ),
             ))
         }
-        Some(_) => {
+        Ok(_) => {
             written?;
             Ok(stdout)
         }
@@ -308,6 +358,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removal_timeout_operation_distinguishes_phases_without_exposing_arguments() {
+        let preview = ["--json", "worktree", "remove", "--confirm"];
+        for discard in [false, true] {
+            let mut args = preview.to_vec();
+            if discard {
+                args.push("--discard-changes");
+            }
+            assert_eq!(operation(&args), "worktree remove preview");
+            args.extend(["--confirm", "--private-digest"]);
+            assert_eq!(operation(&args), "worktree remove confirmation");
+        }
+        assert_eq!(
+            operation(&["--json", "remote", "show", "-r", "public", "--private"]),
+            "remote show -r"
+        );
+    }
+
+    #[test]
     fn the_deadline_covers_pipes_retained_after_the_cli_exits() {
         use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
         let directory = assert_fs::TempDir::new().unwrap();
@@ -325,6 +393,12 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, "gate_timeout");
+        let (elapsed, _) = error
+            .message
+            .strip_prefix("Gate CLI command timed out after ")
+            .and_then(|message| message.split_once(" ms (deadline: 1 s)"))
+            .expect("timeout reports the measured elapsed time and deadline");
+        assert!(elapsed.parse::<u128>().unwrap() >= 1000);
         let pid: i32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while kill(Pid::from_raw(pid), None) != Err(Errno::ESRCH) {
