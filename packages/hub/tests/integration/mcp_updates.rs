@@ -1152,6 +1152,9 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
         "state format stayed at {target}"
     );
 
+    let docs = old.envelope("docs_read", json!({"path":"upgrade-fixture.md"}));
+    assert_eq!(docs["ok"], true, "{docs}");
+    assert_eq!(docs["data"]["content"], "# Successor documentation\n");
     let listed = old.envelope("workspace_list", json!({}));
     assert_eq!(listed["ok"], true, "{listed}");
     assert!(

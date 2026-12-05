@@ -1,4 +1,4 @@
-//! Bind resident policy and immutable bundles to the actual build inputs.
+//! Bind resident policy and connection-owned bundles to the actual build inputs.
 pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
     let fingerprint = canonic_mcp_kit::build::resident_fingerprint(&[
         "src/interface",
@@ -8,7 +8,8 @@ pub(crate) fn fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         "src/integrations.rs",
         "src/features/agents.rs",
         "src/features/agents",
-        "docs",
+        // The active worker serves documentation; its content can change
+        // without changing the resident contract.
         "skills",
         "../mcp-kit/src",
         "../process-kit/src",

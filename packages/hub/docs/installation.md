@@ -58,7 +58,7 @@ hub manager status --json
 | --- | --- |
 | `hub --version` | The executable found on this shell's PATH. Use `command -v hub` to see its location. |
 | `data.binary_version` in manager status | The manager serving this project, if one is running. On macOS, a run from a newer Hub can request a handover. If it defers, manager status shows the reason and the old manager keeps serving. |
-| The version your agent shows for Hub | The MCP server it connected to. A compatible update can switch the command worker while the displayed version stays tied to that connection. Reconnect to load updated bundled guides, tools, or skills. |
+| The version your agent shows for Hub | The MCP server it connected to. A compatible update can switch the command worker and its bundled guides while the displayed version stays tied to that connection. Reconnect to load changed tool schemas or skills. |
 
 If a tool returns `recovery_action: reconnect_mcp`, reconnect Hub in that
 agent before retrying. See [MCP implementation updates](mcp.md#installed-implementation-updates)

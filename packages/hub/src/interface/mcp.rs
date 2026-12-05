@@ -482,7 +482,14 @@ impl Server {
             },
             "mcp_app_create_preview" => configuration::app_preview(&base, arguments),
             "docs_list" | "docs_search" | "docs_read" => {
-                documentation::call(name, arguments, context)
+                if let Some(worker) = &self.worker {
+                    match worker.execute(&base, name, arguments, public, context) {
+                        Ok(envelope) => envelope,
+                        Err(error) => return Outcome::Method(Err(error)),
+                    }
+                } else {
+                    documentation::call(name, arguments, context)
+                }
             }
             "operation_show" if arguments["wait_ms"].as_u64().is_some_and(|ms| ms > 0) => {
                 match Self::state_root(&base) {

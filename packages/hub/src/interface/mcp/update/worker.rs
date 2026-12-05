@@ -425,27 +425,33 @@ fn execute(
     let Ok((_, context)) = call.restore(assignment, decoder, control.clone(), Some(sink)) else {
         return reject(&mut channel);
     };
-    let Some(command) = super::super::commands::command(name, arguments) else {
-        return reject(&mut channel);
-    };
-    let cli = crate::interface::cli::Cli {
-        root: base.root,
-        root_explicit: base.explicit,
-        config: base.config,
-        agent_config: base.agent_config,
-        json: true,
-        command,
+    let documentation = matches!(name, "docs_list" | "docs_search" | "docs_read");
+    let cli = if documentation {
+        None
+    } else {
+        let Some(cli) = worker_cli(base, name, arguments) else {
+            return reject(&mut channel);
+        };
+        Some(cli)
     };
     let output_assignment = assignment.clone();
-    #[cfg(debug_assertions)]
     let tool_name = name.to_owned();
+    let docs_arguments = documentation.then(|| arguments.clone());
     let Ok(job) = std::thread::Builder::new()
         .name("hub-worker-command".into())
         .spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(debug_assertions)]
                 super::faults::hold(&tool_name, &context);
-                command_outcome(&cli, &context)
+                if let Some(arguments) = docs_arguments {
+                    let value = super::super::documentation::call(&tool_name, &arguments, &context);
+                    Outcome::Tool(super::super::envelopes::result(value))
+                } else {
+                    command_outcome(
+                        &cli.expect("non-documentation dispatch has a command"),
+                        &context,
+                    )
+                }
             }));
             let reply = outcome
                 .ok()
@@ -476,6 +482,17 @@ fn execute(
         super::faults::mark("reply_closed", name);
     }
     exchange
+}
+
+fn worker_cli(base: Base, name: &str, arguments: &Value) -> Option<crate::interface::cli::Cli> {
+    Some(crate::interface::cli::Cli {
+        root: base.root,
+        root_explicit: base.explicit,
+        config: base.config,
+        agent_config: base.agent_config,
+        json: true,
+        command: super::super::commands::command(name, arguments)?,
+    })
 }
 
 fn forward_reply(

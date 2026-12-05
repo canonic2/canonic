@@ -82,6 +82,9 @@ for (const [index, version] of versions.entries()) {
   await writeFile(path.join(packageRoot, 'Cargo.lock'), lock.replace(packageEntry, `name = "canonic-hub"\nversion = "${version}"`));
   if (stateUpgrade) {
     await writeFile(stateStorage, index === 0 ? storage.replace(stateVersion[0], `const STATE_VERSION: u32 = ${sourceState};`) : storage);
+    if (index === 1) {
+      await writeFile(path.join(packageRoot, 'docs', 'upgrade-fixture.md'), '# Successor documentation\n');
+    }
   }
   await cargo(packageRoot, ['build', '--locked']);
   const target=process.env.CARGO_TARGET_DIR || path.join(packageRoot,'target');
