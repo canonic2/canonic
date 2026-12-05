@@ -61,19 +61,19 @@ pub(crate) async fn build_logged(
         .await
         .map_err(|_| Error::new("STATE_IO", "Cannot inspect operation log"))?
         .len();
-    build_output(
-        argv,
-        cwd,
-        env,
-        deadline,
-        cancelled,
-        Some(std::sync::Arc::new(tokio::sync::Mutex::new((
-            file,
-            size,
-            log.with_extension("process.json"),
-        )))),
-    )
-    .await
+    let log = std::sync::Arc::new(tokio::sync::Mutex::new((
+        file,
+        size,
+        log.with_extension("process.json"),
+    )));
+    let result = build_output(argv, cwd, env, deadline, cancelled, Some(log.clone())).await;
+    log.lock()
+        .await
+        .0
+        .flush()
+        .await
+        .map_err(|_| Error::new("STATE_IO", "Cannot flush private operation log"))?;
+    result
 }
 type BuildLog = std::sync::Arc<tokio::sync::Mutex<(tokio::fs::File, u64, std::path::PathBuf)>>;
 async fn build_output(
