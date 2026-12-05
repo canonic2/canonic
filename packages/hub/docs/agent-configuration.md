@@ -113,7 +113,7 @@ If you already approved a server that setup publishes, for example in Claude
 Code's own prompt, setup records that your approval covers it and leaves the
 item yours. The full review lists it with the action `exact_match_unowned`. New
 managed workspaces still receive their own Hub-owned approval for that server,
-so unattended Claude turns there can use it, for as long as your approval stays
+so Claude agents Hub starts there can use it, for as long as your approval stays
 in `.claude/settings.local.json` and no settings file rejects the server.
 Projects set up with an earlier Hub version get this on the next workspace
 creation or setup, without another review.
@@ -123,24 +123,50 @@ ownership conflict. To keep the server rejected, add its exact Claude Code
 alias to `disabledMcpjsonServers` in `.claude/settings.local.json` and rerun
 setup. To restore the approval, run `hub setup --adopt` and review the addition.
 
-### Unattended Claude Code workspace agents
+### Claude Code workspace agents
 
 On macOS, review agent configuration for managed workspaces with `hub setup`
-at the project root. A Claude start with a prompt runs one non-interactive
-turn with your Claude Code profile. The MCP caller can read the turn output
-with `agent_terminal_read`. Hub supplies the reviewed hooks, tool permissions,
-and MCP servers as session configuration and preserves explicit rejections.
-Claude Code owns sign-in and folder trust. A start without a prompt opens an
-interactive session where Claude may ask you to trust the workspace.
+at the project root. Hub starts Claude Code in a workspace it created as an
+interactive session with your Claude Code profile, which you can attach to
+at any time. A prompt is the session's first turn. Claude Code loads the
+workspace's own `CLAUDE.md`, skills, settings and hooks, and owns sign-in.
 
-A start with a prompt in a workspace Hub created needs no Claude Code trust
-decision, for the workspace, the project root or a folder above them. Your
-Hub setup of the project and Hub's record of the workspace it created are the
-authority, and the launch loads only your user settings and the servers Hub
-reviewed. To keep agents from a server, add it to `disabledMcpServers` or
-`disabledMcpjsonServers` for the project root or the workspace in your Claude
-Code profile, or to `disabledMcpjsonServers` in the workspace's
-`.claude/settings.local.json`. If Shield protects the project, it identifies
+Hub creates the workspace from your project, so it records Claude Code's
+trust for it before the first launch, and the agent starts without a trust
+dialog. It saves the record Claude's own dialog would: for the workspace
+folder in a Gate workspace, or for the main repository in a Git worktree,
+which covers every worktree of the repository. Hub takes the lock Claude
+Code uses for `.claude.json`, adds only that folder's
+`hasTrustDialogAccepted`, and keeps the rest of the file. It writes nothing
+when the folder already has its own record. A record for a parent folder
+doesn't count: Claude Code skips the dialog under it, but still ignores the
+workspace's project settings, such as `permissions.allow`.
+
+For a Git worktree the record covers the whole repository, even when your
+Hub project is a folder inside it, as answering Claude's dialog there would.
+If Claude Code holds its lock for more than about 12 seconds while saving,
+the start refuses with `agent_claude_profile_unavailable`; retry once it
+has saved. Hub takes over a lock left behind by a process that was killed.
+The start also refuses when `.claude.json` is a link, or when the record
+would take it past 32 MiB. The error's `next` command opens an attended
+session in the workspace instead.
+
+Claude Code doesn't reliably count the approvals in a workspace's
+`.claude/settings.local.json`, so Hub decides for each session. It approves
+the servers you reviewed, provided the workspace still holds exactly what Hub
+published and the project still approves them. It disables the other servers
+it published there, so an approval you remove from the project root's
+`.claude/settings.local.json`, or a server you reject, is withdrawn from
+every workspace. To use one of those servers again, review it with
+`hub setup`. To keep agents from a server, add it to `disabledMcpjsonServers`
+in the project root's or the workspace's `.claude/settings.local.json` or
+`.claude/settings.json`, or to `disabledMcpServers` or
+`disabledMcpjsonServers` in your Claude Code user settings or for the
+project root or the workspace in your profile.
+
+Claude Code's approvals name a server, not its definition. Hub checks the
+workspace's `.mcp.json` when it starts Claude, and Claude reads the file
+itself afterwards, so a change made to it later keeps the approval. If Shield protects the project, it identifies
 the MCP servers Hub set up in the workspace from Hub's record, so their tools
 get Shield's policy decisions without extra configuration.
 
