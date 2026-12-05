@@ -274,10 +274,10 @@ fn workspace_selection_uses_recorded_paths_without_checkout_observations() {
     state.workspaces.remove(&duplicate.id);
     state.workspaces.remove(&inner.id);
     assert_eq!(super::select_registered(&state, &here).unwrap(), outer.id);
+    // The project itself is registered, so select from a folder outside it.
+    let outside = fixture.project.parent().unwrap().canonicalize().unwrap();
     assert_eq!(
-        super::select_registered(&state, &fixture.project)
-            .unwrap_err()
-            .code,
+        super::select_registered(&state, &outside).unwrap_err().code,
         "workspace_selection"
     );
 }

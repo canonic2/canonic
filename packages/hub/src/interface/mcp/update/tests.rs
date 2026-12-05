@@ -27,7 +27,7 @@ fn unreadable_receipt_preserves_the_last_verified_reconnect_hint() {
             "error":{"code":"state_version","context":{"reason":"newer_format","supported_version":17,"observed_version":18}}
         }))).structured_content.unwrap()["error"]["context"]["installed_version"].clone()
     };
-    std::fs::write(&receipt, b"{").unwrap();
+    write_receipt(&receipt, b"{");
     assert!(update.candidate(&anchor, "1.0.0").is_err());
     assert_eq!(hint(), "2.0.0");
     std::fs::remove_file(receipt).unwrap();
@@ -54,14 +54,20 @@ fn update_receipt_refuses_foreign_images_and_unknown_schema() {
         resident: RESIDENT.into(),
         wire: WIRE,
     };
-    std::fs::write(&path, wire::encode(&image, 16384).unwrap()).unwrap();
+    write_receipt(&path, &wire::encode(&image, 16384).unwrap());
     assert_eq!(installation::read(&anchor).unwrap(), Some(image.clone()));
     let mut foreign = image.clone();
     foreign.image = temp.path().join("arbitrary-program");
-    std::fs::write(&path, wire::encode(&foreign, 16384).unwrap()).unwrap();
+    write_receipt(&path, &wire::encode(&foreign, 16384).unwrap());
     assert!(installation::read(&anchor).is_err());
     let mut unknown = image;
     unknown.format = 99;
-    std::fs::write(&path, wire::encode(&unknown, 16384).unwrap()).unwrap();
+    write_receipt(&path, &wire::encode(&unknown, 16384).unwrap());
     assert!(installation::read(&anchor).is_err());
+}
+
+/// Writes a receipt owner-only, as the installer does, so MCP Kit's
+/// permission check passes whatever the host umask is.
+fn write_receipt(path: &std::path::Path, bytes: &[u8]) {
+    crate::workspaces::storage::atomic(path, bytes).unwrap();
 }

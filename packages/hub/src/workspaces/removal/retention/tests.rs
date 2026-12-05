@@ -1,22 +1,29 @@
 //! Retention of finished commands through the manager's admission and
 //! scheduling commits, with launches blocked before any process starts.
+//! Admission needs the native process runtime, so those tests run on macOS.
 
-use super::KEPT;
-use crate::execution::graph::{ExecutionPhase, InstancePhase};
 use crate::workspaces::{
     engine::{Engine, lock},
-    inspection,
-    model::{Action, Phase, Registry, RuntimeState, id},
+    model::id,
     storage,
 };
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
+use std::{collections::BTreeMap, fs};
+#[cfg(target_os = "macos")]
+use {
+    super::KEPT,
+    crate::execution::graph::{ExecutionPhase, InstancePhase},
+    crate::workspaces::{
+        inspection,
+        model::{Action, Phase, Registry, RuntimeState},
+    },
+    std::{
+        path::PathBuf,
+        sync::Arc,
+        time::{Duration, Instant},
+    },
 };
 
+#[cfg(target_os = "macos")]
 struct Fixture {
     _temp: assert_fs::TempDir,
     root: PathBuf,
@@ -24,6 +31,7 @@ struct Fixture {
     workspace: String,
 }
 
+#[cfg(target_os = "macos")]
 impl Fixture {
     fn new() -> Self {
         let temp = assert_fs::TempDir::new().expect("temporary directory");
@@ -258,6 +266,7 @@ impl Fixture {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn admission_beyond_1024_runs_retires_only_the_selected_workspace() {
     use super::RECENT;
@@ -293,6 +302,7 @@ fn admission_beyond_1024_runs_retires_only_the_selected_workspace() {
     assert!(retained.requests.contains_key(&aged[0]));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_refused_retirement_keeps_every_committed_history_bundle_and_a_later_commit_compacts() {
     let f = Fixture::new();
@@ -363,6 +373,7 @@ fn a_refused_retirement_keeps_every_committed_history_bundle_and_a_later_commit_
     }));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn admission_beyond_4096_controls_leaves_unrelated_work_in_the_registry() {
     use crate::workspaces::manager::control::{Action as Control, Record};
@@ -519,6 +530,7 @@ fn opening_the_manager_deletes_only_owned_generation_folders_no_record_names() {
     assert!(unnamed.exists(), "a folder that is no generation is kept");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn workspace_wide_stops_retire_operations_aliases_and_sets_but_keep_unresolved_stops() {
     let f = Fixture::new();
@@ -587,6 +599,7 @@ fn workspace_wide_stops_retire_operations_aliases_and_sets_but_keep_unresolved_s
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn terminal_commits_stamp_recovered_commands_without_a_worker() {
     let f = Fixture::new();
@@ -622,6 +635,7 @@ fn terminal_commits_stamp_recovered_commands_without_a_worker() {
     assert!(lock(&f.engine.execution_workers).unwrap().is_empty());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn legacy_commands_sort_oldest_without_being_restamped() {
     let f = Fixture::new();
@@ -646,6 +660,7 @@ fn legacy_commands_sort_oldest_without_being_restamped() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_workspace_keeps_its_newest_finished_commands_and_every_unresolved_one() {
     let f = Fixture::new();
@@ -709,6 +724,7 @@ fn a_workspace_keeps_its_newest_finished_commands_and_every_unresolved_one() {
     assert_eq!(state.node_plans.len(), retained);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_workspace_keeps_its_newest_stopped_service_generations_beside_its_commands() {
     use super::KEPT_SERVICES;
@@ -750,6 +766,7 @@ fn a_workspace_keeps_its_newest_stopped_service_generations_beside_its_commands(
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn archived_compose_volume_blocks_a_prefix_change_until_released() {
     use crate::execution::compose;
@@ -844,6 +861,7 @@ fn archived_compose_volume_blocks_a_prefix_change_until_released() {
     assert!(!store.state.history.contains_key(&generation));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_archived_command_keeps_its_borrowed_service_beyond_the_service_limit() {
     use super::KEPT_SERVICES;
@@ -893,6 +911,7 @@ fn an_archived_command_keeps_its_borrowed_service_beyond_the_service_limit() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn service_logs_select_a_unique_archived_generation_live_and_offline() {
     let f = Fixture::new();
@@ -931,6 +950,7 @@ fn service_logs_select_a_unique_archived_generation_live_and_offline() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn converting_format_16_moves_settled_history_to_segments_and_keeps_it_readable() {
     use super::RECENT;
@@ -1006,6 +1026,7 @@ fn converting_format_16_moves_settled_history_to_segments_and_keeps_it_readable(
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn converting_format_16_preserves_service_history_and_its_logs_above_the_retention_limit() {
     use super::KEPT_SERVICES;
@@ -1065,6 +1086,7 @@ fn converting_format_16_preserves_service_history_and_its_logs_above_the_retenti
     assert_eq!(storage::read(&log).unwrap(), b"service output\n");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_recent_stop_keeps_its_executions_until_retention_retires_them() {
     use super::RECENT;
@@ -1108,6 +1130,7 @@ fn a_recent_stop_keeps_its_executions_until_retention_retires_them() {
     storage::Store::snapshot(&f.root).expect("the committed registry validates");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn stops_and_controls_moved_to_history_keep_their_outcomes_and_retry_checks() {
     use super::RECENT;
@@ -1187,6 +1210,7 @@ fn stops_and_controls_moved_to_history_keep_their_outcomes_and_retry_checks() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_finished_stop_control_does_not_keep_its_command_but_an_unfinished_one_does() {
     use crate::workspaces::manager::control::{Action as Control, Record};
@@ -1238,6 +1262,7 @@ fn a_finished_stop_control_does_not_keep_its_command_but_an_unfinished_one_does(
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn command_operations_reference_workspace_arguments_and_copied_records_still_validate() {
     let f = Fixture::new();

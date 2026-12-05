@@ -92,6 +92,7 @@ fn raw_command(root: &TestProject, args: &[&str]) -> Command {
         .arg(root.path())
         .args(args)
         .env("HOME", &root.home)
+        .env("XDG_CONFIG_HOME", root.home.join(".config"))
         .env("CLAUDE_CONFIG_DIR", root.home.join(".claude"))
         .env("CODEX_HOME", root.home.join(".codex"))
         .env("PATH", root.path().join("no-agents"))
@@ -140,6 +141,7 @@ fn assert_setup_rows(entries: &[Value], servers: &[&str], registration_destinati
 fn isolated_command(root: &TestProject, home: &TempDir, args: &[&str]) -> Command {
     let mut command = raw_command(root, args);
     command.env("HOME", home.path());
+    command.env("XDG_CONFIG_HOME", home.path().join(".config"));
     command.env("CLAUDE_CONFIG_DIR", home.path().join(".claude"));
     command.env("CODEX_HOME", home.path().join(".codex"));
     command.env("HUB_TEST_USER_DIR", home.path().join("hub"));
@@ -406,6 +408,7 @@ fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',40,120,0,0))
 child=subprocess.Popen([sys.argv[1],'--project',sys.argv[2]]+sys.argv[6:],
     stdin=slave,stdout=slave,stderr=slave,start_new_session=True,
     env=dict(os.environ,TERM='xterm-256color',NO_COLOR='1',HOME=sys.argv[3],
+        XDG_CONFIG_HOME=os.path.join(sys.argv[3],'.config'),
         CLAUDE_CONFIG_DIR=os.path.join(sys.argv[3],'.claude'),CODEX_HOME=os.path.join(sys.argv[3],'.codex')))
 output=b''
 def pump():

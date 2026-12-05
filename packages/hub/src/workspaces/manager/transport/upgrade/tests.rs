@@ -665,9 +665,11 @@ fn process_run_from_a_superseded_worker_requests_mcp_reconnect() {
         "digest":digest,"build":"3.0.0","resident":"fixture",
         "wire":canonic_mcp_kit::worker::wire::VERSION
     });
-    std::fs::write(
-        installation.join("hub.mcp-update.json"),
-        serde_json::to_vec(&receipt).unwrap(),
+    // Owner-only, as the installer writes it; MCP Kit refuses a receipt that
+    // the host umask left group- or world-writable.
+    crate::workspaces::storage::atomic(
+        &installation.join("hub.mcp-update.json"),
+        &serde_json::to_vec(&receipt).unwrap(),
     )
     .unwrap();
     *fixture.observations.installation_anchor.lock().unwrap() = Some(anchor);

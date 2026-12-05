@@ -928,6 +928,8 @@ pub(super) fn settled(manager: &Manager, mut value: Value) -> Value {
 }
 
 /// Runs `script` in a direct exec of `workspace`, which keeps no manager running.
+/// `process exec` needs the native process runtime.
+#[cfg(target_os = "macos")]
 fn inside(manager: &Manager, workspace: &str, script: &str) -> std::process::Output {
     scoped(
         &manager.root,
@@ -1281,7 +1283,8 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
 }
 
 /// A workspace-routed `catalog: true` server whose `tools` Allow decisions
-/// apply to Codex.
+/// apply to Codex. Workspace MCP connections publish only on macOS.
+#[cfg(target_os = "macos")]
 fn managed_grant_definition(tools: &str) -> String {
     format!(
         "schema_version: 1\nagents: [claude, codex]\nconnection:\n  transport: http\n  url: {{owner: hub, route: db, path: /mcp, catalog: true}}\npermissions:\n  agents: [codex]\n  default: ask\n  tools: {{{tools}}}\n"
@@ -1290,6 +1293,7 @@ fn managed_grant_definition(tools: &str) -> String {
 
 /// Writes the routed service, the server definition, its shared catalog and a
 /// tool capture for `hub mcp catalog import`; returns the capture's path.
+#[cfg(target_os = "macos")]
 fn write_managed_grant_project(project: &Path) -> PathBuf {
     fs::create_dir_all(project.join(".hub/mcp")).unwrap();
     fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
@@ -1327,6 +1331,7 @@ fn write_managed_grant_project(project: &Path) -> PathBuf {
 
 /// Commits the reviewed grant on route `db-v2` instead of `db`, under the same
 /// server ID, with its shared catalog and service moved along.
+#[cfg(target_os = "macos")]
 fn move_managed_grant_route(project: &Path) {
     let reroute = |relative: &str, from: &str, to: &str| {
         let path = project.join(relative);
@@ -1351,6 +1356,7 @@ fn move_managed_grant_route(project: &Path) {
 }
 
 /// Entry IDs and their managed grants from a checkout's publication receipts.
+#[cfg(target_os = "macos")]
 fn managed_grants(root: &Path) -> impl Iterator<Item = (String, Value)> {
     let mut receipts: Value = serde_json::from_slice(
         &fs::read(root.join(".hub/local/agent-config/receipts.json")).unwrap(),
@@ -1366,7 +1372,7 @@ fn managed_grants(root: &Path) -> impl Iterator<Item = (String, Value)> {
 
 /// Records catalog drift for the project's managed grant, as the relay does:
 /// an owner-only marker named for the entry and generation. Returns its path.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn pause_managed_grant(project: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     use std::{fmt::Write as _, os::unix::fs::PermissionsExt};
@@ -1389,7 +1395,7 @@ fn pause_managed_grant(project: &Path) -> PathBuf {
     marker
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     let mut manager = Manager::new();
@@ -1507,6 +1513,7 @@ fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     assert!(!checkout.join(".codex/config.toml").exists());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn checkout_deletion_confirmed_from_inside_waits_for_the_session_and_keeps_later_work() {
     let mut manager = Manager::new();
@@ -1590,6 +1597,7 @@ fn checkout_deletion_confirmed_from_inside_waits_for_the_session_and_keeps_later
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_checkout_deletion_preview_from_inside_leaves_running_work_until_confirmed() {
     let manager = Manager::new();
