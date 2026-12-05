@@ -178,6 +178,7 @@ struct Fixture {
     runtime: Root,
     observations: Arc<Observations>,
     original_admission: Admission,
+    successor_admission: Admission,
     serving: Option<std::thread::JoinHandle<()>>,
 }
 impl Fixture {
@@ -202,14 +203,21 @@ impl Fixture {
         let path = root.clone();
         let endpoints = runtime.clone();
         let original_admission = Admission::new();
-        let source_admission = original_admission.clone();
+        let successor_admission = Admission::new();
+        let managers = [
+            (source, original_admission.clone()),
+            (successor, successor_admission.clone()),
+        ];
         let serving = std::thread::spawn(move || {
-            for (index, build) in [source, successor].into_iter().enumerate() {
+            // Both simulated managers run in this process. Hold its lease
+            // across the switch so clients can follow the in-flight handover.
+            let lease = Arc::new(Lease::acquire(&endpoints, Duration::ZERO).unwrap());
+            for (index, (build, admission)) in managers.into_iter().enumerate() {
                 if shared.closing.load(Ordering::SeqCst) {
                     break;
                 }
                 if index == 1 {
-                    drop(storage::Store::open(&path).unwrap());
+                    drop(storage::Store::open_leased(&path, &lease).unwrap());
                     *shared.progress.lock().unwrap() = json!({"phase":"active"});
                 }
                 let identity = Identity::new(
@@ -222,14 +230,8 @@ impl Fixture {
                     ],
                 )
                 .unwrap();
-                let admission = if index == 0 {
-                    source_admission.clone()
-                } else {
-                    Admission::new()
-                };
-                let lease = Lease::acquire(&endpoints, Duration::ZERO).unwrap();
                 server::serve(
-                    lease,
+                    Arc::clone(&lease),
                     identity,
                     admission.clone(),
                     Arc::new(Coordinator {
@@ -254,6 +256,7 @@ impl Fixture {
             runtime,
             observations,
             original_admission,
+            successor_admission,
             serving: Some(serving),
         }
     }
@@ -261,13 +264,8 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.observations.closing.store(true, Ordering::SeqCst);
-        if let Some((identity, _)) = identify(&self.runtime) {
-            let _ = client::control(
-                &self.runtime,
-                &built_in_request("drain", Some(&identity.manager_id)).unwrap(),
-                &options(IO_TIMEOUT),
-            );
-        }
+        let _ = self.original_admission.drain();
+        let _ = self.successor_admission.drain();
         if let Some(serving) = self.serving.take() {
             serving.join().unwrap();
         }
