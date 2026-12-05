@@ -1,11 +1,17 @@
 # Changelog
 
-## 0.68.0
+## 0.78.0
 
-Hub now ships CLI archives for Linux on x64 and ARM64, with Cosign signatures, beside the macOS archives. Running services and commands with `hub process run` remains macOS only.
-
-- Let workspace agents report progress, questions, blockers and completion back to the session that started them with `agent_report` and `hub agent report`. Reports appear in `hub task show --section messages` and notify the starting MCP connection.
-- Send a new prompt to a Claude Code terminal your MCP session started with `agent_message`. Hub delivers it only while the agent is waiting for input, and otherwise refuses with `agent_busy`.
+- Download Hub for macOS, Windows, and Linux on x64 and ARM64. Linux downloads include Cosign signature bundles.
+- Use macOS for running workspace services and commands with `hub process run`.
+- Launch local coding agents from the CLI, run reviewed Claude Code turns, and reuse reviewed agent setup in new checkouts.
+- Follow workspace agents with `hub agent watch` or wait for completion. Agents can report progress, questions, and blockers to the session that started them.
+- Send another prompt to a Claude Code terminal your MCP session started when the agent is waiting for input.
+- Update running macOS workspace managers after installing a newer Hub build, with status reporting when a handover is deferred.
+- Keep compatible MCP sessions connected across worker and bundled guide updates, and reconnect when tool schemas change.
+- Follow prompted Claude Code sessions in the agent terminal and find live terminals in the agent list.
+- Validate checkout ownership during agent launches and process execution.
+- Task work status has been removed. Integrations that read or write the field should remove that dependency.
 - Fix `hub mcp serve` from an installed Hub exiting before it starts with "invalid or incompatible MCP worker contract".
 - Fix new workspaces being refused while a few shells were open, and work being refused after long use with `operation_capacity`, `workspace_limit` or `journal_limit`. Hub now queues the work instead.
 - Fix workspace creation failing when several `checkout.copy` patterns match the same path. Each path is copied once.

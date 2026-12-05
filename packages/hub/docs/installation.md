@@ -1,9 +1,15 @@
 # Install and update Hub
 
-Install the Hub CLI from the Canonic source checkout on macOS. The same
-executable provides Hub's command-line interface and MCP server.
+The same Hub executable provides the command-line interface and MCP server.
+For binary downloads and release notes, see the
+[Hub downloads page](https://canonic.sh/hub/releases/).
 
-## Before you begin
+Extract the archive for your platform and add the directory containing
+`hub` or `hub.exe` to your PATH. Run `hub --version` to confirm the
+installation. To update a binary installation, replace the executable with
+one from the newer archive.
+
+## Before building from source
 
 - Install Rust through rustup. It selects the toolchain pinned by Hub.
 - Use [Git 2.31 or newer](checkouts.md#git-compatibility) for managed checkouts.
@@ -33,7 +39,7 @@ To install into a different location, run
 `cargo xtask install --prefix /path/to/prefix` and add the chosen prefix's
 `bin` directory to your `PATH`.
 
-## Update Hub
+## Update a source installation
 
 Switch the Canonic checkout to the revision you want to install and rerun
 `cargo xtask install` from `packages/hub`. Use the same prefix as your

@@ -86,6 +86,7 @@ const API_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const USAGE: &str = "\
   release VERSION [--only check|build] [--run-id ID]
+  release VERSION --artifacts DIR --commit SHA
       Check the prepared VERSION, build its candidates in the Hub Release
       workflow on public main, sign the Linux archives with Cosign and
       publish the GitHub release. Rerun to resume. --only check checks the
@@ -204,8 +205,8 @@ fn committed_notes(commit: &str, version: &str) -> Result<String> {
     prepared_release(folder.path(), version)
 }
 
-fn dispatch(version: &str, commit: &str) -> Result<u64> {
-    let body = json!({"ref": "main", "inputs": {"version": version, "commit": commit}});
+fn dispatch(version: &str, commit: &str, publish: bool) -> Result<u64> {
+    let body = json!({"ref": "main", "inputs": {"version": version, "commit": commit, "publish": publish}});
     let reply = api_post(
         &format!("actions/workflows/{}/dispatches", WORKFLOWS[0]),
         &body,
@@ -256,7 +257,13 @@ fn wait_for_run(id: u64, run_value: Value) -> Result<()> {
 
 /// Dispatches or resumes the build for `commit` and returns its downloaded
 /// artifacts folder.
-fn build(version: &str, commit: &str, work: &Path, run_id: Option<u64>) -> Result<PathBuf> {
+fn build(
+    version: &str,
+    commit: &str,
+    work: &Path,
+    run_id: Option<u64>,
+    publish: bool,
+) -> Result<PathBuf> {
     let state = work.join("run.json");
     let saved = read_state(&state)?;
     let id = match (&saved, run_id) {
@@ -272,7 +279,7 @@ fn build(version: &str, commit: &str, work: &Path, run_id: Option<u64>) -> Resul
             ));
         }
         (None, Some(id)) => id,
-        (None, None) => dispatch(version, commit)?,
+        (None, None) => dispatch(version, commit, publish)?,
     };
     let run_value = api(&format!("actions/runs/{id}"))?;
     if !matches_run(&run_value, commit) {
@@ -611,6 +618,54 @@ pub fn main(options: &Options) -> Result<()> {
         return Ok(());
     }
     let tag = format!("hub/v{version}");
+    if let Some(directory) = options.get("artifacts") {
+        if only.is_some() || run_id.is_some() {
+            return Err("--artifacts cannot be combined with --only or --run-id".into());
+        }
+        let commit = options
+            .get("commit")
+            .ok_or("--artifacts requires --commit")?;
+        let notes = committed_notes(commit, version)?;
+        let existing = release_by_tag(&tag)?;
+        let (assets, sign) = candidate_files(Path::new(directory), version, commit)?;
+        if let Some(current) = existing
+            .as_ref()
+            .filter(|release| release["draft"] == false)
+        {
+            verify_published(current, version, None)?;
+            verify_tag(&tag, commit)?;
+            return Ok(());
+        }
+        signing::check()?;
+        for (archive, sha256) in &sign {
+            let bundle = signing::bundle_path(archive);
+            if let Some(asset) = existing.as_ref().and_then(|draft| {
+                draft["assets"].as_array()?.iter().find(|asset| {
+                    asset["name"].as_str() == bundle.file_name().and_then(|name| name.to_str())
+                })
+            }) {
+                let id = asset["id"].as_u64().ok_or("Invalid draft asset ID")?;
+                run(gh()
+                    .args([
+                        "api",
+                        "-H",
+                        "Accept: application/octet-stream",
+                        &format!("repos/{REPO}/releases/assets/{id}"),
+                    ])
+                    .stdout(fs::File::create(&bundle).map_err(|error| error.to_string())?))?;
+            }
+            signing::sign_artifact(archive, sha256)?;
+        }
+        let release = publish(&tag, version, commit, &notes, &assets, existing)?;
+        println!(
+            "Published {}",
+            release["html_url"].as_str().unwrap_or_default()
+        );
+        return Ok(());
+    }
+    if options.get("commit").is_some() {
+        return Err("--commit requires --artifacts".into());
+    }
     if let Some(current) = release_by_tag(&tag)?.filter(|release| release["draft"] == false) {
         verify_published(&current, version, None)?;
         verify_tag(
@@ -623,10 +678,12 @@ pub fn main(options: &Options) -> Result<()> {
         );
         return Ok(());
     }
-    if only.is_none() {
-        signing::check()?;
-    }
     let work = package.join("dist/release").join(version);
+    let work = if only == Some("build") {
+        work.join("build-only")
+    } else {
+        work
+    };
     fs::create_dir_all(&work)
         .map_err(|error| format!("cannot create {}: {error}", work.display()))?;
     let lock = fs::OpenOptions::new()
@@ -648,9 +705,9 @@ pub fn main(options: &Options) -> Result<()> {
             .to_owned(),
     };
     check_available_tag(&tag, &commit)?;
-    let notes = committed_notes(&commit, version)?;
-    let artifacts = build(version, &commit, &work, run_id)?;
-    let (assets, sign) = candidate_files(&artifacts, version, &commit)?;
+    committed_notes(&commit, version)?;
+    let artifacts = build(version, &commit, &work, run_id, only.is_none())?;
+    candidate_files(&artifacts, version, &commit)?;
     println!(
         "Verified all {} build candidates in {}",
         TARGETS.len(),
@@ -659,17 +716,9 @@ pub fn main(options: &Options) -> Result<()> {
     if only == Some("build") {
         return Ok(());
     }
-    for (archive, sha256) in &sign {
-        signing::sign_artifact(archive, sha256)?;
-    }
-    let release = publish(
-        &tag,
-        version,
-        &commit,
-        &notes,
-        &assets,
-        release_by_tag(&tag)?,
-    )?;
+    let release = release_by_tag(&tag)?.ok_or("The Actions run did not publish the release")?;
+    verify_published(&release, version, None)?;
+    verify_tag(&tag, &commit)?;
     println!(
         "Published {}",
         release["html_url"].as_str().unwrap_or_default()
