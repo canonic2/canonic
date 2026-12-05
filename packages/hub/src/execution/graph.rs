@@ -44,6 +44,7 @@ pub(crate) struct CommandAdmission<'a> {
     pub(crate) kind: &'a str,
     pub(crate) timeout_ms: u64,
     pub(crate) binding: Option<&'a str>,
+    pub(crate) agent_kind: Option<&'a str>,
 }
 
 impl Book {
@@ -65,7 +66,7 @@ impl Book {
                 "execution request arguments differ",
             ));
         }
-        self.check_execution_capacity(input.workspace)?;
+        self.check_execution_capacity(input.workspace, input.agent_kind.is_some())?;
         if self.instances.live().count() >= MAX_INSTANCES {
             return Err(Error::new(
                 "instance_capacity",
@@ -154,7 +155,7 @@ impl Book {
                 command_kind: Some(input.kind.into()),
                 timeout_ms: (input.timeout_ms != u64::MAX).then_some(input.timeout_ms),
                 binding: input.binding.map(str::to_owned),
-                agent_kind: None,
+                agent_kind: input.agent_kind.map(str::to_owned),
                 finished: None,
             },
         );
@@ -189,7 +190,7 @@ impl Book {
                 "execution request arguments differ",
             ));
         }
-        self.check_execution_capacity(input.workspace)?;
+        self.check_execution_capacity(input.workspace, false)?;
         if input.selection.roots.is_empty()
             || (input.detached
                 && input
@@ -411,7 +412,13 @@ impl Book {
             ));
         }
         let instance = &self.instances[generation];
+        let is_agent = |instance: &Instance| {
+            self.executions
+                .get(&instance.creator_execution)
+                .is_some_and(|execution| execution.agent_kind.is_some())
+        };
         if instance.kind == TargetKind::Command
+            && !is_agent(instance)
             && self
                 .instances
                 .live()
@@ -419,6 +426,7 @@ impl Book {
                 .filter(|candidate| {
                     candidate.workspace_id == instance.workspace_id
                         && candidate.kind == TargetKind::Command
+                        && !is_agent(candidate)
                         && matches!(
                             candidate.phase,
                             InstancePhase::Starting | InstancePhase::Running
@@ -649,22 +657,24 @@ impl Book {
         });
     }
 
-    /// Refuses a workspace that is draining, or any admission while every
-    /// project-wide execution slot is held. The `execution_capacity` refusal
-    /// lists the holders in `executions`; terminal executions hold no slot.
+    /// Blocks new work while its workspace drains. Ordinary executions also
+    /// need a project slot. Agent terminals use instance capacity instead.
     #[cfg(unix)]
-    fn check_execution_capacity(&self, workspace: &str) -> Result<()> {
+    fn check_execution_capacity(&self, workspace: &str, agent: bool) -> Result<()> {
         if self.draining_workspaces.contains(workspace) {
             return Err(Error::new(
                 "workspace_draining",
                 "workspace-wide stop is still cleaning its executions",
             ));
         }
+        if agent {
+            return Ok(());
+        }
         let active = self
             .executions
             .live()
             .map(|(_, execution)| execution)
-            .filter(|execution| !execution.phase.terminal())
+            .filter(|execution| !execution.phase.terminal() && execution.agent_kind.is_none())
             .take(MAX_EXECUTIONS);
         if active.clone().count() >= MAX_EXECUTIONS {
             let holders: Vec<_> = active

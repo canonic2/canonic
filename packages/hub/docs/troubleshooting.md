@@ -31,7 +31,7 @@ with that ID.
 | A dotenv input or generated file blocks a run | Follow [A dotenv input or output is blocked](#a-dotenv-input-or-output-is-blocked). |
 | A browser URL disappeared | Check whether the target is still ready and look up the [route state](routing.md#route-states-and-errors). |
 | A run refuses with `process_cleanup_pending` or `recovery_required` | Follow [A previous execution is blocking startup](#a-previous-execution-is-blocking-startup). |
-| A run, command, shell or agent terminal refuses with `execution_capacity` | Follow [Eight executions are already active](#eight-executions-are-already-active). |
+| A run, command or shell refuses with `execution_capacity` | Follow [Eight executions are already active](#eight-executions-are-already-active). |
 | An agent cannot see Hub’s tools or updated integrations | Check [MCP troubleshooting](mcp.md#troubleshooting) and [publication recovery](agent-configuration.md#inspect-and-recover). |
 
 ## A target fails to start
@@ -67,11 +67,10 @@ are needed. For refresh rules, see
 
 ## Eight executions are already active
 
-A project runs at most eight executions at once, across all of its
-workspaces. Service runs, commands, `hub process exec`, `hub shell` and
-agent terminals each hold one until they end. Agent terminals are the
-Hub-owned terminals that the MCP tool `agent_start` starts for local CLI
-agents on macOS. When all eight are held, the next one refuses with
+A project has eight execution slots for service runs, commands,
+`hub process exec` and `hub shell` across all workspaces. Agent terminals
+use the project's runtime instance capacity. When all eight execution
+slots are held, the next run, command or shell refuses with
 `execution_capacity` and starts nothing.
 
 The error lists the holders in `error.context.executions`:

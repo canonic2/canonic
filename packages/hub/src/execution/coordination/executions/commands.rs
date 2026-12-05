@@ -46,6 +46,7 @@ impl Engine {
             kind: &input.kind,
             timeout_ms,
             binding: input.execution.as_deref(),
+            agent_kind: input.agent_kind.as_deref(),
         };
         let Some(resources) = self.command_resources(input, &workspace, &admission)? else {
             return self.execution_view(&input.request_id);
@@ -109,14 +110,6 @@ impl Engine {
                 .executions
                 .admit_command_into(&admission)
                 .map_err(|error| super::conflicts::capacity(error, state, &root))?;
-            if let Some(kind) = &input.agent_kind {
-                state
-                    .executions
-                    .executions
-                    .get_mut(&input.request_id)
-                    .expect("admitted execution")
-                    .agent_kind = Some(kind.clone());
-            }
             super::register_node(
                 state,
                 super::NodeRegistration {

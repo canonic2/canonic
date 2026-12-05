@@ -1131,7 +1131,7 @@ fn own(runtime: &Runtime, request: &str, argv: &[&str]) -> (UnixStream, Value) {
 }
 
 #[test]
-fn command_retries_conflicts_and_capacity_keep_one_owner() {
+fn command_retries_and_conflicts_keep_one_owner() {
     let runtime = Runtime::new(recipe());
     let request = format!("{:032x}", 500);
     let (owner, first) = own(&runtime, &request, &["/bin/sleep", "300"]);
@@ -1156,7 +1156,7 @@ fn command_retries_conflicts_and_capacity_keep_one_owner() {
     }
     let (_, refused) = own(&runtime, &format!("{:032x}", 509), &["/bin/sleep", "300"]);
     assert_eq!(
-        refused["result"]["Err"]["code"], "execution_owner_capacity",
+        refused["result"]["Err"]["code"], "execution_capacity",
         "{refused}"
     );
     let active = runtime.wait(|s| {

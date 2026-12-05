@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::time::Instant;
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::{Condvar, Mutex},
 };
@@ -298,17 +299,14 @@ pub(crate) struct OwnerEntry {
     pub(crate) process: Option<Native>,
 }
 
+/// Maximum foreground owners representable to every version-1 record reader.
+pub(crate) const V1_OWNER_LIMIT: usize = 8;
+
 pub(crate) fn valid_owners(owners: &[OwnerEntry]) -> bool {
-    owners.len() <= 8
-        && owners
-            .iter()
-            .all(|owner| valid_id(&owner.execution) && valid_id(&owner.token))
-        && owners
-            .iter()
-            .map(|owner| &owner.execution)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            == owners.len()
+    let mut executions = BTreeSet::new();
+    owners.iter().all(|owner| {
+        valid_id(&owner.execution) && valid_id(&owner.token) && executions.insert(&owner.execution)
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -357,6 +355,7 @@ pub(crate) fn validate_after(state: &Registry, previous: Option<&Record>) -> Res
             || !record.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
             || record.process.pid == 0
             || record.entries.len() + usize::from(record.gateway.is_some()) > 1024
+            || record.owners.len() > V1_OWNER_LIMIT
             || !valid_owners(&record.owners)
             || record.gateway.as_ref().is_some_and(|gateway| {
                 !valid_id(&gateway.id)

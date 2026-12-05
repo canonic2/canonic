@@ -39,7 +39,7 @@ use std::{
 };
 
 const RETAINED_BYTES: usize = 64 * 1024;
-const MAX_SESSIONS: usize = 16;
+const CLOSED_SESSION_SWEEP_THRESHOLD: usize = 16;
 const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const ATTACHED: u8 = 16;
@@ -623,7 +623,7 @@ impl Sessions {
                 Err(starting())
             };
         }
-        if sessions.len() >= MAX_SESSIONS {
+        if sessions.len() >= CLOSED_SESSION_SWEEP_THRESHOLD {
             sessions.retain(|_, slot| {
                 slot.session.as_ref().is_none_or(|session| {
                     session
@@ -633,12 +633,6 @@ impl Sessions {
                         .map_or(true, |state| !state.closed)
                 })
             });
-        }
-        if sessions.len() >= MAX_SESSIONS {
-            return Err(Error::new(
-                "terminal_capacity",
-                "close a terminal before starting another",
-            ));
         }
         sessions.insert(
             key.clone(),

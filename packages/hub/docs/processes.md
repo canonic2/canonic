@@ -169,6 +169,8 @@ automatically restarts applications.
 An inconclusive ownership observation resets the recovery clock; waiting for
 an in-flight answer does not create a new observation.
 Planned manager handover waits while a service is recovering or degraded.
+It also waits while more than eight foreground executions are attached. The
+current manager keeps serving them until a later handover can proceed.
 If no root remains ready or running during recovery, the execution reports
 `waiting`. New `process exec` commands bound to that execution refuse with
 `execution_not_ready` while any required service is unready. Existing processes
@@ -590,9 +592,10 @@ double-fork escapes that close all descriptors before observation can evade it.
 Unknown births and foreign listeners never authorize signals. Process-crash
 tests do not establish power-loss durability.
 
-A project bounds active executions at eight, active/unresolved node instances at
-256, launching adapters at eight and finite nodes per workspace at eight. No
-count of retained runs or outcomes refuses new work. Each workspace
+A project bounds active service runs, commands and ordinary shells at eight,
+active/unresolved node instances at 256, launching adapters at eight and finite
+nodes per workspace at eight. Agent terminals use the project-wide instance
+capacity. Retained runs and outcomes do not count toward admission. Each workspace
 keeps its newest 32 finished commands and 8 finished service runs; older finished
 work is deleted with its logs (see [Workspaces](workspaces.md)). Capacity refusal
 preserves existing resources and history. An `execution_capacity` refusal lists
