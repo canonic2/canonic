@@ -63,7 +63,28 @@ fn receipt(event: &Value, request: &Value) -> Value {
     json!({"status":"recorded","request_id":request,"event_id":event["event_id"]})
 }
 
-pub(crate) fn decision(context: &Context, mut details: Value) -> Result<Value, Error> {
+pub(crate) fn decision(context: &Context, details: Value) -> Result<Value, Error> {
+    record_decision(context, details, history::lock_optional)
+}
+
+/// Native handoff has settled and released authority before recording.
+pub(crate) fn native_handoff_decision(context: &Context, details: Value) -> Result<Value, Error> {
+    let can_wait = std::cell::Cell::new(true);
+    record_decision(context, details, |store| {
+        if can_wait.replace(false) {
+            history::lock(store)
+        } else {
+            // A legacy conversion can release and reacquire the history lock.
+            history::lock_optional(store)
+        }
+    })
+}
+
+fn record_decision(
+    context: &Context,
+    mut details: Value,
+    lock: impl Fn(&Store) -> Result<std::fs::File, Error>,
+) -> Result<Value, Error> {
     if details["operation"]["kind"] == "mcp" {
         details["mcp_operation_digest"] = json!(mcp_operation_digest(&details["operation"])?);
     }
@@ -98,7 +119,7 @@ pub(crate) fn decision(context: &Context, mut details: Value) -> Result<Value, E
         }
     }
     let store = Store::open_observations(Path::new(&context.project_root))?;
-    store.observe(context, history::lock_optional, |state| {
+    store.observe(context, lock, |state| {
         if private_arguments {
             history::protect_digests(
                 &store,

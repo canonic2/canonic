@@ -20,6 +20,7 @@ pub(super) struct Ticket {
     number: u64,
     // A process exit or cancelled request releases its place in the queue.
     lease: File,
+    predecessor: Option<u64>,
 }
 
 impl Ticket {
@@ -29,6 +30,33 @@ impl Ticket {
 }
 
 impl Queue {
+    /// Wait on the previous ticket without contending for admission. The
+    /// queue still decides the actual turn after that lease is released.
+    pub(super) fn predecessor_pending(&self, ticket: &mut Ticket) -> Result<bool, Error> {
+        let Some(number) = ticket.predecessor else {
+            return Ok(false);
+        };
+        checked_file(&self.0.join(ticket.number.to_string()), &ticket.lease)?;
+        // Reopen the queue entry, so a repair that removes its path ends the
+        // wait even while the original inode remains locked.
+        let Ok(predecessor) = super::super::objects::read_file(&self.0.join(number.to_string()))
+        else {
+            // Admission rechecks the current namespace and reports any
+            // persistent validation or I/O error under its lock.
+            ticket.predecessor = None;
+            return Ok(false);
+        };
+        match predecessor.try_lock() {
+            Ok(()) => {
+                predecessor.unlock()?;
+                ticket.predecessor = None;
+                Ok(false)
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
     pub(super) fn open(directory: &Path) -> Result<Self, Error> {
         let path = directory.join("writer-queue");
         match fs::symlink_metadata(&path) {
@@ -109,13 +137,66 @@ impl Admission<'_> {
             .ok_or(Error::Invalid("writer queue sequence exhausted"))?;
         let lease = open_file(&self.queue.0.join(number.to_string()), true)?;
         lease.lock()?;
-        Ok(Ticket { number, lease })
+        Ok(Ticket {
+            number,
+            lease,
+            // Windows can leave a removed ticket delete-pending while a
+            // concurrent reader holds it. Keep opens under admission there.
+            predecessor: if cfg!(unix) { self.last } else { None },
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn released_predecessor_does_not_skip_an_earlier_ticket() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let queue = Queue::open(root.path()).unwrap();
+        let join = || queue.try_admit(None).unwrap().unwrap().join().unwrap();
+        let first = join();
+        let cancelled = join();
+        let mut last = join();
+
+        assert!(queue.predecessor_pending(&mut last).unwrap());
+        drop(cancelled);
+        assert!(!queue.predecessor_pending(&mut last).unwrap());
+        assert_eq!(
+            queue.try_admit(Some(&last)).unwrap().unwrap().first(),
+            Some(first.number())
+        );
+        drop(first);
+        assert_eq!(
+            queue.try_admit(Some(&last)).unwrap().unwrap().first(),
+            Some(last.number())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moved_predecessor_returns_successor_to_admission() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let queue = Queue::open(root.path()).unwrap();
+        let join = || queue.try_admit(None).unwrap().unwrap().join().unwrap();
+        let first = join();
+        let mut next = join();
+
+        assert!(queue.predecessor_pending(&mut next).unwrap());
+        fs::rename(
+            queue.0.join(first.number().to_string()),
+            root.path().join("moved-ticket"),
+        )
+        .unwrap();
+        assert!(!queue.predecessor_pending(&mut next).unwrap());
+        assert_eq!(
+            queue.try_admit(Some(&next)).unwrap().unwrap().first(),
+            Some(next.number())
+        );
+        drop(first);
+    }
 
     #[test]
     fn stray_writer_queue_files_do_not_block_or_get_reclaimed() {

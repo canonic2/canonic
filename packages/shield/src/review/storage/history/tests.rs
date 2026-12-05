@@ -270,6 +270,46 @@ fn callback_work_counters_separate_bounded_append_from_history_inspection() {
 }
 
 #[test]
+fn settled_native_decision_waits_for_a_parallel_history_append() {
+    let logs = assert_fs::TempDir::new().unwrap();
+    let log = history_log(logs.path());
+    let (root, context) = enrolled();
+    let store = Store::open(root.path()).unwrap();
+    let guard = lock(&store).unwrap();
+    let request = log.request("hook", "decision", None, None).unwrap();
+
+    let receipt = std::thread::scope(|scope| {
+        let callback = scope.spawn(|| {
+            let _scope = request.enter();
+            observations::native_handoff_decision(
+                &context,
+                json!({"operation":operation("parallel"),"host_decision":"allow"}),
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while request.recorded_count("history.lock_waits") == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "callback never tried the lock"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(guard);
+        callback.join().unwrap().unwrap()
+    });
+
+    assert_eq!(receipt["status"], "recorded");
+    let state = store.read_history().unwrap();
+    assert!(state.history_available);
+    assert!(
+        state
+            .events
+            .iter()
+            .any(|event| event["event_id"] == receipt["event_id"])
+    );
+}
+
+#[test]
 fn busy_history_marks_lost_decisions_and_completions() {
     let logs = assert_fs::TempDir::new().unwrap();
     let log = history_log(logs.path());

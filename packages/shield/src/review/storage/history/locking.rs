@@ -6,7 +6,7 @@ use std::{thread, time::Duration};
 
 const LOCK_ATTEMPTS: usize = 500;
 
-/// Readers and completion writers wait through short bursts of history updates.
+/// Readers and callbacks that have released authority can wait through short bursts.
 pub(in crate::review) fn lock(store: &Store) -> Result<File, Error> {
     acquire(store, false, LOCK_ATTEMPTS, true)
 }
@@ -16,7 +16,7 @@ pub(in crate::review) fn lock_diagnostics(store: &Store) -> Result<File, Error> 
     acquire(store, false, 500, false)
 }
 
-/// Decision and authority writers never wait behind another history user.
+/// Authority writers and decisions that have not settled never wait for history.
 pub(in crate::review) fn lock_optional(store: &Store) -> Result<File, Error> {
     acquire(store, false, 1, true)
 }

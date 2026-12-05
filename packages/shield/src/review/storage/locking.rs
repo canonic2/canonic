@@ -95,8 +95,21 @@ fn acquire_inner(directory: &Path, checkpoint: Checkpoint<'_>, wait: bool) -> Re
     let mut ticket = None;
     let mut legacy_attempts = 0;
     let mut backoff = Backoff::new();
+    let mut predecessor_backoff = Backoff::new();
     loop {
         checkpoint()?;
+        if let Some(ticket) = ticket.as_mut()
+            && queue.predecessor_pending(ticket)?
+        {
+            let _trace = crate::diagnostics::trace::span("authority.predecessor_backoff");
+            crate::diagnostics::trace::count("authority.predecessor_polls", 1);
+            thread::sleep(
+                predecessor_backoff
+                    .next_delay()
+                    .min(Duration::from_millis(20)),
+            );
+            continue;
+        }
         let Some(admission) = queue.try_admit(ticket.as_ref())? else {
             if !wait {
                 return Err(Error::Locked);

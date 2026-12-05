@@ -856,7 +856,7 @@ impl Store {
     pub(in crate::review) fn observe(
         &self,
         context: &Context,
-        lock: fn(&Self) -> Result<fs::File, Error>,
+        lock: impl Fn(&Self) -> Result<fs::File, Error>,
         operation: impl FnOnce(&mut State) -> Result<Value, Error>,
     ) -> Result<Value, Error> {
         let (mut state, _guard) = self.observation_checkpoint(|store| {
