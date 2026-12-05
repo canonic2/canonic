@@ -601,6 +601,108 @@ async fn native_condition_probes_rebuild_worlds_and_fence_explicit_documents() {
 }
 
 #[tokio::test]
+async fn renderer_crash_settles_a_pending_dom_wait_whose_probe_never_replies() {
+    let (mut worker, mut peer, _root, _context, page) = investigation::owned_page().await;
+    let (session, mut ordinary, _executions, _responses, _controls) = client(&worker);
+    let wait = Uuid::from_u128(1);
+    session
+        .submit(
+            wait,
+            Request::PageWait {
+                page,
+                frame: None,
+                locator: None,
+                condition: crate::browser::page::Condition::Visible {},
+            },
+            600_000,
+        )
+        .unwrap();
+    worker.waits.insert(wait, ordinary.try_recv().unwrap());
+    let polling = tokio::spawn(async move {
+        worker.poll_waits().await;
+        worker
+    });
+    let world = command(&mut peer, "Page.createIsolatedWorld").await;
+    reply(&mut peer, &world, json!({"executionContextId":1})).await;
+    // The renderer dies with this probe outstanding, so Chrome never replies.
+    let _unanswered = command(&mut peer, "Runtime.evaluate").await;
+    send(
+        &mut peer,
+        json!({"method":"Inspector.targetCrashed","sessionId":"session-acme","params":{}}),
+    )
+    .await;
+    let _worker = tokio::time::timeout(Duration::from_secs(5), polling)
+        .await
+        .expect("a renderer crash settles the wait before its own deadline")
+        .unwrap();
+    let operation = session.operation(wait).unwrap();
+    assert_eq!(operation.outcome, Outcome::Failed);
+    assert_eq!(operation.code.as_deref(), Some("PAGE_CRASHED"));
+}
+
+#[tokio::test]
+async fn a_dom_wait_whose_probe_is_cut_off_by_transport_loss_fails_as_backend_lost() {
+    let (mut worker, mut peer, _root, _context, page) = investigation::owned_page().await;
+    let (session, mut ordinary, _executions, _responses, _controls) = client(&worker);
+    let wait = Uuid::from_u128(1);
+    session
+        .submit(
+            wait,
+            Request::PageWait {
+                page,
+                frame: None,
+                locator: None,
+                condition: crate::browser::page::Condition::Visible {},
+            },
+            600_000,
+        )
+        .unwrap();
+    worker.waits.insert(wait, ordinary.try_recv().unwrap());
+    let polling = tokio::spawn(async move {
+        worker.poll_waits().await;
+        worker
+    });
+    let world = command(&mut peer, "Page.createIsolatedWorld").await;
+    reply(&mut peer, &world, json!({"executionContextId":1})).await;
+    // The browser exits with this read-only probe dispatched and unanswered.
+    let _unanswered = command(&mut peer, "Runtime.evaluate").await;
+    drop(peer);
+    let _worker = tokio::time::timeout(Duration::from_secs(5), polling)
+        .await
+        .expect("a transport loss settles the wait before its own deadline")
+        .unwrap();
+    let operation = session.operation(wait).unwrap();
+    assert_eq!(operation.outcome, Outcome::Failed);
+    assert_eq!(operation.code.as_deref(), Some("BACKEND_LOST"));
+}
+
+#[tokio::test]
+async fn a_pending_dom_wait_fails_as_backend_lost_when_its_session_is_lost() {
+    let (mut worker, _peer, _root, _context, page) = investigation::owned_page().await;
+    let (session, mut ordinary, _executions, _responses, _controls) = client(&worker);
+    let wait = Uuid::from_u128(1);
+    session
+        .submit(
+            wait,
+            Request::PageWait {
+                page,
+                frame: None,
+                locator: None,
+                condition: crate::browser::page::Condition::Visible {},
+            },
+            600_000,
+        )
+        .unwrap();
+    worker.waits.insert(wait, ordinary.try_recv().unwrap());
+    // The browser process is gone: the session is lost, never merely not ready.
+    worker.lose("BACKEND_LOST");
+    worker.poll_waits().await;
+    let operation = session.operation(wait).unwrap();
+    assert_eq!(operation.outcome, Outcome::Failed);
+    assert_eq!(operation.code.as_deref(), Some("BACKEND_LOST"));
+}
+
+#[tokio::test]
 async fn native_wait_snapshot_survives_nested_metadata_settlement() {
     use crate::browser::activity::{Condition, Event as PageEvent};
     let (mut worker, mut peer, _root, context, page) = investigation::owned_page().await;

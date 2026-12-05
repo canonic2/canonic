@@ -1,6 +1,7 @@
 //! Native locator actions with pre-dispatch state checks and no input replay.
 use super::*;
 use crate::browser::page::{Action, Locator};
+use crate::browser::reading::{self, CACHED_SELECTOR};
 
 impl Worker {
     pub(super) async fn page_action(
@@ -20,7 +21,7 @@ impl Worker {
         else {
             unreachable!()
         };
-        let scope = self.page_scope(id, page, frame, deadline).await?;
+        let scope = self.action_scope(id, page, frame, deadline).await?;
         if self.inputs.held.values().any(|held| !held.empty()) {
             return Err("INPUT_HELD".into());
         }
@@ -116,9 +117,20 @@ impl Worker {
         deadline: Instant,
     ) -> Result<(), Error> {
         let selector = locator.scoped_selector(scope.frame)?;
+        let query = reading::query_with_selector(CACHED_SELECTOR);
+        let options = json!({"selector":selector,"read":"frame"});
+        let editing = matches!(action, Action::Fill { .. } | Action::Clear {});
+        let expression = if editing {
+            let prepare = json!({"stage":"prepare","action":action,"force":force});
+            let run = include_str!("actions.js");
+            format!(
+                "(async()=>{{const element=await ({query})({options});const prepared=await ({run})({CACHED_SELECTOR},element,{prepare});return prepared.retry?null:(prepared.error??element);}})()"
+            )
+        } else {
+            format!("({query})({options})")
+        };
         let object = loop {
             self.observation_ready(id, deadline)?;
-            let expression = page::query_expression(json!({"selector":selector,"read":"frame"}));
             let value=self.call_read(id,Some(&scope.session),"Runtime.evaluate",json!({"expression":expression,"uniqueContextId":scope.unique,"objectGroup":group,"returnByValue":false,"awaitPromise":true}),deadline).await?;
             if value.get("exceptionDetails").is_some() {
                 let error = page::execution_error(&value);
@@ -129,10 +141,23 @@ impl Worker {
                 }
                 return Err(error);
             }
+            if editing {
+                let result = &value["result"];
+                if result["subtype"] == "null" {
+                    self.observation_tick(deadline).await?;
+                    continue;
+                }
+                if let Some(error) = result["value"].as_str() {
+                    return page::query_result(json!({"error":error})).map(|_| ());
+                }
+            }
             let object = value["result"]["objectId"]
                 .as_str()
                 .ok_or("ELEMENT_NOT_FOUND")?
                 .to_owned();
+            if editing {
+                break object;
+            }
             let pointer = matches!(
                 action,
                 Action::Click {}
@@ -223,6 +248,11 @@ impl Worker {
                     Action::Press { key } => self.press_key(id, page, key, deadline).await?,
                     _ => {}
                 }
+                // Editing has no pointer hit to verify. The caller still
+                // releases the action group and observes any postcondition.
+                if editing {
+                    return Ok(());
+                }
             }
         }
         if self.index.route(scope.world, Some(Kind::World)).is_err() {
@@ -256,10 +286,21 @@ impl Worker {
         self.index
             .route(scope.world, Some(Kind::World))
             .map_err(resource_error)?;
+        // Ancestor checks resolve a frame owner directly and may enter a world
+        // that was never initialized by the locator action path.
+        let selector = if self
+            .action_scope
+            .as_ref()
+            .is_some_and(|owned| owned.world == scope.world)
+        {
+            std::borrow::Cow::Borrowed(CACHED_SELECTOR)
+        } else {
+            std::borrow::Cow::Owned(reading::selector("chromium"))
+        };
         let function = format!(
             "function(options){{return ({}) ({},this,options);}}",
             include_str!("actions.js"),
-            crate::browser::reading::selector("chromium")
+            selector
         );
         let params = json!({"objectId":object,"functionDeclaration":function,"arguments":[{"value":options}],"returnByValue":true,"awaitPromise":true});
         let result = if mutating {

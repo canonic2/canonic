@@ -2,6 +2,16 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+const PUBLIC_TOOLS: [&str; 7] = [
+    "browser_list",
+    "browser_doctor",
+    "browser_connect",
+    "browser_status",
+    "browser_send",
+    "browser_cancel",
+    "browser_disconnect",
+];
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EngineInput {
@@ -32,7 +42,7 @@ pub(crate) fn definition(name: &str) -> Option<Value> {
         let schema = tool["inputSchema"]["anyOf"][1].clone();
         return Some(json!({"name":name,"inputSchema":schema}));
     }
-    cached().iter().find(|tool| tool["name"] == name).cloned()
+    build(name)
 }
 /// Validates `args` for browser tool `name`, whose schema is prepared once
 /// per process: every browser call takes this path.
@@ -49,35 +59,109 @@ pub(crate) fn validate(name: &str, args: &Value) -> crate::error::Result<()> {
         .validate(args)
 }
 pub(crate) fn tools() -> Vec<Value> {
-    cached().to_vec()
+    static TOOLS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+        PUBLIC_TOOLS
+            .into_iter()
+            .map(|name| build(name).expect("public browser tool"))
+            .collect()
+    });
+    TOOLS.clone()
 }
-/// The browser tools, built once per process: they are static data.
-fn cached() -> &'static [Value] {
-    static TOOLS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
-    TOOLS.get_or_init(build)
-}
-fn build() -> Vec<Value> {
-    let schema = super::contract::schemas();
-    let mut request = schema["request"].clone();
-    request.as_object_mut().unwrap().remove("$defs");
-    let target = json!({"type":"string","minLength":1,"description":"Browser to use, as browser_connect returned it; may be omitted while one browser is connected or a reference or operation names it"});
-    [
-        ("browser_list","List browser readiness and missing dependencies. Use includeDetails for the complete engine capabilities.",object(json!({"includeDetails":{"type":"boolean","default":false}}),&[]),true),
-        ("browser_doctor","Check one browser's host readiness and private dependencies. Use includeDetails for its complete capabilities.",object(json!({"engine":{"enum":["chrome","firefox","webkit"]},"includeDetails":{"type":"boolean","default":false}}),&["engine"]),true),
-        ("browser_connect","Launch a browser with an isolated or selected profile, or attach to an explicit running browser endpoint",schema["launch"].clone(),false),
-        ("browser_status","Get compact browser status. Use activeOnly to omit lost, closing and failed preparations from the connection list. Use operationId for one full result, history with targetId to page retained operations, or includeDetails for resources. waitMs waits for the selected operation, or for preparation and the oldest pending operation on one browser.",object(json!({"targetId":target,"operationId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false},"activeOnly":{"type":"boolean","default":false,"description":"Filter a connection list to browsers still preparing, starting or usable."}}),&[]),true),
-        ("browser_send","Submit browser lifecycle, page control, environment settings, evaluation, diagnostics, previews, recordings, screenshots or registered transfers; return an operation ID",object(json!({"targetId":target,"request":request,"operationId":{"type":"string","format":"uuid"},"timeoutMs":{"type":"integer","minimum":1,"maximum":900000,"default":30000}}),&["request"]),false),
-        ("browser_cancel","Request cancellation of a browser operation without replaying or undoing dispatched work",object(json!({"targetId":target,"operationId":{"type":"string","format":"uuid"}}),&["operationId"]),false),
-        ("browser_disconnect","Close one browser for every client, keeping the other browsers and devices",object(json!({"targetId":target}),&[]),false),
-    ].into_iter().map(|(name,description,mut input,read)|{
-        if name=="browser_send" {input["$defs"]=schema["request"]["$defs"].clone();}
-        let mut tool=json!({"name":name,"description":description,"inputSchema":input,"annotations":{"readOnlyHint":read,"destructiveHint":!read,"idempotentHint":read,"openWorldHint":true}});
-        if matches!(name,"browser_list"|"browser_status") {crate::pagination::declare(&mut tool,canonic_mcp_kit::page::Limits::STANDARD);}
-        tool
-    }).collect()
+
+fn build(name: &str) -> Option<Value> {
+    static CONTRACT: std::sync::LazyLock<Value> =
+        std::sync::LazyLock::new(super::contract::schemas);
+    let target = || json!({"type":"string","minLength":1,"description":"Browser to use, as browser_connect returned it; may be omitted while one browser is connected or a reference or operation names it"});
+    let (description, input, read) = match name {
+        "browser_list" => (
+            "List browser readiness and missing dependencies. Use includeDetails for the complete engine capabilities.",
+            object(
+                json!({"includeDetails":{"type":"boolean","default":false}}),
+                &[],
+            ),
+            true,
+        ),
+        "browser_doctor" => (
+            "Check one browser's host readiness and private dependencies. Use includeDetails for its complete capabilities.",
+            object(
+                json!({"engine":{"enum":["chrome","firefox","webkit"]},"includeDetails":{"type":"boolean","default":false}}),
+                &["engine"],
+            ),
+            true,
+        ),
+        "browser_connect" => (
+            "Launch a browser with an isolated or selected profile, or attach to an explicit running browser endpoint",
+            CONTRACT["launch"].clone(),
+            false,
+        ),
+        "browser_status" => (
+            "Get compact browser status. Use activeOnly to omit lost, closing and failed preparations from the connection list. Use operationId for one full result, history with targetId to page retained operations, or includeDetails for resources. waitMs waits for the selected operation, or for preparation and the oldest pending operation on one browser.",
+            object(
+                json!({"targetId":target(),"operationId":{"type":"string","format":"uuid"},"waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":0},"includeDetails":{"type":"boolean","default":false},"history":{"type":"boolean","default":false},"activeOnly":{"type":"boolean","default":false,"description":"Filter a connection list to browsers still preparing, starting or usable."}}),
+                &[],
+            ),
+            true,
+        ),
+        "browser_send" => {
+            let mut request = CONTRACT["request"].clone();
+            let definitions = request.as_object_mut().unwrap().remove("$defs");
+            let mut input = object(
+                json!({"targetId":target(),"request":request,"operationId":{"type":"string","format":"uuid"},"timeoutMs":{"type":"integer","minimum":1,"maximum":900000,"default":30000}}),
+                &["request"],
+            );
+            input["$defs"] = definitions.unwrap_or(Value::Null);
+            (
+                "Submit browser lifecycle, page control, environment settings, evaluation, diagnostics, previews, recordings, screenshots or registered transfers; return an operation ID",
+                input,
+                false,
+            )
+        }
+        "browser_cancel" => (
+            "Request cancellation of a browser operation without replaying or undoing dispatched work",
+            object(
+                json!({"targetId":target(),"operationId":{"type":"string","format":"uuid"}}),
+                &["operationId"],
+            ),
+            false,
+        ),
+        "browser_disconnect" => (
+            "Close one browser for every client, keeping the other browsers and devices",
+            object(json!({"targetId":target()}), &[]),
+            false,
+        ),
+        _ => return None,
+    };
+    let mut tool = json!({"name":name,"description":description,"inputSchema":input,"annotations":{"readOnlyHint":read,"destructiveHint":!read,"idempotentHint":read,"openWorldHint":true}});
+    if matches!(name, "browser_list" | "browser_status") {
+        crate::pagination::declare(&mut tool, canonic_mcp_kit::page::Limits::STANDARD);
+    }
+    Some(tool)
 }
 fn object(properties: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+
+#[cfg(test)]
+#[test]
+fn browser_control_envelopes_validate_status_and_cancel() {
+    let operation = "00000000-0000-4000-8000-000000000001";
+    assert!(
+        validate(
+            "browser_status",
+            &json!({"operationId": operation, "waitMs": 30000})
+        )
+        .is_ok()
+    );
+    assert!(validate("browser_status", &json!({"waitMs": 30001})).is_err());
+    assert!(validate("browser_cancel", &json!({"operationId": operation})).is_ok());
+    assert!(validate("browser_cancel", &json!({"operationId": "not a UUID"})).is_err());
+    assert!(
+        validate(
+            "browser_cancel",
+            &json!({"operationId": operation, "waitMs": 0})
+        )
+        .is_err()
+    );
 }
 
 #[cfg(test)]

@@ -905,6 +905,30 @@ async fn peer_loss_and_repeated_close_report_dispatch_without_replaying_calls() 
     ));
 }
 
+#[tokio::test(start_paused = true)]
+async fn stalled_writer_reports_a_write_timeout_without_replay() {
+    let sink = Box::pin(futures_util::sink::unfold((), |(), _: Message| {
+        std::future::pending::<Result<(), tokio_tungstenite::tungstenite::Error>>()
+    }));
+    let (connection, _) = Connection::start_transport(sink, futures_util::stream::pending(), false);
+    assert!(matches!(
+        connection
+            .call(
+                None,
+                "Browser.getVersion",
+                json!({}),
+                Lane::Ordinary,
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await,
+        Err(Error::Lost {
+            reason: Loss::WriteTimeout,
+            dispatch: Dispatch::PossiblyDispatched,
+        })
+    ));
+    assert_eq!(connection.status().loss, Some(Loss::WriteTimeout));
+}
+
 #[tokio::test]
 async fn dropping_the_last_connection_handle_closes_its_owned_stream() {
     let (connection, mut events, mut peer) = fixture().await;

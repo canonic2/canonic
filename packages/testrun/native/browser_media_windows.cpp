@@ -102,12 +102,22 @@ public:
     }
     STDMETHODIMP OnMarker(DWORD, LPVOID) override { return S_OK; }
 
-    HRESULT wait() const {
-        const DWORD status = WaitForSingleObject(event, 8000);
+    HRESULT wait(DWORD milliseconds) const {
+        const DWORD status = WaitForSingleObject(event, milliseconds);
         if (status == WAIT_OBJECT_0) return result.load(std::memory_order_acquire);
         return HRESULT_FROM_WIN32(status == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError());
     }
+    bool completed(DWORD milliseconds) const {
+        return WaitForSingleObject(event, milliseconds) == WAIT_OBJECT_0;
+    }
 };
+
+// How long finish reports on an asynchronous Finalize before returning a
+// timeout, per calling thread. Teardown separately waits for that Finalize.
+thread_local DWORD finish_wait_ms = 8000;
+// Teardown never shuts Media Foundation down under an in-flight Finalize: it
+// waits this long for completion, then leaves the writer alive instead.
+constexpr DWORD teardown_wait_ms = 60000;
 
 UINT64 pair(UINT32 first, UINT32 second) {
     return (static_cast<UINT64>(first) << 32) | second;
@@ -138,6 +148,10 @@ struct Writer {
     DWORD frame_size = 0;
     LONGLONG time = 0;
     HRESULT write_failure = S_OK;
+    bool finalizing = false;
+
+    /// Whether teardown may release Media Foundation: no Finalize is in flight.
+    bool idle() const { return !finalizing || finalized->completed(teardown_wait_ms); }
 
     HRESULT open(const wchar_t* path, UINT32 width, UINT32 height) {
         if (FAILED(platform.status)) return platform.status;
@@ -197,7 +211,10 @@ struct Writer {
         if (!pending || end_ns <= 0) return E_INVALIDARG;
         HRESULT hr = submit(std::max(time + 1, end_ns / 100));
         if (SUCCEEDED(hr)) hr = writer->Finalize();
-        if (SUCCEEDED(hr)) hr = finalized->wait();
+        if (SUCCEEDED(hr)) {
+            finalizing = true;
+            hr = finalized->wait(finish_wait_ms);
+        }
         return hr;
     }
 
@@ -244,13 +261,13 @@ HRESULT decoded_layout(IMFMediaType* type, UINT32 width, UINT32 height, DWORD* b
 }
 
 HRESULT decode(IMFSourceReader* reader, UINT32 width, UINT32 height, UINT64 limit,
-               UINT64* frames, UINT64* last_pts, UINT32* phase) {
+               UINT64 budget_ms, UINT64* frames, UINT64* last_pts, UINT32* phase) {
     LONGLONG previous = -1;
     UINT32 empty = 0;
     DWORD minimum_bytes = width * height * 3 / 2;
     const ULONGLONG started = GetTickCount64();
     for (;;) {
-        if (GetTickCount64() - started >= 60000) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        if (GetTickCount64() - started >= budget_ms) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
         DWORD flags = 0;
         LONGLONG time = 0;
         ComPtr<IMFSample> sample;
@@ -314,10 +331,23 @@ extern "C" std::int32_t sb_browser_mf_finish(void* handle, std::int64_t end_ns) 
     return static_cast<Writer*>(handle)->finish(end_ns);
 }
 
-extern "C" void sb_browser_mf_close(void* handle) { delete static_cast<Writer*>(handle); }
+// Returns 1 when an unfinished Finalize kept the writer alive (a bounded,
+// deliberate leak), and 0 when it was released.
+extern "C" std::int32_t sb_browser_mf_close(void* handle) {
+    std::unique_ptr<Writer> writer(static_cast<Writer*>(handle));
+    if (!writer->idle()) {
+        writer.release();
+        return 1;
+    }
+    return 0;
+}
+
+// Test hook: the calling thread's finish wait.
+extern "C" void sb_browser_mf_set_finish_wait(DWORD milliseconds) { finish_wait_ms = milliseconds; }
 
 extern "C" std::int32_t sb_browser_mf_verify(const wchar_t* path, UINT32 width, UINT32 height,
-                                              UINT64 expected, UINT64* frames, UINT64* last_pts,
+                                              UINT64 expected, UINT64 budget_ms,
+                                              UINT64* frames, UINT64* last_pts,
                                               UINT32* phase) {
     *phase = 1;
     Platform platform;
@@ -354,5 +384,5 @@ extern "C" std::int32_t sb_browser_mf_verify(const wchar_t* path, UINT32 width, 
     if (SUCCEEDED(hr)) hr = reader->SetCurrentMediaType(0, nullptr, raw.Get());
     if (FAILED(hr)) return hr;
     *phase = 7;
-    return decode(reader.Get(), width, height, expected, frames, last_pts, phase);
+    return decode(reader.Get(), width, height, expected, budget_ms, frames, last_pts, phase);
 }

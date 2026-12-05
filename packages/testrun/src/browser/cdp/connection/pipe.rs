@@ -58,8 +58,13 @@ pub(in crate::browser::cdp) fn open(
         let Message::Text(text) = message else {
             return Err(Error::Io(io::ErrorKind::InvalidInput.into()));
         };
-        writer.write_all(text.as_bytes()).await?;
-        writer.write_all(&[0]).await?;
+        // Queue each command with its delimiter in one write. On Windows the
+        // pipe file schedules blocking writes, including a separate write for
+        // a delimiter sent on its own.
+        let mut packet = Vec::with_capacity(text.len() + 1);
+        packet.extend_from_slice(text.as_bytes());
+        packet.push(0);
+        writer.write_all(&packet).await?;
         writer.flush().await?;
         Ok(writer)
     });
@@ -103,11 +108,8 @@ async fn read_message(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use serde_json::{Value, json};
-    #[cfg(unix)]
     use std::time::Duration;
-    #[cfg(unix)]
     use tokio::time::Instant;
 
     #[tokio::test]
@@ -165,10 +167,9 @@ mod tests {
         assert!(read_message(&mut together).await.is_none());
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn native_cdp_pipe_frames_and_uses_the_shared_call_lane() {
-        let (local, peer) = UnixStream::pair().unwrap();
+        let (local, peer) = tokio::io::duplex(1024);
         let (reader, writer) = tokio::io::split(local);
         let (connection, _events) = open(reader, writer);
         let mut peer = BufReader::new(peer);

@@ -18,46 +18,64 @@ pub(super) fn fixture_html() -> &'static str {
 async fn firefox_webkit_preview_survives_navigation_and_viewport_growth_in_both_modes() {
     for engine in [Engine::Firefox, Engine::Webkit] {
         for mode in [Mode::Headless, Mode::Headed] {
+            if windows_headed_firefox(engine, mode) {
+                continue;
+            }
             for scale in [1.0, 2.0] {
-                let directory = tempfile::tempdir().unwrap();
-                let private = directory.path().join("state");
-                crate::artifacts::directory(&private).unwrap();
-                let session = Session::launch(
-                    super::native::bundle().await,
-                    Uuid::new_v4(),
-                    Uuid::new_v4(),
-                    LaunchOptions {
-                        media_fixtures: Default::default(),
-                        proxy: None,
-                        engine,
-                        mode,
-                        context: ContextOptions {
-                            device_scale_factor: scale,
-                            ..ContextOptions::default()
-                        },
-                    },
-                    &private,
-                )
-                .unwrap();
-                let scenario = tokio::spawn(exercise(session.clone(), scale)).await;
-                let id = session.disconnect(30000).unwrap();
-                let closed = session
-                    .wait(id, Instant::now() + Duration::from_secs(35))
-                    .await
-                    .unwrap();
-                assert_eq!(closed.outcome, Outcome::Succeeded, "{}", session.status());
-                if let Err(error) = scenario {
-                    let evidence = directory.keep();
-                    panic!(
-                        "{engine:?}/{mode:?}/DPR{scale}: {error}; retained fixture evidence: {evidence:?}"
-                    );
-                }
+                run_preview(engine, mode, scale).await;
             }
         }
     }
 }
 
-async fn exercise(session: Session, scale: f64) {
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_headed_firefox_preview_withholds_unverified_frame_coordinates() {
+    for scale in [1.0, 2.0] {
+        run_preview(Engine::Firefox, Mode::Headed, scale).await;
+    }
+}
+
+/// Headed Windows Firefox withholds frame coordinates; its own test covers it.
+fn windows_headed_firefox(engine: Engine, mode: Mode) -> bool {
+    cfg!(windows) && engine == Engine::Firefox && mode == Mode::Headed
+}
+
+async fn run_preview(engine: Engine, mode: Mode, scale: f64) {
+    let directory = tempfile::tempdir().unwrap();
+    let private = directory.path().join("state");
+    crate::artifacts::directory(&private).unwrap();
+    let session = Session::launch(
+        super::native::bundle().await,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        LaunchOptions {
+            media_fixtures: Default::default(),
+            proxy: None,
+            engine,
+            mode,
+            context: ContextOptions {
+                device_scale_factor: scale,
+                ..ContextOptions::default()
+            },
+        },
+        &private,
+    )
+    .unwrap();
+    let scenario = tokio::spawn(exercise(session.clone(), engine, mode, scale)).await;
+    let id = session.disconnect(30000).unwrap();
+    let closed = session
+        .wait(id, Instant::now() + Duration::from_secs(35))
+        .await
+        .unwrap();
+    assert_eq!(closed.outcome, Outcome::Succeeded, "{}", session.status());
+    if let Err(error) = scenario {
+        let evidence = directory.keep();
+        panic!("{engine:?}/{mode:?}/DPR{scale}: {error}; retained fixture evidence: {evidence:?}");
+    }
+}
+
+async fn exercise(session: Session, engine: Engine, mode: Mode, scale: f64) {
     let startup = session
         .wait(session.startup(), Instant::now() + Duration::from_secs(45))
         .await
@@ -86,6 +104,12 @@ async fn exercise(session: Session, scale: f64) {
     let preview: Reference = serde_json::from_value(started["preview"].clone()).unwrap();
     assert_eq!(started["viewer"]["access"], "read_only");
     let before = latest(&session, preview, 0).await;
+    if windows_headed_firefox(engine, mode) {
+        assert_eq!(before.metadata["contentGeometryVerified"], false);
+        assert_eq!(before.metadata["coordinateInputAvailable"], false);
+        assert!(before.metadata["transform"].is_null());
+        assert!(before.metadata.get("inputObservation").is_none());
+    }
     assert_eq!(
         before.metadata["dpr"].as_f64(),
         Some(scale),

@@ -8,6 +8,10 @@ player controls, stream/session volume and interrupted-command recovery.
 
 ## Setup and readiness
 
+Connecting to and controlling Android devices and emulators requires a macOS or
+Linux host. On Windows, `connect` refuses Android targets with
+`UNSUPPORTED_HOST`; Testrun supports managed browsers there.
+
 Testrun uses the Android SDK's adb for explicit device/emulator selection. Put
 adb on PATH or set `TESTRUN_ADB` to its absolute executable path. Testrun needs
 no configuration file. Run `testrun target list --kind android` for identities

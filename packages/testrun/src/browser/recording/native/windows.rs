@@ -8,16 +8,28 @@ unsafe extern "C" {
     fn sb_browser_mf_open(path: *const u16, width: u32, height: u32, out: *mut *mut c_void) -> i32;
     fn sb_browser_mf_append(handle: *mut c_void, data: *const u8, size: usize, pts: i64) -> i32;
     fn sb_browser_mf_finish(handle: *mut c_void, end: i64) -> i32;
-    fn sb_browser_mf_close(handle: *mut c_void);
+    fn sb_browser_mf_close(handle: *mut c_void) -> i32;
+    #[cfg(test)]
+    fn sb_browser_mf_set_finish_wait(milliseconds: u32);
     fn sb_browser_mf_verify(
         path: *const u16,
         width: u32,
         height: u32,
         expected: u64,
+        budget_ms: u64,
         frames: *mut u64,
         last_pts: *mut u64,
         phase: *mut u32,
     ) -> i32;
+}
+
+fn verification_budget_ms(expected: u64) -> u64 {
+    // Retain the short-track budget and allow longer tracks to decode at a
+    // nominal 30 frames per second, bounded by the longest supported capture.
+    expected
+        .saturating_mul(1_000)
+        .div_ceil(30)
+        .clamp(60_000, 600_000)
 }
 
 pub(in crate::browser) fn available() -> bool {
@@ -85,8 +97,11 @@ impl Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
+        // The native side waits for an in-flight Finalize before releasing
+        // Media Foundation, and keeps the capsule alive if it never completes:
+        // shutting down under asynchronous finalization can end the process.
         // SAFETY: this is the sole owner of the live native capsule.
-        unsafe { sb_browser_mf_close(self.handle.as_ptr()) };
+        let _kept_alive = unsafe { sb_browser_mf_close(self.handle.as_ptr()) };
     }
 }
 
@@ -107,7 +122,8 @@ pub(in crate::browser::recording) fn verify(
     let mut frames = 0;
     let mut last_pts = 0;
     let mut phase = 0;
-    // SAFETY: path is NUL-terminated, and both output integers are live and
+    let budget_ms = verification_budget_ms(expected);
+    // SAFETY: path is NUL-terminated, and all output integers are live and
     // writable until the synchronous decode returns.
     let status = unsafe {
         sb_browser_mf_verify(
@@ -115,6 +131,7 @@ pub(in crate::browser::recording) fn verify(
             width,
             height,
             expected,
+            budget_ms,
             &mut frames,
             &mut last_pts,
             &mut phase,
@@ -126,7 +143,7 @@ pub(in crate::browser::recording) fn verify(
             "TIMEOUT",
             "Full-track video verification exhausted its budget",
         )
-        .details(json!({"nativeStatus":status,"decodedFrames":frames,"nativePhase":phase})));
+        .details(json!({"nativeStatus":status,"decodedFrames":frames,"encodedFrames":expected,"verificationBudgetMs":budget_ms,"nativePhase":phase})));
     }
     if status < 0 {
         return Err(Error::new(
@@ -139,6 +156,48 @@ pub(in crate::browser::recording) fn verify(
         json!({"decodable":true,"verification":"full_track","width":width,"height":height,
         "decodedFrames":frames,"lastPtsNs":last_pts}),
     )
+}
+
+#[cfg(test)]
+#[test]
+fn full_track_budget_scales_to_the_admitted_frame_count() {
+    assert_eq!(verification_budget_ms(1_800), 60_000);
+    assert_eq!(verification_budget_ms(1_801), 60_034);
+    assert_eq!(verification_budget_ms(6_000), 200_000);
+    assert_eq!(verification_budget_ms(u64::MAX), 600_000);
+}
+
+/// A finish that stops waiting while Finalize is still running must not tear
+/// Media Foundation down under it: closing waits for the finalization, the
+/// process survives and the movie it completes still decodes.
+#[cfg(test)]
+#[test]
+fn closing_during_an_unfinished_finalize_keeps_media_foundation_alive() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Acme finalize.mp4");
+    let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        640,
+        360,
+        image::Rgb([0, 0, 255]),
+    ));
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let mut writer = Writer::open(&path, 640, 360).unwrap();
+    for frame in 0..60_u64 {
+        writer.append(jpeg.get_ref(), frame * 50_000_000).unwrap();
+    }
+    // SAFETY: a test-only, thread-local setting read by finish on this thread.
+    unsafe { sb_browser_mf_set_finish_wait(0) };
+    let finished = writer.finish(3_100_000_000);
+    // SAFETY: restores this thread's production wait.
+    unsafe { sb_browser_mf_set_finish_wait(8000) };
+    // Finalize can complete within a zero wait; either outcome must leave a
+    // decodable movie once the writer is closed, without ending the process.
+    if let Err(error) = &finished {
+        assert_eq!(error.code, "RECORDING_FAILED", "{error:?}");
+    }
+    let report = verify(&path, 640, 360, 60).unwrap();
+    assert_eq!(report["decodedFrames"], 60);
 }
 
 #[cfg(test)]

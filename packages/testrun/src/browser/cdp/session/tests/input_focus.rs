@@ -9,6 +9,73 @@ async fn reply_to(peer: &mut Peer, method: &str, result: Value) {
 }
 
 #[tokio::test]
+async fn locator_actions_and_reads_reuse_only_the_current_isolated_world() {
+    let (mut worker, mut peer, _root, _context, page) = owned_page().await;
+    let action = tokio::spawn(async move {
+        let first = worker
+            .action_scope(Uuid::new_v4(), page, None, deadline())
+            .await
+            .unwrap();
+        let second = worker
+            .action_scope(Uuid::new_v4(), page, None, deadline())
+            .await
+            .unwrap();
+        assert_eq!(first.world, second.world);
+        let read = serde_json::from_value(json!({
+            "operation":"page_read","page":page,"read":"text",
+            "locator":{"kind":"css","selector":"#name"}
+        }))
+        .unwrap();
+        let observed = worker
+            .page_read(Uuid::new_v4(), read, deadline())
+            .await
+            .unwrap();
+        assert_eq!(observed["result"]["value"], "Acme");
+
+        worker
+            .apply(EventItem::Event(Event {
+                method: "Runtime.executionContextDestroyed".into(),
+                session_id: Some("session-acme".into()),
+                params: json!({"executionContextId":first.numeric,"executionContextUniqueId":first.unique}),
+            }))
+            .unwrap();
+        let replacement = worker
+            .action_scope(Uuid::new_v4(), page, None, deadline())
+            .await
+            .unwrap();
+        assert_ne!(first.world, replacement.world);
+    });
+
+    isolated_scope(&mut peer, true).await;
+    let read = command(&mut peer, "Runtime.evaluate").await;
+    assert_eq!(read["params"]["uniqueContextId"], "isolated-acme");
+    reply(
+        &mut peer,
+        &read,
+        json!({"result":{"type":"object","value":{"value":"Acme"}}}),
+    )
+    .await;
+    let create = command(&mut peer, "Page.createIsolatedWorld").await;
+    send(&mut peer, json!({"method":"Runtime.executionContextCreated","sessionId":"session-acme","params":{"context":{"id":2,"uniqueId":"isolated-replacement","origin":"://","name":page::WORLD,"auxData":{"frameId":"frame-acme","isDefault":false}}}})).await;
+    reply(&mut peer, &create, json!({"executionContextId":2})).await;
+    let initialize = command(&mut peer, "Runtime.evaluate").await;
+    assert_eq!(
+        initialize["params"]["uniqueContextId"],
+        "isolated-replacement"
+    );
+    let expression = initialize["params"]["expression"].as_str().unwrap();
+    assert!(expression.contains(crate::browser::reading::CACHED_SELECTOR));
+    assert!(expression.contains("module.exports.InjectedScript"));
+    reply(
+        &mut peer,
+        &initialize,
+        json!({"result":{"type":"object","value":null}}),
+    )
+    .await;
+    action.await.unwrap();
+}
+
+#[tokio::test]
 async fn locator_fill_inserts_text_without_raising_the_window() {
     let (mut worker, mut peer, _root, _context, page) = owned_page().await;
     let request = serde_json::from_value(json!({
@@ -24,21 +91,29 @@ async fn locator_fill_inserts_text_without_raising_the_window() {
     });
 
     isolated_scope(&mut peer, true).await;
-    reply_to(
+    let lookup = command(&mut peer, "Runtime.evaluate").await;
+    let expression = lookup["params"]["expression"].as_str().unwrap();
+    assert!(expression.contains(crate::browser::reading::CACHED_SELECTOR));
+    assert!(expression.contains("prepared.retry"));
+    assert!(expression.len() < 32 * 1024);
+    reply(
         &mut peer,
-        "Runtime.evaluate",
+        &lookup,
+        json!({"result":{"type":"object","subtype":"null","value":null}}),
+    )
+    .await;
+    let lookup = command(&mut peer, "Runtime.evaluate").await;
+    reply(
+        &mut peer,
+        &lookup,
         json!({"result":{"type":"object","subtype":"node","objectId":"Acme-field"}}),
     )
     .await;
-    reply_to(
+    let commit = command(&mut peer, "Runtime.callFunctionOn").await;
+    assert_eq!(commit["params"]["arguments"][0]["value"]["stage"], "commit");
+    reply(
         &mut peer,
-        "Runtime.callFunctionOn",
-        json!({"result":{"type":"object","value":{"ready":true}}}),
-    )
-    .await;
-    reply_to(
-        &mut peer,
-        "Runtime.callFunctionOn",
+        &commit,
         json!({"result":{"type":"object","value":{"needsInput":true}}}),
     )
     .await;
@@ -46,12 +121,6 @@ async fn locator_fill_inserts_text_without_raising_the_window() {
     assert_eq!(insert["sessionId"], "session-acme");
     assert_eq!(insert["params"]["text"], "Acme");
     reply(&mut peer, &insert, json!({})).await;
-    reply_to(
-        &mut peer,
-        "Runtime.callFunctionOn",
-        json!({"result":{"type":"object","value":{"done":true}}}),
-    )
-    .await;
     reply_to(
         &mut peer,
         "Runtime.evaluate",

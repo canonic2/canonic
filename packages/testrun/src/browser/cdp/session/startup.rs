@@ -7,6 +7,8 @@ pub(super) struct Startup {
     pub busy: bool,
     pub operation: Uuid,
     pub failed: Option<&'static str>,
+    /// Deadline of the active operation that creates the targets being set up.
+    owner: Option<Instant>,
     paused: BTreeMap<String, bool>,
     resumed_pages: usize,
     resumed_frames: usize,
@@ -131,15 +133,27 @@ impl Worker {
         }
         // Setup is internal ownership work, independent from a caller's lease
         // or cancellation. Its failure must not replace a pending write receipt.
-        if let Err(error) = Box::pin(self.reconcile(
-            self.startup.operation,
-            deadline.min(Instant::now() + Duration::from_secs(5)),
-        ))
-        .await
+        // A target's first reply waits for its renderer to start, which takes
+        // seconds on a loaded host: the operation creating it lends its own
+        // deadline. Any other caller bounds an unrelated target's setup.
+        let budget = self
+            .startup
+            .owner
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
+        if let Err(error) =
+            Box::pin(self.reconcile(self.startup.operation, deadline.min(budget))).await
         {
             self.startup.failed = Some(error.code);
             self.publish();
         }
+    }
+    /// Lends `deadline` to setup of the targets this operation creates, until
+    /// [`Worker::end_startup_owner`] restores the returned previous owner.
+    pub(super) fn begin_startup_owner(&mut self, deadline: Instant) -> Option<Instant> {
+        self.startup.owner.replace(deadline)
+    }
+    pub(super) fn end_startup_owner(&mut self, previous: Option<Instant>) {
+        self.startup.owner = previous;
     }
     pub(super) async fn resume_startup(&mut self, deadline: Instant) -> Result<(), Error> {
         let sessions = self

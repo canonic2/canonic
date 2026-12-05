@@ -22,6 +22,71 @@ impl State {
         self.retired
             .retain(|_, reply| !reply.reply_seen || reply.waiting.load(Ordering::SeqCst));
     }
+
+    /// Settles the selected pending calls with `error` and their dispatch
+    /// evidence; a possibly dispatched call keeps one bounded owner for any
+    /// late browser reply.
+    fn retire_pending(&mut self, ids: Vec<u64>, error: impl Fn(Dispatch) -> Error) {
+        for id in ids {
+            let Pending {
+                session,
+                method,
+                state,
+                reply,
+                permit,
+                waiting,
+                ..
+            } = self.pending.remove(&id).expect("Selected pending owner");
+            let dispatch =
+                match state.compare_exchange(QUEUED, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
+                {
+                    Ok(_) | Err(CANCELLED) => Dispatch::NotDispatched,
+                    Err(DISPATCHED) => Dispatch::PossiblyDispatched,
+                    Err(_) => unreachable!("Native dispatch state"),
+                };
+            if dispatch == Dispatch::PossiblyDispatched {
+                assert!(
+                    self.retired
+                        .insert(
+                            id,
+                            Retired {
+                                session,
+                                method,
+                                waiting,
+                                reply_seen: false
+                            }
+                        )
+                        .is_none(),
+                    "Native reply keeps one original owner"
+                );
+            }
+            let _ = reply.send(Err(error(dispatch)));
+            drop(permit);
+        }
+    }
+}
+
+impl Shared {
+    /// A crashed renderer never answers calls already sent to its session, so
+    /// fail them now.
+    pub(super) fn fail_crashed(&self, crashed: &str) -> Result<(), Loss> {
+        let mut owner = self.state.lock().expect("CDP pending owner");
+        owner.prune_retired();
+        let selected = owner
+            .pending
+            .iter()
+            .filter_map(|(id, pending)| {
+                (pending.session.as_deref() == Some(crashed)).then_some(*id)
+            })
+            .collect::<Vec<_>>();
+        if owner.retired.len() + owner.retirement_reserved + selected.len()
+            > crate::browser::cdp::MAX_RETIRED_CALLS
+        {
+            return Err(Loss::ReplyCapacity);
+        }
+        owner.retire_pending(selected, |dispatch| Error::TargetCrashed { dispatch });
+        Ok(())
+    }
 }
 
 impl Connection {
@@ -103,43 +168,7 @@ impl Retirement {
             .iter()
             .filter_map(|(id, pending)| selected(&pending.session).then_some(*id))
             .collect::<Vec<_>>();
-        for id in pending {
-            let Pending {
-                session,
-                method,
-                state,
-                reply,
-                permit,
-                waiting,
-                ..
-            } = owner.pending.remove(&id).expect("Selected pending owner");
-            let dispatch =
-                match state.compare_exchange(QUEUED, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
-                {
-                    Ok(_) | Err(CANCELLED) => Dispatch::NotDispatched,
-                    Err(DISPATCHED) => Dispatch::PossiblyDispatched,
-                    Err(_) => unreachable!("Native dispatch state"),
-                };
-            if dispatch == Dispatch::PossiblyDispatched {
-                assert!(
-                    owner
-                        .retired
-                        .insert(
-                            id,
-                            Retired {
-                                session,
-                                method,
-                                waiting,
-                                reply_seen: false
-                            }
-                        )
-                        .is_none(),
-                    "Native reply keeps one original owner"
-                );
-            }
-            let _ = reply.send(Err(Error::ScopeClosed { dispatch }));
-            drop(permit);
-        }
+        owner.retire_pending(pending, |dispatch| Error::ScopeClosed { dispatch });
         let retained = std::mem::take(&mut owner.retained);
         for reply in retained {
             if selected(&reply.reply.session_id) {

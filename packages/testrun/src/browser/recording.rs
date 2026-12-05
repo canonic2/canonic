@@ -529,6 +529,72 @@ mod tests {
         assert_eq!(std::fs::read(manifest).unwrap(), b"Existing evidence");
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn encoder_frame_failure_preserves_a_verified_partial_that_can_be_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = private_directory(directory.path()).unwrap();
+        let first = frame();
+        let (sender, frames) = watch::channel(Some(first.clone()));
+        let ready = Arc::new(AtomicBool::new(false));
+        let (_stop, stopped) = oneshot::channel();
+        let worker = tokio::spawn(run(
+            Input {
+                recording: reference(),
+                page: reference(),
+                options: Options::default(),
+                directory: path,
+                frames,
+                first: first.clone(),
+                started: Instant::now(),
+                interruptions: Arc::new(AtomicU64::new(0)),
+                initial_interruptions: 0,
+                ready: ready.clone(),
+                alive: Arc::new(AtomicBool::new(true)),
+                finalizing: Arc::new(AtomicBool::new(false)),
+            },
+            stopped,
+        ));
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !ready.load(Ordering::Acquire) {
+                assert!(
+                    !worker.is_finished(),
+                    "Writer failed before the valid first frame"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut metadata = first.metadata.clone();
+        metadata["seq"] = json!("2");
+        sender.send_replace(Some(Arc::new(Frame {
+            packet: crate::media::encode(&metadata, b"Acme invalid JPEG").unwrap(),
+            metadata,
+            configuration: None,
+            received: Instant::now(),
+        })));
+        let result = tokio::time::timeout(Duration::from_secs(30), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["status"], "partial", "{result}");
+        assert_eq!(result["statistics"]["reason"], "ENCODER_FRAME_FAILED");
+        assert_eq!(
+            result["statistics"]["failure"]["code"],
+            "INVALID_MEDIA_FRAME"
+        );
+        assert_eq!(result["verification"]["verification"], "full_track");
+        assert_eq!(result["verification"]["decodable"], true);
+        assert_eq!(
+            result["verification"]["decodedFrames"],
+            result["statistics"]["encodedFrames"]
+        );
+        // Cleanup must be able to remove the finalized artifact after settlement.
+        std::fs::remove_file(result["artifact"]["path"].as_str().unwrap()).unwrap();
+    }
+
     #[tokio::test]
     async fn native_recording_decodes_the_entire_static_track_and_preserves_a_partial_on_source_loss()
      {
