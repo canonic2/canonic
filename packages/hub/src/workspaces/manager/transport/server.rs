@@ -922,6 +922,8 @@ fn serve_engine(
         state_capability,
     });
     let serve = || {
+        #[cfg(target_os = "macos")]
+        let installation = crate::workspaces::manager::handover::installation::watch(engine);
         let outcome = server::serve(
             lease,
             identity,
@@ -931,6 +933,11 @@ fn serve_engine(
             options(),
         );
         engine.stopping.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        if let Some(installation) = installation {
+            installation.thread().unpark();
+            let _ = installation.join();
+        }
         if let Err(error) = engine.gateway.close() {
             eprintln!("hub manager: closing the gateway: {error}");
         }

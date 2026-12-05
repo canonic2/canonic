@@ -125,9 +125,11 @@ Updates wait for active calls and pending legacy questions. Hub releases the
 worker and workspace scheduling key while the question is open. The original
 generation stays available to resume the request. Existing foreground
 execution owners, services and manager attachments remain with the frontend.
-The worker switch itself leaves project managers running. A subsequent
-`process_run` uses the worker's release to select its project manager and
-requests a handover when the manager is older. Modern
+On macOS, a running project manager observes the verified installation
+independently and attempts a handover when it finds a newer release.
+`process_run` can also request a handover using the active worker's release.
+Inspect the manager's version and any handover blocker with `hub manager status`.
+Modern
 selections and confirmations stay answerable across a compatible switch.
 During cutover a new call can receive a busy refusal. Retry
 that refused call after active work settles.

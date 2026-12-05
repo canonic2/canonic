@@ -890,7 +890,6 @@ fn mcp_updates_independent_releases() {
         assert_eq!(host.child.id(), pid);
         #[cfg(target_os = "macos")]
         {
-            check_retained_owner(&mut host, &execution, &manager);
             manager =
                 run_after_worker_update(&mut host, temp.path(), &serving, &manager, index == 2);
             check_retained_owner(&mut host, &execution, &manager);
@@ -905,6 +904,92 @@ fn mcp_updates_independent_releases() {
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+#[ignore = "scripts/check-mcp-updates.mjs builds independent release identities"]
+fn mcp_updates_independent_releases_update_manager_without_an_mcp_client() {
+    let (temp, anchor, binaries) = release_fixture();
+    let directory = temp.path();
+    let _cleanup = ManagerCleanup {
+        executable: anchor.clone(),
+        directory: directory.into(),
+    };
+    let births = directory.join("births");
+    fs::write(
+        directory.join("hub.yml"),
+        json!({"version":2,"services":{"web":{"kind":"process",
+            "command":["/bin/sh","-c","printf '%s\\n' \"$$\" >> \"$1\"; exec /bin/sleep 300","fixture",births],
+            "ready":{"exec":{"command":["/bin/test","-s",births]}}}}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut old = Host::start(&anchor, directory);
+    old.initialize();
+    attach_review(&mut old, directory);
+    let started = old.envelope(
+        "process_run",
+        json!({"targets":["web"],"workspace":"review","detach":true}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let execution = started["data"]["execution"]["id"].as_str().unwrap();
+    wait_workspace_state(&mut old, "running");
+    let original_birth = fs::read(&births).unwrap();
+    let mut manager = old.envelope("manager_status", json!({}));
+    assert!(manager["data"]["manager_id"].is_string(), "{manager}");
+    old.close();
+
+    for binary in &binaries[1..] {
+        install(binary, &anchor);
+        manager = wait_for_installed_manager(directory, &anchor, &manager["data"]["manager_id"]);
+        assert_eq!(manager["data"]["handover"]["phase"], "active", "{manager}");
+        let blockers = manager["data"]["blockers"]["items"].as_array().unwrap();
+        assert!(
+            blockers
+                .iter()
+                .any(|item| item["id"] == execution && item["phase"] == "running"),
+            "{manager}"
+        );
+        assert_eq!(fs::read(&births).unwrap(), original_birth);
+    }
+    let stopped = state_upgrade_cli(directory, &anchor)
+        .args(["--json", "process", "stop", "--execution", execution])
+        .output()
+        .unwrap();
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stdout)
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_installed_manager(
+    directory: &std::path::Path,
+    anchor: &std::path::Path,
+    predecessor: &Value,
+) -> Value {
+    let deadline = Instant::now() + WAIT;
+    let successor = loop {
+        let result = state_upgrade_cli(directory, anchor)
+            .args(["manager", "status", "--json"])
+            .output()
+            .unwrap();
+        let status: Value = serde_json::from_slice(&result.stdout).unwrap();
+        if status["ok"] == true && &status["data"]["manager_id"] != predecessor {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(directory.join("hub.mcp-update.json")).unwrap()).unwrap();
+    assert_eq!(
+        successor["data"]["binary_version"], receipt["build"],
+        "{successor}"
+    );
+    successor
+}
+
+#[cfg(target_os = "macos")]
 fn run_after_worker_update(
     host: &mut Host,
     directory: &std::path::Path,
@@ -912,8 +997,8 @@ fn run_after_worker_update(
     previous_manager: &Value,
     detach: bool,
 ) -> Value {
-    // Each ownership mode must trigger selection itself on its first
-    // run after a worker update, while the original owner stays live.
+    // Each ownership mode can admit a new run after installation while the
+    // original owner stays live.
     let launched = host.envelope(
         "process_run",
         json!({"targets":["probe"],"workspace":"review","detach":detach,"wait_ms":30_000}),
@@ -1134,11 +1219,7 @@ fn mcp_state_upgrade_hands_over_settled_manager_and_recovers_connection() {
         .find(|worker| worker["worker"] != original_worker["worker"])
         .unwrap();
     assert_eq!(replacement["frontend"], original_worker["frontend"]);
-    assert_eq!(
-        state_format(directory),
-        source,
-        "installation converted state before handover"
-    );
+    wait_for_installed_manager(directory, &anchor, &predecessor);
     let mutation = trigger_state_upgrade(directory, &anchor);
     assert!(
         mutation.status.success(),

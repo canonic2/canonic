@@ -170,7 +170,7 @@ fn binding(ticket: &Ticket, successor: &str) -> transfer::Binding {
 fn own() -> Result<process::model::Native> {
     native::identity(std::process::id())?.ok_or_else(|| failure("candidate identity unavailable"))
 }
-fn image_digest(path: &Path, until: Instant) -> Result<String> {
+pub(super) fn image_digest(path: &Path, until: Instant) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
     let mut file = fs::File::open(path)?;

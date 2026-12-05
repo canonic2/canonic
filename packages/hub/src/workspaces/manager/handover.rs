@@ -13,6 +13,8 @@ use std::{
 pub(crate) mod checkpoint;
 #[cfg(unix)]
 mod endpoints;
+#[cfg(target_os = "macos")]
+pub(crate) mod installation;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
