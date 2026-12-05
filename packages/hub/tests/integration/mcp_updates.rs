@@ -999,15 +999,17 @@ fn run_after_worker_update(
 ) -> Value {
     // Each ownership mode can admit a new run after installation while the
     // original owner stays live.
+    let (target, phase) = if detach {
+        ("web", "running")
+    } else {
+        ("probe", "succeeded")
+    };
     let launched = host.envelope(
         "process_run",
-        json!({"targets":["probe"],"workspace":"review","detach":detach,"wait_ms":30_000}),
+        json!({"targets":[target],"workspace":"review","detach":detach,"wait_ms":30_000}),
     );
     assert_eq!(launched["ok"], true, "{launched}");
-    assert_eq!(
-        launched["data"]["execution"]["phase"], "succeeded",
-        "{launched}"
-    );
+    assert_eq!(launched["data"]["execution"]["phase"], phase, "{launched}");
     let receipt: Value =
         serde_json::from_slice(&fs::read(directory.join("hub.mcp-update.json")).unwrap()).unwrap();
     assert!(
