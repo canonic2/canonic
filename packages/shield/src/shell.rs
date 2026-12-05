@@ -1,4 +1,5 @@
-//! Owns bounded shell structure, literal operation previews, and conservative aggregation.
+//! Owns literal operation previews and conservative policy aggregation.
+//! Evaluation consumes the syntax tree and retains diagnostic evidence here.
 
 mod arithmetic;
 mod bindings;
@@ -60,20 +61,7 @@ use words::{assignment, literal_words};
 mod tests;
 
 /// Explicit source dialect; unsupported dialects remain unclassified.
-#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Dialect {
-    /// POSIX quoting for the bounded literal subset.
-    Posix,
-    /// Bash quoting for the bounded literal subset; history syntax is opaque.
-    Bash,
-    /// Common-version literal native PowerShell invocations and sequences.
-    Powershell,
-    /// Bounded literal native cmd invocations and command chains.
-    Cmd,
-    /// A selected shell whose actual dialect has not been established.
-    Unsupported,
-}
+pub use shield_shell_syntax::Dialect;
 
 /// Preview structured literal shell operations, conservatively aggregating every branch.
 /// No source, expansion, executable, or subprocess is executed.

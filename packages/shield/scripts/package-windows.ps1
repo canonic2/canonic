@@ -97,7 +97,7 @@ try {
     $firstParty = @()
     foreach ($id in ($seen.Keys | Sort-Object)) {
         $item = $packages[$id]
-        if ($item.name -in @('canonic-shield', 'canonic-mcp-kit', 'canonic-registry-kit', 'canonic-tui-kit') -and !$item.source) {
+        if ($item.name -in @('canonic-shield', 'canonic-mcp-kit', 'canonic-registry-kit', 'canonic-tui-kit', 'shield-shell-syntax') -and !$item.source) {
             $firstParty += "$($item.name) $($item.version)"
             continue
         }

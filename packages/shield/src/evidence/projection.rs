@@ -8,16 +8,8 @@ use std::cell::Cell;
 type Error = serde_json::Error;
 type Result<T> = std::result::Result<T, Error>;
 const SECRET: &str = "[REDACTED]";
-const SENSITIVE: &str = "ShieldOwnedSensitiveEvidence";
-
-/// A typed owner's explicit secret annotation. Ordinary raw serializers retain
-/// the original evidence; this diagnostic encoder discards it before traversal.
-pub(crate) struct Sensitive<T>(pub(crate) T);
-impl<T: Serialize> Serialize for Sensitive<T> {
-    fn serialize<S: ser::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(SENSITIVE, &self.0)
-    }
-}
+use shield_shell_syntax::SENSITIVE_EVIDENCE_TAG as SENSITIVE;
+pub(crate) use shield_shell_syntax::Sensitive;
 
 #[cfg(test)]
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<(Value, bool)> {

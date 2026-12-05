@@ -549,7 +549,11 @@ pub(super) fn substitutions(
     substitutions_nested(raw, offset, false, 0, control)
 }
 
-pub(in crate::shell) fn heredoc_substitutions(
+/// Locate command substitutions without evaluating the heredoc body.
+///
+/// # Errors
+/// Reports malformed syntax, exhausted limits, or checkpoint failure.
+pub fn heredoc_substitutions(
     raw: &str,
     offset: usize,
     checkpoint: &dyn Fn() -> Result<(), Error>,
@@ -566,7 +570,9 @@ pub(in crate::shell) fn heredoc_substitutions(
     )
 }
 
-pub(in crate::shell) fn heredoc_span(body: &HereDoc, span: Span) -> Span {
+/// Map a decoded heredoc span back to its byte offsets in the original source.
+#[must_use]
+pub fn heredoc_span(body: &HereDoc, span: Span) -> Span {
     let offset = |position: usize, end: bool| {
         let position = position.saturating_sub(body.span.start);
         for segment in &body.source_map {

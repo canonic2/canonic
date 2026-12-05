@@ -3,7 +3,7 @@ use super::lexer::{fragments, substitutions};
 use super::{
     CaseArm, Control, Dialect, Error, Node, Redirection, Span, Token, Word, validate_depth,
 };
-use crate::shell::words::{identifier as shell_identifier, literal_words};
+use crate::words::{identifier as shell_identifier, literal_words};
 
 pub(super) fn parse(
     tokens: Vec<Token>,

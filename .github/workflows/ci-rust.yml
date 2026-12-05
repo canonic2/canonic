@@ -86,7 +86,7 @@ jobs:
             test)
               printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
               case "$PACKAGE" in
-                shield) cargo nextest run --locked --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
+                shield) cargo nextest run --locked --timings --workspace --exclude xtask --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
                 testrun) cargo test --locked --all-targets --timings -- --test-threads=4 ;;
                 *) cargo nextest run --locked --all-features --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
               esac ;;

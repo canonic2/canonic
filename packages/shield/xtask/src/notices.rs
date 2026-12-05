@@ -14,6 +14,7 @@ use crate::process::output;
 
 const FIRST_PARTY: &[&str] = &[
     "canonic-shield",
+    "shield-shell-syntax",
     "canonic-mcp-kit",
     "canonic-registry-kit",
     "canonic-tui-kit",

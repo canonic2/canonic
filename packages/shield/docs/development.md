@@ -1,10 +1,10 @@
 # Developing Shield
 
-Shield is one Cargo package (`canonic-shield`), library `shield`, and executable
-`shield`. Rust nightly-2026-11-09 (rustc 1.102) is pinned with rustfmt, Clippy and llvm-tools. Cargo.lock
-owns dependency versions; there is no root Cargo workspace. The package's own
-workspace adds only the `xtask` crate, which holds the development tasks that
-are more than one Cargo command; `cargo xtask --help` lists them.
+The `canonic-shield` package provides the `shield` library and executable. Its
+Cargo workspace owns the dependency lockfile and includes the internal
+`shield-shell-syntax` crate and `xtask` development commands. Rust
+nightly-2026-11-09 (rustc 1.102) is pinned with rustfmt, Clippy and llvm-tools.
+Run `cargo xtask --help` to list the development commands.
 
 ## Fast iteration
 
@@ -320,7 +320,8 @@ and operator workflows. Start with the module for the behavior you are changing:
 | Rule predicates, selectors and argv grammars | `policy/rules.rs` and `policy/rules/` |
 | Typed requests and resource-evidence interface | `policy/resolution/normalized.rs`, `policy/rules/resources.rs` |
 | Filesystem observations and supported command effects | `src/location.rs`, `location/directory.rs`, `location/text.rs`, `location/node.rs` |
-| Shell parsing, expansion, control flow, directory outcomes and PID provenance | `src/shell.rs` and `shell/` |
+| Bounded POSIX/Bash parsing, literal words and source spans | `crates/shield-shell-syntax/` |
+| Shell policy evaluation, expansion, redaction, directory outcomes and PID provenance | `src/shell.rs` and `shell/` |
 | Declared directory options | `policy/rules/directories.rs` |
 | Compiled plans, indexes, and policy comparison | `policy/resolution.rs` and `policy/resolution/` |
 | Pack dependencies and profile bounds | `policy/dependencies.rs` and `policy/dependencies/` |

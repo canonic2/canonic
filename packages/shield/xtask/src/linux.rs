@@ -53,6 +53,7 @@ const SOURCE_NAMES: &[&str] = &[
     "LICENSE",
     "README.md",
     "src",
+    "crates",
     "docs",
     "skills",
     "third-party",
@@ -1167,6 +1168,9 @@ Version needs section '.gnu.version_r' contains 1 entry:
         )
         .unwrap();
         fs::create_dir_all(workspace.join("packages/shield/third-party/acme")).unwrap();
+        let internal_crate = "packages/shield/crates/shield-shell-syntax/Cargo.toml";
+        fs::create_dir_all(workspace.join("packages/shield/crates/shield-shell-syntax")).unwrap();
+        fs::write(workspace.join(internal_crate), "").unwrap();
         fs::write(
             workspace.join("packages/shield/third-party/acme/LICENSE"),
             "Acme",
@@ -1183,6 +1187,7 @@ Version needs section '.gnu.version_r' contains 1 entry:
         fs::write(workspace.join(".git"), "Local Git location").unwrap();
         let snapshot_root = root.path().join("snapshot");
         snapshot(&workspace, &snapshot_root).unwrap();
+        assert!(snapshot_root.join(internal_crate).is_file());
         assert!(
             snapshot_root
                 .join("packages/mcp-kit/examples/authorization.rs")
