@@ -609,7 +609,13 @@ fn setup_confirms_an_added_alias_in_a_large_published_configuration() {
             .map(|path| fs::read_to_string(path).unwrap())
     };
     let before = read_destinations();
-    fs::write(sources.join("issue-tracker.yml"), definition).unwrap();
+    // A distinct OAuth endpoint keeps the new catalog from also retiring
+    // the shared legacy route used by the already-published integrations.
+    fs::write(
+        sources.join("issue-tracker.yml"),
+        definition.replace("mcp.example.com", "tracker.example.com"),
+    )
+    .unwrap();
     import_setup_catalog(&project, &home, "issue-tracker", ["get_issue"]);
 
     let preview = client.call("setup_preview", json!({}));
