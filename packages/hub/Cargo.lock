@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-hub"
-version = "0.77.4"
+version = "0.77.5"
 dependencies = [
  "anyhow",
  "assert_cmd",
