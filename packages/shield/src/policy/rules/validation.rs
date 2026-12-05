@@ -20,6 +20,7 @@ pub(super) fn validate_predicates(
                 "targets",
                 "possible_effects",
                 "argument_paths",
+                "executable_location",
                 "graphql",
             ],
         ),
@@ -99,6 +100,7 @@ pub(super) fn validate_predicates(
             "sources" => quantified(operand, allow)?,
             "targets" => targets(operand, allow)?,
             "argument_paths" => argument_paths(operand)?,
+            "executable_location" => executable_location(operand, allow)?,
             "docker_isolated_bind" => docker_isolated_bind(operand)?,
             "supabase_test_db" => {
                 selectors::literal(operand.as_str().ok_or(Error::Syntax)?, true)?;
@@ -195,6 +197,39 @@ fn enum_selector(value: &Value, allowed: &[&str]) -> Result<(), Error> {
         .any(|v| !allowed.contains(&v.as_str().unwrap_or_default()))
     {
         return Err(Error::Syntax);
+    }
+    Ok(())
+}
+
+fn executable_location(value: &Value, allow: bool) -> Result<(), Error> {
+    if allow {
+        return Err(Error::Contract("executable location cannot grant Allow"));
+    }
+    selectors::fields(value, &["path", "marker"])?;
+    let path = &value["path"];
+    path_predicate(path)?;
+    let within = &path["within"];
+    if !matches!(within["root"].as_str(), Some("project" | "read" | "write"))
+        || within.get("path").is_some()
+    {
+        return Err(Error::Contract(
+            "executable location requires an approved root",
+        ));
+    }
+    if let Some(marker) = value.get("marker") {
+        selectors::fields(marker, &["file", "levels_above"])?;
+        let file = marker["file"].as_str().ok_or(Error::Syntax)?;
+        selectors::literal(file, true)?;
+        if matches!(file, "." | "..")
+            || file.contains(['/', '\\', ':'])
+            || file.ends_with(['.', ' '])
+            || file.chars().any(char::is_control)
+            || !marker["levels_above"]
+                .as_u64()
+                .is_some_and(|n| (1..=16).contains(&n))
+        {
+            return Err(Error::Contract("invalid executable location marker"));
+        }
     }
     Ok(())
 }

@@ -3,6 +3,226 @@ use super::*;
 use crate::policy::{self, Decision};
 use serde_json::{Value, json};
 
+fn executable_location_pack() -> Value {
+    let mut pack: Value = serde_json::from_str(&sources().0).unwrap();
+    pack["capabilities"].as_array_mut().unwrap().extend([
+        json!("executable-location-v1"),
+        json!("location-v1"),
+        json!("access-paths-v1"),
+        json!("requirements-v1"),
+        json!("regex-v1"),
+    ]);
+    pack["rules"] = json!([{
+        "id": "inspect-output",
+        "conditions": {
+            "domain": "argv",
+            "executable": {"regex": ".*"},
+            "arguments": {"kind": "any"}
+        },
+        "requirements": {"executable_location": {
+            "path": {
+                "within": {"root": "write"},
+                "exclude": [{"root": "project", "path": "protected"}],
+                "match": {"regex": "target/debug/bin"}
+            },
+            "marker": {"file": "Cargo.toml", "levels_above": 3}
+        }},
+        "decision": "ask",
+        "on_unmet": {"decision": "deny"}
+    }]);
+    pack
+}
+
+#[test]
+fn executable_location_schema_rejects_invalid_or_authorizing_rules() {
+    let pack = executable_location_pack();
+    assert!(Pack::from_yaml(&pack.to_string()).is_ok());
+    for (pointer, invalid) in [
+        ("/rules/0/decision", json!("allow")),
+        (
+            "/rules/0/decision",
+            json!({"loose":"allow","recommended":"ask","strict":"deny"}),
+        ),
+        ("/rules/0/on_unmet/decision", json!("allow")),
+        (
+            "/rules/0/requirements/executable_location/path/within",
+            json!({"root":"absolute","path":"/opt"}),
+        ),
+        (
+            "/rules/0/requirements/executable_location/path/within",
+            json!({"root":"write","path":"target"}),
+        ),
+        (
+            "/rules/0/requirements/executable_location/marker/file",
+            json!("../Cargo.toml"),
+        ),
+        (
+            "/rules/0/requirements/executable_location/marker/file",
+            json!("foo\\bar"),
+        ),
+        (
+            "/rules/0/requirements/executable_location/marker/levels_above",
+            json!(0),
+        ),
+        (
+            "/rules/0/requirements/executable_location/marker/levels_above",
+            json!(17),
+        ),
+    ] {
+        let mut invalid_pack = pack.clone();
+        *invalid_pack.pointer_mut(pointer).unwrap() = invalid;
+        assert!(
+            Pack::from_yaml(&invalid_pack.to_string()).is_err(),
+            "{pointer}"
+        );
+    }
+    let mut gate = pack.clone();
+    gate["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("preconditions-v1"));
+    gate["preconditions"] = json!([{
+        "id": "check-runner",
+        "conditions": {"domain": "argv", "executable": "./runner"},
+        "requires_any": [pack["rules"][0]["requirements"].clone()],
+        "on_unmet": {"decision": "deny"}
+    }]);
+    assert!(matches!(
+        Pack::from_yaml(&gate.to_string()),
+        Err(Error::Contract(
+            "executable location cannot control preconditions"
+        ))
+    ));
+
+    let mut no_capability = pack;
+    no_capability["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "executable-location-v1");
+    assert!(Pack::from_yaml(&no_capability.to_string()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one filesystem fixture covers both resolvers across observed and missing evidence"
+)]
+fn executable_location_compiled_and_direct_explain_resolved_requirements() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    let folder = assert_fs::TempDir::new().unwrap();
+    let root = folder.path().join("project");
+    let binary = root.join("target/debug/bin");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = root.join("Cargo.toml");
+    fs::write(&marker, "").unwrap();
+    let outside = folder.path().join("outside");
+    fs::copy(&binary, &outside).unwrap();
+    fs::create_dir(root.join("protected")).unwrap();
+    fs::copy(&binary, root.join("protected/bin")).unwrap();
+    fs::create_dir(root.join(".shield")).unwrap();
+    fs::copy(&binary, root.join(".shield/bin")).unwrap();
+    for (to, from) in [
+        (binary.clone(), "alias"),
+        (outside.clone(), "escape"),
+        (root.join("protected/bin"), "excluded"),
+        (root.join(".shield/bin"), "shield-files"),
+    ] {
+        symlink(to, root.join(from)).unwrap();
+    }
+
+    let pack = Pack::from_yaml(&executable_location_pack().to_string()).unwrap();
+    let plan = Plan::compile(vec![(pack.clone(), Profile::Recommended)], None, json!({})).unwrap();
+    let loaded = Plan::load(plan.bytes().to_vec()).unwrap();
+    let check = |token: &str, known_cwd, code, decision| {
+        let request = Request {
+            executable: token.into(),
+            arguments: vec![],
+            cwd: root.to_str().unwrap().into(),
+            project: root.to_str().unwrap().into(),
+        };
+        let input = normalized::Input::Argv {
+            executable: token.into(),
+            arguments: vec![],
+            original_input: json!({}),
+        };
+        let context = normalized::Context {
+            cwd: request.cwd.clone(),
+            working_files: None,
+            environment: None,
+        };
+        // The decoy observation models PATH discovery. Location uses argv itself.
+        let observer =
+            crate::location::Observer::new(&input, &request.project, &request.cwd, binary.to_str());
+        let facts = Facts {
+            input: &input,
+            context: &context,
+            executable: binary.to_str(),
+            now: "",
+            known_cwd,
+            known_arguments: true,
+            command_environment: None,
+            locations: Some(&observer),
+            container_read: None,
+            effects: None,
+        };
+        let expected = policy::evaluate_facts(
+            &[(&pack, Profile::Recommended)],
+            &[],
+            &request,
+            &facts,
+            false,
+            &|| Ok(()),
+            None,
+            None,
+        )
+        .unwrap();
+        let actual = loaded.evaluate_input(&request, &facts, &|| Ok(())).unwrap();
+        assert_eq!(actual.decision, decision, "{token}");
+        let actual = json!(actual);
+        assert_eq!(actual, json!(expected), "{token}");
+        assert_eq!(actual["matches"][0]["specificity"], 2, "{actual}");
+        assert!(
+            actual.to_string().contains(&format!("\"code\":\"{code}\"")),
+            "{actual}"
+        );
+    };
+    for token in ["target/debug/bin", "./alias", binary.to_str().unwrap()] {
+        check(token, true, "requirement_met", Decision::Ask);
+    }
+    check(
+        "target/debug/bin",
+        false,
+        "evidence_unavailable",
+        Decision::Deny,
+    );
+    check("bin", true, "executable_not_explicit", Decision::Deny);
+    check("./missing", true, "evidence_unavailable", Decision::Deny);
+    check(
+        "./missing/../alias",
+        true,
+        "evidence_unavailable",
+        Decision::Deny,
+    );
+    check("./target", true, "executable_not_regular", Decision::Deny);
+    check("./escape", true, "location_outside", Decision::Deny);
+    check("./excluded", true, "location_excluded", Decision::Deny);
+    check("./shield-files", true, "location_excluded", Decision::Deny);
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o600)).unwrap();
+    check("./alias", true, "executable_not_executable", Decision::Deny);
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(&marker).unwrap();
+    check("./alias", true, "evidence_unavailable", Decision::Deny);
+    symlink(&outside, marker).unwrap();
+    check("./alias", true, "location_outside", Decision::Deny);
+}
+
 fn sources() -> (String, String) {
     let rule = |id, arguments, decision| json!({"id":id,"reason":"Acme inspection","conditions":{"domain":"argv","executable":"acme","arguments":arguments},"decision":{"loose":decision,"recommended":decision,"strict":decision}});
     let mut rows = vec![

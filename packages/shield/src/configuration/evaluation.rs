@@ -729,7 +729,7 @@ impl Evaluator {
             checkpoint,
             false,
             ArgvOrigin::Shell(None),
-            &context,
+            (&context, None),
             container_scope,
         )
     }
@@ -764,8 +764,14 @@ impl Evaluator {
             environment: environment.cloned(),
             working_files: working_files.cloned(),
         };
-        let written =
-            self.evaluate_written(request, checkpoint, known_cwd, origin, &context, None)?;
+        let written = self.evaluate_written(
+            request,
+            checkpoint,
+            known_cwd,
+            origin,
+            (&context, None),
+            None,
+        )?;
         if known_cwd
             && let Some(normalized) = directory_fallback(
                 request,
@@ -774,8 +780,14 @@ impl Evaluator {
             )
         {
             context.cwd.clone_from(&normalized.cwd);
-            let mut result =
-                self.evaluate_written(&normalized, checkpoint, known_cwd, origin, &context, None)?;
+            let mut result = self.evaluate_written(
+                &normalized,
+                checkpoint,
+                known_cwd,
+                origin,
+                (&context, Some(&request.cwd)),
+                None,
+            )?;
             result.directory_request = Some(normalized);
             return Ok(result);
         }
@@ -788,7 +800,7 @@ impl Evaluator {
         checkpoint: &dyn Fn() -> Result<(), Error>,
         known_cwd: bool,
         origin: ArgvOrigin<'_>,
-        context: &Context,
+        (context, launch_cwd): (&Context, Option<&str>),
         container_scope: Option<ContainerScope<'_>>,
     ) -> Result<CandidateEvaluation, Error> {
         checkpoint()?;
@@ -802,6 +814,7 @@ impl Evaluator {
             crate::location::Observer::new(&input, &request.project, &request.cwd, None)
                 .with_access_paths(self.effective.access_paths())
                 .with_working_files(context.working_files.as_ref())
+                .with_launch_cwd_override(launch_cwd)
         });
         let approved_container = container_scope.is_some_and(ContainerScope::approved);
         let target = container_scope.and_then(|scope| scope.exec_target);

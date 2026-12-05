@@ -62,6 +62,13 @@ pub(crate) trait Resources {
     fn executable(&self, _reference: &Value) -> Option<&'static str> {
         Some("evidence_unavailable")
     }
+    fn executable_location(
+        &self,
+        _predicate: &Value,
+        _patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        Ok(Some("evidence_unavailable"))
+    }
     fn supabase_test_db(&self, _container: &str, _path: &str) -> bool {
         false
     }

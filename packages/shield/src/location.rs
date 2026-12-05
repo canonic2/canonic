@@ -396,6 +396,7 @@ pub(crate) struct Observer {
     input: Input,
     project: PathBuf,
     cwd: PathBuf,
+    launch_cwd: Option<PathBuf>,
     executable: Option<PathBuf>,
     access_paths: crate::configuration::AccessPaths,
     working_files: Option<WorkingFiles>,
@@ -446,6 +447,7 @@ impl Observer {
             input: input.clone(),
             project: project.into(),
             cwd: cwd.into(),
+            launch_cwd: None,
             executable: executable.map(PathBuf::from),
             access_paths: crate::configuration::AccessPaths::default(),
             working_files: None,
@@ -467,6 +469,11 @@ impl Observer {
 
     pub(crate) fn with_working_files(mut self, scope: Option<&WorkingFiles>) -> Self {
         self.working_files = scope.cloned();
+        self
+    }
+
+    pub(crate) fn with_launch_cwd_override(mut self, cwd: Option<&str>) -> Self {
+        self.launch_cwd = cwd.map(PathBuf::from);
         self
     }
 
@@ -629,6 +636,118 @@ impl Observer {
             return Some("evidence_unavailable");
         }
         (!expected.iter().any(|root| root.path == path)).then_some("predicate_mismatch")
+    }
+
+    fn executable_location(
+        &self,
+        predicate: &Value,
+        patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        let unavailable = Ok(Some("evidence_unavailable"));
+        let Input::Argv { executable, .. } = &self.input else {
+            return unavailable;
+        };
+        let raw = Path::new(executable);
+        if !executable.contains(std::path::is_separator) || !native_operand(raw) {
+            return Ok(Some("executable_not_explicit"));
+        }
+        if self.filesystem_unknown() {
+            return unavailable;
+        }
+        let absolute = self.launch_cwd.as_deref().unwrap_or(&self.cwd).join(raw);
+        let Some((path, metadata)) = self.existing_entry(&absolute) else {
+            return unavailable;
+        };
+        if !metadata.is_file() {
+            return Ok(Some("executable_not_regular"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return Ok(Some("executable_not_executable"));
+            }
+        }
+        if !cfg!(unix) {
+            return unavailable;
+        }
+        let policy = &predicate["path"];
+        if let Some(code) = self.executable_entry_location(path.clone(), policy, patterns)? {
+            return Ok(Some(code));
+        }
+        let Some(marker) = predicate.get("marker") else {
+            return Ok(None);
+        };
+        let levels = marker["levels_above"].as_u64().ok_or(Error::Syntax)?;
+        let levels = usize::try_from(levels).map_err(|_| Error::Syntax)?;
+        let Some(ancestor) = path.ancestors().nth(levels) else {
+            return Ok(Some("marker_outside"));
+        };
+        let file = marker["file"].as_str().ok_or(Error::Syntax)?;
+        let Some((marker_path, metadata)) = self.existing_entry(&ancestor.join(file)) else {
+            return unavailable;
+        };
+        if !metadata.is_file() {
+            return Ok(Some("marker_not_regular"));
+        }
+        let mut marker_policy = policy.clone();
+        marker_policy
+            .as_object_mut()
+            .ok_or(Error::Syntax)?
+            .remove("match");
+        self.executable_entry_location(marker_path, &marker_policy, patterns)
+    }
+
+    fn existing_entry(&self, path: &Path) -> Option<(PathBuf, fs::Metadata)> {
+        self.observations
+            .set(self.observations.get().saturating_add(2));
+        if !path.is_absolute() || self.observations.get() > 8192 {
+            return None;
+        }
+        let path = path.canonicalize().ok()?;
+        let metadata = fs::metadata(&path).ok()?;
+        Some((path, metadata))
+    }
+
+    fn executable_entry_location(
+        &self,
+        path: PathBuf,
+        predicate: &Value,
+        patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        let project_files = self.project_roots().flat_map(|root| {
+            [crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE, ".git"]
+                .map(|name| root.join(name))
+        });
+        let request_files = self.working_files.iter().flat_map(|scope| &scope.protected);
+        for excluded in project_files
+            .chain(request_files.cloned())
+            .chain(crate::layout::explicit_policy_files())
+        {
+            let Some(resolved) = self.observed(&excluded, true) else {
+                return Ok(Some("evidence_unavailable"));
+            };
+            if path.starts_with(&excluded) || path.starts_with(&resolved) {
+                return Ok(Some("location_excluded"));
+            }
+            match self.same_entry(&path, &resolved) {
+                Ok(true) => return Ok(Some("location_excluded")),
+                Ok(false) => {}
+                Err(()) => return Ok(Some("evidence_unavailable")),
+            }
+        }
+        self.path(
+            predicate,
+            &Target {
+                action: "read",
+                role: "executable",
+                path,
+                recursive: false,
+                descendants: Descendants::All,
+                follow: true,
+            },
+            patterns,
+        )
     }
     pub(crate) fn cwd(
         &self,
@@ -1105,6 +1224,13 @@ impl crate::policy::rules::resources::Resources for Observer {
     }
     fn executable(&self, reference: &Value) -> Option<&'static str> {
         Self::executable(self, reference)
+    }
+    fn executable_location(
+        &self,
+        predicate: &Value,
+        patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        Self::executable_location(self, predicate, patterns)
     }
     fn supabase_test_db(&self, container: &str, path: &str) -> bool {
         self.supabase_test_db.verified(self, container, path)
