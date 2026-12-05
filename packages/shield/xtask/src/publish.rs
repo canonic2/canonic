@@ -463,7 +463,7 @@ fn asset_digests(assets: &[PathBuf]) -> Result<BTreeMap<String, String>> {
 }
 
 fn candidate_digests(mut assets: Vec<PathBuf>) -> Result<BTreeMap<String, String>> {
-    assets.retain(|path| !(file_name(path).ends_with(".sigstore.json") && !path.exists()));
+    assets.retain(|path| !file_name(path).ends_with(".sigstore.json") || path.exists());
     asset_digests(&assets)
 }
 

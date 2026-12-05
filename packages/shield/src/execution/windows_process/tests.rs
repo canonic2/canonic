@@ -87,7 +87,9 @@ fn windows_owned_child_fixture() {
                 project: root.to_str().unwrap().into(),
             };
             let signals = Signals::new().unwrap();
-            let mut child = OwnedChild::spawn(&request).unwrap();
+            let launch =
+                crate::execution::launch::EffectiveLaunch::process_fixture(&request).unwrap();
+            let mut child = OwnedChild::spawn(&launch).unwrap();
             assert_eq!(child.wait(&signals, Instant::now(), 5000).unwrap().code, 0);
         }
         "normal" => {}

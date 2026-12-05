@@ -55,7 +55,7 @@ impl EffectiveLaunch {
             },
         }
     }
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub(super) fn process_fixture(request: &policy::Request) -> Result<Self, Error> {
         Ok(Self {
             version: 1,
