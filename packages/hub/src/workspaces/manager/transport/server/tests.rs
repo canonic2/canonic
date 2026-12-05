@@ -204,6 +204,7 @@ fn a_delivery_requires_the_live_foreground_owners_original_process() {
             kind: "exec",
             timeout_ms: u64::MAX,
             binding: None,
+            agent_kind: None,
         })
         .unwrap();
     let admits = || owns_delivery(&engine, &caller, &workspace, &execution).unwrap();

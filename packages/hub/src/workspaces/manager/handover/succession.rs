@@ -603,28 +603,28 @@ fn collect_inventory(
         gateway: gateway.as_ref().map(|(_, inventory)| inventory.clone()),
         owners: {
             let owners = lock(&engine.execution_owners)?;
+            if owners.len() > super::V1_OWNER_LIMIT {
+                return Err(failure(
+                    "version-1 handover supports eight foreground owners; retry after some executions finish",
+                ));
+            }
             if owners.values().any(|owner| !owner.handover) {
                 return Err(failure(
                     "an attached client has not declared pause-safe handover observation",
                 ));
             }
-            if owners.len() > 8
-                || owners.iter().any(|(id, owner)| {
-                    !owner.ready
-                        || !state
-                            .executions
-                            .executions
-                            .get(id)
-                            .is_some_and(|execution| {
-                                !execution.detached && !execution.phase.terminal()
-                            })
-                })
-                || state.executions.executions.values().any(|execution| {
-                    !execution.detached
-                        && !execution.phase.terminal()
-                        && !owners.contains_key(&execution.id)
-                })
-            {
+            if owners.iter().any(|(id, owner)| {
+                !owner.ready
+                    || !state
+                        .executions
+                        .executions
+                        .get(id)
+                        .is_some_and(|execution| !execution.detached && !execution.phase.terminal())
+            }) || state.executions.executions.values().any(|execution| {
+                !execution.detached
+                    && !execution.phase.terminal()
+                    && !owners.contains_key(&execution.id)
+            }) {
                 return Err(failure(
                     "foreground ownership has not reached an acknowledged checkpoint",
                 ));
@@ -1270,8 +1270,8 @@ fn validate_copy(
     ];
     file.read_exact(&mut bytes)?;
     let inventory: Inventory = storage::decode(&bytes)?;
-    if !super::valid_owners(&inventory.owners) {
-        return Err(failure("foreground inventory exceeds capacity"));
+    if inventory.owners.len() > super::V1_OWNER_LIMIT || !super::valid_owners(&inventory.owners) {
+        return Err(failure("invalid foreground owner inventory"));
     }
     let mut owners = Vec::new();
     for entry in &inventory.owners {

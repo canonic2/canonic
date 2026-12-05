@@ -43,6 +43,7 @@ fn command(state: &mut Registry, id: &str, instance: InstancePhase, operation_ph
             kind: "exec",
             timeout_ms: 1000,
             binding: None,
+            agent_kind: None,
         })
         .expect("command admission");
     state.executions = book;
@@ -106,6 +107,7 @@ fn retain(state: &mut Registry, count: u64) {
                 kind: "exec",
                 timeout_ms: 1000,
                 binding: None,
+                agent_kind: None,
             })
             .expect("command admission");
         let execution = book.executions.get_mut(&id).expect("execution");

@@ -30,9 +30,6 @@ mod fixture_owner;
 /// The short wait absorbs a client's momentary lease probe.
 const LEASE_WAIT: Duration = Duration::from_millis(500);
 
-/// The most foreground owners one manager keeps.
-const OWNER_CAPACITY: usize = 8;
-
 /// Hub's controls beyond the runtime's built-ins.
 const EXTENSIONS: &[&str] = &[
     "details",
@@ -529,10 +526,10 @@ fn register_owner(
         return Ok(None);
     }
     let mut owners = lock(&engine.execution_owners)?;
-    if owners.len() >= OWNER_CAPACITY || owners.contains_key(execution) {
+    if owners.contains_key(execution) {
         return Err(Error::new(
-            "execution_owner_capacity",
-            "foreground owner capacity reached or this request already has an owner",
+            "request_in_progress",
+            "this execution request already has a foreground owner",
         ));
     }
     let token = crate::workspaces::model::id()?;
@@ -720,10 +717,10 @@ impl Engine {
         let mut watched = Vec::new();
         {
             let mut owners = lock(&self.execution_owners)?;
-            if !owners.is_empty() || copies.len() > OWNER_CAPACITY {
+            if !owners.is_empty() {
                 return Err(Error::new(
                     "handover_state",
-                    "invalid restored owner capacity",
+                    "foreground owners have already been restored",
                 ));
             }
             for (entry, stream) in copies {
@@ -781,9 +778,9 @@ fn options() -> server::Options {
         capacity: 24,
         control_workers: 1,
         control_capacity: 9,
-        // Hub's own owner bound refuses first; retried admissions only hold
-        // a slot through their handshake.
-        connection_capacity: 2 * OWNER_CAPACITY,
+        // Every live owner can hold a runtime instance. Handshakes and
+        // connections settling after their instance exits also need space.
+        connection_capacity: 2 * crate::execution::graph::MAX_INSTANCES,
         ..server::Options::default()
     }
 }

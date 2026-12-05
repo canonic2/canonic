@@ -78,6 +78,7 @@ fn compose_repairs_borrow_an_unready_group_and_retain_it_until_completion() {
         kind: "compose",
         timeout_ms: 1000,
         binding: Some("first"),
+        agent_kind: None,
     };
     assert_eq!(book.executions["first"].phase, ExecutionPhase::Waiting);
     book = book.admit_command(&input).unwrap();
@@ -125,6 +126,7 @@ fn readiness_recovery_waits_and_blocks_bound_exec_until_the_same_service_is_read
         kind: "exec",
         timeout_ms: 1000,
         binding: Some("first"),
+        agent_kind: None,
     };
     book.observe("first:database", InstancePhase::Ready, None, None, vec![])
         .unwrap();
@@ -167,6 +169,7 @@ fn ad_hoc_admission_refuses_invalid_bindings_and_exhausted_capacity_without_chan
         kind: "exec",
         timeout_ms: 1000,
         binding: None,
+        agent_kind: None,
     };
     let mut book = Book::default();
     assert_eq!(book.check_command(&input).unwrap(), Some(BTreeSet::new()));
@@ -248,6 +251,7 @@ fn command_preflight_measurement() {
         kind: "exec",
         timeout_ms: 1000,
         binding: None,
+        agent_kind: None,
     };
     let template = Book::default().admit_command(&input).unwrap();
     let mut book = Book::default();
@@ -762,6 +766,7 @@ fn ad_hoc_execution_borrows_independent_references_without_reviving_services() {
         kind: "exec",
         timeout_ms: 1000,
         binding: Some("first"),
+        agent_kind: None,
     };
     let before = book.clone();
     assert_eq!(
@@ -814,6 +819,7 @@ fn portless_ad_hoc_commands_do_not_acquire_implicit_service_owners() {
         kind: "exec",
         timeout_ms: 1000,
         binding: None,
+        agent_kind: None,
     };
     let book = book.admit_command(&input).unwrap();
     assert!(book.executions["command"].service_references.is_empty());

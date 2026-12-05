@@ -2034,11 +2034,12 @@ fn observe(
             }
         }
         saved.report = Some(report);
+        // Running commands and PTYs have finished startup even while their
+        // guards continue to own the child.
         if matches!(
             saved.phase.as_str(),
-            "ready" | "completed" | "failed" | "exited" | "unhealthy" | "paused"
-        ) || (!service.job && saved.phase == "running")
-        {
+            "ready" | "running" | "completed" | "failed" | "exited" | "unhealthy" | "paused"
+        ) {
             guard.lease.take();
         }
         if let Some(failure) = failure {

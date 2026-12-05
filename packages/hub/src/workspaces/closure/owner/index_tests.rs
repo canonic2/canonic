@@ -19,6 +19,7 @@ fn closure_idle_ticks_reuse_only_the_selected_workspaces_unsettled_executions() 
                 kind: "exec",
                 timeout_ms: 1000,
                 binding: None,
+                agent_kind: None,
             })
             .unwrap();
         let execution = state.executions.executions.get_mut(&id).unwrap();

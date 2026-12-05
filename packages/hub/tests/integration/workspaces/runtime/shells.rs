@@ -129,6 +129,102 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
 }
 
 #[test]
+fn agent_start_can_hold_more_than_eight_terminals_on_one_connection() {
+    let runtime = Runtime::new(json!({"version": 2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let mut executions = std::collections::BTreeSet::new();
+    for launch in 1..=17 {
+        let kind = if launch % 2 == 0 { "claude" } else { "codex" };
+        let reply = client.call("agent_start", json!({"kind":kind}));
+        assert_eq!(
+            reply["data"]["outcome"], "terminal_started",
+            "launch {launch}: {reply}"
+        );
+        assert!(executions.insert(reply["data"]["execution"].as_str().unwrap().to_owned()));
+    }
+    runtime.wait(|status| {
+        status["commands"]["active_total"] == executions.len()
+            && status["commands"]["active"]
+                .as_array()
+                .is_some_and(|active| active.iter().all(|command| command["phase"] == "running"))
+    });
+    assert!(client.close().success());
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+#[test]
+fn agent_start_with_eight_running_commands_defers_version_one_handover() {
+    let runtime = Runtime::new(json!({"version": 2}));
+    let mut owners = Vec::new();
+    for _ in 0..8 {
+        let (reply, owner) = raw_owner(
+            &runtime.manager.root,
+            &json!({"command":"ad_hoc","input":{
+                "workspace":"acme","request_id":fresh_id(),"kind":"exec",
+                "argv":["/bin/sleep","300"],"environment":{}
+            }}),
+        );
+        assert!(error_code(&reply).is_empty(), "{reply}");
+        owners.push(owner);
+    }
+    runtime.wait(|status| {
+        status["commands"]["active"]
+            .as_array()
+            .is_some_and(|active| {
+                active.len() == 8 && active.iter().all(|command| command["phase"] == "running")
+            })
+    });
+
+    let path = agent_terminal_fixture_path(&runtime);
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let reply = client.call("agent_start", json!({"kind":"claude"}));
+    assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
+    runtime.wait(|status| {
+        status["commands"]["active"]
+            .as_array()
+            .is_some_and(|active| {
+                active.len() == 9 && active.iter().all(|command| command["phase"] == "running")
+            })
+    });
+
+    let request = fresh_id();
+    let candidate = Path::new(env!("CARGO_BIN_EXE_hub"));
+    let reply = super::handover::prepare(&runtime, candidate, &request);
+    assert!(reply["code"].is_null(), "{reply}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = raw_control(&runtime.manager.root, "handover_status", Value::Null, None);
+        if status["data"]["phase"] == "deferred" {
+            assert!(
+                status
+                    .to_string()
+                    .contains("version-1 handover supports eight foreground owners"),
+                "{status}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "handover did not defer: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runtime.status()["commands"]["active_total"], 9);
+    assert!(client.close().success());
+    drop(owners);
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+#[test]
 fn managed_codex_terminal_uses_its_generation_storage_for_temp() {
     let runtime = Runtime::new(json!({
         "version": 2,

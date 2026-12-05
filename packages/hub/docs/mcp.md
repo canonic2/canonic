@@ -753,8 +753,8 @@ Legacy hosts use server-originated forms while the original request stays open.
   gateway URLs; `process_gateway_enable`, `process_gateway_disable` and
   `process_gateway_status` control the project's [gateway](routing.md).
 
-The manager accepts at most eight foreground runs and commands at once,
-across the CLI and agents.
+Service runs, commands and ordinary shells share eight execution slots across
+the project. Agent terminals use the project's runtime instance capacity.
 
 ## Actions that ask you
 
@@ -799,7 +799,7 @@ exceeds the active limit, Hub returns the same terminal review command.
 | `workspace_selection` | No registered checkout contains the server's folder; pass `workspace`. |
 | `selection_changed` | Ask for a fresh setup selection, or call `workspace_list` and pass a current workspace ID. |
 | `selection_capacity` | Answer or cancel a pending selection, or pass the choice explicitly. |
-| `execution_owner_capacity` | Eight foreground runs are active; stop one or use `detach`. |
+| `request_in_progress` | The original call still owns this execution request. Wait for admission to settle before retrying with the same request ID. |
 | `cancelled` | The agent cancelled `process_run` or `process_exec`, or it ran past its time; its execution was stopped. |
 | `confirmation_unavailable` | The host could not confirm the action. Use the returned terminal command to review it, or use a session with confirmation prompts. |
 | `human_input_busy` (RPC error data) | Answer or cancel the open prompt on the legacy connection, then retry. |
