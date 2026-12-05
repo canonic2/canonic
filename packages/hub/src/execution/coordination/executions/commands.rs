@@ -370,6 +370,8 @@ fn prepare_command(
         &environment,
         input.execution.as_ref().map(|_| &borrowed_plan),
         process::plan::CommandSpec {
+            // Codex treats TMPDIR as a writable root and rejects symlinks there.
+            use_storage_temp: input.agent_kind.as_deref() == Some("codex"),
             command: if maintenance.is_some() {
                 vec!["docker".into()]
             } else {

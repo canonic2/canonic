@@ -928,6 +928,7 @@ pub(crate) fn inheritable(key: &str) -> bool {
 /// What a command, exec or shell command generation runs.
 #[cfg(unix)]
 pub(crate) struct CommandSpec {
+    pub(crate) use_storage_temp: bool,
     pub(crate) command: Vec<String>,
     pub(crate) cwd: String,
     pub(crate) env: BTreeMap<String, String>,
@@ -1032,7 +1033,12 @@ pub(crate) fn command_plan(
         .data
         .join("generations")
         .join(&context.generation_id);
-    let tmp = super::temporary::path(&directory);
+    let temporary_storage = super::temporary::storage(&directory);
+    let tmp = if spec.use_storage_temp {
+        temporary_storage.clone()
+    } else {
+        super::temporary::path(&directory)
+    };
     let mut values = BTreeMap::from([
         (
             "hub.checkout".to_owned(),
@@ -1099,7 +1105,7 @@ pub(crate) fn command_plan(
         (
             &context.checkout.path,
             &context.data,
-            &super::temporary::storage(&directory),
+            &temporary_storage,
             &context.git_entries,
         ),
         &environment,
