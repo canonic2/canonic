@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.0
+
+- `client::control_before` shares one absolute deadline across the connection and both reply frames while keeping each frame's I/O limit. `connect_versioned` and manager inspection use it.
+- `client::control_before_verified` and `client::submit_verified` run a caller check on the connected stream before any request bytes are sent, for example to bind the kernel peer to a process the product already observed.
+- `client::open_cancellable` closes the connection when the caller cancels while the manager prepares a handoff.
+- `frame::Channel::send_observed` reports through `SendFailure::started` whether a failed write already sent part of the frame, so callers can tell a clean refusal from a channel that needs reconciling.
+- `Handler::lifecycle_controls` lets a resource owner withhold the built-in retirement, drain and force-stop controls and authorize them through its own writer proof. Identity and status stay available.
+- `launch::Spawn::start_detached_from` on Unix returns the detached child, so the caller keeps its handle for peer proof and reaping.
+- On Windows, `endpoint::check_user_installation` and `endpoint::open_user_installation_file` validate user-owned installation paths and files, allowing inherited SYSTEM and Administrators access.
+- Unix builds use `nix` 0.32.
+
 ## 0.9.0
 
 - First crates.io release of the per-user process lifecycle, private local IPC

@@ -630,7 +630,7 @@ mod tests {
     #[ignore = "child process for the owned pipe launch regression"]
     fn owned_pipe_child() {
         use std::io::{Read, Write};
-        let handles = std::env::args().last().unwrap();
+        let handles = std::env::args().next_back().unwrap();
         let (read, write) = handles.split_once(',').unwrap();
         let decode = |text: &str| text.parse::<usize>().unwrap() as HANDLE;
         // SAFETY: the launcher passed the two exclusively inherited pipe ends.

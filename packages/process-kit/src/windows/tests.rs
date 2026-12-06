@@ -75,6 +75,10 @@ fn sddl(path: &Path) -> String {
     };
     assert_eq!(status, 0);
     let _descriptor = Local(descriptor);
+    descriptor_text(descriptor, information)
+}
+
+fn descriptor_text(descriptor: PSECURITY_DESCRIPTOR, information: u32) -> String {
     let mut text = ptr::null_mut();
     // SAFETY: the descriptor is valid; the string is owned by the guard below.
     check(unsafe {
@@ -104,6 +108,14 @@ fn dacl_entries(sddl: &str) -> Vec<String> {
 
 fn user_sid() -> String {
     sid_string(user().unwrap()).unwrap()
+}
+
+/// The current user as SDDL text writes it: an alias such as `LA` for a
+/// well-known account like the built-in Administrator, otherwise `S-1-5-...`.
+fn sddl_user() -> String {
+    let descriptor = Descriptor::from_sddl(&format!("O:{}", user_sid())).unwrap();
+    let text = descriptor_text(descriptor.0.0, OWNER_SECURITY_INFORMATION);
+    text.strip_prefix("O:").unwrap().to_owned()
 }
 
 #[test]
@@ -164,7 +176,7 @@ fn created_directories_and_anchors_have_one_protected_user_entry_and_the_user_ow
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path().join("acme");
     create_private_directory(&directory).unwrap();
-    let sid = user_sid();
+    let sid = sddl_user();
     let text = sddl(&directory);
     assert!(text.starts_with(&format!("O:{sid}")), "{text}");
     assert!(text.contains("D:P"), "{text}");
@@ -266,7 +278,7 @@ fn restricted_sockets_are_private_and_identity_changes_on_replacement() {
     let path = root.join("manager.sock");
     let listener = Listener::bind(&path).unwrap();
     restrict_socket(&path).unwrap();
-    let sid = user_sid();
+    let sid = sddl_user();
     let text = sddl(&path);
     assert!(text.starts_with(&format!("O:{sid}")), "{text}");
     assert!(text.contains("D:P"), "{text}");
