@@ -425,9 +425,12 @@ mod tests {
             assert!(matches!(receiver.receive(), Err(Error::HandoverState)));
         });
         let sender = Sender::new(left, binding(), Duration::from_secs(2)).unwrap();
+        // Keep the source open until the receiver finishes: on Windows it
+        // duplicates the handle from this process by its number.
+        let file = Resource::File(tempfile::tempfile().unwrap());
         platform::send(
             sender.0.stream().unwrap(),
-            &Resource::File(tempfile::tempfile().unwrap()),
+            &file,
             &mut Packet {
                 sequence: 0,
                 kind: Kind::File,

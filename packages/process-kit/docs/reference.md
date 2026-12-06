@@ -416,7 +416,8 @@ differ from `contain_worker`, which contains the current worker, and from
 `Spawn` clears the environment, installs only explicit pairs, sets null stdin,
 uses the product's log and directory, and creates a new session/process group.
 On Windows it also passes the client's `SystemRoot` unless the pairs set it,
-because sockets cannot start without it. The manager runs without a console, in
+because sockets cannot start without it. Windows on Arm itself adds
+`PROCESSOR_ARCHITECTURE` to every new process. The manager runs without a console, in
 a new process group, and outside the client's job object when that job allows
 breakaway; a job that forbids breakaway keeps the manager inside it, so closing
 that job ends the manager.

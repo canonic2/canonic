@@ -339,11 +339,17 @@ fn detached_start_has_only_allowlist_null_stdin_and_new_session() {
     let data = reply.data;
     let mut names: Vec<_> = data["env"].as_object().unwrap().keys().cloned().collect();
     names.sort_by_key(|name| name.to_ascii_uppercase());
-    // Windows adds only SystemRoot, which sockets need.
+    // Spawn adds only SystemRoot on Windows, which sockets need. Windows on Arm
+    // itself adds PROCESSOR_ARCHITECTURE to every new process.
     #[cfg(unix)]
     assert_eq!(names, ["ACME_MODE", "ACME_ROOT"]);
     #[cfg(windows)]
-    assert_eq!(names, ["ACME_MODE", "ACME_ROOT", "SystemRoot"]);
+    {
+        if cfg!(target_arch = "aarch64") {
+            names.retain(|name| name != "PROCESSOR_ARCHITECTURE");
+        }
+        assert_eq!(names, ["ACME_MODE", "ACME_ROOT", "SystemRoot"]);
+    }
     assert_eq!(data["env"]["ACME_MODE"], "manager");
     assert_eq!(data["stdin"], 0);
     #[cfg(unix)]
