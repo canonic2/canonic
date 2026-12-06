@@ -81,7 +81,7 @@ pub(super) fn check_closed(path: &Path, engine: Engine) -> Result<()> {
 mod tests {
     use super::*;
     use crate::browser::profiles::Selection;
-    use std::fs;
+    use std::{fs, io::Write as _};
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ};
 
     #[test]
@@ -117,7 +117,12 @@ mod tests {
         let root = temporary.path().join("profile");
         crate::browser::preparation::private_tree(&root).unwrap();
         let firefox = root.join("parent.lock");
-        fs::write(&firefox, b"acme").unwrap();
+        // An elevated runner can default to a group owner when creating a file.
+        // Set the expected user ownership explicitly before testing sharing.
+        endpoint::lock_private_file(&firefox)
+            .unwrap()
+            .write_all(b"acme")
+            .unwrap();
         let active = OpenOptions::new()
             .read(true)
             .write(true)
