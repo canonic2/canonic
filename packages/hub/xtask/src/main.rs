@@ -214,7 +214,7 @@ fn install(args: &[String]) -> Result<()> {
         None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),
     };
     run(without_test_environment(&mut cargo())
-        .args(["install", "--path", ".", "--bin", "hub"])
+        .args(["install", "--path", "crates/hub", "--bin", "hub"])
         .args(["--target-dir", "target", "--locked", "--force", "--root"])
         .arg(&prefix)
         .args(&extra))?;

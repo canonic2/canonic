@@ -1,7 +1,7 @@
 # Run a representative stack
 
 Run the same application in two workspaces and see each use its own port
-and visit counter. The [example project](../tests/fixtures/stacks/) has a
+and visit counter. The [example project](../crates/hub/tests/fixtures/stacks/) has a
 Rust API, a PHP frontend, and an optional Compose cache with a named volume.
 
 Use macOS with Git, `rustc`, and `php` on your PATH. If this is your first
@@ -16,7 +16,7 @@ Replace `/path/to/acme-stack` with that destination. Commit the example so
 both workspaces start with the same files.
 
 ```sh
-cp -R packages/hub/tests/fixtures/stacks /path/to/acme-stack
+cp -R packages/hub/crates/hub/tests/fixtures/stacks /path/to/acme-stack
 cd /path/to/acme-stack
 cp recipes/native.yaml hub.yml
 git init -b main
@@ -71,9 +71,9 @@ to review what you want to keep.
 
 | Configuration | Shape | Needs |
 | --- | --- | --- |
-| [native.yaml](../tests/fixtures/stacks/recipes/native.yaml) | Build command, Rust API and PHP frontend declared separately | `rustc`, `php` |
-| [supervisor.yaml](../tests/fixtures/stacks/recipes/supervisor.yaml) | One [umbrella script](../tests/fixtures/stacks/supervisor.sh) that builds and runs both | `rustc`, `php` |
-| [hybrid.yaml](../tests/fixtures/stacks/recipes/hybrid.yaml) | The native configuration plus a [Compose cache](../tests/fixtures/stacks/compose.yaml) | also Docker with `desktop-linux` |
+| [native.yaml](../crates/hub/tests/fixtures/stacks/recipes/native.yaml) | Build command, Rust API and PHP frontend declared separately | `rustc`, `php` |
+| [supervisor.yaml](../crates/hub/tests/fixtures/stacks/recipes/supervisor.yaml) | One [umbrella script](../crates/hub/tests/fixtures/stacks/supervisor.sh) that builds and runs both | `rustc`, `php` |
+| [hybrid.yaml](../crates/hub/tests/fixtures/stacks/recipes/hybrid.yaml) | The native configuration plus a [Compose cache](../crates/hub/tests/fixtures/stacks/compose.yaml) | also Docker with `desktop-linux` |
 
 Use `stack` in place of `web` with the supervisor configuration. The hybrid
 frontend also shows which generation initialized the cache volume.

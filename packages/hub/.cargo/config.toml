@@ -10,7 +10,7 @@ xtask = "run --quiet --package xtask --"
 warnings = "deny"
 rustflags = ["-Zthreads=8"]
 
-# Test processes, and every Git they start, read tests/xdg/git/config, which
+# Test processes, and every Git they start, read crates/hub/tests/xdg/git/config, which
 # turns off Git's automatic background maintenance in fixture repositories.
 # Hub removes GIT_* variables before running Git, so the setting is
 # passed through XDG_CONFIG_HOME, which Git reads as user-level configuration.
@@ -22,6 +22,6 @@ rustflags = ["-Zthreads=8"]
 # Tests that need their own per-user directory set it on the child process.
 [env]
 HUB_TEST_USER_DIR = { value = "/tmp/canonic-hub-tests", force = true }
-XDG_CONFIG_HOME = { value = "tests/xdg", relative = true, force = true }
-GIT_CONFIG_GLOBAL = { value = "tests/xdg/git/config", relative = true, force = true }
-HUB_GIT = { value = "tests/xdg/git/run.sh", relative = true, force = true }
+XDG_CONFIG_HOME = { value = "crates/hub/tests/xdg", relative = true, force = true }
+GIT_CONFIG_GLOBAL = { value = "crates/hub/tests/xdg/git/config", relative = true, force = true }
+HUB_GIT = { value = "crates/hub/tests/xdg/git/run.sh", relative = true, force = true }

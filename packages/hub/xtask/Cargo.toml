@@ -1,24 +1,24 @@
 [package]
 name = "xtask"
 version = "0.0.0"
-edition = "2024"
-rust-version = "1.102"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 license-file = "../../../LICENSE"
 description = "Hub development tasks: cargo xtask install, schema and releases"
 
 [dependencies]
 flate2 = "1"
-regex = "1.13.2"
-serde_json = "1.0"
-sha2 = "0.11"
+regex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 tar = { version = "0.4", default-features = false }
-tempfile = "3"
-toml_edit = "0.25"
+tempfile.workspace = true
+toml_edit.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.6", features = ["process"] }
+rustix = { workspace = true, features = ["process"] }
 
 [lints.rust]
 unsafe_code = "deny"

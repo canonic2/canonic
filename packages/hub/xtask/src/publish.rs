@@ -20,6 +20,8 @@ use crate::{Options, Result, package_root, signing};
 const REPO: &str = "canonic2/canonic";
 const WORKFLOWS: &[&str] = &["cd-hub.yml"];
 const MCP_CHECK: &str = "hub MCP catalog";
+/// The `canonic-hub` crate manifest, which declares the product version.
+const HUB_MANIFEST: &str = "crates/hub/Cargo.toml";
 
 /// Refuses anything but a stable MAJOR.MINOR.PATCH version.
 fn check_version(version: &str) -> Result<()> {
@@ -67,11 +69,11 @@ fn declares(manifest: &str, version: &str) -> Result<bool> {
     })
 }
 
-/// Checks that Cargo.toml, Cargo.lock and CHANGELOG.md in `package` are
-/// prepared for `version`, and returns its release notes.
+/// Checks that crates/hub/Cargo.toml, Cargo.lock and CHANGELOG.md in
+/// `package` are prepared for `version`, and returns its release notes.
 fn prepared_release(package: &Path, version: &str) -> Result<String> {
     check_version(version)?;
-    for manifest in ["Cargo.toml", "Cargo.lock"] {
+    for manifest in [HUB_MANIFEST, "Cargo.lock"] {
         let text = fs::read_to_string(package.join(manifest))
             .map_err(|error| format!("cannot read {manifest}: {error}"))?;
         if !declares(&text, version).map_err(|error| format!("{manifest}: {error}"))? {
@@ -192,7 +194,9 @@ fn committed_notes(commit: &str, version: &str) -> Result<String> {
         .prefix("hub-notes-")
         .tempdir()
         .map_err(|error| format!("cannot create a work folder: {error}"))?;
-    for name in ["Cargo.toml", "Cargo.lock", "CHANGELOG.md"] {
+    fs::create_dir_all(folder.path().join("crates/hub"))
+        .map_err(|error| format!("cannot create a work folder: {error}"))?;
+    for name in [HUB_MANIFEST, "Cargo.lock", "CHANGELOG.md"] {
         let text = output(gh().args([
             "api",
             "-H",
@@ -758,8 +762,9 @@ mod tests {
     fn a_prepared_release_needs_the_version_in_both_manifests_and_one_changelog_entry() {
         let root = tempfile::tempdir().unwrap();
         let manifest = "name = \"canonic-hub\"\nversion = \"1.2.3\"\n";
+        fs::create_dir_all(root.path().join("crates/hub")).unwrap();
         fs::write(
-            root.path().join("Cargo.toml"),
+            root.path().join(HUB_MANIFEST),
             format!("[package]\n{manifest}"),
         )
         .unwrap();
@@ -776,7 +781,7 @@ mod tests {
         assert_eq!(prepared_release(root.path(), VERSION).unwrap(), "- Notes\n");
         let error = prepared_release(root.path(), "1.2.4").unwrap_err();
         assert!(
-            error.contains("Cargo.toml does not declare hub 1.2.4"),
+            error.contains("crates/hub/Cargo.toml does not declare hub 1.2.4"),
             "{error}"
         );
         let error = prepared_release(root.path(), "01.2.3").unwrap_err();
