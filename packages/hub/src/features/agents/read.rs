@@ -233,19 +233,41 @@ fn terminals<'a>(
         .executions
         .find_from(Tag::LiveWorkspace, workspace, start)
         .map(|(_, execution)| execution)
-        .filter(|execution| execution.agent_kind.is_some() && !execution.phase.finished())
+        .filter(|execution| is_live_terminal(execution))
 }
 
-/// A live agent terminal as `agent list` reports it.
+fn is_live_terminal(execution: &Execution) -> bool {
+    execution.agent_kind.is_some() && !execution.phase.finished()
+}
+
+/// A live agent terminal by exact execution ID in this project's registry.
+pub(crate) fn live_terminal<'a>(state: &'a Registry, id: &str) -> Option<&'a Execution> {
+    state
+        .executions
+        .executions
+        .get(id)
+        .filter(|execution| is_live_terminal(execution))
+}
+
+/// A live agent terminal as `agent list` and `agent show` report it.
 fn terminal_view(root: &Path, execution: &Execution) -> Value {
-    json!({
+    let turn_observable = execution
+        .agent_kind
+        .as_deref()
+        .is_some_and(super::terminal_turn_observable);
+    let mut view = json!({
         "source": "terminal",
         "kind": execution.agent_kind,
         "workspace_id": execution.workspace_id,
         "execution": execution.id,
         "state": execution.phase,
         "attach_command": super::attach_command(root, &execution.id),
-    })
+        "turn_observable": turn_observable,
+    });
+    if !turn_observable {
+        view["observation_hint"] = json!(super::TERMINAL_OBSERVATION_HINT);
+    }
+    view
 }
 
 /// `agent list` and `agent show`, from committed state. `--refresh` asks at
@@ -275,10 +297,17 @@ pub(in crate::features::agents) fn inspect_registry(
     )?;
     let limit = usize::try_from(request.limit.get()).expect("validated item limit");
     let mut entries: Vec<_> = if name == "agent_show" {
-        vec![Entry::Record(state::selected(
-            &document,
-            input.id.as_deref(),
-        )?)]
+        let selected = state::selected(&document, input.id.as_deref());
+        vec![match selected {
+            Ok(agent) => Entry::Record(agent),
+            Err(error) => input
+                .id
+                .as_deref()
+                .and_then(|id| live_terminal(state, id))
+                .filter(|execution| execution.workspace_id == workspace.id)
+                .map(Entry::Terminal)
+                .ok_or(error)?,
+        }]
     } else {
         records(&document, resume.as_deref())
             .map(Entry::Record)

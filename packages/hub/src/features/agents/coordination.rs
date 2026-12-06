@@ -130,6 +130,31 @@ fn outcome(name: &str, op: &Operation) -> &'static str {
     }
 }
 
+fn terminal_stop(root: &std::path::Path, execution: &crate::execution::graph::Execution) -> Error {
+    let id = &execution.id;
+    let command =
+        crate::workspaces::project::command(root, &format!("process stop --execution {id}"));
+    let mut error = Error::new(
+        "agent_terminal_stop",
+        format!(
+            "This agent is a terminal execution. Call process_stop with execution {id}, or run `{command}`."
+        ),
+    );
+    error.context.insert("execution".into(), json!(id));
+    error
+        .context
+        .insert("workspace_id".into(), json!(execution.workspace_id));
+    error.context.insert("stop_command".into(), json!(command));
+    error.context.insert(
+        "stop_tool".into(),
+        json!({"tool":"process_stop","arguments":{
+            "project":crate::workspaces::project::root_of(root),
+            "execution":id,
+        }}),
+    );
+    error
+}
+
 impl Engine {
     pub(crate) fn agent(&self, name: &str, input: &Input) -> Result<Value> {
         self.agent_owned(name, input, &|| true)
@@ -148,6 +173,19 @@ impl Engine {
             return read::inspect(&content.root, name, input);
         }
         let workspace = content.workspace;
+        // The diagnostic only inspects the terminal. It stays available
+        // during closure and recovery, which still block host-thread effects.
+        if name == "agent_stop"
+            && let Some(id) = input.id.as_deref()
+            && !doc.agents.contains_key(id)
+        {
+            let store = lock(&self.store)?;
+            if let Some(execution) = read::live_terminal(&store.state, id)
+                .filter(|execution| execution.workspace_id == workspace.id)
+            {
+                return Err(terminal_stop(&store.root, execution));
+            }
+        }
         if let Some(error) = self.agent_recoveries.get(&workspace.id) {
             return Err(Error::new(
                 "recovery_required",

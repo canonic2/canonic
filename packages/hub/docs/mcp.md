@@ -579,14 +579,22 @@ Use `task_show` (optionally with `section: summary`) to read the current revisio
 semantics. In a `task_import` change list, `op: "update"` changes the task's own
 fields and each other op takes the fields of its `task_*` tool. Agent reports
 and terminal deliveries appear in the task's messages section with their
-revisions. `agent_list` and `agent_show` report each agent's capabilities.
+revisions. `agent_list` and `agent_show` report host-thread agent capabilities.
 `agent_list` also returns the workspace's live agent terminals, whichever
 connection or CLI started them, as entries with `source: "terminal"`, `kind`,
-`execution`, `state` and `attach_command`. A terminal started through a
+`execution`, execution `state`, `turn_observable` and `attach_command`.
+Pass the execution ID as `agent` to `agent_show` in the same workspace to
+inspect the terminal. A terminal started through a
 project manager from an earlier Hub release isn't listed; see
 [See the agents in a workspace](agents.md#see-the-agents-in-a-workspace). Read a terminal's output with
-`agent_terminal_read` from the connection that started it, or follow it with
-`agent_wait`.
+`agent_terminal_read` from the connection that started it. The output is
+raw terminal capture and can include only redraws. If a different connection
+asks for a known live terminal, the refusal includes its `attach_command`.
+For interactive Codex,
+`agent_wait` can follow reports, task changes and exit, and gives an attach
+command when turn state is unavailable. Stop a terminal with `process_stop`
+using the execution ID. If given a listed terminal's execution ID,
+`agent_stop` returns that action in `error.context.stop_tool`.
 The [agent tools](agents.md)
 retain exact host identities, and `operation_show` and `operation_cancel`
 (with `reason`) inspect and acknowledge unknown outcomes. Native tool

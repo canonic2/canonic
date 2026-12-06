@@ -404,7 +404,7 @@ fn milestone_text(milestone: &Value) -> String {
 fn wait_text(data: &Value) -> String {
     let state = data["state"].as_str().unwrap_or("unknown");
     let mut lines = vec![if data["outcome"] == "timeout" {
-        format!("Timed out; the agent is {state}")
+        format!("Timed out while waiting. Last observed state: {state}")
     } else {
         format!("The agent is {state}")
     }];
@@ -414,8 +414,11 @@ fn wait_text(data: &Value) -> String {
     if let Some(reason) = data["reason"].as_str() {
         lines.push(format!("Reason: {reason}"));
     }
+    if let Some(hint) = data["observation_hint"].as_str() {
+        lines.push(hint.to_owned());
+    }
     if let Some(command) = data["attach_command"].as_str() {
-        lines.push(format!("Attach to answer: {}", escape_controls(command)));
+        lines.push(format!("Attach with {}", escape_controls(command)));
     }
     if let Some(cursor) = data["cursor"].as_str() {
         lines.push(format!("Resume with --since {cursor}"));

@@ -18,6 +18,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Mutex, PoisonError},
 };
 use std::{
@@ -123,10 +124,14 @@ pub(super) fn report(context: &Context) -> impl FnMut(f64, &str) + '_ {
     }
 }
 
-/// Foreground owners held by this connection, by execution ID.
+/// A client-provided execution ID is unique only within its project.
+#[cfg(unix)]
+type OwnerKey = (PathBuf, String);
+
+/// Foreground owners held by this connection, by project state root and execution ID.
 #[derive(Default)]
 #[cfg(unix)]
-pub(super) struct Owners(Mutex<BTreeMap<String, owned::Owned>>);
+pub(super) struct Owners(Mutex<BTreeMap<OwnerKey, owned::Owned>>);
 
 #[derive(Default)]
 #[cfg(windows)]
@@ -134,32 +139,34 @@ pub(super) struct Owners;
 
 #[cfg(unix)]
 impl Owners {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, owned::Owned>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<OwnerKey, owned::Owned>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn hold(&self, owner: owned::Owned) {
+    fn hold(&self, root: &Path, owner: owned::Owned) {
         // A retry's channel cannot replace the manager's original owner.
         self.lock()
-            .entry(owner.execution().to_owned())
+            .entry((root.to_path_buf(), owner.execution().to_owned()))
             .or_insert(owner);
     }
 
     /// Releases one execution's owner; the manager stops it if it still runs.
-    fn release(&self, execution: &str) {
-        self.lock().remove(execution);
+    fn release(&self, root: &Path, execution: String) {
+        self.lock().remove(&(root.to_path_buf(), execution));
     }
 
     /// Releases committed terminal owners; a connected owner outlives a
     /// temporary loss of coordinator observations.
     fn prune(&self, root: &Path) {
-        let held: Vec<String> = self.lock().keys().cloned().collect();
-        for execution in held {
-            let result = owned::execution(root, &execution);
-            let connected = self
-                .lock()
-                .get(&execution)
-                .is_some_and(owned::Owned::connected);
+        let held: Vec<_> = self
+            .lock()
+            .keys()
+            .filter(|(project, _)| project == root)
+            .cloned()
+            .collect();
+        for key in held {
+            let result = owned::execution(root, &key.1);
+            let connected = self.lock().get(&key).is_some_and(owned::Owned::connected);
             let keep = match result {
                 Ok(result) => {
                     !finished(&result) || (owned::pending_projection(&result) && connected)
@@ -167,7 +174,7 @@ impl Owners {
                 Err(_) => connected,
             };
             if !keep {
-                self.release(&execution);
+                self.lock().remove(&key);
             }
         }
     }
@@ -252,7 +259,7 @@ pub(super) fn run(
     match waited {
         Ok(()) => {
             if !finished(&result) {
-                owners.hold(owner);
+                owners.hold(root, owner);
             }
             owned::add_run_output(root, &workspace, &mut result, show_private);
             run_view(result, "connection")
@@ -261,7 +268,7 @@ pub(super) fn run(
             if context.check().is_err() {
                 return cancelled();
             }
-            owners.hold(owner);
+            owners.hold(root, owner);
             envelope
         }
     }
@@ -686,7 +693,7 @@ pub(super) fn stop(owners: &Owners, root: &Path, cli: &Cli, arguments: &Value) -
         return envelope;
     }
     match Arguments(arguments).text("execution") {
-        Some(execution) => owners.release(&execution),
+        Some(execution) => owners.release(root, execution),
         None => owners.prune(root),
     }
     envelope
