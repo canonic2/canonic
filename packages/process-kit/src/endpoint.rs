@@ -500,6 +500,34 @@ pub fn check_private_child_file(file: &File) -> Result<()> {
     }
 }
 
+/// Check a user-owned local installation entry. Its inherited access rules
+/// may grant access to the user, SYSTEM and Administrators.
+///
+/// This does not create files or establish a private IPC root. Validate each
+/// relevant directory and file in the selected installation path.
+///
+/// # Errors
+/// Refuses redirected, foreign-owned, nonlocal and other-user-accessible paths.
+#[cfg(windows)]
+pub fn check_user_installation(path: &Path) -> Result<()> {
+    if crate::windows::user_installation(path)? {
+        Ok(())
+    } else {
+        Err(Error::PrivatePath)
+    }
+}
+
+/// Open a user-owned installation file and validate the same handle that
+/// supplies its bytes.
+///
+/// # Errors
+/// Refuses redirected, nonregular, foreign-owned, nonlocal and
+/// other-user-accessible files. SYSTEM and Administrators may have access.
+#[cfg(windows)]
+pub fn open_user_installation_file(path: &Path) -> Result<File> {
+    crate::windows::open_user_installation_file(path)
+}
+
 /// Exclusively lock a user-private Windows file without a socket-path limit.
 /// The caller holds the returned handle for the lifetime of the lock.
 /// # Errors

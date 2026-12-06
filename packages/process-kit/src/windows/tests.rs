@@ -107,6 +107,59 @@ fn user_sid() -> String {
 }
 
 #[test]
+fn installation_open_validates_the_read_handle() {
+    use std::io::Read as _;
+    use windows_sys::Win32::Storage::FileSystem::CREATE_NEW;
+
+    fn create(path: &Path, trustees: &str) -> File {
+        let user = user_sid();
+        let descriptor = Descriptor::from_sddl(&format!(
+            "O:{user}D:P(A;;FA;;;{user}){trustees}S:(ML;;NW;;;ME)"
+        ))
+        .unwrap();
+        let attributes = descriptor.attributes();
+        let path = wide(path);
+        // SAFETY: the terminated pathname and descriptor remain live, and
+        // CREATE_NEW returns a new uniquely owned handle on success.
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ,
+                &raw const attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(handle, INVALID_HANDLE_VALUE);
+        // SAFETY: the check above established a valid owned file handle.
+        File::from(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("acme");
+    create_private_directory(&directory).unwrap();
+    let path = directory.join("command");
+    let mut created = create(&path, "(A;;FA;;;SY)(A;;FA;;;BA)");
+    created.write_all(b"installed command").unwrap();
+    drop(created);
+
+    let mut opened = open_user_installation_file(&path).unwrap();
+    let mut contents = String::new();
+    opened.read_to_string(&mut contents).unwrap();
+    assert_eq!(contents, "installed command");
+    drop(opened);
+    assert!(open_user_installation_file(&directory).is_err());
+    let alias = directory.join("alias");
+    std::fs::hard_link(&path, alias).unwrap();
+    assert!(open_user_installation_file(&path).is_err());
+    let foreign = directory.join("foreign");
+    drop(create(&foreign, "(A;;FR;;;WD)"));
+    assert!(open_user_installation_file(&foreign).is_err());
+}
+
+#[test]
 fn created_directories_and_anchors_have_one_protected_user_entry_and_the_user_owner() {
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path().join("acme");

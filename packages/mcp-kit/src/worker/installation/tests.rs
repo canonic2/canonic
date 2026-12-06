@@ -48,6 +48,71 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn selection_reuses_the_cached_image_and_preserves_an_executing_lease() {
+    let fixture = Fixture::new();
+    let store = fixture.0.join(STORE);
+    let source = fixture.0.join("selected");
+    let pin = || {
+        cache_selected(
+            &store,
+            File::open(&source).unwrap(),
+            EXECUTABLE,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap()
+    };
+    fs::write(&source, "original").unwrap();
+    let first = pin();
+    let reused = pin();
+    let worker = hold_image_at(&reused.path).unwrap();
+    assert_eq!(first.path, reused.path);
+    fs::write(&source, "new release").unwrap();
+    let replacement = pin();
+    assert_ne!(first.digest, replacement.digest);
+    assert_eq!(fs::read_to_string(&first.path).unwrap(), "original");
+    drop(first.lease);
+    drop(reused.lease);
+    let _ = pin();
+    assert!(first.path.is_file());
+    drop(worker);
+    let _ = pin();
+    assert!(!first.path.exists());
+}
+
+#[test]
+fn selecting_an_executable_waits_for_another_cache_publisher() {
+    let fixture = Fixture::new();
+    let store = canonic_process_kit::endpoint::prepare_directory(fixture.0.join(STORE)).unwrap();
+    let source = fixture.0.join("selected");
+    fs::write(&source, "release").unwrap();
+    let publisher = private_options()
+        .create(true)
+        .open(store.join("publication.lock"))
+        .unwrap();
+    publisher.try_lock().unwrap();
+    let pin = |duration| {
+        cache_selected(
+            &store,
+            File::open(&source).unwrap(),
+            EXECUTABLE,
+            Instant::now() + duration,
+        )
+    };
+    assert_eq!(
+        pin(Duration::from_millis(30)).err().unwrap().kind(),
+        io::ErrorKind::TimedOut,
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(publisher);
+        });
+        let cached = pin(Duration::from_secs(5)).unwrap();
+        assert_eq!(fs::read_to_string(cached.path).unwrap(), "release");
+    });
+}
+
+#[test]
 fn publishing_requires_the_running_executable_and_writes_a_verified_receipt() {
     let fixture = Fixture::new();
     let anchor = fixture.0.join(EXECUTABLE);

@@ -78,6 +78,12 @@ The `workbench` command must be on `PATH`. Page rendering requires the
 Workbench browser runtime on the host; `capture_unavailable` explains a
 missing runtime or unsupported host.
 
+After VS Code activates a compatible Workbench update, an active MCP session
+uses the new tool implementations once its current calls finish. Open page
+handles and captures stay with the same connection. If the MCP server log
+reports a contract change, reconnect the Workbench server in your agent to
+load the update.
+
 Run `workbench mcp serve --check` to validate and print the installed tool
 catalog as JSON without opening the MCP transport or starting a project manager.
 
