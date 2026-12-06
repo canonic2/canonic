@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.78.1
+
+- Gate checkout timeout errors now identify the operation, elapsed time, and deadline. Workspace removal errors distinguish preview from confirmation and include recovery guidance.
+- The installation guide now includes one-line commands for installing and updating Hub on macOS, Linux, and Windows.
+
 ## 0.78.0
 
 - Download Hub for macOS, Windows, and Linux on x64 and ARM64. Linux downloads include Cosign signature bundles.
