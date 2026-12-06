@@ -113,6 +113,13 @@ pub struct Channel {
     receive_limit: usize,
 }
 
+/// A failed frame write and whether any of that frame reached the stream.
+#[cfg(any(unix, windows))]
+pub struct SendFailure {
+    pub error: Error,
+    pub started: bool,
+}
+
 #[cfg(any(unix, windows))]
 impl Channel {
     /// Take exclusive I/O ownership of a connected stream.
@@ -187,6 +194,31 @@ impl Channel {
     /// # Errors
     /// Returns an oversized frame, expired deadline or native write failure.
     pub fn send(&mut self, bytes: &[u8], until: std::time::Instant) -> Result<()> {
+        self.send_observed(bytes, until)
+            .map_err(|failure| failure.error)
+    }
+
+    /// Send a frame and distinguish a refusal before writing from a partial
+    /// write. After a partial write the channel must be reconciled.
+    ///
+    /// # Errors
+    /// Returns an oversized frame, expired deadline or native write failure.
+    pub fn send_observed(
+        &mut self,
+        bytes: &[u8],
+        until: std::time::Instant,
+    ) -> std::result::Result<(), SendFailure> {
+        let mut started = false;
+        let result = self.write_frame(bytes, until, &mut started);
+        result.map_err(|error| SendFailure { error, started })
+    }
+
+    fn write_frame(
+        &mut self,
+        bytes: &[u8],
+        until: std::time::Instant,
+        started: &mut bool,
+    ) -> Result<()> {
         if bytes.len() > self.limit {
             return Err(Error::FrameTooLarge);
         }
@@ -200,7 +232,10 @@ impl Channel {
                 }
                 match self.stream.write(pending) {
                     Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
-                    Ok(count) => pending = &pending[count..],
+                    Ok(count) => {
+                        *started = true;
+                        pending = &pending[count..];
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
@@ -361,7 +396,8 @@ mod deadline_tests {
         assert!(channel.receive().unwrap().is_none());
         peer.write_all(&0_u32.to_be_bytes()).unwrap();
         assert_eq!(channel.receive().unwrap(), Some(vec![]));
-        assert!(channel.send(b"x", Instant::now()).is_err());
+        let failure = channel.send_observed(b"x", Instant::now()).unwrap_err();
+        assert!(!failure.started);
         peer.set_nonblocking(true).unwrap();
         assert_eq!(
             peer.read(&mut [0]).unwrap_err().kind(),

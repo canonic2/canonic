@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
@@ -128,7 +128,10 @@ pub fn digest(path: &Path, until: Instant) -> io::Result<String> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(io::Error::other("executable must be a regular file"));
     }
-    let file = open_regular(path)?;
+    digest_file(&open_regular(path)?, until)
+}
+
+fn digest_file(file: &File, until: Instant) -> io::Result<String> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > IMAGE_BYTES {
         return Err(io::Error::other(
@@ -190,9 +193,112 @@ pub fn verify(image: &Image, until: Instant) -> io::Result<()> {
 /// # Errors
 /// Refuses missing leases or an image being retired.
 pub fn hold_image(image: &Image) -> io::Result<File> {
-    let lease = private_options().open(parent(&image.image)?.join("use.lock"))?;
+    hold_image_at(&image.image)
+}
+
+/// Hold an already validated cached executable while running from it.
+///
+/// # Errors
+/// Refuses missing leases or an image being retired.
+pub fn hold_image_at(path: &Path) -> io::Result<File> {
+    let lease = private_options().open(parent(path)?.join("use.lock"))?;
     lease.try_lock_shared().map_err(io::Error::other)?;
     Ok(lease)
+}
+
+/// A content-addressed executable and its shared deletion lease.
+pub struct CachedExecutable {
+    pub path: PathBuf,
+    pub digest: String,
+    pub lease: File,
+}
+
+/// Pin an executable selected by a product's authenticated installation
+/// mechanism. The open file must be the exact authorized source. The store
+/// is private to the account and dedicated to this executable name.
+///
+/// # Errors
+/// Refuses unsafe names, conflicting publication, or a changed or invalid
+/// source. Validation and copying honor the supplied absolute deadline.
+pub fn cache_selected(
+    store: &Path,
+    mut source: File,
+    executable: &str,
+    until: Instant,
+) -> io::Result<CachedExecutable> {
+    use canonic_process_kit::endpoint::prepare_directory;
+
+    if !matches!(Path::new(executable).components().next(), Some(std::path::Component::Normal(name)) if name == executable)
+    {
+        return Err(io::Error::other("invalid executable basename"));
+    }
+    source.rewind()?;
+    let digest = digest_file(&source, until)?;
+    source.rewind()?;
+    let store = prepare_directory(store).map_err(io::Error::other)?;
+    let publisher = private_options()
+        .create(true)
+        .open(store.join("publication.lock"))?;
+    loop {
+        match publisher.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "executable cache publication deadline",
+                    ));
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    let root = prepare_directory(store.join(&digest)).map_err(io::Error::other)?;
+    private_options().create(true).open(root.join("use.lock"))?;
+    let path = root.join(executable);
+    if !path.exists() {
+        let pending = StagedFile::write(&path, |file| {
+            let mut source = source.take(IMAGE_BYTES + 1);
+            let mut buffer = vec![0; 65536];
+            loop {
+                if Instant::now() >= until {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "executable copy deadline",
+                    ));
+                }
+                let count = source.read(&mut buffer)?;
+                if source.limit() == 0 {
+                    return Err(io::Error::other("executable exceeds validation budget"));
+                }
+                if count == 0 {
+                    break;
+                }
+                file.write_all(&buffer[..count])?;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(fs::Permissions::from_mode(0o500))?;
+            }
+            Ok(())
+        })?;
+        if self::digest(&pending.0, until)? != digest {
+            return Err(io::Error::other(
+                "selected executable changed during staging",
+            ));
+        }
+        pending.commit(&path)?;
+    }
+    let lease = hold_image_at(&path)?;
+    retire_unused(&store, &root, executable)?;
+    Ok(CachedExecutable {
+        path,
+        digest,
+        lease,
+    })
 }
 
 /// Publish an immutable image and replace the installation receipt atomically.

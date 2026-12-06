@@ -124,10 +124,10 @@ use windows_sys::Win32::{
         DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetLengthSid,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
         GetSecurityDescriptorSacl, GetSidSubAuthority, GetSidSubAuthorityCount,
-        GetTokenInformation, INHERITED_ACE, IsValidSid, LABEL_SECURITY_INFORMATION,
+        GetTokenInformation, INHERITED_ACE, IsValidSid, IsWellKnownSid, LABEL_SECURITY_INFORMATION,
         OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
+        TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
     },
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
@@ -365,22 +365,26 @@ fn private_descriptor(directory: bool) -> io::Result<Descriptor> {
     let sid = sid_string(user()?)?;
     let inherit = if directory { "OICI" } else { "" };
     let sddl = format!("O:{sid}D:P(A;{inherit};FA;;;{sid})S:(ML;{inherit};NW;;;ME)");
-    let text: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
-    let mut descriptor = ptr::null_mut();
-    // SAFETY: `text` is NUL-terminated; on success `descriptor` receives a
-    // LocalAlloc'd self-relative descriptor that the guard owns.
-    check(unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            text.as_ptr(),
-            SDDL_REVISION_1,
-            &raw mut descriptor,
-            ptr::null_mut(),
-        )
-    })?;
-    Ok(Descriptor(Local(descriptor)))
+    Descriptor::from_sddl(&sddl)
 }
 
 impl Descriptor {
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let text: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: `text` is NUL-terminated; on success `descriptor` receives a
+        // LocalAlloc'd self-relative descriptor that the guard owns.
+        check(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text.as_ptr(),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                ptr::null_mut(),
+            )
+        })?;
+        Ok(Self(Local(descriptor)))
+    }
+
     fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
@@ -597,7 +601,7 @@ unsafe fn aces(
 
 /// Owner, user-only DACL and no label above medium. Endpoint objects also
 /// require a protected DACL. Child files can inherit from a protected root.
-fn is_private_descriptor(file: &File, protected: bool) -> io::Result<bool> {
+fn is_private_descriptor(file: &File, protected: bool, installation: bool) -> io::Result<bool> {
     let user = user()?;
     let mut owner = ptr::null_mut();
     let mut dacl = ptr::null_mut();
@@ -649,7 +653,13 @@ fn is_private_descriptor(file: &File, protected: bool) -> io::Result<bool> {
             }
             match u32::from(header.AceType) {
                 ACCESS_DENIED_ACE_TYPE => true,
-                ACCESS_ALLOWED_ACE_TYPE => copy_sid(ace_sid(ace)).as_ref() == Some(user),
+                ACCESS_ALLOWED_ACE_TYPE => {
+                    let sid = ace_sid(ace);
+                    copy_sid(sid).as_ref() == Some(user)
+                        || installation
+                            && (IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                                || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0)
+                }
                 _ => false,
             }
         })
@@ -695,7 +705,10 @@ pub(crate) fn private_until(
         Kind::Directory => info.directory && info.tag.is_none(),
         Kind::Socket => info.tag == Some(IO_REPARSE_TAG_AF_UNIX),
     };
-    Ok((shape && is_local(&file)? && is_private_descriptor(&file, true)?).then_some(info.identity))
+    Ok(
+        (shape && is_local(&file)? && is_private_descriptor(&file, true, false)?)
+            .then_some(info.identity),
+    )
 }
 
 /// Validate an ordinary single-link private file on the open handle.
@@ -705,7 +718,37 @@ pub(crate) fn private_file(file: &File, protected: bool) -> io::Result<bool> {
         && info.tag.is_none()
         && info.links == 1
         && is_local(file)?
-        && is_private_descriptor(file, protected)?)
+        && is_private_descriptor(file, protected, false)?)
+}
+
+pub(crate) fn user_installation(path: &Path) -> io::Result<bool> {
+    let file = open(path, false)?;
+    installation_entry(&file, true)
+}
+
+pub(crate) fn open_user_installation_file(path: &Path) -> crate::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if installation_entry(&file, false)? {
+        Ok(file)
+    } else {
+        Err(crate::Error::PrivatePath)
+    }
+}
+
+fn installation_entry(file: &File, allow_directory: bool) -> io::Result<bool> {
+    let info = info(file)?;
+    let allowed_type = if info.directory {
+        allow_directory
+    } else {
+        info.links == 1
+    };
+    Ok(info.tag.is_none()
+        && allowed_type
+        && is_local(file)?
+        && is_private_descriptor(file, false, true)?)
 }
 
 /// Identity of an open file.
