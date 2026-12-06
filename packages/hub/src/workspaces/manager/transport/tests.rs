@@ -1281,6 +1281,38 @@ fn an_unsupported_state_format_refuses_before_a_manager_starts() {
 }
 
 #[test]
+fn an_unsent_permission_denial_reports_the_os_cause() {
+    for errno in [nix::errno::Errno::EPERM, nix::errno::Errno::EACCES] {
+        let cause = std::io::Error::from_raw_os_error(errno as i32);
+        let os_message = cause.to_string();
+        for (failure, code, message) in [
+            (
+                RuntimeError::Unix(errno),
+                "manager_protocol",
+                format!("manager system call: {errno}"),
+            ),
+            (RuntimeError::Io(cause), "io_error", os_message),
+        ] {
+            let error = exchange_error(&failure);
+            assert_eq!(error.code, code);
+            assert_eq!(error.context["request_sent"], false);
+            assert_eq!(
+                error.message,
+                format!(
+                    "OS denied access to the Hub manager before sending the request: {message}"
+                )
+            );
+            assert!(error.manager_access_denied);
+        }
+    }
+
+    let cause = std::io::Error::other("unrelated I/O failure");
+    let error = exchange_error(&RuntimeError::Io(cause));
+    assert_eq!(error.message, "unrelated I/O failure");
+    assert!(!error.manager_access_denied);
+}
+
+#[test]
 fn a_malformed_reply_may_follow_admission() {
     let error = exchange_error(&RuntimeError::Envelope);
     assert_eq!(error.code, "manager_protocol");

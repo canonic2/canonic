@@ -228,6 +228,117 @@ fn workspace_agent_tool_parity() {
 }
 
 #[test]
+fn a_codex_checkout_publishes_hub_workspace_task_access() {
+    let project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
+    // Exercise the built-in publication used by projects without a Hub override.
+    fs::remove_file(project.manager.project.join(".hub/mcp/hub.yml")).unwrap();
+    project.initialize();
+    project.setup();
+    let checkout = project.create("task-access", "configured");
+    let codex = fs::read_to_string(checkout.join(".codex/config.toml"))
+        .unwrap()
+        .parse::<DocumentMut>()
+        .unwrap();
+    let hub = &codex["mcp_servers"]["hub"];
+    assert_eq!(hub["command"].as_str(), Some("hub"));
+    assert_eq!(
+        hub["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["mcp", "serve"]
+    );
+
+    let mut client = project.mcp(&checkout);
+    let task = client.call("task_show", json!({"section":"summary"}));
+    assert_eq!(task["ok"], true, "{task}");
+    let note = client.call(
+        "task_note_add",
+        json!({"if_revision":task["data"]["revision"], "text":"Workspace task access verified"}),
+    );
+    assert_eq!(note["ok"], true, "{note}");
+    let task = client.call("task_show", json!({"section":"summary"}));
+    assert_eq!(task["data"]["notes"][0]["id"], note["data"]["id"]);
+    assert_eq!(
+        task["data"]["notes"][0]["text"],
+        "Workspace task access verified"
+    );
+    assert!(client.close().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cli_and_mcp_render_a_macos_manager_connection_denial() {
+    let project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
+    project.initialize();
+    project.setup();
+    let checkout = project.create("task-denial", "configured");
+    let args = ["--json", "task", "show"];
+    let normal = project
+        .command(env!("CARGO_BIN_EXE_hub"))
+        .current_dir(&checkout)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(normal.status.success(), "{normal:?}");
+    let task: Value = serde_json::from_slice(&normal.stdout).unwrap();
+    let revision = &task["data"]["revision"];
+
+    let denied_hub = || {
+        let mut command = project.command("/usr/bin/sandbox-exec");
+        command
+            .current_dir(&checkout)
+            .args(["-p", "(version 1) (allow default) (deny network-outbound)"])
+            .arg(env!("CARGO_BIN_EXE_hub"));
+        command
+    };
+    let denied = denied_hub().args(args).output().unwrap();
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let reply: Value = serde_json::from_slice(&denied.stdout).unwrap();
+    assert_eq!(reply["error"]["code"], "io_error", "{reply}");
+    let context = &reply["error"]["context"];
+    assert_eq!(context["request_sent"], false, "{reply}");
+    let cause = std::io::Error::from_raw_os_error(nix::errno::Errno::EPERM as i32);
+    let neutral =
+        format!("OS denied access to the Hub manager before sending the request: {cause}");
+    let guidance = context["message"].as_str().unwrap();
+    assert!(guidance.starts_with(&neutral), "{reply}");
+    assert!(guidance.contains("task_show and task_note_add"), "{reply}");
+    assert!(guidance.contains("retry from the same checkout"), "{reply}");
+
+    let denied = denied_hub().args(["task", "show"]).output().unwrap();
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains(guidance),
+        "{denied:?}"
+    );
+
+    let mut client = Client::start_command(&project.manager.root, &checkout, denied_hub());
+    let read = client.call("task_show", json!({"section":"summary"}));
+    let write = client.call(
+        "task_note_add",
+        json!({"if_revision":revision,"text":"This note must not be sent"}),
+    );
+    for reply in [read, write] {
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["error"]["code"], "io_error", "{reply}");
+        assert_eq!(
+            reply["error"]["context"],
+            json!({"code":"io_error","message":neutral,"request_sent":false}),
+            "{reply}"
+        );
+    }
+    assert!(client.close().success());
+
+    let mut client = project.mcp(&checkout);
+    let task = client.call("task_show", json!({"section":"summary"}));
+    assert_eq!(&task["data"]["revision"], revision, "{task}");
+    assert!(client.close().success());
+}
+
+#[test]
 fn workspace_agent_tool_parity_ignores_foreign_git_selectors() {
     let foreign = TempDir::new_in(short_parent()).unwrap();
     let git_dir = foreign.path().join("foreign.git");
