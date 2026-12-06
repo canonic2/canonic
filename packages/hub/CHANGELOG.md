@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.79.0
+
+- Start prompted Claude Code agents in interactive terminals that load the workspace's project instructions, skills, hooks, and approved MCP servers.
+- Use `agent_run_relay` on macOS to answer supported prompts and approvals from a Claude Code or Codex workspace agent in the MCP client that started it. Resume a Codex conversation with the returned token.
+- Find live Claude Code and Codex terminals with `hub agent list`, inspect them by execution ID, and use the returned commands to attach or stop them.
+- When Shield enforcement is enabled, supported agent launches default to `deny-asks` so unattended work can continue when Shield would otherwise ask for approval.
+- Apply Hub's commit and pull request attribution settings to Claude Code during setup, including in new managed workspaces.
+- See which native settings `hub setup` will configure, including previews that contain several kinds of changes.
+- Get the operating system error and recovery guidance when a Hub CLI request cannot reach the project manager.
+- Reconnect existing Hub MCP sessions after upgrading. If a running credential manager defers its handover, drain it with `hub mcp auth manager drain` so the new version can take over.
+
 ## 0.78.1
 
 - Gate checkout timeout errors now identify the operation, elapsed time, and deadline. Workspace removal errors distinguish preview from confirmation and include recovery guidance.
