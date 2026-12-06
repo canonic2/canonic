@@ -222,6 +222,9 @@ impl Evaluator {
         input.validate(context, &request.project)?;
         let now = crate::evidence::policy_now();
         let observer = crate::location::Observer::new(input, &request.project, &context.cwd, None)
+            .with_gate_mcp(
+                resolved.is_some_and(policy::resolution::compiled::ResolvedMcp::matches_gate),
+            )
             .with_access_paths(self.effective.access_paths())
             .with_working_files(context.working_files.as_ref());
         let facts = policy::rules::Facts {
@@ -481,6 +484,9 @@ impl Evaluator {
             &request.project,
             &facts.context.cwd,
             facts.executable,
+        )
+        .with_gate_mcp(
+            resolved.is_some_and(policy::resolution::compiled::ResolvedMcp::matches_gate),
         )
         .with_access_paths(self.effective.access_paths())
         .with_working_files(facts.context.working_files.as_ref());

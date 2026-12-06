@@ -347,31 +347,35 @@ fn field_paths(
         return Ok(vec!["evidence_unavailable"]);
     };
     let locations = facts.locations.filter(|_| facts.known_cwd);
-    let check =
-        |value: &Value, selection: &Value, codes: &mut Vec<&'static str>| -> Result<(), Error> {
-            let Some(locations) = locations else {
-                codes.push("evidence_unavailable");
-                return Ok(());
-            };
-            let Some(path) = value.as_str() else {
-                codes.push("predicate_mismatch");
-                return Ok(());
-            };
-            if !std::path::Path::new(path).is_absolute()
-                && (selection["absolute"] == true || selection.get("relative_to").is_none())
-            {
-                codes.push("predicate_mismatch");
-                return Ok(());
-            }
-            codes.extend(locations.field_path(
-                path,
-                &selection["path"],
-                selection["recursive"] == true,
-                selection["relative_to"].as_str().unwrap_or("cwd"),
-                patterns,
-            )?);
-            Ok(())
+    let check = |pointer,
+                 value: &Value,
+                 selection: &Value,
+                 codes: &mut Vec<&'static str>|
+     -> Result<(), Error> {
+        let Some(locations) = locations else {
+            codes.push("evidence_unavailable");
+            return Ok(());
         };
+        let Some(path) = value.as_str() else {
+            codes.push("predicate_mismatch");
+            return Ok(());
+        };
+        if !std::path::Path::new(path).is_absolute()
+            && (selection["absolute"] == true || selection.get("relative_to").is_none())
+        {
+            codes.push("predicate_mismatch");
+            return Ok(());
+        }
+        codes.extend(locations.field_path(
+            pointer,
+            path,
+            &selection["path"],
+            selection["recursive"] == true,
+            selection["relative_to"].as_str().unwrap_or("cwd"),
+            patterns,
+        )?);
+        Ok(())
+    };
     let mut remaining = 128usize;
     for (pointer, selection) in predicate.as_object().ok_or(Error::Syntax)? {
         let Some(value) = arguments.pointer(pointer) else {
@@ -389,11 +393,11 @@ fn field_paths(
             for item in items {
                 patterns.checkpoint()?;
                 if let Some(path) = item.pointer(each) {
-                    check(path, selection, &mut codes)?;
+                    check(None, path, selection, &mut codes)?;
                 }
             }
         } else {
-            check(value, selection, &mut codes)?;
+            check(Some(pointer.as_str()), value, selection, &mut codes)?;
         }
     }
     Ok(codes)

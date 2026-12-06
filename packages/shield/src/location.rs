@@ -402,6 +402,8 @@ pub(crate) struct Observer {
     working_files: Option<WorkingFiles>,
     command_root: OnceCell<Option<PathBuf>>,
     managed_roots: OnceCell<crate::agents::hub_workspace::ManagedRoots>,
+    gate_mcp: bool,
+    verified_gate_main: OnceCell<bool>,
     cache: RefCell<BTreeMap<(PathBuf, bool), Option<PathBuf>>>,
     directories: RefCell<BTreeMap<PathBuf, Option<bool>>>,
     #[cfg(any(unix, windows))]
@@ -456,6 +458,8 @@ impl Observer {
             working_files: None,
             command_root: OnceCell::new(),
             managed_roots: OnceCell::new(),
+            gate_mcp: false,
+            verified_gate_main: OnceCell::new(),
             cache: RefCell::new(BTreeMap::new()),
             directories: RefCell::new(BTreeMap::new()),
             #[cfg(any(unix, windows))]
@@ -474,6 +478,11 @@ impl Observer {
 
     pub(crate) fn with_working_files(mut self, scope: Option<&WorkingFiles>) -> Self {
         self.working_files = scope.cloned();
+        self
+    }
+
+    pub(crate) fn with_gate_mcp(mut self, matched: bool) -> Self {
+        self.gate_mcp = matched;
         self
     }
 
@@ -824,7 +833,17 @@ impl Observer {
         ) else {
             return Ok(Some(Unavailable("roots_unverified")));
         };
-        let inside = roots.iter().any(|root| root.relative(&path).is_some());
+        let inside = roots.iter().any(|root| root.relative(&path).is_some())
+            || (target.role == "gate-mcp-project"
+                && matches!(kind, "within" | "outside")
+                && reference["root"] == "read"
+                && reference["path"].as_str().unwrap_or(".") == "."
+                && *self.verified_gate_main.get_or_init(|| {
+                    crate::agents::hub_workspace::ManagedRoots::verifies_gate_main(
+                        &self.project,
+                        &path,
+                    )
+                }));
         let matched = match kind {
             "exact" => roots.iter().any(|root| root.path == path),
             "within" => inside,
@@ -1090,13 +1109,38 @@ impl Observer {
 impl crate::policy::rules::resources::Resources for Observer {
     fn field_path(
         &self,
+        pointer: Option<&str>,
         path: &str,
         predicate: &Value,
         recursive: bool,
         relative_to: &str,
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
-        if relative_to == "project" && !Path::new(path).is_absolute() {
+        let explicit = Path::new(path);
+        if self.gate_mcp
+            && pointer == Some("/project")
+            && !recursive
+            && explicit.is_absolute()
+            && matches!(&self.input, Input::Mcp { tool, arguments, .. }
+                if tool == "rebase" || tool == "merge" && arguments["ff_only"] == true)
+            && self.observed(explicit, true).as_deref() == Some(explicit)
+        {
+            // The reverse relationship applies only to this explicit directory
+            // field. Keep the ordinary scope predicate and its exclusions.
+            return self.path(
+                predicate,
+                &Target {
+                    action: "read",
+                    role: "gate-mcp-project",
+                    path: explicit.to_owned(),
+                    recursive: false,
+                    descendants: Descendants::All,
+                    follow: true,
+                },
+                patterns,
+            );
+        }
+        if relative_to == "project" && !explicit.is_absolute() {
             if path.is_empty() || path == "-" || path.contains('\0') {
                 return Ok(Some("evidence_unavailable"));
             }

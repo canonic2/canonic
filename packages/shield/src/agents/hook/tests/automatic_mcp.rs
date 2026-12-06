@@ -145,6 +145,7 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
     reason = "each request observes the same checkout before and after its binding changes"
 )]
 fn managed_workspace_locations_fixture() {
+    use crate::agents::hub_workspace::ManagedRoots;
     use crate::agents::hub_workspace::tests::{register, write_private};
     use std::os::unix::fs::MetadataExt;
 
@@ -201,6 +202,7 @@ fn managed_workspace_locations_fixture() {
     let link = json!({"version":1,"project":"../acme","project_id":"r","workspace_id":"w"});
     write_private(&checkout.join(".hub/local/workspace.json"), &link);
     write_private(&other.join(".hub/local/workspace.json"), &link);
+    assert!(!ManagedRoots::verifies_gate_main(&checkout, &project));
     let file = checkout.join("note.txt");
     assert_eq!(denial_decision(&write(&file)), "deny");
     let registry = register(&home, &project, &[&checkout]);
@@ -225,6 +227,7 @@ fn managed_workspace_locations_fixture() {
     )
     .unwrap();
     fs::write(registration.join("commondir"), "../..\n").unwrap();
+    assert!(!ManagedRoots::verifies_gate_main(&checkout, &project));
     let metadata = fs::metadata(&checkout).unwrap();
     let birth = metadata
         .created()
@@ -238,16 +241,7 @@ fn managed_workspace_locations_fixture() {
     write_private(&registry, &record);
 
     assert_permitted(&write(&file), "claude");
-    let checkout_rules = crate::policy::rules::document(&[
-        json!({"id":"checkout-deny","decision":"deny","conditions":{"domain":"file","action":"write"}}),
-    ]).unwrap();
-    let checkout_policy = Bundle::capture(
-        "schema_version: 1\npacks: []\nrules: rules.yml\n",
-        &[],
-        Some(&checkout_rules.to_string()),
-    )
-    .unwrap();
-    review::mcp::initialize_fixture(&checkout, &checkout_policy);
+    let integrate = gate_main_checkout_hook(&checkout);
     assert_eq!(
         denial_decision(&tool(
             &checkout,
@@ -257,6 +251,65 @@ fn managed_workspace_locations_fixture() {
         )),
         "deny"
     );
+    assert!(ManagedRoots::verifies_gate_main(&checkout, &project));
+    assert!(!ManagedRoots::verifies_gate_main(&other, &project));
+    assert!(!ManagedRoots::verifies_gate_main(&checkout, &other));
+    for (tool, options) in [
+        ("rebase", json!({"upstream":"origin/main"})),
+        ("merge", json!({"revision":"feature","ff_only":true})),
+    ] {
+        assert_decision(&integrate(tool, &project, &options), "claude", "allow");
+        assert_decision(&integrate(tool, &other, &options), "claude", "ask");
+        assert_decision(
+            &integrate(tool, Path::new("../acme"), &options),
+            "claude",
+            "ask",
+        );
+        assert_decision(
+            &integrate(tool, &project.join(".gate"), &options),
+            "claude",
+            "ask",
+        );
+        assert_decision(
+            &integrate(tool, &checkout.join(".shield"), &options),
+            "claude",
+            "ask",
+        );
+    }
+    for (tool, options, current) in [
+        ("merge", json!({"revision":"feature"}), "allow"),
+        (
+            "merge",
+            json!({"revision":"feature","ff_only":false}),
+            "allow",
+        ),
+        (
+            "merge",
+            json!({"revision":"feature","ff_only":"true"}),
+            "allow",
+        ),
+        ("push", json!({"branch":"feature"}), "allow"),
+        (
+            "push",
+            json!({"branch":"main","force_with_lease":"old"}),
+            "ask",
+        ),
+        (
+            "remote_set_url",
+            json!({"remote":"origin","url":"https://example.com/new"}),
+            "ask",
+        ),
+    ] {
+        assert_decision(&integrate(tool, &project, &options), "claude", "ask");
+        assert_decision(&integrate(tool, &checkout, &options), "claude", current);
+    }
+    fs::set_permissions(
+        &registry,
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .unwrap();
+    assert_decision(&integrate("rebase", &project, &json!({})), "claude", "ask");
+    write_private(&registry, &record);
     assert_eq!(
         denial_decision(&shell_tool(
             &project,
@@ -290,6 +343,8 @@ fn managed_workspace_locations_fixture() {
     assert_eq!(denial_decision(&write(&file)), "deny");
     write_private(&checkout.join(".hub/local/workspace.json"), &link);
     fs::remove_file(registration.join("gitdir")).unwrap();
+    assert!(!ManagedRoots::verifies_gate_main(&checkout, &project));
+    assert_decision(&integrate("rebase", &project, &json!({})), "claude", "ask");
     assert_eq!(denial_decision(&write(&file)), "deny");
     assert_decision(&gate("add", &checkout), "claude", "ask");
 
@@ -306,6 +361,69 @@ fn managed_workspace_locations_fixture() {
     )
     .unwrap();
     assert_eq!(denial_decision(&write(&file)), "deny");
+    assert!(!ManagedRoots::verifies_gate_main(&checkout, &project));
+}
+
+#[cfg(unix)]
+fn gate_main_checkout_hook(checkout: &Path) -> impl Fn(&str, &Path, &Value) -> Value + '_ {
+    let condition = json!({"domain":"mcp","server":"gate",
+        "tool":{"one_of":["rebase","merge","push","remote_set_url"]}});
+    let inside = json!({"within":{"root":"read"}});
+    let mut protected = inside.clone();
+    protected["exclude"] = json!([{"root":"project","path":".shield"}]);
+    let field = |path| json!({"field_paths":{"/project":{"absolute":true,"path":path}}});
+    let pack = json!({
+        "schema_version":1,"kind":"pack","id":"canonic/gate","version":"1.0.0",
+        "description":"Gate scope fixture","license":"MIT","maintainers":["Acme"],
+        "engines":{"shield":"*"},
+        "capabilities":["structured-rules-v1","mcp-integrations-v1","requirements-v1",
+            "location-v1","access-paths-v1","field-paths-v1","preconditions-v1"],
+        "mcp_integrations":{"gate":{"transport":"stdio","fields":{
+            "/command":{"text":"gate"},"/args":{"exact":["mcp","serve"]}}}},
+        "preconditions":[
+            {"id":"mcp-project","conditions":condition,"requires_any":[field(inside)],"on_unmet":{"decision":"ask"}},
+            {"id":"mcp-project-protected","conditions":condition,"requires_any":[field(protected),
+                field(json!({"outside":{"root":"read"}}))],"on_unmet":{"decision":"ask"}}
+        ],
+        "rules":[
+            {"id":"mcp-rebase","decision":"allow","conditions":{"domain":"mcp","server":"gate","tool":"rebase"}},
+            {"id":"mcp-merge","decision":"allow","conditions":{"domain":"mcp","server":"gate","tool":"merge"}},
+            {"id":"mcp-push","decision":"allow","conditions":{"domain":"mcp","server":"gate","tool":"push"},
+                "requirements":{"fields":{"/branch":{"text":"feature"}}},"on_unmet":{"decision":"ask"}},
+            {"id":"mcp-remote-set-url","decision":"ask","conditions":{"domain":"mcp","server":"gate","tool":"remote_set_url"}}
+        ]
+    });
+    let checkout_rules = crate::policy::rules::document(&[
+        json!({"id":"checkout-deny","decision":"deny","conditions":{"domain":"file","action":"write"}}),
+    ]).unwrap();
+    let bundle = Bundle::capture(
+        "schema_version: 1\npacks: [{id: canonic/gate, version: 1.0.0, profile: recommended, path: pack.yml}]\nrules: rules.yml\n",
+        &[pack.to_string()],
+        Some(&checkout_rules.to_string()),
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(checkout, &bundle);
+    configure(checkout, "claude", "gate_alias", "gate");
+    fs::write(
+        claude_home().join("settings.json"),
+        json!({"enabledMcpjsonServers":["gate","gate_alias"]}).to_string(),
+    )
+    .unwrap();
+    move |tool, target, options| {
+        let mut arguments = options.clone();
+        arguments["project"] = json!(target);
+        translate_for(
+            checkout,
+            "claude",
+            Event::Before,
+            &serde_json::to_vec(&json!({
+                "hook_event_name":"PreToolUse","cwd":checkout,"session_id":"acme-workspace",
+                "tool_use_id":"acme-gate","tool_name":format!("mcp__gate_alias__{tool}"),
+                "tool_input":arguments
+            }))
+            .unwrap(),
+        )
+    }
 }
 
 #[test]

@@ -10,6 +10,18 @@ pub(crate) struct ManagedRoots {
 }
 
 impl ManagedRoots {
+    pub(crate) fn verifies_gate_main(checkout: &Path, main: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            unix::account_home().is_some_and(|home| unix::verifies_gate_main(&home, checkout, main))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (checkout, main);
+            false
+        }
+    }
+
     pub(crate) fn new(project: &Path) -> Self {
         #[cfg(not(unix))]
         let _ = project;
@@ -124,6 +136,22 @@ mod unix {
                 && !entry.checkout.starts_with(&hub)
         });
         Some(registry)
+    }
+
+    pub(super) fn verifies_gate_main(home: &Path, checkout: &Path, main: &Path) -> bool {
+        registry(home, main).is_some_and(|registry| {
+            registry.project == main
+                && registry.workspaces.iter().any(|entry| {
+                    entry.checkout == checkout
+                        && entry.binding.as_ref().is_some_and(|binding| {
+                            binding
+                                .gitfiles
+                                .iter()
+                                .all(|path| path.starts_with(".gate/repos"))
+                        })
+                        && live(entry, main, &registry.root_id).is_some()
+                })
+        })
     }
 
     impl Registry {
