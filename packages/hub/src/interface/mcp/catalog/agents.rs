@@ -139,7 +139,7 @@ fn schema(tool: &str, field: &str) -> Value {
         ),
         "model" => text("Model for the host to use; the host's default when omitted."),
         "shield_mode" => json!({"enum":crate::features::agents::shield::MODES,
-            "description":"Shield mode for the agent's session; deny-asks refuses its Asks. allow-asks and allow-all start no agent here and return the terminal command for the user's Shield confirmation."}),
+            "description":"Omit to use deny-asks on supported Shield-protected launches. Select default for host behavior. deny-asks refuses policy Asks. With allow-asks or allow-all, run the returned terminal command to confirm in Shield."}),
         "host" => text(
             "Explicit non-secret locator of a running host, such as unix:///path/to/control.sock.",
         ),

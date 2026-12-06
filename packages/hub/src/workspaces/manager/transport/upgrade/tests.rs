@@ -5,6 +5,7 @@ use super::super::{Arc, Mutex, Request, identify, runtime_root};
 use super::*;
 use crate::workspaces::manager::handover::{CandidateStamp, DeferredRetry};
 use canonic_process_kit::{
+    connection::Handoff,
     core::{Admission, ControlRole, Explicit},
     endpoint::Lease,
     protocol::ProductError,
@@ -169,6 +170,15 @@ impl Handler for Coordinator {
             context.stream.shutdown(std::net::Shutdown::Both).unwrap();
         }
         Ok(json!({"received":request.payload}))
+    }
+
+    fn open(
+        &self,
+        request: &Request,
+        context: &Context<'_>,
+    ) -> std::result::Result<Handoff, ProductError> {
+        self.call(request, context)?;
+        Err(ProductError(Value::Null))
     }
 }
 
@@ -811,6 +821,30 @@ fn compatible_manager_serves_command_inputs_without_offering_an_upgrade() {
     assert_eq!(fixture.observations.preparations.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.observations.calls.load(Ordering::SeqCst), 1);
     assert_eq!(identify(&fixture.runtime).unwrap().0.build, "0.0.1");
+}
+
+#[test]
+fn retained_manager_cannot_admit_a_shield_token_without_the_home_check() {
+    let fixture = Fixture::new("0.0.1", env!("CARGO_PKG_VERSION"), false);
+    let input = serde_json::from_value(json!({
+        "workspace": "acme",
+        "request_id": crate::workspaces::model::id().unwrap(),
+        "kind": "shell",
+        "argv": ["claude"],
+        "environment": {"SHIELD_LAUNCH_TOKEN":"fixture-token"},
+        "terminal": {"rows": 24, "cols": 80}
+    }))
+    .unwrap();
+    let result = super::super::begin_execution_cancellable(
+        &fixture.root,
+        Action::AdHoc { input },
+        None,
+        None,
+    );
+    assert_eq!(fixture.observations.calls.load(Ordering::SeqCst), 0);
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "shield_manager_upgrade_required");
+    assert_eq!(error.context["request_sent"], false);
 }
 
 #[test]

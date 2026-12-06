@@ -60,7 +60,7 @@ pub enum Command {
         /// Model for the host to use; the host's default when omitted.
         #[arg(long)]
         model: Option<String>,
-        /// Shield mode for the agent's session: default, deny-asks, allow-asks or allow-all; allow modes need your confirmation in Shield's terminal form.
+        /// Shield mode. Omit for deny-asks on supported Shield-protected launches. Use default for host behavior. Allow modes need Shield's terminal confirmation.
         #[arg(long, value_name = "MODE", value_parser = clap::builder::PossibleValuesParser::new(super::shield::MODES))]
         shield_mode: Option<String>,
         /// Explicit non-secret locator of a running host, such as `unix:///path/to/control.sock`.
@@ -198,7 +198,7 @@ impl Command {
                     host: host.clone(),
                     prompt: prompt(first.prompt.as_ref(), first.prompt_file.as_ref())?,
                     model: model.clone(),
-                    shield_mode: super::shield::preset(shield_mode.as_deref())?,
+                    shield_mode: super::shield::parse_mode(shield_mode.as_deref())?,
                     request_id: request_id.clone(),
                     ..Input::default()
                 },

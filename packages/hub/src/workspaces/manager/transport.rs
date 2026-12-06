@@ -36,6 +36,8 @@ const PROCESS_RESTART: &str = "hub-process-restart-v1";
 const PROCESS_LIST_RUNNING: &str = "hub-process-list-running-v1";
 /// The manager records an agent terminal's kind on its execution.
 const AGENT_TERMINAL_KIND: &str = "hub-agent-terminal-kind-v1";
+/// A token-bearing terminal checks that its resolved HOME matches the issuer's home.
+const SHIELD_LAUNCH_HOME: &str = "hub-shield-launch-home-v1";
 /// Reply deadline for requests performing provider checks, above the tool bound.
 /// It also bounds manager startup, which replays project state before readiness.
 const PROVIDER_ADMISSION: Duration = Duration::from_secs(35);
@@ -1059,9 +1061,16 @@ fn delivery_failure(
 /// a fresh correlation ID for actions without one.
 fn envelope(
     request_id: Option<String>,
-    payload: Payload,
+    mut payload: Payload,
     requires: Vec<String>,
 ) -> Result<Request> {
+    // Earlier managers hash external-host starts without an explicit default.
+    if let Payload::Action(Action::Agent { name, input }) = &mut payload
+        && name == "agent_start"
+        && input.shield_mode.as_deref() == Some("default")
+    {
+        input.shield_mode = None;
+    }
     Ok(Request {
         protocol: VERSION,
         request_id: request_id.map_or_else(crate::workspaces::model::id, Ok)?,
@@ -1704,6 +1713,9 @@ pub(crate) fn begin_execution_cancellable(
     let runtime = runtime_root(&root)?;
     let upgrade_deadline = upgrade::deadline();
     let admission = upgrade::SelectionMode::for_action(&action, image);
+    let shield_launch = matches!(&action, Action::AdHoc { input }
+        if input.terminal.is_some()
+            && input.environment.contains_key(crate::features::agents::shield::TOKEN_ENV));
     let request_id = request_identity(&action).map(str::to_owned);
     let mut envelope = envelope(request_id.clone(), Payload::Action(action), vec![])?;
     let deliver = |request: &Request| {
@@ -1719,7 +1731,14 @@ pub(crate) fn begin_execution_cancellable(
         .deliver(&mut envelope, true, true, deliver)?
         .ok_or_else(|| start_failure(&root, "no manager passed release selection"))?
     } else {
-        begin_compatible_execution(&root, &runtime, upgrade_deadline, &mut envelope, deliver)?
+        begin_compatible_execution(
+            &root,
+            &runtime,
+            upgrade_deadline,
+            &mut envelope,
+            shield_launch,
+            deliver,
+        )?
     };
     let (reply, stream) = opened.map_err(|error| {
         let failure = bound_error(&error, &root, &runtime, &envelope.requires[0]);
@@ -1734,6 +1753,7 @@ fn begin_compatible_execution(
     runtime: &Root,
     upgrade_deadline: Instant,
     envelope: &mut Request,
+    shield_launch: bool,
     deliver: impl Fn(&Request) -> std::result::Result<(Reply, UnixStream), RuntimeError>,
 ) -> Result<ManagerDelivery<(Reply, UnixStream)>> {
     let admission = upgrade::SelectionMode::Compatible;
@@ -1761,6 +1781,22 @@ fn begin_compatible_execution(
         let (manager, requires) = requirements()?;
         envelope.requires = requires;
         fit_agent_kind(envelope, &manager, agent_kind.as_ref());
+        if shield_launch {
+            if !manager
+                .capabilities
+                .iter()
+                .any(|cap| cap == SHIELD_LAUNCH_HOME)
+            {
+                let mut error = Error::new(
+                    "shield_manager_upgrade_required",
+                    "the running project manager cannot verify HOME for a Shield launch token. Once its work is idle, run hub manager stop and retry with this version of Hub",
+                );
+                error.context.insert("request_sent".into(), json!(false));
+                return Err(error);
+            }
+            // Require the check on the wire too, in case the manager is replaced.
+            envelope.requires.push(SHIELD_LAUNCH_HOME.into());
+        }
         Ok::<_, Error>(manager)
     };
     let mut manager = select(envelope)?;
@@ -1776,7 +1812,7 @@ fn begin_compatible_execution(
     }
     if refreshed(&opened, root, &mut envelope.requires[0]) {
         // Another manager now serves; an agent kind fits only its capabilities.
-        if agent_kind.is_some() {
+        if agent_kind.is_some() || shield_launch {
             manager = select(envelope)?;
         }
         opened = deliver(envelope);

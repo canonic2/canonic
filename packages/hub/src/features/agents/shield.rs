@@ -5,8 +5,6 @@
 
 use crate::workspaces::{Error, Result};
 use serde_json::Value;
-#[cfg(any(test, target_os = "macos"))]
-use serde_json::json;
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -17,16 +15,92 @@ pub(crate) const HANDOFF_ENV: &str = "HUB_SHIELD_LAUNCH_REF";
 /// The modes `--shield-mode` and `shield_mode` accept.
 pub(crate) const MODES: [&str; 4] = ["default", "deny-asks", "allow-asks", "allow-all"];
 
-/// The requested mode when it changes anything: `default` is no preset.
-pub(crate) fn preset(mode: Option<&str>) -> Result<Option<String>> {
+/// Preserve an explicit `default` until the launch path can resolve omission.
+pub(crate) fn parse_mode(mode: Option<&str>) -> Result<Option<String>> {
     match mode {
-        None | Some("default") => Ok(None),
+        None => Ok(None),
         Some(mode) if MODES.contains(&mode) => Ok(Some(mode.to_owned())),
         Some(_) => Err(Error::new(
             "invalid_arguments",
             "shield_mode must be default, deny-asks, allow-asks or allow-all",
         )),
     }
+}
+
+/// Explicit `default` uses the host's normal Shield behavior.
+pub(crate) fn explicit_preset(mode: Option<&str>) -> Option<&str> {
+    mode.filter(|mode| *mode != "default")
+}
+
+/// Resolve the mode for a fresh launch, including a Hub terminal handoff.
+pub(crate) fn launch_mode<'a>(
+    kind: &str,
+    requested: Option<&'a str>,
+    checkout: &Path,
+) -> Result<Option<&'a str>> {
+    if requested.is_some() {
+        return Ok(explicit_preset(requested));
+    }
+    implicit_mode(Path::new("shield"), kind, checkout)
+}
+
+fn implicit_mode(program: &Path, kind: &str, checkout: &Path) -> Result<Option<&'static str>> {
+    // Hub kind IDs accepted by Shield's launch-token interface.
+    if !matches!(kind, "claude" | "codex" | "gemini" | "agy" | "opencode") {
+        return Ok(None);
+    }
+    let checkout = checkout.canonicalize()?;
+    if !has_project_marker(&checkout) {
+        return Ok(None);
+    }
+    let _status = crate::interface::trace::span("agent.shield_status");
+    let output = std::process::Command::new(program)
+        .args(["status", "--json"])
+        .current_dir(checkout)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| unavailable(&error))?;
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    if output.status.success() {
+        match value["enforcement"].as_str() {
+            Some("enabled") => return Ok(Some("deny-asks")),
+            Some("disabled") => return Ok(None),
+            _ => {}
+        }
+    }
+    let detail = value["error"]["message"]
+        .as_str()
+        .unwrap_or("expected enabled or disabled in Shield's status result");
+    Err(Error::new(
+        "shield_status_failed",
+        format!("Shield enforcement could not be determined, so no agent was started: {detail}"),
+    ))
+}
+
+/// Mirror Shield's discovery markers. Shield's CLI interprets their contents.
+fn has_project_marker(checkout: &Path) -> bool {
+    checkout.ancestors().any(|directory| {
+        [
+            ".shield/config.yml",
+            ".config/shield/config.yml",
+            ".shield/state",
+            ".shield/review",
+        ]
+        .iter()
+        .any(|marker| match directory.join(marker).symlink_metadata() {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        })
+    })
+}
+
+fn unavailable(error: &std::io::Error) -> Error {
+    Error::new(
+        "shield_unavailable",
+        format!(
+            "Shield's CLI could not run ({error}); install Shield or explicitly select the default mode"
+        ),
+    )
 }
 
 /// Whether the mode needs the person's confirmation in Shield's form.
@@ -37,29 +111,17 @@ pub(crate) fn loosens(mode: &str) -> bool {
 /// Refuses an allowing preset where Shield's terminal form cannot be shown
 /// (an MCP call), naming the terminal command that shows it.
 #[cfg(any(test, target_os = "macos"))]
-pub(crate) fn confirmation_required(command: &str) -> Error {
-    let mut error = Error::new(
-        "shield_confirmation_required",
-        "this Shield mode needs the user's confirmation in Shield's terminal form, which an MCP call cannot show; no agent was started. Ask the user to run terminal_command",
-    );
-    error
-        .context
-        .insert("terminal_command".into(), json!(command));
-    error
-}
-
-/// The `hub agent start` command that shows Shield's form on the person's
-/// terminal for the same MCP start request.
-#[cfg(any(test, target_os = "macos"))]
-pub(crate) fn start_command(project: &Path, arguments: &Value, mode: &str) -> String {
+pub(crate) fn confirmation_required(
+    root: &Path,
+    kind: &str,
+    workspace: &str,
+    model: Option<&str>,
+    mode: &str,
+) -> Error {
     use crate::interface::output::shell_quote;
-    let mut command = format!(
-        "hub --project {} agent start {}",
-        shell_quote(&project.to_string_lossy()),
-        shell_quote(arguments["kind"].as_str().unwrap_or_default())
-    );
-    for (flag, field) in [("-w", "workspace"), ("--model", "model")] {
-        if let Some(value) = arguments[field].as_str().filter(|v| !v.is_empty()) {
+    let mut command = format!("agent start {}", shell_quote(kind));
+    for (flag, value) in [("-w", Some(workspace)), ("--model", model)] {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
             command.push(' ');
             command.push_str(flag);
             command.push(' ');
@@ -68,32 +130,15 @@ pub(crate) fn start_command(project: &Path, arguments: &Value, mode: &str) -> St
     }
     command.push_str(" --shield-mode ");
     command.push_str(mode);
-    command
-}
-
-/// The environment an MCP `agent_start` with `arguments` adds to the agent's
-/// terminal: nothing without a preset, otherwise the launch token. Shield's
-/// confirmation for an allowing mode belongs on the person's terminal, which
-/// an MCP call cannot show, so it is refused here with the `hub agent start`
-/// command for `project` that shows it, after Shield checks enforcement.
-#[cfg(target_os = "macos")]
-pub(crate) fn mcp_environment(
-    checkout: &Path,
-    project: &Path,
-    arguments: &Value,
-) -> Result<Vec<(String, String)>> {
-    let Some(mode) = preset(arguments["shield_mode"].as_str())? else {
-        return Ok(Vec::new());
-    };
-    let mode = mode.as_str();
-    let kind = arguments["kind"].as_str().unwrap_or_default();
-    match launch_token(kind, mode, checkout, false) {
-        Ok(issued) => Ok(vec![issued]),
-        Err(error) if error.code == "shield_confirmation_required" => Err(confirmation_required(
-            &start_command(project, arguments, mode),
-        )),
-        Err(error) => Err(error),
-    }
+    let mut error = Error::new(
+        "shield_confirmation_required",
+        "this Shield mode needs the user's confirmation in Shield's terminal form, which an MCP call cannot show; no agent was started. Ask the user to run terminal_command",
+    );
+    error.context.insert(
+        "terminal_command".into(),
+        crate::workspaces::project::command(root, &command).into(),
+    );
+    error
 }
 
 /// A running host was started outside Hub, so its environment cannot carry
@@ -170,12 +215,8 @@ fn token_from(
     } else {
         command.arg("--json");
     }
-    let output = command.output().map_err(|error| {
-        Error::new(
-            "shield_unavailable",
-            format!("Shield's CLI could not run ({error}); install Shield or omit the Shield mode"),
-        )
-    })?;
+    let _token = crate::interface::trace::span("agent.shield_token");
+    let output = command.output().map_err(|error| unavailable(&error))?;
     let value: Value = if confirm {
         Value::Null
     } else {
@@ -319,7 +360,7 @@ pub(crate) fn consume_handoff(reference: &std::ffi::OsStr) -> Result<String> {
 
 /// The byte offset of the first ` -- ` outside `shell_quote`'s single quotes.
 /// A quoted project path or workspace address may itself contain ` -- `.
-fn delimiter(command: &str) -> Option<usize> {
+pub(super) fn delimiter(command: &str) -> Option<usize> {
     let bytes = command.as_bytes();
     let (mut at, mut quoted) = (0, false);
     while at < bytes.len() {
@@ -339,15 +380,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_normalize_default_and_refuse_unknown_modes() {
-        assert_eq!(preset(None).unwrap(), None);
-        assert_eq!(preset(Some("default")).unwrap(), None);
-        assert_eq!(
-            preset(Some("deny-asks")).unwrap().as_deref(),
-            Some("deny-asks")
-        );
-        assert!(preset(Some("everything")).is_err());
+    fn requested_modes_distinguish_default_from_omission_and_refuse_unknown_modes() {
+        assert_eq!(parse_mode(None).unwrap(), None);
+        for mode in MODES {
+            assert_eq!(parse_mode(Some(mode)).unwrap().as_deref(), Some(mode));
+        }
+        assert!(parse_mode(Some("everything")).is_err());
         assert!(loosens("allow-all") && loosens("allow-asks") && !loosens("deny-asks"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unavailable_shield_refuses_only_supported_launches_in_a_shield_project() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // An agent's TMPDIR can be inside a Shield-protected workspace.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let missing = dir.path().join("missing-shield");
+        let unusable = fake_shield(dir.path(), "", 0);
+        std::fs::set_permissions(&unusable, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for program in [&missing, &unusable] {
+            assert_eq!(implicit_mode(program, "claude", dir.path()).unwrap(), None);
+        }
+        // Any entry at a configuration or runtime marker path counts.
+        for marker in [
+            ".shield/config.yml",
+            ".config/shield/config.yml",
+            ".shield/state",
+            ".shield/review",
+        ] {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir_all(dir.path().join(marker)).unwrap();
+            for program in [&missing, &unusable] {
+                let error = implicit_mode(program, "claude", dir.path()).unwrap_err();
+                assert_eq!(error.code, "shield_unavailable", "{marker}");
+                assert_eq!(implicit_mode(program, "qwen", dir.path()).unwrap(), None);
+            }
+            assert_eq!(
+                launch_mode("claude", Some("default"), dir.path()).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ambiguous_shield_status_stops_the_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".shield/state")).unwrap();
+        for (stdout, status) in [
+            (
+                r#"{"error":{"code":"invalid-review","message":"state damaged"}}"#,
+                1,
+            ),
+            (r#"{"enforcement":"unknown"}"#, 0),
+            ("unexpected output", 0),
+        ] {
+            let shield = fake_shield(dir.path(), stdout, status);
+            let error = implicit_mode(&shield, "claude", dir.path()).unwrap_err();
+            assert_eq!(error.code, "shield_status_failed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unenrolled_checkout_does_not_depend_on_shields_error_text() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let shield = fake_shield(dir.path(), r#"{"error":{"code":"invalid-review"}}"#, 1);
+        assert_eq!(implicit_mode(&shield, "claude", dir.path()).unwrap(), None);
+        assert!(!dir.path().join("arguments").exists());
     }
 
     #[test]
@@ -367,11 +468,13 @@ mod tests {
     #[test]
     fn the_mcp_refusal_names_a_cli_start_for_the_same_request() {
         use clap::Parser;
-        let error = confirmation_required(&start_command(
+        let error = confirmation_required(
             Path::new("/srv/acme"),
-            &json!({"kind":"claude","workspace":"feature a","model":"m","prompt":"Go"}),
+            "claude",
+            "feature a",
+            Some("m"),
             "allow-asks",
-        ));
+        );
         assert_eq!(error.code, "shield_confirmation_required");
         let command = error.context["terminal_command"]
             .as_str()

@@ -21,6 +21,10 @@ pub(crate) fn request_digest(name: &str, input: &Input) -> Result<String> {
     input.request_id = None;
     input.project = None;
     input.workspace.clear();
+    // Operations on an external host keep the original host-mode identity.
+    if input.shield_mode.as_deref() == Some("default") {
+        input.shield_mode = None;
+    }
     crate::features::task::digest(&(name, input))
 }
 

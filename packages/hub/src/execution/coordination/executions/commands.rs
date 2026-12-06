@@ -379,7 +379,7 @@ fn prepare_command(
             sandbox: recipe.sandbox.clone(),
         },
     )?;
-    command_environment(&mut plan, &input.request_id, launch_token.is_some())?;
+    command_environment(&mut plan, input, launch_token.is_some())?;
     review_codex_hooks(
         &mut plan,
         &root,
@@ -574,7 +574,7 @@ fn split_launch_token(
     (environment, token)
 }
 
-fn command_environment(plan: &mut Plan, execution: &str, staged_token: bool) -> Result<()> {
+fn command_environment(plan: &mut Plan, input: &AdHoc, staged_token: bool) -> Result<()> {
     let environment = &mut plan
         .services
         .get_mut("command")
@@ -582,9 +582,16 @@ fn command_environment(plan: &mut Plan, execution: &str, staged_token: bool) -> 
         .command
         .environment;
     if staged_token {
+        // Shield issues and claims tokens in the ledger under the caller's HOME.
+        if environment.get("HOME") != input.environment.get("HOME") {
+            return Err(Error::new(
+                "shield_token_refused",
+                "the workspace command changes HOME, so Shield could not claim the token from the issuing home. Use the same HOME as Hub and retry",
+            ));
+        }
         environment.remove(TOKEN_ENV);
     }
-    environment.insert("HUB_EXECUTION_ID".into(), execution.into());
+    environment.insert("HUB_EXECUTION_ID".into(), input.request_id.clone());
     if environment
         .iter()
         .map(|(key, value)| key.len() + value.len() + 2)

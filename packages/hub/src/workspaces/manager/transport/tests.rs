@@ -452,6 +452,35 @@ fn agent_terminal_kind_reaches_only_managers_that_record_it() {
 }
 
 #[test]
+fn explicit_default_on_an_external_host_keeps_the_legacy_wire_input() {
+    let input = crate::features::agents::model::Input {
+        kind: Some("codex".into()),
+        host: Some("unix:///tmp/fixture.sock".into()),
+        shield_mode: Some("default".into()),
+        ..Default::default()
+    };
+    let request = envelope(
+        None,
+        Payload::Action(Action::Agent {
+            name: "agent_start".into(),
+            input: Box::new(input),
+        }),
+        vec![],
+    )
+    .unwrap();
+    assert!(
+        request
+            .payload
+            .pointer("/action/input/shield_mode")
+            .is_none()
+    );
+    assert_eq!(
+        request.payload["action"]["input"]["host"],
+        "unix:///tmp/fixture.sock"
+    );
+}
+
+#[test]
 fn retained_manager_uses_compatible_reads_for_new_compose_and_log_requests() {
     let (_temp, root) = profile();
     let identity = Identity::new(

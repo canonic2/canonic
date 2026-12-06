@@ -664,7 +664,7 @@ impl Server {
                         prompt: get.text("prompt"),
                         request_id: get.text("request_id"),
                         config: None,
-                        shield_mode: crate::features::agents::shield::preset(
+                        shield_mode: crate::features::agents::shield::parse_mode(
                             arguments["shield_mode"].as_str(),
                         )?,
                         shield_token: None,

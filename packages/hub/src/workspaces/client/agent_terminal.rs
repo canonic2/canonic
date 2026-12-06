@@ -118,13 +118,20 @@ impl<'a> Launch<'a> {
         )?;
         let id = input.request_id.clone().map_or_else(model::id, Ok)?;
         let path = socket_path(root, &id)?;
+        // Keep the old host-mode digest for explicit default. An omitted
+        // mode must not replay a terminal with a different launch policy.
+        let mode = match input.shield_mode.as_deref() {
+            None => Some("omitted"),
+            Some("default") => None,
+            mode => mode,
+        };
         let digest = crate::interface::hash::digest(&serde_json::to_vec(&(
             &input.workspace,
             &input.kind,
             &input.config,
             &invocation.argv,
             invocation.pending_prompt,
-            &input.shield_mode,
+            mode,
         ))?);
         Ok(Self {
             input,
@@ -286,20 +293,24 @@ impl<'a> Launch<'a> {
         if let Some(token) = &self.input.shield_token {
             return Ok(vec![(shield::TOKEN_ENV.into(), token.clone())]);
         }
-        if self.input.shield_mode.is_none() {
-            return Ok(Vec::new());
-        }
         let checkout = &state.workspaces[self.workspace].checkout.path;
-        shield::mcp_environment(
-            checkout,
-            project::root_of(self.root),
-            &json!({
-                "kind": self.kind,
-                "workspace": self.workspace,
-                "model": self.input.model,
-                "shield_mode": self.input.shield_mode,
-            }),
-        )
+        let requested = self.input.shield_mode.as_deref();
+        let Some(mode) = shield::launch_mode(self.kind, requested, checkout)? else {
+            return Ok(Vec::new());
+        };
+        match shield::launch_token(self.kind, mode, checkout, false) {
+            Ok(issued) => Ok(vec![issued]),
+            Err(error) if error.code == "shield_confirmation_required" => {
+                Err(shield::confirmation_required(
+                    self.root,
+                    self.kind,
+                    self.workspace,
+                    self.input.model.as_deref(),
+                    mode,
+                ))
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -1280,6 +1291,30 @@ mod tests {
     use super::*;
     use nix::sys::socket::{setsockopt, sockopt::SndBuf};
     use std::io::Read;
+
+    #[test]
+    fn explicit_default_keeps_the_legacy_terminal_replay_digest() {
+        let root = Path::new("/tmp/fixture");
+        let input = Start {
+            workspace: "acme".into(),
+            kind: "claude".into(),
+            model: None,
+            prompt: None,
+            request_id: Some("cccccccccccccccccccccccccccccccc".into()),
+            config: None,
+            shield_mode: Some("default".into()),
+            shield_token: None,
+        };
+        let legacy = crate::interface::hash::digest(
+            &serde_json::to_vec(&json!(["acme", "claude", null, ["claude"], null, null])).unwrap(),
+        );
+        assert_eq!(Launch::new(root, &input).unwrap().digest, legacy);
+        let omitted = Start {
+            shield_mode: None,
+            ..input
+        };
+        assert_ne!(Launch::new(root, &omitted).unwrap().digest, legacy);
+    }
 
     #[test]
     fn terminal_reservation_allows_other_reads_and_releases_failed_starts() {

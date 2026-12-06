@@ -105,7 +105,12 @@ pub(super) fn read(anchor: &Path) -> Result<Option<Image>> {
 }
 
 pub(super) fn read_newer(anchor: &Path, active_build: &str) -> Result<Option<Image>> {
-    Ok(shared::read_newer(anchor, IMAGE_STORE, image_name(), active_build)?)
+    Ok(shared::read_newer(
+        anchor,
+        IMAGE_STORE,
+        image_name(),
+        active_build,
+    )?)
 }
 
 pub(super) fn verify(image: &Image, until: Instant) -> Result<()> {
