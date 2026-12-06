@@ -154,6 +154,7 @@ impl Analysis<'_> {
                     request,
                     evaluation: Box::new(evaluation),
                     detail: Box::new(Invocation::Literal {
+                        uncovered_code_variables: Vec::new(),
                         interpreter_needs_review: false,
                         effects: None,
                         evaluation_model: model,

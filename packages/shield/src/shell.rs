@@ -530,6 +530,7 @@ impl Analysis<'_> {
                     Data::Assignments {
                         assignments: words[..prefix].to_vec(),
                         code_variables: Vec::new(),
+                        guidance_from_launch: false,
                     },
                 )
                 .at(span),
@@ -609,8 +610,14 @@ impl Analysis<'_> {
         let operation = &mut self.operations[operation];
         operation.coverage = coverage;
         operation.decision = decision;
-        if let Data::Assignments { code_variables, .. } = &mut operation.data {
+        if let Data::Assignments {
+            code_variables,
+            guidance_from_launch,
+            ..
+        } = &mut operation.data
+        {
             code_variables.clone_from(&review.code);
+            *guidance_from_launch = review.guidance_from_launch;
         }
         self.complete &= decision == Decision::Allow;
         decision
@@ -975,6 +982,7 @@ impl Analysis<'_> {
                                 [wrapper.offset - review.values.len()..wrapper.offset]
                                 .to_vec(),
                             code_variables: review.code.clone(),
+                            guidance_from_launch: review.guidance_from_launch,
                         },
                     )
                     .at(span),
@@ -1202,7 +1210,7 @@ impl Analysis<'_> {
         words: &[String],
         state: &mut State,
         depth: usize,
-        launch: LiteralLaunch<'_, '_>,
+        mut launch: LiteralLaunch<'_, '_>,
     ) -> Result<Decision, Error> {
         let request = Request {
             executable: words[0].clone(),
@@ -1261,7 +1269,7 @@ impl Analysis<'_> {
             launch.assignments.as_deref(),
             launch.piped,
         )?;
-        if let Some(review) = launch.assignments {
+        if let Some(review) = launch.assignments.as_deref_mut() {
             review.allowed = evaluation.evaluation().allows_command_environment();
             review.evaluated = true;
             for &(name, _) in &review.values {
@@ -1320,41 +1328,68 @@ impl Analysis<'_> {
             cwd_failure: request.cwd.clone(),
             logical_cwd_success: target.logical.clone(),
         });
-        self.record(
-            Operation::new(
-                if same_directory {
-                    Coverage::UnchangedWorkingDirectory
-                } else if resolved_directory {
-                    Coverage::ObservedWorkingDirectoryChange
-                } else if loop_transfer && decision == Decision::Allow {
-                    Coverage::ResolvedControlTransfer
-                } else if needs_review || unknown_context {
-                    Coverage::Partial
-                } else {
-                    Coverage::LiteralArgv
-                },
-                decision,
-                Data::Invocation {
-                    request,
-                    evaluation: Box::new(evaluation),
-                    detail: Box::new(Invocation::Literal {
-                        interpreter_needs_review,
-                        effects: effects.map(Box::new),
-                        evaluation_model: if state.cwd_unknown {
-                            "cwd-independent-restriction-bound"
-                        } else {
-                            "literal-argv"
-                        },
-                        context: ReportFacts::cwd(!state.cwd_unknown)
-                            .environment(!state.environment_unknown),
-                        policy_request: policy_request.map(Box::new),
-                        transition,
-                        stdin: launch.piped.then_some("pipe"),
-                    }),
-                },
-            )
-            .at(span),
-        )?;
+        let coverage = if same_directory {
+            Coverage::UnchangedWorkingDirectory
+        } else if resolved_directory {
+            Coverage::ObservedWorkingDirectoryChange
+        } else if loop_transfer && decision == Decision::Allow {
+            Coverage::ResolvedControlTransfer
+        } else if needs_review || unknown_context {
+            Coverage::Partial
+        } else {
+            Coverage::LiteralArgv
+        };
+        let uncovered_code_variables = launch
+            .assignments
+            .as_deref()
+            .zip(evaluation.evaluation().command_environment_ask())
+            .map_or_else(Vec::new, |(review, (check, name))| {
+                let unlisted = check
+                    .evidence
+                    .as_ref()
+                    .and_then(|evidence| evidence["other_unlisted_variables"].as_array());
+                review
+                    .code
+                    .iter()
+                    .filter(|variable| {
+                        variable.name == name
+                            || unlisted.is_some_and(|names| {
+                                names
+                                    .iter()
+                                    .any(|name| name.as_str() == Some(variable.name.as_str()))
+                            })
+                    })
+                    .cloned()
+                    .collect()
+            });
+        let operation = Operation::new(
+            coverage,
+            decision,
+            Data::Invocation {
+                request,
+                evaluation: Box::new(evaluation),
+                detail: Box::new(Invocation::Literal {
+                    interpreter_needs_review,
+                    uncovered_code_variables,
+                    effects: effects.map(Box::new),
+                    evaluation_model: if state.cwd_unknown {
+                        "cwd-independent-restriction-bound"
+                    } else {
+                        "literal-argv"
+                    },
+                    context: ReportFacts::cwd(!state.cwd_unknown)
+                        .environment(!state.environment_unknown),
+                    policy_request: policy_request.map(Box::new),
+                    transition,
+                    stdin: launch.piped.then_some("pipe"),
+                }),
+            },
+        )
+        .at(span);
+        if let Some(review) = launch.assignments {
+            review.guidance_from_launch = operation.command_environment_ask().is_some();
+        }
+        self.record(operation)?;
         decision = decision.max(self.shell_script(words, span, state, depth, "shell-c-script")?);
         let eval = self.eval_script(words, span, state, depth)?;
         if let Some(result) = eval {
@@ -2427,6 +2462,8 @@ struct AssignmentReview<'a> {
     evaluated: bool,
     /// Assigned variables that change what a program runs.
     code: Vec<crate::policy::rules::code_variables::Match>,
+    /// The launch's applied rule can explain which assignment failed its check.
+    guidance_from_launch: bool,
 }
 
 impl<'a> AssignmentReview<'a> {
@@ -2436,6 +2473,7 @@ impl<'a> AssignmentReview<'a> {
             allowed: false,
             evaluated: false,
             code: Vec::new(),
+            guidance_from_launch: false,
         }
     }
 

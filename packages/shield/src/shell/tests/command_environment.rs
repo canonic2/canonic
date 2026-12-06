@@ -30,6 +30,234 @@ fn engine(rules: &[Value], read_root: Option<&Path>) -> Evaluator {
     Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap()
 }
 
+fn evaluate(evaluator: &Evaluator, source: &str, cwd: &str) -> Value {
+    evaluator
+        .evaluate_normalized(
+            &crate::policy::resolution::normalized::Input::Shell {
+                dialect: "bash".into(),
+                dialect_version: None,
+                source: source.into(),
+                original_input: json!({}),
+            },
+            &crate::policy::resolution::normalized::Context {
+                cwd: cwd.into(),
+                environment: None,
+                working_files: None,
+            },
+            cwd,
+            None,
+            &crate::evidence::now(),
+            &|| Ok(()),
+        )
+        .unwrap()
+}
+
+#[test]
+fn command_environment_guidance_names_only_the_assignment_that_failed() {
+    let cwd = assert_fs::TempDir::new().unwrap();
+    let cwd = cwd.path().to_str().unwrap();
+    let mut selected = rule("acme", &["inspect"]);
+    selected["requirements"]["command_environment"]["HOME"] = json!({"exact":"reviewed-home"});
+    let evaluator = engine(&[selected], None);
+    for launcher in ["", "env "] {
+        for (prefix, decision, variable, code) in [
+            ("HOME=reviewed-home", "allow", "", ""),
+            (
+                "HOME=reviewed-home TMPDIR=unused-value",
+                "ask",
+                "TMPDIR",
+                "field_missing",
+            ),
+            (
+                "TMPDIR=unused-value HOME=reviewed-home",
+                "ask",
+                "TMPDIR",
+                "field_missing",
+            ),
+            ("TMPDIR=unused-value", "ask", "TMPDIR", "field_missing"),
+            ("HOME=unused-value", "ask", "HOME", "predicate_mismatch"),
+            (
+                "HOME=reviewed-home HOME=unused-value",
+                "ask",
+                "HOME",
+                "predicate_mismatch",
+            ),
+        ] {
+            let source = format!("{launcher}{prefix} acme inspect");
+            let result = evaluate(&evaluator, &source, cwd);
+            assert_eq!(result["decision"], decision, "{source}: {result}");
+            if decision == "ask" {
+                let explanation = &result["explanation"];
+                let matched = &explanation["matches"][0];
+                assert_eq!(matched["rule_id"], "command-environment", "{result}");
+                assert_eq!(matched["applied"], true, "{result}");
+                let check = &explanation["requirement_checks"][0];
+                assert_eq!(check["code"], code, "{result}");
+                assert_eq!(check["evidence"], json!({"variable": variable}), "{result}");
+                let message = crate::agent_message::diagnostics(explanation)["message"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                assert!(message.contains(&format!("sets `{variable}`")), "{message}");
+                assert!(!message.contains("unused-value"), "{message}");
+                assert!(!message.contains("reviewed-home"), "{message}");
+                if variable == "TMPDIR" {
+                    assert!(!message.contains("HOME"), "{message}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn command_environment_guidance_uses_applied_failure_evidence() {
+    let cwd = assert_fs::TempDir::new().unwrap();
+    let cwd = cwd.path().to_str().unwrap();
+    let mut selected = rule("acme", &["inspect"]);
+    selected["conditions"]["arguments"]["kind"] = json!("prefix");
+    selected["requirements"]["command_environment"]["HOME"] = json!({"exact":"reviewed-home"});
+    let override_rule = |decision| {
+        json!({"id":"override","decision":decision,
+        "conditions":{"domain":"argv","executable":"acme",
+            "arguments":{"kind":"exact","values":["inspect"]}}})
+    };
+    for decision in ["allow", "deny"] {
+        let evaluator = engine(&[selected.clone(), override_rule(decision)], None);
+        let source = "HOME=reviewed-home TMPDIR=unused-value acme inspect";
+        let result = evaluate(&evaluator, source, cwd);
+        if decision == "deny" {
+            assert_eq!(result["decision"], "deny", "{result}");
+        } else {
+            assert_eq!(result["decision"], "ask", "{result}");
+            let message = result["explanation"]["guidance"][0]["message"]
+                .as_str()
+                .unwrap();
+            assert!(
+                message.contains("sets `HOME` (changes which configuration"),
+                "{message}"
+            );
+            assert!(!message.contains("requirement does not name"), "{message}");
+        }
+    }
+    selected["requirements"]["arguments"] = json!({"kind":"exact","values":["test"]});
+    let evaluator = engine(&[selected], None);
+    let result = evaluate(&evaluator, "HOME=reviewed-home acme inspect", cwd);
+    assert_eq!(result["decision"], "ask", "{result}");
+    assert_eq!(
+        result["explanation"]["requirement_checks"][0]["predicate_path"],
+        "/requirements/arguments"
+    );
+    let message = result["explanation"]["guidance"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains("sets `HOME` (changes which configuration"),
+        "{message}"
+    );
+}
+
+#[test]
+fn command_environment_guidance_keeps_the_deciding_rule_and_wrapper_feedback() {
+    let cwd = assert_fs::TempDir::new().unwrap();
+    let cwd = cwd.path().to_str().unwrap();
+    let mut selected = rule("acme", &["inspect"]);
+    selected["requirements"]["command_environment"]["HOME"] = json!({"exact":"reviewed-home"});
+    selected["on_unmet"]["message"] = json!("Review the environment.");
+    let ask = |id, executable, arguments, message| {
+        json!({"id":id,"decision":"ask",
+        "conditions":{"domain":"argv","executable":executable,"arguments":arguments},
+        "guidance":{"message":message}})
+    };
+    let independent = ask(
+        "a-review",
+        "acme",
+        json!({"kind":"exact","values":["inspect"]}),
+        "Review the operation.",
+    );
+    let wrapper = ask(
+        "env-review",
+        "env",
+        json!({"kind":"any"}),
+        "Review the launcher.",
+    );
+    let outer_wrapper = ask(
+        "timeout-review",
+        "gtimeout",
+        json!({"kind":"any"}),
+        "Review the outer launcher.",
+    );
+    let evaluator = engine(&[selected, independent, wrapper, outer_wrapper], None);
+    let result = evaluate(
+        &evaluator,
+        "env HOME=reviewed-home TMPDIR=unused-value acme inspect",
+        cwd,
+    );
+    assert_eq!(result["decision"], "ask", "{result}");
+    let guidance = &result["explanation"]["guidance"];
+    let message = guidance[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`TMPDIR`") && message.contains("Review the environment"),
+        "{guidance}"
+    );
+    assert_eq!(
+        guidance[0]["rule_ref"]["rule_id"], "command-environment",
+        "{guidance}"
+    );
+    assert_eq!(guidance[0]["request"]["executable"], "acme", "{guidance}");
+    let guidance = guidance.to_string();
+    assert!(
+        guidance.contains("Review the operation") && guidance.contains("Review the launcher"),
+        "{guidance}"
+    );
+    assert!(
+        !guidance.contains("reviewed-home") && !guidance.contains("unused-value"),
+        "{guidance}"
+    );
+
+    let result = evaluate(
+        &evaluator,
+        "gtimeout 5 env HOME=reviewed-home TMPDIR=unused-value acme inspect",
+        cwd,
+    );
+    assert_eq!(result["decision"], "ask", "{result}");
+    let guidance = result["explanation"]["guidance"].to_string();
+    assert!(
+        guidance.contains("Review the outer launcher."),
+        "{guidance}"
+    );
+    assert!(guidance.contains("`TMPDIR`"), "{guidance}");
+    assert!(
+        !guidance.contains("reviewed-home") && !guidance.contains("unused-value"),
+        "{guidance}"
+    );
+}
+
+#[test]
+fn command_environment_guidance_survives_shell_review_and_redaction() {
+    let cwd = assert_fs::TempDir::new().unwrap();
+    let cwd = cwd.path().to_str().unwrap();
+    let mut selected = rule("python3", &["script.py"]);
+    selected["requirements"]["command_environment"]["HOME"] = json!({"exact":"reviewed-home"});
+    let evaluator = engine(&[selected], None);
+    for launcher in ["", "env "] {
+        let source = format!(
+            "{launcher}ACME_TOKEN=unused-secret HOME=reviewed-home BASH_ENV=unused-hook python3 script.py"
+        );
+        let result = evaluate(&evaluator, &source, cwd);
+        assert_eq!(result["decision"], "ask", "{result}");
+        let guidance = &result["explanation"]["guidance"];
+        let message = guidance[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("`ACME_TOKEN`") && message.contains("`BASH_ENV` ("),
+            "{guidance}"
+        );
+        let guidance = guidance.to_string();
+        for value in ["HOME", "unused-secret", "reviewed-home", "unused-hook"] {
+            assert!(!guidance.contains(value), "{guidance}");
+        }
+    }
+}
+
 #[test]
 fn command_environment_covers_exact_assignments_for_both_shell_forms() {
     let evaluator = engine(&[rule("acme", &["inspect"])], None);
@@ -172,6 +400,19 @@ fn command_environment_checks_do_not_use_filesystem_evidence_after_a_prefixed_co
             "{source}: {result}"
         );
     }
+    let result = evaluate(&evaluator, "HOME= acme inspect", cwd);
+    assert_eq!(result["decision"], "ask", "{result}");
+    assert_eq!(
+        result["explanation"]["requirement_checks"][0]["code"],
+        "evidence_unavailable"
+    );
+    let message = result["explanation"]["guidance"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains("sets `HOME` (changes which configuration"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -469,27 +710,7 @@ fn code_variable_guidance_names_the_variable_and_its_pack() {
     let root = assert_fs::TempDir::new().unwrap();
     let cwd = root.path().to_str().unwrap();
     let evaluator = packs(true);
-    let evaluate = |source: &str| {
-        evaluator
-            .evaluate_normalized(
-                &crate::policy::resolution::normalized::Input::Shell {
-                    dialect: "bash".into(),
-                    dialect_version: None,
-                    source: source.into(),
-                    original_input: json!({}),
-                },
-                &crate::policy::resolution::normalized::Context {
-                    cwd: cwd.into(),
-                    environment: None,
-                    working_files: None,
-                },
-                cwd,
-                None,
-                &crate::evidence::now(),
-                &|| Ok(()),
-            )
-            .unwrap()
-    };
+    let evaluate = |source: &str| evaluate(&evaluator, source, cwd);
     for (source, expected) in [
         (
             format!("env DYLD_INSERT_LIBRARIES=/tmp/x.dylib {NEXTEST}"),

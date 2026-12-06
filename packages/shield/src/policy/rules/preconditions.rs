@@ -313,7 +313,11 @@ impl Precondition {
             }
         }
         if !rest.as_object().is_none_or(Map::is_empty) {
-            failures.extend(checks(&rest, facts, patterns)?);
+            failures.extend(
+                checks(&rest, facts, patterns)?
+                    .into_iter()
+                    .map(|failure| (failure.key, failure.code)),
+            );
             if !facts.known_arguments && rest.get("arguments").is_some() {
                 failures.push(("arguments".into(), "evidence_unavailable"));
             }

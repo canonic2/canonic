@@ -73,7 +73,7 @@ impl Serialize for RequestEvidence<'_> {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Scope {
     Custom,
@@ -81,7 +81,7 @@ enum Scope {
 }
 
 /// Field order retains the canonical JSON shape of existing resolver evidence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RuleReference {
     pack_selector: Option<String>,
     rule_id: String,
@@ -109,6 +109,10 @@ impl Serialize for RuleReference {
 }
 
 impl RuleReference {
+    pub(crate) fn rule_id(&self) -> &str {
+        &self.rule_id
+    }
+
     pub(in crate::policy) fn for_rule(source: &str, rule_id: &str, tier: u8) -> Self {
         Self {
             pack_selector: (tier != 0).then(|| source.to_owned()),
