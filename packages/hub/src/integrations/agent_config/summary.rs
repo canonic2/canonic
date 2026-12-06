@@ -1,6 +1,7 @@
 //! Outcome-oriented setup reports. Native documents remain explicit inspection.
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 const INSPECTION: &str = "hub setup --dry-run --details";
 
@@ -65,24 +66,103 @@ fn claude_connection_approval_changes(review: &Value, changes: &mut Vec<String>)
     added > 0 || withdrawn > 0
 }
 
-fn integration_changes(review: &Value) -> BTreeMap<&str, BTreeSet<&str>> {
-    let mut integrations: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+#[derive(Default)]
+struct IntegrationChanges<'a> {
+    configure: BTreeSet<&'a str>,
+    remove: BTreeSet<&'a str>,
+    forget: BTreeSet<&'a str>,
+}
+
+fn integration_changes(review: &Value) -> BTreeMap<&str, IntegrationChanges<'_>> {
+    let mut integrations = BTreeMap::<_, IntegrationChanges<'_>>::new();
     for entry in review["entries"].as_array().into_iter().flatten() {
         // A connection approval can change while the integration remains published.
         if entry["connection_approval"] == true {
             continue;
         }
-        let verb = match entry["action"].as_str() {
-            Some("unchanged" | "exact_match_unowned") => continue,
-            Some("remove") => "Remove",
-            Some("forget") => "Forget",
-            _ => "Configure",
+        let Some(server) = entry["server"].as_str() else {
+            continue;
         };
-        if let Some(server) = entry["server"].as_str() {
-            integrations.entry(verb).or_default().insert(server);
-        }
+        let destination = entry["destination"].as_str().unwrap_or_default();
+        let targets = match entry["action"].as_str() {
+            Some("unchanged" | "exact_match_unowned") => continue,
+            Some("remove") => &mut integrations.entry(server).or_default().remove,
+            Some("forget") => &mut integrations.entry(server).or_default().forget,
+            _ => &mut integrations.entry(server).or_default().configure,
+        };
+        targets.insert(destination);
+    }
+    for targets in integrations.values_mut() {
+        targets
+            .remove
+            .retain(|destination| !targets.configure.contains(destination));
     }
     integrations
+}
+
+fn append_integration_changes(
+    integrations: &BTreeMap<&str, IntegrationChanges<'_>>,
+    changes: &mut Vec<String>,
+) {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut mixed = 0;
+    for (&server, targets) in integrations {
+        let actions = [
+            ("Configure", "in", &targets.configure),
+            ("Remove", "from", &targets.remove),
+            ("Forget", "in", &targets.forget),
+        ];
+        let mut active = actions
+            .into_iter()
+            .filter(|(_, _, targets)| !targets.is_empty());
+        let (verb, relation, destinations) = active.next().expect("integration has a change");
+        let Some(second) = active.next() else {
+            groups.entry(verb).or_default().push(server);
+            continue;
+        };
+        mixed += 1;
+        if mixed <= 5 {
+            let list =
+                |targets: &BTreeSet<&str>| targets.iter().copied().collect::<Vec<_>>().join(", ");
+            let mut line = format!("{verb} {server} {relation} {}", list(destinations));
+            for (verb, relation, destinations) in std::iter::once(second).chain(active) {
+                let action = if verb == "Forget" {
+                    "forget ownership"
+                } else {
+                    "remove"
+                };
+                write!(line, " and {action} {relation} {}", list(destinations))
+                    .expect("writing to a String cannot fail");
+            }
+            changes.push(line);
+        }
+    }
+    if mixed > 5 {
+        changes.push(format!(
+            "Change {} more integrations in multiple ways",
+            mixed - 5
+        ));
+    }
+    for (verb, servers) in groups {
+        let names = servers
+            .iter()
+            .take(5)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = servers.len().saturating_sub(5);
+        let label = if servers.len() == 1 {
+            "integration"
+        } else {
+            "integrations"
+        };
+        let suffix = if more == 0 {
+            String::new()
+        } else {
+            format!(" and {more} more")
+        };
+        changes.push(format!("{verb} {} {label}: {names}{suffix}", servers.len()));
+    }
 }
 
 pub(crate) fn compact(review: &Value) -> Value {
@@ -106,29 +186,7 @@ pub(crate) fn compact(review: &Value) -> Value {
         changes.push("Create Hub's agent configuration".to_owned());
     }
     changes.extend(onboarding_change(&review["onboarding"]).map(str::to_owned));
-    for (verb, servers) in &integrations {
-        let names = servers
-            .iter()
-            .take(5)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-        let more = servers.len().saturating_sub(5);
-        changes.push(format!(
-            "{verb} {} {}: {names}{}",
-            servers.len(),
-            if servers.len() == 1 {
-                "integration"
-            } else {
-                "integrations"
-            },
-            if more == 0 {
-                String::new()
-            } else {
-                format!(" and {more} more")
-            }
-        ));
-    }
+    append_integration_changes(&integrations, &mut changes);
     // The scope follows the configuration it applies to.
     if review["approve_managed_workspaces"] == true {
         changes.push("Use this agent configuration in future managed workspaces".into());
@@ -150,10 +208,7 @@ pub(crate) fn compact(review: &Value) -> Value {
             // Inventory-only notices remain available in the detailed review.
             integrations.is_empty()
                 || notice.split_once(": ").is_none_or(|(server, _)| {
-                    !listed_servers.contains(server)
-                        || integrations
-                            .values()
-                            .any(|changed| changed.contains(server))
+                    !listed_servers.contains(server) || integrations.contains_key(server)
                 })
         })
         .take(3)
@@ -268,6 +323,50 @@ pub(crate) fn human(review: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_integration_changes_keep_other_servers_in_their_action_groups() {
+        let mut review = json!({
+            "entries": [
+                {"server": "a", "action": "add", "destination": ".mcp.json"},
+                {"server": "b", "action": "add", "destination": ".mcp.json"},
+                {"server": "b", "action": "remove", "destination": ".codex/config.toml"},
+                {"server": "c", "action": "remove", "destination": ".codex/config.toml"}
+            ]
+        });
+        let mixed = "Configure b in .mcp.json and remove from .codex/config.toml";
+        assert_eq!(
+            compact(&review)["changes"],
+            json!([
+                mixed,
+                "Configure 1 integration: a",
+                "Remove 1 integration: c"
+            ])
+        );
+        review["entries"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            compact(&review)["changes"],
+            json!([mixed, "Configure 1 integration: a"])
+        );
+    }
+
+    #[test]
+    fn replacing_a_hook_group_in_one_destination_is_a_configuration_update() {
+        let review = json!({
+            "entries": [
+                {"server": "a", "action": "add", "destination": ".codex/hooks.json"},
+                {"server": "a", "action": "remove", "destination": ".codex/hooks.json"}
+            ],
+            "hooks_changed": true,
+        });
+        assert_eq!(
+            compact(&review)["changes"],
+            json!([
+                "Configure 1 integration: a",
+                "Update integration hooks or host approval settings"
+            ])
+        );
+    }
 
     #[test]
     fn claude_connection_approval_writes_are_reported_separately_from_integrations() {
