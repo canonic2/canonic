@@ -99,6 +99,7 @@ const INTERRUPTING: &[&str] = &[
 /// asking. Stopping is not only additive and carries the destructive hint.
 const HOST_EFFECTS: &[&str] = &[
     "agent_start",
+    "agent_run_relay",
     "agent_message",
     "agent_stop",
     "plugin_workflow_run",
@@ -266,6 +267,7 @@ pub(super) const ORDER: &[&str] = &[
     "proxy_disconnect",
     "agent_start",
     "agent_list",
+    "agent_run_relay",
     "agent_show",
     "agent_message",
     "agent_report",

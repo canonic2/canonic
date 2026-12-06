@@ -2,11 +2,13 @@
 
 mod form;
 mod formats;
+mod relay;
 #[cfg(test)]
 mod tests;
 
 use crate::{RpcError, modern, rpc};
 pub use form::Form;
+pub use relay::Relay;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -38,6 +40,29 @@ pub struct Request {
 }
 
 impl Request {
+    /// Validates a received form or URL question, defaulting an omitted mode to form.
+    /// Adapters supply the parent-side URL correlation ID, if needed.
+    ///
+    /// # Errors
+    /// Refuses unsupported modes, schemas, messages and URLs.
+    pub fn from_params(params: &Value, legacy_id: Option<&str>) -> Result<Self, RpcError> {
+        modern::bounded(params, MAX_REQUEST_BYTES, 32)?;
+        let message = params["message"]
+            .as_str()
+            .ok_or_else(|| invalid("message"))?;
+        match params.get("mode").map(Value::as_str) {
+            None | Some(Some("form")) => {
+                Self::form(message, Form::new(params["requestedSchema"].clone())?)
+            }
+            Some(Some("url")) => Self::url(
+                message,
+                params["url"].as_str().ok_or_else(|| invalid("URL"))?,
+                legacy_id,
+            ),
+            _ => Err(invalid("unsupported mode")),
+        }
+    }
+
     /// Constructs a form question, reusing its validated schema.
     ///
     /// # Errors
@@ -235,6 +260,21 @@ pub struct Response {
     pub content: Option<Value>,
     /// Bounded answer metadata, separate from form fields.
     pub meta: Option<Value>,
+}
+
+impl Response {
+    /// Encodes the reported action and only the validated content and metadata.
+    #[must_use]
+    pub fn as_value(&self) -> Value {
+        let mut value = json!({"action":self.action});
+        if let Some(content) = &self.content {
+            value["content"] = content.clone();
+        }
+        if let Some(meta) = &self.meta {
+            value["_meta"] = meta.clone();
+        }
+        value
+    }
 }
 
 /// Result of a connection-bound rich wait.

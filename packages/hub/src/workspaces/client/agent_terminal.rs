@@ -314,6 +314,67 @@ impl<'a> Launch<'a> {
     }
 }
 
+/// A foreground agent launched with protocol pipes instead of a terminal UI.
+pub(crate) struct ProtocolSession {
+    pub(crate) execution: String,
+    pub(crate) stream: UnixStream,
+    pub(crate) owner: UnixStream,
+    _launch_files: Option<tempfile::TempDir>,
+}
+
+#[cfg(test)]
+impl ProtocolSession {
+    pub(crate) fn fixture(stream: UnixStream, owner: UnixStream) -> Self {
+        Self {
+            execution: "fixture-execution".into(),
+            stream,
+            owner,
+            _launch_files: None,
+        }
+    }
+}
+
+pub(crate) fn open_protocol(
+    root: &Path,
+    input: &Start,
+    arguments: impl IntoIterator<Item = String>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<ProtocolSession> {
+    let launch = Launch::new(root, input)?;
+    let state = storage::Store::snapshot(root)?;
+    check_terminal_cancellation(Some(cancelled))?;
+    let setup = launch.prepare(&state)?;
+    let argv = std::iter::once(setup.program)
+        .chain(setup.arguments)
+        .chain(arguments)
+        .collect::<Vec<_>>();
+    let environment = launch.shield_environment(&state)?;
+    let (execution, stream, owner) = admit_shell(
+        root,
+        launch.workspace,
+        &argv,
+        None,
+        None,
+        launch.config,
+        true,
+        false,
+        None,
+        Some(&launch.id),
+        Some(AgentTerminal {
+            kind: launch.kind,
+            codex_hook_review: setup.codex_hook_review,
+        }),
+        Some(cancelled),
+        &environment,
+    )?;
+    Ok(ProtocolSession {
+        execution,
+        stream,
+        owner,
+        _launch_files: setup.launch_files,
+    })
+}
+
 pub(crate) struct TerminalSetup {
     pub(crate) program: String,
     pub(crate) arguments: Vec<String>,

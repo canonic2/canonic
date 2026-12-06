@@ -16,6 +16,8 @@ pub(crate) mod documentation;
 mod envelopes;
 mod executions;
 mod input;
+#[cfg(target_os = "macos")]
+mod relay;
 pub(crate) mod resources;
 mod selections;
 mod startup;
@@ -46,6 +48,7 @@ const EXECUTIONS: usize = 2;
 const DRAIN: usize = 3;
 /// Agent waits park for minutes, so they have their own workers.
 const WAITS: usize = 4;
+const RELAY: usize = 5;
 /// The agent waits one connection can have at once.
 const MAX_AGENT_WAITS: usize = 8;
 /// Reserve room for the reply when a caller supplies a bounded control.
@@ -171,6 +174,7 @@ pub(crate) fn options(
             Lane::new("executions", 4, 8),
             Lane::new("drain", 1, 4),
             Lane::new("waits", MAX_AGENT_WAITS, MAX_AGENT_WAITS),
+            Lane::new("agent_relay", 4, 4),
         ],
         budget_start: BudgetStart::Never,
         release_key_while_waiting: true,
@@ -209,6 +213,8 @@ struct Server {
     selection: crate::features::agents::ProjectSelection,
     approvals: Arc<approvals::Approvals>,
     selections: Arc<selections::Selections>,
+    #[cfg(target_os = "macos")]
+    relay_runs: Arc<relay::Runs>,
     /// Global options for every command: the default project.
     base: Cli,
     /// Shared with a pending self-stop confirmation, which releases owners
@@ -242,6 +248,8 @@ impl Server {
             selection: crate::features::agents::ProjectSelection::Explicit,
             approvals: Arc::default(),
             selections: Arc::default(),
+            #[cfg(target_os = "macos")]
+            relay_runs: Arc::default(),
             base: Cli {
                 json: true,
                 ..cli.clone()
@@ -273,6 +281,19 @@ impl Server {
     }
 
     fn tool(&self, public: &ToolCall, context: &Context) -> Outcome {
+        if public.name == "agent_run_relay" {
+            #[cfg(target_os = "macos")]
+            return match Self::state_root(&self.cli(&public.arguments)) {
+                Ok(root) => self.relay_runs.call(&root, &public.arguments, context),
+                Err(envelope) => Outcome::Tool(envelopes::result(envelope)),
+            };
+            #[cfg(not(target_os = "macos"))]
+            return Outcome::Tool(envelopes::result(envelopes::failure(
+                2,
+                "unsupported_platform",
+                "Managed agent relay runs require macOS",
+            )));
+        }
         let normalized = preview::source(catalog::PREVIEWS, &public.name)
             .map(|_| preview::normalize(catalog::PREVIEWS, public.clone()));
         let call = normalized.as_ref().unwrap_or(public);
@@ -894,6 +915,8 @@ impl Handler for Server {
     fn disconnected(&self) {
         self.approvals.disconnect();
         self.selections.disconnect();
+        #[cfg(target_os = "macos")]
+        self.relay_runs.disconnect();
     }
 
     fn initialize(&self, client: &Client) -> Result<ServerInfo, RpcError> {
@@ -977,6 +1000,7 @@ fn admission(name: &str, arguments: &Value) -> Admission {
     let (lane, keyed) = match name {
         "manager_drain" => (DRAIN, false),
         "agent_wait" => (WAITS, false),
+        "agent_run_relay" => (RELAY, false),
         "operation_show" if get.integer("wait_ms").is_some_and(|ms| ms > 0) => (EXECUTIONS, false),
         "process_run"
         | "process_exec"

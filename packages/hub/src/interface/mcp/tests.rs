@@ -597,6 +597,7 @@ fn every_tool_maps_to_a_single_result_command_or_an_owned_flow() {
                 | "process_restart"
                 | "process_pause"
                 | "process_resume"
+                | "agent_run_relay"
                 | "agent_terminal_read"
                 | "agent_wait"
                 | "docs_list"
@@ -617,6 +618,7 @@ fn every_tool_maps_to_a_single_result_command_or_an_owned_flow() {
                 | "process_restart"
                 | "process_pause"
                 | "process_resume"
+                | "agent_run_relay"
                 | "agent_terminal_read"
                 | "agent_wait"
                 | "docs_list"
@@ -709,6 +711,16 @@ fn every_tool_has_a_corresponding_cli_workflow() {
             );
             continue;
         }
+        // Relay runs use the MCP client's elicitation, through `hub mcp serve`.
+        if name == "agent_run_relay" {
+            assert!(
+                cli.find_subcommand("mcp")
+                    .unwrap()
+                    .find_subcommand("serve")
+                    .is_some()
+            );
+            continue;
+        }
         let mut words = name.split('_');
         while let Some(word) = words.next() {
             // A hyphenated CLI word is one tool word per part: `data-reset`
@@ -758,7 +770,11 @@ fn setup_preserves_review_for_tools_with_sensitive_effects() {
         );
         let turns = matches!(
             offered.name.as_str(),
-            "agent_start" | "agent_message" | "plugin_workflow_run" | "plugin_workflow_resume"
+            "agent_start"
+                | "agent_run_relay"
+                | "agent_message"
+                | "plugin_workflow_run"
+                | "plugin_workflow_resume"
         );
         assert_eq!(
             offered.approved,
@@ -785,6 +801,7 @@ fn setup_preserves_review_for_tools_with_sensitive_effects() {
         "workspace_remove",
         "workspace_data_reset",
         "agent_start",
+        "agent_run_relay",
         "agent_message",
         "agent_stop",
         "manager_drain",

@@ -241,6 +241,7 @@ type ElicitResume = Box<dyn FnOnce(crate::elicitation::Answer, &Context) -> Outc
 pub struct Elicit {
     question: crate::elicitation::Request,
     resume: ElicitResume,
+    source_closed: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Elicit {
@@ -252,7 +253,17 @@ impl Elicit {
         Self {
             question,
             resume: Box::new(resume),
+            source_closed: None,
         }
+    }
+
+    /// Withdraws the prompt and resumes with `Answer::Unavailable` when a
+    /// relayed source withdraws the question or disconnects. The flag stays set
+    /// for this question. A continuation can issue a new question with a new flag.
+    #[must_use]
+    pub fn until_source_closes(mut self, closed: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.source_closed = Some(closed);
+        self
     }
 }
 

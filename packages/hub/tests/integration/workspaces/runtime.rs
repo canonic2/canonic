@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod agent_relay;
 mod commands;
 mod compose;
 mod handover;

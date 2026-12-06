@@ -27,6 +27,12 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
         &[],
     ),
     (
+        "agent_run_relay",
+        "On explicit user request, run a Codex or Claude Code turn in a macOS workspace and relay its human input to this MCP client.",
+        &["workspace", "kind", "prompt", "model", "resume"],
+        &["kind", "prompt"],
+    ),
+    (
         "agent_show",
         "Show one agent with its capabilities.",
         &["workspace", "agent", "refresh"],
@@ -101,6 +107,8 @@ fn schema(tool: &str, field: &str) -> Value {
         "workspace" => text(
             "Workspace ID or name; defaults to the workspace whose checkout contains the server's working directory.",
         ),
+        "kind" if tool == "agent_run_relay" => json!({"enum":["codex","claude"],
+            "description":"Choose the installed Codex or Claude Code native protocol host."}),
         "kind" => text("Agent kind: codex, claude or another agent ID Hub supports."),
         "agent" if tool == "agent_message" => text(
             "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
@@ -133,6 +141,12 @@ fn schema(tool: &str, field: &str) -> Value {
         }
         "prompt" if tool == "agent_message" => text(
             "The exact prompt, up to 128 KiB, or 32 KiB with no control characters other than newlines and tabs for a terminal; it is never passed through a shell.",
+        ),
+        "prompt" if tool == "agent_run_relay" => {
+            text("The exact prompt for the single turn, up to 128 KiB.")
+        }
+        "resume" if tool == "agent_run_relay" => text(
+            "Single-use token from a completed Codex relay turn on this connection. Use the same workspace and kind with a new prompt.",
         ),
         "prompt" => text(
             "The exact prompt, up to 128 KiB; it is never passed through a shell. A terminal launch returns it as pending_prompt if the user must enter it.",

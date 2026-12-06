@@ -151,6 +151,7 @@ struct Waiting {
     resume: Continuation,
     elicitation: Value,
     holds_key: bool,
+    source_closed: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 enum Continuation {
@@ -430,9 +431,32 @@ impl Scheduler {
         while let Ok((sequence, finish)) = self.finished.try_recv() {
             self.complete(session, sequence, finish, &mut out);
         }
+        self.withdraw_closed_source(session, &mut out);
         self.expire(session, &mut out, Instant::now());
         self.pump(session, &mut out);
         out
+    }
+
+    fn withdraw_closed_source(&mut self, session: &mut Session, out: &mut Vec<Outgoing>) {
+        if self
+            .waiting
+            .as_ref()
+            .and_then(|waiting| waiting.source_closed.as_ref())
+            .is_some_and(|closed| closed.load(std::sync::atomic::Ordering::Acquire))
+            && let Some(waiting) = self.take_waiting()
+            && let Continuation::Elicit(resume) = waiting.resume
+        {
+            if let Some(notice) = session.cancel_confirmation(&waiting.elicitation) {
+                out.push(
+                    Outgoing::Value(notice).observed(&waiting.meta.trace, FrameKind::Cancellation),
+                );
+            }
+            self.queue_resume(
+                waiting.meta,
+                Work::ElicitResume(resume, crate::elicitation::Answer::Unavailable),
+                false,
+            );
+        }
     }
 
     /// Stops a request the client cancelled. The session has already released its ID.
@@ -605,6 +629,14 @@ impl Scheduler {
             .chain(running)
             .min()
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .into_iter()
+            .chain(
+                self.waiting
+                    .as_ref()
+                    .and_then(|wait| wait.source_closed.as_ref())
+                    .map(|_| Duration::from_millis(100)),
+            )
+            .min()
     }
 
     /// Cancels all work and joins the workers.
@@ -800,6 +832,7 @@ impl Scheduler {
                     resume: Continuation::Confirm(confirm.resume),
                     elicitation,
                     holds_key,
+                    source_closed: None,
                 });
             }
             Err(decision) => self.queue_resume(meta, Work::Resume(confirm.resume, decision), true),
@@ -878,6 +911,7 @@ impl Scheduler {
                     resume: Continuation::Elicit(step.resume),
                     elicitation,
                     holds_key,
+                    source_closed: step.source_closed,
                 });
             }
             Err(answer) => self.queue_resume(meta, Work::ElicitResume(step.resume, answer), true),
