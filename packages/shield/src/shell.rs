@@ -495,18 +495,15 @@ impl Analysis<'_> {
         state: &mut State,
         depth: usize,
     ) -> Result<Decision, Error> {
-        // A redirection of descriptor 0 replaces or closes the piped input.
-        if redirections.iter().any(|redirect| {
-            redirect
-                .descriptor
-                .as_deref()
-                .map_or(redirect.operator.starts_with('<'), |fd| fd == "0")
-        }) {
-            state.stdin_pipe = false;
-        }
+        // Only the launched command reads the pipe: substitutions in redirection
+        // targets and assignments, including their background jobs, do not. A
+        // redirection that replaces, moves or closes descriptor 0, under any
+        // spelling of its number, ends it.
+        let piped = std::mem::take(&mut state.stdin_pipe)
+            && redirection::analyze(redirections).stdin
+                == (redirection::Target::Inherited { descriptor: 0 });
         let redirects = self.redirections(redirections, words, state, depth)?;
         if words.is_empty() {
-            state.stdin_pipe = false;
             return Ok(redirects.max(Decision::Ask));
         }
         let prefix = words
@@ -545,6 +542,7 @@ impl Analysis<'_> {
             }
             let mut launch = state.clone();
             launch.environment_unknown = true;
+            launch.stdin_pipe = piped;
             let operands =
                 positional_words(&words[prefix..], state, self.dialect, self.checkpoint)?;
             // Operand expansion uses the parent values. Temporary assignment
@@ -589,6 +587,7 @@ impl Analysis<'_> {
                 .max(redirects)
                 .max(assignment_decision));
         }
+        state.stdin_pipe = piped;
         Ok(self
             .command(span, words, state, depth, CommandContext::default())?
             .max(redirects))
@@ -1256,8 +1255,12 @@ impl Analysis<'_> {
         // Cwd determines contextual rule eligibility. Submitted constructs and
         // unresolved operands have their own coverage checks.
         let unknown_context = state.cwd_unknown;
-        let (mut evaluation, policy_request) =
-            self.contextual_evaluation(&request, state, launch.assignments.as_deref())?;
+        let (mut evaluation, policy_request) = self.contextual_evaluation(
+            &request,
+            state,
+            launch.assignments.as_deref(),
+            launch.piped,
+        )?;
         if let Some(review) = launch.assignments {
             review.allowed = evaluation.evaluation().allows_command_environment();
             review.evaluated = true;
@@ -1408,10 +1411,14 @@ impl Analysis<'_> {
         request: &Request,
         state: &State,
         assignments: Option<&AssignmentReview<'_>>,
+        piped: bool,
     ) -> Result<CandidateEvaluation, Error> {
-        let changed = (state.filesystem_unknown || state.environment_unknown).then(|| {
+        let changed = (state.filesystem_unknown || state.environment_unknown || piped).then(|| {
             let mut scope = self.working_files.cloned().unwrap_or_default();
             scope.filesystem_unknown |= state.filesystem_unknown;
+            if piped {
+                scope.stdin = crate::location::StdinSource::Pipe;
+            }
             if state.environment_unknown {
                 scope.nonempty_environment = None;
             }
@@ -1444,6 +1451,7 @@ impl Analysis<'_> {
         request: &Request,
         state: &State,
         assignments: Option<&AssignmentReview<'_>>,
+        piped: bool,
     ) -> Result<Evaluated, Error> {
         if self.trusted_container_script {
             return self.container_evaluation(
@@ -1454,7 +1462,7 @@ impl Analysis<'_> {
                 },
             );
         }
-        let evaluation = self.contextual_argv(request, state, assignments)?;
+        let evaluation = self.contextual_argv(request, state, assignments, piped)?;
         // The evaluator matched the command as run from the folder its declared
         // directory option chose; report that request beside the written one.
         if let Some(normalized) = evaluation.directory_request() {

@@ -29,7 +29,7 @@ pub(crate) mod touch;
 pub(crate) mod windows;
 mod working_files;
 mod writers;
-pub(crate) use working_files::WorkingFiles;
+pub(crate) use working_files::{StdinSource, WorkingFiles};
 
 fn hidden(path: &Path) -> bool {
     path.components().any(
@@ -1057,7 +1057,16 @@ impl Observer {
             .as_ref()
             .is_some_and(|scope| scope.sole_operation);
         let stable = !self.filesystem_unknown();
+        let piped = self
+            .working_files
+            .as_ref()
+            .is_some_and(|scope| scope.stdin == StdinSource::Pipe);
         supabase::migration_new(self, stable)
+            .or_else(|| {
+                piped
+                    .then(|| targets::piped_rg(&self.input, &self.cwd, stable))
+                    .flatten()
+            })
             .unwrap_or_else(|| targets::collect(&self.input, &self.cwd, alone, stable))
     }
 
