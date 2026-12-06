@@ -82,6 +82,7 @@ impl AgentAdapter for OpenCode {
             session: text(&host["sessionID"], 4096)?,
             cwd: cwd.into(),
             operation,
+            approval: self.approval(event),
             // Mutable plugin configuration and shell startup files do not
             // establish the actual launch cwd, dialect or command resolution.
             context_complete: tool != "bash",

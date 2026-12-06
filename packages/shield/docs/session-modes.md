@@ -20,14 +20,15 @@ mode never changes the project's policy files, and it ends with the session.
 
 | Mode | Allow | Ask | Deny | Switching into it |
 | --- | --- | --- | --- | --- |
-| `default` | runs | prompts; a host that cannot prompt follows its default mode | refused | immediate; your confirmation from `deny-asks` |
+| `default` | runs | follows the integration's approval flow | refused | immediate; your confirmation from `deny-asks` |
 | `deny-asks` | runs | refused with guidance | refused | immediate |
 | `allow-asks` | runs | runs | refused | your confirmation |
 | `allow-all` | runs | runs | runs | your confirmation |
 
-- **`default`** is what every session starts in. Claude Code shows its own
-  prompt. Codex, which cannot prompt from its hook, follows
-  `default_mode.codex`, `deny-asks` or `allow-asks`.
+- **`default`** is what every session starts in. Claude Code normally shows its
+  own prompt. In Claude Code auto mode, Shield blocks pending Asks and offers
+  [in-session approval](project-review.md#allowing-one-blocked-request) when
+  eligible. Codex follows `default_mode.codex`, `deny-asks` or `allow-asks`.
 - **`deny-asks`** holds an agent to policy. An Ask is refused with Shield's
   guidance, so the agent revises the request or reports what it needed. Nobody
   is there to answer a form, so the refusal starts "Shield: refused; this

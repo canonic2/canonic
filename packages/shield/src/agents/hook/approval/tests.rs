@@ -30,14 +30,16 @@ fn enroll(root: &Path) {
     );
 }
 
-/// A policy that denies `acme` through rule `acme-config` and asks for `acme-push`.
+/// A policy with explicit Allow, Ask and Deny rules for Acme commands.
 fn policy_fixture() -> (assert_fs::TempDir, review::Context) {
     let root = assert_fs::TempDir::new().unwrap();
     let any = json!({"kind":"any"});
     let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],
         "rules":[
+            {"id":"acme-status","decision":"allow","conditions":{"domain":"argv","executable":"acme-status","arguments":any}},
             {"id":"acme-config","decision":"deny","conditions":{"domain":"argv","executable":"acme","arguments":any}},
-            {"id":"acme-push","decision":"ask","conditions":{"domain":"argv","executable":"acme-push","arguments":any}}
+            {"id":"acme-push","decision":"ask","conditions":{"domain":"argv","executable":"acme-push","arguments":any}},
+            {"id":"acme-publish","decision":"ask","guidance":{"message":"Publishes the Acme sample guide."},"conditions":{"domain":"argv","executable":"acme-publish","arguments":any}}
         ]}).to_string();
     let bundle = Bundle::capture(
         "schema_version: 1\npacks: []\nrules: rules.yml\n",
@@ -364,6 +366,17 @@ fn web_reviews_decline_suppresses_save_offers_in_ten_native_calls() {
             assert!(!agent_context(&asked).contains(instruction), "{asked}");
         }
     }
+    let auto = hook(
+        root,
+        "claude",
+        Event::Before,
+        &json!({"hook_event_name":"PreToolUse","permission_mode":"auto","tool_name":"WebFetch",
+            "tool_use_id":"auto-site","session_id":"acme-session","cwd":root,
+            "tool_input":{"url":"http://service.other-workspace.localhost:3000/","prompt":"Read the title"}}),
+    );
+    assert_eq!(auto["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(offered_id(&auto).is_some(), "{auto}");
+    assert!(!agent_context(&auto).contains("policy_apply"), "{auto}");
     let completed = hook(
         root,
         "claude",
@@ -423,6 +436,72 @@ fn web_reviews_decline_suppresses_save_offers_in_ten_native_calls() {
         blocked["hookSpecificOutput"]["permissionDecision"], "deny",
         "{blocked}"
     );
+}
+
+#[test]
+fn claude_auto_asks_offer_shield_review_and_keep_other_decisions() {
+    let (_folder, context) = policy_fixture();
+    let root = Path::new(&context.project_root);
+    let mut host = json!({"hook_event_name":"PreToolUse","tool_name":"WebSearch",
+        "tool_use_id":"acme-search","session_id":"acme-session","cwd":root,
+        "tool_input":{"query":"Acme sample guide"}});
+    for mode in [Value::Null, json!("default"), json!("auto")] {
+        if !mode.is_null() {
+            host["permission_mode"] = mode.clone();
+        }
+        let reply = hook(root, "claude", Event::Before, &host);
+        let auto = mode == "auto";
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"],
+            if auto { "deny" } else { "ask" }
+        );
+        assert_eq!(offered_id(&reply).is_some(), auto, "{reply}");
+        assert!(agent_context(&reply).contains("policy_propose"), "{reply}");
+        assert!(agent_context(&reply).contains("policy_apply"), "{reply}");
+    }
+    host["tool_name"] = json!("Bash");
+    for (command, decision) in [
+        ("acme-status", "allow"),
+        ("acme-publish", "deny"),
+        ("acme", "deny"),
+    ] {
+        host["tool_input"] = json!({"command":command});
+        let reply = hook(root, "claude", Event::Before, &host);
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"], decision,
+            "{reply}"
+        );
+        assert_eq!(
+            reason(&reply).contains("auto mode"),
+            command == "acme-publish",
+            "{reply}"
+        );
+        if command == "acme-publish" {
+            assert!(
+                reason(&reply).contains("Publishes the Acme sample guide."),
+                "{reply}"
+            );
+        }
+    }
+
+    // In-project reads follow ordinary policy. Use a separate fixture to
+    // exercise the sensitive agent-settings guard for reads outside the project.
+    let outside = assert_fs::TempDir::new().unwrap();
+    let settings = outside.path().join(".mcp.json");
+    fs::write(&settings, "{}").unwrap();
+    host["tool_name"] = json!("Read");
+    host["tool_use_id"] = json!("acme-settings-read");
+    host["tool_input"] = json!({"file_path":settings});
+    for (mode, decision) in [("default", "ask"), ("auto", "deny")] {
+        host["permission_mode"] = json!(mode);
+        let reply = hook(root, "claude", Event::Before, &host);
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"], decision,
+            "{reply}"
+        );
+        assert!(reason(&reply).contains("credentials"), "{reply}");
+        assert_eq!(offered_id(&reply).is_some(), mode == "auto", "{reply}");
+    }
 }
 
 #[test]

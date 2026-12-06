@@ -138,6 +138,9 @@ impl AgentAdapter for ClaudeCode {
     }
     fn request<'a>(&self, host: &'a Value) -> Option<Request<'a>> {
         let mut r = envelope(host, self)?;
+        if r.event == Event::Before && host["permission_mode"].as_str() == Some("auto") {
+            r.approval = NativeApproval::ShieldReview;
+        }
         let tool = text(&host["tool_name"], 128)?;
         if SESSION_TOOLS.contains(&tool) {
             return Some(r);

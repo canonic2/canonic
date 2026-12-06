@@ -213,7 +213,7 @@ fn unique_pack_offers_deliver_shared_instructions_only_in_agent_context() {
     let reply = feedback::respond(
         root,
         claude,
-        Event::Before,
+        claude.approval(Event::Before),
         &receipt,
         &operation,
         "acme-session",
@@ -239,7 +239,7 @@ fn unique_pack_offers_deliver_shared_instructions_only_in_agent_context() {
         let reply = feedback::respond(
             root,
             codex,
-            Event::Before,
+            codex.approval(Event::Before),
             &receipt,
             &operation,
             "acme-session",

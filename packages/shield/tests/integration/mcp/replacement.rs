@@ -18,8 +18,10 @@ fn installed_mcp_serves_while_incompatible_worker_requests_reconnect() {
             .success()
     );
     let mut command = Command::new(&anchor);
+    // A shared log directory can emit an unrelated warning before the reconnect notice.
     command
-        .args(["mcp", "serve"])
+        .args(["mcp", "serve", "--debug-log-dir"])
+        .arg(project.path().join("diagnostics"))
         .current_dir(project.path())
         .env("HOME", crate::fixture_home(project.path()));
     let mut server = Server::spawn_with_stderr(&mut command, Stdio::piped());

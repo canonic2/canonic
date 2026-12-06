@@ -99,6 +99,7 @@ impl AgentAdapter for Copilot {
             session: text(&host["sessionId"], 4096)?,
             cwd: cwd.into(),
             operation,
+            approval: self.approval(event),
             // Reused shell IDs can retain an earlier start directory. The
             // envelope gives the session cwd, not that shell's directory.
             context_complete: !matches!(tool, "bash" | "powershell")

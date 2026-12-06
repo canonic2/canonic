@@ -81,8 +81,11 @@ examples.
 
 ## What happens after Ask
 
-Claude's supported native requests use its permission prompt or connected SDK
-permission callback. Without a permission host, an unanswered Ask is refused.
+Claude's supported native requests normally use its permission prompt or connected
+SDK permission callback. In Claude Code auto mode, Shield blocks pending Asks
+and offers its own approval flow. Accept an exact one-time request in Shield's
+confirmation form to let the agent retry once, or review a rule for future
+matching requests. WebSearch follows the normal project policy.
 
 Codex PreToolUse cannot show a Shield approval prompt. A new setup sets its
 default mode to `allow-asks` for every profile; repeated setup preserves the
@@ -109,15 +112,16 @@ Unmodeled Codex internal tools retain host permissions without a Shield decision
 Automatic Ask allowance is also suspended while a confirmed setup needs repair.
 See [native interception](claude-project.md) for the exact boundaries.
 
-The separate `shield request approve` workflow grants one exact stored request for
-supported SDK reads or checked native execution. It does not authorize a native
-agent-hook retry. See [action approvals](project-review.md#action-approvals).
+The `shield request approve` CLI grants an exact stored request for supported SDK
+reads or checked native execution. Native-hook retries use the separate
+in-session `request_approve` tool. See [action approvals](project-review.md#action-approvals).
 
 ## Approving a request versus changing policy
 
 | Your intent | Use | Effect |
 | --- | --- | --- |
 | Let a native agent request proceed after Ask | The host's permission flow, where supported | Handles that request under the host's approval rules. |
+| Let a blocked Claude Code auto-mode request proceed once | The agent's Shield confirmation form | Authorizes one identical retry in the session. |
 | Approve a stored SDK read or bounded native-run request | `shield request list`, then `shield request approve REQUEST` | Grants an exact retry under that workflow's limits. |
 | Change how future matching requests are decided | A reviewed pack or custom-rule change | Publishes a new active policy. |
 

@@ -14,6 +14,8 @@ pub(crate) enum NativeApproval {
     Prompt,
     Fallback,
     ExistingPrompt,
+    // The host can decide an Ask automatically. Pending Asks need Shield review.
+    ShieldReview,
 }
 
 #[derive(Clone, Copy)]

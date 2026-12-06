@@ -965,7 +965,7 @@ fn without_working_files(root: &Path, agent: &str, operation: &Value) -> Value {
     let reply = crate::agents::feedback::respond(
         root,
         adapter,
-        Event::Before,
+        adapter.approval(Event::Before),
         &receipt,
         operation,
         "acme-session",

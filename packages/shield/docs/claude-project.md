@@ -222,9 +222,9 @@ proposing an allowance. A command can be denied for its argument form even when
 its input file is readable; folder-access suggestions require a matching
 outside-location failure.
 
-Claude Ask reads and shell requests use its permission prompt or SDK callback;
-without a permission host, they block. Stored grants belong to the separate
-[SDK consumer](claude-read-only.md) and cannot authorize native-hook retries.
+Claude Ask reads and shell requests normally use its permission prompt or SDK
+callback. In Claude Code auto mode, pending Asks block and eligible requests can
+use [in-session one-time approval](project-review.md#allowing-one-blocked-request).
 Arguments containing only an unresolved exit-status expansion (`$?` or `${?}`),
 such as `echo "exit $?"`, keep ordinary approval instead of requiring a rewrite.
 Shield does not guess the status or propose exact literal arguments for it.

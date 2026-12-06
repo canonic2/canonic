@@ -10,6 +10,7 @@ use canonic_process_kit::{
     worker::{Transition, Worker},
 };
 use std::{
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -70,15 +71,21 @@ fn modern_update(id: i64, state: Option<Value>, answer: Option<Value>) -> Value 
     request
 }
 
-#[test]
-fn captured_update_pins_implementation_until_modern_settings_are_answered() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = Root::explicit(directory.path().join("f")).unwrap();
-    let lease = Lease::acquire(&root, Duration::ZERO).unwrap();
-    let build = env!("CARGO_PKG_VERSION");
-    let identity = Identity::new(build.into(), wire::VERSION, vec![]).unwrap();
+struct ReplacementFixture {
+    transport: Transport,
+    project: Project,
+    source: PathBuf,
+    frontend: Arc<Frontend>,
+    server: Arc<Server>,
+    contract: Contract,
+}
+
+fn prepare_replacement(
+    lease: Lease,
+    identity: &Identity,
+    captures: &Arc<AtomicUsize>,
+) -> ReplacementFixture {
     let budget = Duration::from_millis(100);
-    let captures = Arc::new(AtomicUsize::new(0));
     let mut fixture = None;
     let (transport, project, source) = fresh_with_transport(
         false,
@@ -97,7 +104,7 @@ fn captured_update_pins_implementation_until_modern_settings_are_answered() {
                 lease,
                 identity.clone(),
                 Arc::new(FixtureWorker {
-                    identity: Identity::new(build.into(), wire::VERSION, vec![]).unwrap(),
+                    identity: Identity::new(identity.build.clone(), wire::VERSION, vec![]).unwrap(),
                     server: server.clone(),
                     contract: contract.clone(),
                     captures: captures.clone(),
@@ -141,6 +148,32 @@ fn captured_update_pins_implementation_until_modern_settings_are_answered() {
     pack["variables"]["target"] =
         json!({"type":"string","description":"Required target","required":true});
     publish(&source, &[("new.yml", pack.to_string())]);
+
+    ReplacementFixture {
+        transport,
+        project,
+        source,
+        frontend,
+        server,
+        contract,
+    }
+}
+
+#[test]
+fn captured_update_pins_implementation_until_modern_settings_are_answered() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = Root::explicit(directory.path().join("f")).unwrap();
+    let lease = Lease::acquire(&root, Duration::ZERO).unwrap();
+    let identity = Identity::new(env!("CARGO_PKG_VERSION").into(), wire::VERSION, vec![]).unwrap();
+    let captures = Arc::new(AtomicUsize::new(0));
+    let ReplacementFixture {
+        transport,
+        project,
+        source,
+        frontend,
+        server,
+        contract,
+    } = prepare_replacement(lease, &identity, &captures);
 
     let revision = project.revision();
     let count = proposals(&project);

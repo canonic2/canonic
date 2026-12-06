@@ -463,14 +463,11 @@ impl Server {
             call.action.is_some(),
         ) {
             Ok(Some(question)) => {
-                let worker = match context.worker_hold() {
-                    Ok(worker) => worker,
-                    Err(_) => {
-                        return Outcome::Method(Err(RpcError::new(
-                            rpc::INTERNAL_ERROR,
-                            "Shield cannot retain the implementation for this confirmation",
-                        )));
-                    }
+                let Ok(worker) = context.worker_hold() else {
+                    return Outcome::Method(Err(RpcError::new(
+                        rpc::INTERNAL_ERROR,
+                        "Shield cannot retain the implementation for this confirmation",
+                    )));
                 };
                 let mut guard = match PolicyWait::begin(
                     &self.policy_waits,
