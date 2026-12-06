@@ -587,8 +587,14 @@ mod tests {
     #[test]
     fn native_archives_keep_shield_and_its_notices_in_the_portable_layout() {
         let graph = json!({
-            "packages": [{"id": "root", "name": "canonic-shield", "version": "1.2.3", "source": null}],
-            "resolve": {"root": "root", "nodes": [{"id": "root", "deps": []}]}
+            "packages": [
+                {"id": "root", "name": "canonic-shield", "version": "1.2.3", "source": null},
+                {"id": "process", "name": "canonic-process-kit", "version": "1.2.3", "source": null}
+            ],
+            "resolve": {"root": "root", "nodes": [
+                {"id": "root", "deps": [{"pkg": "process", "dep_kinds": [{"kind": null}]}]},
+                {"id": "process", "deps": []}
+            ]}
         });
         for (target, name) in [
             ("x86_64-apple-darwin", "shield"),
@@ -629,6 +635,10 @@ mod tests {
             };
 
             assert_eq!(fs::read(installed.join(name)).unwrap(), b"test binary");
+            assert_eq!(
+                fs::read(installed.join("LICENSE")).unwrap(),
+                b"Acme license"
+            );
             assert!(
                 installed
                     .join("licenses/rust-standard-library/COPYRIGHT-library.html")
@@ -641,7 +651,10 @@ mod tests {
                 build["binary_sha256"],
                 json!(digest(&installed.join(name)).unwrap())
             );
-            assert_eq!(build["first_party"], json!(["canonic-shield 1.2.3"]));
+            assert_eq!(
+                build["first_party"],
+                json!(["canonic-process-kit 1.2.3", "canonic-shield 1.2.3"])
+            );
             let archive_file = archive.file_name().unwrap().to_string_lossy().into_owned();
             assert_eq!(
                 fs::read_to_string(root.path().join(format!("{archive_file}.sha256"))).unwrap(),
