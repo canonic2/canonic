@@ -13,6 +13,7 @@ use crate::{
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
         claude,
         milestones::{Event, Journal, Screen, ScreenWatch, Source, TaskWatch},
+        terminal_turn_observable,
     },
     workspaces::{manager, project, storage},
 };
@@ -55,6 +56,7 @@ const CLOSED_GRACE: Duration = Duration::from_secs(5);
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
 /// Output this recent means the screen may still be changing.
 const QUIET: Duration = Duration::from_secs(1);
+const NOT_OBSERVABLE: &str = "not_observable";
 /// The largest message written into a terminal, as one pasted turn.
 const MESSAGE_BYTES: usize = 32 * 1024;
 
@@ -247,11 +249,11 @@ impl<'a> Launch<'a> {
         check_terminal_cancellation(cancelled)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let mut journal = Journal::new(model::id()?, &self.id, self.workspace, self.kind);
-        if self.kind != "claude" {
+        if !terminal_turn_observable(self.kind) {
             journal.push(Event::new(
                 "agent.unknown",
                 Source::Terminal,
-                json!({"reason": "not_observable"}),
+                json!({"reason": NOT_OBSERVABLE}),
             ));
         }
         let terminal = Arc::new(Terminal {
@@ -479,16 +481,11 @@ impl Terminal {
             .encode(&Position::Keyset(offset.to_be_bytes().to_vec()))?)
     }
 
-    /// Whether Hub can read this terminal's screen: Claude only.
-    fn screen_observable(&self) -> bool {
-        self.kind == "claude"
-    }
-
     /// Hub's reading of a live interactive Claude terminal's screen, or
     /// `None` while it is still changing. Other terminals are unknown.
     fn read_screen(&self, state: &State, now: Instant) -> Option<Screen> {
-        if !self.screen_observable() {
-            return Some(Screen::Unknown("not_observable"));
+        if !terminal_turn_observable(&self.kind) {
+            return Some(Screen::Unknown(NOT_OBSERVABLE));
         }
         let observed = state.observed();
         Some(match screen(state, now) {
@@ -658,7 +655,7 @@ impl Sessions {
                 .ok_or_else(starting),
             None => Err(Error::new(
                 "terminal_missing",
-                "this MCP connection does not own that terminal",
+                "this MCP connection does not own that terminal; use the starting connection for output, use agent_show in the terminal's workspace for the attach command, or follow milestones with agent_wait",
             )),
         }
     }
@@ -690,6 +687,7 @@ impl Sessions {
     /// before releasing the state lock so capture can drain during the write.
     pub(crate) fn message(&self, root: &Path, id: &str, prompt: &str) -> Result<Value> {
         let terminal = self.terminal(root, id)?;
+        // Message delivery also needs Claude's prompt encoding and readiness checks.
         if terminal.kind != "claude" {
             let mut error = Error::new(
                 "agent_capability",
@@ -701,6 +699,10 @@ impl Sessions {
             error
                 .context
                 .insert("capability".into(), json!("terminal_message"));
+            error.context.insert(
+                "attach_command".into(),
+                json!(crate::features::agents::attach_command(root, id)),
+            );
             return Err(error);
         }
         if prompt.len() > MESSAGE_BYTES {
@@ -743,7 +745,23 @@ impl Sessions {
     }
 
     pub(crate) fn read(&self, root: &Path, id: &str, arguments: &Value) -> Result<Value> {
-        let terminal = self.terminal(root, id)?;
+        let terminal = self.terminal(root, id).map_err(|mut error| {
+            // Give a same-project observer a handoff for a known terminal
+            // without opening the starting connection's capture buffer.
+            if error.code == "terminal_missing"
+                && let Ok(registry) = storage::Store::snapshot(root)
+                && let Some(execution) = crate::features::agents::read::live_terminal(&registry, id)
+            {
+                error
+                    .context
+                    .insert("workspace_id".into(), json!(execution.workspace_id));
+                error.context.insert(
+                    "attach_command".into(),
+                    json!(crate::features::agents::attach_command(root, id)),
+                );
+            }
+            error
+        })?;
         let request = page::Request::from_mcp_units(arguments, TERMINAL_PAGE_LIMITS)?;
         let limit = request.limit.get();
         if limit < TERMINAL_PAGE_MIN {
@@ -770,14 +788,19 @@ impl Sessions {
         )?;
         let cursor = position.map(|offset| terminal.cursor(offset)).transpose()?;
         page["next_cursor"] = json!(cursor);
-        if page["closed"] == true
-            && let Ok(result) = owned::execution(root, id)
-            && super::terminal_phase(&result["execution"])
-        {
-            page["exit_status"] = json!(super::exit_status(&result));
+        if page["closed"] == false {
+            page["attach_command"] = json!(crate::features::agents::attach_command(root, id));
+        } else if let Some(status) = execution_exit_status(root, id) {
+            page["exit_status"] = json!(status);
         }
         Ok(page)
     }
+}
+
+/// The ended execution's exit status, once the manager records it.
+fn execution_exit_status(root: &Path, execution: &str) -> Option<u8> {
+    let view = owned::execution(root, execution).ok()?;
+    super::terminal_phase(&view["execution"]).then(|| super::exit_status(&view))
 }
 
 /// Why a live terminal's observed output does not show it idle and settled:
@@ -879,7 +902,7 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
         thread::sleep(POLL);
         let closed = {
             let mut state = terminal.state();
-            if terminal.screen_observable()
+            if terminal_turn_observable(&terminal.kind)
                 && !state.closed
                 && let Some(screen) = terminal.read_screen(&state, Instant::now())
             {

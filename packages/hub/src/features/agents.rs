@@ -111,6 +111,13 @@ pub(crate) fn attach_command(root: &std::path::Path, execution: &str) -> String 
     crate::workspaces::project::command(root, &format!("agent attach {execution}"))
 }
 
+/// Whether Hub can read an interactive terminal's screen for turn state: Claude only.
+pub(crate) fn terminal_turn_observable(kind: &str) -> bool {
+    kind == "claude"
+}
+
+pub(crate) const TERMINAL_OBSERVATION_HINT: &str = "Hub cannot infer turn state from this interactive terminal. Attach to inspect it, or follow agent reports, task changes and process exit with agent_wait or hub agent watch.";
+
 /// Refuses with `workspace_not_ready` unless Hub's agent configuration for
 /// `kind` is published in `checkout`, naming the setup that settles it. `root`
 /// is the project's state root. Generic shells, and kinds Hub publishes

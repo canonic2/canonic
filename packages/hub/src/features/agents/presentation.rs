@@ -36,6 +36,9 @@ fn agent(out: &mut String, agent: &Value) {
             text(&agent["state"]),
             text(&agent["attach_command"])
         );
+        if let Some(hint) = agent["observation_hint"].as_str() {
+            let _ = writeln!(out, "  {hint}");
+        }
         return;
     }
     let _ = writeln!(

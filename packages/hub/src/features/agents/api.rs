@@ -80,9 +80,9 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    /// Show one agent with its capabilities.
+    /// Show one host-thread agent or a live agent terminal.
     Show {
-        /// Agent ID.
+        /// Agent ID or terminal execution ID.
         agent: String,
         #[command(flatten)]
         selection: Selection,
@@ -105,9 +105,9 @@ pub enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// End an agent, archiving its host thread where the adapter supports it; workspace processes and other agents keep running.
+    /// End a host-thread agent and archive its thread when supported; use hub process stop for terminals.
     Stop {
-        /// Agent ID.
+        /// Agent ID, or terminal execution ID for stop instructions.
         agent: String,
         #[command(flatten)]
         selection: Selection,

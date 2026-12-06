@@ -112,6 +112,16 @@ fn agent_list_pages_live_agent_terminals_after_host_thread_records() {
     let list = |input: &Input| {
         crate::features::agents::read::inspect_registry(&root, &state, "agent_list", input)
     };
+    for execution in &unlisted {
+        let mut input = fixture.input();
+        input.id = Some(execution.id.clone());
+        assert_eq!(
+            read::inspect_registry(&root, &state, "agent_show", &input)
+                .unwrap_err()
+                .code,
+            "agent_not_found"
+        );
+    }
     let mut expected: Vec<_> = listed.iter().collect();
     expected.sort_by(|a, b| a.id.cmp(&b.id));
     for limit in [1, 2, 3, 5] {
@@ -172,7 +182,13 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let temp = assert_fs::TempDir::new().unwrap();
+        // macOS socket paths cannot fit a long, per-workspace TMPDIR.
+        let temp = if cfg!(target_os = "macos") {
+            assert_fs::TempDir::new_in("/private/tmp")
+        } else {
+            assert_fs::TempDir::new()
+        }
+        .unwrap();
         let source = temp.path().join("source");
         let checkout = temp.path().join("checkout");
         std::fs::create_dir(&source).unwrap();
@@ -483,6 +499,23 @@ fn pending_closure_refuses_agent_and_task_writes() {
         );
         assert!(fixture.engine.content_read(&fixture.workspace.id).is_ok());
     }
+    // The closure still lists a draining terminal. Its stop diagnostic is a
+    // read, even while host-thread operations and task edits are blocked.
+    let terminal = terminal(
+        &fixture.workspace.id,
+        crate::execution::graph::ExecutionPhase::Running,
+        Some("codex"),
+    );
+    lock(&fixture.engine.store)
+        .unwrap()
+        .state
+        .executions
+        .executions
+        .insert(terminal.id.clone(), terminal.clone());
+    let mut input = fixture.input();
+    input.id = Some(terminal.id);
+    let refusal = fixture.engine.agent("agent_stop", &input).unwrap_err();
+    assert_eq!(refusal.code, "agent_terminal_stop", "{refusal:?}");
 }
 
 #[test]

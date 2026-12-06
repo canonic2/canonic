@@ -530,11 +530,10 @@ fn agent_list_reports_live_agent_terminals_to_every_caller_until_they_end() {
         "{next}"
     );
     assert_ne!(page["data"]["agents"][0], next["data"]["agents"][0]);
-    assert!(other.close().success());
-
     for (_, execution, _) in &started {
-        runtime.call(&["process", "stop", "--execution", execution]);
+        inspect_and_stop_agent_terminal(&runtime, &mut other, execution);
     }
+    assert!(other.close().success());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let agents = client.call("agent_list", json!({}))["data"]["agents"].clone();
@@ -549,6 +548,126 @@ fn agent_list_reports_live_agent_terminals_to_every_caller_until_they_end() {
     }
     assert!(client.close().success());
     runtime.wait(|status| status["state"] == "stopped");
+}
+
+fn inspect_and_stop_agent_terminal(runtime: &Runtime, other: &mut Client, execution: &str) {
+    let request = json!({"agent":execution,"refresh":true});
+    let shown = other.call("agent_show", request);
+    let terminal = &shown["data"]["agent"];
+    assert_eq!(terminal["source"], "terminal", "{shown}");
+    assert_eq!(terminal["execution"], execution, "{shown}");
+    let cli = runtime.call(&["agent", "show", execution, "-w", "acme"]);
+    assert_eq!(cli["agent"]["attach_command"], terminal["attach_command"]);
+    assert_eq!(terminal["turn_observable"], terminal["kind"] == "claude");
+
+    let stopped = other.call("agent_stop", json!({"agent":execution}));
+    assert_eq!(stopped["error"]["code"], "agent_terminal_stop", "{stopped}");
+    let error = &stopped["error"]["context"];
+    assert_eq!(error["execution"], execution, "{stopped}");
+    assert_eq!(error["workspace_id"], terminal["workspace_id"], "{stopped}");
+    assert!(
+        error["stop_command"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("process stop --execution {execution}")),
+        "{stopped}"
+    );
+    assert_eq!(error["stop_tool"]["tool"], "process_stop", "{stopped}");
+    let still_running = other.call("agent_show", json!({"agent":execution}));
+    assert_eq!(
+        still_running["data"]["agent"]["state"], "running",
+        "{still_running}"
+    );
+    let stopped = other.call("process_stop", error["stop_tool"]["arguments"].clone());
+    assert_eq!(stopped["ok"], true, "{stopped}");
+}
+
+#[test]
+fn terminal_stop_action_keeps_another_projects_foreground_owner_with_the_same_id() {
+    let runtime = Runtime::new(json!({"version":2,"services":{"web":{
+        "kind":"process","command":["/bin/sleep","300"],
+        "ready":{"exec":{"command":["/usr/bin/true"]}}
+    }}}));
+    let agent_project = runtime.manager.project.with_file_name("agent-project");
+    let agent_checkout = runtime.manager.checkout.with_file_name("agent-checkout");
+    fs::create_dir(&agent_project).unwrap();
+    fs::create_dir(&agent_checkout).unwrap();
+    let agent_root = project_dir(&agent_project);
+    let mut agent_manager = crate::owned_child::OwnedChild(
+        command(&agent_root)
+            .args(["manager", "start"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_ready(&agent_root, Some(&mut agent_manager.0));
+    call(
+        &agent_root,
+        &[
+            "workspace",
+            "attach",
+            "agent",
+            agent_checkout.to_str().unwrap(),
+        ],
+    );
+
+    let path = agent_terminal_fixture_path(&runtime);
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    let execution = fresh_id();
+    let process = client.call(
+        "process_run",
+        json!({"targets":["web"],"request_id":execution,"wait_ms":8000}),
+    );
+    assert_eq!(process["data"]["execution"]["id"], execution, "{process}");
+    assert_eq!(process["data"]["ready"], true, "{process}");
+    let terminal = client.call(
+        "agent_start",
+        json!({"project":agent_project,"workspace":"agent","request_id":execution,"kind":"codex"}),
+    );
+    assert_eq!(terminal["data"]["execution"], execution, "{terminal}");
+    await_terminal_page(
+        &mut client,
+        &json!({"project":agent_project,"execution":execution}),
+        |page| terminal_output_contains(page, "program: codex"),
+    );
+    let mut other = Client::start(&runtime.manager.root, &runtime.manager.checkout, json!({}));
+    let missing = other.call(
+        "agent_terminal_read",
+        json!({"project":agent_project,"execution":execution}),
+    );
+    assert_eq!(missing["error"]["code"], "terminal_missing", "{missing}");
+    let refused = client.call(
+        "agent_stop",
+        json!({"project":agent_project,"workspace":"agent","agent":execution}),
+    );
+    assert_eq!(refused["error"]["code"], "agent_terminal_stop", "{refused}");
+    let action = &refused["error"]["context"]["stop_tool"];
+    let stopped = client.call(
+        action["tool"].as_str().unwrap(),
+        action["arguments"].clone(),
+    );
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let exited = client.call(
+        "agent_wait",
+        json!({"project":agent_project,"execution":execution,"states":["exited"],"timeout_ms":10000}),
+    );
+    assert_eq!(exited["data"]["state"], "exited", "{exited}");
+    let status = runtime.status();
+    assert_eq!(status["state"], "running", "{status}");
+    assert_eq!(
+        missing["error"]["context"]["attach_command"], terminal["data"]["attach_command"],
+        "{missing}"
+    );
+    assert!(other.close().success());
+    assert!(client.close().success());
+    runtime.wait(|status| status["state"] == "stopped");
+    call(&agent_root, &["manager", "stop"]);
+    assert!(agent_manager.0.wait().unwrap().success());
 }
 
 fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
@@ -996,9 +1115,17 @@ fn await_agent_terminal_page(
     execution: &str,
     ready: impl Fn(&Value) -> bool,
 ) -> Value {
+    await_terminal_page(client, &json!({"execution":execution}), ready)
+}
+
+fn await_terminal_page(
+    client: &mut Client,
+    arguments: &Value,
+    ready: impl Fn(&Value) -> bool,
+) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let page = client.call("agent_terminal_read", json!({"execution":execution}));
+        let page = client.call("agent_terminal_read", arguments.clone());
         assert_eq!(page["ok"], true, "{page}");
         if ready(&page["data"]) {
             return page["data"].clone();
@@ -1215,6 +1342,114 @@ fn agent_wait_result(child: std::process::Child) -> (i32, Value) {
     });
     assert_eq!(envelope["ok"], true, "{envelope}");
     (output.status.code().unwrap(), envelope["data"].clone())
+}
+
+#[test]
+fn codex_terminal_wait_guides_recovery_and_preserves_reports_exit_and_raw_output() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let codex = tools.join("codex");
+    fs::write(
+        &codex,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "test -t 0 && test -t 1 || exit 91\n",
+                "printf '\\033[2K\\rWorking'\n",
+                "while [ ! -f release-codex ]; do /bin/sleep 0.02; done\n",
+                "HUB_TEST_USER_DIR='{user}' '{hub}' agent report done 'fixture finished' >/dev/null 2>/dev/null || exit 9\n",
+                "printf 'finished\\n'\n",
+                "exit 7\n",
+            ),
+            user = crate::workspaces::user_dir(&runtime.manager.root).display(),
+            hub = env!("CARGO_BIN_EXE_hub"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))],
+    );
+    let started = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap();
+    let attach = &started["data"]["attach_command"];
+    let page = await_agent_terminal_page(&mut client, execution, |page| {
+        page["output"] == "\x1b[2K\rWorking"
+    });
+    assert_eq!(page["attach_command"], *attach, "{page}");
+    let refused = client.call(
+        "agent_message",
+        json!({"agent":execution,"prompt":"follow up"}),
+    );
+    assert_eq!(refused["error"]["code"], "agent_capability", "{refused}");
+    assert_eq!(
+        refused["error"]["context"]["capability"], "terminal_message",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["context"]["attach_command"], *attach,
+        "{refused}"
+    );
+
+    let waited = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["done"],"timeout_ms":300}),
+    );
+    let data = &waited["data"];
+    assert_eq!(data["outcome"], "timeout", "{waited}");
+    assert_eq!(data["state"], "unknown", "{waited}");
+    assert_eq!(data["reason"], "not_observable", "{waited}");
+    assert_eq!(data["attach_command"], *attach, "{waited}");
+    assert!(
+        data["observation_hint"]
+            .as_str()
+            .unwrap()
+            .contains("agent reports"),
+        "{waited}"
+    );
+    let since = data["cursor"].as_str().unwrap();
+
+    fs::write(runtime.manager.checkout.join("release-codex"), "").unwrap();
+    let done = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["done"],"since":since,"timeout_ms":5000}),
+    );
+    let milestone = &done["data"]["milestone"];
+    assert_eq!(milestone["type"], "agent.report", "{done}");
+    assert_eq!(milestone["identity"], "verified", "{done}");
+    assert_eq!(milestone["text"], "fixture finished", "{done}");
+    let (status, exited) = agent_wait_result(spawn_agent_wait(&runtime, execution, &[]));
+    assert_eq!(status, 1, "{exited}");
+    assert_eq!(exited["milestone"]["type"], "agent.exited", "{exited}");
+    assert_eq!(exited["milestone"]["exit_status"], 7, "{exited}");
+    assert_closed_terminal_pages(
+        &mut client,
+        execution,
+        page["next_cursor"].as_str().unwrap(),
+    );
+    assert!(client.close().success());
+}
+
+fn assert_closed_terminal_pages(client: &mut Client, execution: &str, cursor: &str) {
+    let first = client.call(
+        "agent_terminal_read",
+        json!({"execution":execution,"cursor":cursor,"limit":4}),
+    );
+    let page = &first["data"];
+    assert_eq!(page["closed"], true, "{first}");
+    assert_eq!(page["output"], "fini", "{first}");
+    let last = client.call(
+        "agent_terminal_read",
+        json!({"execution":execution,"cursor":page["next_cursor"]}),
+    );
+    let page = &last["data"];
+    assert_eq!(page["output"], "shed\r\n", "{last}");
+    assert_eq!(page["exit_status"], 7, "{last}");
+    assert!(page["next_cursor"].is_null(), "{last}");
 }
 
 #[test]

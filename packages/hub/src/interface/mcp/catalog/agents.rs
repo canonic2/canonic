@@ -28,7 +28,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_show",
-        "Show one agent with its capabilities.",
+        "Show a host-thread agent with its capabilities, or a live agent terminal with its execution state and attach command.",
         &["workspace", "agent", "refresh"],
         &["agent"],
     ),
@@ -52,19 +52,19 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_stop",
-        "End an agent, archiving its host thread where the adapter supports it; workspace processes and other agents keep running.",
+        "End a host-thread agent and archive its thread where supported, or get the process_stop action for a live agent terminal.",
         &["workspace", "agent", "if_operation_sequence", "request_id"],
         &["agent"],
     ),
     (
         "agent_terminal_read",
-        "Read a bounded page of output from a terminal started by this connection, with its next cursor and whether the user is attached or capture is paused.",
+        "Read a bounded page of raw PTY output, including redraws, from a terminal started by this connection, with its cursor, capture status and attach command while open.",
         &["execution", "cursor", "limit"],
         &["execution"],
     ),
     (
         "agent_wait",
-        "Wait, without sending input, until a live agent needs input, settles a turn, reports done or exits, with each milestone as a progress notification and, on timeout, the current state and next instead of an error; where the client runs background commands, prefer `hub agent watch EXECUTION --json`.",
+        "Wait without sending input for an agent milestone, with a continuation on timeout and attach guidance when Hub cannot infer turn state.",
         &["execution", "states", "events", "since", "timeout_ms"],
         &["execution"],
     ),
@@ -105,6 +105,10 @@ fn schema(tool: &str, field: &str) -> Value {
         "agent" if tool == "agent_message" => text(
             "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
         ),
+        "agent" if tool == "agent_show" => text("Agent ID or terminal execution ID."),
+        "agent" if tool == "agent_stop" => {
+            text("Agent ID, or terminal execution ID for stop instructions.")
+        }
         "agent" => text("Agent ID."),
         "execution" if tool == "agent_wait" => text(
             "Execution ID returned by agent_start or hub agent start; any same-user terminal of this project.",

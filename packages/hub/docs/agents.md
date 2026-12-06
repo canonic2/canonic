@@ -48,8 +48,10 @@ On macOS, omit `host` to start an identified local CLI. Hub returns
 Poll `agent_terminal_read` with that ID and reuse its opaque `next_cursor`.
 `limit` counts source bytes and accepts 4 through 8192, with a default of
 8192. A live terminal retains a cursor at the current end. A closed terminal
-returns null after its final page. Output may contain ANSI control sequences
-from the CLI. Use the interactive attachment for full-screen prompts.
+returns null after its final page. This is raw PTY output, which may contain
+ANSI control sequences or only redraws such as spinner frames. Use the
+returned `attach_command` to inspect the full screen or to answer a prompt.
+Look for an `agent_report` or a task update to find the agent's result.
 End the execution with `process_stop` or close the originating MCP
 connection.
 
@@ -281,7 +283,13 @@ agents above, whoever started them: an MCP client's `agent_start` or a
 `hub agent start` in another shell. Each terminal shows its kind, execution
 ID, state and the `hub agent attach` command that opens it. In `--json`
 output, terminal entries have `"source": "terminal"` and the agents above
-`"source": "host_thread"`. A terminal leaves the list when it ends. The list
+`"source": "host_thread"`. Pass the execution ID to `hub agent show` or
+`agent_show` in the same workspace to see that terminal on its own.
+`state` is the execution phase, such as `running` or `stopping`.
+`turn_observable` says whether Hub can attempt to classify the agent's
+screen. It is false for interactive Codex, and `observation_hint` gives the
+available ways to check progress. Use `agent_wait` or `hub agent watch`
+for milestones. A terminal leaves the list when it ends. The list
 shows the state Hub last saved: if the project manager stopped unexpectedly,
 for example in a crash or restart, a terminal keeps its last state until a
 Hub command starts the manager again and it recovers the terminal. Terminals
@@ -340,7 +348,8 @@ that text, messages refuse with `unknown` instead of guessing; type into the
 terminal with `hub agent attach` meanwhile. Prompts are at most 32 KiB and
 can't contain control characters other than newlines and tabs. Only the session
 that started the terminal can message it, and other agent kinds refuse with
-`agent_capability`.
+`agent_capability`. Use the returned `attach_command` to type a prompt into
+an interactive Codex terminal.
 
 ## Hear from an agent
 
@@ -396,9 +405,12 @@ terminal or changes the task, and it works from any process of the same user.
 Each milestone is one JSON object with `type`, a stable `id`, `occurred_at`
 (Unix seconds), `workspace_id`, `execution`, `agent_kind`, `source` and a
 `cursor`. `source` says where Hub learned it, most trusted first: `report`,
-`task` and `terminal` (Hub reading a Claude Code screen). Hub reads no Codex screen,
-so a Codex terminal's feed has reports, task changes, its exit and one
-`agent.unknown`.
+`task` and `terminal` (Hub reading a Claude Code screen). Hub cannot infer
+turn state from an interactive Codex screen. Its feed still carries reports,
+task changes and exit, plus an initial `agent.unknown` with reason
+`not_observable`. Use `done` to wait for the agent's completion report,
+`attention` for a question or blocker report, or `exited` for process exit.
+An idle-only wait cannot detect a Codex turn settling.
 
 ### Watch from Claude Code
 
@@ -439,7 +451,10 @@ always ends the wait. The JSON result has the `outcome` (`reached` or
 next `--since`. When the agent needs input at its screen, `attach_command`
 says how to answer it yourself. The timeout is 5 minutes by default, at most
 one hour, and a timeout is not an error: the result reports the agent's
-current state.
+current state. When the interactive terminal's turn state is unknown with
+reason `not_observable`, the result includes `observation_hint` and
+`attach_command`. Attach for a live inspection and use reports or task
+changes for progress.
 
 `agent_wait` takes the same `execution`, `states`, `events`, `since` and
 `timeout_ms`. On timeout it returns `next`: the same arguments with the
@@ -471,6 +486,18 @@ Hub archives the agent's thread first, after checking that the archive affects
 no other thread. No adapter archives today, so the result says the host thread
 remains; close it in the host. Stopping an agent never stops the workspace's
 processes or other agents, and removing a workspace never archives threads.
+
+For a live terminal listed by `agent list`, stop its exact execution:
+
+```sh
+hub process stop --execution EXECUTION
+```
+
+If you pass that execution ID to `hub agent stop` or `agent_stop`, Hub
+returns `agent_terminal_stop` with the project-scoped `stop_command` and
+`stop_tool` for `process_stop`. Follow the process stop confirmation if
+Hub requests one. If stop returns a pending operation, use `hub operation
+show` or `operation_show` to wait for cleanup.
 
 ## Requests and their outcomes
 
@@ -508,6 +535,7 @@ one. A retry with a request ID older than that refuses with
 | `agent_capability` | The adapter or host cannot do this; use the terminal command |
 | `agent_unavailable` | The host cannot be reached or replied in a way Hub cannot use |
 | `agent_not_found` | The workspace has no agent with that ID |
+| `agent_terminal_stop` | The ID is a live agent terminal. Use the returned `process_stop` action |
 | `agent_workspace` | The host thread is not in this workspace's checkout |
 | `agent_unverified` | The agent's thread or host could not be verified |
 | `agent_bound` | The host thread already belongs to an agent of another workspace |
@@ -532,6 +560,8 @@ whether they use it. An agent verified as working refuses the deletion with
 reported as uncertain in the removal preview, which you confirm as usual. A
 request in progress also blocks cleanup until it settles or is cancelled.
 
-MCP clients use `agent_start`, `agent_list`, `agent_show`, `agent_message` and
-`agent_stop` for host-thread operations, `agent_terminal_read` for local
-terminal output and `agent_report` for an agent's reports. See [AI agents (MCP)](mcp.md).
+MCP clients can start, list, inspect, message and stop host-thread agents with
+`agent_start`, `agent_list`, `agent_show`, `agent_message` and `agent_stop`.
+They can inspect a terminal with `agent_show`, read its output with
+`agent_terminal_read`, follow reports with `agent_wait` and stop its
+execution with `process_stop`. See [AI agents (MCP)](mcp.md).

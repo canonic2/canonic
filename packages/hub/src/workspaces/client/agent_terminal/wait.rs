@@ -2,10 +2,10 @@
 //! the terminal owner's endpoint for the execution's milestones. It holds no
 //! manager lock, execution worker or terminal input while it waits.
 
-use super::{Error, Result, observe, owned};
+use super::{Error, NOT_OBSERVABLE, Result, execution_exit_status, observe, owned};
 use crate::{
     features::agents::{
-        attach_command, milestones,
+        TERMINAL_OBSERVATION_HINT, attach_command, milestones,
         wait::{self, Budget, Mode, POLL, Request, Since},
     },
     workspaces::model::now,
@@ -110,7 +110,7 @@ pub(crate) fn follow(
                 // A drained, ended terminal always ends the follow, with a
                 // null status when the manager has none in time.
                 let closed = *closed_at.get_or_insert_with(Instant::now);
-                let status = exit_status(root, &request.execution);
+                let status = execution_exit_status(root, &request.execution);
                 if status.is_some() || expired || closed.elapsed() >= EXIT_STATUS_WAIT {
                     let exited = exited(&observed, status, position.as_ref());
                     handle(&exited);
@@ -205,12 +205,6 @@ fn exited(snapshot: &Value, status: Option<u8>, position: Option<&(String, u64)>
     })
 }
 
-/// The ended execution's exit status, once the manager records it.
-fn exit_status(root: &Path, execution: &str) -> Option<u8> {
-    let view = owned::execution(root, execution).ok()?;
-    super::super::terminal_phase(&view["execution"]).then(|| super::super::exit_status(&view))
-}
-
 /// `hub agent wait` and MCP `agent_wait`: one result, with each milestone
 /// seen on the way passed to `progress`. Returns the result and its exit
 /// status.
@@ -229,9 +223,14 @@ pub(crate) fn wait(
         end.cursor.as_deref(),
         started.elapsed(),
     );
-    if result["state"] == "attention"
-        && (end.milestone.is_none() || result["milestone"]["source"] == "terminal")
-    {
+    let unobservable = result["state"] == "unknown"
+        && (result["reason"] == NOT_OBSERVABLE || result["milestone"]["reason"] == NOT_OBSERVABLE);
+    let screen_prompt = result["state"] == "attention"
+        && (end.milestone.is_none() || result["milestone"]["source"] == "terminal");
+    if unobservable {
+        result["observation_hint"] = json!(TERMINAL_OBSERVATION_HINT);
+    }
+    if screen_prompt || unobservable {
         result["attach_command"] = json!(attach_command(root, &request.execution));
     }
     let code = end
