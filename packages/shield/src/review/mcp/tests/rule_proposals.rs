@@ -91,6 +91,208 @@ fn policy_propose_checks_command_environment_in_both_shell_forms() {
     assert_eq!(checkpoint().policy_revision, before);
 }
 
+#[cfg(unix)]
+#[test]
+fn policy_propose_checks_absolute_executables_and_explicit_environment() {
+    let (root, mut context, connection) = fixture();
+    let executable = format!("{}/tools/target/debug/acme-check", context.project_root);
+    std::fs::create_dir_all(Path::new(&executable).parent().unwrap()).unwrap();
+    std::fs::write(&executable, "fixture only").unwrap();
+    std::fs::create_dir(root.path().join("fixtures")).unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let outside_fixture = outside
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("private-fixture-marker");
+    std::fs::create_dir(&outside_fixture).unwrap();
+    let inherited = |argument, expected| {
+        json!({
+            "input":{"kind":"argv","executable":executable,"arguments":[argument],"original_input":{}},
+            "context":{"cwd":root.path(),"environment":{"ACME_FIXTURES":outside_fixture}},"expected":expected
+        })
+    };
+    let assigned = |launch, directory: &Path, argument, expected| {
+        let source = format!(
+            "{launch}ACME_FIXTURES='{}' '{executable}' {argument}",
+            directory.display()
+        );
+        json!({"input":{"kind":"shell","source":source,"dialect":"bash","original_input":{"command":source}},
+            "context":{"cwd":root.path()},"expected":expected})
+    };
+    let input = |selector, outside: &Path, outside_expected| {
+        json!({
+            "change":{"kind":"rule_add","rule":{
+                "id":"acme-fixture-check","decision":"allow",
+                "conditions":{"domain":"argv","executable":selector,
+                    "arguments":{"kind":"sequence","prefix":[{"one_of":["test","verify"]}],"rest":{"kind":"none"}}},
+                "requirements":{"command_environment":{"ACME_FIXTURES":{"within":{"root":"read"}}}},
+                "on_unmet":{"decision":"deny","message":"private-authored-guidance"}}},
+            "command_checks":[
+                inherited("test", "allow"),
+                inherited("other", "ask"),
+                assigned("", Path::new("fixtures"), "test", "allow"),
+                assigned("env ", Path::new("fixtures"), "verify", "allow"),
+                assigned("", outside, "test", outside_expected)
+            ]
+        })
+    };
+    let glob = "**/tools/target/debug/acme-check";
+    for selector in [json!({"exact":executable}), json!({"glob":glob})] {
+        let proposal = invoke(
+            &context,
+            &connection,
+            "policy_propose",
+            input(selector, &outside_fixture, "deny"),
+        );
+        assert_eq!(proposal["data"]["status"], "pending", "{proposal}");
+    }
+    let refused = invoke(
+        &context,
+        &connection,
+        "policy_propose",
+        input(json!(glob), &outside_fixture, "deny"),
+    );
+    assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    for detail in [
+        "check 1 expected Allow",
+        "returns Ask",
+        "No applied rule",
+        "`glob`",
+        "NAME=value COMMAND",
+    ] {
+        assert!(message.contains(detail), "{message}");
+    }
+
+    let mismatch = input(json!({"glob":glob}), &outside_fixture, "allow");
+    let refused = invoke(&context, &connection, "policy_propose", mismatch);
+    assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+    assert!(refused["data"].is_null(), "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    for detail in [
+        "check 5 expected Allow",
+        "returns Deny",
+        "Applied rule `acme-fixture-check`",
+        "/requirements/command_environment",
+        "location_outside",
+    ] {
+        assert!(message.contains(detail), "{message}");
+    }
+    assert!(!message.contains("private-fixture-marker"), "{message}");
+    assert!(!message.contains("private-authored-guidance"), "{message}");
+    assert!(!message.contains(&executable), "{message}");
+
+    // A registered adapter also recognizes its temporary folders as read
+    // roots. Use the filesystem root as the boundary in its fresh proposal.
+    context.agent = Some("claude".into());
+    let confirmed = input(json!({"glob":glob}), Path::new("/"), "deny");
+    let proposed = invoke(&context, &connection, "policy_propose", confirmed.clone());
+    assert_eq!(proposed["data"]["status"], "pending", "{proposed}");
+    application::apply(&context, &connection, &proposed["data"]["apply_arguments"]);
+    assert_command_checks_against_active_policy(
+        &context,
+        &connection,
+        &confirmed["command_checks"],
+    );
+}
+
+#[cfg(unix)]
+fn assert_command_checks_against_active_policy(
+    context: &Context,
+    connection: &Connection,
+    checks: &Value,
+) {
+    for check in checks.as_array().unwrap() {
+        let decision = invoke(
+            context,
+            connection,
+            "policy_evaluate",
+            json!({
+                "input":check["input"],"context":check["context"]
+            }),
+        );
+        assert_eq!(
+            decision["data"]["decision"], check["expected"],
+            "{decision}"
+        );
+    }
+}
+
+#[test]
+fn policy_propose_reports_the_deciding_pack_without_a_superseded_shell_requirement() {
+    let pack = |id, executable| {
+        json!({"schema_version":1,"kind":"pack","id":id,
+        "version":"1.0.0","description":"Acme test fixture","license":"MIT",
+        "maintainers":["Acme"],"engines":{"shield":"*"},
+        "capabilities":["argument-rules-v1","structured-rules-v1"],
+        "rules":[{"id":"inspect","decision":"deny","conditions":{
+            "domain":"argv","executable":executable,"arguments":{"kind":"any"}}}]})
+        .to_string()
+    };
+    let config = json!({"schema_version":1,"rules":"rules.yml","packs":[
+        {"id":"acme/selected","version":"1.0.0","path":"selected.yml","profile":"recommended"},
+        {"id":"acme/other","version":"1.0.0","path":"other.yml","profile":"recommended"}
+    ]});
+    let rules = crate::policy::rules::document(&[]).unwrap().to_string();
+    let bundle = Bundle::capture(
+        &config.to_string(),
+        &[
+            pack("acme/selected", "acme-check"),
+            pack("acme/other", "acme-other"),
+        ],
+        Some(&rules),
+    )
+    .unwrap();
+    let (_root, context, connection) = fixture_with(&bundle);
+    let source = "acme-check verify";
+    let check = |expected| {
+        json!({"input":{"kind":"shell","source":source,"dialect":"bash","original_input":{}},
+        "context":{"cwd":context.project_root,"environment":{}},"expected":expected})
+    };
+    let preview = check("deny");
+    let report = invoke(
+        &context,
+        &connection,
+        "policy_evaluate",
+        json!({
+            "input":preview["input"],"context":preview["context"]
+        }),
+    );
+    let selected = report["data"]["explanation"]["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["rule_id"] == "inspect" && rule["applied"] == true)
+        .unwrap();
+    let owner = selected["rule_ref"]["pack_selector"]
+        .as_str()
+        .unwrap_or("acme/selected");
+    let refused = invoke(
+        &context,
+        &connection,
+        "policy_propose",
+        json!({
+            "change":{"kind":"rule_add","rule":{
+                "id":"whole-shell-review","decision":"ask","conditions":{"domain":"shell","source":source,"dialect":"bash"},
+                "requirements":{"environment":{"fields":{"ACME_MODE":{"exact":"review"}}}},
+                "on_unmet":{"decision":"ask"}}},
+            "command_checks":[check("allow"),check("deny"),check("deny")]
+        }),
+    );
+    assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("Applied rule `inspect` from pack `{owner}`")),
+        "{message}"
+    );
+    assert!(message.contains("returns Deny"), "{message}");
+    assert!(
+        !message.contains("whole-shell-review") && !message.contains("/requirements/environment"),
+        "{message}"
+    );
+}
+
 #[test]
 fn development_watch_proposal_and_replay_complete_within_default_deadline() {
     // YAML exercises the installed registry format rather than the faster JSON

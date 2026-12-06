@@ -449,6 +449,7 @@ pub(super) fn propose(
             context,
             &base_plan,
             &next_plan,
+            &meta,
             &input.command_checks,
             checkpoint,
         )?;
@@ -859,6 +860,7 @@ fn check_commands(
     context: &Context,
     before: &configuration::Evaluator,
     after: &configuration::Evaluator,
+    metadata: &Value,
     checks: &[CommandCheck],
     checkpoint: super::Checkpoint<'_>,
 ) -> Result<Value, Error> {
@@ -908,6 +910,7 @@ fn check_commands(
                 index: index + 1,
                 expected: check.expected,
                 actual: after.decision,
+                evidence: command_check_evidence(&input, &after, check.expected, metadata),
             });
         }
         let cwd = Path::new(&ctx.cwd)
@@ -953,6 +956,73 @@ fn check_commands(
         ));
     }
     Ok(json!(examples))
+}
+
+/// Use only validated rule identities and resolver codes. Request values and
+/// authored guidance can contain secrets and are never part of this error.
+fn command_check_evidence(
+    input: &policy::resolution::normalized::Input,
+    report: &configuration::NormalizedEvaluation,
+    expected: policy::Decision,
+    metadata: &Value,
+) -> String {
+    use canonic_registry_kit::{names::PackId, selector::InstalledSelector};
+    use policy::resolution::normalized::Input;
+    use std::fmt::Write as _;
+
+    let mut applied = report.explanation.matches.iter().filter(|matched| {
+        matched.applied && matched.yielded_reason.is_none() && matched.decision == report.decision
+    });
+    // Nested shell reports can retain checks from a whole-request decision
+    // the child command overrode. Use the deciding match's own checks.
+    let winner = applied
+        .clone()
+        .find(|matched| matched.unmet_requirement().is_some())
+        .or_else(|| applied.next());
+    let mut evidence = String::new();
+    if let Some(matched) = winner {
+        let _ = write!(evidence, "Applied rule `{}`", matched.rule_id);
+        if matched.source != "custom" {
+            let selectors = super::mcp::diagnostics::selectors(metadata);
+            let owner = selectors
+                .get(&matched.source)
+                .map(String::as_str)
+                .filter(|selector| selector.parse::<InstalledSelector>().is_ok())
+                .or_else(|| {
+                    matched
+                        .source
+                        .parse::<PackId>()
+                        .is_ok()
+                        .then_some(matched.source.as_str())
+                });
+            if let Some(owner) = owner {
+                let _ = write!(evidence, " from pack `{owner}`");
+            } else {
+                evidence.push_str(" from a pack whose selector is unavailable");
+            }
+        }
+        evidence.push_str(" contributed to this decision.");
+    } else {
+        evidence.push_str("No applied rule was identified for this decision.");
+    }
+    if let Some(check) = winner.and_then(policy::Match::unmet_requirement) {
+        let _ = write!(
+            evidence,
+            " Its `{}` requirement did not pass ({}).",
+            check.predicate_path, check.code,
+        );
+    } else {
+        evidence.push_str(" No unmet requirement was identified for this decision.");
+        if expected == policy::Decision::Allow {
+            evidence.push_str(" Check the executable and argument selectors. Use an object with a `glob` key for an executable pattern.");
+            match input {
+                Input::Argv { .. } => evidence.push_str(" To check an explicit `command_environment` assignment, use a Bash or POSIX shell sample with `NAME=value COMMAND` or `env NAME=value COMMAND`."),
+                Input::Shell { .. } if winner.is_none() => evidence.push_str(" Check that Bash or POSIX shell analysis can inspect the launch and any assignments."),
+                _ => {}
+            }
+        }
+    }
+    evidence
 }
 
 fn require_family_examples(

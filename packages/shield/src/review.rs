@@ -75,12 +75,13 @@ pub(crate) enum Error {
     #[error("invalid review input or state: {0}")]
     Invalid(&'static str),
     #[error(
-        "command check {index} expected {expected:?}, but the proposed policy returns {actual:?}. Revise the rule or its stated scope before asking for approval"
+        "command check {index} expected {expected:?}, but the proposed policy returns {actual:?}. {evidence} Revise the rule or its stated scope before asking for approval"
     )]
     CommandCoverage {
         index: usize,
         expected: policy::Decision,
         actual: policy::Decision,
+        evidence: String,
     },
     #[error("{0}")]
     HookOwnership(&'static str),

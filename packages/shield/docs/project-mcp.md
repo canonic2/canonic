@@ -642,7 +642,10 @@ use the project condition schema.
 
 A proposal is built on the policy files as they are, hand edits included, and
 applying it keeps those edits. If the files change between proposal and
-approval, `policy_apply` returns `stale_revision`; prepare the change again.
+approval, `policy_apply` returns `stale_revision`. Call `status`, then prepare
+any still-needed change with a new `idempotency_key`, even if the original
+proposal omitted it. For a preparation task, submit the original changes with
+the new key to get a fresh task and review.
 The semantic comparison covers supported command decisions; file, web and
 pack-precondition decisions are not compared. The prompt reports incomplete
 comparison coverage, and its summary can abbreviate large changes; inspect the
@@ -875,11 +878,18 @@ different allowed argument vectors and one Ask or Deny boundary. A shell sample
 contributes its child argument vector when one command's assignments are
 covered by a [command environment rule](policy-rules.md#allow-explicit-environment-assignments).
 Use `input.kind: shell` with `source`, `dialect` and `original_input` to test
-both literal prefix assignments and `env` launches. For each linked
-command family with multiple observed variants, include two of its observed
-argv variants as Allow checks.
-A failed expectation stops the proposal before confirmation, and successful
-checks appear in the review.
+both literal prefix assignments and `env` launches. `context.environment`
+describes inherited environment for predicates that use it. For an executable
+pattern, write `"executable": {"glob": "**/tools/target/debug/acme-check"}`.
+An executable string is a literal selector. For each linked command family
+with multiple observed variants, include two of its observed argv variants
+as Allow checks.
+
+A failed expectation stops the proposal before confirmation. The error names
+the sample number, expected and actual decisions, an applied rule with its
+pack when available, and an unmet requirement from that rule when Shield can
+identify one. The error omits command text, environment values, and
+rule-authored guidance. Successful checks appear in the review.
 Copy the returned `apply_arguments` unchanged into `policy_apply` for approval.
 
 Project and local custom rules can use absolute paths in conditions and

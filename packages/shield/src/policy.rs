@@ -415,6 +415,14 @@ pub struct Match {
 }
 
 impl Match {
+    /// A requirement failure from this match, including the specific shell
+    /// operation when the normalized report includes child commands.
+    pub(crate) fn unmet_requirement(&self) -> Option<&rules::Check> {
+        self.requirement_checks
+            .iter()
+            .find(|check| matches!(check.status, "failed" | "unknown"))
+    }
+
     fn unchanged_pack_source(&self) -> Option<&str> {
         (self.tier == 1
             && self
