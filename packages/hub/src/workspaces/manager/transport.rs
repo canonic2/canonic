@@ -1122,7 +1122,22 @@ fn exchange_error(error: &RuntimeError) -> Error {
         RuntimeError::HandoffRefused(reply) => product_reply((**reply).clone())
             .err()
             .unwrap_or_else(|| Error::new("manager_protocol", "manager refused ownership")),
-        other => runtime_error(other),
+        other => {
+            let mut error = runtime_error(other);
+            if matches!(other, RuntimeError::Io(cause) if cause.kind() == std::io::ErrorKind::PermissionDenied)
+                || matches!(
+                    other,
+                    RuntimeError::Unix(nix::errno::Errno::EPERM | nix::errno::Errno::EACCES)
+                )
+            {
+                error.manager_access_denied = true;
+                error.message = format!(
+                    "OS denied access to the Hub manager before sending the request: {}",
+                    error.message
+                );
+            }
+            error
+        }
     }
 }
 

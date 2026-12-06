@@ -33,6 +33,7 @@ with that ID.
 | A run refuses with `process_cleanup_pending` or `recovery_required` | Follow [A previous execution is blocking startup](#a-previous-execution-is-blocking-startup). |
 | A run, command or shell refuses with `execution_capacity` | Follow [Eight executions are already active](#eight-executions-are-already-active). |
 | An agent cannot see Hub’s tools or updated integrations | Check [MCP troubleshooting](mcp.md#troubleshooting) and [publication recovery](agent-configuration.md#inspect-and-recover). |
+| The OS denies access to the Hub manager before the CLI sends a request | Use the [configured Hub MCP tools](mcp.md#tools) for workspace tasks, or retry the CLI command from the same checkout in a terminal with manager access. |
 
 ## A target fails to start
 

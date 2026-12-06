@@ -27,6 +27,9 @@ pub(crate) struct Error {
     pub(crate) message: String,
     #[serde(default, flatten)]
     pub(crate) context: BTreeMap<String, serde_json::Value>,
+    /// A local manager exchange failed with an OS permission denial before delivery.
+    #[serde(skip)]
+    pub(crate) manager_access_denied: bool,
 }
 
 impl Error {
@@ -61,6 +64,7 @@ impl Error {
             code: code.into(),
             message: message.into(),
             context: BTreeMap::new(),
+            manager_access_denied: false,
         }
     }
 }

@@ -163,32 +163,37 @@ fn dispatch(cli: &Cli) -> ExitCode {
                 _ => ExitCode::from(code),
             }
         }
-        Err(error) => {
-            let code = match &error {
-                CommandError::Workspace(error) => error.exit_code(),
-                CommandError::Configuration(error) if error.source_file == "invocation" => 2,
-                CommandError::Configuration(_) => 1,
-            };
-            let output = if cli.json {
-                failure(&error).to_string()
-            } else if let CommandError::Workspace(error) = &error {
-                let message = output::error(error, output::Style::detect());
-                if error.code == "compose_configuration" {
-                    format!(
-                        "{message}\n{}",
-                        output::config(&json!({
-                            "errors":error.context["errors"], "warnings":error.context["warnings"],
-                        }))
-                    )
-                } else {
-                    message
-                }
-            } else {
-                escape_controls(&format!("hub: {error}"))
-            };
-            write_output(&output, !cli.json, code)
-        }
+        Err(error) => write_command_error(error, cli.json),
     }
+}
+
+fn write_command_error(mut error: CommandError, json: bool) -> ExitCode {
+    if let CommandError::Workspace(error) = &mut error {
+        add_cli_recovery(error);
+    }
+    let code = match &error {
+        CommandError::Workspace(error) => error.exit_code(),
+        CommandError::Configuration(error) if error.source_file == "invocation" => 2,
+        CommandError::Configuration(_) => 1,
+    };
+    let output = if json {
+        failure(&error).to_string()
+    } else if let CommandError::Workspace(error) = &error {
+        let message = output::error(error, output::Style::detect());
+        if error.code == "compose_configuration" {
+            format!(
+                "{message}\n{}",
+                output::config(&json!({
+                    "errors":error.context["errors"], "warnings":error.context["warnings"],
+                }))
+            )
+        } else {
+            message
+        }
+    } else {
+        escape_controls(&format!("hub: {error}"))
+    };
+    write_output(&output, !json, code)
 }
 
 fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
@@ -253,11 +258,14 @@ fn dispatch_agent_terminal(cli: &Cli) -> Option<ExitCode> {
     };
     Some(match result {
         Ok(status) => ExitCode::from(status),
-        Err(error) => write_output(
-            &output::error(&error, output::Style::detect()),
-            true,
-            error.exit_code(),
-        ),
+        Err(mut error) => {
+            add_cli_recovery(&mut error);
+            write_output(
+                &output::error(&error, output::Style::detect()),
+                true,
+                error.exit_code(),
+            )
+        }
     })
 }
 
@@ -305,7 +313,8 @@ fn dispatch_agent_wait(cli: &Cli) -> Option<ExitCode> {
     let result = request.and_then(|request| follow_agent(cli, &request));
     Some(match result {
         Ok(code) => ExitCode::from(code),
-        Err(error) => {
+        Err(mut error) => {
+            add_cli_recovery(&mut error);
             // Status 2 means the agent needs input here, so every error,
             // including an invalid cursor, exits 1.
             let output = if cli.json {
@@ -481,7 +490,22 @@ fn escape_lines(text: &str) -> String {
 /// The exit status when the user cancels at a prompt.
 const CANCELLED: u8 = 130;
 
-/// The version 2 failure envelope `--json` prints for a command error.
+/// Adds recovery advice when rendering an unsent OS denial on the CLI.
+fn add_cli_recovery(error: &mut workspaces::Error) {
+    if error.manager_access_denied {
+        error.message.push_str(if error.message.ends_with('.') {
+            " "
+        } else {
+            ". "
+        });
+        error.message.push_str(
+            "For workspace tasks, use the configured Hub MCP tools task_show and task_note_add. \
+             For CLI commands, retry from the same checkout in a terminal with access to the Hub manager.",
+        );
+    }
+}
+
+/// The version 2 failure envelope for a command error.
 fn failure(error: &CommandError) -> Value {
     let code = match error {
         CommandError::Configuration(_) => "configuration_error",
@@ -583,7 +607,8 @@ fn interactive(cli: &Cli) -> ExitCode {
             }
             ExitCode::from(code)
         }
-        Err(error) => {
+        Err(mut error) => {
+            add_cli_recovery(&mut error);
             let output = if cli.json {
                 json!({"version":2,"ok":false,"error":{"code":error.code,"context":error}})
                     .to_string()
