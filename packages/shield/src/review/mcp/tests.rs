@@ -1922,7 +1922,11 @@ fn structured_error_messages_name_their_recovery() {
             "overloaded",
             "Wait for the current operation",
         ),
-        (Error::StaleSnapshot, "stale_revision", "re-propose"),
+        (
+            Error::StaleSnapshot,
+            "stale_revision",
+            "Re-propose any still-needed change with a new idempotency_key",
+        ),
         (Error::Cancelled, "cancelled", "Inspect current state"),
         (
             crate::policy::Error::Limit.into(),

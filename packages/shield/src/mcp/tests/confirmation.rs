@@ -1004,6 +1004,37 @@ fn a_policy_change_while_the_form_is_open_makes_acceptance_stale() {
     let response = transport.request(&answer(&form, &json!({"action":"accept"})));
     assert_eq!(error_code(&response), "stale_revision", "{response}");
     assert_eq!(project.revision(), current);
+    let error = &response["result"]["structuredContent"]["error"];
+    assert_eq!(error["operator_route"], "policy_propose");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("with a new idempotency_key"),
+        "{error}"
+    );
+
+    let mut retry = rule("acme-read", "acme");
+    let replay = transport.call(json!(5), "policy_propose", &retry);
+    let replay = &replay["result"]["structuredContent"]["data"];
+    assert_eq!(replay["proposal_id"], args["proposal_id"], "{replay}");
+    assert_eq!(replay["status"], "stale");
+    assert!(replay["apply_arguments"].is_null());
+
+    retry["idempotency_key"] = json!("fresh-acme-read");
+    let fresh = propose(&transport, json!(6), &retry);
+    assert_ne!(fresh["proposal_id"], args["proposal_id"]);
+    let form = transport.call(json!(7), "policy_apply", &fresh);
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    assert_eq!(project.revision(), current);
+    let response = transport.request(&answer(&form, &json!({"action":"accept"})));
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    assert_ne!(project.revision(), current);
+    let rules = std::fs::read_to_string(project.root.path().join(".shield/rules.yml")).unwrap();
+    assert!(
+        rules.contains("acme-read") && rules.contains("acme-other"),
+        "{rules}"
+    );
 }
 
 #[test]

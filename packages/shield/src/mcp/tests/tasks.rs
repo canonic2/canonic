@@ -342,7 +342,7 @@ fn preparation_tasks_same_arguments_prepare_again_after_another_change_is_applie
             stale["result"]["structuredContent"]["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("new key")
+                .contains("new idempotency_key")
         );
         if explicit {
             let same = transport.request(&modern(

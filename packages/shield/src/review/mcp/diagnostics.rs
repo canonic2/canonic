@@ -410,7 +410,7 @@ fn launch_path(path: &Path) -> Option<std::path::PathBuf> {
     }
     Some(path)
 }
-fn selectors(metadata: &Value) -> BTreeMap<String, String> {
+pub(in crate::review) fn selectors(metadata: &Value) -> BTreeMap<String, String> {
     let mut selectors = BTreeMap::new();
     let mut ambiguous = std::collections::BTreeSet::new();
     for installed in metadata["installed"].as_array().into_iter().flatten() {
