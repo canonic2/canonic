@@ -389,14 +389,7 @@ fn field_paths(
             codes.push("predicate_mismatch");
             return Ok(());
         }
-        codes.extend(locations.field_path(
-            pointer,
-            path,
-            &selection["path"],
-            selection["recursive"] == true,
-            selection["relative_to"].as_str().unwrap_or("cwd"),
-            patterns,
-        )?);
+        codes.extend(locations.field_path(pointer, path, selection, patterns)?);
         Ok(())
     };
     let mut remaining = 128usize;

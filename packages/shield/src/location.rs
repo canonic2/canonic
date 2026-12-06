@@ -3,7 +3,7 @@
 use crate::policy::{
     Error,
     resolution::normalized::Input,
-    rules::{patterns::Provider, selectors},
+    rules::{VERIFIED_MAIN_CHECKOUT, patterns::Provider, selectors},
 };
 use serde_json::Value;
 use std::{
@@ -1121,18 +1121,22 @@ impl crate::policy::rules::resources::Resources for Observer {
         &self,
         pointer: Option<&str>,
         path: &str,
-        predicate: &Value,
-        recursive: bool,
-        relative_to: &str,
+        selection: &Value,
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
+        let predicate = &selection["path"];
+        let recursive = selection["recursive"] == true;
         let explicit = Path::new(path);
+        // A pack opts a rule in with `accept: verified_main_checkout`. Shield
+        // keeps accepting `rebase` and fast-forward-only `merge` until the
+        // published Gate pack declares the opt-in for them.
         if self.gate_mcp
             && pointer == Some("/project")
             && !recursive
             && explicit.is_absolute()
-            && matches!(&self.input, Input::Mcp { tool, arguments, .. }
-                if tool == "rebase" || tool == "merge" && arguments["ff_only"] == true)
+            && (selection["accept"] == VERIFIED_MAIN_CHECKOUT
+                || matches!(&self.input, Input::Mcp { tool, arguments, .. }
+                    if tool == "rebase" || tool == "merge" && arguments["ff_only"] == true))
             && self.observed(explicit, true).as_deref() == Some(explicit)
         {
             // The reverse relationship applies only to this explicit directory
@@ -1150,7 +1154,7 @@ impl crate::policy::rules::resources::Resources for Observer {
                 patterns,
             );
         }
-        if relative_to == "project" && !explicit.is_absolute() {
+        if selection["relative_to"] == "project" && !explicit.is_absolute() {
             if path.is_empty() || path == "-" || path.contains('\0') {
                 return Ok(Some("evidence_unavailable"));
             }
