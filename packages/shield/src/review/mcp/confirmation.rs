@@ -70,15 +70,31 @@ pub(super) fn message(proposal: &Proposal, args: &Value) -> String {
     )
 }
 
-/// One line naming the first changes, for a short tool-result preview.
+/// Ends a shortened one-change headline, so it never reads as the whole change.
+const HEADLINE_MORE: &str = "More details are in the confirmation form.";
+
+/// One line naming the changes, for a short tool-result preview. A single
+/// change keeps every folder it changes, which `access_path_lines` bounds;
+/// other long descriptions keep their first two lines and say more follows.
 pub(super) fn headline(changes: &Value) -> Option<String> {
     let changes = changes.as_array().filter(|changes| !changes.is_empty())?;
     let [change] = changes.as_slice() else {
         return Some(batch_line(changes));
     };
-    let mut lines: Vec<_> = change_lines(change).into_iter().collect();
-    lines.truncate(2);
-    Some(lines.join(" "))
+    let lines = change_lines(change);
+    if change["kind"] == "access_paths" {
+        return Some(lines.join(" "));
+    }
+    Some(shortened(lines).join(" "))
+}
+
+/// Keeps the first two lines and marks the rest as left to the form.
+fn shortened(mut lines: Vec<String>) -> Vec<String> {
+    if lines.len() > 2 {
+        lines.truncate(2);
+        lines.push(HEADLINE_MORE.into());
+    }
+    lines
 }
 
 /// The plain-language change summary, without a question or answer labels, for
@@ -336,51 +352,108 @@ fn change_lines(change: &Value) -> Vec<String> {
     vec![line]
 }
 
-fn access_path_lines(change: &Value, local: &str) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (access, label, add, remove) in [
-        (
-            "read",
-            "read files in",
-            "Allow agents to",
-            "Remove permission to",
-        ),
-        (
-            "write",
-            "read and change files in",
-            "Allow agents to",
-            "Remove permission to",
-        ),
-        (
-            "deny_read",
-            "read",
-            "Deny permission to",
-            "Remove the explicit denial to",
-        ),
-        (
-            "deny_write",
-            "change",
-            "Deny permission to",
-            "Remove the explicit denial to",
-        ),
-    ] {
+/// One access level's folders added or removed by an access change.
+struct FolderChange {
+    access: &'static str,
+    added: bool,
+    /// At most four folders, as shown text.
+    shown: Vec<String>,
+    /// Every folder this change adds or removes at this level.
+    count: usize,
+}
+
+fn folder_changes(change: &Value) -> Vec<FolderChange> {
+    let mut changes = Vec::new();
+    for access in ["read", "write", "deny_read", "deny_write"] {
         let old = change["before"][access]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
         let new = change["after"][access]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
-        for (from, to, verb) in [(new, old, add), (old, new, remove)] {
-            let count = from.iter().filter(|path| !to.contains(path)).count();
-            for path in from.iter().filter(|path| !to.contains(path)).take(4) {
-                lines.push(format!("{verb} {label} {}{local}.", text(path)));
-            }
-            if count > 4 {
-                lines.push(format!("Plus {} more {access} folder changes.", count - 4));
+        for (from, to, added) in [(new, old, true), (old, new, false)] {
+            let paths: Vec<_> = from.iter().filter(|path| !to.contains(path)).collect();
+            if !paths.is_empty() {
+                changes.push(FolderChange {
+                    access,
+                    added,
+                    shown: paths.iter().take(4).map(|path| text(path)).collect(),
+                    count: paths.len(),
+                });
             }
         }
     }
+    changes
+}
+
+fn access_path_lines(change: &Value, local: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for folders in folder_changes(change) {
+        let (label, add, remove) = match folders.access {
+            "read" => ("read files in", "Allow agents to", "Remove permission to"),
+            "write" => (
+                "read and change files in",
+                "Allow agents to",
+                "Remove permission to",
+            ),
+            "deny_read" => (
+                "read",
+                "Deny permission to",
+                "Remove the explicit denial to",
+            ),
+            _ => (
+                "change",
+                "Deny permission to",
+                "Remove the explicit denial to",
+            ),
+        };
+        let verb = if folders.added { add } else { remove };
+        for path in &folders.shown {
+            lines.push(format!("{verb} {label} {path}{local}."));
+        }
+        if folders.count > 4 {
+            lines.push(format!(
+                "Plus {} more {} folder changes.",
+                folders.count - 4,
+                folders.access
+            ));
+        }
+    }
     lines
+}
+
+/// "allow read access to /a, /b (+3 more) and remove write access to /c" for a
+/// batch line, with the same folder cap as the confirmation form.
+fn access_path_brief(change: &Value) -> String {
+    let parts: Vec<_> = folder_changes(change)
+        .into_iter()
+        .map(|folders| {
+            let more = if folders.count > 4 {
+                format!(" (+{} more)", folders.count - 4)
+            } else {
+                String::new()
+            };
+            let (verb, level) = match folders.access.strip_prefix("deny_") {
+                Some(level) if folders.added => ("deny", level),
+                Some(level) => ("stop denying", level),
+                None if folders.added => ("allow", folders.access),
+                None => ("remove", folders.access),
+            };
+            format!(
+                "{verb} {level} access to {}{more}",
+                folders.shown.join(", ")
+            )
+        })
+        .collect();
+    if parts.is_empty() {
+        return "change folder access".into();
+    }
+    let local = if change["layer"] == "local" {
+        " (local only)"
+    } else {
+        ""
+    };
+    format!("{}{local}", parts.join(" and "))
 }
 
 /// "3 changes: allow `npm run dev`; add the node rule pack; …" in plain words.
@@ -439,7 +512,7 @@ fn brief(change: &Value) -> String {
                 _ => format!("{} rule", text(&change["change"])),
             }
         }
-        Some("access_paths") => "change folder access".into(),
+        Some("access_paths") => access_path_brief(change),
         Some("policy_contract") => "switch to explicit access policy".into(),
         Some("mcp") => format!("change MCP connection {}", text(&change["id"])),
         _ => "change pack settings".into(),
@@ -690,6 +763,104 @@ mod tests {
             "3 changes: add the runtime rule pack; add the runtime rule pack; add the runtime rule pack."
         );
         assert_eq!(headline(&json!([])), None);
+    }
+
+    #[test]
+    fn headline_names_every_folder_of_one_access_change() {
+        let folders = ["/srv/acme-a", "/srv/acme-b", "/srv/acme-c"];
+        let change = json!({"kind":"access_paths","before":{},"after":{"read":folders}});
+        let shown = headline(&json!([change])).unwrap();
+        for folder in folders {
+            assert!(shown.contains(folder), "{shown}");
+        }
+        assert!(!shown.contains(HEADLINE_MORE), "{shown}");
+    }
+
+    #[test]
+    fn headline_keeps_the_folder_cap_and_its_count() {
+        let folders: Vec<_> = (1..=6).map(|n| format!("/srv/acme-{n}")).collect();
+        let change = json!({"kind":"access_paths","before":{},"after":{"write":folders}});
+        let lines = change_lines(&change);
+        // Four folders and one line counting the rest.
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        let shown = headline(&json!([change])).unwrap();
+        assert_eq!(shown, lines.join(" "));
+        for folder in &folders[..4] {
+            assert!(shown.contains(folder.as_str()), "{shown}");
+        }
+        for folder in &folders[4..] {
+            assert!(!shown.contains(folder.as_str()), "{shown}");
+        }
+    }
+
+    #[test]
+    fn headline_marks_a_shortened_single_change() {
+        let rule = json!({"kind":"rule","change":"added","rule":{
+            "id":"acme-push","decision":"ask","conditions":{
+                "domain":"argv","executable":"git","arguments":{
+                    "kind":"risk_tokens","prefix":["push"],"any_of":["--force"]
+                }
+            }
+        }});
+        let lines = change_lines(&rule);
+        assert!(lines.len() > 2, "{lines:?}");
+        let shown = headline(&json!([rule])).unwrap();
+        assert!(shown.starts_with(&lines[..2].join(" ")), "{shown}");
+        assert!(shown.ends_with(HEADLINE_MORE), "{shown}");
+        assert!(!shown.contains(lines.last().unwrap().as_str()), "{shown}");
+    }
+
+    #[test]
+    fn headline_marks_only_descriptions_over_two_lines() {
+        let lines = |count: usize| {
+            (1..=count)
+                .map(|n| format!("Line {n}."))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shortened(lines(2)), lines(2));
+        assert_eq!(
+            shortened(lines(3)),
+            ["Line 1.", "Line 2.", HEADLINE_MORE].map(String::from)
+        );
+    }
+
+    #[test]
+    fn headline_names_the_folders_of_a_two_layer_access_batch() {
+        let project = json!({"kind":"access_paths","before":{},"after":{"read":["/srv/acme-a"]}});
+        let local = json!({"kind":"access_paths","layer":"local","before":{"write":["/srv/old"]},"after":{"write":["/srv/acme-b"]}});
+        assert_eq!(
+            headline(&json!([project, local])).unwrap(),
+            "2 changes: allow read access to /srv/acme-a; allow write access to /srv/acme-b and remove write access to /srv/old (local only)."
+        );
+    }
+
+    #[test]
+    fn headline_names_the_denied_folders_of_an_access_batch() {
+        let project =
+            json!({"kind":"access_paths","before":{},"after":{"deny_read":["/srv/acme-secret"]}});
+        let local = json!({"kind":"access_paths","layer":"local","before":{"deny_write":["/srv/acme-old"]},"after":{}});
+        assert_eq!(
+            headline(&json!([project, local])).unwrap(),
+            "2 changes: deny read access to /srv/acme-secret; stop denying write access to /srv/acme-old (local only)."
+        );
+    }
+
+    #[test]
+    fn headline_names_the_folders_of_an_access_and_rule_batch() {
+        let rule = json!({"kind":"rule","change":"added","rule":{
+            "id":"acme-test","decision":"allow","conditions":{
+                "domain":"argv","executable":"npm","arguments":{"kind":"exact","values":["test"]}
+            }
+        }});
+        let folders: Vec<_> = (1..=6).map(|n| format!("/srv/acme-{n}")).collect();
+        let access = json!({"kind":"access_paths","before":{},"after":{"write":folders}});
+        assert_eq!(
+            headline(&json!([rule, access])).unwrap(),
+            format!(
+                "2 changes: {}; allow write access to /srv/acme-1, /srv/acme-2, /srv/acme-3, /srv/acme-4 (+2 more).",
+                brief(&rule)
+            )
+        );
     }
 
     #[test]
