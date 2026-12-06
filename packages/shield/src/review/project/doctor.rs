@@ -98,10 +98,48 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
         );
     }
 
+    // Hooks write the project's state on every decision; without space or
+    // write access each one is refused, so this outranks integration repair.
+    // It leads `checks`, so section previews keep it ahead of advisory rows;
+    // an integration repair keeps its own route.
+    if let Some(check) = state_storage(probe_state_write(Path::new(&context.project_root))) {
+        if value["repair_needed"] != true {
+            value["repair_route"] = check["repair"].clone();
+        }
+        value["repair_needed"] = json!(true);
+        value["state_storage"] =
+            json!({"writable":false,"detail":check["detail"],"repair":check["repair"]});
+        checks.insert(0, check);
+    }
+
     value["checks"] = json!(checks);
     state::inspection_location(context, &mut value);
     state::describe(&mut value, true);
     Ok(value)
+}
+
+/// The failing check for a write probe of the project's Shield state folder.
+fn state_storage(probe: std::io::Result<()>) -> Option<Value> {
+    let error = probe.err()?;
+    let cause =
+        crate::failure_cause::Cause::new(crate::failure_cause::Stage::StateWrite, Some(&error));
+    Some(
+        json!({"check":"state_storage","blocking":true,"detail":cause.summary,"repair":cause.recovery}),
+    )
+}
+
+/// Create, fill and remove one small file in the state folder, the way a hook
+/// decision writes there. Nothing is kept; an absent folder is not probed.
+fn probe_state_write(root: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let folder = crate::layout::state(root);
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    tempfile::Builder::new()
+        .prefix(".doctor-probe-")
+        .tempfile_in(folder)?
+        .write_all(&[0; 4096])
 }
 
 /// Report preserved storage anomalies without blocking unrelated operations.
@@ -134,4 +172,76 @@ fn registered_binary(meta: &Value) -> Option<PathBuf> {
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_the_failing_check_with_its_recovery() {
+        assert_eq!(state_storage(Ok(())), None);
+        let full = std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "/srv/acme/.shield/state: No space left on device",
+        );
+        let check = state_storage(Err(full)).unwrap();
+        assert_eq!(check["check"], "state_storage");
+        assert_eq!(check["blocking"], true);
+        assert_eq!(
+            check["detail"],
+            "Shield could not write its project state: the disk is full."
+        );
+        assert_eq!(check["repair"], "Free disk space, then retry.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_an_unwritable_state_folder_and_leaves_no_probe_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = assert_fs::TempDir::new().unwrap();
+        let bundle =
+            crate::configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None)
+                .unwrap();
+        let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let folder = crate::layout::state(root.path());
+        let healthy = report(&context).unwrap();
+        assert!(healthy["state_storage"].is_null(), "{healthy}");
+        let entries = || std::fs::read_dir(&folder).unwrap().count();
+        let before = entries();
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A superuser can still write; there is nothing to observe then.
+        let probe = probe_state_write(root.path());
+        let doctor = probe.is_err().then(|| report(&context));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(entries(), before);
+        let Some(doctor) = doctor else { return };
+        let doctor = doctor.unwrap();
+        assert_eq!(doctor["repair_needed"], true, "{doctor}");
+        assert_eq!(doctor["state_storage"]["writable"], false, "{doctor}");
+        // The blocking check leads, ahead of any advisory rows.
+        let check = &doctor["checks"][0];
+        assert_eq!(check["check"], "state_storage", "{doctor}");
+        assert!(doctor["next"].is_null(), "{doctor}");
+        assert_eq!(
+            check["detail"],
+            "Shield could not write its project state: permission was denied."
+        );
+        assert!(
+            doctor["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("Shield could not write its project state"),
+            "{doctor}"
+        );
+        assert_eq!(doctor["next_action"], check["repair"], "{doctor}");
+        assert_eq!(doctor["repair_route"], check["repair"], "{doctor}");
+        assert_eq!(
+            doctor["enforcement_evidence"]["published_hooks"],
+            healthy["enforcement_evidence"]["published_hooks"],
+            "{doctor}"
+        );
+        assert!(!doctor.to_string().contains(".doctor-probe"), "{doctor}");
+    }
 }

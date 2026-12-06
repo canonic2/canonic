@@ -3021,8 +3021,9 @@ fn optional_grant_lookup_failure_preserves_allow_asks_default_mode() {
             assert_eq!(receipt["mode"], "allow-asks", "{receipt}");
             assert!(receipt["authorization"].is_null(), "{receipt}");
         } else {
+            // Still refused; a held lock is the retryable contention code.
             assert_eq!(exit, 2, "{receipt}");
-            assert_eq!(receipt["code"], "handoff-failed", "{receipt}");
+            assert_eq!(receipt["code"], "runtime-busy", "{receipt}");
         }
     }
 }

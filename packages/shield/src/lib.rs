@@ -11,6 +11,7 @@ pub mod effects;
 pub mod enforcement;
 mod evidence;
 mod execution;
+mod failure_cause;
 mod graphql;
 mod http_client;
 mod json;

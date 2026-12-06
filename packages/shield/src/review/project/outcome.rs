@@ -67,7 +67,21 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
     };
     let pending =
         value["pending_setup"].is_object() || crate::review::integrations::setup_pending(coverage);
-    let (summary, guidance, next) = if value["policy_files"]["error"].is_string() {
+    let storage = &value["state_storage"];
+    let unwritable = storage["writable"] == false;
+    let (summary, guidance, next) = if unwritable {
+        (
+            format!(
+                "{} Hook decisions that write Shield's state are refused until it can.",
+                storage["detail"]
+                    .as_str()
+                    .unwrap_or("Shield could not write its project state.")
+            ),
+            storage["repair"].as_str().unwrap_or_default(),
+            // Only doctor probes storage; its next step is the repair itself.
+            Value::Null,
+        )
+    } else if value["policy_files"]["error"].is_string() {
         unavailable(&value["policy_files"], doctor, action)
     } else if value["enforcement"] == "disabled" {
         (
@@ -122,13 +136,14 @@ pub(in crate::review) fn describe(value: &mut Value, doctor: bool) {
             Value::Null,
         )
     };
-    value["summary"] = json!(summary);
     value["next_action"] = json!(guidance);
+    value["summary"] = json!(summary);
     value["next"] = next;
     value["enforcement_evidence"] = json!({
         "saved_policy":if value["policy_files"]["error"].is_string() {"unavailable"}
             else if value["enforcement"] == "disabled" {"disabled"} else {"enabled"},
-        "published_hooks":if value["repair_needed"] == true {"needs_attention"}
+        "published_hooks":if value["repair_needed"] == true && !unwritable
+            || value["coverage"]["repair_needed"] == true {"needs_attention"}
             else if published {"configured"}
             else if value["runtime_state"] == "absent" {"unchecked"} else {"absent"},
         "host_loading":"unchecked",

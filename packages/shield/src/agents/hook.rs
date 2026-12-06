@@ -293,7 +293,19 @@ fn handle(
         // A recognized name keeps inspection/recovery reachable, but the alias
         // alone cannot justify granting permission without project authority.
         Err(_) if request.shield_tool.is_some() => return Some(json!({})),
-        Err(_) => return None,
+        Err(_) if request.event.post() => return None,
+        // An I/O failure is still refused; the reply names it, such as a full
+        // disk. Other failures keep the integration repair route.
+        Err(error) => {
+            let cause = crate::failure_cause::Cause::new(
+                crate::failure_cause::Stage::ProjectOpen,
+                Some(crate::failure_cause::review_io(&error)?),
+            );
+            return Some(adapter.reply(
+                request.event,
+                &feedback::failure("protection-failure", Some(&cause.message())),
+            ));
+        }
     };
     log.event("hook_stage", || json!({"stage":"project_open_ready"}));
     // Disabled enforcement applies neither policy nor the session's mode,
@@ -465,9 +477,12 @@ fn decide_operations(
             };
             Some(match authority {
                 Some(authority) => authority.with_current(disposition).unwrap_or_else(|error| {
-                    let code = protocol::native_authority_failure(error);
-                    blocked = Some(code);
-                    adapter.reply(request.event, &feedback::deny(code))
+                    let refusal = protocol::native_authority_failure(error);
+                    blocked = Some(refusal.code);
+                    adapter.reply(
+                        request.event,
+                        &feedback::failure(refusal.code, refusal.detail.as_deref()),
+                    )
                 }),
                 None => disposition(),
             })
@@ -751,7 +766,7 @@ fn decide(
                     .unwrap_or_default(),
             )
         } else {
-            feedback::deny(code)
+            feedback::failure(code, receipt["diagnostics"]["message"].as_str())
         };
         return Some(NativeDecision {
             reply,
