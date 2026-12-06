@@ -5,8 +5,6 @@ use super::{AgentAdapter, model::Capability};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod profile;
-#[cfg(any(test, target_os = "macos"))]
-pub(crate) mod stream;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn attended_command(
@@ -110,9 +108,12 @@ const PROMPT_MARKERS: &[&str] = &[
 /// Text Claude Code shows while a turn runs.
 #[cfg(any(test, target_os = "macos"))]
 const WORKING_MARKERS: &[&str] = &["esc to interrupt"];
-/// Text Claude Code's empty input prompt shows while waiting for a new turn.
+/// Text Claude Code's empty input prompt shows while waiting for a new turn:
+/// the shortcuts hint in the default permission mode, or the mode line, such
+/// as "auto mode on (shift+tab to cycle)", in any other. A running turn adds
+/// "esc to interrupt" to that mode line, which is checked first.
 #[cfg(any(test, target_os = "macos"))]
-const IDLE_MARKERS: &[&str] = &["? for shortcuts"];
+const IDLE_MARKERS: &[&str] = &["? for shortcuts", "shift+tab to cycle"];
 
 /// Judges the latest screen update in `output`, the terminal's recent bytes.
 /// A new turn is allowed only when that update positively shows the idle
@@ -135,22 +136,40 @@ pub(crate) fn input_ready(output: &[u8]) -> Result<(), Busy> {
 }
 
 /// Where the latest screen update starts in `output`: after the last
-/// full-line or full-screen erase, where a terminal UI starts redrawing;
-/// otherwise 4 KiB before the end.
+/// full-line or full-screen erase, or the last synchronized-update start,
+/// where a terminal UI starts redrawing; otherwise 4 KiB before the end.
+/// Claude Code 2.1.337 opens every redraw with a synchronized update and
+/// rarely erases, so without it a finished turn's frame would still hold the
+/// running turn's "esc to interrupt".
+///
+/// Updates that draw no visible text, such as a cursor move or an erase of
+/// the footer's right side after a turn, are passed over to the update
+/// before them: 2.1.337 redraws only what changed, so such an update leaves
+/// the idle prompt on screen. An update with any text, such as a draft in
+/// the input box, still decides.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn frame_start(output: &[u8]) -> usize {
+    const REDRAWS: [&[u8]; 3] = [b"\x1b[2K", b"\x1b[2J", b"\x1b[?2026h"];
     let offset = output.len().saturating_sub(16 * 1024);
-    let tail = &output[offset..];
-    offset
-        + [b"\x1b[2K".as_slice(), b"\x1b[2J".as_slice()]
-            .iter()
-            .filter_map(|erase| {
-                tail.windows(erase.len())
-                    .rposition(|window| window == *erase)
-                    .map(|index| index + erase.len())
-            })
-            .max()
-            .unwrap_or_else(|| tail.len().saturating_sub(4096))
+    let mut end = output.len();
+    let mut start = None;
+    while let Some((index, length)) = REDRAWS
+        .iter()
+        .filter_map(|redraw| {
+            output[offset..end]
+                .windows(redraw.len())
+                .rposition(|window| window == *redraw)
+                .map(|index| (offset + index, redraw.len()))
+        })
+        .max_by_key(|(index, _)| *index)
+    {
+        start = Some(index + length);
+        if !visible_text(&output[index + length..]).trim().is_empty() {
+            break;
+        }
+        end = index;
+    }
+    start.unwrap_or_else(|| output.len().saturating_sub(4096))
 }
 
 /// The last lines of visible text in `output`'s final 4 KiB, at most
@@ -204,10 +223,16 @@ fn visible_text(bytes: &[u8]) -> String {
     while let Some(character) = chars.next() {
         if character == '\u{1b}' {
             match chars.next() {
-                // CSI: parameters end at a final byte from @ to ~.
+                // CSI: parameters end at a final byte from @ to ~. Claude
+                // Code 2.1.337 places words with cursor moves instead of
+                // spaces, so a forward or column move reads as a space;
+                // without it, "? for shortcuts" reads "?forshortcuts".
                 Some('[') => {
                     for next in chars.by_ref() {
                         if ('@'..='~').contains(&next) {
+                            if matches!(next, 'C' | 'G') {
+                                visible.push(' ');
+                            }
                             break;
                         }
                     }
@@ -265,6 +290,32 @@ mod tests {
             b"\x1b[2K\xe2\x9c\xbb Thinking\xe2\x80\xa6 (esc to interrupt)".to_vec();
         after_turn.extend_from_slice(IDLE);
         assert_eq!(input_ready(&after_turn), Ok(()));
+    }
+
+    #[test]
+    fn claude_code_2_1_337_screens_place_words_with_cursor_moves() {
+        // The settled screen after a turn in auto mode, as Claude Code
+        // 2.1.337 drew it: no spaces between words, only column moves.
+        let idle = "\u{2500}\u{2500}\u{2500}\x1b[39m\r\r\n\u{276f} \r\r\n\x1b[3G\x1b[38;2;255;193;7m\u{23f5}\u{23f5}\x1b[6Gauto\x1b[11Gmode\x1b[16Gon\x1b[38;2;153;153;153m (shift+tab\x1b[30Gto\x1b[33Gcycle)\x1b[39m\r\r\n\x1b[2C\x1b[3A\x1b[?25h";
+        assert_eq!(input_ready(idle.as_bytes()), Ok(()));
+        let working = "\x1b[3G\u{23f5}\u{23f5}\x1b[6Gauto\x1b[11Gmode\x1b[16Gon (shift+tab\x1b[30Gto\x1b[33Gcycle) \u{b7}\x1b[41Gesc\x1b[45Gto\x1b[48Ginterrupt";
+        assert_eq!(input_ready(working.as_bytes()), Err(Busy::Working));
+        // It opens every redraw with a synchronized update and doesn't erase,
+        // so the finished turn's frame starts there, after the running one.
+        let finished = format!("\x1b[?2026h{working}\x1b[?2026l\x1b[?2026h{idle}\x1b[?2026l");
+        assert_eq!(input_ready(finished.as_bytes()), Ok(()));
+        // It then redraws only what changes: a later update that draws no
+        // text leaves the idle prompt on screen, while a draft still decides.
+        let trimmed =
+            format!("{finished}\x1b[?2026h\x1b[3B\r\x1b[60C\x1b[1A\x1b[K\x1b[2C\x1b[3A\x1b[?2026l");
+        assert_eq!(input_ready(trimmed.as_bytes()), Ok(()));
+        let drafted = format!("{trimmed}\x1b[?2026h\x1b[3G> draft\x1b[?2026l");
+        assert_eq!(input_ready(drafted.as_bytes()), Err(Busy::Unknown));
+        // The default mode's hint, drawn the same way.
+        assert_eq!(
+            input_ready(b"\x1b[2K\x1b[3G?\x1b[5Gfor\x1b[9Gshortcuts"),
+            Ok(())
+        );
     }
 
     #[test]

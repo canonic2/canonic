@@ -1,12 +1,11 @@
 //! The private relay process for a terminal started by the one-shot CLI.
 
-use super::{ATTACHED, Error, Launch, Result, Start, Terminal, owned, relay_operator, replay};
-use crate::execution::process::terminal::{DATA, read_frame, write_frame};
+use super::{CLOSED_GRACE, Error, Launch, Result, Start, Terminal, relay_operator, replay};
 use canonic_process_kit::frame;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::Value;
 use std::{
-    io::{self, Write},
+    io,
     os::fd::{AsFd, OwnedFd},
     os::unix::{
         net::{UnixListener, UnixStream},
@@ -15,21 +14,14 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-pub(super) const COMPLETED_TURN_WAIT: Duration = Duration::from_secs(30);
-const COMPLETED_TRANSCRIPT: [u8; 1] = [1];
-
-/// Answers clients of a closed terminal for `wait`: followers reading its
-/// last milestones and, with the launch `digest`, its completed transcript.
-pub(super) fn serve_completed(
-    terminal: &Terminal,
-    listener: &UnixListener,
-    digest: Option<&str>,
-    wait: Duration,
-) {
-    let deadline = Instant::now() + wait;
+/// Answers clients of a closed terminal for `CLOSED_GRACE`: followers
+/// reading its last milestones. A closed terminal takes no attachment or
+/// replay, so no launch digest applies.
+pub(super) fn serve_completed(terminal: &Terminal, listener: &UnixListener) {
+    let deadline = Instant::now() + CLOSED_GRACE;
     let mut watched = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         let timeout = PollTimeout::try_from(remaining).unwrap_or(PollTimeout::MAX);
@@ -42,39 +34,13 @@ pub(super) fn serve_completed(
         match listener.accept() {
             Ok((stream, _)) => {
                 if canonic_process_kit::endpoint::check_peer(&stream).is_ok() {
-                    let _ = relay_operator(terminal, stream, digest);
+                    let _ = relay_operator(terminal, stream, None);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(_) => break,
         }
     }
-}
-
-pub(super) fn send_transcript(stream: &UnixStream, output: &[u8]) -> Result<()> {
-    write_frame(stream, ATTACHED, &COMPLETED_TRANSCRIPT)?;
-    write_frame(stream, DATA, output).map_err(Into::into)
-}
-
-pub(super) fn read_transcript(
-    root: &Path,
-    id: &str,
-    stream: &UnixStream,
-    payload: &[u8],
-) -> Result<Option<u8>> {
-    if payload != COMPLETED_TRANSCRIPT {
-        return Ok(None);
-    }
-    let Some((DATA, output)) = read_frame(stream)? else {
-        return Err(Error::new(
-            "terminal_attach",
-            "the completed transcript is unavailable",
-        ));
-    };
-    io::stdout().lock().write_all(&output)?;
-    Ok(Some(super::super::exit_status(&owned::execution(
-        root, id,
-    )?)))
 }
 
 pub(crate) fn supported(kind: &str) -> bool {
@@ -177,55 +143,4 @@ fn send(client: &mut UnixStream, reply: &Result<Value>) -> Result<()> {
 
 fn protocol(error: &canonic_process_kit::Error) -> Error {
     Error::new("terminal_owner", error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::{ATTACH, HANDSHAKE_TIMEOUT, Listener, State};
-    use super::*;
-    use std::sync::Mutex;
-
-    #[test]
-    fn detached_claude_turn_can_be_read_after_exit() {
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let path = temp.path().join("terminal");
-        let listener = Listener::bind(path.clone()).unwrap();
-        let (stream, _peer) = UnixStream::pair().unwrap();
-        let terminal = Terminal {
-            state: Mutex::new(State {
-                closed: true,
-                output: b"completed answer".to_vec(),
-                ..State::default()
-            }),
-            stream,
-            output_scope: crate::features::pagination::scope("agent_terminal_read", &"turn")
-                .unwrap(),
-            workspace: String::new(),
-            kind: "claude".into(),
-            one_turn: true,
-            structured: true,
-        };
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                serve_completed(
-                    &terminal,
-                    &listener.socket,
-                    Some("request"),
-                    HANDSHAKE_TIMEOUT,
-                );
-            });
-            replay(&path, "request").unwrap();
-            let client = UnixStream::connect(&path).unwrap();
-            client.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
-            write_frame(&client, ATTACH, &[]).unwrap();
-            assert_eq!(
-                read_frame(&client).unwrap(),
-                Some((ATTACHED, COMPLETED_TRANSCRIPT.to_vec()))
-            );
-            assert_eq!(
-                read_frame(&client).unwrap(),
-                Some((DATA, b"completed answer".to_vec()))
-            );
-        });
-    }
 }

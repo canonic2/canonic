@@ -77,10 +77,18 @@ from the project's current setup. Hub reads `config.toml` in `CODEX_HOME` (or
 `~/.codex`) and never changes it. If you marked the project untrusted, or
 already decided about the workspace folder in Codex, Codex asks as usual.
 
-A Claude Code start with a prompt in a workspace Hub created needs no Claude
-Code trust decision for any folder: you set the project up with Hub, Hub
-created the workspace from it, and the launch loads only your own settings and
-the servers Hub reviewed. Hub reads your profile and never changes it.
+Claude Code starts in a workspace Hub created as an interactive session with
+your profile and the workspace's own project configuration: its `CLAUDE.md`,
+skills, settings and hooks. The agent starts work at once, with no folder
+trust dialog: before the first launch, Hub records the trust Claude Code's
+own dialog would save in your profile's `.claude.json`. For a Gate workspace
+that is the workspace folder. For a Git worktree it is the main repository,
+which covers its other worktrees too. Hub adds nothing when the folder already
+has its own record. A trusted parent folder isn't enough: Claude Code skips
+the dialog there, but ignores the workspace's project settings, such as
+`permissions.allow`. Hub approves the MCP servers you reviewed with
+`hub setup` and still approve for that session, so Claude doesn't ask about
+them again.
 
 Hub lists the workspaces it created for each project in your per-user folder,
 `~/.hub/projects/`, where no repository can add one. Hub brings the list up to
@@ -102,8 +110,11 @@ under `next` that opens Codex through Hub with the workspace environment. After
 reviewing the hooks, retry `agent_start`. If the installed Codex cannot
 provide an inventory, use the attended terminal or check the installation.
 
-An `agent_claude_profile_review_required` refusal provides an attended Claude
-Code launch in `next.command` with the workspace environment.
+An `agent_claude_profile_unavailable` refusal means your Claude Code profile
+or settings stop the launch. It provides an attended Claude Code launch in
+`next.command` with the workspace environment. An
+`agent_claude_setup_review_required` refusal means the workspace no longer
+matches the setup you reviewed. Run the `setup` in `next`, then retry.
 
 If the agent needs login, workspace trust or approval, run the returned
 `hub agent attach EXECUTION` command in an interactive terminal. While you
@@ -127,10 +138,9 @@ With no `--host` on macOS, these commands return `outcome: "terminal_started"`,
 an `execution` ID, and an `attach_command` you can run from another terminal.
 They work with redirected input and output, and the terminal stays running
 after the start command exits. Hub uses your Claude Code profile and applies
-the same workspace startup checks as MCP `agent_start`. In a reviewed managed
-workspace, a Claude launch with a prompt runs one non-interactive turn. The
-CLI's attach command can read its completed output for up to 30 seconds after
-the turn ends. Start without a prompt for an interactive Claude session.
+the same workspace startup checks as MCP `agent_start`. A Claude prompt is the
+interactive session's first turn; attach to follow it or to keep working with
+the agent.
 
 `terminal_started` confirms Hub opened the terminal. First prompt processing
 is still unconfirmed. Run the attach command to handle native login, trust or
@@ -368,7 +378,6 @@ terminal or changes the task, and it works from any process of the same user.
 | `agent.needs_input` | The agent is waiting for a person: `kind` is `approval`, `question` or `unknown`, with an `excerpt` of the prompt |
 | `agent.input_resolved` | That prompt went away |
 | `agent.turn_settled` | A turn ended: `outcome` is `completed`, `failed`, `interrupted` or `unknown` |
-| `agent.tool_denied` | A prompted Claude Code turn was denied a tool (`tool`, `excerpt`) |
 | `agent.report` | The agent sent `agent_report` (`kind`, `text`) |
 | `task.step_changed`, `task.check_changed`, `task.note_added` | The workspace task changed |
 | `agent.unknown` | Hub can't tell what the agent is doing (`reason`), for example while someone is attached |
@@ -376,14 +385,8 @@ terminal or changes the task, and it works from any process of the same user.
 
 Each milestone is one JSON object with `type`, a stable `id`, `occurred_at`
 (Unix seconds), `workspace_id`, `execution`, `agent_kind`, `source` and a
-`cursor`. `source` says where Hub learned it, most trusted first:
-`structured` (Claude Code's own output in a prompted turn), `report`, `task`
-and `terminal` (Hub reading an interactive Claude Code screen). A prompted
-Claude Code turn can't stop at a permission prompt, so a tool it needed shows
-as `agent.tool_denied`; a denied question shows as `agent.needs_input`. While
-a prompted turn runs, `agent_terminal_read` and `hub agent attach` show its
-progress: a start line, Claude's text, one `> Tool: input` line per tool call
-and a line per failed tool, then the final result. Hub reads no Codex screen,
+`cursor`. `source` says where Hub learned it, most trusted first: `report`,
+`task` and `terminal` (Hub reading a Claude Code screen). Hub reads no Codex screen,
 so a Codex terminal's feed has reports, task changes, its exit and one
 `agent.unknown`.
 

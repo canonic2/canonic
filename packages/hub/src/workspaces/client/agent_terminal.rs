@@ -8,7 +8,7 @@ use super::{
     owned, relay, window,
 };
 use crate::{
-    execution::process::terminal::{DATA, MAX_FRAME, RESIZE, read_frame, resize, write_frame},
+    execution::process::terminal::{DATA, RESIZE, read_frame, resize, write_frame},
     features::agents::{
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
         claude,
@@ -105,15 +105,7 @@ impl Operator {
             replay_digest,
         );
         drop(self.launch_files);
-        // A short Claude turn can finish before the CLI user attaches, so
-        // its bounded transcript stays available after exit. Followers get
-        // the last milestones either way.
-        let wait = if self.terminal.one_turn && replay_digest.is_some() {
-            detached::COMPLETED_TURN_WAIT
-        } else {
-            CLOSED_GRACE
-        };
-        detached::serve_completed(&self.terminal, &self.listener.socket, replay_digest, wait);
+        detached::serve_completed(&self.terminal, &self.listener.socket);
     }
 }
 
@@ -174,13 +166,7 @@ impl<'a> Launch<'a> {
         require_published(self.root, checkout, self.kind)?;
         let program = installed_program(&self.argv[0])?;
         if self.kind == "claude"
-            && let Some(setup) = claude::profile::prepare(
-                self.root,
-                state,
-                registered,
-                &program,
-                self.argv.iter().any(|arg| arg == "--"),
-            )?
+            && let Some(setup) = claude::profile::prepare(self.root, state, registered, &program)?
         {
             return Ok(setup);
         }
@@ -188,8 +174,6 @@ impl<'a> Launch<'a> {
             self.kind == "codex" && matches!(registered.provider.as_str(), "gate" | "git");
         Ok(TerminalSetup {
             program,
-            one_turn: false,
-            structured: false,
             arguments: if codex_hook_review {
                 Vec::new()
             } else {
@@ -224,8 +208,6 @@ impl<'a> Launch<'a> {
             arguments,
             codex_hook_review,
             launch_files,
-            one_turn,
-            structured,
         } = self.prepare(&state)?;
         // Task changes count from the terminal's start.
         let task =
@@ -274,8 +256,6 @@ impl<'a> Launch<'a> {
             output_scope,
             workspace: self.workspace.to_owned(),
             kind: self.kind.to_owned(),
-            one_turn,
-            structured,
         });
         let session = Session {
             terminal: Arc::clone(&terminal),
@@ -324,10 +304,6 @@ impl<'a> Launch<'a> {
 }
 
 pub(crate) struct TerminalSetup {
-    pub(crate) one_turn: bool,
-    /// The agent writes Claude Code's stream-json events, which the owner
-    /// reads for milestones and renders as text.
-    pub(crate) structured: bool,
     pub(crate) program: String,
     pub(crate) arguments: Vec<String>,
     pub(crate) codex_hook_review: bool,
@@ -381,8 +357,6 @@ struct Terminal {
     output_scope: Scope,
     workspace: String,
     kind: String,
-    one_turn: bool,
-    structured: bool,
 }
 
 #[derive(Default)]
@@ -494,9 +468,9 @@ impl Terminal {
             .encode(&Position::Keyset(offset.to_be_bytes().to_vec()))?)
     }
 
-    /// Whether Hub can read this terminal's screen: interactive Claude only.
+    /// Whether Hub can read this terminal's screen: Claude only.
     fn screen_observable(&self) -> bool {
-        self.kind == "claude" && !self.one_turn
+        self.kind == "claude"
     }
 
     /// Hub's reading of a live interactive Claude terminal's screen, or
@@ -705,12 +679,6 @@ impl Sessions {
     /// before releasing the state lock so capture can drain during the write.
     pub(crate) fn message(&self, root: &Path, id: &str, prompt: &str) -> Result<Value> {
         let terminal = self.terminal(root, id)?;
-        if terminal.one_turn {
-            return Err(Error::new(
-                "agent_capability",
-                "non-interactive Claude starts accept one turn",
-            ));
-        }
         if terminal.kind != "claude" {
             let mut error = Error::new(
                 "agent_capability",
@@ -874,47 +842,17 @@ fn installed_program(name: &str) -> Result<String> {
 }
 
 fn capture(terminal: &Terminal) {
-    let mut reader = terminal.structured.then(claude::stream::Reader::default);
-    let (mut rendered, mut events) = (Vec::new(), Vec::new());
-    let show = |state: &mut State, bytes: &[u8]| {
-        if bytes.is_empty() {
-            return;
-        }
+    while let Ok(Some((DATA, bytes))) = read_frame(&terminal.stream) {
+        let mut state = terminal.state();
         if let Some(operator) = &state.operator {
-            // Rendered text can outgrow one frame when a long result ends.
-            let written = bytes
-                .chunks(MAX_FRAME)
-                .try_for_each(|chunk| write_frame(operator.as_ref(), DATA, chunk));
-            if written.is_err() {
+            if write_frame(operator.as_ref(), DATA, &bytes).is_err() {
                 let _ = operator.shutdown(Shutdown::Both);
             }
         } else if !state.capture_paused {
-            state.append(bytes);
+            state.append(&bytes);
         }
-    };
-    while let Ok(Some((DATA, bytes))) = read_frame(&terminal.stream) {
-        let shown = match &mut reader {
-            Some(reader) => {
-                reader.feed(&bytes, &mut rendered, &mut events);
-                rendered.as_slice()
-            }
-            None => bytes.as_slice(),
-        };
-        let mut state = terminal.state();
-        show(&mut state, shown);
-        for event in events.drain(..) {
-            state.journal.push(event);
-        }
-        rendered.clear();
     }
     let mut state = terminal.state();
-    if let Some(reader) = &mut reader {
-        reader.finish(&mut rendered, &mut events);
-        show(&mut state, &rendered);
-        for event in events.drain(..) {
-            state.journal.push(event);
-        }
-    }
     state.closed = true;
     if let Some(operator) = &state.operator {
         let _ = operator.shutdown(Shutdown::Both);
@@ -1113,10 +1051,9 @@ fn handshake(
     let Some((mode, payload)) = read_frame(&stream)? else {
         return Ok(None);
     };
-    // After the terminal ends, its owner stays only for followers, and for a
-    // completed one-turn transcript; to anything else it is gone.
-    let transcript = terminal.one_turn && replay_digest.is_some();
-    if mode != OBSERVE && !transcript && terminal.state().closed {
+    // After the terminal ends, its owner stays only for followers; to
+    // anything else it is gone.
+    if mode != OBSERVE && terminal.state().closed {
         return Ok(None);
     }
     if mode == REPLAY {
@@ -1141,10 +1078,6 @@ fn handshake(
     stream.set_read_timeout(None)?;
     let stream = Arc::new(stream);
     let mut state = terminal.state();
-    if state.closed && terminal.one_turn && replay_digest.is_some() && mode == ATTACH {
-        detached::send_transcript(stream.as_ref(), &state.output)?;
-        return Ok(None);
-    }
     // One attachment at a time holds the keyboard.
     if state.closed || state.delivering || state.operator.is_some() {
         return Ok(None);
@@ -1300,7 +1233,7 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
         ATTACH
     };
     write_frame(&stream, mode, &[]).map_err(|error| attach_error("request attachment", error))?;
-    let Ok(Some((ATTACHED, payload))) = read_frame(&stream) else {
+    let Ok(Some((ATTACHED, _))) = read_frame(&stream) else {
         // An owner still answering followers after its terminal ended
         // refuses attachments; that terminal is gone, not busy.
         if observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT)
@@ -1316,9 +1249,6 @@ pub(crate) fn attach(root: &Path, id: &str, resume_capture: bool) -> Result<u8> 
             "the terminal closed or its input is busy; retry when idle",
         ));
     };
-    if let Some(status) = detached::read_transcript(root, id, &stream, &payload)? {
-        return Ok(status);
-    }
     if resume_capture {
         return Ok(0);
     }
@@ -1364,8 +1294,6 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
-            one_turn: false,
-            structured: false,
         });
         terminal.state().append(b"existing output");
         sessions
@@ -1405,8 +1333,6 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
-            one_turn: false,
-            structured: false,
         });
         sessions
             .reserve((root.into(), "agent".into()), "agent")
@@ -1492,8 +1418,6 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
-            one_turn: false,
-            structured: false,
         });
         {
             let mut state = terminal.state();
@@ -1563,8 +1487,6 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
-            one_turn: false,
-            structured: false,
         };
         let settle = |bytes: &[u8]| {
             let mut state = terminal.state();
@@ -1645,8 +1567,6 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
-            one_turn: false,
-            structured: false,
         };
         let mut state = terminal.state();
         // The spinner never leaves the screen quiet for a second.
@@ -1673,8 +1593,6 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
-            one_turn: false,
-            structured: false,
         };
         let (wake, closed) = UnixStream::pair().unwrap();
         let (done, wait) = std::sync::mpsc::channel();
