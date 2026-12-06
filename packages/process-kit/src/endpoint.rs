@@ -172,17 +172,35 @@ impl Root {
 
     /// Inspect without creating a directory or lock file.
     ///
+    /// The probe locks only the liveness anchor on a root this release created
+    /// or has owned, so it cannot make a concurrent [`Lease::acquire`] return
+    /// `AlreadyRunning`. A root whose exclusion anchor predates this release is
+    /// probed through that anchor until an owner from this release takes it
+    /// over, to detect its older owner; there the probe can briefly contend
+    /// with acquisition. Probes from an earlier release always lock
+    /// `manager.lock`.
+    ///
     /// # Errors
-    /// Returns validation or I/O errors; false means no kernel lease holder.
+    /// Returns validation or I/O errors. The result is advisory because probes
+    /// can observe each other and owners take the two locks in separate steps.
     pub fn leased(&self) -> Result<bool> {
-        let file = match no_follow()
-            .read(true)
-            .write(true)
-            .open(self.path.join("manager.lock"))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
+        self.probe(open_existing(&self.path.join(LIVENESS_ANCHOR))?)
+    }
+
+    /// Probe after the first look for the liveness anchor found `liveness`.
+    fn probe(&self, liveness: Option<File>) -> Result<bool> {
+        let file = if let Some(file) = liveness {
+            file
+        } else {
+            let Some(exclusion) = open_existing(&self.path.join(EXCLUSION_ANCHOR))? else {
+                return Ok(false);
+            };
+            // Acquirers create the liveness anchor before any exclusion anchor
+            // they create, so if this release created the exclusion anchor
+            // just opened, the liveness anchor exists now. Without this second
+            // look, a probe on a fresh root can lock exclusion under a
+            // zero-wait acquirer and make it fail.
+            open_existing(&self.path.join(LIVENESS_ANCHOR))?.unwrap_or(exclusion)
         };
         private_file(&file)?;
         match file.try_lock() {
@@ -264,6 +282,21 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn create_private_dir(path: &Path) -> io::Result<()> {
     crate::windows::create_private_directory(path)
+}
+
+/// The anchor whose kernel lock excludes every other owner of a root.
+const EXCLUSION_ANCHOR: &str = "manager.lock";
+/// The anchor an owner locks shared after winning exclusion. Probes lock it
+/// exclusively, so they detect owners without contending for exclusion.
+const LIVENESS_ANCHOR: &str = "liveness.lock";
+
+/// Open an existing anchor without creating it or following a link.
+fn open_existing(path: &Path) -> Result<Option<File>> {
+    match no_follow().read(true).write(true).open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn no_follow() -> OpenOptions {
@@ -574,35 +607,46 @@ pub fn peer_pid(stream: &Stream) -> Result<u32> {
     Err(Error::Unsupported)
 }
 
-/// Kernel-owned exclusive lock. The anchor is never unlinked or rewritten.
+/// Kernel-owned exclusive lock. The anchors are never unlinked or rewritten.
 pub struct Lease {
     root: Root,
-    file: File,
+    // Drop closes the liveness file before the exclusion file.
+    liveness: File,
+    exclusion: File,
     identity: Identity,
     bound: [std::sync::atomic::AtomicBool; 2],
 }
 impl Lease {
     /// Wait with capped exponential backoff for an exiting owner.
     ///
+    /// After winning exclusion, acquisition takes a shared lock on the
+    /// liveness anchor. A wait for an in-flight [`Root::leased`] probe to
+    /// release that anchor is outside the `wait` budget.
+    ///
     /// # Errors
     /// Returns `AlreadyRunning` at the deadline; validation and I/O errors remain distinct.
     pub fn acquire(root: &Root, wait: Duration) -> Result<Self> {
         root.prepare()?;
-        let file = open_anchor(&root.path.join("manager.lock"))?;
-        private_file(&file)?;
+        let liveness_path = root.path.join(LIVENESS_ANCHOR);
+        let exclusion_path = root.path.join(EXCLUSION_ANCHOR);
+        // Every exclusion anchor this release creates must follow a liveness
+        // anchor, so that `Root::probe` never locks exclusion on such a root.
+        // On a root whose exclusion anchor already exists, a missing liveness
+        // anchor is created only after winning exclusion: a losing acquirer
+        // must not hide an earlier release's owner, which only the exclusion
+        // anchor shows to probes.
+        let early = match open_existing(&exclusion_path)? {
+            Some(_) => None,
+            None => Some(open_anchor(&liveness_path)?),
+        };
+        let exclusion = open_anchor(&exclusion_path)?;
+        private_file(&exclusion)?;
         let identity = private(root.path(), false)?;
         let deadline = Instant::now() + wait;
         let mut delay = Duration::from_millis(2);
         loop {
-            match file.try_lock() {
-                Ok(()) => {
-                    return Ok(Self {
-                        root: root.clone(),
-                        file,
-                        identity,
-                        bound: [const { std::sync::atomic::AtomicBool::new(false) }; 2],
-                    });
-                }
+            match exclusion.try_lock() {
+                Ok(()) => break,
                 Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(
                         delay.min(deadline.saturating_duration_since(Instant::now())),
@@ -613,8 +657,23 @@ impl Lease {
                 Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
             }
         }
+        let liveness = match early {
+            Some(file) => file,
+            None => open_anchor(&liveness_path)?,
+        };
+        private_file(&liveness)?;
+        // A stale owner of a replaced exclusion anchor can still hold its
+        // shared liveness lock. Only an exclusive probe can block this step.
+        liveness.lock_shared()?;
+        Ok(Self {
+            root: root.clone(),
+            liveness,
+            exclusion,
+            identity,
+            bound: [const { std::sync::atomic::AtomicBool::new(false) }; 2],
+        })
     }
-    /// Revalidate that the private directory and lock anchor still name this
+    /// Revalidate that the private directory and lock anchors still name this
     /// lease. Products with writers outside the endpoint loop use this before
     /// publishing state or fencing authority. This is a bounded check, not an
     /// atomic filesystem transaction with subsequent product writes.
@@ -623,8 +682,12 @@ impl Lease {
     /// Returns `PrivatePath` after replacement, or native validation/I/O errors.
     pub fn verify(&self) -> Result<()> {
         let root = private(self.root.path(), false)?;
-        let anchor = path_identity(&self.root.path.join("manager.lock"))?;
-        if root != self.identity || anchor != file_identity(&self.file)? {
+        let exclusion = path_identity(&self.root.path.join(EXCLUSION_ANCHOR))?;
+        let liveness = path_identity(&self.root.path.join(LIVENESS_ANCHOR))?;
+        if root != self.identity
+            || exclusion != file_identity(&self.exclusion)?
+            || liveness != file_identity(&self.liveness)?
+        {
             return Err(Error::PrivatePath);
         }
         Ok(())
@@ -881,6 +944,160 @@ fn exclusive_root_and_bound_socket_report_original_identity() {
     assert!(endpoint.verify().is_err());
 }
 
+#[cfg(test)]
+mod lease_tests {
+    //! Liveness probes against real kernel locks on the root's anchors.
+
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    fn prepared() -> (tempfile::TempDir, Root) {
+        // macOS's per-user temporary directory is too long for socket paths.
+        #[cfg(unix)]
+        let temporary = tempfile::Builder::new()
+            .prefix("acme-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        #[cfg(windows)]
+        let temporary = tempfile::tempdir().unwrap();
+        let root = Root::explicit(temporary.path().join("acme")).unwrap();
+        root.prepare().unwrap();
+        (temporary, root)
+    }
+
+    #[test]
+    fn liveness_probes_never_make_a_zero_wait_acquire_fail() {
+        const ROUNDS: usize = 500;
+        let (temporary, _) = prepared();
+        // Every round uses a fresh root, whose first acquisition creates both
+        // anchors while probes watch it, then reacquires the used root.
+        let roots: Arc<Vec<Root>> = Arc::new(
+            (0..ROUNDS)
+                .map(|round| {
+                    let root = Root::explicit(temporary.path().join(round.to_string())).unwrap();
+                    root.prepare().unwrap();
+                    root
+                })
+                .collect(),
+        );
+        let current = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let probes: Vec<_> = (0..2)
+            .map(|_| {
+                let (roots, current, stop) =
+                    (Arc::clone(&roots), Arc::clone(&current), Arc::clone(&stop));
+                std::thread::spawn(move || {
+                    let mut count = 0_u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        roots[current.load(Ordering::Relaxed)].leased().unwrap();
+                        count += 1;
+                    }
+                    count
+                })
+            })
+            .collect();
+        let acquired = (0..ROUNDS)
+            .flat_map(|round| {
+                current.store(round, Ordering::Relaxed);
+                [(); 2].map(|()| Lease::acquire(&roots[round], Duration::ZERO).map(drop))
+            })
+            .flatten()
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        for probe in probes {
+            assert!(probe.join().unwrap() > 0);
+        }
+        assert_eq!(acquired, 2 * ROUNDS);
+    }
+
+    #[test]
+    fn a_probe_that_missed_a_new_liveness_anchor_never_locks_exclusion() {
+        let (_temporary, root) = prepared();
+        // The probe looked before an acquirer created the liveness anchor;
+        // the acquirer now holds exclusion and has not locked liveness yet.
+        let liveness = open_anchor(&root.path().join(LIVENESS_ANCHOR)).unwrap();
+        let exclusion = open_anchor(&root.path().join(EXCLUSION_ANCHOR)).unwrap();
+        exclusion.lock().unwrap();
+        assert!(!root.probe(None).unwrap());
+        liveness.lock_shared().unwrap();
+        assert!(root.probe(None).unwrap());
+    }
+
+    #[test]
+    fn an_in_flight_probe_delays_but_never_refuses_acquisition() {
+        let (_temporary, root) = prepared();
+        let probe = open_anchor(&root.path().join(LIVENESS_ANCHOR)).unwrap();
+        probe.lock().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let acquiring = root.clone();
+        let acquirer = std::thread::spawn(move || {
+            sender
+                .send(Lease::acquire(&acquiring, Duration::ZERO))
+                .unwrap();
+        });
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(probe);
+        let lease = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        acquirer.join().unwrap();
+        assert!(root.leased().unwrap());
+        lease.verify().unwrap();
+        drop(lease);
+        assert!(!root.leased().unwrap());
+    }
+
+    #[test]
+    fn a_root_without_a_liveness_anchor_is_probed_through_exclusion() {
+        let (_temporary, root) = prepared();
+        assert!(!root.leased().unwrap());
+        let owner = open_anchor(&root.path().join(EXCLUSION_ANCHOR)).unwrap();
+        owner.lock().unwrap();
+        assert!(root.leased().unwrap());
+        assert!(!root.path().join(LIVENESS_ANCHOR).exists());
+        drop(owner);
+        assert!(!root.leased().unwrap());
+    }
+
+    #[test]
+    fn a_failed_acquisition_keeps_an_earlier_release_owner_visible() {
+        let (_temporary, root) = prepared();
+        // An earlier release's owner locks only the exclusion anchor.
+        let owner = open_anchor(&root.path().join(EXCLUSION_ANCHOR)).unwrap();
+        owner.lock().unwrap();
+        assert!(matches!(
+            Lease::acquire(&root, Duration::ZERO),
+            Err(Error::AlreadyRunning)
+        ));
+        assert!(root.leased().unwrap());
+        drop(owner);
+        let lease = Lease::acquire(&root, Duration::ZERO).unwrap();
+        assert!(root.leased().unwrap());
+        lease.verify().unwrap();
+    }
+
+    #[test]
+    fn writer_revalidation_refuses_a_replaced_liveness_anchor() {
+        let (_temporary, root) = prepared();
+        let lease = Lease::acquire(&root, Duration::ZERO).unwrap();
+        fs::rename(
+            root.path().join(LIVENESS_ANCHOR),
+            root.path().join("retired.lock"),
+        )
+        .unwrap();
+        drop(open_anchor(&root.path().join(LIVENESS_ANCHOR)).unwrap());
+        assert!(matches!(lease.verify(), Err(Error::PrivatePath)));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod named_local_tests {
     use super::*;
@@ -1124,7 +1341,8 @@ mod windows_roots {
             Lease::acquire(&root, Duration::ZERO),
             Err(Error::PrivatePath)
         ));
-        assert!(!path.join("manager.lock").exists());
+        assert!(!path.join(EXCLUSION_ANCHOR).exists());
+        assert!(!path.join(LIVENESS_ANCHOR).exists());
     }
 }
 
