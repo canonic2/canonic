@@ -1,28 +1,19 @@
 name: TUI Kit CI
 
 on:
-  pull_request:
+  pull_request: &main_changes
     branches: [main]
     paths:
       - '.github/workflows/ci-tui-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/cd-tui-kit.yml'
+      - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/package-release.yml'
-      - '.github/scripts/*rust_release_version.py'
-      - '.github/scripts/release_version.py'
+      - '.github/scripts/*release_notes.py'
       - 'LICENSE'
       - 'packages/tui-kit/**'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ci-tui-kit.yml'
-      - '.github/workflows/ci-rust.yml'
-      - '.github/workflows/cd-tui-kit.yml'
-      - '.github/workflows/package-release.yml'
-      - '.github/scripts/*rust_release_version.py'
-      - '.github/scripts/release_version.py'
-      - 'LICENSE'
-      - 'packages/tui-kit/**'
+  push: *main_changes
   workflow_dispatch:
 
 permissions:
@@ -37,3 +28,11 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: tui-kit
+      macos: true
+
+  windows:
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: tui-kit
+      library: true
+      tests: all()

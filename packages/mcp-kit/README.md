@@ -10,18 +10,20 @@ from your own runtime.
 
 ## Installation
 
-The library is built from source and has not been published to crates.io.
-You need Rust 1.102 or later; the checkout pins the toolchain version.
+The library is published on crates.io as `canonic-mcp-kit`. You need Rust
+1.102 or later; the checkout pins the toolchain version.
 
-From a sibling Rust package, add a local path dependency:
+```sh
+cargo add canonic-mcp-kit serde_json
+```
+
+To use MCP Kit from a sibling checkout instead, add a local path dependency
+and adjust the path to your checkout's `packages/mcp-kit` directory:
 
 ```toml
 [dependencies]
 canonic-mcp-kit = { path = "../mcp-kit" }
-serde_json = "1.0"
 ```
-
-Adjust the path to your checkout's `packages/mcp-kit` directory.
 
 ## Quick start
 

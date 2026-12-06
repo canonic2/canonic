@@ -1,34 +1,31 @@
 name: Lattice Release
-run-name: ${{ github.event_name == 'push' && 'Check Lattice version bump' || format('{0} Lattice {1}', inputs.publish && 'Publish' || 'Check', inputs.version) }}
+run-name: ${{ inputs.publish && 'Publish' || 'Check' }} Lattice ${{ inputs.version }}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'packages/lattice/package.json'
   workflow_dispatch:
     inputs:
       version:
-        description: Version in the package manifest
+        description: Version in package.json and CHANGELOG.md
         required: true
         type: string
       commit:
-        description: Full commit SHA from public main
+        description: Full SHA of the prepared public main commit
         required: true
         type: string
       publish:
-        description: Publish through the registry's trusted publisher
+        description: Publish to npm and create the GitHub release
         type: boolean
-        default: false
+        default: true
 
 jobs:
   release:
     uses: ./.github/workflows/package-release.yml
     permissions:
-      contents: read
+      actions: read
+      contents: write
       id-token: write
     with:
       package: lattice
-      version: ${{ inputs.version || '' }}
-      commit: ${{ github.event_name == 'push' && github.sha || inputs.commit }}
-      publish: ${{ github.event_name == 'push' || inputs.publish }}
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}
+      publish: ${{ inputs.publish }}
