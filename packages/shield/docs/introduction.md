@@ -11,7 +11,7 @@ Use Shield to share permissions across a project, add rules for your workflow,
 or investigate unexpected agent permissions. Agents can suggest changes, but
 you review them before they take effect.
 
-Start with the default baseline pack. You can add packs and custom rules later;
+Choose permission packs and custom rules for the operations your project needs;
 the first setup needs no handwritten policy.
 
 ## How a request gets a decision
@@ -37,7 +37,7 @@ default, even with a Strict pack profile. See
 | Term | Meaning |
 | --- | --- |
 | Policy | The rules and settings used for a project. |
-| Permission pack | A reusable collection of rules, such as the default baseline. |
+| Permission pack | A reusable collection of rules, such as Baseline. |
 | Profile | A pack's Loose, Recommended, or Strict decision choices. |
 | Custom rule | A project-specific rule, such as allowing one test command. |
 | Registry | A source of packs. Shield includes the `main` registry. |

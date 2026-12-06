@@ -32,6 +32,7 @@ fn help_text_for_every_command() {
         ("help-policy", vec!["policy", "--help"]),
         ("help-policy-show", vec!["policy", "show", "--help"]),
         ("help-policy-review", vec!["policy", "review", "--help"]),
+        ("help-policy-migrate", vec!["policy", "migrate", "--help"]),
         ("help-rule", vec!["rule", "--help"]),
         ("help-rule-list", vec!["rule", "list", "--help"]),
         ("help-request", vec!["request", "--help"]),

@@ -317,6 +317,8 @@ pub(crate) struct Prepared {
     mcp: Option<PreparedMcp>,
 }
 
+pub(crate) type PreparedResult = Result<Prepared, crate::runtime::Error>;
+
 struct PreparedMcp {
     namespace: String,
     alias: String,
@@ -325,10 +327,11 @@ struct PreparedMcp {
 }
 
 impl Prepared {
-    pub(crate) fn load(
-        root: &Path,
-        stage: &dyn Fn(&'static str),
-    ) -> Result<Self, crate::runtime::Error> {
+    pub(crate) fn explicit_access(&self) -> bool {
+        self.snapshot.explicit_access()
+    }
+
+    pub(crate) fn load(root: &Path, stage: &dyn Fn(&'static str)) -> PreparedResult {
         stage("snapshot_load_start");
         let project = Project::open(root)?;
         let snapshot = project.snapshot()?;
@@ -348,7 +351,7 @@ pub(crate) fn evaluate_native_guarded(
     bytes: &[u8],
     original: &Value,
     native: NativeContext<'_>,
-    prepared: Option<Prepared>,
+    prepared: Option<PreparedResult>,
     stage: &dyn Fn(&'static str),
 ) -> NativeOutcome {
     evaluate_with_original(root, bytes, Some(original), Some(native), prepared, stage)
@@ -363,7 +366,8 @@ pub(crate) fn evaluate_native(
     prepared: Option<Prepared>,
     stage: &dyn Fn(&'static str),
 ) -> (Value, u8) {
-    let mut outcome = evaluate_native_guarded(root, bytes, original, native, prepared, stage);
+    let mut outcome =
+        evaluate_native_guarded(root, bytes, original, native, prepared.map(Ok), stage);
     drop(outcome.authority);
     if let Some(history) = outcome.pending_history {
         outcome.receipt["history"] = history.record(root, None, true, stage);
@@ -376,7 +380,7 @@ fn evaluate_with_original(
     bytes: &[u8],
     original: Option<&Value>,
     native: Option<NativeContext<'_>>,
-    prepared: Option<Prepared>,
+    prepared: Option<PreparedResult>,
     stage: &dyn Fn(&'static str),
 ) -> NativeOutcome {
     let limit = if native.is_some() {
@@ -425,14 +429,7 @@ fn evaluate_with_original(
     if let (Some(agent), Some(input)) = (native, input.as_ref())
         && !matches!(input.operation, Operation::Completion { .. })
         && code == 0
-        && let Err(refusal) = native_gate::resolve(
-            root,
-            agent,
-            source
-                .as_ref()
-                .map(crate::review::runtime::consumer::NativeSource::access_paths),
-            &mut value,
-        )
+        && let Err(refusal) = native_gate::resolve(root, agent, source.as_ref(), &mut value)
     {
         value = match value["diagnostics"]["message"].as_str() {
             // A brief lock can be retried; any other failure leaves the
@@ -450,6 +447,9 @@ fn evaluate_with_original(
     if let (Some(_), Some(input)) = (native, input.as_ref())
         && matches!(input.operation, Operation::Shell { .. })
         && code == 0
+        && !source
+            .as_ref()
+            .is_some_and(crate::review::runtime::consumer::NativeSource::explicit_access)
         && value["policy_unavailable"] != true
         && let Some(host) = &input.host
     {
@@ -753,12 +753,12 @@ fn evaluate_inner(
     input: &Input,
     original: Option<&Value>,
     native: Option<NativeContext<'_>>,
-    prepared: Option<Prepared>,
+    prepared: Option<PreparedResult>,
     stage: &dyn Fn(&'static str),
     source: &mut Option<crate::review::runtime::consumer::NativeSource>,
 ) -> (Value, u8) {
     let id = Some(input.request_id.as_str());
-    let mut prepared = match prepared.map_or_else(|| Prepared::load(root, stage), Ok) {
+    let mut prepared = match prepared.unwrap_or_else(|| Prepared::load(root, stage)) {
         Ok(prepared) => prepared,
         Err(crate::runtime::Error::PolicyFiles(message)) => {
             if let Some(native) = native {
@@ -1031,7 +1031,8 @@ fn evaluate_shell(
     };
     // Codex runs a command its Shield prefix rule covers without asking. A
     // prefix rules file that differs from this policy may cover any command.
-    let codex_covered = decision == "ask"
+    let codex_covered = !snapshot.explicit_access()
+        && decision == "ask"
         && (snapshot.codex_covers(&analysis["analysis_coverage"]["operations"])
             || crate::review::integrations::prefix_rules_drifted(
                 snapshot.identity().project_root(),
@@ -1079,6 +1080,8 @@ fn evaluate_file(
             .expect("UTF-8 registered root")
             .into(),
     };
+    let metadata_search = matches!(&input.operation, Operation::File { search: Some(search), .. }
+        if search.names_only);
     let resource = crate::review::runtime::consumer::ResourceRequest {
         mcp: None,
         input: policy::resolution::normalized::Input::File {
@@ -1091,7 +1094,10 @@ fn evaluate_file(
         context: policy::resolution::normalized::Context {
             cwd: request.cwd.clone(),
             environment: None,
-            working_files: None,
+            working_files: metadata_search.then(|| crate::location::WorkingFiles {
+                file_search: crate::location::FileSearch::NamesOnly,
+                ..Default::default()
+            }),
         },
     };
     let Ok(evidence) = snapshot.evaluate_resource(request, resource) else {
@@ -1324,7 +1330,13 @@ fn evaluate_read(
     else {
         unreachable!()
     };
-    let Ok(binding) = Binding::open_scoped(root, cwd, path, snapshot.access_paths()) else {
+    let Ok(binding) = Binding::open_for_policy(
+        root,
+        cwd,
+        path,
+        snapshot.access_paths(),
+        snapshot.explicit_access(),
+    ) else {
         return (response("unverified-read", "deny", None), 0);
     };
     let canonical = binding

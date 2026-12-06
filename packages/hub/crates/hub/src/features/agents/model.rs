@@ -188,7 +188,7 @@ pub(crate) struct Input {
     pub(crate) host: Option<String>,
     pub(crate) prompt: Option<String>,
     pub(crate) model: Option<String>,
-    /// The caller's Shield mode choice. Omission is resolved at launch time.
+    /// Decode legacy manager requests so retired presets can be refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) shield_mode: Option<String>,
     pub(crate) if_operation_sequence: Option<u64>,

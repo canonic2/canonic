@@ -9,6 +9,7 @@ Usage: shield policy [OPTIONS] <COMMAND>
 Commands:
   show      Show the policy, live reviews and history settings
   review    Review a live change or history settings in a terminal
+  migrate   Review a legacy project's move to explicit access policy
   reject    Reject a live proposal after confirmation
   evaluate  Preview a normalized request from a JSON input/context object; never executes it
   compare   Compare the current policy with a proposal's, or a proposal's two sides, without changing anything

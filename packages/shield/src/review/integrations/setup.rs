@@ -565,10 +565,9 @@ pub(in crate::review) fn capture_initial(
     Ok((!captured.agents.is_empty()).then_some(captured))
 }
 
-/// Put the default modes into the plan: the one the policy files name for
-/// agents already set up, kept for omitted ones; for selected agents the one the policy files
-/// name, or else the adapter's first-setup mode shown in the final review.
+/// Carry legacy default modes through integration maintenance.
 pub(in crate::review) fn with_default_modes(
+    root: &Path,
     settings: &Values,
     selected: IntegrationChoice,
     plan: Option<&mut Plan>,
@@ -576,6 +575,12 @@ pub(in crate::review) fn with_default_modes(
     let Some(plan) = plan else {
         return;
     };
+    if review::uses_explicit_policy(root) {
+        if let Some(desired) = plan.desired.as_mut() {
+            desired.default_mode.clear();
+        }
+        return;
+    }
     let needed = crate::agents::ADAPTERS
         .iter()
         .filter(|adapter| adapter.spec().needs_default_mode);
@@ -601,17 +606,20 @@ pub(in crate::review) fn with_default_modes(
             && (selected.contains(id)
                 || (selected.host().is_some() && adapter.supports_published_hooks()));
         let kept = plan.previous.as_ref().and_then(|r| r.default_mode.get(id));
-        if chosen {
-            desired.default_mode.insert(
-                id.into(),
+        let mode = if chosen {
+            Some(
                 settings
                     .default_mode
                     .get(id)
+                    .or(kept)
                     .copied()
-                    .unwrap_or_else(|| adapter.initial_default_mode()),
-            );
-        } else if let Some(kept) = kept.filter(|_| desired.covers(id)) {
-            desired.default_mode.insert(id.into(), *kept);
+                    .unwrap_or_else(|| adapter.initial_legacy_default_mode()),
+            )
+        } else {
+            kept.filter(|_| desired.covers(id)).copied()
+        };
+        if let Some(mode) = mode {
+            desired.default_mode.insert(id.into(), mode);
         }
     }
 }
@@ -717,17 +725,17 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
             "direct_installations":direct,"handed_over":p.handed_over})
         });
     let agents: Vec<_> = host_rows.into_iter().chain(native).collect();
-    let modes: Value = crate::agents::ADAPTERS
+    let modes = crate::agents::ADAPTERS
         .iter()
         .filter(|a| a.spec().needs_default_mode && p.affects(a.spec().id))
-        .map(|a| {
+        .filter_map(|a| {
             let id = a.spec().id;
             let before = p.previous.as_ref().and_then(|r| r.default_mode.get(id));
             let after = p.desired.as_ref().and_then(|r| r.default_mode.get(id));
-            (id.to_owned(), json!({"before":before,"after":after}))
+            before.or(after)?;
+            Some((id.to_owned(), json!({"before":before,"after":after})))
         })
-        .collect::<serde_json::Map<String, Value>>()
-        .into();
+        .collect::<serde_json::Map<String, Value>>();
     // Publication leaves an absent shared MCP file absent when nothing goes in it.
     let mut files: Vec<_> = (p.before.is_some() || !p.after.is_empty())
         .then(|| json!({"path":".mcp.json","before":p.before,"after":p.after}))

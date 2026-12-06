@@ -6,7 +6,7 @@
 //! `local` overlay, shared selections the local layer disables under
 //! `disabled`, and local rules and roots under `local_rules` and
 //! `local_access_paths`. Without a local file it is the shared document itself.
-use super::AccessPaths;
+use super::{AccessPaths, AccessPathsDocument};
 use crate::policy::{self, Error, Override, Profile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -84,7 +84,7 @@ struct LocalDocument {
     #[serde(default)]
     rules: Option<String>,
     #[serde(default)]
-    access_paths: AccessPaths,
+    access_paths: AccessPathsDocument,
     #[serde(default)]
     mcp: crate::mcp_connections::Connections,
     #[serde(default)]
@@ -112,15 +112,6 @@ impl LocalDocument {
             history: self.history,
             registries: self.registries.clone(),
         }
-    }
-
-    /// Whether the file holds nothing but settings: no selections, rules,
-    /// roots or connections.
-    fn holds_only_settings(&self) -> bool {
-        self.packs.is_empty()
-            && self.rules.is_none()
-            && self.access_paths.is_empty()
-            && self.mcp.is_empty()
     }
 }
 
@@ -165,19 +156,29 @@ pub(crate) fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> 
     };
     let mut document: Value = policy::parse(shared)?;
     let local: LocalDocument = policy::parse(local)?;
-    if local.schema_version != 1 {
-        return Err(Error::Contract(
-            "unsupported local configuration schema version",
-        ));
-    }
+    let explicit = match local.schema_version {
+        1 => false,
+        2 if document["schema_version"] == 2 => true,
+        _ => {
+            return Err(Error::Contract(
+                "local configuration requires a supported schema version no newer than the shared configuration",
+            ));
+        }
+    };
     if local.packs.len() > 64 {
         return Err(Error::Limit);
     }
     let settings = local.settings();
+    let access_paths = local.access_paths.into_paths(explicit)?;
     // A local layer holding only settings changes no policy: the merged
     // document is the shared one, so its revision stays the same. Splitting
     // carries those settings forward from the local file itself.
-    if !settings.is_empty() && local.holds_only_settings() {
+    if !settings.is_empty()
+        && local.packs.is_empty()
+        && local.rules.is_none()
+        && access_paths.is_empty()
+        && local.mcp.is_empty()
+    {
         settings.validate()?;
         return Ok(shared.to_owned());
     }
@@ -251,7 +252,7 @@ pub(crate) fn merge(shared: &str, local: Option<&str>) -> Result<String, Error> 
     if !rows.is_empty() {
         document["disabled"] = json!(rows);
     }
-    extra_layers(&mut document, local.rules, &local.access_paths, &local.mcp);
+    extra_layers(&mut document, local.rules, &access_paths, &local.mcp);
     if !settings.is_empty() {
         document["local_settings"] = json!(settings);
     }
@@ -343,17 +344,7 @@ pub(crate) fn split(
     let rules = fields.remove("local_rules");
     let access_paths = fields.remove("local_access_paths");
     let mcp = fields.remove("local_mcp");
-    // A local layer of settings alone merges to the shared document; its
-    // settings come forward from the local file itself.
-    let settings = match fields.remove("local_settings") {
-        Some(settings) => Some(settings),
-        None => previous
-            .1
-            .map(policy::parse::<super::settings::Layer>)
-            .transpose()?
-            .filter(|layer| !layer.is_empty())
-            .map(|layer| json!(layer)),
-    };
+    let settings = local_settings(fields.remove("local_settings"), previous.1)?;
     // Local entries, each marked when it only names a shared selection.
     let mut entries: Vec<(Value, bool)> = Vec::new();
     let mut shared = Vec::new();
@@ -408,6 +399,11 @@ pub(crate) fn split(
     shared.sort_by_key(|selection| shared_position(selection).unwrap_or(usize::MAX));
     let entries = as_written(entries, &local_before, &shared);
     fields.insert("packs".into(), json!(shared));
+    let schema_version = if document["schema_version"] == 2 {
+        2
+    } else {
+        1
+    };
     let shared = document.to_string();
     if entries.is_empty()
         && rules.is_none()
@@ -417,15 +413,14 @@ pub(crate) fn split(
     {
         return Ok((shared, None));
     }
-    let mut local = json!({"schema_version":1,"packs":entries});
+    let mut local = json!({"schema_version":schema_version,"packs":entries});
     if let Some(Value::Object(settings)) = settings {
         local.as_object_mut().ok_or(Error::Syntax)?.extend(settings);
     }
-    if let Some(mcp) = mcp {
-        local["mcp"] = mcp;
-    }
-    if let Some(rules) = rules {
-        local["rules"] = rules;
+    for (key, value) in [("mcp", mcp), ("rules", rules)] {
+        if let Some(value) = value {
+            local[key] = value;
+        }
     }
     if let Some(Value::Object(mut paths)) = access_paths {
         // Keep only lists with entries in the local layer.
@@ -433,6 +428,18 @@ pub(crate) fn split(
         local["access_paths"] = Value::Object(paths);
     }
     Ok((shared, Some(local.to_string())))
+}
+
+fn local_settings(edited: Option<Value>, previous: Option<&str>) -> Result<Option<Value>, Error> {
+    if edited.is_some() {
+        return Ok(edited);
+    }
+    // A settings-only layer merges to the shared document, so carry its settings forward.
+    Ok(previous
+        .map(policy::parse::<super::settings::Layer>)
+        .transpose()?
+        .filter(|layer| !layer.is_empty())
+        .map(|layer| json!(layer)))
 }
 
 /// Local entries in the previous local file's order, new ones after it. An

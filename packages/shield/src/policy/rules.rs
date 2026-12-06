@@ -820,14 +820,13 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                     "glob" => Some("glob-v1"),
                     "regex" => Some("regex-v1"),
                     "not" => Some(NEGATED_SELECTORS),
+                    "reaches" => Some("path-reaches-v1"),
                     "root" | "cwd" | "sources" | "destination" | "targets" | "within"
                     | "outside" => Some("location-v1"),
                     "possible_effects" => Some("possible-effects-v1"),
                     _ => None,
                 };
-                if let Some(capability) = capability {
-                    result.insert(capability.into());
-                }
+                result.extend(capability.map(str::to_owned));
                 if key == "root" && matches!(v.as_str(), Some("read" | "write")) {
                     result.insert("access-paths-v1".into());
                 }

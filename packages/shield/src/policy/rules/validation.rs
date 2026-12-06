@@ -450,8 +450,11 @@ fn reference(value: &Value) -> Result<(), Error> {
     }
 }
 fn path_predicate(value: &Value) -> Result<(), Error> {
-    selectors::fields(value, &["exact", "within", "outside", "exclude", "match"])?;
-    if ["exact", "within", "outside"]
+    selectors::fields(
+        value,
+        &["exact", "within", "outside", "reaches", "exclude", "match"],
+    )?;
+    if ["exact", "within", "outside", "reaches"]
         .iter()
         .filter(|k| value.get(**k).is_some())
         .count()
@@ -459,7 +462,7 @@ fn path_predicate(value: &Value) -> Result<(), Error> {
     {
         return Err(Error::Syntax);
     }
-    for key in ["exact", "within", "outside"] {
+    for key in ["exact", "within", "outside", "reaches"] {
         if let Some(v) = value.get(key) {
             reference(v)?;
         }

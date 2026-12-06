@@ -168,6 +168,9 @@ impl Engine {
         input: &Input,
         connected: &dyn Fn() -> bool,
     ) -> Result<Value> {
+        if name == "agent_start" {
+            super::shield::validate_mode(input.shield_mode.as_deref())?;
+        }
         let (content, doc) = self.content_read(&input.workspace)?;
         if agents::api::read_only(name) {
             return read::inspect(&content.root, name, input);

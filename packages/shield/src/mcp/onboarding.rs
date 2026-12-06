@@ -20,6 +20,12 @@ use std::{
 
 const INSTRUCTIONS: &str = "Use setup to connect Shield. The user reviews changes in this session. Follow the returned action.";
 
+type PrepareOnboarding = fn(
+    &std::path::Path,
+    Option<crate::policy::Profile>,
+    &[String],
+) -> Result<Onboarding, review::Error>;
+
 struct Bootstrap {
     input: Arc<ReviewContext>,
     active: Arc<OnceLock<Server>>,
@@ -27,11 +33,7 @@ struct Bootstrap {
     plans: Mutex<BTreeMap<u64, Onboarding>>,
     sequence: AtomicU64,
     log: Arc<crate::diagnostics::Log>,
-    prepare: fn(
-        &std::path::Path,
-        crate::policy::Profile,
-        &[String],
-    ) -> Result<Onboarding, review::Error>,
+    prepare: PrepareOnboarding,
 }
 
 fn instructions(project: &std::path::Path) -> String {
@@ -56,10 +58,10 @@ fn tool() -> Tool {
         .collect::<Vec<_>>();
     Tool::new(
         "init",
-        "Initialize Shield in this connection's project with a verified baseline and complete agent integration, after human confirmation. Existing policy is preserved. Use agents: [\"hub\"] for Hub publication, or native agent IDs without hub.",
+        "Initialize Shield and its agent integration in this connection's project after human confirmation. The optional profile selects the verified Baseline pack. Existing policy is preserved. Use agents: [\"hub\"] for Hub publication, or native agent IDs without hub.",
         json!({"type":"object","additionalProperties":false,"properties":{
             "agents":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","enum":integrations}},
-            "profile":{"type":"string","enum":["loose","recommended","strict"],"default":"recommended"}},"required":["agents"]}),
+            "profile":{"type":"string","enum":["loose","recommended","strict"]}},"required":["agents"]}),
     ).with_annotations(Annotations { read_only_hint: Some(false), destructive_hint: Some(false), idempotent_hint: Some(true), open_world_hint: Some(true), ..Annotations::default() })
 }
 
@@ -284,11 +286,8 @@ impl Bootstrap {
         } else {
             agents
         };
-        let profile = match call.arguments["profile"].as_str().unwrap_or("recommended") {
-            "loose" => crate::policy::Profile::Loose,
-            "strict" => crate::policy::Profile::Strict,
-            _ => crate::policy::Profile::Recommended,
-        };
+        let profile = serde_json::from_value(call.arguments["profile"].clone())
+            .map_err(|_| review::Error::Invalid("invalid Baseline profile"))?;
         let plan = (self.prepare)(&self.input.project, profile, &agents)?;
         Ok((plan, agents))
     }

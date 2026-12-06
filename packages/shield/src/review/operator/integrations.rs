@@ -24,13 +24,6 @@ use crate::review::integrations::setup::{prepare, prepare_initial};
 #[cfg(all(test, unix))]
 use crate::review::integrations::{MAX_CONFIG, setup::prepare_with};
 
-#[derive(Clone, Copy)]
-pub(super) enum Baseline {
-    Skip,
-    Choose,
-    Selected(crate::policy::Profile),
-}
-
 pub(super) fn project_setup(
     root: &Path,
     agents: &[String],
@@ -48,11 +41,7 @@ pub(super) fn project_setup(
         let agents = review::setup::agents(root, &Value::Null, agents, None)?;
         let mut terminal = Terminal::required(json_mode)?;
         terminal.progress("Preparing Shield setup for review…")?;
-        let plan = review::initialization::Onboarding::prepare(
-            root,
-            profile.unwrap_or_default(),
-            &agents,
-        )?;
+        let plan = review::initialization::Onboarding::prepare(root, profile, &agents)?;
         terminal.confirm_admin(plan.review(), &root.to_string_lossy())?;
         let receipt = plan.commit(checkpoint, "cli", cache_dir)?;
         return Ok(review::setup::receipt(root, receipt, "initialized"));
@@ -93,7 +82,7 @@ pub(super) fn initialize_in_cache(
     choice: Option<IntegrationChoice>,
     json_mode: bool,
     cache_dir: Option<&Path>,
-    baseline: Baseline,
+    baseline: Option<crate::policy::Profile>,
 ) -> Result<Value, Error> {
     let root = start.canonicalize()?;
     // The policy files are the policy: a folder that has them, such as a clone,

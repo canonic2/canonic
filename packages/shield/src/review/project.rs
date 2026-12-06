@@ -185,24 +185,43 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
     value["pending_capture_freshness"] = json!("unchecked; apply revalidates exact reviewed files");
     value["history"] = history_metadata(context, state);
     value["pending_approvals"] = json!(super::approvals::pending_count(state));
-    value["session_grants"] = super::session_grants::summary(state);
-    value["session_mode"] = super::session_modes::summary(context, state.settings.enabled());
+    let explicit = super::uses_explicit_policy(Path::new(&context.project_root));
+    value["policy_contract"] = json!(if explicit { "explicit" } else { "legacy" });
+    if !explicit {
+        value["session_grants"] = super::session_grants::summary(state);
+        value["session_mode"] = super::session_modes::summary(context, state.settings.enabled());
+        value["policy_migration"] = json!({"preview":"shield policy migrate --dry-run --json", "review":"shield policy migrate"});
+    }
     let settings = &state.settings;
     let notices: Vec<_> = settings
         .retired_fallbacks
         .iter()
         .map(|agent| format!(
-            "ask_fallback.{agent} is ignored: session modes replace it. Remove the key from .shield/config.yml or config.local.yml; use `shield session mode set deny-asks --session-ref <ref>` or Hub's --shield-mode deny-asks to refuse Asks for one session."
+            "ask_fallback.{agent} is ignored. Remove the key from .shield/config.yml or config.local.yml."
         ))
         .chain(settings.renamed_fallbacks.iter().map(|agent| format!(
             "ask_fallback.{agent} is read as default_mode.{agent}: {}. Shield replaces the key when it next writes this agent's default mode; rename it in .shield/config.yml to keep the files current.",
             settings.default_mode(agent).as_str()
         )))
         .collect();
-    if !notices.is_empty() {
+    if explicit && (!settings.default_mode.is_empty() || !notices.is_empty()) {
+        value["settings_notices"] = json!([
+            "Explicit project policy ignores retained legacy default_mode and ask_fallback settings."
+        ]);
+    } else if !notices.is_empty() {
         value["settings_notices"] = json!(notices);
     }
     value["coverage"] = integrations::status(context, state);
+    if explicit {
+        if let Some(host) = value["coverage"]["host_integration"].as_object_mut() {
+            host.remove("default_mode");
+        }
+        if let Some(rows) = value["coverage"]["installed_integrations"].as_array_mut() {
+            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                row.remove("default_mode");
+            }
+        }
+    }
     value["coverage"]["verification"] = json!({"state":"unchecked","basis":"record-only-inspection","history_available":value["history"]["available"],"agents":[],"inspect":"shield history list"});
     value["coverage"]["live_host_verification"] = json!("unchecked");
     // `enforcement` is the policy files' setting and nothing else; how far

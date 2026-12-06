@@ -426,6 +426,7 @@ fn prepare_scope(context: &Context, input: &ProposalInput) -> Result<(bool, Vec<
     let retry_owner = context.retry_owner();
     let reuse = store(context)?.inspect_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
+        super::session_modes::require_legacy(context)?;
         let authority = Authority::capture(state);
         let retained = |row: &Record| {
             ["pending", "active", "declined", "suspended"]
@@ -457,6 +458,7 @@ fn propose_input(context: &Context, input: &ProposalInput) -> Result<Value, Erro
     let now = super::clock::now_ms()?;
     store(context)?.update_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
+        super::session_modes::require_legacy(context)?;
         let authority = Authority::capture(state);
         if rules["policy_revision"] != state.policy_revision {
             return Err(Error::StaleSnapshot);
@@ -607,6 +609,11 @@ fn transition(
     let now = super::clock::now_ms()?;
     store(context)?.update_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
+        // An offer or form opened under legacy policy cannot issue a grant
+        // once the reviewed contract changes. Retained offers can be closed.
+        if !decline {
+            super::session_modes::require_legacy(context)?;
+        }
         let authority = Authority::capture(state);
         let row = state.session_grants.records.get(id).ok_or(Error::Missing)?;
         if row.digest != digest {

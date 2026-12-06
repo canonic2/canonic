@@ -11,6 +11,7 @@ pub(super) fn prepare(
 ) -> Result<Option<(Bound, usize)>, Error> {
     if regions.incomplete != Some(partition::Incomplete::UnsupportedSemanticDomain)
         || first.effective.access_paths() != second.effective.access_paths()
+        || first.effective.explicit_access() != second.effective.explicit_access()
     {
         return Ok(None);
     }

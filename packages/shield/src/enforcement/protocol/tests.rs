@@ -54,6 +54,7 @@ fn external_text_reads_and_approval_checks_bind_the_confirmed_root_identity() {
         read: vec![alias.to_str().unwrap().into()],
         write: vec![],
         deny_read: vec![],
+        deny_write: vec![],
     };
     let path = read.join("notes.txt");
     assert!(Binding::open(&project, &project, path.to_str().unwrap()).is_err());
@@ -65,7 +66,8 @@ fn external_text_reads_and_approval_checks_bind_the_confirmed_root_identity() {
         cwd: project.to_str().unwrap().into(),
         project: project.to_str().unwrap().into(),
     };
-    crate::enforcement::read_text::verify_approval_read(&request, &binding.digest, &paths).unwrap();
+    crate::enforcement::read_text::verify_approval_read(&request, &binding.digest, &paths, false)
+        .unwrap();
     assert!(
         Binding::open_scoped(
             &project,
@@ -90,8 +92,13 @@ fn external_text_reads_and_approval_checks_bind_the_confirmed_root_identity() {
     std::os::unix::fs::symlink(&outside, &alias).unwrap();
     assert!(binding.verify().is_err());
     assert!(
-        crate::enforcement::read_text::verify_approval_read(&request, &binding.digest, &paths)
-            .is_err()
+        crate::enforcement::read_text::verify_approval_read(
+            &request,
+            &binding.digest,
+            &paths,
+            false
+        )
+        .is_err()
     );
     assert_eq!(fs::read_to_string(path).unwrap(), "Acme");
 }
@@ -110,6 +117,7 @@ fn text_binding_allows_a_missing_read_root_but_refuses_its_appearance() {
         read: vec![read.to_str().unwrap().into()],
         write: vec![],
         deny_read: vec![],
+        deny_write: vec![],
     };
     let binding = Binding::open_scoped(&project, &project, path.to_str().unwrap(), &paths).unwrap();
     binding.verify().unwrap();

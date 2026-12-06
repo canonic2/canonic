@@ -9,15 +9,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     (
         "agent_start",
         "Start an agent in the workspace on explicit user request, using a live terminal for supported local CLI agents on macOS when no host is specified.",
-        &[
-            "workspace",
-            "kind",
-            "prompt",
-            "model",
-            "shield_mode",
-            "host",
-            "request_id",
-        ],
+        &["workspace", "kind", "prompt", "model", "host", "request_id"],
         &["kind"],
     ),
     (
@@ -156,8 +148,6 @@ fn schema(tool: &str, field: &str) -> Value {
             "The exact prompt, up to 128 KiB; it is never passed through a shell. A terminal launch returns it as pending_prompt if the user must enter it.",
         ),
         "model" => text("Model for the host to use; the host's default when omitted."),
-        "shield_mode" => json!({"enum":crate::features::agents::shield::MODES,
-            "description":"Omit to use deny-asks on supported Shield-protected launches. Select default for host behavior. deny-asks refuses policy Asks. With allow-asks or allow-all, run the returned terminal command to confirm in Shield."}),
         "host" => text(
             "Explicit non-secret locator of a running host, such as unix:///path/to/control.sock.",
         ),

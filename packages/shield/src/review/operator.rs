@@ -177,7 +177,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
         PublicCommand::Init {
             agents,
             no_setup,
-            no_baseline,
+            no_baseline: _,
             baseline_profile,
         } => {
             let choice = if *no_setup {
@@ -194,14 +194,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 choice,
                 input.json,
                 input.cache_dir.as_deref(),
-                if *no_baseline {
-                    integrations::Baseline::Skip
-                } else {
-                    baseline_profile.map_or(
-                        integrations::Baseline::Choose,
-                        integrations::Baseline::Selected,
-                    )
-                },
+                *baseline_profile,
             )
             .map(Output::independent);
         }
@@ -364,6 +357,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 super::mcp::operator_list(&context, "policy_show", &args)
             }
             PolicyCommand::Review => rules::policy(&context, input.json),
+            PolicyCommand::Migrate { dry_run } => rules::migrate(&context, input.json, *dry_run),
             PolicyCommand::Reject {
                 proposal_id,
                 reason,

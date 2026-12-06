@@ -149,6 +149,83 @@ fn a_recreated_or_copied_project_cannot_use_the_moved_managers_endpoint() {
 }
 
 #[test]
+fn a_manager_refuses_a_retired_shield_launch_input_before_replay() {
+    use crate::execution::graph::CommandAdmission;
+
+    let temp = temp();
+    let root = temp.path().join("profile");
+    let checkout = temp.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    let (_lease, _identity, engine) = manager(&root);
+    let operation = engine
+        .reserve("acme".into(), &checkout, &checkout, &id().unwrap())
+        .unwrap()
+        .0;
+    engine
+        .work(&operation.id, &operation.generation_id, false)
+        .unwrap();
+    let execution = id().unwrap();
+    // A request that names a recorded execution normally reaches replay and
+    // reports a conflict for different arguments. Retired input is refused
+    // first, regardless of the outcome of any earlier request.
+    lock(&engine.store)
+        .unwrap()
+        .state
+        .executions
+        .admit_command_into(&CommandAdmission {
+            id: &execution,
+            operation_id: &id().unwrap(),
+            workspace: &operation.workspace_id,
+            manager: &engine.manager_id,
+            request_digest: "earlier-request",
+            generation: &id().unwrap(),
+            kind: "exec",
+            timeout_ms: 86_400_000,
+            binding: None,
+            agent_kind: None,
+        })
+        .unwrap();
+    let capability = super::super::state_requirement(&root).unwrap();
+    let manager = Manager {
+        engine: Arc::clone(&engine),
+        state_capability: capability.clone(),
+    };
+    let (_client, stream) = UnixStream::pair().unwrap();
+    engine.pins.admission().ready();
+    let permit = engine.pins.admission().enter(false).unwrap();
+    let context = Context {
+        permit: &permit,
+        stream: &stream,
+    };
+    for (environment, expected) in [
+        (json!({}), "request_conflict"),
+        (
+            json!({"SHIELD_LAUNCH_TOKEN":"fixture"}),
+            "shield_mode_retired",
+        ),
+    ] {
+        let action = Action::AdHoc {
+            input: serde_json::from_value(json!({
+                "workspace":"acme", "request_id":execution, "kind":"exec",
+                "argv":["/usr/bin/true"], "environment":environment,
+            }))
+            .unwrap(),
+        };
+        let request = Request {
+            protocol: VERSION,
+            request_id: execution.clone(),
+            requires: vec![capability.clone()],
+            payload: serde_json::to_value(Payload::Action(action)).unwrap(),
+        };
+        let Err(ProductError(error)) = manager.open(&request, &context) else {
+            panic!("manager accepted this request");
+        };
+        assert_eq!(error["code"], expected, "{error}");
+        assert!(lock(&engine.execution_owners).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn a_client_lost_during_admission_releases_its_owner_before_any_reply() {
     let temp = temp();
     let root = temp.path().join("profile");

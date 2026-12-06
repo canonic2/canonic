@@ -244,16 +244,15 @@ pub(super) fn review(
         None => IntegrationChoice::Keep,
     };
     let mut plan = prepare_approving(root, &meta, selected, false, Some(approved), true)?;
-    with_default_modes(&state.settings, selected, plan.as_mut());
+    with_default_modes(root, &state.settings, selected, plan.as_mut());
     let mut review = setup_preview(root, plan.as_ref())?;
     review["dry_run"] = json!(true);
     Ok(review)
 }
 
-/// Where `shield init` is before its pack setup.
+/// Where `shield init` is in integration setup.
 #[derive(Clone, Copy)]
 enum Stage {
-    Profile,
     Agents,
     Permissions,
 }
@@ -273,29 +272,12 @@ pub(super) fn onboard(
     selected: Option<IntegrationChoice>,
     json_mode: bool,
     cache_dir: Option<&Path>,
-    baseline: super::Baseline,
+    baseline: Option<crate::policy::Profile>,
 ) -> Result<Value, Error> {
     let mut tty = Terminal::required(json_mode)?;
     tty.progress("Setting up Shield. Nothing is written until you confirm.")?;
-    let has_baseline = !matches!(baseline, super::Baseline::Skip)
-        && configured_packs(root)?
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|row| row["id"] == "canonic/baseline");
-    let asks_profile = !has_baseline && matches!(baseline, super::Baseline::Choose);
-    let fixed = selected;
     let meta = json!({});
-    let (profile, plan) = onboarding_answers(root, &mut tty, &meta, fixed, asks_profile)?;
-    let baseline = if has_baseline {
-        None
-    } else {
-        match baseline {
-            super::Baseline::Skip => None,
-            super::Baseline::Selected(profile) => Some(profile),
-            super::Baseline::Choose => Some(profile),
-        }
-    };
+    let plan = onboarding_answers(root, &mut tty, &meta, selected)?;
     let receipt = state::initialize(
         root,
         json_mode,
@@ -307,56 +289,20 @@ pub(super) fn onboard(
     finish(&review::open(root)?, &meta, plan.as_ref(), Some(receipt))
 }
 
-/// The packs existing project files configure, or null without a config file.
-fn configured_packs(root: &Path) -> Result<Value, Error> {
-    let config = crate::layout::init_destination(root);
-    if !config.exists() {
-        return Ok(Value::Null);
-    }
-    let captured =
-        json!(
-            super::super::project_files::capture(&config).map_err(|_| Error::Invalid(
-                "invalid project configuration; review config.yml and local artifacts"
-            ))?
-        );
-    let value = crate::configuration::layers::merged(&captured)
-        .map_err(|_| Error::Invalid("invalid project configuration"))?;
-    Ok(value["packs"].clone())
-}
-
-/// The baseline profile and integration plan chosen on the init pages.
 fn onboarding_answers(
     root: &Path,
     tty: &mut Terminal,
     meta: &Value,
     fixed: Option<IntegrationChoice>,
-    asks_profile: bool,
-) -> Result<(crate::policy::Profile, Option<Plan>), Error> {
+) -> Result<Option<Plan>, Error> {
     let rows = rows(
         |host| host.write_note,
         "Install project hooks and Shield MCP",
     );
-    // Profile, agents, then tool permissions. Escape goes back one step with
-    // the answers kept; on the first step shown it cancels.
-    let mut profile = crate::policy::Profile::Recommended;
     let mut agents = preselected(root, meta)?;
-    let mut stage = if asks_profile {
-        Stage::Profile
-    } else {
-        Stage::Agents
-    };
+    let mut stage = Stage::Agents;
     loop {
         stage = match stage {
-            Stage::Profile => {
-                profile = tty
-                    .choose_profile_step(
-                        "Baseline protection",
-                        "Baseline is installed by default and can be removed with shield pack remove baseline.",
-                        profile,
-                    )?
-                    .or_cancel()?;
-                Stage::Agents
-            }
             Stage::Agents if fixed.is_some() => Stage::Permissions,
             Stage::Agents => {
                 let marked: Vec<&str> = agents.iter().map(String::as_str).collect();
@@ -366,13 +312,12 @@ fn onboarding_answers(
                     &rows,
                     &marked,
                     "Skip for now",
-                    asks_profile,
+                    false,
                 )? {
                     Step::Done(ids) => {
                         agents = ids;
                         Stage::Permissions
                     }
-                    Step::Back if asks_profile => Stage::Profile,
                     Step::Back => return Err(Error::Cancelled),
                 }
             }
@@ -381,19 +326,9 @@ fn onboarding_answers(
                     Some(selected) => selected,
                     None => agent_choice(&agents)?,
                 };
-                let earlier = fixed.is_none() || asks_profile;
-                match plan(root, meta, selected, tty, true, earlier, false)? {
-                    Step::Done(mut plan) => {
-                        // Before enrollment the policy files alone hold settings.
-                        let settings = crate::review::settings::current(
-                            root,
-                            &crate::review::settings::Legacy::default(),
-                        );
-                        with_default_modes(&settings, selected, plan.as_mut());
-                        return Ok((profile, plan));
-                    }
+                match plan(root, meta, selected, tty, true, fixed.is_none(), false)? {
+                    Step::Done(plan) => return Ok(plan),
                     Step::Back if fixed.is_none() => Stage::Agents,
-                    Step::Back if asks_profile => Stage::Profile,
                     Step::Back => return Err(Error::Cancelled),
                 }
             }
@@ -436,7 +371,7 @@ pub(super) fn setup(
         let asked = action.is_none() && !resumable;
         match plan(root, &meta, choice, &mut tty, false, asked, reset)? {
             Step::Done(mut plan) => {
-                with_default_modes(&state.settings, choice, plan.as_mut());
+                with_default_modes(root, &state.settings, choice, plan.as_mut());
                 break plan;
             }
             Step::Back if asked => {}

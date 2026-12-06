@@ -1,6 +1,6 @@
 //! Submitted path protection, with cwd evidence and explicit destructive operand roles.
 use super::{Path, Value};
-use crate::location::native_name;
+use crate::location::{lexical_path, native_name, native_path_within as within};
 use std::path::{Component, PathBuf};
 
 use crate::review::{
@@ -42,6 +42,11 @@ pub(super) struct Guard<'a> {
 }
 
 impl Guard<'_> {
+    pub(super) fn explicit_access(self) -> bool {
+        self.project_reads
+            .is_some_and(|paths| paths.explicit_access)
+    }
+
     /// Whether the active project excludes any content from reads.
     fn denies_reads(self) -> bool {
         self.project_reads
@@ -52,6 +57,7 @@ impl Guard<'_> {
 pub(super) struct ProjectReads<'a> {
     root: &'a Path,
     denied: Vec<(&'a str, PathBuf, PathBuf)>,
+    explicit_access: bool,
     managed: std::cell::OnceCell<crate::agents::hub_workspace::ManagedRoots>,
 }
 
@@ -60,7 +66,7 @@ impl<'a> ProjectReads<'a> {
         let denied = entries
             .iter()
             .map(|entry| {
-                let declared = root.join(crate::configuration::AccessPaths::deny_read_name(entry));
+                let declared = root.join(crate::configuration::AccessPaths::exclusion_name(entry));
                 let resolved = resolve_existing(&declared);
                 (entry.as_str(), declared, resolved)
             })
@@ -68,8 +74,14 @@ impl<'a> ProjectReads<'a> {
         Self {
             root,
             denied,
+            explicit_access: false,
             managed: std::cell::OnceCell::new(),
         }
+    }
+
+    pub(super) fn with_explicit_access(mut self, enabled: bool) -> Self {
+        self.explicit_access = enabled;
+        self
     }
 
     fn denies(&self, path: &Path, descendants: bool) -> Option<&'a str> {
@@ -79,19 +91,6 @@ impl<'a> ProjectReads<'a> {
                 .any(|excluded| within(path, excluded) || (descendants && within(excluded, path)))
                 .then_some(*entry)
         })
-    }
-}
-
-fn within(path: &Path, root: &Path) -> bool {
-    if cfg!(windows) {
-        let mut parts = path.components();
-        root.components().all(|root_part| {
-            parts
-                .next()
-                .is_some_and(|part| native_name(part.as_os_str(), root_part.as_os_str()))
-        })
-    } else {
-        path.starts_with(root)
     }
 }
 
@@ -205,25 +204,27 @@ impl Inspection {
 
 /// These names are private operator storage, including user-wide continuity
 /// and registry authority. Project policy-edit permission never opens them.
+const PRIVATE_BUNDLE_ENTRIES: &[&str] = &[
+    "state",
+    "review",
+    "cache",
+    "reviewed-policies",
+    "authority",
+    "runtime-incarnation",
+    "registry-trust",
+    "sdk-read-profiles",
+    "sdk-read-contexts",
+    "registries.json",
+    "registries.state",
+    "registries.lease",
+    "registries.lock",
+    "registries.new",
+];
+
 fn state_component(part: &std::ffi::OsStr) -> bool {
-    [
-        "state",
-        "review",
-        "cache",
-        "reviewed-policies",
-        "authority",
-        "runtime-incarnation",
-        "registry-trust",
-        "sdk-read-profiles",
-        "sdk-read-contexts",
-        "registries.json",
-        "registries.state",
-        "registries.lease",
-        "registries.lock",
-        "registries.new",
-    ]
-    .iter()
-    .any(|name| native_name(part, std::ffi::OsStr::new(name)))
+    PRIVATE_BUNDLE_ENTRIES
+        .iter()
+        .any(|name| native_name(part, std::ffi::OsStr::new(name)))
 }
 
 /// The index of a default authoring bundle's directory in `parts`: `.shield`,
@@ -362,7 +363,9 @@ fn access(request: &Value, gate_context: Option<(&Path, &Path)>) -> Access {
         "ls" | "stat" => Access::Metadata,
         "find" if !arguments.iter().any(|a| listed(FIND_ACTIONS, a)) => Access::Metadata,
         "git" => git::access(&arguments),
-        _ if executable == "gate" => gate::access(&arguments, gate_context),
+        _ if crate::location::gate::matches_executable(executable) => {
+            gate::access(&arguments, gate_context)
+        }
         _ => Access::Write,
     }
 }
@@ -419,7 +422,14 @@ fn output_recorded(
         _ if native_name(leaf.as_ref(), "gate".as_ref())
             || native_name(leaf.as_ref(), "gate.exe".as_ref()) =>
         {
-            gate::force_staging(&arguments, root, cwd, cwd_known, guard)
+            let staging = gate::force_staging(&arguments, root, cwd, cwd_known, guard);
+            if staging.0 == Protection::None
+                && crate::location::gate::matches_executable(executable)
+            {
+                gate::named_paths(&arguments, root, cwd, cwd_known, guard)
+            } else {
+                staging
+            }
         }
         "grep" | "egrep" | "fgrep" | "rg" => search_protection(leaf, &arguments, cwd, guard, piped),
         _ => (Protection::None, None),
@@ -1029,17 +1039,12 @@ fn named_files(request: &Value, cwd: &Path, guard: Guard<'_>) -> Finding {
             if *write { Access::Write } else { Access::Read },
         )
     });
-    let compares_directories = Path::new(executable).file_name() == Some("diff".as_ref());
     let reads = guard
         .denies_reads()
         .then(|| crate::location::mixed_read_paths(executable, &arguments, cwd))
         .into_iter()
         .flatten()
-        .filter_map(|(path, recursive)| {
-            // Directory operands to diff can open children even without -r.
-            let descendants = recursive || (compares_directories && path.is_dir());
-            Some(denied_target(path.to_str()?, cwd, guard, descendants))
-        });
+        .filter_map(|(path, recursive)| Some(denied_target(path.to_str()?, cwd, guard, recursive)));
     strictest(named.chain(reads))
 }
 
@@ -1130,6 +1135,11 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     if user_state_root().is_some_and(|private| path.starts_with(private)) {
         return Protection::Blocked;
     }
+    if guard.explicit_access()
+        && (guard.cache.is_some_and(|cache| within(path, cache)) || project_runtime_path(path))
+    {
+        return Protection::Blocked;
+    }
     if access.reads_content()
         && guard
             .project_reads
@@ -1158,7 +1168,11 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     // Explicit bundles keep the same direct-write boundary and reviewed Git
     // restoration route as defaults; their caches never open.
     if let Some(cache) = explicit_policy(path) {
-        return if cache || access == Access::Write {
+        return if cache {
+            Protection::Blocked
+        } else if guard.explicit_access() {
+            Protection::None
+        } else if access == Access::Write {
             Protection::Blocked
         } else if access == Access::Restore {
             Protection::Undetermined
@@ -1173,39 +1187,9 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
     if guard.cache.is_some_and(|cache| path.starts_with(cache)) {
         return Protection::Blocked;
     }
-    let allowed = |change: Change| change == Change::Allow;
     let parts: Vec<_> = path.components().map(Component::as_os_str).collect();
     let Some(index) = bundle_index(&parts) else {
-        if configuration
-            && guard.working_files.is_some_and(|scope| {
-                scope
-                    .skills
-                    .iter()
-                    .any(|root| resolve_existing(root) == *root && path.starts_with(root))
-            })
-        {
-            return Protection::None;
-        }
-        if configuration
-            && !matches!(access, Access::Write | Access::Restore)
-            && guard.working_files.is_some_and(|scope| {
-                scope
-                    .read
-                    .iter()
-                    .any(|root| path.starts_with(resolve_existing(root)))
-            })
-        {
-            return Protection::None;
-        }
-        return match access {
-            Access::Write | Access::Restore if allowed(guard.allow.agent_settings_change) => {
-                Protection::None
-            }
-            Access::Write | Access::Restore => Protection::Blocked,
-            Access::Metadata | Access::Diff => Protection::None,
-            _ if guard.allow.agent_settings_read == Read::Allow => Protection::None,
-            _ => Protection::Sensitive,
-        };
+        return settings_protection(path, guard, access, configuration);
     };
     match parts.get(index + 1) {
         Some(part) if state_component(part) => Protection::Blocked,
@@ -1225,11 +1209,54 @@ fn classify(path: &Path, guard: Guard<'_>, access: Access) -> Protection {
         {
             Protection::Blocked
         }
+        Some(_) if guard.explicit_access() => Protection::None,
         // Arbitrary edits require a proposal; modeled restorations ask once.
         Some(_) if access == Access::Write => Protection::Blocked,
         Some(_) if access == Access::Restore => Protection::Undetermined,
         Some(_) => Protection::None,
     }
+}
+
+fn settings_protection(
+    path: &Path,
+    guard: Guard<'_>,
+    access: Access,
+    configuration: bool,
+) -> Protection {
+    let writes = matches!(access, Access::Write | Access::Restore);
+    if configuration
+        && guard.working_files.is_some_and(|scope| {
+            scope
+                .skills
+                .iter()
+                .any(|root| resolve_existing(root) == *root && path.starts_with(root))
+                || !writes
+                    && scope
+                        .read
+                        .iter()
+                        .any(|root| path.starts_with(resolve_existing(root)))
+        })
+    {
+        return Protection::None;
+    }
+    match access {
+        Access::Write | Access::Restore if guard.allow.agent_settings_change == Change::Allow => {
+            Protection::None
+        }
+        Access::Write | Access::Restore => Protection::Blocked,
+        Access::Metadata | Access::Diff => Protection::None,
+        _ if guard.allow.agent_settings_read == Read::Allow => Protection::None,
+        _ => Protection::Sensitive,
+    }
+}
+
+fn project_runtime_path(path: &Path) -> bool {
+    let parts: Vec<_> = path.components().map(Component::as_os_str).collect();
+    bundle_index(&parts).is_some_and(|index| {
+        parts
+            .get(index + 1)
+            .is_some_and(|part| state_component(part))
+    }) || explicit_policy(path) == Some(true)
 }
 
 /// A bounded SDK read cannot use policy to open private operator storage or
@@ -1239,8 +1266,10 @@ pub(crate) fn read_allowed(
     cache: Option<&Path>,
     root: &Path,
     paths: &crate::configuration::AccessPaths,
+    explicit_access: bool,
 ) -> bool {
-    let project_reads = ProjectReads::new(root, &paths.deny_read);
+    let project_reads =
+        ProjectReads::new(root, &paths.deny_read).with_explicit_access(explicit_access);
     classify(
         path,
         Guard {
@@ -1307,18 +1336,7 @@ fn resolve_existing(path: &Path) -> PathBuf {
 }
 
 fn absolute(s: &str, cwd: &Path) -> PathBuf {
-    let path = submitted_path(s, cwd);
-    let mut normalized = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::CurDir => {}
-            _ => normalized.push(part.as_os_str()),
-        }
-    }
-    normalized
+    lexical_path(&submitted_path(s, cwd))
 }
 
 fn protected_path(path: &Path, cache: Option<&Path>) -> bool {

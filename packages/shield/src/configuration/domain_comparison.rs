@@ -149,7 +149,13 @@ fn comparison(
     // the same deterministic decision function without partitioning effects.
     // This is a model proof; it cannot authenticate artifacts or tool semantics.
     let identical = first_validation.revision == second_validation.revision
-        && first.effective.access_paths() == second.effective.access_paths();
+        && first.effective.access_paths() == second.effective.access_paths()
+        && first.effective.explicit_access() == second.effective.explicit_access();
+    if first.effective.explicit_access() != second.effective.explicit_access()
+        || first.effective.access_paths() != second.effective.access_paths()
+    {
+        regions.incomplete = Some(partition::Incomplete::UnsupportedSemanticDomain);
+    }
     let semantic_identity =
         regions.incomplete == Some(partition::Incomplete::UnsupportedSemanticDomain) && identical;
     if semantic_identity {

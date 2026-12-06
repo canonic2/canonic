@@ -9,6 +9,13 @@ pub(crate) enum StdinSource {
     Pipe,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FileSearch {
+    #[default]
+    Content,
+    NamesOnly,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkingFiles {
     pub read: Vec<PathBuf>,
@@ -35,6 +42,8 @@ pub(crate) struct WorkingFiles {
     pub sole_operation: bool,
     /// An earlier or concurrent shell operation may create or redirect inputs.
     pub filesystem_unknown: bool,
+    /// The adapter verified a names-only host file search.
+    pub file_search: FileSearch,
     pub stdin: StdinSource,
 }
 

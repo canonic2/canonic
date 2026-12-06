@@ -192,44 +192,6 @@ impl Terminal {
             if back { "back" } else { "cancel" },
         )
     }
-    /// The profile as one step of a guided flow, starting at `default`.
-    pub(super) fn choose_profile_step(
-        &mut self,
-        title: &str,
-        context: &str,
-        default: crate::policy::Profile,
-    ) -> Result<Step<crate::policy::Profile>, Error> {
-        use crate::policy::Profile;
-        let default = match default {
-            Profile::Recommended => "recommended",
-            Profile::Strict => "strict",
-            Profile::Loose => "loose",
-        };
-        let Step::Done(chosen) = self.choose_step(
-            title,
-            context,
-            &[
-                (
-                    "recommended",
-                    "Recommended",
-                    "Balanced defaults supplied by the pack",
-                ),
-                ("strict", "Strict", "The pack's most restrictive profile"),
-                ("loose", "Loose", "The pack's least restrictive profile"),
-            ],
-            default,
-            false,
-        )?
-        else {
-            return Ok(Step::Back);
-        };
-        match chosen.as_str() {
-            "recommended" => Ok(Step::Done(Profile::Recommended)),
-            "strict" => Ok(Step::Done(Profile::Strict)),
-            "loose" => Ok(Step::Done(Profile::Loose)),
-            _ => Err(Error::Invalid("invalid pack profile")),
-        }
-    }
     /// A guided multiple choice: Escape returns [`Step::Back`], labeled as
     /// back or cancel according to whether an earlier step exists.
     pub(super) fn choose_many_step(

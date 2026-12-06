@@ -2,7 +2,7 @@
 source: tests/integration/output/human.rs
 expression: text
 ---
-$ shield pack add acme/parent
+$ shield pack add acme/parent --profile recommended
 --- terminal
 Resolving acme/parent and its dependencies…
 Change policy

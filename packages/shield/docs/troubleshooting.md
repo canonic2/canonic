@@ -364,13 +364,10 @@ or choose another with `shield mcp setup --cache-dir /absolute/path`. See
 
 ## Initialization cannot download the baseline
 
-Default initialization needs the pinned main registry. Check the reported
-connection or verification error; failed acquisition leaves a new project
-unenrolled. Retry `shield init` after resolving that cause.
-
-If you intend to start without the baseline, use `shield init --no-baseline`.
-This is a different policy choice, not a way to bypass artifact verification.
-Unmatched requests return Ask. See [first setup](getting-started.md).
+Initialization with `--profile` needs the pinned main registry. Check the
+reported connection or verification error. Failed acquisition leaves a new
+project unenrolled. Retry the requested setup after resolving that cause.
+See [first setup](getting-started.md).
 
 ## Terminal confirmation is unavailable
 

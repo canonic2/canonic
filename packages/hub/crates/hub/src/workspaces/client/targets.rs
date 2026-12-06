@@ -241,6 +241,8 @@ pub(in crate::workspaces) fn ad_hoc_action(
         true,
     )?;
     let execution = request_id.map_or_else(model::id, |id| Ok(id.to_owned()))?;
+    let mut environment = inherited(&inputs["keys"])?;
+    crate::features::agents::shield::strip_launch_environment(&mut environment);
     let action = Action::AdHoc {
         input: model::AdHoc {
             codex_hook_review: false,
@@ -253,7 +255,7 @@ pub(in crate::workspaces) fn ad_hoc_action(
             argv: argv.to_vec(),
             timeout_ms,
             execution: binding.map(str::to_owned),
-            environment: inherited(&inputs["keys"])?,
+            environment,
             terminal: None,
             config,
         },

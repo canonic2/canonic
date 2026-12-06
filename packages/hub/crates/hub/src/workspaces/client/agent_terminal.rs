@@ -74,12 +74,9 @@ pub(crate) struct Start {
     pub prompt: Option<String>,
     pub request_id: Option<String>,
     pub config: Option<PathBuf>,
-    pub shield_mode: Option<String>,
-    pub shield_token: Option<String>,
 }
 
 struct Launch<'a> {
-    input: &'a Start,
     root: &'a Path,
     workspace: &'a str,
     kind: &'a str,
@@ -120,23 +117,17 @@ impl<'a> Launch<'a> {
         )?;
         let id = input.request_id.clone().map_or_else(model::id, Ok)?;
         let path = socket_path(root, &id)?;
-        // Keep the old host-mode digest for explicit default. An omitted
-        // mode must not replay a terminal with a different launch policy.
-        let mode = match input.shield_mode.as_deref() {
-            None => Some("omitted"),
-            Some("default") => None,
-            mode => mode,
-        };
+        // Preserve replay identity for launches that selected host behavior.
+        let legacy_mode: Option<&str> = None;
         let digest = crate::interface::hash::digest(&serde_json::to_vec(&(
             &input.workspace,
             &input.kind,
             &input.config,
             &invocation.argv,
             invocation.pending_prompt,
-            mode,
+            legacy_mode,
         ))?);
         Ok(Self {
-            input,
             root,
             workspace: &input.workspace,
             kind: &input.kind,
@@ -224,7 +215,6 @@ impl<'a> Launch<'a> {
         let mut argv = self.argv.clone();
         argv[0] = program;
         argv.splice(1..1, arguments);
-        let environment = self.shield_environment(&state)?;
         check_terminal_cancellation(cancelled)?;
         let output_scope =
             crate::features::pagination::scope("agent_terminal_read", &model::id()?)?;
@@ -244,7 +234,6 @@ impl<'a> Launch<'a> {
                 codex_hook_review,
             }),
             cancelled,
-            &environment,
         )?;
         check_terminal_cancellation(cancelled)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -289,31 +278,6 @@ impl<'a> Launch<'a> {
             },
         ))
     }
-
-    fn shield_environment(&self, state: &model::Registry) -> Result<Vec<(String, String)>> {
-        use crate::features::agents::shield;
-        if let Some(token) = &self.input.shield_token {
-            return Ok(vec![(shield::TOKEN_ENV.into(), token.clone())]);
-        }
-        let checkout = &state.workspaces[self.workspace].checkout.path;
-        let requested = self.input.shield_mode.as_deref();
-        let Some(mode) = shield::launch_mode(self.kind, requested, checkout)? else {
-            return Ok(Vec::new());
-        };
-        match shield::launch_token(self.kind, mode, checkout, false) {
-            Ok(issued) => Ok(vec![issued]),
-            Err(error) if error.code == "shield_confirmation_required" => {
-                Err(shield::confirmation_required(
-                    self.root,
-                    self.kind,
-                    self.workspace,
-                    self.input.model.as_deref(),
-                    mode,
-                ))
-            }
-            Err(error) => Err(error),
-        }
-    }
 }
 
 /// A foreground agent launched with protocol pipes instead of a terminal UI.
@@ -350,7 +314,6 @@ pub(crate) fn open_protocol(
         .chain(setup.arguments)
         .chain(arguments)
         .collect::<Vec<_>>();
-    let environment = launch.shield_environment(&state)?;
     let (execution, stream, owner) = admit_shell(
         root,
         launch.workspace,
@@ -367,7 +330,6 @@ pub(crate) fn open_protocol(
             codex_hook_review: setup.codex_hook_review,
         }),
         Some(cancelled),
-        &environment,
     )?;
     Ok(ProtocolSession {
         execution,
@@ -1377,7 +1339,7 @@ mod tests {
     use std::io::Read;
 
     #[test]
-    fn explicit_default_keeps_the_legacy_terminal_replay_digest() {
+    fn launch_without_presets_keeps_the_legacy_host_replay_digest() {
         let root = Path::new("/tmp/fixture");
         let input = Start {
             workspace: "acme".into(),
@@ -1386,18 +1348,11 @@ mod tests {
             prompt: None,
             request_id: Some("cccccccccccccccccccccccccccccccc".into()),
             config: None,
-            shield_mode: Some("default".into()),
-            shield_token: None,
         };
         let legacy = crate::interface::hash::digest(
             &serde_json::to_vec(&json!(["acme", "claude", null, ["claude"], null, null])).unwrap(),
         );
         assert_eq!(Launch::new(root, &input).unwrap().digest, legacy);
-        let omitted = Start {
-            shield_mode: None,
-            ..input
-        };
-        assert_ne!(Launch::new(root, &omitted).unwrap().digest, legacy);
     }
 
     #[test]

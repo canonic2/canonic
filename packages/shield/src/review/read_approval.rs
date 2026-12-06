@@ -693,6 +693,7 @@ fn check(
         &row.request,
         &row.resource_digest,
         snapshot.access_paths(),
+        snapshot.explicit_access(),
     )?;
     Ok(index)
 }

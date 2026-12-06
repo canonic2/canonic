@@ -71,6 +71,83 @@ fn value(result: &CandidateEvaluation) -> Value {
     serde_json::to_value(result).expect("candidate result JSON")
 }
 
+#[cfg(unix)]
+#[test]
+fn explicit_scope_checks_both_operands_and_resolved_aliases() {
+    use crate::policy::resolution::normalized::{Context, Input};
+    let temp = assert_fs::TempDir::new().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("project");
+    let outside = root.with_file_name("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(root.join("note.txt"), "example").unwrap();
+    std::fs::write(root.join(".env"), "EXAMPLE=secret").unwrap();
+    std::fs::write(outside.join("note.txt"), "outside").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("outside-link")).unwrap();
+    std::os::unix::fs::symlink(root.join(".env"), root.join("inside-link")).unwrap();
+    let config = "schema_version: 2\npacks: []\naccess_paths:\n  read: [.]\n  write: [.]\n  deny_read: [.env]\n  deny_write: [private/]\n";
+    let snapshot = Candidate::from_yaml(config)
+        .unwrap()
+        .capture(&[], None)
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let root_text = root.to_str().unwrap();
+    let evaluate = |executable: &str, arguments: &[&str]| {
+        evaluator
+            .evaluate_normalized(
+                &Input::Argv {
+                    executable: executable.into(),
+                    arguments: arguments
+                        .iter()
+                        .map(|argument| (*argument).to_owned())
+                        .collect(),
+                    original_input: json!({}),
+                },
+                &Context {
+                    cwd: root_text.into(),
+                    environment: None,
+                    working_files: None,
+                },
+                root_text,
+                None,
+                &crate::evidence::policy_now(),
+                &|| Ok(()),
+            )
+            .unwrap()
+    };
+    for (executable, arguments, decision, reason) in [
+        (
+            "cp",
+            &["note.txt", "copy.txt"][..],
+            "allow",
+            "project-scope-grant",
+        ),
+        (
+            "cp",
+            &["note.txt", "private/key.txt"][..],
+            "deny",
+            "project-write-denied",
+        ),
+        (
+            "cp",
+            &["inside-link", "copy.txt"][..],
+            "deny",
+            "project-read-denied",
+        ),
+        (
+            "cat",
+            &["outside-link/note.txt"][..],
+            "ask",
+            "outside-access-scope",
+        ),
+        ("acme", &["note.txt"][..], "ask", "unverified-path-effects"),
+    ] {
+        let result = evaluate(executable, arguments);
+        assert_eq!(result["decision"], decision, "{result}");
+        assert_eq!(result["explanation"]["reason"], reason, "{result}");
+    }
+}
+
 #[test]
 fn mcp_previews_only_redact_sql_payloads() {
     use policy::resolution::normalized::{Context, Input};

@@ -46,7 +46,7 @@ pub enum PublicCommand {
         /// Select a native agent or hub explicitly. Repeat to select several.
         #[arg(long = "agent", value_parser = integration_names())]
         agents: Vec<String>,
-        /// Baseline profile for a new project. Defaults to Recommended.
+        /// Select the Baseline pack and its profile for a new project.
         #[arg(long, value_enum)]
         profile: Option<Profile>,
     },
@@ -58,10 +58,10 @@ pub enum PublicCommand {
         /// Set up no agents now.
         #[arg(long, conflicts_with = "agents")]
         no_setup: bool,
-        /// Skip the default baseline addition; preserve configured packs and rules.
-        #[arg(long, conflicts_with = "baseline_profile")]
+        /// Compatibility flag for initialization without Baseline.
+        #[arg(long, hide = true, conflicts_with = "baseline_profile")]
         no_baseline: bool,
-        /// Profile for the default baseline; omission offers Recommended during onboarding.
+        /// Select the Baseline pack and its profile for the new project.
         #[arg(long = "profile", value_enum, value_name = "PROFILE")]
         baseline_profile: Option<Profile>,
     },
@@ -423,6 +423,12 @@ pub enum PolicyCommand {
     },
     /// Review a live change or history settings in a terminal.
     Review,
+    /// Review a legacy project's move to explicit access policy.
+    Migrate {
+        /// Show the migration and leave the project's files untouched.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Reject a live proposal after confirmation.
     Reject {
         proposal_id: String,

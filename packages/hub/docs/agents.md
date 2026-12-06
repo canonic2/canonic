@@ -264,51 +264,19 @@ Other agent kinds, such as `gemini`, start as before without this check. So
 does a kind the setup selection leaves out, and any agent in a project or
 checkout without agent configuration.
 
-### Start an agent in a Shield mode
+### Start an agent in a Shield project
 
-When Hub starts a supported agent in a checkout with Shield enforcement
-enabled, it defaults to `deny-asks`. Use `--shield-mode` (MCP `shield_mode`)
-to choose how the session handles Shield's policy Asks. For a mode that needs
-a launch token, Hub requests it from Shield in the selected checkout and
-passes it in the agent's environment.
+Each agent uses the Shield project policy and the host's permission settings
+for its checkout. Run `shield status` in the checkout to inspect its policy.
+In a legacy Shield project, a Hub-started Claude Code session follows the
+host's usual approval flow. To refuse Ask decisions in one
+legacy session, run `shield session mode set deny-asks --session-ref <ref>`
+using its Shield session reference. Run `shield policy migrate` in the
+checkout to review a switch to explicit project policy.
 
 ```sh
 hub agent start claude -w feature-a
 ```
-
-- `deny-asks` refuses the agent's Asks with Shield's guidance so it can
-  continue unattended. It needs no confirmation.
-- `allow-asks` and `allow-all` let Asks, or Asks and Denies, run without a
-  prompt. Shield asks you to confirm them in your terminal before it issues the
-  token, as it does for `shield enable` and `shield disable`, so they work from
-  `hub agent start`. Run it from your own terminal with stdin and stderr
-  connected to it. Declining leaves the agent unstarted.
-  `agent_start` over MCP never starts these: it returns
-  `shield_confirmation_required` with the `hub agent start` command to run
-  yourself.
-- `default` uses the host's normal Shield behavior.
-
-Omission uses the usual launch behavior when Shield is absent or disabled,
-the agent kind is unsupported by Shield's launch-token interface, or you
-select a running host with `--host`. If Shield reports active enforcement but
-cannot issue the launch token, Hub reports the failure and starts no agent.
-When Hub finds a Shield project and cannot run Shield or determine its status,
-it reports `shield_unavailable` or `shield_status_failed`. Check Shield in the
-checkout, or explicitly select `default` to use the host's normal behavior.
-When enforcement is disabled, an explicit preset that needs a token is
-refused with `shield_enforcement_disabled` and Shield's reason. Run
-`shield enable` in the checkout or select `default`.
-
-On macOS, Hub starts supported agents directly and passes the token through
-its private launch channel. A `deny-asks` default or an explicit preset can
-also supply a token through a terminal command that Hub returns. Run a command
-with a one-time launch reference within 15 minutes. Keep the same `HOME` for
-issuing and using the token, including in the workspace command environment.
-If a running manager reports `shield_manager_upgrade_required`, wait for its
-work to finish, run `hub manager stop`, and retry with the current Hub.
-A preset that needs a token requires an agent Hub starts and cannot be combined
-with `--host`. Shield's session modes guide covers what each mode allows and
-how to change it in a running session.
 
 ## See the agents in a workspace
 

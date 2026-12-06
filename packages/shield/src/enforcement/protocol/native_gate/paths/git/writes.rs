@@ -93,27 +93,13 @@ fn inspect_with(
     let root = reach.root;
     let guard = reach.guard;
     // Both default bundles and an explicit selection's policy files.
-    let policy: Vec<PathBuf> = [crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE]
-        .iter()
-        .map(|path| resolve_existing(&root.join(path)))
-        .chain(crate::layout::explicit_policy_files())
-        .collect();
     let rest = invocation.rest;
     let target = Target {
-        protected: policy
-            .iter()
-            .cloned()
+        protected: protected_in(root, guard)
             .chain(
-                crate::review::integrations::protected_files()
-                    .iter()
-                    .filter(|path| {
-                        // Agent settings the policy files open to change are not
-                        // protected from Git writes either; the bundles always are.
-                        guard.allow.agent_settings_change != Change::Allow
-                            && ![crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE]
-                                .contains(path)
-                    })
-                    .map(|path| resolve_existing(&root.join(path))),
+                crate::layout::explicit_policy_files()
+                    .into_iter()
+                    .filter(|file| !guard.explicit_access() || file.ends_with("cache")),
             )
             .collect(),
         base: reach.base.clone(),
@@ -144,6 +130,34 @@ fn inspect_with(
         invocation.ordinary,
         ask,
     ))
+}
+
+fn protected_in(root: &Path, guard: super::super::Guard<'_>) -> impl Iterator<Item = PathBuf> {
+    let bundles = [crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE];
+    let settings = crate::review::integrations::protected_files()
+        .iter()
+        .filter(move |path| {
+            guard.allow.agent_settings_change != Change::Allow && !bundles.contains(path)
+        })
+        .map(|path| root.join(path));
+    let bundles = bundles.into_iter().flat_map(move |bundle| {
+        let path = root.join(bundle);
+        if guard.explicit_access() {
+            super::super::PRIVATE_BUNDLE_ENTRIES
+                .iter()
+                .chain([&".gitignore"])
+                .map(|name| path.join(name))
+                .collect()
+        } else {
+            vec![path]
+        }
+    });
+    // Keep the policy bundle first in legacy tree-query guidance. A boolean
+    // answer reports a change in the queried group, not a specific file.
+    bundles.chain(settings).flat_map(|path| {
+        let physical = resolve_existing(&path);
+        [path, physical]
+    })
 }
 
 /// What the paths a command names let it write or forcibly stage.
@@ -254,24 +268,31 @@ fn stash_literal(spec: &str) -> bool {
 /// files unchanged, else the user decides. Queries run only where Git runs
 /// in a known folder with no settings that could change what it reads.
 fn settle(plan: Plan, target: &Target, ordinary: bool, ask: Ask<'_>) -> Finding {
+    let unresolved = || {
+        if target.reach.guard.explicit_access() {
+            (Protection::Blocked, None)
+        } else {
+            undetermined()
+        }
+    };
     let queries = match plan {
         Plan::Leaves => return none(),
-        Plan::Asks => return undetermined(),
+        Plan::Asks => return unresolved(),
         Plan::Queries(queries) => queries,
     };
     if !target.known || !ordinary {
-        return undetermined();
+        return unresolved();
     }
     for query in &queries {
         match ask(target, query) {
             Some(false) => {}
             Some(true) => {
                 return (
-                    Protection::Undetermined,
+                    unresolved().0,
                     query.path().map(|path| path.to_string_lossy().into_owned()),
                 );
             }
-            None => return undetermined(),
+            None => return unresolved(),
         }
     }
     none()
@@ -450,19 +471,7 @@ impl Target<'_> {
             paths.extend(self.relocated());
             paths.extend(self.cache_paths());
             if let Some(root) = self.worktree() {
-                paths.extend(
-                    crate::review::integrations::protected_files()
-                        .iter()
-                        .filter(|name| {
-                            self.reach.guard.allow.agent_settings_change != Change::Allow
-                                || [crate::layout::SHIELD, crate::layout::GROUPED_BUNDLE]
-                                    .contains(name)
-                        })
-                        .flat_map(|name| {
-                            let path = root.join(name);
-                            [path.clone(), resolve_existing(&path)]
-                        }),
-                );
+                paths.extend(protected_in(root, self.reach.guard));
             }
             paths.sort();
             paths.dedup();
@@ -679,6 +688,9 @@ fn checkout(target: &Target, rest: &[&str]) -> Finding {
 /// `git restore` writes the working tree unless only `--staged` is asked.
 fn restore(target: &Target, rest: &[&str]) -> Finding {
     const VALUED: &[&str] = &["-s", "--source", "--conflict", "--pathspec-from-file"];
+    if let Some(paths) = crate::location::git_restore_operands(rest) {
+        return target.check(paths);
+    }
     if widens(rest, &["--pathspec-from-file"], VALUED) {
         return undetermined();
     }

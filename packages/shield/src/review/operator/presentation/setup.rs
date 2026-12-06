@@ -301,6 +301,7 @@ fn integrations(output: &mut String, value: &Value) {
         if let Some(setting) = agent["agent"]
             .as_str()
             .and_then(|id| value["default_modes"].get(id))
+            .filter(|setting| !setting["after"].is_null())
         {
             output.push_str(&mode_change(setting));
         }

@@ -6,5 +6,6 @@ $ shield status
 --- terminal
 Shield policy is enabled and agent hooks are configured.
 Project [PROJECT]
+Policy contract: explicit access.
 Host loading and interception are unverified.
 --- exit 0

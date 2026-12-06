@@ -82,6 +82,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "regex-v1",
     "location-v1",
     "access-paths-v1",
+    "path-reaches-v1",
     "requirements-v1",
     "possible-effects-v1",
     "fallback-rules-v1",
@@ -479,6 +480,59 @@ pub(crate) enum DockerRuntime {
 }
 
 impl Evaluation {
+    pub(crate) fn observe_project_scope(&mut self, evidence: &crate::location::ScopeEvidence) {
+        use crate::location::ScopeEvidence;
+        let (status, code) = match evidence {
+            ScopeEvidence::Within { .. } => ("met", "project-scope-grant"),
+            ScopeEvidence::Outside { .. } => ("failed", "outside-access-scope"),
+            ScopeEvidence::Unknown => ("unknown", "unverified-path-effects"),
+        };
+        let applied = self.decision == Decision::Ask && self.matches.is_empty();
+        if applied {
+            if status == "met" {
+                self.decision = Decision::Allow;
+            }
+            self.reason = code;
+        }
+        self.requirement_checks.push(rules::Check {
+            rule_ref: diagnostics::RuleReference::project_path("scope"),
+            operation_ref: "request".into(),
+            predicate_path: "/access_paths".into(),
+            status,
+            code,
+            branch: if applied { "scope" } else { "evidence" },
+            applied,
+            evidence: Some(serde_json::json!(evidence)),
+            private_input: false,
+        });
+    }
+
+    pub(crate) fn deny_project_path(&mut self, exclusion: &crate::location::Exclusion<'_>) {
+        self.decision = Decision::Deny;
+        self.excluded_by(exclusion.code);
+        self.requirement_checks.push(rules::Check {
+            rule_ref: diagnostics::RuleReference::project_path(exclusion.field),
+            operation_ref: "request".into(),
+            predicate_path: format!("/access_paths/{}", exclusion.field),
+            status: "failed",
+            code: exclusion.code,
+            branch: "deny",
+            applied: true,
+            evidence: Some(serde_json::json!({"entry":exclusion.entry,"target":exclusion.target})),
+            private_input: false,
+        });
+    }
+
+    /// Attribute the decision to an access exclusion; only deny matches stay applied.
+    pub(crate) fn excluded_by(&mut self, code: &'static str) {
+        self.reason = code;
+        for matched in &mut self.matches {
+            if matched.decision != Decision::Deny {
+                matched.applied = false;
+            }
+        }
+    }
+
     /// The first verified assignment failure from a rule deciding this Ask.
     pub(crate) fn command_environment_ask(&self) -> Option<(&rules::Check, &str)> {
         if self.decision != Decision::Ask {

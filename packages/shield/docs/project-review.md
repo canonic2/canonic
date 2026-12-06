@@ -113,10 +113,9 @@ saved choices and detects a publisher or a native agent for a new project. Use
 without setting up an integration. `shield mcp setup` exposes the guided
 registration and removal options.
 
-New projects acquire the signed main baseline with the Recommended profile.
-Use `shield setup --profile strict` to select a different profile or
-`shield init --no-baseline` to skip the baseline. Download or verification
-failure leaves a new project unenrolled.
+New projects start with no packs. Use `shield setup --profile strict` to
+select the signed Baseline pack with its Strict profile. Download or
+verification failure leaves a new project unenrolled.
 
 Existing packs, rules, profiles, and removals are preserved. Use
 `shield pack remove baseline` for later removal. See
@@ -146,18 +145,12 @@ material effects, Shield returns the command for a fresh operator review. In
 the terminal, select **Inspect details** to see the exact captured settings.
 That view can show private values.
 
-New Codex setups set Codex's default mode to `allow-asks`, so valid Ask requests
-proceed, including unmatched requests and Strict-profile Asks. An existing
-`deny-asks` or `allow-asks` choice is preserved; there is no `deny-asks` picker
-or flag. Deny, protected files, and invalid mapped requests are still refused.
-Unmodeled internal tools defer to Codex permissions. Codex's own sandbox and
-approvals also apply. A [session mode](session-modes.md) overrides the default
-mode for one conversation.
-
-Status and doctor report the effective default mode. Missing authorization or
-an interrupted setup can report `deny-asks`; finish the plan with `shield mcp setup`.
-See [Ask handling](policy-decisions.md#what-happens-after-ask) and the
-[integration guide](claude-project.md) for loading and coverage.
+In explicit access policy, Codex uses its own sandbox and permission flow. A
+matching Shield Ask can use Shield's exact approval workflow. In a legacy
+project, first Codex setup reviews `allow-asks` and later setup keeps the saved
+choice. Status and doctor show the effective legacy default mode. Finish an
+interrupted installation with `shield mcp setup`. [Ask handling](policy-decisions.md#what-happens-after-ask) ·
+[Integration guide](claude-project.md)
 
 ## Protected files
 
@@ -165,11 +158,11 @@ See [Ask handling](policy-decisions.md#what-happens-after-ask) and the
 shield protection set
 ```
 
-In-project reads follow active rules and the project's
-[read exclusions](#additional-access-paths). This includes dotfiles, agent
-settings and `.shield/state/`. Native hooks block changes to agent settings
-by default. Direct edits to `.shield` policy files require a proposal.
-A supported Git restoration can use exact approval as described below.
+In-project reads follow active rules and the project's read exclusions.
+Native hooks block changes to agent settings by default. In explicit access
+policy, project policy files follow the same access grants, exclusions and
+rules as other project sources. Legacy policy requires a proposal for direct
+policy-file edits. [Additional access paths](#additional-access-paths)
 
 The same settings protection covers the adapter's configured agent home,
 including a relocated home. Verified session-output reads retain their separate
@@ -189,9 +182,8 @@ override that check.
 
 Changes to `.shield/state/`, compiled caches, the `.shield` folder itself and
 `.shield/.gitignore` remain protected, and agents cannot run Shield operator
-actions. Direct policy-file writes remain blocked, in
-`.shield/`, `.config/shield/` or a `--config` file's folder. Help-only requests
-follow ordinary policy. The choice is the `protection` setting, written to your
+actions. Help-only requests follow ordinary policy. The choice is the
+`protection` setting, written to your
 `config.local.yml`
 ([settings](policy-files.md#settings)); agents cannot change it. `status` lists
 any group you have opened. An invalid `protection` value makes policy unavailable;
@@ -230,12 +222,12 @@ into smaller complete patches before submitting. The hook reports the measured
 size when a form exceeds the limit. Patches allowed by policy can proceed
 without a one-time approval form.
 
-A Git merge, branch switch or other Git operation that may replace Shield's
-policy files also offers this route when Codex cannot ask at its hook. The form
-warns that the command may change permissions or turn off protection. You approve
-the exact submitted command once, including its options and working directory;
-the Git revision and resulting policy edit are not frozen or previewed. Direct
-file writes to Shield policy still require a policy proposal.
+In legacy policy, a Git merge, branch switch or other Git operation that may
+replace Shield's policy files also offers this route when Codex cannot ask at
+its hook. The form warns that the command may change permissions or turn off
+protection. You approve the exact submitted command once, including its options
+and working directory. The Git revision and resulting policy edit are outside
+that exact command binding.
 
 For conflict resolution, supported `git checkout`, `git restore` and
 `git checkout-index` forms can restore explicit files after `--`, including
@@ -375,23 +367,22 @@ one additional read or write root at a time with the MCP `access_path_add`
 change, which you confirm in the host. These settings are retained when
 installing, updating or removing packs and when changing custom rules.
 
-Rules with `{root: read}` use the project plus additional read and write roots.
-`{root: write}` uses the project plus additional write roots. Both include live
-Git and Gate checkouts created by Hub for the owning project, when Shield can
-verify Hub's private account record and the provider's worktree registration.
-Each checkout still has its own Shield policy for sessions launched there.
-Gate remote operations still follow their approval rules. At most 64
-entries are accepted across the three lists. The `read` and `write` lists take
-native absolute paths. A configured root that does not exist when evaluated contains
+In explicit policy, rules with `{root: read}` use the declared read and write
+roots, and `{root: write}` uses the declared write roots. Add `.` to include
+the enrolled project. Legacy policy also includes the project, verified Hub
+worktrees and adapter working folders. Each checkout has its own Shield policy
+for sessions launched there. The access mapping accepts at most 64 entries
+across its lists. A configured root that does not exist when evaluated contains
 nothing, so it leaves the union and the remaining roots still decide. Exclusions
 retain missing roots, protecting entries created through a containing root.
 An approved file contributes that file alone. A location rule's path filter can
 match its filename. An access path that cannot be inspected leaves the location
 check unverified.
 
-`deny_read` starts empty and is maintained by the developer in
-`config.yml` or `config.local.yml`. Each entry is a project-root-relative
-path using `/` separators. A directory name may end in one `/`. An entry
+`deny_read` and `deny_write` start empty and can be authored in `config.yml`
+or `config.local.yml`. Explicit policy accepts project-relative and absolute
+exclusions. Legacy policy accepts project-relative read exclusions. A directory
+name may end in one `/`. An entry
 covers its named path and descendants, including paths that exist only in Git
 history. Entries from both files apply. Duplicate paths within a list,
 including equivalent spellings with and without the final slash, are invalid.
@@ -417,15 +408,10 @@ Git configuration and attributes, raw object stores, hard-link aliases,
 or paths an earlier command changes before execution. Shell and Git decisions
 do not bind the host's later filesystem operations.
 
-Native Claude/Codex integrations also include system temporary roots automatically
-in these unions; no `access_paths` entry is needed for ordinary temporary files.
-Claude additionally supplies its verified current-session tool-result read scope.
-These adapter observations are not stored in policy or accepted from diagnostic
-tool input. Explicit policy restrictions and protected-file checks still apply.
-
-Access paths bind policy predicates; the selected rules decide which operations
-are permitted, including removal. They do not install a host filesystem sandbox.
-Native policy checks also accept an existing working directory inside an
+Write exclusions apply to modeled writes and removals. A dry run is evaluated
+for its read and metadata effects. Under explicit policy, a grant can cover
+verified effects where no rule applies, and the host handles other unmatched
+permissions. Native policy checks also accept an existing working directory inside an
 additional read or write root. The session's owning project and policy stay the
 same; a read grant does not authorize writes, and explicit cwd restrictions
 still apply. Unapproved, missing and file-only roots cannot supply an external

@@ -17,6 +17,7 @@ pub(crate) struct Binding {
     pub(crate) digest: String,
     project: PathBuf,
     access_paths: crate::configuration::AccessPaths,
+    explicit_access: bool,
     roots: Vec<PathBuf>,
 }
 impl Binding {
@@ -29,11 +30,22 @@ impl Binding {
             &crate::configuration::AccessPaths::default(),
         )
     }
+    #[cfg(test)]
     pub(crate) fn open_scoped(
         root: &Path,
         cwd: &Path,
         raw: &str,
         paths: &crate::configuration::AccessPaths,
+    ) -> Result<Self, ()> {
+        Self::open_for_policy(root, cwd, raw, paths, false)
+    }
+
+    pub(crate) fn open_for_policy(
+        root: &Path,
+        cwd: &Path,
+        raw: &str,
+        paths: &crate::configuration::AccessPaths,
+        explicit_access: bool,
     ) -> Result<Self, ()> {
         let path = Path::new(raw);
         if raw.len() > 4096
@@ -45,7 +57,8 @@ impl Binding {
             return Err(());
         }
         let canonical = path.canonicalize().map_err(|_| ())?;
-        if !super::protocol::mandatory_read_allowed(&canonical, None, root, paths) {
+        if !super::protocol::mandatory_read_allowed(&canonical, None, root, paths, explicit_access)
+        {
             return Err(());
         }
         let roots = crate::location::Observer::readable_roots(root, cwd, paths).ok_or(())?;
@@ -88,6 +101,7 @@ impl Binding {
             digest,
             project: root.to_owned(),
             access_paths: paths.clone(),
+            explicit_access,
             roots,
         };
         binding.verify()?;
@@ -100,6 +114,7 @@ impl Binding {
             cache,
             &self.project,
             &self.access_paths,
+            self.explicit_access,
         )
     }
 
@@ -209,6 +224,7 @@ pub(crate) fn verify_approval_read(
     request: &policy::Request,
     digest: &str,
     paths: &crate::configuration::AccessPaths,
+    explicit_access: bool,
 ) -> Result<(), crate::review::Error> {
     if !valid_request(request) {
         return Err(crate::review::Error::Invalid("invalid read request"));
@@ -217,11 +233,12 @@ pub(crate) fn verify_approval_read(
         .arguments
         .first()
         .ok_or(crate::review::Error::Invalid("read path missing"))?;
-    let binding = Binding::open_scoped(
+    let binding = Binding::open_for_policy(
         Path::new(&request.project),
         Path::new(&request.cwd),
         path,
         paths,
+        explicit_access,
     )
     .map_err(|()| crate::review::Error::Invalid("read binding changed"))?;
     if binding.digest != digest {
@@ -320,9 +337,20 @@ mod private_namespace_tests {
         std::fs::write(&state, "Acme text").unwrap();
         let path = state.to_str().unwrap();
         assert!(Binding::open(&root, &root, path).is_ok());
+        assert!(
+            Binding::open_for_policy(
+                &root,
+                &root,
+                path,
+                &crate::configuration::AccessPaths::default(),
+                true,
+            )
+            .is_err()
+        );
 
         let paths = crate::configuration::AccessPaths {
             deny_read: vec![".shield/state".into()],
+            deny_write: vec![],
             ..Default::default()
         };
         assert!(Binding::open_scoped(&root, &root, path, &paths).is_err());
@@ -356,6 +384,7 @@ mod private_namespace_tests {
             ],
             write: vec![],
             deny_read: vec![],
+            deny_write: vec![],
         };
         assert!(
             Binding::open_scoped(

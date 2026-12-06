@@ -102,16 +102,21 @@ fn access_paths_are_strict_bounded_and_bound_to_the_lock() {
         json!({"deny_read":["private//"]}),
         json!({"deny_read":["private.txt","private.txt"]}),
         json!({"deny_read":["private","private/"]}),
+        json!({"deny_write":null}),
+        json!({"deny_write":["private/../policy.yml"]}),
+        json!({"deny_write":["private","private/"]}),
     ] {
         let mut invalid = config();
         invalid["access_paths"] = paths;
         assert!(Candidate::from_yaml(&invalid.to_string()).is_err());
     }
     let mut configured = config();
+    configured["schema_version"] = json!(2);
     configured["access_paths"] = json!({
         "read":[crate::test_support::absolute("/acme/reference")],
         "write":[crate::test_support::absolute("/acme/scratch")],
         "deny_read":[".env","private/keys"],
+        "deny_write":[".shield/policy.yml"],
     });
     let first = Candidate::from_yaml(&config().to_string())
         .unwrap()
@@ -137,11 +142,11 @@ fn access_paths_are_strict_bounded_and_bound_to_the_lock() {
 }
 
 #[test]
-fn deny_read_directory_notation_preserves_spelling_and_protects_descendants() {
+fn exclusion_directory_notation_preserves_spelling_and_protects_descendants() {
     use crate::enforcement::read_text::Binding;
 
-    let shared = "schema_version: 1\npacks: []\naccess_paths:\n  deny_read: [private/]\n";
-    let local = "schema_version: 1\naccess_paths:\n  deny_read: [private]\n";
+    let shared = "schema_version: 2\npacks: []\naccess_paths:\n  deny_read: [private/]\n  deny_write: [shared/]\n";
+    let local = "schema_version: 2\naccess_paths:\n  deny_read: [private]\n  deny_write: [shared, local/]\n";
     let bundle = Bundle::capture_layers(shared, Some(local), &[], None, None, &[]).unwrap();
     let merged = layers::merged(&json!(bundle)).unwrap();
     assert_eq!(merged["access_paths"]["deny_read"], json!(["private/"]));
@@ -151,6 +156,12 @@ fn deny_read_directory_notation_preserves_spelling_and_protects_descendants() {
     );
     let candidate = Candidate::from_yaml(&merged.to_string()).unwrap();
     assert_eq!(candidate.access_paths.deny_read, ["private/"]);
+    assert_eq!(candidate.access_paths.deny_write, ["shared/", "local/"]);
+    assert_eq!(merged["access_paths"]["deny_write"], json!(["shared/"]));
+    assert_eq!(
+        merged["local_access_paths"]["deny_write"],
+        json!(["shared", "local/"])
+    );
 
     let folder = assert_fs::TempDir::new().unwrap();
     let root = folder.path().canonicalize().unwrap();
@@ -176,9 +187,33 @@ fn deny_read_directory_notation_preserves_spelling_and_protects_descendants() {
 }
 
 #[test]
+fn write_exclusions_require_explicit_shared_and_local_schemas() {
+    let legacy = "schema_version: 1\npacks: []\n";
+    let explicit = "schema_version: 2\npacks: []\n";
+    let old_local = "schema_version: 1\naccess_paths:\n  deny_read: [.env]\n";
+    for entries in ["[]", "[private/]"] {
+        let paths = format!("access_paths:\n  deny_write: {entries}\n");
+        let new_local = format!("schema_version: 2\n{paths}");
+        let incompatible_local = format!("schema_version: 1\n{paths}");
+        assert!(Candidate::from_yaml(&format!("{legacy}{paths}")).is_err());
+        assert!(Bundle::capture_layers(legacy, Some(&new_local), &[], None, None, &[]).is_err());
+        assert!(
+            Bundle::capture_layers(explicit, Some(&incompatible_local), &[], None, None, &[])
+                .is_err()
+        );
+        assert!(Bundle::capture_layers(explicit, Some(&new_local), &[], None, None, &[]).is_ok());
+    }
+    let bundle = Bundle::capture_layers(explicit, Some(old_local), &[], None, None, &[]).unwrap();
+    assert_eq!(
+        layers::merged(&json!(bundle)).unwrap()["local_access_paths"]["deny_read"],
+        json!([".env"])
+    );
+}
+
+#[test]
 fn strict_configuration_rejects_unsupported_fields_and_selections() {
     for (key, value) in [
-        ("schema_version", json!(2)),
+        ("schema_version", json!(3)),
         ("packs", json!(null)),
         ("rules", json!(null)),
         ("approved", json!(true)),

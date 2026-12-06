@@ -60,8 +60,8 @@ pub enum Command {
         /// Model for the host to use; the host's default when omitted.
         #[arg(long)]
         model: Option<String>,
-        /// Shield mode. Omit for deny-asks on supported Shield-protected launches. Use default for host behavior. Allow modes need Shield's terminal confirmation.
-        #[arg(long, value_name = "MODE", value_parser = clap::builder::PossibleValuesParser::new(super::shield::MODES))]
+        /// Compatibility argument for callers that supplied the old default explicitly.
+        #[arg(long, hide = true)]
         shield_mode: Option<String>,
         /// Explicit non-secret locator of a running host, such as `unix:///path/to/control.sock`.
         #[arg(long)]
@@ -181,7 +181,7 @@ impl Command {
     /// The tool name and request this command stands for.
     pub(crate) fn input(&self) -> Result<(&'static str, Input)> {
         let workspace = |selection: &Selection| selection.workspace.clone().unwrap_or_default();
-        Ok(match self {
+        match self {
             Self::Start {
                 kind,
                 selection,
@@ -190,24 +190,26 @@ impl Command {
                 shield_mode,
                 host,
                 request_id,
-            } => (
-                "agent_start",
-                Input {
-                    workspace: workspace(selection),
-                    kind: Some(kind.clone()),
-                    host: host.clone(),
-                    prompt: prompt(first.prompt.as_ref(), first.prompt_file.as_ref())?,
-                    model: model.clone(),
-                    shield_mode: super::shield::parse_mode(shield_mode.as_deref())?,
-                    request_id: request_id.clone(),
-                    ..Input::default()
-                },
-            ),
+            } => {
+                super::shield::validate_mode(shield_mode.as_deref())?;
+                Ok((
+                    "agent_start",
+                    Input {
+                        workspace: workspace(selection),
+                        kind: Some(kind.clone()),
+                        host: host.clone(),
+                        prompt: prompt(first.prompt.as_ref(), first.prompt_file.as_ref())?,
+                        model: model.clone(),
+                        request_id: request_id.clone(),
+                        ..Input::default()
+                    },
+                ))
+            }
             Self::List {
                 selection,
                 refresh,
                 page,
-            } => (
+            } => Ok((
                 "agent_list",
                 Input {
                     workspace: workspace(selection),
@@ -215,12 +217,12 @@ impl Command {
                     page: page.clone(),
                     ..Input::default()
                 },
-            ),
+            )),
             Self::Show {
                 agent,
                 selection,
                 refresh,
-            } => (
+            } => Ok((
                 "agent_show",
                 Input {
                     workspace: workspace(selection),
@@ -228,14 +230,14 @@ impl Command {
                     refresh: *refresh,
                     ..Input::default()
                 },
-            ),
+            )),
             Self::Message {
                 agent,
                 selection,
                 prompt: message,
                 if_operation_sequence,
                 request_id,
-            } => (
+            } => Ok((
                 "agent_message",
                 Input {
                     workspace: workspace(selection),
@@ -245,13 +247,13 @@ impl Command {
                     request_id: request_id.clone(),
                     ..Input::default()
                 },
-            ),
+            )),
             Self::Stop {
                 agent,
                 selection,
                 if_operation_sequence,
                 request_id,
-            } => (
+            } => Ok((
                 "agent_stop",
                 Input {
                     workspace: workspace(selection),
@@ -260,26 +262,20 @@ impl Command {
                     request_id: request_id.clone(),
                     ..Input::default()
                 },
-            ),
-            Self::Report { .. } => {
-                return Err(crate::workspaces::Error::new(
-                    "invocation",
-                    "agent report is a task message request",
-                ));
-            }
-            Self::Attach { .. } => {
-                return Err(crate::workspaces::Error::new(
-                    "terminal_required",
-                    "agent attach requires an interactive terminal",
-                ));
-            }
-            Self::Wait { .. } | Self::Watch { .. } => {
-                return Err(crate::workspaces::Error::new(
-                    "invocation",
-                    "agent wait and agent watch run in their own process",
-                ));
-            }
-        })
+            )),
+            Self::Report { .. } => Err(crate::workspaces::Error::new(
+                "invocation",
+                "agent report is a task message request",
+            )),
+            Self::Attach { .. } => Err(crate::workspaces::Error::new(
+                "terminal_required",
+                "agent attach requires an interactive terminal",
+            )),
+            Self::Wait { .. } | Self::Watch { .. } => Err(crate::workspaces::Error::new(
+                "invocation",
+                "agent wait and agent watch run in their own process",
+            )),
+        }
     }
 }
 

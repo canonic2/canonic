@@ -105,12 +105,12 @@ fn change() -> Value {
         ),
         (
             "access_path_add",
-            json!({"access":{"enum":["read","write"]},"path":string(),"layer":layer()}),
+            json!({"access":{"enum":["read","write","deny_read","deny_write"]},"path":string(),"layer":layer()}),
             vec!["access", "path"],
         ),
         (
             "access_path_remove",
-            json!({"access":{"enum":["read","write"]},"path":string(),"layer":layer()}),
+            json!({"access":{"enum":["read","write","deny_read","deny_write"]},"path":string(),"layer":layer()}),
             vec!["access", "path"],
         ),
     ] {

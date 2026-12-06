@@ -15,10 +15,13 @@ use std::{
 
 pub(crate) mod directory;
 pub(crate) mod find;
+pub(crate) mod gate;
 mod git;
 pub(crate) mod glob;
-pub(crate) use git::noop_editor as git_noop_editor;
+pub(crate) use git::{noop_editor as git_noop_editor, restore_operands as git_restore_operands};
 mod node;
+mod policy_paths;
+pub(crate) use policy_paths::{EXCLUSION_CODES, Exclusion, ScopeEvidence};
 mod supabase;
 mod targets;
 pub(crate) use targets::{container_grep_read, container_read, fixed_reader, stdin_reader};
@@ -29,7 +32,7 @@ pub(crate) mod touch;
 pub(crate) mod windows;
 mod working_files;
 mod writers;
-pub(crate) use working_files::{StdinSource, WorkingFiles};
+pub(crate) use working_files::{FileSearch, StdinSource, WorkingFiles};
 
 fn hidden(path: &Path) -> bool {
     path.components().any(
@@ -235,6 +238,38 @@ pub(crate) fn native_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bo
     }
 }
 
+/// Compare containment using native filename aliases, without filesystem I/O.
+pub(crate) fn native_path_within(path: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut parts = path.components();
+        root.components().all(|root_part| {
+            parts
+                .next()
+                .is_some_and(|part| native_name(part.as_os_str(), root_part.as_os_str()))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(root)
+    }
+}
+
+/// Collapse lexical components alongside separate physical path observations.
+pub(crate) fn lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            _ => normalized.push(part.as_os_str()),
+        }
+    }
+    normalized
+}
+
 /// The single source file read by a supported Node syntax check.
 pub(crate) fn node_check_file<'a>(executable: &str, arguments: &[&'a str]) -> Option<&'a str> {
     node::check_file(executable, arguments)
@@ -400,6 +435,7 @@ pub(crate) struct Observer {
     launch_cwd: Option<PathBuf>,
     executable: Option<PathBuf>,
     access_paths: crate::configuration::AccessPaths,
+    explicit_access: bool,
     working_files: Option<WorkingFiles>,
     command_root: OnceCell<Option<PathBuf>>,
     managed_roots: OnceCell<crate::agents::hub_workspace::ManagedRoots>,
@@ -456,6 +492,7 @@ impl Observer {
             launch_cwd: None,
             executable: executable.map(PathBuf::from),
             access_paths: crate::configuration::AccessPaths::default(),
+            explicit_access: false,
             working_files: None,
             command_root: OnceCell::new(),
             managed_roots: OnceCell::new(),
@@ -474,6 +511,11 @@ impl Observer {
     }
     pub(crate) fn with_access_paths(mut self, paths: &crate::configuration::AccessPaths) -> Self {
         self.access_paths = paths.clone();
+        self
+    }
+
+    pub(crate) fn with_explicit_access(mut self, explicit: bool) -> Self {
+        self.explicit_access = explicit;
         self
     }
 
@@ -557,43 +599,46 @@ impl Observer {
                 roots
             }
             "read" | "write" => {
-                let mut roots = vec![self.project.join(suffix).into()];
-                let managed = self
-                    .managed_roots
-                    .get_or_init(|| crate::agents::hub_workspace::ManagedRoots::new(&self.project));
-                for root in managed.paths(target) {
-                    let path = self.observed(&root.join(suffix), follow)?;
-                    if !path.starts_with(root) {
-                        self.unverified.set(true);
-                        return None;
-                    }
-                    roots.push(path.into());
-                }
-                if let Some(scope) = &self.working_files {
-                    for root in scope.roots(reference["root"] == "read") {
-                        let base = self.observed(root, true)?;
+                let read = reference["root"] == "read";
+                let mut roots = Vec::new();
+                if !self.explicit_access {
+                    roots.push(self.project.join(suffix).into());
+                    let managed = self.managed_roots.get_or_init(|| {
+                        crate::agents::hub_workspace::ManagedRoots::new(&self.project)
+                    });
+                    for root in managed.paths(target) {
                         let path = self.observed(&root.join(suffix), follow)?;
-                        let directory = scope.skills.contains(root)
-                            && self.present(&base) == Ok(false)
-                            || self.directory(&base)?;
-                        if base != *root || !directory || !path.starts_with(root) {
+                        if !path.starts_with(root) {
                             self.unverified.set(true);
                             return None;
                         }
                         roots.push(path.into());
                     }
+                    if let Some(scope) = &self.working_files {
+                        for root in scope.roots(read) {
+                            let base = self.observed(root, true)?;
+                            let path = self.observed(&root.join(suffix), follow)?;
+                            let directory = scope.skills.contains(root)
+                                && self.present(&base) == Ok(false)
+                                || self.directory(&base)?;
+                            if base != *root || !directory || !path.starts_with(root) {
+                                self.unverified.set(true);
+                                return None;
+                            }
+                            roots.push(path.into());
+                        }
+                    }
                 }
-                let additional = self.access_paths.write.iter().chain(
-                    self.access_paths
-                        .read
-                        .iter()
-                        .filter(|_| reference["root"] == "read"),
-                );
+                let additional = self
+                    .access_paths
+                    .write
+                    .iter()
+                    .chain(self.access_paths.read.iter().filter(|_| read));
                 for path in additional {
                     // Missing roots grant no containment, but their exclusions
                     // still protect future entries reached through another root.
                     // Other observation failures keep the whole union unknown.
-                    let base = self.observed(Path::new(path), true)?;
+                    let base = self.observed(&self.project.join(path), true)?;
                     match self.present(&base) {
                         Ok(false) if include_missing => roots.push(base.join(suffix).into()),
                         Ok(false) => {}
@@ -822,20 +867,21 @@ impl Observer {
         let Some(path) = self.observed(&target.path, target.follow) else {
             return Ok(Some(Unavailable("target_unresolved")));
         };
-        let (kind, reference) = ["exact", "within", "outside"]
+        let (kind, reference) = ["exact", "within", "outside", "reaches"]
             .iter()
             .find_map(|key| predicate.get(*key).map(|v| (*key, v)))
             .ok_or(Error::Syntax)?;
         let Some(roots) = self.reference(
             reference,
-            kind != "exact" || target.follow,
-            false,
+            !matches!(kind, "exact" | "reaches") || target.follow,
+            kind == "reaches",
             Some(&path),
         ) else {
             return Ok(Some(Unavailable("roots_unverified")));
         };
         let inside = roots.iter().any(|root| root.relative(&path).is_some())
-            || (target.role == "gate-mcp-project"
+            || (!self.explicit_access
+                && target.role == "gate-mcp-project"
                 && matches!(kind, "within" | "outside")
                 && reference["root"] == "read"
                 && reference["path"].as_str().unwrap_or(".") == "."
@@ -849,6 +895,13 @@ impl Observer {
             "exact" => roots.iter().any(|root| root.path == path),
             "within" => inside,
             "outside" => !inside,
+            "reaches" => {
+                inside
+                    || roots.iter().any(|root| {
+                        target.recursive && root.path.starts_with(&path)
+                            || self.same_entry(&path, &root.path) == Ok(true)
+                    })
+            }
             _ => false,
         };
         if !matched {
@@ -1081,7 +1134,8 @@ impl Observer {
             .working_files
             .as_ref()
             .is_some_and(|scope| scope.stdin == StdinSource::Pipe);
-        supabase::migration_new(self, stable)
+        crate::location::gate::targets(&self.input, &self.project, &self.cwd)
+            .or_else(|| supabase::migration_new(self, stable))
             .or_else(|| {
                 piped
                     .then(|| targets::piped_rg(&self.input, &self.cwd, stable))
@@ -1774,6 +1828,7 @@ mod tests {
             read: vec![text(&read)],
             write: write.iter().map(|path| text(path)).collect(),
             deny_read: vec![],
+            deny_write: vec![],
         };
         let approved = paths(&[&write, &nested]);
         assert_eq!(
@@ -1819,6 +1874,75 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn reaches_distinguishes_a_symlink_entry_from_its_referent() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("record.txt"), "example").unwrap();
+        fs::write(root.join("replacement.txt"), "updated").unwrap();
+        std::os::unix::fs::symlink("record.txt", root.join("record-link")).unwrap();
+        let root = root.to_str().unwrap();
+        let predicate = |action: &str, path: &str| serde_json::json!({"action": action, "any": {"reaches": {"root": "project", "path": path}}});
+        let remove = Input::Argv {
+            executable: "rm".into(),
+            arguments: vec!["record-link".into()],
+            original_input: serde_json::json!({}),
+        };
+        let remove = Observer::new(&remove, root, root, None);
+        assert_eq!(
+            remove
+                .predicate("targets", &predicate("remove", "record-link"), &NoPatterns)
+                .unwrap(),
+            None
+        );
+        assert!(
+            remove
+                .predicate("targets", &predicate("remove", "record.txt"), &NoPatterns)
+                .unwrap()
+                .is_some()
+        );
+        let edit = Input::Argv {
+            executable: "cp".into(),
+            arguments: vec!["replacement.txt".into(), "record-link".into()],
+            original_input: serde_json::json!({}),
+        };
+        let edit = Observer::new(&edit, root, root, None);
+        assert_eq!(
+            edit.predicate("targets", &predicate("write", "record.txt"), &NoPatterns)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_with_an_action_is_not_classified_as_a_metadata_listing() {
+        let temp = assert_fs::TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("record.txt"), "example").unwrap();
+        let root = root.to_str().unwrap();
+        let paths = crate::configuration::AccessPaths {
+            deny_read: vec!["record.txt".into()],
+            ..Default::default()
+        };
+        for (args, excluded) in [
+            (&[".", "-print"][..], false),
+            (
+                &[".", "-type", "f", "-exec", "wc", "-l", "{}", "+"][..],
+                true,
+            ),
+        ] {
+            let input = Input::Argv {
+                executable: "find".into(),
+                arguments: args.iter().map(|arg| (*arg).into()).collect(),
+                original_input: serde_json::json!({}),
+            };
+            let request = Observer::new(&input, root, root, None).with_access_paths(&paths);
+            assert_eq!(request.excluded_access().is_some(), excluded, "{args:?}");
+        }
+    }
+
     #[test]
     fn project_predicates_cover_the_write_root_and_keep_project_exclusions() {
         let fixture = assert_fs::TempDir::new().unwrap();
@@ -1832,6 +1956,7 @@ mod tests {
             read: vec![],
             write: vec![write.to_str().unwrap().to_owned()],
             deny_read: vec![],
+            deny_write: vec![],
         };
         let at = |cwd: &Path, operand: &Path| {
             let input = Input::Argv {
@@ -1914,6 +2039,7 @@ mod tests {
             read: vec![],
             write: vec![write.to_str().unwrap().to_owned()],
             deny_read: vec![],
+            deny_write: vec![],
         };
         let target = outside.join("report.txt");
         let input = Input::Argv {

@@ -29,6 +29,14 @@ fn parity_catalog_covers_shared_cli_verbs_with_explicit_lifecycle_exceptions() {
                 continue;
             }
             let tool = format!("{}_{}", family.replace(' ', "_"), verb.get_name());
+            // The policy contract changes through a separate operator review.
+            if tool == "policy_migrate" {
+                assert!(
+                    catalog.get(&tool).is_none(),
+                    "{tool} must stay terminal-only"
+                );
+                continue;
+            }
             assert!(catalog.get(&tool).is_some(), "missing {tool}");
         }
     }

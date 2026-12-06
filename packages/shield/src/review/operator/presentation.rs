@@ -587,6 +587,13 @@ fn primary_result(command: &PublicCommand, value: &Value) -> String {
                 label(&value["relation"]),
                 label(&value["coverage"])
             ),
+            PolicyCommand::Migrate { .. } if value["migration"] == "already_explicit" => {
+                "This project already uses explicit access policy.\n".into()
+            }
+            PolicyCommand::Migrate { .. } if value["dry_run"] == true => {
+                format!("{}Dry run completed without writing policy files.\n", review(value))
+            }
+            PolicyCommand::Migrate { .. } => policy::receipt(value),
             _ => policy::policy(value),
         },
         PublicCommand::Rule(rule) => match rule.command {

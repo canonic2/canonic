@@ -212,11 +212,12 @@ pub struct Candidate {
     local_rules: Option<String>,
     disabled: Vec<Selection>,
     digest: String,
+    explicit_access: bool,
     access_paths: AccessPaths,
     mcp: crate::mcp_connections::Connections,
 }
 
-/// Additional access roots and explicit project content read exclusions.
+/// Approved access roots and explicit exclusions.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AccessPaths {
@@ -230,26 +231,80 @@ pub(crate) struct AccessPaths {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub(crate) deny_read: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "sequence",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(crate) deny_write: Vec<String>,
+}
+
+/// Retain the presence of the new field while decoding versioned source files.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessPathsDocument {
+    #[serde(default, deserialize_with = "sequence")]
+    read: Vec<String>,
+    #[serde(default, deserialize_with = "sequence")]
+    write: Vec<String>,
+    #[serde(default, deserialize_with = "sequence")]
+    deny_read: Vec<String>,
+    #[serde(default, deserialize_with = "present_sequence")]
+    deny_write: Option<Vec<String>>,
+}
+
+fn present_sequence<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    sequence(input).map(Some)
+}
+
+impl AccessPathsDocument {
+    fn into_paths(self, explicit_access: bool) -> Result<AccessPaths, Error> {
+        if !explicit_access && self.deny_write.is_some() {
+            return Err(Error::Contract(
+                "deny_write requires configuration schema version 2",
+            ));
+        }
+        let paths = AccessPaths {
+            read: self.read,
+            write: self.write,
+            deny_read: self.deny_read,
+            deny_write: self.deny_write.unwrap_or_default(),
+        };
+        paths.validate(explicit_access)?;
+        Ok(paths)
+    }
 }
 
 impl AccessPaths {
     fn is_empty(&self) -> bool {
-        self.read.is_empty() && self.write.is_empty() && self.deny_read.is_empty()
+        self.read.is_empty()
+            && self.write.is_empty()
+            && self.deny_read.is_empty()
+            && self.deny_write.is_empty()
     }
 
     /// Compare and resolve one name while retaining its authored spelling in policy.
-    pub(crate) fn deny_read_name(path: &str) -> &str {
-        path.strip_suffix('/').unwrap_or(path)
+    pub(crate) fn exclusion_name(path: &str) -> &str {
+        let native = std::path::Path::new(path);
+        if native.is_absolute() && native.parent().is_none() {
+            path
+        } else {
+            path.strip_suffix('/').unwrap_or(path)
+        }
     }
 
-    fn validate(&self) -> Result<(), Error> {
-        if self.read.len() + self.write.len() + self.deny_read.len() > 64 {
+    fn validate(&self, explicit_access: bool) -> Result<(), Error> {
+        if self.read.len() + self.write.len() + self.deny_read.len() + self.deny_write.len() > 64 {
             return Err(Error::Limit);
         }
         for paths in [&self.read, &self.write] {
             let mut seen = BTreeSet::new();
             for path in paths {
-                Self::validate_root(path)?;
+                if !explicit_access || path != "." {
+                    Self::validate_root(path)?;
+                }
                 if !seen.insert(path) {
                     return Err(Error::Contract(
                         "access paths require unique absolute roots without traversal",
@@ -257,19 +312,25 @@ impl AccessPaths {
                 }
             }
         }
-        let mut seen = BTreeSet::new();
-        for path in &self.deny_read {
-            if path.len() > 4096 {
-                return Err(Error::Limit);
-            }
-            let name = Self::deny_read_name(path);
-            if name.contains(['\0', '\\', ':'])
-                || name.split('/').any(|part| matches!(part, "" | "." | ".."))
-                || !seen.insert(name)
-            {
-                return Err(Error::Contract(
-                    "denied reads require unique project-relative paths without traversal",
-                ));
+        for paths in [&self.deny_read, &self.deny_write] {
+            let mut seen = BTreeSet::new();
+            for path in paths {
+                if path.len() > 4096 {
+                    return Err(Error::Limit);
+                }
+                let name = Self::exclusion_name(path);
+                let absolute = explicit_access && std::path::Path::new(path).is_absolute();
+                let valid = if absolute {
+                    Self::validate_root(path).is_ok()
+                } else {
+                    !name.contains(['\0', '\\', ':'])
+                        && !name.split('/').any(|part| matches!(part, "" | "." | ".."))
+                };
+                if !valid || !seen.insert(name) {
+                    return Err(Error::Contract(
+                        "access exclusions require unique paths without traversal",
+                    ));
+                }
             }
         }
         Ok(())
@@ -303,11 +364,11 @@ struct Document {
     #[serde(default, deserialize_with = "optional_path")]
     rules: Option<String>,
     #[serde(default)]
-    access_paths: AccessPaths,
+    access_paths: AccessPathsDocument,
     #[serde(default, deserialize_with = "optional_path")]
     local_rules: Option<String>,
     #[serde(default)]
-    local_access_paths: AccessPaths,
+    local_access_paths: AccessPathsDocument,
     #[serde(default, deserialize_with = "sequence")]
     disabled: Vec<Selection>,
     #[serde(default)]
@@ -455,6 +516,8 @@ struct LockDocument {
     schema_version: u8,
     kind: String,
     config_digest: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    explicit_access: bool,
     #[serde(deserialize_with = "sequence")]
     packs: Vec<LockedPack>,
     rules: Option<Artifact>,
@@ -492,11 +555,13 @@ impl Candidate {
     /// exact versions, nonportable paths, and resource limits.
     pub fn from_yaml(input: &str) -> Result<Self, Error> {
         let document: Document = policy::parse(input)?;
-        if document.schema_version != 1 {
-            return Err(Error::Contract("unsupported configuration schema version"));
-        }
-        document.access_paths.validate()?;
-        document.local_access_paths.validate()?;
+        let explicit_access = match document.schema_version {
+            1 => false,
+            2 => true,
+            _ => return Err(Error::Contract("unsupported configuration schema version")),
+        };
+        let mut access_paths = document.access_paths.into_paths(explicit_access)?;
+        let local_paths = document.local_access_paths.into_paths(explicit_access)?;
         let shared_settings = settings::Layer {
             enforcement: document.enforcement,
             protection: document.protection,
@@ -513,10 +578,9 @@ impl Candidate {
         // null value is still left out, so empty values cannot stand in for
         // absent keys.
         let digest = settings::config_digest(input)?;
-        let mut access_paths = document.access_paths;
         for (paths, local) in [
-            (&mut access_paths.read, document.local_access_paths.read),
-            (&mut access_paths.write, document.local_access_paths.write),
+            (&mut access_paths.read, local_paths.read),
+            (&mut access_paths.write, local_paths.write),
         ] {
             for path in local {
                 if !paths.contains(&path) {
@@ -524,14 +588,18 @@ impl Candidate {
                 }
             }
         }
-        for path in document.local_access_paths.deny_read {
-            let name = AccessPaths::deny_read_name(&path);
-            if !access_paths
-                .deny_read
-                .iter()
-                .any(|shared| AccessPaths::deny_read_name(shared) == name)
-            {
-                access_paths.deny_read.push(path);
+        for (entries, additional) in [
+            (&mut access_paths.deny_read, local_paths.deny_read),
+            (&mut access_paths.deny_write, local_paths.deny_write),
+        ] {
+            for path in additional {
+                let name = AccessPaths::exclusion_name(&path);
+                if !entries
+                    .iter()
+                    .any(|entry| AccessPaths::exclusion_name(entry) == name)
+                {
+                    entries.push(path);
+                }
             }
         }
         let mut mcp = document.mcp;
@@ -545,6 +613,7 @@ impl Candidate {
         }
         crate::mcp_connections::validate(&mcp)?;
         let candidate = Self {
+            explicit_access,
             packs: document.packs,
             rules: document.rules,
             local_rules: document.local_rules,
@@ -553,7 +622,7 @@ impl Candidate {
             access_paths,
             mcp,
         };
-        candidate.access_paths.validate()?;
+        candidate.access_paths.validate(explicit_access)?;
         if candidate.packs.len() + candidate.disabled.len() > 64 {
             return Err(Error::Limit);
         }
@@ -722,6 +791,7 @@ impl Candidate {
         let rules = artifact(&self.rules, rules);
         let lock = Lock {
             document: LockDocument {
+                explicit_access: self.explicit_access,
                 schema_version: 1,
                 kind: "local-candidate".into(),
                 config_digest: self.digest.clone(),

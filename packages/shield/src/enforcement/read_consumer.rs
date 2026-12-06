@@ -311,11 +311,12 @@ fn read(
         return Err(Error::StaleSnapshot);
     }
     checkpoint()?;
-    let binding = super::read_text::Binding::open_scoped(
+    let binding = super::read_text::Binding::open_for_policy(
         Path::new(&attribution.project_root),
         &cwd,
         &window.path,
         snapshot.access_paths(),
+        snapshot.explicit_access(),
     )
     .map_err(|()| Error::Invalid("unsupported SDK read input"))?;
     if !binding.read_allowed(cache_root.as_deref()) {

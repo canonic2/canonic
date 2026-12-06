@@ -25,11 +25,12 @@ After Allow, Shield installs a frozen copy of the exact evaluated arguments
 and locks the host's argument property. A later plugin that changes those
 arguments fails the call; unrelated plugin output fields remain editable.
 
-OpenCode V1 cannot ask for approval from this plugin callback. Its standing
-default mode, `default_mode.opencode`, starts as `deny-asks` and is shown during
-setup. Repeated setup preserves a saved confirmed default mode; there is no
-separate picker. A [session mode](session-modes.md) overrides it for one
-conversation. Policy changes use a fresh terminal review;
+OpenCode V1 cannot ask for approval from this plugin callback. On projects
+using explicit access policy, the plugin withholds requests that require an
+approval. On legacy projects, setup reviews `default_mode.opencode`, which
+starts as `deny-asks`. Repeated setup preserves the reviewed choice. A
+[session mode](session-modes.md) overrides it for one conversation.
+Policy changes use a fresh terminal review;
 ordinary host tool approval does not approve Shield policy changes.
 
 Shell requests retain incomplete context and the standing default mode.

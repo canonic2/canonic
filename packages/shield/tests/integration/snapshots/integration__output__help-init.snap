@@ -24,14 +24,11 @@ Options:
       --debug-log-dir <DEBUG_LOG_DIR>
           Write private per-process diagnostics in this directory (also `SHIELD_DEBUG_LOG_DIR`)
 
-      --no-baseline
-          Skip the default baseline addition; preserve configured packs and rules
-
       --no-debug-log
           Disable diagnostic logging, including automatic debug-build logs
 
       --profile <PROFILE>
-          Profile for the default baseline; omission offers Recommended during onboarding
+          Select the Baseline pack and its profile for the new project
 
           Possible values:
           - loose:       Least restrictive profile

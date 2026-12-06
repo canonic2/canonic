@@ -46,6 +46,7 @@ pub(super) fn token(
     json_mode: bool,
 ) -> Result<Value, Error> {
     let SessionTokenCommand::Create { agent, mode } = command;
+    super::super::session_modes::require_legacy(context)?;
     let mode = parse(mode)?;
     if !crate::review::mode::current(std::path::Path::new(&context.project_root))? {
         return Err(Error::EnforcementDisabled);

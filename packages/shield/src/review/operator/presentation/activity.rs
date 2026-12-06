@@ -41,10 +41,9 @@ fn integrations(coverage: &Value) -> Vec<String> {
     publisher.into_iter().chain(agents).collect()
 }
 
-/// `shield status` and, with `doctor`, `shield doctor`.
-/// The selected configuration file and the defaults it hides. The root
-/// default with nothing beside it needs no line.
-fn configuration_line(configuration: &Value, output: &mut String) {
+/// The selected configuration file, the defaults it hides and its contract.
+fn configuration_lines(value: &Value, output: &mut String) {
+    let configuration = &value["configuration"];
     let shadowed: Vec<_> = configuration["shadowed"]
         .as_array()
         .into_iter()
@@ -65,8 +64,14 @@ fn configuration_line(configuration: &Value, output: &mut String) {
             }
         );
     }
+    if value["policy_contract"] == "legacy" && value["policy_files"]["digest"].is_string() {
+        output.push_str("Policy contract: legacy. Preview migration with shield policy migrate --dry-run --json.\n");
+    } else if value["policy_contract"] == "explicit" {
+        output.push_str("Policy contract: explicit access.\n");
+    }
 }
 
+/// `shield status` and, with `doctor`, `shield doctor`.
 pub(super) fn status(value: &Value, doctor: bool) -> String {
     let error = &value["policy_files"]["error"];
     let mut output = format!(
@@ -96,7 +101,7 @@ pub(super) fn status(value: &Value, doctor: bool) -> String {
             short(&value["policy_files"]["digest"])
         );
     }
-    configuration_line(&value["configuration"], &mut output);
+    configuration_lines(value, &mut output);
     if doctor && value["history"].is_object() {
         let _ = writeln!(output, "History: {}", history_status(&value["history"]));
     }

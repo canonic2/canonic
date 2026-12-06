@@ -119,8 +119,6 @@ impl Runs {
                 prompt: None,
                 request_id: None,
                 config: None,
-                shield_mode: None,
-                shield_token: None,
             };
             Run::start(root, &start, prompt.to_owned(), resume, context)
         };

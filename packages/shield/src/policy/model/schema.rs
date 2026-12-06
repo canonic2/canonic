@@ -87,13 +87,14 @@ fn base() -> Value {
     let mut path = one_of(vec![
         object(json!({"exact":reference("path_reference")}), &["exact"]),
         object(json!({"outside":reference("path_reference")}), &["outside"]),
+        object(json!({"reaches":reference("path_reference")}), &["reaches"]),
         object(
             json!({"within":reference("path_reference"),"exclude":list(reference("path_reference"),0),"match":reference("text")}),
             &["within"],
         ),
     ]);
     path["description"] = json!(
-        "Filesystem predicate. exact matches only the referenced location; within includes that root and descendants; outside excludes that root and descendants. Each value is a path-reference object, unlike text.exact's string. Choose the intended scope; do not replace exact with within to fix syntax."
+        "Filesystem predicate. exact matches the reference, within tests containment, outside tests its complement, and reaches also matches a recursive effect that covers the reference. Each value is a path-reference object."
     );
     path["examples"] = json!([
         {"exact":{"root":"project"}},
