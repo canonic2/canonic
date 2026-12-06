@@ -872,13 +872,22 @@ and bare content. Shield evaluates the URL with its encoded query included.
 values without `-G` (which send a request body). Inline curl headers for content
 negotiation, caching, conditional reads, and ranges use the same URL policy.
 For example, `--header 'Cache-Control: no-cache'` works with an allowed registry
-URL. Uploads, request bodies, other headers, credentials, cookies, proxy options
-such as `--proxy` and configuration files (including an existing `~/.curlrc`,
-`~/.wgetrc`, or `~/.netrc` for wget without `--no-netrc`) leave the command to
-your argv rules, as do explicit argv rules for curl or wget. Fetches carry
-`client` (`agent` for WebFetch and Codex opens, `shell` for curl and wget) and,
-for shell clients, `redirects` (`follow` or `none`), so a rule can cover only
-one of them. Every URL in a curl batch must pass web policy; one denied host
+URL. Uploads, request bodies, other headers, credentials, cookies, explicit
+configuration files and proxy options such as `--proxy` leave the command to
+your argv rules, as do explicit argv rules for curl or wget.
+
+Native hooks check for startup files such as `~/.curlrc` and `~/.wgetrc`. A
+command named `wget` can run GNU Wget2, so the hooks also check for
+`~/.config/wget/wget2rc` and the legacy `~/.wget2rc`. A wget request goes to
+argv rules if a startup file is present, a configuration location override
+such as `XDG_CONFIG_HOME` or `WGET2RC` is observed, or `~/.netrc` exists and
+wget can use it. With both `--no-config` and `--no-netrc`, Shield skips the home
+and user configuration checks. `SYSTEM_WGET2RC` still sends wget to argv rules
+because Wget2 can read that system configuration with `--no-config`.
+
+Fetches carry `client` (`agent` for WebFetch and Codex opens, `shell` for curl
+and wget) and, for shell clients, `redirects` (`follow` or `none`), so a rule
+can cover only one of them. Every URL in a curl batch must pass web policy; one denied host
 blocks the command. A single `-o` applies to the first URL, with later bodies
 going to stdout, following [curl's output rules](https://curl.se/docs/manpage.html#--output).
 Repeated output options, mixed `--url` and positional URLs, and `--next` remain

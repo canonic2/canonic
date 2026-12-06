@@ -262,7 +262,8 @@ pub(crate) fn http_client_config(
 ) -> bool {
     let names: &[&str] = match client {
         crate::http_client::Client::Curl => &[".curlrc", ".config/.curlrc", ".config/curlrc"],
-        crate::http_client::Client::Wget => &[".wgetrc"],
+        // A command named wget can also be GNU Wget2.
+        crate::http_client::Client::Wget => &[".wgetrc", ".config/wget/wget2rc", ".wget2rc"],
     };
     names
         .iter()

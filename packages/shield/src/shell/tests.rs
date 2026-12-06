@@ -1386,7 +1386,7 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
         observed("curl -q -fsS https://registry.example.com/", None),
         "allow"
     );
-    std::fs::write(home.join(".curlrc"), "upload-file = notes.txt").unwrap();
+    std::fs::write(home.join(".curlrc"), "").unwrap();
     assert_eq!(observed(download, Some(&home)), "ask");
     assert_eq!(
         observed("curl -q -fsS https://registry.example.com/", Some(&home)),
@@ -1397,11 +1397,7 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
     assert_eq!(observed(wget, Some(&home)), "allow");
     // wget sends ~/.netrc credentials when a server asks unless --no-netrc;
     // curl reads them only with -n, which is outside the subset.
-    std::fs::write(
-        home.join(".netrc"),
-        "machine registry.example.com login acme",
-    )
-    .unwrap();
+    std::fs::write(home.join(".netrc"), "").unwrap();
     assert_eq!(observed(wget, Some(&home)), "ask");
     assert_eq!(observed(without_netrc, Some(&home)), "allow");
     // --no-config alone still reads ~/.netrc; only with --no-netrc too does
@@ -1410,6 +1406,7 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
     let neither = "wget --no-config --no-netrc --no-hsts -qO- https://registry.example.com/";
     assert_eq!(observed(no_config, Some(&home)), "ask");
     assert_eq!(observed(neither, Some(&home)), "allow");
+    assert_eq!(observed(neither, None), "allow");
     assert_eq!(
         observed("curl -q -fsS https://registry.example.com/", Some(&home)),
         "allow"
@@ -1426,8 +1423,14 @@ fn downloads_ask_when_reported_or_observed_configuration_can_change_them() {
     )
     .unwrap();
     assert_eq!(reported["decision"], "ask", "{reported}");
-    std::fs::write(home.join(".wgetrc"), "post_data = x").unwrap();
-    assert_eq!(observed(without_netrc, Some(&home)), "ask");
+    std::fs::create_dir_all(home.join(".config/wget")).unwrap();
+    for name in [".wgetrc", ".config/wget/wget2rc", ".wget2rc"] {
+        let rc = home.join(name);
+        std::fs::write(&rc, "").unwrap();
+        assert_eq!(observed(without_netrc, Some(&home)), "ask", "{name}");
+        assert_eq!(observed(neither, Some(&home)), "allow", "{name}");
+        std::fs::remove_file(rc).unwrap();
+    }
 }
 
 #[test]
@@ -1459,8 +1462,8 @@ fn configuration_locations_change_only_the_client_that_reads_them() {
         .unwrap()["decision"]
             .clone()
     };
-    // curl's leading -q and wget's --no-config read no configuration, so a
-    // variable that only locates it cannot change them; proxies and NETRC can.
+    // Leading -q for curl and both disabling flags for wget skip the
+    // configuration locations below. Proxies and NETRC still apply.
     let download = "curl -fsS https://registry.example.com/";
     let quiet = "curl -q -fsS https://registry.example.com/";
     let wget_quiet = "wget --no-config --no-hsts --no-netrc -qO- https://registry.example.com/";
@@ -1492,13 +1495,13 @@ fn configuration_locations_change_only_the_client_that_reads_them() {
             "{source} with {variables:?}"
         );
     }
-    let reported = |source: &str| {
+    let reported = |source: &str, name: &str| {
         analyze_controlled(
             source,
             Dialect::Posix,
             cwd,
             Some(&BTreeMap::from([(
-                "XDG_CONFIG_HOME".to_owned(),
+                name.to_owned(),
                 "/srv/acme/config".to_owned(),
             )])),
             cwd,
@@ -1508,8 +1511,20 @@ fn configuration_locations_change_only_the_client_that_reads_them() {
         .unwrap()["decision"]
             .clone()
     };
-    assert_eq!(reported(quiet), "allow");
-    assert_eq!(reported(download), "ask");
+    let wget = "wget --no-hsts --no-netrc -qO- https://registry.example.com/";
+    for (source, name, expected) in [
+        (quiet, "XDG_CONFIG_HOME", "allow"),
+        (download, "XDG_CONFIG_HOME", "ask"),
+        (wget, "XDG_CONFIG_HOME", "ask"),
+        (wget, "WGET2RC", "ask"),
+        (wget, "SYSTEM_WGET2RC", "ask"),
+        (wget_quiet, "XDG_CONFIG_HOME", "allow"),
+        (wget_quiet, "WGET2RC", "allow"),
+        // Wget2 reads its system configuration even with --no-config.
+        (wget_quiet, "SYSTEM_WGET2RC", "ask"),
+    ] {
+        assert_eq!(reported(source, name), expected, "{source} with {name}");
+    }
 }
 
 #[test]
