@@ -209,7 +209,10 @@ fn diagnostics(value: &Value, connected: bool) -> String {
         let _ = writeln!(output, "Problem: {}", label(diagnostic));
     }
     for check in value["checks"].as_array().into_iter().flatten() {
-        if check["check"] == "policy" && value["policy_files"]["error"].is_string() {
+        // The summary and next action already state these.
+        if check["check"] == "policy" && value["policy_files"]["error"].is_string()
+            || check["check"] == "state_storage"
+        {
             continue;
         }
         let _ = writeln!(output, "Problem: {}", label(&check["detail"]));

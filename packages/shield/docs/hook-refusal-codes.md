@@ -1,8 +1,8 @@
 # Hook refusal codes
 
 Look up the exact code shown in a native hook refusal. Start with
-`shield status` or `shield doctor` in the affected project when the message
-points to registration, policy state, or storage. From a connected agent, use
+`shield doctor` in the affected project when the message points to
+registration, policy state, or storage. From a connected agent, use
 the corresponding Shield MCP tools and follow the reported recovery action.
 
 ## Requests and permissions
@@ -58,6 +58,18 @@ The operator can run the maintenance command from their terminal.
 
 ## Project state and runtime
 
+When Shield cannot read or write its own state, the refusal names the step that
+failed and the cause, then the fix. For example:
+
+> Shield: refused. Shield could not load its project state: the disk is full.
+> Free disk space, then retry (runtime-unavailable).
+
+A full disk, an exceeded storage quota, a read-only file system or missing
+access to the project's `.shield` folder is outside Shield: fix it, then retry
+the request. The agent reports it to you rather than changing those files. The request
+is refused until then, and `shield doctor` reports the same problem as its
+`state_storage` check. When the refusal names no cause, run `shield doctor`.
+
 ### `runtime-busy`
 
 A writer holds a state lock. [Check for concurrent updates](troubleshooting.md#shield-says-state-is-briefly-locked)
@@ -65,7 +77,8 @@ and retry after the writer finishes.
 
 ### `runtime-unavailable`
 
-Shield could not load runtime state. Run `shield doctor` in the affected project
+Shield could not load runtime state or confirm the current policy. Follow the
+cause the refusal names; otherwise run `shield doctor` in the affected project
 and follow its recovery instructions. Preserve the project's state files.
 
 ### `policy-changed`
@@ -75,8 +88,11 @@ to evaluate it against current policy.
 
 ### `handoff-failed`
 
-Shield could not verify authorization at handoff. Check `shield status` and
-resolve the protection problem before retrying.
+Shield could not verify authorization at handoff. The refusal names the step
+that failed, such as reading the protected path settings, checking a read
+approval or checking session grants, and its cause when known. Follow that
+cause; otherwise run `shield doctor` and resolve the reported problem before
+retrying.
 
 ### `project-changed`
 
@@ -92,8 +108,9 @@ before retrying the original request.
 
 ### `protection-failure`
 
-Shield could not verify the hook's project state. Inspect `shield doctor` or
-`shield status`, then follow the reported
+Shield could not verify the hook's project state. When the refusal names a
+cause, such as a full disk, fix it and retry. Otherwise inspect `shield doctor`
+or `shield status`, then follow the reported
 [integration repair](troubleshooting.md#the-agent-does-not-seem-to-use-shield).
 Preserve the project's state files.
 

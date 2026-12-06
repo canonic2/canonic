@@ -378,7 +378,8 @@ fn a_busy_protection_check_reports_contention_instead_of_invalid_authorization()
                 },
                 None,
                 &mut receipt
-            ),
+            )
+            .map_err(|refusal| refusal.code),
             result
         );
     }

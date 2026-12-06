@@ -17,6 +17,25 @@ pub(super) fn deny(code: &str) -> Reply {
     presentation::denial(raw_deny(code), &serde_json::json!({"code":code}))
 }
 
+/// A request Shield could not decide. `detail`, from the failure receipt,
+/// names the failing stage, its cause and the step that resolves it; without
+/// one the code's own recovery route applies.
+pub(super) fn failure(code: &str, detail: Option<&str>) -> Reply {
+    let Some(detail) = detail.and_then(presentation::plain_text) else {
+        return deny(code);
+    };
+    let detail = detail.trim_end_matches('.');
+    let display_code = presentation::display_code(code);
+    Reply {
+        decision: Decision::Deny,
+        reason: format!("Shield: refused. {detail} ({display_code})."),
+        // The cause is the user's to resolve; the agent reports it.
+        agent_context: Some(format!(
+            "Shield: {detail} ({code}). Report this to the user, who must resolve it before you retry; do not change the .shield folder or delete files yourself."
+        )),
+    }
+}
+
 /// Some policy messages only name a rule. Identify the individual edit when
 /// Codex displays that refusal for the entire patch.
 pub(super) fn name_patch_target(
@@ -81,7 +100,8 @@ fn raw_deny(code: &str) -> Reply {
         "runtime-busy" => "Shield: project state is briefly locked (runtime-busy), so retry the request.".to_owned(),
         "runtime-unavailable" => "Shield: could not load this project's runtime state (runtime-unavailable). Call the doctor MCP tool and follow its recovery guidance before retrying.".to_owned(),
         "policy-changed" => "Shield: policy changed or a rule expired while checking this request (policy-changed). Retry the identical request to evaluate current policy.".to_owned(),
-        "handoff-failed" | "project-changed" => format!("Shield: current authorization could not be verified ({code}). Inspect the status tool and retry only after the user resolves any protection problem."),
+        "handoff-failed" => "Shield: current authorization could not be verified (handoff-failed). Call the doctor MCP tool and follow its recovery guidance before retrying.".to_owned(),
+        "project-changed" => "Shield: current authorization could not be verified (project-changed). Inspect the status tool and retry only after the user resolves any protection problem.".to_owned(),
         "compiled-cache-unavailable" => "Shield: its compiled policy folder is unusable (compiled-cache-unavailable). Call the doctor tool and ask the user to fix the folder or choose another with shield mcp setup --cache-dir, then retry the original request.".to_owned(),
         "protection-failure" => "Shield could not verify this hook's project state (protection-failure). Use the doctor or status MCP tool to diagnose it, then request any necessary integration repair with mcp_setup and in-session user confirmation. Do not edit protected runtime state.".to_owned(),
         _ => format!("Shield refused this tool ({code}). Call the doctor or status MCP tool and follow its in-session recovery route before retrying."),

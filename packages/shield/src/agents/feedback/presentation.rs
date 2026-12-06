@@ -2,23 +2,11 @@
 use super::{Reply, Value};
 
 pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
-    let code = receipt["code"]
-        .as_str()
-        .filter(|code| {
-            !code.is_empty()
-                && code.len() <= 64
-                && code
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        })
-        .unwrap_or("protection-failure");
+    let code = display_code(receipt["code"].as_str().unwrap_or_default());
     let diagnostics = &receipt["diagnostics"];
     let explanation = match code {
         _ if receipt["policy_unavailable"] == true && receipt["fixed_protection"] == false => {
-            let detail = diagnostics["message"].as_str().filter(|text| {
-                !text.is_empty() && text.len() <= crate::agent_message::MAX_MESSAGE
-                    && !text.chars().any(char::is_control)
-            });
+            let detail = diagnostics["message"].as_str().and_then(plain_text);
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
             format!("The policy files in .shield/ are invalid.{cause} Only an exact one-time review can authorize this request until they are repaired.")
         }
@@ -40,9 +28,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             }
         }
         "approval-required" if receipt["_session_mode"] == "deny-asks" => {
-            let detail = diagnostics["guidance"][0]["message"].as_str().filter(|text| {
-                !text.is_empty() && text.len() <= crate::agent_message::MAX_MESSAGE && !text.chars().any(char::is_control)
-            });
+            let detail = diagnostics["guidance"][0]["message"].as_str().and_then(plain_text);
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
             format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause} The agent has the guidance to continue within policy. Change the mode with `shield session mode set`.")
         }
@@ -77,7 +63,8 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         "runtime-busy" => "Shield state was briefly locked by another update (runtime-busy). Retrying the request can succeed.".into(),
         "runtime-unavailable" => "Shield could not load the project's runtime state (runtime-unavailable). The agent can diagnose it with Shield doctor.".into(),
         "policy-changed" => "The policy changed or a rule expired during the check (policy-changed). The agent can retry the same request.".into(),
-        "handoff-failed" | "project-changed" => format!("The project's current authorization could not be verified ({code}). Check Shield's project status before retrying."),
+        "handoff-failed" => "The project's current authorization could not be verified (handoff-failed). The agent can diagnose it with Shield doctor.".into(),
+        "project-changed" => "The project's current authorization could not be verified (project-changed). Check Shield's project status before retrying.".into(),
         "compiled-cache-unavailable" => "The policy cache is unavailable (compiled-cache-unavailable). The agent can rebuild it, or ask you to approve a new cache location in this session.".into(),
         "protection-failure" => "Project protection could not be verified (protection-failure). The agent can inspect it and request a repair in this session.".into(),
         _ => format!("Authorization could not be verified ({code}). The agent can diagnose it with Shield doctor."),
@@ -89,6 +76,28 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
     ));
     reply.reason = format!("Shield: refused. {explanation}");
     reply
+}
+
+/// `text` when it is nonempty, bounded plain text fit to show.
+pub(super) fn plain_text(text: &str) -> Option<&str> {
+    (!text.is_empty()
+        && text.len() <= crate::agent_message::MAX_MESSAGE
+        && !text.chars().any(char::is_control))
+    .then_some(text)
+}
+
+/// Keep the human-facing refusal code bounded and safe to display.
+pub(super) fn display_code(code: &str) -> &str {
+    if !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        code
+    } else {
+        "protection-failure"
+    }
 }
 
 #[cfg(test)]
@@ -172,7 +181,7 @@ mod tests {
                 "retry the same request",
                 "Retry the identical request",
             ),
-            ("handoff-failed", "project status", "status tool"),
+            ("handoff-failed", "Shield doctor", "doctor MCP tool"),
             ("project-changed", "project status", "status tool"),
             ("protection-failure", "inspect", "doctor or status MCP tool"),
             (
@@ -197,6 +206,56 @@ mod tests {
                 );
                 assert!(!context.contains("request_approve"), "{context}");
             }
+        }
+    }
+
+    #[test]
+    fn undecided_requests_name_the_failing_stage_and_cause_in_both_channels() {
+        let full = std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "/srv/acme/.shield/state: No space left on device",
+        );
+        let detail =
+            crate::failure_cause::Cause::new(crate::failure_cause::Stage::PathAccess, Some(&full))
+                .message();
+        for code in [
+            "handoff-failed",
+            "runtime-unavailable",
+            "protection-failure",
+        ] {
+            let reply = super::super::failure(code, Some(&detail));
+            for agent in ["claude", "codex"] {
+                let wire = crate::agents::find(agent)
+                    .unwrap()
+                    .reply(Event::Before, &reply);
+                let output = &wire["hookSpecificOutput"];
+                assert_eq!(output["permissionDecision"], "deny", "{wire}");
+                for text in [
+                    output["permissionDecisionReason"].as_str().unwrap(),
+                    output["additionalContext"].as_str().unwrap(),
+                ] {
+                    assert!(text.contains("read its protected path settings"), "{text}");
+                    assert!(text.contains("the disk is full"), "{text}");
+                    assert!(text.contains("Free disk space"), "{text}");
+                    assert!(text.contains(code), "{text}");
+                    assert!(!text.contains("/srv/acme"), "{text}");
+                    assert!(!text.contains("status"), "{text}");
+                }
+                // The agent reports the cause; the user resolves it.
+                let context = output["additionalContext"].as_str().unwrap();
+                assert!(context.contains("Report this to the user"), "{context}");
+                assert!(
+                    context.contains("do not change the .shield folder"),
+                    "{context}"
+                );
+            }
+        }
+        // Without a usable detail the code's own recovery route applies.
+        for detail in [None, Some(""), Some("line\nbreak")] {
+            assert_eq!(
+                super::super::failure("handoff-failed", detail).reason,
+                super::super::deny("handoff-failed").reason
+            );
         }
     }
 

@@ -1,5 +1,6 @@
 //! Owns strict normalized host input, bounded text-read binding and gate transport.
 use super::{AgentAccess, Error, handoff, read_text::Binding};
+use crate::failure_cause::{Cause, Stage};
 use crate::review::observations::{self, Host};
 use crate::{agents::Event, policy, runtime::Project};
 use serde::{Deserialize, Serialize};
@@ -412,10 +413,8 @@ fn evaluate_with_original(
         match checked {
             Ok(authority) => Some(authority),
             Err(error) => {
-                value = failure(
-                    input.as_ref().map(|input| input.request_id.as_str()),
-                    native_authority_failure(error),
-                );
+                value = native_authority_failure(error)
+                    .receipt(input.as_ref().map(|input| input.request_id.as_str()));
                 code = 2;
                 None
             }
@@ -426,7 +425,7 @@ fn evaluate_with_original(
     if let (Some(agent), Some(input)) = (native, input.as_ref())
         && !matches!(input.operation, Operation::Completion { .. })
         && code == 0
-        && let Err(reason) = native_gate::resolve(
+        && let Err(refusal) = native_gate::resolve(
             root,
             agent,
             source
@@ -438,10 +437,12 @@ fn evaluate_with_original(
         value = match value["diagnostics"]["message"].as_str() {
             // A brief lock can be retried; any other failure leaves the
             // invalid policy files as the problem the agent must report.
-            Some(message) if value["policy_unavailable"] == true && reason != "runtime-busy" => {
-                invalid_policy_failure(Some(&input.request_id), message, reason)
+            Some(message)
+                if value["policy_unavailable"] == true && refusal.code != "runtime-busy" =>
+            {
+                invalid_policy_failure(Some(&input.request_id), message, &refusal)
             }
-            _ => failure(Some(&input.request_id), reason),
+            _ => refusal.receipt(Some(&input.request_id)),
         };
         code = 2;
     }
@@ -461,8 +462,10 @@ fn evaluate_with_original(
             host,
         )
         .and_then(|context| crate::review::session_grants::handoff(&context, &mut value, original));
-        if result.is_err() && !independently_allowed {
-            value = failure(Some(&input.request_id), "handoff-failed");
+        if let Err(error) = result
+            && !independently_allowed
+        {
+            value = review_failure(Stage::SessionGrant, &error).receipt(Some(&input.request_id));
             code = 2;
         }
     }
@@ -505,10 +508,11 @@ fn finish_response(
     let explanation = observed["evaluation"]
         .get("explanation")
         .unwrap_or(&observed["evaluation"]["evaluation"]);
-    // A failure without an evaluation keeps the message it was given.
+    // A failure keeps the message it was given, such as its stage and cause,
+    // even when a policy evaluation preceded it.
     let failure_message = value["diagnostics"]["message"].take();
     value["diagnostics"] = crate::agent_message::diagnostics(explanation);
-    if value["diagnostics"]["message"].is_null() && failure_message.is_string() {
+    if (code != 0 || value["diagnostics"]["message"].is_null()) && failure_message.is_string() {
         value["diagnostics"]["message"] = failure_message;
     }
     crate::evidence::redact(&mut value["diagnostics"]);
@@ -762,15 +766,15 @@ fn evaluate_inner(
                     Ok(value) => (value, 0),
                     // Nothing can authorize this request until the files are
                     // repaired, so the refusal names them, not the later step.
-                    Err(cause) => (invalid_policy_failure(id, &message, cause), 2),
+                    Err(cause) => (invalid_policy_failure(id, &message, &cause), 2),
                 };
             }
             return (
-                invalid_policy_failure(id, &message, "policy-files-invalid"),
+                invalid_policy_failure(id, &message, &"policy-files-invalid".into()),
                 2,
             );
         }
-        Err(error) => return (failure(id, runtime_failure(&error)), 2),
+        Err(error) => return (runtime_failure(Stage::RuntimeLoad, &error).receipt(id), 2),
     };
     if !matches!(input.operation, Operation::Register)
         && input.expected_project_id.as_deref() != Some(prepared.snapshot.identity().project_id())
@@ -794,7 +798,7 @@ fn evaluate_inner(
     if native.is_some() {
         match snapshot.native_source() {
             Ok(proof) => *source = Some(proof),
-            Err(error) => return (failure(id, native_authority_failure(error.into())), 2),
+            Err(error) => return (native_authority_failure(error.into()).receipt(id), 2),
         }
     }
     snapshot.observe_working_files(native.and_then(|n| n.working_files));
@@ -1004,10 +1008,20 @@ fn evaluate_shell(
     });
     let analysis = match handed {
         Ok(Ok(analysis)) => analysis,
-        Err(crate::runtime::Error::Locked) => {
-            return (failure(Some(&input.request_id), "runtime-busy"), 2);
+        Err(error) => {
+            return (
+                handoff_failure(&Error::Runtime(error)).receipt(Some(&input.request_id)),
+                2,
+            );
         }
-        _ => return (failure(Some(&input.request_id), "handoff-failed"), 2),
+        // The shell analysis failed when repeated under the current policy.
+        Ok(Err(_)) => {
+            return (
+                Refusal::caused("handoff-failed", Stage::Handoff, None)
+                    .receipt(Some(&input.request_id)),
+                2,
+            );
+        }
     };
     let (decision, code) = match analysis["decision"].as_str() {
         Some("allow") => ("allow", "policy-allow"),
@@ -1088,7 +1102,7 @@ fn evaluate_file(
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
         Err(Error::ApprovalRequired) => ("ask", "approval-required"),
-        Err(error) => return (failure(id, handoff_failure(&error)), 2),
+        Err(error) => return (handoff_failure(&error).receipt(id), 2),
     };
     let mut value = json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,
         "code":code,"identity":identity,"operation":null,"_file_targets":[path],"_file_access":name});
@@ -1168,7 +1182,7 @@ fn evaluate_web(
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
         Err(Error::ApprovalRequired) => ("ask", "approval-required"),
-        Err(error) => return (failure(id, handoff_failure(&error)), 2),
+        Err(error) => return (handoff_failure(&error).receipt(id), 2),
     };
     let mut value = json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,
         "code":code,"identity":identity,"operation":null});
@@ -1274,7 +1288,9 @@ fn evaluate_mcp_policy(
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
         Err(Error::ApprovalRequired) => ("ask", "approval-required"),
-        Err(error) => return (failure(Some(&input.request_id), handoff_failure(&error)), 2),
+        Err(error) => {
+            return (handoff_failure(&error).receipt(Some(&input.request_id)), 2);
+        }
     };
     (
         json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,
@@ -1369,8 +1385,7 @@ fn evaluate_read(
                 value["approval"] = gate["approval"].clone();
                 (value, 0)
             }
-            Err(crate::review::Error::Locked) => (failure(id, "runtime-busy"), 2),
-            Err(_) => (failure(id, "handoff-failed"), 2),
+            Err(error) => (review_failure(Stage::ReadApproval, &error).receipt(id), 2),
         }
     } else {
         match handoff(project, AgentAccess::Ordinary, evidence, |_, _| {
@@ -1380,7 +1395,7 @@ fn evaluate_read(
             Ok(Err(())) => (response("read-changed", "deny", None), 0),
             Err(Error::Denied) => (response("policy-deny", "deny", None), 0),
             Err(Error::ApprovalRequired) => (response("approval-required", "deny", None), 0),
-            Err(error) => (failure(id, handoff_failure(&error)), 2),
+            Err(error) => (handoff_failure(&error).receipt(id), 2),
         }
     };
     result["_observation"] = observation;
@@ -1410,45 +1425,113 @@ fn read_resource(
     }
 }
 
-/// A runtime failure's receipt code. A lock held by another writer is brief,
-/// so its code tells the consumer that retrying can succeed.
-fn runtime_failure(error: &crate::runtime::Error) -> &'static str {
-    match error {
-        crate::runtime::Error::Locked => "runtime-busy",
-        crate::runtime::Error::CacheUnavailable => "compiled-cache-unavailable",
-        _ => "runtime-unavailable",
+/// A request Shield could not decide: its receipt code and, for an unexpected
+/// failure, the failing stage and cause. Every refusal fails closed; the
+/// detail only explains it, without paths or request content.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub(crate) code: &'static str,
+    pub(crate) detail: Option<String>,
+}
+
+impl From<&'static str> for Refusal {
+    fn from(code: &'static str) -> Self {
+        Self { code, detail: None }
     }
 }
 
-pub(crate) fn native_authority_failure(error: crate::review::Error) -> &'static str {
-    match error {
-        crate::review::Error::StaleSnapshot => "policy-changed",
-        error => runtime_failure(&crate::runtime::Error::from(error)),
+impl Refusal {
+    fn caused(code: &'static str, stage: Stage, error: Option<&std::io::Error>) -> Self {
+        Self {
+            code,
+            detail: Some(Cause::new(stage, error).message()),
+        }
+    }
+
+    /// The failure receipt; the detail travels as its diagnostic message,
+    /// which every receipt reader accepts.
+    pub(crate) fn receipt(&self, id: Option<&str>) -> Value {
+        let mut value = failure(id, self.code);
+        if let Some(detail) = &self.detail {
+            value["diagnostics"] = json!({"message":detail});
+        }
+        value
     }
 }
 
-/// A failed handoff's receipt code; a briefly held lock can be retried.
-fn handoff_failure(error: &Error) -> &'static str {
+/// A runtime failure's refusal. A lock held by another writer is brief, so
+/// its code tells the consumer that retrying can succeed.
+fn runtime_failure(stage: Stage, error: &crate::runtime::Error) -> Refusal {
     match error {
-        Error::Runtime(crate::runtime::Error::Locked) => "runtime-busy",
-        _ => "handoff-failed",
+        crate::runtime::Error::Locked => "runtime-busy".into(),
+        crate::runtime::Error::CacheUnavailable => "compiled-cache-unavailable".into(),
+        error => Refusal::caused(
+            "runtime-unavailable",
+            stage,
+            crate::failure_cause::runtime_io(error),
+        ),
     }
+}
+
+pub(crate) fn native_authority_failure(error: crate::review::Error) -> Refusal {
+    match error {
+        crate::review::Error::StaleSnapshot => "policy-changed".into(),
+        error => runtime_failure(Stage::Authorization, &crate::runtime::Error::from(error)),
+    }
+}
+
+/// A failed handoff's refusal; a briefly held lock can be retried.
+fn handoff_failure(error: &Error) -> Refusal {
+    let io = match error {
+        Error::Runtime(crate::runtime::Error::Locked) => return "runtime-busy".into(),
+        Error::Runtime(error) => crate::failure_cause::runtime_io(error),
+        _ => None,
+    };
+    Refusal::caused("handoff-failed", Stage::Handoff, io)
+}
+
+/// A review-state failure at `stage`; a briefly held lock can be retried.
+fn review_failure(stage: Stage, error: &crate::review::Error) -> Refusal {
+    match error {
+        crate::review::Error::Locked => "runtime-busy".into(),
+        error => Refusal::caused(
+            "handoff-failed",
+            stage,
+            crate::failure_cause::review_io(error),
+        ),
+    }
+}
+
+/// Project state that could not be opened, whatever the review failure.
+fn state_unavailable(error: &crate::review::Error) -> Refusal {
+    Refusal::caused(
+        "runtime-unavailable",
+        Stage::RuntimeLoad,
+        crate::failure_cause::review_io(error),
+    )
 }
 
 /// A failed exact review of a request while the policy files are invalid. It
 /// names their problem, which is what the agent must report, rather than the
-/// later step (`cause`) that could not complete. A shell form Shield cannot
-/// inspect also says how to get a review, since no approval route is offered
-/// for it and the agent would otherwise wait for one.
-fn invalid_policy_failure(id: Option<&str>, message: &str, cause: &str) -> Value {
+/// later step (`cause`) that could not complete; that step's own cause, such
+/// as a full disk, follows it when the whole message stays within the receipt
+/// message bound. A shell form Shield cannot inspect also says
+/// how to get a review, since no approval route is offered for it and the
+/// agent would otherwise wait for one.
+fn invalid_policy_failure(id: Option<&str>, message: &str, cause: &Refusal) -> Value {
     let mut value = failure(id, "policy-files-invalid");
-    let message = if cause == "unsupported-shell" {
+    let mut message = if cause.code == "unsupported-shell" {
         format!(
             "{message}; this shell form cannot get an exact review, but a single literal command in a supported shell can"
         )
     } else {
         message.to_owned()
     };
+    if let Some(detail) = &cause.detail
+        && message.len() + 2 + detail.len() <= crate::agent_message::MAX_MESSAGE
+    {
+        message = format!("{message}; {detail}");
+    }
     value["diagnostics"] = json!({"message":message});
     value
 }

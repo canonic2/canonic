@@ -36,9 +36,19 @@ shield rule list --json
 ```
 
 `status` is the everyday overview. Use `doctor` when something looks wrong: it
-checks the policy files, registry checkpoints, pack artifacts, and the
-binary your agents run, and gives repair commands when needed. JSON output
-provides full structured details for scripts and agents.
+checks the policy files, registry checkpoints, pack artifacts, the
+binary your agents run, and whether Shield can write its project state, and
+gives repair commands when needed. JSON output provides full structured
+details for scripts and agents.
+
+Hook decisions write the project's state, so a full disk or a read-only
+`.shield` folder makes Shield refuse the agent requests it decides. Doctor
+writes and removes one small file in that folder to check this. When the write
+fails, the summary names the cause, `repair_needed` is `true`, and
+`next_action` gives the fix, such as freeing disk space. The `state_storage`
+check leads `checks` with the same detail. `repair_route` names the fix too,
+unless an agent integration also needs repair, in which case it keeps that
+integration route.
 
 Status and doctor can inspect a validated historical checkpoint without saving
 its conversion. `checkpoint_upgrade_pending: true` reports that the upgrade is

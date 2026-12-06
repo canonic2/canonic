@@ -1,5 +1,8 @@
 //! Native handoff uses current protected integration permission, never SDK grant state.
-use super::{NativeApproval, NativeContext, Path, Value, json};
+use super::{
+    NativeApproval, NativeContext, Path, Refusal, Stage, Value, json, review_failure,
+    state_unavailable,
+};
 use crate::review::{integrations::DefaultMode, path_access, session_modes::Mode};
 mod paths;
 mod recovery;
@@ -140,7 +143,7 @@ pub(super) fn resolve(
     native: NativeContext<'_>,
     access_paths: Option<&crate::configuration::AccessPaths>,
     value: &mut Value,
-) -> Result<(), &'static str> {
+) -> Result<(), Refusal> {
     let owner = value["identity"]["project_root"]
         .as_str()
         .map_or(root, Path::new)
@@ -150,15 +153,16 @@ pub(super) fn resolve(
         .map_or(owner.as_path(), Path::new)
         .to_path_buf();
     let (owner, cwd) = (owner.as_path(), cwd.as_path());
-    let cache = crate::review::compiled_cache_root(owner).map_err(|_| "runtime-unavailable")?;
+    let cache =
+        crate::review::compiled_cache_root(owner).map_err(|error| state_unavailable(&error))?;
     let project_id = value["identity"]["project_id"]
         .as_str()
-        .ok_or("handoff-failed")?;
+        .ok_or_else(|| Refusal::caused("handoff-failed", Stage::Handoff, None))?;
     let mut settings = path_access::NativeSettings::open(owner, project_id)
-        .map_err(|error| handoff_error(&error))?;
+        .map_err(|error| review_failure(Stage::PathAccess, &error))?;
     let allow = settings
         .path_access()
-        .map_err(|error| handoff_error(&error))?;
+        .map_err(|error| review_failure(Stage::PathAccess, &error))?;
     let project_reads = access_paths.map(|paths| paths::ProjectReads::new(owner, &paths.deny_read));
     let guard = paths::Guard {
         cache: cache.as_deref(),
@@ -379,7 +383,7 @@ fn gate(
     owner: &Path,
     cwd: &Path,
     guard: paths::Guard<'_>,
-) -> Result<(), &'static str> {
+) -> Result<(), Refusal> {
     let allow = guard.allow;
     // No native resource protection can be inferred from an opaque grammar.
     // A standing Ask fallback must not allow that grammar to edit protected
@@ -480,7 +484,7 @@ fn resolve_mode(
     allow: path_access::PathAccess,
     floored: bool,
     value: &mut Value,
-) -> Result<(), &'static str> {
+) -> Result<(), Refusal> {
     let agent = native.integration;
     // Only a valid policy Ask can use fallback. Unsupported tools/resource checks
     // and failures are not Ask, even when the host cannot present a prompt.
@@ -534,15 +538,7 @@ fn resolve_mode(
                 value["disposition"] = json!("allowed");
             }
         })
-        .map_err(|error| handoff_error(&error))
-}
-
-fn handoff_error(error: &crate::review::Error) -> &'static str {
-    if matches!(error, crate::review::Error::Locked) {
-        "runtime-busy"
-    } else {
-        "handoff-failed"
-    }
+        .map_err(|error| review_failure(Stage::PathAccess, &error))
 }
 
 fn block(value: &mut Value, code: &str) {

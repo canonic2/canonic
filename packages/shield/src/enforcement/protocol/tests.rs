@@ -233,19 +233,143 @@ fn shell_file_and_web_requests_without_native_context_fail_closed() {
 
 #[test]
 fn a_briefly_locked_runtime_has_its_own_retryable_code() {
+    let busy = Refusal::from("runtime-busy");
     assert_eq!(
-        runtime_failure(&crate::runtime::Error::Locked),
-        "runtime-busy"
+        runtime_failure(Stage::RuntimeLoad, &crate::runtime::Error::Locked),
+        busy
     );
     assert_eq!(
         handoff_failure(&Error::Runtime(crate::runtime::Error::Locked)),
-        "runtime-busy"
+        busy
     );
     assert_eq!(
-        runtime_failure(&crate::runtime::Error::Missing),
-        "runtime-unavailable"
+        review_failure(Stage::PathAccess, &crate::review::Error::Locked),
+        busy
     );
-    assert_eq!(handoff_failure(&Error::Denied), "handoff-failed");
+    let unavailable = runtime_failure(Stage::RuntimeLoad, &crate::runtime::Error::Missing);
+    assert_eq!(unavailable.code, "runtime-unavailable");
+    assert_eq!(
+        unavailable.detail.as_deref(),
+        Some(
+            "Shield could not load its project state. Run Shield doctor to find the cause, then retry."
+        )
+    );
+    let failed = handoff_failure(&Error::Denied);
+    assert_eq!(failed.code, "handoff-failed");
+    assert!(failed.detail.unwrap().contains("hand off the request"));
+}
+
+#[test]
+fn a_failure_after_policy_evaluation_keeps_its_cause_over_policy_guidance() {
+    let root = Path::new("/srv/acme");
+    let guided = |mut receipt: Value| {
+        receipt["_observation"] = json!({"evaluation":{"explanation":{
+            "guidance":[{"message":"Use the approved Acme folders."}]}}});
+        receipt
+    };
+    let failed = review_failure(Stage::ReadApproval, &crate::review::Error::Io(disk_full()));
+    let (finished, _) = finish_response(
+        root,
+        None,
+        None,
+        None,
+        guided(failed.receipt(Some("acme"))),
+        2,
+        &|_| {},
+    );
+    let message = finished["diagnostics"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("check the read approval: the disk is full"),
+        "{message}"
+    );
+    // A decided request still shows the policy's own guidance.
+    let decided = json!({"protocol_version":1,"request_id":"acme","decision":"deny",
+        "code":"policy-deny","identity":null,"operation":null});
+    let (finished, _) = finish_response(root, None, None, None, guided(decided), 0, &|_| {});
+    assert!(
+        finished["diagnostics"]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Use the approved Acme folders.")),
+        "{finished}"
+    );
+}
+
+#[test]
+fn an_invalid_policy_refusal_adds_the_cause_only_within_the_message_bound() {
+    let cause = review_failure(Stage::PathAccess, &crate::review::Error::Io(disk_full()));
+    let short = invalid_policy_failure(Some("acme"), "rules.yml is invalid", &cause);
+    let message = short["diagnostics"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("rules.yml is invalid; Shield could not"),
+        "{message}"
+    );
+    let long = "x".repeat(crate::agent_message::MAX_MESSAGE - 20);
+    let bounded = invalid_policy_failure(Some("acme"), &long, &cause);
+    assert_eq!(bounded["diagnostics"]["message"], long.as_str());
+}
+
+/// ENOSPC from the OS, carrying a path in its message as real errors can.
+fn disk_full() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::StorageFull,
+        "/srv/acme/.shield/state/state.json: No space left on device",
+    )
+}
+
+#[test]
+fn a_full_disk_refusal_names_the_stage_and_the_disk_and_still_fails_closed() {
+    let cases = [
+        (
+            runtime_failure(Stage::RuntimeLoad, &crate::runtime::Error::Io(disk_full())),
+            "runtime-unavailable",
+            "load its project state",
+        ),
+        (
+            handoff_failure(&Error::Runtime(crate::runtime::Error::Io(disk_full()))),
+            "handoff-failed",
+            "hand off the request",
+        ),
+        (
+            review_failure(Stage::ReadApproval, &crate::review::Error::Io(disk_full())),
+            "handoff-failed",
+            "check the read approval",
+        ),
+        (
+            review_failure(Stage::SessionGrant, &crate::review::Error::Io(disk_full())),
+            "handoff-failed",
+            "check this session's grants",
+        ),
+        (
+            native_authority_failure(crate::review::Error::Io(disk_full())),
+            "runtime-unavailable",
+            "confirm the current policy",
+        ),
+    ];
+    for (refusal, code, stage) in cases {
+        assert_eq!(refusal.code, code);
+        let receipt = refusal.receipt(Some("acme"));
+        assert_eq!(receipt["decision"], "deny", "{receipt}");
+        assert_eq!(receipt["code"], code, "{receipt}");
+        let message = receipt["diagnostics"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(message.contains(stage), "{message}");
+        assert!(message.contains("the disk is full"), "{message}");
+        assert!(message.contains("Free disk space"), "{message}");
+        assert!(!message.contains("/srv/acme"), "{message}");
+        // The published receipt keeps the cause in its usual diagnostics shape.
+        let root = Path::new("/srv/acme");
+        let (finished, _) = finish_response(root, None, None, None, receipt, 2, &|_| {});
+        assert_eq!(finished["diagnostics"]["message"], message, "{finished}");
+        assert_eq!(
+            finished["diagnostics"]
+                .as_object()
+                .map(serde_json::Map::len),
+            Some(5),
+            "{finished}"
+        );
+    }
 }
 
 #[test]

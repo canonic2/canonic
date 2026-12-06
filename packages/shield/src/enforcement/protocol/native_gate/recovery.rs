@@ -1,7 +1,7 @@
 //! Structural evidence for exact native review when policy cannot be loaded.
 //! The empty evaluator is used only by the shell parser; no policy decision or
 //! standing/session grant from it authorizes this request.
-use super::super::{Input, NativeContext, Operation};
+use super::super::{Input, NativeContext, Operation, Refusal, state_unavailable};
 use super::{Path, Value, json};
 
 pub(in crate::enforcement::protocol) fn inspect(
@@ -9,19 +9,20 @@ pub(in crate::enforcement::protocol) fn inspect(
     input: &Input,
     native: NativeContext<'_>,
     message: &str,
-) -> Result<Value, &'static str> {
-    let context = crate::review::open_authorization(root).map_err(|_| "runtime-unavailable")?;
+) -> Result<Value, Refusal> {
+    let context =
+        crate::review::open_authorization(root).map_err(|error| state_unavailable(&error))?;
     if input.expected_project_id.as_deref() != Some(context.project_id.as_str()) {
-        return Err("project-changed");
+        return Err("project-changed".into());
     }
     let owner = Path::new(&context.project_root);
     let cwd = Path::new(&input.cwd);
     if !cwd.is_absolute() {
-        return Err("invalid-context");
+        return Err("invalid-context".into());
     }
     let cwd = cwd.canonicalize().map_err(|_| "invalid-context")?;
     if !cwd.is_dir() || cwd.to_str().is_none() || !super::super::owns_context(owner, &cwd) {
-        return Err("invalid-context");
+        return Err("invalid-context".into());
     }
     let mut value = json!({"protocol_version":1,"request_id":input.request_id,
         "decision":"deny","disposition":"blocked","code":"policy-files-invalid",
@@ -51,7 +52,7 @@ pub(in crate::enforcement::protocol) fn inspect(
             }
         }
         Operation::Web { .. } => {}
-        _ => return Err("unsupported-operation"),
+        _ => return Err("unsupported-operation".into()),
     }
     Ok(value)
 }

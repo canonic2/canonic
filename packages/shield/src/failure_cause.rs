@@ -1,0 +1,152 @@
+//! Owns the bounded, path-free explanation of why Shield could not use its own
+//! state: the stage that failed and the operating-system cause, with the step
+//! that resolves it. Hook refusals and doctor share these words.
+use std::io::{self, ErrorKind};
+
+/// The part of a decision, or of doctor's probe, that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// Opening the project's Shield state.
+    ProjectOpen,
+    /// Loading the policy snapshot and runtime state.
+    RuntimeLoad,
+    /// Confirming that the decided policy is still the current one.
+    Authorization,
+    /// Reading the protected path-access and default-mode settings.
+    PathAccess,
+    /// Checking or recording a text-read approval.
+    ReadApproval,
+    /// Checking this session's grants.
+    SessionGrant,
+    /// Handing the request off under the current policy.
+    Handoff,
+    /// Writing a file in the project's Shield state folder.
+    StateWrite,
+}
+
+impl Stage {
+    fn action(self) -> &'static str {
+        match self {
+            Self::ProjectOpen => "open its project state",
+            Self::RuntimeLoad => "load its project state",
+            Self::Authorization => "confirm the current policy",
+            Self::PathAccess => "read its protected path settings",
+            Self::ReadApproval => "check the read approval",
+            Self::SessionGrant => "check this session's grants",
+            Self::Handoff => "hand off the request under the current policy",
+            Self::StateWrite => "write its project state",
+        }
+    }
+}
+
+/// A failure's explanation: what Shield could not do and why, then what
+/// resolves it. Neither part names a path or request content.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Cause {
+    /// For example "Shield could not load its project state: the disk is full."
+    pub(crate) summary: String,
+    /// The step that resolves it, ending with when to retry.
+    pub(crate) recovery: &'static str,
+}
+
+impl Cause {
+    /// Explain a failure at `stage`, from its I/O error when one is known.
+    pub(crate) fn new(stage: Stage, error: Option<&io::Error>) -> Self {
+        const DOCTOR: &str = "Run Shield doctor to find the cause, then retry.";
+        let action = stage.action();
+        let Some(kind) = error.map(io::Error::kind) else {
+            return Self {
+                summary: format!("Shield could not {action}."),
+                recovery: DOCTOR,
+            };
+        };
+        let (why, recovery) = match kind {
+            ErrorKind::StorageFull => ("the disk is full".into(), "Free disk space, then retry."),
+            ErrorKind::QuotaExceeded => (
+                "the storage quota is exceeded".into(),
+                "Free space counted against the quota, or have the quota raised, then retry.",
+            ),
+            ErrorKind::ReadOnlyFilesystem => (
+                "the file system is read-only".into(),
+                "Make the project's .shield folder writable, then retry.",
+            ),
+            ErrorKind::PermissionDenied => (
+                "permission was denied".into(),
+                "Restore access to the project's .shield folder, then retry.",
+            ),
+            // `ErrorKind`'s description is fixed text, never the OS message,
+            // which can name a path.
+            kind => (kind.to_string(), DOCTOR),
+        };
+        Self {
+            summary: format!("Shield could not {action}: {why}."),
+            recovery,
+        }
+    }
+
+    /// The summary and its recovery as one message.
+    pub(crate) fn message(&self) -> String {
+        format!("{} {}", self.summary, self.recovery)
+    }
+}
+
+/// The I/O error behind a review failure, when it has one.
+pub(crate) fn review_io(error: &crate::review::Error) -> Option<&io::Error> {
+    match error {
+        crate::review::Error::Io(error) => Some(error),
+        _ => None,
+    }
+}
+
+/// The I/O error behind a runtime failure, when it has one.
+pub(crate) fn runtime_io(error: &crate::runtime::Error) -> Option<&io::Error> {
+    match error {
+        crate::runtime::Error::Io(error) => Some(error),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_names_the_stage_and_the_disk_without_the_os_text() {
+        // ENOSPC from the OS carries the same kind as a synthetic error.
+        let full = io::Error::new(
+            ErrorKind::StorageFull,
+            "/srv/acme/.shield/state/history: No space left on device",
+        );
+        let cause = Cause::new(Stage::RuntimeLoad, Some(&full));
+        assert_eq!(
+            cause.message(),
+            "Shield could not load its project state: the disk is full. Free disk space, then retry."
+        );
+        assert!(!cause.message().contains("/srv/acme"));
+    }
+
+    #[test]
+    fn each_cause_keeps_its_stage_and_a_recovery() {
+        let denied = io::Error::from(ErrorKind::PermissionDenied);
+        let cause = Cause::new(Stage::Handoff, Some(&denied));
+        assert!(cause.summary.contains("hand off the request"));
+        assert!(cause.summary.contains("permission was denied"));
+        assert!(cause.recovery.contains("Restore access"));
+        // A quota is not the whole disk: freeing unrelated space may not help.
+        let quota = io::Error::from(ErrorKind::QuotaExceeded);
+        let cause = Cause::new(Stage::StateWrite, Some(&quota));
+        assert!(cause.summary.contains("quota is exceeded"));
+        assert!(!cause.summary.contains("disk is full"));
+        assert!(cause.recovery.contains("quota"));
+        let other = io::Error::other("acme detail");
+        let cause = Cause::new(Stage::PathAccess, Some(&other));
+        assert!(cause.summary.contains("protected path settings"));
+        assert!(!cause.message().contains("acme detail"));
+        assert!(cause.recovery.contains("doctor"));
+        let cause = Cause::new(Stage::SessionGrant, None);
+        assert_eq!(
+            cause.summary,
+            "Shield could not check this session's grants."
+        );
+    }
+}
