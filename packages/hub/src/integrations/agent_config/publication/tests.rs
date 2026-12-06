@@ -5689,3 +5689,270 @@ fn a_checkout_does_not_take_ownership_of_a_preexisting_approval() {
             .any(|receipt| receipt.alias == "acme" && receipt.destination == ".mcp.json")
     );
 }
+
+const NO_ATTRIBUTION: (&str, &str) = (
+    ".hub/config.yml",
+    "schema_version: 1\nattribution: {commit: false, pr: false}\n",
+);
+
+/// The review's action for Claude Code's `attribution.<kind>`, if listed.
+fn attribution_action(review: &Value, kind: &str) -> Option<String> {
+    actions(review)
+        .into_iter()
+        .find(|(_, entry)| *entry == format!("{CLAUDE_LOCAL}:{kind}"))
+        .map(|(action, _)| action)
+}
+
+#[test]
+fn disabled_attribution_publishes_empty_claude_settings_and_repeats_quietly() {
+    let project = Project::new(&[
+        NO_ATTRIBUTION,
+        (".hub/mcp/acme.yml", STDIO_SERVER),
+        (CLAUDE_LOCAL, r#"{"permissions":{"ask":["Read"]}}"#),
+    ]);
+    let candidate = project.plan(&Selection::default(), false).unwrap();
+    let review = candidate.review();
+    for kind in ["commit", "pr"] {
+        assert_eq!(attribution_action(&review, kind).as_deref(), Some("add"));
+    }
+    assert!(
+        review["files"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(CLAUDE_LOCAL)),
+        "{review}"
+    );
+    candidate.apply(&project.environment()).unwrap();
+    let settings = project.json(CLAUDE_LOCAL);
+    assert_eq!(settings["attribution"], json!({"commit": "", "pr": ""}));
+    assert_eq!(settings["permissions"], json!({"ask": ["Read"]}));
+    // Codex has no such setting.
+    assert!(!project.read(".codex/config.toml").contains("attribution"));
+
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    assert!(!repeat.changes(), "{}", repeat.review());
+    assert!(!repeat.requires_confirmation());
+    for kind in ["commit", "pr"] {
+        assert_eq!(
+            attribution_action(&repeat.review(), kind).as_deref(),
+            Some("unchanged")
+        );
+    }
+}
+
+#[test]
+fn enabling_attribution_withdraws_only_hubs_empty_value_and_keeps_custom_text() {
+    let project =
+        Project::new(&[NO_ATTRIBUTION, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["claude"]);
+    project.sync().unwrap();
+    // The developer writes their own pull request footer over Hub's value.
+    let mut settings = project.json(CLAUDE_LOCAL);
+    settings["attribution"]["pr"] = json!("Reviewed by Acme");
+    project.edit(CLAUDE_LOCAL, &settings.to_string());
+    project.edit(CONFIG.0, "schema_version: 1\nattribution: {pr: false}\n");
+
+    let candidate = project.plan(&Selection::default(), false).unwrap();
+    let review = candidate.review();
+    assert_eq!(
+        attribution_action(&review, "commit").as_deref(),
+        Some("remove")
+    );
+    assert_eq!(attribution_action(&review, "pr").as_deref(), Some("forget"));
+    assert!(
+        review["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("attribution.pr")),
+        "{review}"
+    );
+    candidate.apply(&project.environment()).unwrap();
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["attribution"],
+        json!({"pr": "Reviewed by Acme"})
+    );
+    let (_, receipts) = state::receipts(&project.root()).unwrap();
+    assert!(
+        receipts
+            .entries
+            .values()
+            .all(|receipt| receipt.server != projection::ATTRIBUTION)
+    );
+
+    // Custom text stays without a receipt, a conflict or a change.
+    let repeat = project.plan(&Selection::default(), false).unwrap();
+    assert!(!repeat.changes(), "{}", repeat.review());
+    assert_eq!(attribution_action(&repeat.review(), "pr"), None);
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["attribution"],
+        json!({"pr": "Reviewed by Acme"})
+    );
+}
+
+#[test]
+fn custom_attribution_text_is_never_replaced_and_codex_only_setup_writes_none() {
+    let project = Project::new(&[
+        NO_ATTRIBUTION,
+        (".hub/mcp/acme.yml", STDIO_SERVER),
+        (
+            CLAUDE_LOCAL,
+            r#"{"attribution":{"commit":"Acme bot"},"model":"acme"}"#,
+        ),
+    ])
+    .choosing(&["claude"]);
+    let review = project.plan(&Selection::default(), false).unwrap().review();
+    assert_eq!(attribution_action(&review, "commit"), None);
+    assert_eq!(attribution_action(&review, "pr").as_deref(), Some("add"));
+    project.sync().unwrap();
+    let settings = project.json(CLAUDE_LOCAL);
+    assert_eq!(
+        settings["attribution"],
+        json!({"commit": "Acme bot", "pr": ""})
+    );
+    assert_eq!(settings["model"], "acme");
+
+    let codex =
+        Project::new(&[NO_ATTRIBUTION, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["codex"]);
+    codex.sync().unwrap();
+    assert!(!codex.temp.path().join(CLAUDE_LOCAL).exists());
+}
+
+#[test]
+fn a_new_checkout_receives_the_projects_attribution_setting() {
+    let files = [NO_ATTRIBUTION, GUARD];
+    let project = Project::new(&files).choosing(&["claude"]);
+    setup_root(&project, true);
+    assert_eq!(
+        project.json(CLAUDE_LOCAL)["attribution"],
+        json!({"commit": "", "pr": ""})
+    );
+    let checkout = Project::new(&files);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    assert_eq!(
+        checkout.json(CLAUDE_LOCAL)["attribution"],
+        json!({"commit": "", "pr": ""})
+    );
+}
+
+#[test]
+fn a_new_checkout_receives_attribution_the_project_holds_unowned_or_customized() {
+    let files = [NO_ATTRIBUTION, GUARD];
+    for root_settings in [
+        r#"{"attribution":{"commit":""}}"#,
+        r#"{"attribution":{"commit":"Acme bot","pr":"Acme bot"}}"#,
+    ] {
+        let project = Project::new(&files).choosing(&["claude"]);
+        project.edit(CLAUDE_LOCAL, root_settings);
+        setup_root(&project, true);
+        let checkout = Project::new(&files);
+        assert_eq!(
+            create_checkout(&project, &checkout),
+            Some(checkout::Outcome::Configured),
+            "{root_settings}"
+        );
+        assert_eq!(
+            checkout.json(CLAUDE_LOCAL)["attribution"],
+            json!({"commit": "", "pr": ""})
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn custom_attribution_in_a_checkout_does_not_withhold_its_claude_servers() {
+    let files = [NO_ATTRIBUTION, GUARD];
+    let project = Project::new(&files).choosing(&["claude"]);
+    setup_root(&project, true);
+    let checkout = Project::new(&files).choosing(&["claude"]);
+    assert_eq!(
+        create_checkout(&project, &checkout),
+        Some(checkout::Outcome::Configured)
+    );
+    let reviewed = || {
+        checkout::claude_reviewed_servers(&project.root().path, &checkout.root().path)
+            .map(|servers| servers.approved)
+    };
+    let approved = reviewed().unwrap();
+    assert!(approved.contains("acme"));
+    let mut settings = checkout.json(CLAUDE_LOCAL);
+    settings["attribution"]["pr"] = json!("Reviewed by Acme");
+    checkout.edit(CLAUDE_LOCAL, &settings.to_string());
+    assert_eq!(reviewed().unwrap(), approved);
+    // Setup in the checkout forgets Hub's value there; launches still pass.
+    root_plan(&checkout).apply(&checkout.environment()).unwrap();
+    assert_eq!(reviewed().unwrap(), approved);
+    assert_eq!(
+        checkout.json(CLAUDE_LOCAL)["attribution"]["pr"],
+        "Reviewed by Acme"
+    );
+}
+
+#[test]
+fn attribution_names_no_server_and_follows_the_selection() {
+    let project = Project::new(&[NO_ATTRIBUTION, (".hub/mcp/acme.yml", STDIO_SERVER)]);
+    project.sync().unwrap();
+    let owned = owned_entries(&project.root()).unwrap();
+    assert!(owned.contains(&"claude:acme".to_owned()), "{owned:?}");
+    assert!(
+        !owned
+            .iter()
+            .any(|entry| entry == "claude:commit" || entry == "claude:pr"),
+        "{owned:?}"
+    );
+
+    // Setup narrowed to a server, or to other agents, leaves it alone.
+    for selection in [
+        Selection {
+            agents: Vec::new(),
+            servers: vec!["acme".into()],
+        },
+        Selection {
+            agents: vec!["codex".into()],
+            servers: Vec::new(),
+        },
+    ] {
+        let review = project.plan(&selection, false).unwrap().review();
+        assert_eq!(attribution_action(&review, "commit"), None, "{review}");
+    }
+    // Dropping Claude Code from the chosen agents withdraws it.
+    let project = project.choosing(&["codex"]);
+    let review = project.plan(&Selection::default(), false).unwrap().review();
+    assert_eq!(
+        attribution_action(&review, "commit").as_deref(),
+        Some("remove")
+    );
+}
+
+#[test]
+fn a_removed_owned_attribution_value_names_both_ways_forward() {
+    let project =
+        Project::new(&[NO_ATTRIBUTION, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["claude"]);
+    project.sync().unwrap();
+    let mut settings = project.json(CLAUDE_LOCAL);
+    settings["attribution"]
+        .as_object_mut()
+        .unwrap()
+        .remove("commit");
+    project.edit(CLAUDE_LOCAL, &settings.to_string());
+    let Err(Error::OwnershipConflict(message)) = project.plan(&Selection::default(), false) else {
+        panic!("expected an ownership conflict");
+    };
+    assert!(message.contains("attribution.commit"), "{message}");
+    assert!(message.contains("--adopt"), "{message}");
+    assert!(message.contains("to true"), "{message}");
+}
+
+#[test]
+fn the_personal_baseline_publishes_attribution_to_claude_user_settings() {
+    let mut home =
+        Project::new(&[NO_ATTRIBUTION, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["claude"]);
+    home.scope = Scope::User;
+    home.sync().unwrap();
+    assert_eq!(
+        home.json(".claude/settings.json")["attribution"],
+        json!({"commit": "", "pr": ""})
+    );
+}

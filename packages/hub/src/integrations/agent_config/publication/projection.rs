@@ -23,6 +23,9 @@ use std::{
 
 pub(super) const CLAUDE_PROJECT_SETTINGS: &str = ".claude/settings.local.json";
 pub(super) const CLAUDE_CONNECTION_APPROVALS: &str = "enabledMcpjsonServers";
+const CLAUDE_ATTRIBUTION: &str = "attribution";
+/// The entry label of the `attribution` setting in reviews and receipts.
+pub(crate) const ATTRIBUTION: &str = "setting:attribution";
 
 /// One physical entry: a server key in one native document, or one item of
 /// a string list there.
@@ -186,12 +189,63 @@ pub(crate) fn project(
         }
     }
     if refusals.is_empty() {
+        project_attribution(effective, selection, agent_homes, &mut desired);
         Ok(desired)
     } else {
         Err(Error::CapabilityUnavailable(format!(
             "{UNREPRESENTABLE}{}",
             refusals.join("; ")
         )))
+    }
+}
+
+/// Claude Code's `attribution.commit` and `attribution.pr`: an empty string
+/// turns off that commit trailer or pull request footer. Hub writes `""`
+/// for each kind the configuration's `attribution` sets to `false`, into
+/// the settings file its hooks and approvals use, and nothing otherwise.
+fn project_attribution(
+    effective: &Effective,
+    selection: &Selection,
+    agent_homes: &BTreeMap<String, PathBuf>,
+    desired: &mut BTreeMap<EntryKey, Desired>,
+) {
+    if !selection.servers.is_empty()
+        || !selection.agent("claude")
+        || !effective.snapshot.agents.iter().any(|a| a == "claude")
+    {
+        return;
+    }
+    let destination = claude_settings(&effective.snapshot.root, agent_homes);
+    let kinds = [
+        ("commit", effective.attribution.commit),
+        ("pr", effective.attribution.pr),
+    ];
+    for (kind, _) in kinds
+        .into_iter()
+        .filter(|(_, enabled)| *enabled == Some(false))
+    {
+        let entry = EntryKey {
+            destination: destination.clone(),
+            key: vec![CLAUDE_ATTRIBUTION.into()],
+            alias: kind.into(),
+            list: false,
+        };
+        desired.insert(
+            entry.clone(),
+            Desired {
+                bundle_root: None,
+                hook_template: None,
+                entry,
+                format: Format::Json,
+                server: ATTRIBUTION.into(),
+                catalog_agent: None,
+                surfaces: vec!["claude".into()],
+                value: Value::String(String::new()),
+                review: None,
+                identity: format!("{ATTRIBUTION}:{kind}"),
+                notes: Vec::new(),
+            },
+        );
     }
 }
 

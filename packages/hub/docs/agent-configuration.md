@@ -192,6 +192,36 @@ then its reviewed `mcp_setup` with `agents: ["opencode"]`, or
 Hub-managed MCP entry while installing its own plugin. Restart OpenCode and
 check Shield's diagnostics; MCP connectivity alone does not enforce tool calls.
 
+## Commit and pull request attribution
+
+`attribution` in `.hub/config.yml` turns off the attribution Claude Code adds
+to the commits and pull requests it writes:
+
+```yaml
+schema_version: 1
+attribution:
+  commit: false
+  pr: false
+```
+
+For each kind set to `false`, setup writes an empty string to Claude Code's
+`attribution.commit` or `attribution.pr` setting. A project writes it to `.claude/settings.local.json`;
+`hub setup --scope user` writes it to Claude Code's user `settings.json`. The
+short setup review names each change, such as
+`Turn off Claude Code attribution: commit, pr`. New managed workspaces receive
+the values the configuration sets once the project's setup approves
+workspaces. Setup does this only when Claude Code is one of your agents, and
+not when you limit setup to named servers.
+
+`true`, or leaving a kind out, keeps Claude Code's default. When you turn a kind
+back on, setup removes only the empty string it wrote. Text you write in the
+same key yourself stays: setup never replaces or removes it, and the review
+notes that Claude Code keeps it. If you delete the empty string Hub wrote,
+setup stops and asks you either to rerun it with `--adopt`, which writes the
+empty string again, or to set that kind to `true`.
+
+Codex has no attribution setting, so setup writes nothing for it.
+
 ## Configuration locations
 
 Shared integration definitions live in `.hub/mcp/`; developer overrides live in
@@ -670,7 +700,7 @@ The detailed review lists each entry, the file it lives in and what happens to i
 | `unchanged` | The entry already holds Hub's value |
 | `exact_match_unowned` | Someone else wrote the same value; Hub leaves it and does not own it |
 | `adopt` | Hub records ownership of an entry that already holds its value |
-| `forget` | An owned entry is already gone; Hub drops its record |
+| `forget` | An owned entry is already gone, or holds attribution text you wrote; Hub drops its record and leaves the file as it is |
 
 Confirm meaningful changes when asked, then reload affected agents. The MCP
 `setup` tool follows the same review and publication flow. If the host cannot

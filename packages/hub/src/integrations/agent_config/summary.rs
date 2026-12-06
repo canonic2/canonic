@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use super::publication::projection::ATTRIBUTION;
+
 const INSPECTION: &str = "hub setup --dry-run --details";
 
 fn strings(value: &Value) -> impl Iterator<Item = &str> {
@@ -66,6 +68,34 @@ fn claude_connection_approval_changes(review: &Value, changes: &mut Vec<String>)
     added > 0 || withdrawn > 0
 }
 
+/// Append one line per kind of change to Claude Code's `attribution` keys and
+/// report any native writes.
+fn attribution_changes(review: &Value, changes: &mut Vec<String>) -> bool {
+    // Each line, and whether it writes the settings file.
+    let mut lines = BTreeMap::<_, Vec<_>>::new();
+    for entry in review["entries"].as_array().into_iter().flatten() {
+        if entry["server"] != ATTRIBUTION {
+            continue;
+        }
+        let line = match entry["action"].as_str() {
+            Some("add" | "update") => ("Turn off Claude Code attribution", true),
+            Some("remove") => ("Restore Claude Code attribution", true),
+            Some("forget") => ("Leave Claude Code attribution as it is", false),
+            Some("adopt") => ("Take ownership of Claude Code attribution", false),
+            _ => continue,
+        };
+        lines
+            .entry(line)
+            .or_default()
+            .extend(entry["alias"].as_str());
+    }
+    let writes = lines.keys().any(|(_, writes)| *writes);
+    for ((line, _), aliases) in lines {
+        changes.push(format!("{line}: {}", aliases.join(", ")));
+    }
+    writes
+}
+
 #[derive(Default)]
 struct IntegrationChanges<'a> {
     configure: BTreeSet<&'a str>,
@@ -76,8 +106,9 @@ struct IntegrationChanges<'a> {
 fn integration_changes(review: &Value) -> BTreeMap<&str, IntegrationChanges<'_>> {
     let mut integrations = BTreeMap::<_, IntegrationChanges<'_>>::new();
     for entry in review["entries"].as_array().into_iter().flatten() {
-        // A connection approval can change while the integration remains published.
-        if entry["connection_approval"] == true {
+        // A connection approval can change while the integration remains
+        // published; attribution is a setting with its own lines.
+        if entry["connection_approval"] == true || entry["server"] == ATTRIBUTION {
             continue;
         }
         let Some(server) = entry["server"].as_str() else {
@@ -195,6 +226,7 @@ pub(crate) fn compact(review: &Value) -> Value {
         changes.push("Update integration hooks or host approval settings".into());
     }
     let approval_writes = claude_connection_approval_changes(review, &mut changes);
+    let attribution_writes = attribution_changes(review, &mut changes);
     let permission_notices_total = review["permission_notices"].as_array().map_or(0, Vec::len);
     let listed_servers: BTreeSet<_> = review["entries"]
         .as_array()
@@ -220,7 +252,8 @@ pub(crate) fn compact(review: &Value) -> Value {
         "enforcement_notices":review["enforcement_notices"],
         "permission_notices":notices,
         "permission_notices_total":permission_notices_total,
-        "reload_required":review["applied"] == true && (!integrations.is_empty() || approval_writes),
+        "reload_required":review["applied"] == true
+            && (!integrations.is_empty() || approval_writes || attribution_writes),
         "inspection":INSPECTION});
     if diagnostics.is_array() {
         compact["recovery_diagnostics"] = diagnostics.clone();
@@ -406,5 +439,40 @@ mod tests {
             review["applied"] = json!(true);
             assert_eq!(compact(&review)["reload_required"], writes);
         }
+    }
+
+    #[test]
+    fn attribution_changes_are_named_per_setting_rather_than_as_integrations() {
+        let entry = |action: &str, alias: &str| {
+            json!({"server": ATTRIBUTION, "action": action, "alias": alias,
+                "destination": ".claude/settings.local.json"})
+        };
+        let mut review = json!({"entries": [
+            {"server": "acme", "action": "add", "destination": ".mcp.json"},
+            entry("remove", "commit"),
+            entry("add", "pr"),
+        ]});
+        assert_eq!(
+            compact(&review)["changes"],
+            json!([
+                "Configure 1 integration: acme",
+                "Restore Claude Code attribution: commit",
+                "Turn off Claude Code attribution: pr"
+            ])
+        );
+        review = json!({"applied": true, "entries": [entry("forget", "pr")]});
+        let kept = compact(&review);
+        assert_eq!(
+            kept["changes"],
+            json!(["Leave Claude Code attribution as it is: pr"])
+        );
+        assert_eq!(kept["reload_required"], false);
+        review["entries"] = json!([entry("add", "commit"), entry("add", "pr")]);
+        let added = compact(&review);
+        assert_eq!(
+            added["changes"],
+            json!(["Turn off Claude Code attribution: commit, pr"])
+        );
+        assert_eq!(added["reload_required"], true);
     }
 }

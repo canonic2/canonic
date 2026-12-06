@@ -86,7 +86,7 @@ pub(crate) enum Action {
     /// The entry holds the desired value without Hub ownership; removal would
     /// leave it in place.
     ExactMatchUnowned,
-    /// An owned entry is already gone; Hub drops its receipt.
+    /// Hub drops the receipt without writing the native entry.
     Forget,
 }
 
@@ -844,6 +844,7 @@ fn prepare(
     let mut hooks_changed = false;
     let mut approvals_changed = false;
     let mut allowance_servers = BTreeSet::new();
+    let mut kept_attribution = Vec::new();
     for item in desired.values() {
         claude_approvals::check_catalog_launch(item, &receipts)?;
     }
@@ -980,6 +981,28 @@ fn prepare(
             .filter(|_| !preexisting)
             .map(|receipt| &receipt.value);
         let wanted = item.map(|item| &item.value);
+        // Attribution text the user wrote in Claude Code's settings stays
+        // theirs: Hub neither replaces nor withdraws it, and forgets the
+        // `""` it may have owned there.
+        let server = item.map_or_else(
+            || receipt.map_or_default(|receipt| receipt.server.as_str()),
+            |item| item.server.as_str(),
+        );
+        let custom_attribution = server == projection::ATTRIBUTION
+            && current
+                .as_ref()
+                .is_some_and(|current| wanted != Some(current) && owned != Some(current));
+        if custom_attribution {
+            kept_attribution.push(format!(
+                "{}.{} in {}",
+                key.key.join("."),
+                key.alias,
+                key.destination
+            ));
+            if receipt.is_none() {
+                continue;
+            }
+        }
         let whole = document.whole;
         let next_receipt = |item: &Desired, preexisting: bool| Receipt {
             bundle_root: item.bundle_root.clone(),
@@ -1010,6 +1033,7 @@ fn prepare(
             _ => false,
         };
         let mut action = match (wanted, current.as_ref()) {
+            _ if custom_attribution => Action::Forget,
             (Some(wanted), Some(current))
                 if files::same(document.whole, Some(wanted), Some(current)) =>
             {
@@ -1035,6 +1059,11 @@ fn prepare(
                         // reviews restoration or records a rejection.
                         conflicts.push(format!(
                             "Hub-owned Claude Code approval `{0}` is missing from {1}. Rerun with `--adopt` to restore it, or add `{0}` to `disabledMcpjsonServers` in that file to record a rejection",
+                            key.alias, key.destination
+                        ));
+                    } else if server == projection::ATTRIBUTION {
+                        conflicts.push(format!(
+                            "Claude Code attribution.{0} in {1} was set by Hub and removed outside Hub. Rerun with --adopt to turn that attribution off again, or set attribution.{0} to true in the agent configuration to keep it on",
                             key.alias, key.destination
                         ));
                     } else {
@@ -1161,7 +1190,7 @@ fn prepare(
         // checkouts receive their own Hub-owned approval.
         match (item, action) {
             (_, Action::ExactMatchUnowned) if !connection_approval => {}
-            (None, _) => {
+            (None, _) | (_, Action::Forget) => {
                 receipts_after.entries.remove(&key.id());
             }
             (Some(item), _) => {
@@ -1181,10 +1210,7 @@ fn prepare(
         }
         rows.push(Row {
             action,
-            server: item.map_or_else(
-                || receipt.map_or_default(|r| r.server.clone()),
-                |item| item.server.clone(),
-            ),
+            server: server.to_owned(),
             destination: key.destination.clone(),
             alias: key.alias.clone(),
             surfaces: item.map_or_else(
@@ -1193,7 +1219,7 @@ fn prepare(
             ),
             private: item.is_some_and(|item| item.review.is_some()),
             connection_approval,
-            entry: item.map(|item| {
+            entry: item.filter(|_| action != Action::Forget).map(|item| {
                 item.review.clone().unwrap_or_else(|| {
                     if document.whole {
                         files::review(&item.value)
@@ -1289,6 +1315,15 @@ fn prepare(
             .collect()
     };
     let mut notes = hook_notes;
+    if !kept_attribution.is_empty() {
+        notes.push(ReviewNote::entries(
+            format!(
+                "Claude Code keeps the attribution text you set: {}",
+                kept_attribution.join(", ")
+            ),
+            [projection::ATTRIBUTION.to_owned()],
+        ));
+    }
     let opencode_shield = desired.values().any(|item| {
         item.server == "shield"
             && item.surfaces.iter().any(|host| host == "opencode")
@@ -2127,12 +2162,13 @@ fn replay_effects(
     Ok(())
 }
 
-/// `<surface>:<alias>` for every entry configuration publication owns.
+/// `<surface>:<alias>` for every entry configuration publication owns, other
+/// than Claude Code's `attribution` setting, whose aliases name no server.
 pub(crate) fn owned_entries(root: &Root) -> Result<Vec<String>> {
     let (_, receipts) = state::receipts(root)?;
     Ok(receipts
         .owned()
-        .filter(|receipt| !receipt.key.is_empty())
+        .filter(|receipt| !receipt.key.is_empty() && !receipt.is_attribution())
         .flat_map(|receipt| {
             receipt
                 .surfaces

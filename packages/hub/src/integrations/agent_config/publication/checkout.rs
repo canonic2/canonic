@@ -312,6 +312,7 @@ pub(crate) fn claude_reviewed_servers(project: &Path, checkout: &Path) -> Result
     for receipt in published.entries.values().filter(|receipt| {
         receipt.surfaces.iter().any(|surface| surface == "claude")
             && !is_project_connection_approval(receipt)
+            && !receipt.is_attribution()
     }) {
         if super::drift(&checkout, receipt, &mut texts) != "in_sync" {
             return Err(review());
