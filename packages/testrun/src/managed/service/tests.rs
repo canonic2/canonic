@@ -2057,6 +2057,60 @@ async fn polling_does_not_hold_an_empty_manager_but_an_open_attachment_does() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn manager_release_retires_after_the_device_is_released_with_mcp_still_open() {
+    use canonic_process_kit::{client, protocol};
+
+    let fixture = Fixture::new();
+    let (running, _stop, startup_hold) = host::fixture_held(fixture.service.clone()).await;
+    let mut mcp = crate::managed::remote::Client::in_root(
+        &fixture.service.root,
+        fixture.agent("acme-release"),
+    );
+    mcp.attach_mcp("acme-release-connection".into());
+    let device = target();
+    let args = json!({"targetId":device});
+    mcp.call("connect", args.clone()).await.unwrap();
+    drop(startup_hold);
+    fixture.until(|fixture| fixture.service.busy_held()).await;
+
+    let root = host::root(&fixture.service.root).unwrap();
+    let reply = tokio::task::spawn_blocking(move || {
+        let options = client::Options::default();
+        let identity = client::connect(&root, None, &options).unwrap();
+        assert_eq!(identity.build, super::super::RELEASE);
+        client::control(
+            &root,
+            &protocol::Control {
+                control_version: protocol::CONTROL_VERSION,
+                request_id: "acme-release-retirement".into(),
+                action: "retire_if_older".into(),
+                requires: vec![protocol::VERSION_RETIREMENT.into()],
+                manager_id: Some(identity.manager_id),
+                arguments: json!({"version":"999999.0.0"}),
+            },
+            &options,
+        )
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(reply.data["retirement_pending"], true, "{reply:?}");
+    assert_eq!(reply.data["retired"], false, "{reply:?}");
+    let observed = mcp.call("observe", json!({})).await.unwrap();
+    assert_eq!(observed["state"], "ready", "{observed}");
+    assert_eq!(mcp.call("disconnect", args).await.unwrap()["closed"], true);
+
+    let exited = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("MCP presence must not pin the old manager")
+        .unwrap()
+        .unwrap();
+    assert_eq!(exited["reason"], "retired");
+    assert!(!lease_held(&device));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_incompatible_manager_serves_control_retires_when_empty_and_drains_when_busy() {
     let fixture = Fixture::with(PROTOCOL + 1);
     // Held until retirement: the empty manager's idle grace is 200 ms.

@@ -111,16 +111,21 @@ Node, Playwright runtime files or browser builds. An explicit browser connection
 prepares those private dependencies on the supported host; see [browser setup](browser.md).
 
 Testrun starts without a configuration file. Agents and tools on the same host
-use the one installed command; restart running Testrun processes, such as an
-agent's MCP server, to load a new installation. The background device manager
-keeps running the build that started it. When a new build uses another manager
-protocol, the old manager retires once it is idle, or releases its devices and
-retires when it is busy; meanwhile requests return retryable
-`OWNER_UPGRADE_PENDING`. Otherwise run `testrun manager stop` (when no device or
-client needs it) or `testrun manager drain`, and the next command starts the new build's
-manager.
-If the running manager lacks a capability required by a new command, use the
-same stop or drain procedure before retrying that command.
+use the one installed command. Restart an agent's Testrun MCP server to load a
+new installation.
+
+When a command from a newer release uses a compatible device manager, it asks
+the older manager to retire after its work and sessions settle. An empty manager
+is replaced before the command proceeds. A busy manager keeps serving compatible
+requests until its sessions close normally. The next use from a newer client
+starts its release. An open MCP connection can follow the replacement on its
+next request.
+
+When the manager protocol changes, a busy manager drains and releases its devices
+before retiring. Requests can return retryable `OWNER_UPGRADE_PENDING` while it
+drains. For a manager from before release-aware retirement, or one missing a
+capability you need immediately, `testrun manager stop` stops an empty manager
+and `testrun manager drain` finishes admitted work and releases its devices.
 
 ## Diagnostic tools
 

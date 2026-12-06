@@ -383,8 +383,9 @@ retirement, drain and MCP attachments as handed-off connections. Each client sen
 its identity with every request (`src/managed/identity.rs`): an optional host
 label from `TESTRUN_TASK_ID` or `CODEX_THREAD_ID`, the workspace that namespaces
 test builds, and `TESTRUN_SIMULATOR_DEVICE_SET`. Identity grants nothing; every
-client reaches the same devices. An MCP server keeps one connection open, so the
-manager stays running while the server does.
+client reaches the same devices. An MCP server keeps the manager resident with
+a presence connection. Drain and release retirement close that connection so
+the MCP server can attach to the successor.
 The manager's device pool (`src/managed/service/registry.rs`) holds every
 connected target with its last use on the awake clock (`src/managed/clock.rs`),
 temporary claims of app operations and preparation, a viewer hold and a failed

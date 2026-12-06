@@ -54,6 +54,7 @@ const PROTOCOL: u32 = 8;
 /// The separately versioned product control subset, reported in identity.
 const CONTROL: u32 = 1;
 const BUILD_ID: &str = env!("TESTRUN_BUILD_ID");
+const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) fn operation_timeout_ms(name: &str) -> Option<u64> {
     match name {

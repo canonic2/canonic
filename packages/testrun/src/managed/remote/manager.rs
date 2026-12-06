@@ -1,9 +1,9 @@
 //! Blocking exchanges with the user's manager through
 //! `canonic-process-kit`: finding or starting a compatible manager,
-//! replacing one of another protocol, one-shot requests, control requests
+//! release retirement and protocol replacement, one-shot and control requests
 //! and MCP attachments. Callers run these on Tokio's blocking pool.
 use super::super::{
-    PROTOCOL,
+    PROTOCOL, RELEASE,
     host::{self, absent, draining, outcome_unknown, overloaded, unavailable},
     storage, wire,
 };
@@ -14,14 +14,15 @@ use canonic_process_kit::{
     endpoint::Root,
     launch::Spawn,
     net::Stream,
-    protocol::{Code, Control, Identity, Reply, Request},
+    protocol::{Code, Control, Identity, Reply, Request, VERSION_RETIREMENT},
+    version::Version,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The data root and whether this request may start an absent manager.
@@ -104,6 +105,46 @@ fn control(action: &str, manager: Option<&Identity>, arguments: Value) -> Contro
     }
 }
 
+fn retirement_request(identity: &Identity) -> Option<Control> {
+    if identity.build == RELEASE {
+        return None;
+    }
+    let newer = Version::parse(RELEASE)
+        .ok()?
+        .is_newer_than(&Version::parse(&identity.build).ok()?);
+    let requires = vec![VERSION_RETIREMENT.to_owned()];
+    (newer && identity.require(PROTOCOL, &requires).is_ok()).then(|| Control {
+        requires,
+        ..control(
+            "retire_if_older",
+            Some(identity),
+            json!({"version":RELEASE}),
+        )
+    })
+}
+
+fn has_product_work(status: &Value, identity: &Identity) -> bool {
+    let lifetime = &status["lifetime"];
+    let (Some(work), Some(held), Some(attachments)) = (
+        lifetime["work"].as_u64(),
+        lifetime["held"].as_u64(),
+        status["connections"]["transferred"].as_u64(),
+    ) else {
+        return false;
+    };
+    // Testrun only hands off MCP presence streams. They close once retirement
+    // is pending, so they do not justify admitting new work on the predecessor.
+    status["identity"]["manager_id"] == identity.manager_id
+        && matches!(lifetime["state"].as_str(), Some("serving" | "idle"))
+        && (work > 0 || held > attachments)
+}
+
+fn pause_release(deadline: Instant) {
+    std::thread::sleep(
+        Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+    );
+}
+
 impl Target {
     pub(super) fn new(data: &Path, start: bool) -> Result<Self> {
         Ok(Self {
@@ -182,15 +223,81 @@ impl Target {
         if !self.start {
             return Err(absent());
         }
+        self.start_manager(&Options::default())
+    }
+
+    fn start_manager(&self, options: &Options) -> Result<Identity> {
         let launcher = self.launcher()?;
-        client::connect(&self.root, Some(&launcher), &Options::default()).map_err(|error| {
-            match error {
-                Failure::Draining => draining(),
-                Failure::Starting => unavailable(),
-                Failure::Exited(status) => host::exited(status, &self.data.join("owner.log")),
-                error => host::failure(&error),
-            }
+        client::connect(&self.root, Some(&launcher), options).map_err(|error| match error {
+            Failure::Draining => draining(),
+            Failure::Starting => unavailable(),
+            Failure::Exited(status) => host::exited(status, &self.data.join("owner.log")),
+            error => host::failure(&error),
         })
+    }
+
+    /// Follow natural retirement within one readiness budget. Control loss
+    /// can only obscure the retirement, never admission of the user's call.
+    fn select_release(&self) -> Result<()> {
+        let deadline = Instant::now() + Options::default().readiness;
+        let mut retirement = None;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(unavailable());
+            }
+            let probe = Options {
+                readiness: remaining,
+                ..Options::default()
+            };
+            let identity = match client::connect(&self.root, None, &probe) {
+                Ok(identity) => identity,
+                Err(Failure::Draining) if retirement.is_none() => return Ok(()),
+                Err(Failure::Absent | Failure::Starting | Failure::Draining) => self
+                    .start_manager(&Options {
+                        readiness: deadline.saturating_duration_since(Instant::now()),
+                        ..Options::default()
+                    })?,
+                Err(Failure::Capacity | Failure::OutcomeUnknown(_)) => {
+                    pause_release(deadline);
+                    continue;
+                }
+                Err(error) => return Err(host::failure(&error)),
+            };
+            if retirement.as_ref() != Some(&identity.manager_id) {
+                let Some(retire) = retirement_request(&identity) else {
+                    return Ok(());
+                };
+                match client::control_before(&self.root, &retire, &probe, deadline) {
+                    Ok(reply)
+                        if reply.code.is_none() && reply.data["retirement_pending"] == true =>
+                    {
+                        retirement = Some(identity.manager_id.clone());
+                    }
+                    Ok(reply) if reply.code == Some(Code::StaleManager) => continue,
+                    Err(
+                        Failure::Incompatible
+                        | Failure::Absent
+                        | Failure::Starting
+                        | Failure::Draining
+                        | Failure::OutcomeUnknown(_)
+                        | Failure::Capacity,
+                    ) => {
+                        pause_release(deadline);
+                        continue;
+                    }
+                    Ok(reply) => return result(&reply).map(|_| ()),
+                    Err(error) => return Err(host::failure(&error)),
+                }
+            }
+            let status = control("status", Some(&identity), Value::Null);
+            if let Ok(reply) = client::control_before(&self.root, &status, &probe, deadline)
+                && has_product_work(&reply.data, &identity)
+            {
+                return Ok(());
+            }
+            pause_release(deadline);
+        }
     }
 
     /// A manager of this protocol with `requires`, replacing one of another
@@ -295,10 +402,12 @@ impl Target {
             }
             self.reach(&request.requires)?;
         }
-        // Legacy-sized requests keep the direct send path. After either
-        // admission path, retry only after definite non-admission.
+        // After preflight, retry only after definite non-admission.
         let admission_timeout = result_timeout(message).unwrap_or_else(|| Options::default().io);
         for _ in 0..3 {
+            if self.start {
+                self.select_release()?;
+            }
             match client::submit(&self.root, &request, &options(admission_timeout)) {
                 Ok(admitted) => return Ok(admitted),
                 Err(

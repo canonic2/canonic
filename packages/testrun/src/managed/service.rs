@@ -750,14 +750,17 @@ impl Service {
     }
     /// An MCP server's handed-off connection: its library guard keeps the
     /// manager running until the socket's EOF, and it holds nothing else.
-    /// Its EOF releases no device. A draining manager lets its MCP servers
-    /// go, so they cannot hold the drain open; their next request finds its
-    /// successor.
+    /// Its EOF releases no device. Drain and release retirement both close
+    /// presence attachments so an idle MCP host cannot keep the old manager
+    /// alive. Admitted requests and product resources keep their own holds.
     pub(crate) async fn attach(self: Arc<Self>, connection: Connection) {
         let (stream, guard) = connection.into_parts();
         tokio::select! {
             () = super::host::peer_closed(Some(stream)) => {}
-            () = self.wait_registry(|registry| registry.draining) => {}
+            () = self.wait_registry(|registry| {
+                registry.draining
+                    || self.busy.get().is_some_and(|busy| busy.gate.snapshot().retirement_pending)
+            }) => {}
         }
         drop(guard);
         self.notify();

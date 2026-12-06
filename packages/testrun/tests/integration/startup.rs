@@ -534,6 +534,7 @@ struct AndroidFixture {
     directory: crate::Workspace,
     adb: std::path::PathBuf,
     task: String,
+    target: String,
 }
 #[cfg(unix)]
 impl AndroidFixture {
@@ -544,12 +545,14 @@ impl AndroidFixture {
             .save(directory.path().join("screen.png"))
             .unwrap();
         let adb = directory.path().join("adb");
-        std::fs::write(&adb,"#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\ncase \"$1\" in\ndevices) printf 'List of devices attached\\nAcme-managed device model:Acme transport_id:7\\n' ;;\n-s) case \"$3\" in\nexec-out) cat screen.png ;;\nshell) printf '%s\\n' \"$4\" >> input.log ;;\n*) exit 2 ;;\nesac ;;\n*) exit 3 ;;\nesac\n").unwrap();
+        let serial = format!("Acme-{}", uuid::Uuid::new_v4());
+        std::fs::write(&adb,format!("#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\ncase \"$1\" in\ndevices) printf 'List of devices attached\\n{serial} device model:Acme transport_id:7\\n' ;;\n-s) case \"$3\" in\nexec-out) cat screen.png ;;\nshell) printf '%s\\n' \"$4\" >> input.log ;;\n*) exit 2 ;;\nesac ;;\n*) exit 3 ;;\nesac\n")).unwrap();
         std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
         Self {
             directory,
             adb,
             task: format!("testrun-android-fixture-{}", uuid::Uuid::new_v4()),
+            target: format!("android:{serial}"),
         }
     }
     async fn call(&self, args: &[&str]) -> Value {
@@ -593,15 +596,98 @@ impl Drop for AndroidFixture {
             .status();
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn manager_release_replaces_a_predecessor_with_only_mcp_presence() {
+    use canonic_process_kit::{
+        client,
+        connection::Handoff,
+        core::{Admission, IdleGrace},
+        endpoint::{Lease, Root},
+        protocol::{Identity, ProductError, Request},
+        server::{self, Context, Handler},
+    };
+    use std::sync::Arc;
+
+    struct OlderRelease(Admission);
+    impl Handler for OlderRelease {
+        fn call(&self, _: &Request, _: &Context<'_>) -> Result<Value, ProductError> {
+            Err(ProductError(
+                json!({"code":"ACME_PREDECESSOR_DISPATCH","message":"The empty predecessor received the new command"}),
+            ))
+        }
+
+        fn open(&self, _: &Request, _: &Context<'_>) -> Result<Handoff, ProductError> {
+            let gate = self.0.clone();
+            Ok(Handoff::new(Value::Null, move |presence| {
+                std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while !gate.snapshot().retirement_pending
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    drop(presence);
+                });
+            }))
+        }
+    }
+
+    let fixture = AndroidFixture::new();
+    let root = Root::explicit(fixture.directory.data_root()).unwrap();
+    let socket = root.socket(true);
+    let lease = Lease::acquire(&root, Duration::ZERO).unwrap();
+    let older = Identity::new("0.0.0".into(), 8, vec!["device_queues".into()]).unwrap();
+    let gate = Admission::new();
+    let serving_gate = gate.clone();
+    let serving = tokio::task::spawn_blocking(move || {
+        server::serve(
+            lease,
+            older,
+            serving_gate.clone(),
+            Arc::new(OlderRelease(serving_gate)),
+            &IdleGrace(Duration::from_secs(10)),
+            server::Options::default(),
+        )
+    });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !socket.exists() {
+        assert!(tokio::time::Instant::now() < deadline && !serving.is_finished());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let _presence = client::open(
+        &root,
+        &Request {
+            protocol: 8,
+            request_id: "acme-mcp-presence".into(),
+            requires: vec![],
+            payload: json!({"kind":"attach","client":{"kind":"mcp","connection":"acme"}}),
+        },
+        &client::Options::default(),
+    )
+    .unwrap();
+
+    let connected = fixture
+        .call(&["connect", "--target", &fixture.target])
+        .await;
+    assert_eq!(connected["state"], "ready", "{connected}");
+    serving.await.unwrap().unwrap();
+    assert!(gate.snapshot().retirement_pending);
+    let successor = client::connect(&root, None, &client::Options::default()).unwrap();
+    assert_eq!(successor.build, env!("CARGO_PKG_VERSION"));
+    assert_eq!(fixture.call(&["disconnect"]).await["closed"], true);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn android_managed_connect_act_observe_status_disconnect_uses_only_its_selected_target() {
     let fixture = AndroidFixture::new();
     let connected = fixture
-        .call(&["connect", "--target", "android:Acme-managed"])
+        .call(&["connect", "--target", &fixture.target])
         .await;
     assert_eq!(connected["state"], "ready", "{connected}");
-    assert_eq!(connected["targetId"], "android:Acme-managed");
+    assert_eq!(connected["targetId"], fixture.target);
     // Status naming a target the session does not hold is refused before any input.
     let retargeted = Command::new(binary())
         .arg("--json")
@@ -617,10 +703,8 @@ async fn android_managed_connect_act_observe_status_disconnect_uses_only_its_sel
     assert!(!retargeted.status.success());
     assert!(String::from_utf8_lossy(&retargeted.stderr).contains("NOT_CONNECTED"));
     // Naming the held target reports it.
-    let named = fixture
-        .call(&["status", "--target", "android:Acme-managed"])
-        .await;
-    assert_eq!(named["targetId"], "android:Acme-managed", "{named}");
+    let named = fixture.call(&["status", "--target", &fixture.target]).await;
+    assert_eq!(named["targetId"], fixture.target, "{named}");
     let observed = fixture.call(&["observe"]).await;
     assert!(
         observed["observation"]["attachment"]["path"].is_string(),
@@ -630,10 +714,8 @@ async fn android_managed_connect_act_observe_status_disconnect_uses_only_its_sel
         .call(&["act", r#"{"action":"tap","point":{"x":0.5,"y":0.5}}"#])
         .await;
     assert_eq!(acted["state"], "ready", "{acted}");
-    let status = fixture
-        .call(&["status", "--target", "android:Acme-managed"])
-        .await;
-    assert_eq!(status["targetId"], "android:Acme-managed");
+    let status = fixture.call(&["status", "--target", &fixture.target]).await;
+    assert_eq!(status["targetId"], fixture.target);
     let log = std::fs::read_to_string(fixture.directory.path().join("input.log")).unwrap();
     assert_eq!(
         log.lines()

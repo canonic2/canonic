@@ -3,7 +3,7 @@
 //! from the library. Testrun supplies request routing, the control
 //! extensions, MCP attachments and the busy hold that mirrors its own
 //! emptiness decision.
-use super::{BUILD_ID, service::Service, storage, wire};
+use super::{RELEASE, service::Service, storage, wire};
 use crate::error::{Error, Result};
 use canonic_process_kit::{
     self as runtime,
@@ -206,7 +206,7 @@ async fn run_with(
         drop(hold);
     });
     let identity = Identity::new(
-        BUILD_ID.into(),
+        RELEASE.into(),
         service.protocol(),
         wire::CAPABILITIES.iter().map(|&c| c.to_owned()).collect(),
     )
