@@ -6,6 +6,10 @@ on:
       package:
         required: true
         type: string
+      macos:
+        description: Also run the tests on macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -101,9 +105,7 @@ jobs:
                 shield) cargo nextest run --locked --package xtask ;;
                 testrun) cargo test --locked --package xtask ;;
                 *)
-                  if [[ "$PACKAGE" == process-kit || "$PACKAGE" == mcp-kit ]]; then
-                    (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py)
-                  fi
+                  (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
                   cargo package --list --locked ;;
               esac ;;
           esac
@@ -114,5 +116,41 @@ jobs:
           path: |
             packages/${{ inputs.package }}/target/nextest/default/ci-*.xml
             packages/${{ inputs.package }}/target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+  macos:
+    if: inputs.macos
+    name: ${{ inputs.package }} • Tests (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: packages/${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only main saves; see the check job.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/${{ inputs.package }} -> target
+          shared-key: ${{ inputs.package }}-macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+      - name: Configure Nextest reporting
+        run: printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
+      - name: Run tests
+        env:
+          NEXTEST_STATUS_LEVEL: fail
+        run: cargo nextest run --locked --all-features --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ inputs.package }}-macos-arm64-tests-${{ github.run_attempt }}
+          path: packages/${{ inputs.package }}/target/nextest/default/ci-*.xml
           if-no-files-found: ignore
           retention-days: 7

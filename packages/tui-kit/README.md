@@ -12,9 +12,10 @@ none of those product operations.
 
 ## Try the gallery
 
-TUI Kit is unpublished and built from source. Consumers require Rust 1.102 or
-newer, and the gallery needs an interactive terminal. This checkout pins its
-own development toolchain.
+TUI Kit is published on crates.io as `canonic-tui-kit`; add it to a project
+with `cargo add canonic-tui-kit`. The gallery runs from a checkout. Consumers
+require Rust 1.102 or newer, and the gallery needs an interactive terminal.
+This checkout pins its own development toolchain.
 
 From the repository root:
 

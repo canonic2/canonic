@@ -1,26 +1,19 @@
 name: Registry Kit CI
 
 on:
-  pull_request:
+  pull_request: &main_changes
     branches: [main]
     paths:
       - '.github/workflows/ci-registry-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/cd-registry-kit.yml'
+      - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/package-release.yml'
-      - '.github/scripts/*rust_release_version.py'
+      - '.github/scripts/*release_notes.py'
       - 'LICENSE'
       - 'packages/registry-kit/**'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ci-registry-kit.yml'
-      - '.github/workflows/ci-rust.yml'
-      - '.github/workflows/cd-registry-kit.yml'
-      - '.github/workflows/package-release.yml'
-      - '.github/scripts/*rust_release_version.py'
-      - 'LICENSE'
-      - 'packages/registry-kit/**'
+  push: *main_changes
   workflow_dispatch:
 
 permissions:
@@ -35,3 +28,11 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: registry-kit
+      macos: true
+
+  windows:
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: registry-kit
+      library: true
+      tests: all()

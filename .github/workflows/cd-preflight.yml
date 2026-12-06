@@ -1,9 +1,10 @@
-name: CLI release preflight
+name: Release preflight
 
 on:
   workflow_call:
     inputs:
       product:
+        description: Package folder name, such as shield or process-kit
         required: true
         type: string
       commit:
@@ -35,25 +36,32 @@ jobs:
           workflow="ci-$PRODUCT.yml"
           run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
             -f branch=main -f head_sha="$RELEASE_COMMIT" --paginate \
-            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | .id' |
+            --jq '.workflow_runs[]
+              | select((.event == "push" or .event == "workflow_dispatch") and .conclusion == "success")
+              | .id' |
             jq -s 'first // empty')
           if [[ -z "$run_id" ]]; then
-            echo "::error::Run $workflow on main for $RELEASE_COMMIT before dispatching this release."
+            echo "::error::$workflow has no successful run on main for $RELEASE_COMMIT. Run it, or rerun its failed jobs, before dispatching this release."
             exit 1
           fi
 
           gh run view "$run_id" -R "$GITHUB_REPOSITORY" --json url,status,conclusion,jobs |
             jq -e --arg product "$PRODUCT" '
               . as $run |
-              ((if $product == "shield" then
-                ["check / shield • Rustfmt", "check / shield • Clippy (Linux x64)",
-                 "check / shield • Tests (Linux x64)", "check / shield • Doctests",
-                 "check / shield • Packaging"]
+              (if $product == "lattice" then
+                ["Lattice • Lint", "Lattice • Format", "Lattice • Typecheck",
+                 "Lattice • Unit tests", "Lattice • Browser tests"]
               else
-                ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
-                 "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"]
-              end) + ["windows / \($product) on x86_64-pc-windows-msvc",
-                      "windows / \($product) on aarch64-pc-windows-msvc"]) as $required |
+                (if $product == "hub" then
+                  ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
+                   "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"]
+                else
+                  ["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging"]
+                  + (if $product == "shield" then [] else ["Tests (macOS arm64)"] end)
+                  | map("check / \($product) • \(.)")
+                end)
+                + (["x86_64", "aarch64"] | map("windows / \($product) on \(.)-pc-windows-msvc"))
+              end) as $required |
               if $run.status == "completed" and $run.conclusion == "success" and
                  all($required[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success"))
               then $run.url

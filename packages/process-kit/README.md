@@ -9,19 +9,24 @@ supplies the request handler and decides which resources keep the manager alive.
 
 ## Add the library
 
-Process Kit is unpublished and used from source. It supports macOS, Linux and
-Windows 10 version 1803 or later. Consumers require Rust 1.102 or newer; the
-checkout pins its own development toolchain.
+Process Kit is published on crates.io as `canonic-process-kit`. It supports
+macOS, Linux and Windows 10 version 1803 or later. Consumers require Rust 1.102
+or newer; the checkout pins its own development toolchain.
 
-From a sibling Rust package, add this to `Cargo.toml`:
+Add the library and `serde_json`, which carries request and reply bodies in the
+manager/client example:
+
+```sh
+cargo add canonic-process-kit serde_json
+```
+
+To use Process Kit from a sibling checkout instead, add this to `Cargo.toml`
+and adjust the path to your checkout's `packages/process-kit` directory:
 
 ```toml
 [dependencies]
 canonic-process-kit = { path = "../process-kit" }
-serde_json = "1.0" # Request/reply bodies in the manager/client example
 ```
-
-Adjust the path to your checkout's `packages/process-kit` directory.
 
 ## Start a manager and client
 

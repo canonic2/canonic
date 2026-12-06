@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   preflight:
-    uses: ./.github/workflows/cd-cli-preflight.yml
+    uses: ./.github/workflows/cd-preflight.yml
     permissions:
       actions: read
       contents: read

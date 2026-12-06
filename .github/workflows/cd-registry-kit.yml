@@ -1,34 +1,31 @@
 name: Registry Kit Release
-run-name: ${{ github.event_name == 'push' && 'Check Registry Kit version bump' || format('{0} Registry Kit {1}', inputs.publish && 'Publish' || 'Check', inputs.version) }}
+run-name: ${{ inputs.publish && 'Publish' || 'Check' }} Registry Kit ${{ inputs.version }}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'packages/registry-kit/Cargo.toml'
   workflow_dispatch:
     inputs:
       version:
-        description: Version in the package manifest
+        description: Version in Cargo.toml and CHANGELOG.md
         required: true
         type: string
       commit:
-        description: Full commit SHA from public main
+        description: Full SHA of the prepared public main commit
         required: true
         type: string
       publish:
-        description: Publish through the registry's trusted publisher
+        description: Publish to crates.io and create the GitHub release
         type: boolean
-        default: false
+        default: true
 
 jobs:
   release:
     uses: ./.github/workflows/package-release.yml
     permissions:
-      contents: read
+      actions: read
+      contents: write
       id-token: write
     with:
       package: registry-kit
-      version: ${{ inputs.version || '' }}
-      commit: ${{ github.event_name == 'push' && github.sha || inputs.commit }}
-      publish: ${{ github.event_name == 'push' || inputs.publish }}
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}
+      publish: ${{ inputs.publish }}

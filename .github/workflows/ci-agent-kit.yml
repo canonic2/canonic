@@ -1,32 +1,22 @@
 name: Agent Kit CI
 
 on:
-  pull_request:
+  pull_request: &main_changes
     branches: [main]
     paths:
       - '.github/workflows/ci-agent-kit.yml'
       - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-windows.yml'
       - '.github/workflows/cd-agent-kit.yml'
+      - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/package-release.yml'
       - '.github/workflows/ci-agent-kit-consumers.yml'
       - '.github/scripts/*agent_kit_consumer_checks.py'
-      - '.github/scripts/*rust_release_version.py'
+      - '.github/scripts/*release_notes.py'
       - 'LICENSE'
       - 'packages/agent-kit/**'
       - 'packages/tui-kit/**'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ci-agent-kit.yml'
-      - '.github/workflows/ci-rust.yml'
-      - '.github/workflows/cd-agent-kit.yml'
-      - '.github/workflows/package-release.yml'
-      - '.github/workflows/ci-agent-kit-consumers.yml'
-      - '.github/scripts/*agent_kit_consumer_checks.py'
-      - '.github/scripts/*rust_release_version.py'
-      - 'LICENSE'
-      - 'packages/agent-kit/**'
-      - 'packages/tui-kit/**'
+  push: *main_changes
   workflow_dispatch:
 
 permissions:
@@ -41,15 +31,22 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: agent-kit
-  release-check:
-    name: Agent Kit release checks
+      macos: true
+
+  windows:
+    uses: ./.github/workflows/ci-windows.yml
+    with:
+      package: agent-kit
+      library: true
+      tests: all()
+
+  consumer-check:
+    name: Agent Kit consumer check selection
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test release and consumer check selection
-        run: |
-          python3 -B -m unittest discover -s .github/scripts -p test_rust_release_version.py
-          python3 -B -m unittest discover -s .github/scripts -p test_agent_kit_consumer_checks.py
+      - name: Test consumer check selection
+        run: python3 -B -m unittest discover -s .github/scripts -p test_agent_kit_consumer_checks.py

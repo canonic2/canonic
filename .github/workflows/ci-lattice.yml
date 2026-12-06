@@ -1,30 +1,25 @@
 name: Lattice CI
 
 on:
-  pull_request:
+  pull_request: &main_changes
     branches: [main]
     paths:
       - '.github/workflows/ci-lattice.yml'
       - '.github/workflows/cd-lattice.yml'
+      - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/package-release.yml'
-      - '.github/scripts/*release_version.py'
+      - '.github/scripts/*release_notes.py'
       - 'packages/lattice/**'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ci-lattice.yml'
-      - '.github/workflows/cd-lattice.yml'
-      - '.github/workflows/package-release.yml'
-      - '.github/scripts/*release_version.py'
-      - 'packages/lattice/**'
+  push: *main_changes
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Main runs finish so a release can find a successful run for its commit.
 concurrency:
   group: ci-lattice-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -35,8 +30,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Release selection
-            command: (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p 'test_*release_version.py')
+          - name: Release notes
+            command: (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
             node: false
           - name: Lint
             command: pnpm run lint
