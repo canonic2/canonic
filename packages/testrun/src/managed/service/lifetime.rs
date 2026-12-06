@@ -117,6 +117,14 @@ impl Service {
             tokio::pin!(changed);
             changed.as_mut().enable();
             self.release_idle();
+            if self.programs.active() {
+                let service = self.clone();
+                let draining = self.registry().draining;
+                tokio::spawn(async move {
+                    service.programs.close_idle(draining).await;
+                    service.keep(None);
+                });
+            }
             self.keep(None);
             let _ = tokio::time::timeout(Duration::from_millis(500), changed).await;
         }

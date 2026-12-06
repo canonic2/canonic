@@ -187,6 +187,8 @@ pub(crate) struct Service {
     pub(crate) browsers: crate::browser::runtime::Owners,
     pub(crate) builds: crate::builds::Owners,
     pub(crate) diagnostics: crate::diagnostics::Owners,
+    /// Connected command, terminal and MCP programs.
+    pub(crate) programs: crate::program::Owners,
     queues: Mutex<HashMap<String, Arc<Queue>>>,
     requests: Mutex<Requests>,
     /// Release attempts in progress by target: concurrent callers share one.
@@ -219,6 +221,7 @@ impl Service {
             browsers: crate::browser::runtime::Owners::default(),
             builds: crate::builds::Owners::default(),
             diagnostics: crate::diagnostics::Owners::new(incarnation),
+            programs: crate::program::Owners::default(),
             queues: Mutex::default(),
             requests: Mutex::default(),
             releases: Mutex::default(),
@@ -546,6 +549,7 @@ impl Service {
     fn obligations_settled(&self, registry: &Registry) -> bool {
         !self.builds.active()
             && !self.diagnostics.active()
+            && !self.programs.active()
             && registry.is_empty()
             && self.supervisor.alive() == 0
             && self
@@ -611,6 +615,7 @@ impl Service {
     pub(crate) async fn terminate(&self) -> Result<()> {
         self.registry().closing = true;
         self.diagnostics.stop_all(None, "manager_stopping");
+        self.programs.close_all().await;
         let pool = self.registry().pool().map(|pool| pool.id.clone());
         let mut failed = None;
         if tokio::time::timeout(

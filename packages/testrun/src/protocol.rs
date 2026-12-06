@@ -352,7 +352,7 @@ impl Protocol {
         let browser = crate::browser::api::selected(name, &arguments)
             || crate::browser::surface::handles(name);
         server.managed.media_deadline = deadline.filter(|_| crate::playback::operation(name));
-        let validation = if name == "act" && !crate::browser::api::selected(name, &arguments) {
+        let validation = if mobile_act(name, &arguments) {
             crate::managed::validate_actions(&arguments)
         } else {
             Ok(())
@@ -401,7 +401,7 @@ fn invalid_arguments(
         .err()
         .unwrap_or_else(|| {
             let error = Error::invalid(error.message);
-            if name == "act" && !crate::browser::api::selected(name, &call.arguments) {
+            if mobile_act(name, &call.arguments) {
                 // Preserve the mobile action's validation and dispatch facts.
                 crate::managed::invalid_action(
                     crate::managed::validate_actions(&call.arguments)
@@ -430,9 +430,16 @@ fn requested_deadline(name: &str, arguments: &Value) -> Option<tokio::time::Inst
             tokio::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))
         })
 }
+/// Whether an `act` call addresses a device, whose actions have their own
+/// validation; browser and program targets validate against their branch.
+fn mobile_act(name: &str, arguments: &Value) -> bool {
+    name == "act"
+        && !crate::browser::api::selected(name, arguments)
+        && !crate::program::selected(name, arguments)
+}
 fn validate_arguments(name: &str, schema: &Value, arguments: &Value) -> crate::error::Result<()> {
     crate::browser::transfer::fixture_path_guidance(name, arguments)?;
-    if name == "act" && !crate::browser::api::selected(name, arguments) {
+    if mobile_act(name, arguments) {
         crate::managed::validate_actions(arguments)?;
     }
     crate::schema::validate(schema, arguments)

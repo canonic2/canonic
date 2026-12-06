@@ -23,6 +23,8 @@ mod emulator;
 mod mcp;
 #[cfg(unix)]
 mod playback;
+#[cfg(unix)]
+mod programs;
 #[cfg(target_os = "macos")]
 mod simulator;
 mod startup;

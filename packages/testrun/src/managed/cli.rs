@@ -36,6 +36,18 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             json!({"targetId":input.target,"appId":app_id}),
         ),
         Action::ManagedOwner { root } => return Some(super::host::serve(root).await),
+        Action::Connect { program, .. } if program.kind.is_some() => {
+            if input.target.is_some() {
+                return Some(Err(Error::invalid(
+                    "Program connect starts a new target; drop --target",
+                )));
+            }
+            let args = match program.arguments()? {
+                Ok(args) => args,
+                Err(error) => return Some(Err(error)),
+            };
+            return Some(Client::new().call("connect", args).await);
+        }
         Action::Connect {
             engine,
             mode,
@@ -51,6 +63,7 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             setup,
             prepare_support,
             runner_team_id,
+            program: _,
         } => {
             if let Some(engine) = engine {
                 if input.target.is_some()
@@ -114,33 +127,75 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
                 Ok(value) => value,
                 Err(_) => return Some(Err(Error::invalid("Actions must be JSON"))),
             };
-            let browser = input
-                .target
-                .as_deref()
-                .is_some_and(|target| target.starts_with("browser:"));
-            if browser && (*final_only || profile.is_some())
-                || !browser && (action_id.is_some() || timeout_ms.is_some())
-            {
+            if program_target(input) {
+                if *final_only || profile.is_some() || action_id.is_some() || timeout_ms.is_some() {
+                    return Some(Err(Error::invalid(
+                        "Program act takes only the JSON actions; put timeoutMs inside MCP actions",
+                    )));
+                }
+                let actions = if value.is_array() {
+                    value
+                } else {
+                    json!([value])
+                };
+                ("act", json!({"actions":actions}))
+            } else {
+                let browser = input
+                    .target
+                    .as_deref()
+                    .is_some_and(|target| target.starts_with("browser:"));
+                if browser && (*final_only || profile.is_some())
+                    || !browser && (action_id.is_some() || timeout_ms.is_some())
+                {
+                    return Some(Err(Error::invalid(
+                        "Browser act takes --action-id/--timeout-ms; mobile act takes --final-only/--profile",
+                    )));
+                }
+                let mut args = json!({"actions":if value.is_array(){value}else{json!([value])}});
+                if !browser {
+                    args["observeAfterEach"] = json!(!final_only);
+                }
+                if let Some(id) = action_id {
+                    args["actionId"] = json!(id);
+                }
+                if let Some(timeout) = timeout_ms {
+                    args["timeoutMs"] = json!(timeout);
+                }
+                if let Some(profile) = profile {
+                    args["profile"] = json!(profile);
+                }
+                ("act", args)
+            }
+        }
+        Action::Observe {
+            profile,
+            page,
+            cursor,
+            limit,
+        } if program_target(input) => {
+            if profile.is_some() || page.is_some() {
                 return Some(Err(Error::invalid(
-                    "Browser act takes --action-id/--timeout-ms; mobile act takes --final-only/--profile",
+                    "Program observe takes --cursor and --limit",
                 )));
             }
-            let mut args = json!({"actions":if value.is_array(){value}else{json!([value])}});
-            if !browser {
-                args["observeAfterEach"] = json!(!final_only);
+            let mut args = json!({});
+            if let Some(cursor) = cursor {
+                args["cursor"] = json!(cursor);
             }
-            if let Some(id) = action_id {
-                args["actionId"] = json!(id);
+            if let Some(limit) = limit {
+                args["limit"] = json!(limit);
             }
-            if let Some(timeout) = timeout_ms {
-                args["timeoutMs"] = json!(timeout);
-            }
-            if let Some(profile) = profile {
-                args["profile"] = json!(profile);
-            }
-            ("act", args)
+            ("observe", args)
         }
-        Action::Observe { profile, page } => {
+        Action::Observe {
+            cursor: Some(_), ..
+        }
+        | Action::Observe { limit: Some(_), .. } => {
+            return Some(Err(Error::invalid(
+                "--cursor and --limit need a program --target",
+            )));
+        }
+        Action::Observe { profile, page, .. } => {
             let mut args = profile
                 .as_ref()
                 .map_or(json!({}), |profile| json!({"profile":profile}));
@@ -189,6 +244,29 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
                 "ui_read",
                 json!({"element":element,"allowPartial":allow_partial}),
             )
+        }
+        Action::Wait {
+            conditions,
+            timeout_ms,
+            allow_partial,
+        } if program_target(input) => {
+            let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(conditions) else {
+                return Some(Err(Error::invalid(
+                    "A program wait takes one JSON object, such as {\"text\":\"Ready\"}",
+                )));
+            };
+            if *allow_partial {
+                return Some(Err(Error::invalid(
+                    "--allow-partial applies to device waits",
+                )));
+            }
+            args.insert("timeoutMs".into(), json!(timeout_ms.max(&1)));
+            ("wait", Value::Object(args))
+        }
+        Action::Wait { timeout_ms, .. } if *timeout_ms > 30_000 => {
+            return Some(Err(Error::invalid(
+                "Device waits take --timeout-ms up to 30000",
+            )));
         }
         Action::Wait {
             conditions,
@@ -260,7 +338,25 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             ("status", args)
         }
         Action::Cancel { action_id } => ("cancel", json!({"actionId":action_id})),
-        Action::Disconnect => ("disconnect", json!({})),
+        Action::Disconnect {
+            save_goal,
+            keep_root,
+        } if program_target(input) => {
+            let mut args = json!({"keepRoot":keep_root});
+            if let Some(path) = save_goal {
+                args["saveGoal"] = json!(path);
+            }
+            ("disconnect", args)
+        }
+        Action::Disconnect {
+            save_goal: None,
+            keep_root: false,
+        } => ("disconnect", json!({})),
+        Action::Disconnect { .. } => {
+            return Some(Err(Error::invalid(
+                "--save-goal and --keep-root need a program --target",
+            )));
+        }
         Action::Control(ControlCommand::Status) => ("control_status", json!({})),
         Action::Control(ControlCommand::Acquire {
             page,
@@ -378,6 +474,15 @@ pub(crate) async fn manager(
         ManagerCommand::Stop => client.control("retire", json!({})).await,
         ManagerCommand::Drain => client.control("drain", json!({})).await,
     }
+}
+
+/// Whether `--target` names a command, terminal or MCP program.
+fn program_target(input: &crate::cli::Mobile) -> bool {
+    input.target.as_deref().is_some_and(|target| {
+        ["command:", "terminal:", "mcp:"]
+            .iter()
+            .any(|p| target.starts_with(p))
+    })
 }
 
 /// A media destination: the named Android media session, or `fallback`.

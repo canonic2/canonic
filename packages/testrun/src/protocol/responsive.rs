@@ -235,6 +235,16 @@ impl Protocol {
                 json!({"jsonrpc":"2.0","id":id,"result":presentation::tool_result(&name,result,started.elapsed())})
             }));
         }
+        if crate::suite::handles(name) {
+            let id = request["id"].clone();
+            let name = name.to_owned();
+            let arguments = request["params"]["arguments"].clone();
+            return Some(Box::pin(async move {
+                let started = Instant::now();
+                let result = crate::suite::call(&name, &arguments).await;
+                json!({"jsonrpc":"2.0","id":id,"result":presentation::tool_result(&name,result,started.elapsed())})
+            }));
+        }
         if crate::documentation::handles(name) {
             let id = request["id"].clone();
             let name = name.to_owned();
@@ -266,6 +276,7 @@ impl Protocol {
                     | "browser_disconnect"
             )
             && !crate::browser::api::selected(name, &request["params"]["arguments"])
+            && !crate::program::selected(name, &request["params"]["arguments"])
         {
             return None;
         }

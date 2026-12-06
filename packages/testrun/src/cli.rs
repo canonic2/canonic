@@ -9,6 +9,7 @@ mod init;
 mod presentation;
 mod projects;
 mod setup;
+mod suites;
 
 pub use application::{execute, run};
 pub(crate) use arguments::find_query;

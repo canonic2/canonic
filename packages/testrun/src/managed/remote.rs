@@ -60,6 +60,9 @@ fn prepare_requirements(name: &str, args: &Value, message: &mut Value) {
             .unwrap()
             .push(json!("named_projects_v2"));
     }
+    if crate::program::handles(name) {
+        message["requires"] = json!(["device_queues", wire::PROGRAM_TARGETS]);
+    }
     // An older manager would reject or ignore the selected file; refuse before admission.
     if args.get("config").is_some() && message["requires"].is_array() {
         message["requires"]
@@ -281,6 +284,10 @@ impl Client {
                 .await
                 .map(crate::browser::api::result);
         }
+        if crate::program::selected(name, &args) {
+            let (name, args) = crate::program::translate(name, args)?;
+            return Box::pin(self.call(&name, args)).await;
+        }
         crate::browser::api::validate_mobile(name, &args)?;
         #[cfg(not(unix))]
         if name == "connect" {
@@ -342,6 +349,21 @@ impl Client {
                 Err(error) if error.code == "OWNER_DRAINING" => {
                     Ok(json!({"state":"closing","closed":false,"owner":"draining"}))
                 }
+                result => result,
+            };
+        }
+        // Only connect starts a manager for a program; without one, nothing
+        // is connected.
+        if crate::program::handles(name) && name != "program_connect" {
+            return match self.send(&message, false).await {
+                Err(error) if error.code == "OWNER_ABSENT" && name == "program_disconnect" => Ok(
+                    json!({"targetId":args["targetId"],"state":"closed","closed":true,"owner":"absent"}),
+                ),
+                Err(error) if error.code == "OWNER_ABSENT" => Err(Error::new(
+                    "NOT_CONNECTED",
+                    "No manager is running, so no program is connected. Connect first",
+                )
+                .details(json!({"targetId":args["targetId"],"nextAction":"connect"}))),
                 result => result,
             };
         }

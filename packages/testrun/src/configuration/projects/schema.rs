@@ -77,7 +77,7 @@ pub(crate) fn project(local: bool) -> Value {
     let mut kind = id();
     kind["examples"] = json!(super::CORE_KINDS);
     object(
-        json!({"root":text(),"kind":kind,"options":{"type":"object"},"applications":map(map(identity,128),128),"tasks":map(command(local),128),"checks":map(command(local),128),"services":map(service(local),128),"profiles":map(profile(local),128)}),
+        json!({"root":text(),"kind":kind,"options":{"type":"object"},"applications":map(map(identity,128),128),"tasks":map(command(local),128),"checks":map(command(local),128),"services":map(service(local),128),"profiles":map(profile(local),128),"cli":crate::program::config::schema(local)}),
         if local { &[] } else { &["root", "kind"] },
     )
 }

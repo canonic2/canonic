@@ -137,10 +137,90 @@ fn append_array(doc: &mut Document, name: &str, rows: &[Value]) {
     }
     for (index, row) in rows.iter().enumerate() {
         if row.is_object() || row.is_array() {
-            append(doc, &format!("{} {}", label(name), index + 1), row);
+            // The row's nested facts stay indented under its heading: as
+            // headings of their own they would read as the next row's.
+            doc.0
+                .push(Block::Heading(format!("{} {}", label(name), index + 1)));
+            let mut fields = Vec::new();
+            row_fields(&mut fields, "", "", row);
+            doc.0.push(if fields.is_empty() {
+                Block::Text("None".into())
+            } else {
+                Block::Fields(fields)
+            });
         } else {
             doc.0.push(Block::Text(scalar(name, row)));
         }
+    }
+}
+
+/// `value`'s facts as fields labeled by their path below `prefix`, scalars
+/// before nested objects and lists, as `append` orders them.
+fn row_fields(fields: &mut Vec<(String, String)>, prefix: &str, name: &str, value: &Value) {
+    let path = |key: &str| {
+        let text = label(key);
+        // Identities (team IDs, addresses, paths) keep their case.
+        if prefix.is_empty() || identity(key) {
+            return [prefix, &text].join(" ").trim_start().to_owned();
+        }
+        let mut chars = text.chars();
+        let first: String = chars
+            .next()
+            .into_iter()
+            .flat_map(char::to_lowercase)
+            .collect();
+        format!("{prefix} {first}{}", chars.as_str())
+    };
+    match value {
+        Value::Object(object) => {
+            if name == "recoveryCommand"
+                && let Some(command) = command_line(value)
+            {
+                fields.push((prefix.to_owned(), command));
+                return;
+            }
+            // An empty row shows `None` under its heading instead.
+            if object.is_empty() {
+                if !prefix.is_empty() {
+                    fields.push((prefix.to_owned(), "None".into()));
+                }
+                return;
+            }
+            let image = object.get("type").and_then(Value::as_str) == Some("image");
+            for (key, value) in object
+                .iter()
+                .filter(|(key, value)| !metadata(key) && !value.is_object() && !value.is_array())
+            {
+                let kind = if key == "data" && image {
+                    "base64"
+                } else {
+                    key
+                };
+                fields.push((path(key), scalar(kind, value)));
+            }
+            for (key, value) in object
+                .iter()
+                .filter(|(key, value)| !metadata(key) && (value.is_object() || value.is_array()))
+            {
+                row_fields(fields, &path(key), key, value);
+            }
+        }
+        Value::Array(rows) if rows.is_empty() => {
+            if !prefix.is_empty() {
+                fields.push((prefix.to_owned(), "None".into()));
+            }
+        }
+        Value::Array(rows) => {
+            for (index, row) in rows.iter().enumerate() {
+                let item = format!("{prefix} {}", index + 1);
+                if row.is_object() || row.is_array() {
+                    row_fields(fields, &item, name, row);
+                } else {
+                    fields.push((item, scalar(name, row)));
+                }
+            }
+        }
+        _ => fields.push((prefix.to_owned(), scalar(name, value))),
     }
 }
 
@@ -221,9 +301,12 @@ fn has_metadata(value: &Value) -> bool {
         _ => false,
     }
 }
+/// Identity maps contain team IDs, target addresses and paths, not field names.
+fn identity(key: &str) -> bool {
+    key.chars().next().is_some_and(char::is_uppercase) || key.contains([':', '/', '.'])
+}
 fn label(key: &str) -> String {
-    // Identity maps contain team IDs, target addresses and paths, not field names.
-    if key.chars().next().is_some_and(char::is_uppercase) || key.contains([':', '/', '.']) {
+    if identity(key) {
         return key.to_owned();
     }
     match key {
@@ -279,6 +362,41 @@ mod tests {
                 "{narrow}"
             );
         }
+    }
+    #[test]
+    fn a_rows_nested_facts_stay_indented_under_it() {
+        let value = json!({"state":"failed","goals":[
+            {"goal":"tests/goals/leak.goal","outcome":"failed",
+             "failure":{"line":2,"message":"Violations: write"},
+             "violations":[{"operation":"write","target":"[HOST_HOME]/.acmerc"}]},
+            {"goal":"tests/goals/help.goal","outcome":"passed","violations":[]}
+        ]});
+        let human = result("Suite", &value).render(100);
+        let lines: Vec<&str> = human.lines().collect();
+        let start = lines.iter().position(|line| *line == "Goals 1").unwrap();
+        let end = lines.iter().position(|line| *line == "Goals 2").unwrap();
+        let first = &lines[start + 1..end];
+        for expected in [
+            "Failure line",
+            "Failure message",
+            "Violations 1 operation",
+            "Violations 1 target",
+        ] {
+            assert!(
+                first
+                    .iter()
+                    .any(|line| line.starts_with(&format!("  {expected} "))),
+                "{expected}:\n{human}"
+            );
+        }
+        // Nothing between the two goals starts at the margin.
+        assert!(
+            first
+                .iter()
+                .all(|line| line.is_empty() || line.starts_with("  ")),
+            "{human}"
+        );
+        assert!(human.contains("  Violations  None"), "{human}");
     }
     #[test]
     fn recovery_commands_are_copyable_and_inline_images_are_summarized() {

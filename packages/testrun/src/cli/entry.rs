@@ -65,10 +65,12 @@ fn exit_code(result: &Result<()>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if presentation::broken_pipe(error) => ExitCode::SUCCESS,
         Err(error) if error.code == "SETUP_CANCELLED" => ExitCode::from(130),
+        // A refused flag, such as --update-snapshots under CI, is an
+        // argument error, not a failed run.
         Err(error)
             if matches!(
                 error.code.as_str(),
-                "INVALID_ARGUMENT" | "invalid_arguments"
+                "INVALID_ARGUMENT" | "invalid_arguments" | "SNAPSHOT_UPDATE_REFUSED"
             ) =>
         {
             ExitCode::from(2)
@@ -136,6 +138,8 @@ mod tests {
             ("CLI_RESULT_FAILED", ExitCode::FAILURE),
             ("HOST_IO", ExitCode::FAILURE),
             ("INVALID_ARGUMENT", ExitCode::from(2)),
+            ("SNAPSHOT_UPDATE_REFUSED", ExitCode::from(2)),
+            ("SUITE_FAILED", ExitCode::FAILURE),
         ] {
             assert_eq!(exit_code(&Err(Error::new(code, "Acme diagnostic"))), status);
         }

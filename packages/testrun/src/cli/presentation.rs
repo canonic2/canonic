@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
 
 pub fn print_error(error: &Error, machine: bool) -> io::Result<()> {
-    if reported(error) {
+    if reported(error) || (machine && result_printed(error)) {
         return Ok(());
     }
     write_error(
@@ -105,6 +105,16 @@ fn write_result(
 
 fn reported(error: &Error) -> bool {
     error.code == "CLI_RESULT_FAILED"
+}
+
+/// Whether the command already printed its full result, such as a failed
+/// suite's report. `--json` promises one document, so the error that only
+/// sets the exit status adds none; a person still reads its summary line.
+fn result_printed(error: &Error) -> bool {
+    error
+        .details
+        .as_ref()
+        .is_some_and(|details| details["reported"] == true)
 }
 pub fn broken_pipe(error: &Error) -> bool {
     error.code == "CLI_OUTPUT_CLOSED"

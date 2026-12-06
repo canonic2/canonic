@@ -194,6 +194,10 @@ support. Named native builds currently use the existing iOS/Android Xcode,
 Gradle, React Native, Expo, Flutter and custom builder paths. Other operations
 report unavailable capabilities explicitly.
 
+A project's optional `cli` block declares the binaries, fixtures, isolation
+and goal files for testing command-line programs, terminal UIs and MCP servers.
+[Test command-line programs](cli-targets.md) describes it.
+
 ## Inspect and select
 
 If Testrun reports unresolved Git conflict markers, resolve the conflict in
