@@ -158,7 +158,7 @@ pub(super) fn use_registry_inputs(
 struct Capture {
     source_bytes: Arc<AtomicUsize>,
     bytes: usize,
-    _worker: Option<canonic_mcp_kit::worker::Hold>,
+    worker: Option<canonic_mcp_kit::worker::Hold>,
 }
 
 impl Questions {
@@ -181,7 +181,7 @@ impl Questions {
         Ok(Capture {
             source_bytes: self.source_bytes.clone(),
             bytes,
-            _worker: None,
+            worker: None,
         })
     }
 }
@@ -189,6 +189,7 @@ impl Questions {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.source_bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+        drop(self.worker.take());
     }
 }
 struct Pending {
@@ -277,7 +278,7 @@ pub(super) fn call(
         Err(error) => return Outcome::Method(Err(error)),
     };
     if capture_update.is_some() {
-        capture._worker = match context.worker_hold() {
+        capture.worker = match context.worker_hold() {
             Ok(worker) => worker,
             Err(_) => {
                 return Outcome::Method(Err(RpcError::new(

@@ -182,6 +182,7 @@ impl AgentAdapter for Antigravity {
             session: text(&host["conversationId"], 4096)?,
             cwd: cwd.into(),
             operation,
+            approval: self.approval(event),
             context_complete: !ambiguous_file
                 && if tool == "run_command" {
                     complete_shell

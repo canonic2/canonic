@@ -505,22 +505,19 @@ impl Implementation for Generation {
             };
             Ok(reply.outcome(&assignment, context).map_err(wire_error)?)
         });
-        match outcome {
-            Ok(outcome) => Ok(outcome),
-            Err(_) => {
-                let error = rpc(
-                    "Shield inspection worker disconnected; reconnect the Shield MCP session if the worker does not recover",
-                );
-                if self.reap(Instant::now() + BUDGET).is_ok() {
-                    // Exact reaping settles the inspection. Resident approval
-                    // continuations must remain callable while they pin this
-                    // generation and defer even a same-build restart.
-                    Ok(Outcome::Method(Err(error)))
-                } else {
-                    Err(mcp_worker::Failure::Uncertain(error))
-                }
+        outcome.or_else(|_| {
+            let error = rpc(
+                "Shield inspection worker disconnected; reconnect the Shield MCP session if the worker does not recover",
+            );
+            if self.reap(Instant::now() + BUDGET).is_ok() {
+                // Exact reaping settles the inspection. Resident approval
+                // continuations must remain callable while they pin this
+                // generation and defer even a same-build restart.
+                Ok(Outcome::Method(Err(error)))
+            } else {
+                Err(mcp_worker::Failure::Uncertain(error))
             }
-        }
+        })
     }
 }
 

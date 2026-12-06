@@ -503,6 +503,7 @@ fn resolve_mode(
                 NativeApproval::Fallback if prefixed => Some(DefaultMode::DenyAsks),
                 _ if mode.allows_asks() && !protected => Some(DefaultMode::AllowAsks),
                 NativeApproval::Fallback => Some(configured.unwrap_or_default()),
+                NativeApproval::ShieldReview => Some(DefaultMode::DenyAsks),
                 NativeApproval::Prompt => None,
             };
             // The agent is told why an allowing mode did not apply.

@@ -440,13 +440,13 @@ fn decide_operations(
             let mut reply = strictest?;
             #[cfg(test)]
             protocol::reach_native_boundary(protocol::NativeBoundaryPoint::BeforeDisposition);
-            if blocks(adapter, request.event, &reply)
+            if blocks(request.approval, &reply)
                 && let Some(allowed) =
                     approval::in_session(root, adapter, request, &refusals, &mut reply, authority)
             {
                 reply = allowed;
             }
-            if blocks(adapter, request.event, &reply) {
+            if blocks(request.approval, &reply) {
                 blocked = Some("native-batch-blocked");
             }
             if let Some(notice) = notice {
@@ -549,11 +549,11 @@ fn disabled_reply(
 }
 
 /// Whether the host stops the request rather than asking the user itself.
-fn blocks(adapter: &dyn AgentAdapter, event: Event, reply: &Reply) -> bool {
+fn blocks(approval: protocol::NativeApproval, reply: &Reply) -> bool {
     match reply.decision {
         Decision::Allow => false,
         Decision::Deny => true,
-        Decision::Ask => adapter.approval(event) == protocol::NativeApproval::Fallback,
+        Decision::Ask => approval == protocol::NativeApproval::Fallback,
     }
 }
 
@@ -701,7 +701,7 @@ fn decide(
     let native = protocol::NativeContext {
         integration: adapter.spec().id,
         event: request.event,
-        approval: adapter.approval(request.event),
+        approval: request.approval,
         session_mode: request.session_mode,
         context_complete: request.context_complete,
         working_files: request.working_files.as_ref(),
@@ -763,7 +763,7 @@ fn decide(
     let mut reply = feedback::respond(
         root,
         adapter,
-        request.event,
+        request.approval,
         &receipt,
         &decided,
         request.session,

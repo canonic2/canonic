@@ -283,6 +283,7 @@ fn normalize<'a>(host: &'a Value, base: Option<&str>, verified: bool) -> Option<
         session: envelope.session,
         cwd: cwd.into(),
         operation,
+        approval: NativeApproval::Prompt,
         context_complete: verified
             || envelope.mcp.is_some()
             || (envelope.tool == "run_shell_command"

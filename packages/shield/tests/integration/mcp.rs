@@ -485,6 +485,108 @@ fn enroll(root: &assert_fs::TempDir) {
         0
     );
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn claude_auto_hook_requires_one_time_review_for_an_unmatched_search() {
+    if super::isolated_home() {
+        return;
+    }
+    let root = assert_fs::TempDir::new().unwrap();
+    root.child(".shield").create_dir_all().unwrap();
+    root.child(".shield/config.yml")
+        .write_str("schema_version: 1\npacks: []\n")
+        .unwrap();
+    let setup = super::operator::interactive(&root, &["init", "--agent", "claude"], "\nyes\n");
+    assert_eq!(setup["code"], 0, "{setup}");
+
+    let search = |call: &str, query: &str| {
+        let host = json!({"hook_event_name":"PreToolUse","permission_mode":"auto",
+            "tool_name":"WebSearch","tool_use_id":call,"session_id":"acme-auto-session",
+            "cwd":root.path(),"tool_input":{"query":query}});
+        let output = cargo_bin_cmd!("shield")
+            .args([
+                "__internal",
+                "native-hook",
+                "--agent",
+                "claude",
+                "--event",
+                "PreToolUse",
+                "--project",
+            ])
+            .arg(root.path())
+            .env("HOME", super::fixture_home(root.path()))
+            .env("LOCALAPPDATA", super::fixture_home(root.path()))
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .write_stdin(host.to_string())
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&output.get_output().stdout).unwrap()["hookSpecificOutput"]
+            .clone()
+    };
+
+    let query = "Acme sample guide";
+    let first = search("acme-first", query);
+    assert_eq!(first["permissionDecision"], "deny", "{first}");
+    let guidance = first["additionalContext"].as_str().unwrap();
+    let (_, request) = guidance
+        .split_once("call request_approve with request_id ")
+        .unwrap();
+    let (request, _) = request.split_once(';').unwrap();
+
+    let mut server = Server::start_with(&root, &["mcp", "serve", "--agent", "claude"]);
+    server.initialize_with(&json!({"elicitation":{"form":{}}}));
+    server.send(
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":"request_approve","arguments":{"request_id":request}}}),
+    );
+    let form = server.receive();
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    assert!(
+        form["params"]["message"].as_str().unwrap().contains(query),
+        "{form}"
+    );
+    server.send(&json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"accept"}}));
+    let approved = server.receive();
+    assert_eq!(
+        approved["result"]["structuredContent"]["data"]["status"], "approved",
+        "{approved}"
+    );
+
+    for (call, input, expected) in [
+        ("acme-different", "Different Acme guide", "deny"),
+        ("acme-approved", query, "allow"),
+        ("acme-spent", query, "deny"),
+    ] {
+        let reply = search(call, input);
+        assert_eq!(reply["permissionDecision"], expected, "{reply}");
+    }
+
+    server.send(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"history_list","arguments":{"limit":50}}}));
+    let history = server.receive();
+    let entries = history["result"]["structuredContent"]["data"]["entries"]
+        .as_array()
+        .unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["code"] == "approval-required"
+                && entry["disposition"] == "blocked"
+                && entry["evaluation"]["decision"] == "ask"),
+        "{history}"
+    );
+    let granted: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry["approved"] == true)
+        .collect();
+    assert_eq!(granted.len(), 1, "{history}");
+    assert_eq!(granted[0]["evaluation"]["decision"], "ask", "{history}");
+    assert_eq!(granted[0]["approval"]["request_id"], request, "{history}");
+    assert_eq!(granted[0]["disposition"], "allowed", "{history}");
+}
+
 #[test]
 fn live_session_retains_diagnostic_handles_without_execution() {
     let root = assert_fs::TempDir::new().unwrap();

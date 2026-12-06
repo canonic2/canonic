@@ -1,5 +1,5 @@
 //! Shared native feedback, proposals and approval notes, independent of vendor JSON.
-use super::{AgentAdapter, Decision, Event, Reply};
+use super::{AgentAdapter, Decision, Reply};
 use crate::enforcement::protocol::NativeApproval;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -182,7 +182,7 @@ fn protected_access(path: &str, group: Option<&str>) -> String {
     }
 }
 
-fn unsupported(adapter: &dyn AgentAdapter, event: Event, operation: &Value) -> Reply {
+fn unsupported(adapter: &dyn AgentAdapter, approval: NativeApproval, operation: &Value) -> Reply {
     // Tool names are host data. Render only bounded identifiers, never inputs,
     // URLs or control/markup characters in routine permission messages.
     let tool = operation["name"].as_str().filter(|name| {
@@ -193,7 +193,7 @@ fn unsupported(adapter: &dyn AgentAdapter, event: Event, operation: &Value) -> R
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
     });
     let name = tool.map_or_else(|| "this tool".to_owned(), |name| format!("`{name}`"));
-    if adapter.approval(event) == NativeApproval::Prompt {
+    if approval == NativeApproval::Prompt {
         return Reply {
             decision: Decision::Ask,
             agent_context: None,
@@ -513,7 +513,7 @@ fn draft(
 pub(super) fn respond(
     root: &Path,
     adapter: &dyn AgentAdapter,
-    event: Event,
+    approval: NativeApproval,
     receipt: &Value,
     operation: &Value,
     session: &str,
@@ -539,7 +539,7 @@ pub(super) fn respond(
     {
         permitted("Shield: allowed by the active session grant; project policy is unchanged.")
     } else {
-        response(root, adapter, event, receipt, operation, session)?
+        response(root, adapter, approval, receipt, operation, session)?
     };
     // A deny-asks session has no form routes, so it is offered no session grant.
     if receipt["session_context"]["offer_hint"] == true
@@ -563,17 +563,27 @@ pub(super) fn respond(
                 .map_or_else(|| hint.clone(), |s| format!("{s} {hint}")),
         );
     }
-    Some(if reply.decision == Decision::Deny {
-        presentation::denial(reply, receipt)
-    } else {
-        reply
+    Some(match reply.decision {
+        Decision::Ask if approval == NativeApproval::ShieldReview => {
+            reply.decision = Decision::Deny;
+            reply.reason =
+                "Shield: refused. Project policy requires approval in Claude Code auto mode."
+                    .into();
+            if let Some(detail) = receipt["diagnostics"]["guidance"][0]["message"].as_str() {
+                reply.reason.push(' ');
+                reply.reason.push_str(detail);
+            }
+            reply
+        }
+        Decision::Deny => presentation::denial(reply, receipt),
+        Decision::Allow | Decision::Ask => reply,
     })
 }
 
 fn response(
     root: &Path,
     adapter: &dyn AgentAdapter,
-    event: Event,
+    approval: NativeApproval,
     receipt: &Value,
     operation: &Value,
     session: &str,
@@ -581,11 +591,11 @@ fn response(
     if receipt["code"] == "request-rewrite" {
         return rewrite(receipt);
     }
-    if let Some(reply) = existing_prompt(adapter, event, receipt) {
+    if let Some(reply) = existing_prompt(approval, receipt) {
         return Some(reply);
     }
     if receipt["code"] == "unsupported-operation" {
-        let mut reply = unsupported(adapter, event, operation);
+        let mut reply = unsupported(adapter, approval, operation);
         if held(receipt) && reply.decision == Decision::Ask {
             reply.decision = Decision::Deny;
             reply.reason = format!(
@@ -608,7 +618,7 @@ fn response(
     let path = receipt["protected_path"]
         .as_str()
         .map_or_else(String::new, |path| format!(" (`{path}`)"));
-    if let Some(reply) = sensitive_prompt(adapter, event, receipt, &path) {
+    if let Some(reply) = sensitive_prompt(adapter, approval, receipt, &path) {
         return Some(reply);
     }
     if receipt["code"] == "project-read-denied" {
@@ -649,7 +659,10 @@ fn response(
         return rewrite(receipt).or_else(|| {
             Some(if held {
                 refused(receipt)
-            } else if adapter.approval(event) == NativeApproval::Prompt {
+            } else if matches!(
+                approval,
+                NativeApproval::Prompt | NativeApproval::ShieldReview
+            ) {
                 approval_prompt(root, adapter, receipt, operation)
             } else {
                 asked(
@@ -824,8 +837,8 @@ fn printed_settings(receipt: &Value, operation: &Value) -> Option<String> {
     })
 }
 
-fn existing_prompt(adapter: &dyn AgentAdapter, event: Event, receipt: &Value) -> Option<Reply> {
-    (adapter.approval(event) == NativeApproval::ExistingPrompt
+fn existing_prompt(approval: NativeApproval, receipt: &Value) -> Option<Reply> {
+    (approval == NativeApproval::ExistingPrompt
         && receipt["code"] == "approval-required"
         && receipt["disposition"] == "approval_required")
         .then(|| Reply {
@@ -837,15 +850,15 @@ fn existing_prompt(adapter: &dyn AgentAdapter, event: Event, receipt: &Value) ->
 
 fn sensitive_prompt(
     adapter: &dyn AgentAdapter,
-    event: Event,
+    approval: NativeApproval,
     receipt: &Value,
     path: &str,
 ) -> Option<Reply> {
     // A deny-asks session is refused instead; see `refused_approval`.
-    if held(receipt) {
+    if held(receipt) || approval != NativeApproval::Prompt {
         return None;
     }
-    if receipt["code"] == "sensitive-read" && adapter.approval(event) == NativeApproval::Prompt {
+    if receipt["code"] == "sensitive-read" {
         return Some(Reply {
             decision: Decision::Ask,
             agent_context: None,
@@ -855,8 +868,7 @@ fn sensitive_prompt(
             ),
         });
     }
-    if receipt["code"] == "policy-file-unknown" && adapter.approval(event) == NativeApproval::Prompt
-    {
+    if receipt["code"] == "policy-file-unknown" {
         let settings = if receipt["git_restoration"]["settings_change"] == true {
             " It also changes protected agent settings, which can turn off Shield's protection or its confirmation."
         } else {
@@ -894,6 +906,7 @@ fn sensitive_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::Event;
 
     #[test]
     fn web_approval_exposes_permanent_review_without_granting_it() {
@@ -909,7 +922,7 @@ mod tests {
         let reply = respond(
             root.path(),
             adapter,
-            Event::Before,
+            NativeApproval::Prompt,
             &receipt,
             &json!({"kind":"shell"}),
             "acme-session",
@@ -960,7 +973,7 @@ mod tests {
         let reply = respond(
             root.path(),
             crate::agents::find("codex").unwrap(),
-            Event::Before,
+            NativeApproval::Fallback,
             &receipt,
             &json!({"kind":"shell"}),
             "acme-session",
@@ -990,7 +1003,7 @@ mod tests {
             let reply = respond(
                 root.path(),
                 crate::agents::find("codex").unwrap(),
-                Event::Before,
+                NativeApproval::Fallback,
                 &receipt,
                 &json!({"kind":"shell"}),
                 "acme-session",
@@ -1048,7 +1061,7 @@ mod tests {
                 let reply = respond(
                     root.path(),
                     adapter,
-                    Event::Before,
+                    adapter.approval(Event::Before),
                     &receipt,
                     &json!({}),
                     "acme-session",
@@ -1088,7 +1101,7 @@ mod tests {
         let reply = respond(
             root.path(),
             adapter,
-            Event::Before,
+            NativeApproval::Prompt,
             &receipt,
             &serde_json::json!({"kind":"shell"}),
             "acme-session",
@@ -1114,7 +1127,7 @@ mod tests {
         for name in ["Acme\nTool", "Acme`Tool", "https://example.com/private", ""] {
             let reply = unsupported(
                 adapter,
-                Event::Before,
+                NativeApproval::Fallback,
                 &serde_json::json!({"kind":"unsupported","name":name,"private":"ACME_PRIVATE_INPUT"}),
             );
             assert!(reply.reason.starts_with("Shield: refused this tool:"));
@@ -1154,7 +1167,7 @@ mod tests {
             let reply = respond(
                 root.path(),
                 adapter,
-                Event::Before,
+                adapter.approval(Event::Before),
                 &receipt,
                 &json!({"kind":"shell"}),
                 "acme-session",
@@ -1186,7 +1199,7 @@ mod tests {
         let reply = respond(
             root.path(),
             crate::agents::find("codex").unwrap(),
-            Event::Before,
+            NativeApproval::Fallback,
             &receipt,
             &json!({"kind":"shell"}),
             "acme-session",

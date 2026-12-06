@@ -128,6 +128,7 @@ pub(crate) struct Request<'a> {
     pub session: &'a str,
     pub cwd: std::borrow::Cow<'a, str>,
     pub operation: Option<Value>,
+    pub approval: NativeApproval,
     pub context_complete: bool,
     pub working_files: Option<crate::location::WorkingFiles>,
     /// The adapter found no file, process or network effect of its own, so a
@@ -600,6 +601,7 @@ fn envelope<'a>(host: &'a Value, adapter: &dyn AgentAdapter) -> Option<Request<'
         session: text(&host["session_id"], 4096)?,
         cwd: cwd.into(),
         operation: None,
+        approval: adapter.approval(event),
         context_complete: true,
         working_files: None,
         harmless: false,
