@@ -59,6 +59,10 @@ pub(super) fn error(code: &str, message: &str) -> Error {
     Error::new(code, message)
 }
 
+fn request_cancelled() -> Error {
+    error("request_cancelled", "The starting request ended")
+}
+
 impl Run {
     pub(crate) fn observe(&self) -> Observation {
         self.io.observation().clone()
@@ -103,7 +107,9 @@ impl Run {
             questions: Relay::default(),
             text: String::new(),
         };
-        run.io.send(&kind.initialize())?;
+        run.io
+            .send(&kind.initialize())
+            .map_err(|cause| run.io.execution_error(root, context, cause))?;
         Ok(run)
     }
 
@@ -143,9 +149,14 @@ impl Run {
 
     /// Drain already observable resolutions and replies before publishing or settling input.
     pub(crate) fn advance(&mut self, context: &Context, wait: bool) -> Result<Option<Value>> {
+        self.advance_frames(context, wait)
+            .map_err(|cause| self.io.execution_error(&self.root, context, cause))
+    }
+
+    fn advance_frames(&mut self, context: &Context, wait: bool) -> Result<Option<Value>> {
         loop {
             if context.check().is_err() {
-                return Err(error("request_cancelled", "The starting request ended"));
+                return Err(request_cancelled());
             }
             if let Phase::Complete(outcome) = self.phase {
                 return Ok(Some(

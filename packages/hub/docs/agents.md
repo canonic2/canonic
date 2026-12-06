@@ -151,6 +151,11 @@ returns an updated token on success. Tokens are single-use and expire when
 the connection closes or newer tokens fill its bounded history. Starting a
 follow-up spends the token. The call fails if Codex cannot reopen that thread.
 
+If the relayed agent fails during startup and Hub records the execution
+failure, the tool returns `agent_execution_failed` with the execution ID,
+the recorded failure message and an exit code when available. Use
+`hub process list` in the workspace to inspect that execution.
+
 Use `agent_start` when you want an interactive terminal that stays open across
 turns, including for a Claude Code conversation that needs follow-ups.
 `agent_message` targets those terminals or managed agents. Codex relayed turns

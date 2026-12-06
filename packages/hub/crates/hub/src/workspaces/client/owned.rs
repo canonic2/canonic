@@ -9,6 +9,8 @@ use std::{collections::BTreeMap, os::unix::net::UnixStream, path::Path, time::Du
 
 /// The largest output tail returned, in bytes.
 pub(crate) const MAX_TAIL: u64 = 256 * 1024;
+/// One bounded preparation and activation window, then ordinary cleanup.
+pub(super) const OUTCOME_LIMIT: Duration = Duration::from_secs(100);
 
 /// A foreground execution this process owns until the value is dropped.
 pub(crate) struct Owned {
@@ -31,7 +33,7 @@ impl Owned {
     }
 }
 
-fn connected(channel: &UnixStream) -> bool {
+pub(super) fn connected(channel: &UnixStream) -> bool {
     use nix::{
         errno::Errno,
         sys::socket::{MsgFlags, recv},

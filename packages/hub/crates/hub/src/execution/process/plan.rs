@@ -929,6 +929,7 @@ pub(crate) fn inheritable(key: &str) -> bool {
 #[cfg(unix)]
 pub(crate) struct CommandSpec {
     pub(crate) use_storage_temp: bool,
+    pub(crate) follow_process_groups: bool,
     pub(crate) command: Vec<String>,
     pub(crate) cwd: String,
     pub(crate) env: BTreeMap<String, String>,
@@ -1114,7 +1115,7 @@ pub(crate) fn command_plan(
     let service = Service {
         borrowed: false,
         docker_listener: None,
-        follow_process_groups: false,
+        follow_process_groups: spec.follow_process_groups,
         allow_unverified_listener: false,
         hooks: BTreeMap::new(),
         hook_sandbox: None,

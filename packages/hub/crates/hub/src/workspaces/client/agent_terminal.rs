@@ -8,7 +8,13 @@ use super::{
     owned, relay, window,
 };
 use crate::{
-    execution::process::terminal::{DATA, RESIZE, read_frame, resize, write_frame},
+    execution::{
+        graph::Execution,
+        process::{
+            native,
+            terminal::{DATA, RESIZE, read_frame, resize, write_frame},
+        },
+    },
     features::agents::{
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
         claude,
@@ -286,6 +292,91 @@ pub(crate) struct ProtocolSession {
     pub(crate) stream: UnixStream,
     pub(crate) owner: UnixStream,
     _launch_files: Option<tempfile::TempDir>,
+}
+
+impl ProtocolSession {
+    /// A private pipe can close before the manager commits the guard's failure.
+    /// Keep the owner while briefly waiting for this execution's committed outcome.
+    pub(crate) fn failure(&self, root: &Path, cancelled: impl Fn() -> bool) -> Option<Error> {
+        let started = Instant::now();
+        let mut deadline = started + Duration::from_secs(1);
+        let mut awaiting_exit_commit = false;
+        let mut readable = false;
+        while !cancelled() {
+            let state = storage::Store::snapshot(root).ok()?;
+            let execution = state.executions.executions.get(&self.execution)?;
+            if let Some(error) = protocol_failure(&state, execution) {
+                return Some(error);
+            }
+            if execution.phase.terminal()
+                || (awaiting_exit_commit && !owned::connected(&self.owner))
+            {
+                break;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                // Closing stdout and stderr need not end the agent. Give an
+                // observed exit the full owner window through a manager pause.
+                if awaiting_exit_commit
+                    || !owned::connected(&self.owner)
+                    || !protocol_application_exited(&state, execution)
+                {
+                    break;
+                }
+                awaiting_exit_commit = true;
+                deadline = started + owned::OUTCOME_LIMIT;
+            }
+            owned::wait_for_outcome(
+                &self.owner,
+                deadline
+                    .saturating_duration_since(now)
+                    .min(Duration::from_millis(50)),
+                &mut readable,
+            );
+        }
+        None
+    }
+}
+
+pub(super) fn protocol_failure(state: &model::Registry, execution: &Execution) -> Option<Error> {
+    let mut error = Error::new("agent_execution_failed", execution.failure.as_ref()?);
+    error
+        .context
+        .insert("execution".into(), json!(execution.id));
+    if let Some(reason) = &execution.reason {
+        error.context.insert("reason".into(), json!(reason));
+    }
+    if let Some(code) = execution
+        .roots
+        .get("command")
+        .and_then(|id| state.executions.instances.get(id))
+        .and_then(|instance| instance.exit_code)
+    {
+        error.context.insert("exit_code".into(), json!(code));
+    }
+    error.context.insert(
+        "next".into(),
+        json!({
+            "tool":"process_list", "arguments":{"workspace":execution.workspace_id}
+        }),
+    );
+    Some(error)
+}
+
+fn protocol_application_exited(state: &model::Registry, execution: &Execution) -> bool {
+    execution
+        .roots
+        .get("command")
+        .and_then(|id| state.runs.get(id))
+        .and_then(|run| run.services.get("command"))
+        .and_then(|observation| observation.report.as_ref())
+        .is_some_and(|report| {
+            report.exit_code.is_some()
+                || report.signal.is_some()
+                || report.application.as_ref().is_some_and(|application| {
+                    matches!(native::observe(application), Ok(native::Observation::Gone))
+                })
+        })
 }
 
 #[cfg(test)]

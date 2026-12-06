@@ -347,6 +347,7 @@ fn prepare_command(
         ports: borrowed,
         inputs: None,
     };
+    let codex = input.agent_kind.as_deref() == Some("codex");
     let mut plan = process::plan::command_plan(
         process::plan::Context {
             root_id,
@@ -365,7 +366,9 @@ fn prepare_command(
         input.execution.as_ref().map(|_| &borrowed_plan),
         process::plan::CommandSpec {
             // Codex treats TMPDIR as a writable root and rejects symlinks there.
-            use_storage_temp: input.agent_kind.as_deref() == Some("codex"),
+            use_storage_temp: codex,
+            // Codex app-server starts Git and other helpers in their own groups.
+            follow_process_groups: codex && input.terminal.is_some_and(|terminal| terminal.pipe),
             command: if maintenance.is_some() {
                 vec!["docker".into()]
             } else {

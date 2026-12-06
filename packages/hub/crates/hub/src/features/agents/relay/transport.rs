@@ -1,13 +1,15 @@
 //! JSON lines over a managed workspace pipe, with bounded frames and foreground ownership.
 
-use super::{error, native::Kind};
+use super::{error, native::Kind, request_cancelled};
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
-    workspaces::{Result, client::agent_terminal::ProtocolSession},
+    workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
 };
+use canonic_mcp_kit::stdio::Context;
 use serde_json::Value;
 use std::{
     net::Shutdown,
+    path::Path,
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -127,6 +129,17 @@ impl Connection {
 
     pub(super) fn execution(&self) -> &str {
         &self.session.execution
+    }
+
+    pub(super) fn execution_error(&self, root: &Path, context: &Context, cause: Error) -> Error {
+        if !matches!(cause.code.as_str(), "agent_disconnected" | "io_error") {
+            return cause;
+        }
+        let cancelled = || context.check().is_err();
+        self.session
+            .failure(root, cancelled)
+            .or_else(|| cancelled().then(request_cancelled))
+            .unwrap_or(cause)
     }
 
     pub(super) fn observation(&self) -> &Observation {
