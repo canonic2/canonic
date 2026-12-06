@@ -1,5 +1,16 @@
 # Shield changelog
 
+## 0.75.0
+
+- Keep eligible Shield MCP sessions connected across compatible updates from the same installer. Finish pending work before Shield switches to the new worker. Reconnect Shield MCP or restart the agent when upgrading a session started before worker update support or when the connection contract changes.
+- Require Shield approval for pending Ask decisions in Claude Code auto mode. Eligible requests can use the in-session approval form for one identical retry.
+- Explain which step failed when a native hook cannot read, authorize against, or write project state. Refusals identify causes such as a full disk, and `shield doctor` checks whether it can write the project's Shield state.
+- Show which policy proposal check failed, the expected and actual decisions, and the deciding rule and unmet requirement when available. Stale reviews explain how to prepare a fresh proposal with a new idempotency key.
+- Name the environment variables that need review under the deciding command rule while keeping their values out of the guidance.
+- Account for Wget2 startup configuration when evaluating `wget` in native hooks. Requests with applicable startup configuration are reviewed against command rules.
+- Verify the Gate main checkout associated with a Hub-managed worktree when checking supported rebase and fast-forward-only merge requests.
+- Treat a pathless `rg` content search with verified piped input as a standard-input search. File listings, explicit paths, and pattern or ignore files keep their filesystem checks.
+
 ## 0.74.0
 
 - Choose a Shield session mode through the agent or a Hub preset to control how the session handles approval requests.
