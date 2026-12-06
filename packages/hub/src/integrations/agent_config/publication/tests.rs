@@ -3734,6 +3734,45 @@ fn setup_review_reports_added_and_removed_integrations_separately() {
 }
 
 #[test]
+fn setup_review_reports_mixed_integration_actions_across_targets() {
+    let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude", "codex"]);
+    project.edit(NATIVE.0, &format!("{}agents: [codex]\n", NATIVE.1));
+    project.sync().unwrap();
+    project.edit(NATIVE.0, &format!("{}agents: [claude]\n", NATIVE.1));
+    let review = project.plan(&Selection::default(), false).unwrap().review();
+    assert_eq!(
+        actions(&review),
+        [
+            ("remove".into(), ".codex/config.toml:acme-docs".into()),
+            ("add".into(), ".mcp.json:acme-docs".into()),
+            ("add".into(), format!("{CLAUDE_LOCAL}:acme-docs")),
+        ]
+    );
+
+    let mixed = "Configure acme-docs in .mcp.json and remove from .codex/config.toml";
+    let changes = crate::integrations::agent_config::summary::compact(&review);
+    assert_eq!(
+        changes["changes"],
+        json!([mixed, "Approve 1 published MCP server for Claude Code"])
+    );
+    let human = crate::integrations::agent_config::summary::human(&review);
+    assert!(human.contains(mixed), "{human}");
+
+    // When the old entry is already absent, publication only drops its receipt.
+    project.edit(".codex/config.toml", "");
+    let review = project.plan(&Selection::default(), false).unwrap().review();
+    assert!(actions(&review).contains(&("forget".into(), ".codex/config.toml:acme-docs".into())));
+    let changes = crate::integrations::agent_config::summary::compact(&review);
+    assert_eq!(
+        changes["changes"],
+        json!([
+            "Configure acme-docs in .mcp.json and forget ownership in .codex/config.toml",
+            "Approve 1 published MCP server for Claude Code"
+        ])
+    );
+}
+
+#[test]
 fn edits_disablement_and_external_changes_follow_the_ownership_table() {
     let project = Project::new(&[CONFIG, NATIVE]);
     project.sync().unwrap();
