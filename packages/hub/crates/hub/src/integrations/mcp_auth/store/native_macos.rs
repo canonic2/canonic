@@ -1,41 +1,8 @@
-//! Test-only native API adapter using an explicit disposable keychain.
+//! Exercise the production adapter against an explicit disposable keychain.
 use super::*;
-use security_framework::os::macos::{
-    keychain::{CreateOptions, KeychainUserInteractionLock, SecKeychain},
-    passwords::find_generic_password,
+use security_framework::os::macos::keychain::{
+    CreateOptions, KeychainUserInteractionLock, SecKeychain,
 };
-
-struct Isolated(SecKeychain);
-fn error(error: security_framework::base::Error) -> StoreError {
-    map_error(keyring::macos::decode_error(error))
-}
-impl Entries for Isolated {
-    fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
-        match find_generic_password(Some(std::slice::from_ref(&self.0)), SERVICE, name) {
-            Ok((password, _)) => String::from_utf8(password.to_vec())
-                .map(Zeroizing::new)
-                .map(Some)
-                .map_err(|_| StoreError::Failed("invalid fixture credential encoding".into())),
-            Err(cause) if cause.code() == -25300 => Ok(None),
-            Err(cause) => Err(error(cause)),
-        }
-    }
-    fn set(&self, name: &str, value: &str) -> Result<(), StoreError> {
-        self.0
-            .set_generic_password(SERVICE, name, value.as_bytes())
-            .map_err(error)
-    }
-    fn remove(&self, name: &str) -> Result<(), StoreError> {
-        match find_generic_password(Some(std::slice::from_ref(&self.0)), SERVICE, name) {
-            Ok((_, item)) => {
-                item.delete();
-                Ok(())
-            }
-            Err(cause) if cause.code() == -25300 => Ok(()),
-            Err(cause) => Err(error(cause)),
-        }
-    }
-}
 
 pub(in crate::integrations::mcp_auth) struct Control {
     chain: SecKeychain,
@@ -99,7 +66,7 @@ pub(in crate::integrations::mcp_auth) fn fixture() -> (Arc<dyn CredentialStore>,
         .prompt_user(false)
         .create(&path)
         .expect("create the isolated fixture keychain");
-    let store = Arc::new(Chunked(Isolated(chain.clone())));
+    let store = Arc::new(Chunked(macos::Keychain(chain.clone())));
     (
         store,
         Control {
@@ -109,4 +76,68 @@ pub(in crate::integrations::mcp_auth) fn fixture() -> (Arc<dyn CredentialStore>,
             _interaction: interaction,
         },
     )
+}
+
+#[test]
+#[ignore = "creates and deletes only explicit disposable native keychains"]
+fn native_keychain_recovers_headless_fragment_collisions() {
+    use security_framework_sys::base::errSecDuplicateItem;
+
+    let (store, control) = fixture();
+    let entries = macos::Keychain(control.chain.clone());
+    let id = "fixture-session";
+    let invalid_utf8 = &[0xff];
+    let replacement = tests::secret(3_000);
+    let seed = || {
+        for index in 1..=8 {
+            control
+                .chain
+                .add_generic_password(SERVICE, &part_name(id, index), invalid_utf8)
+                .unwrap();
+        }
+    };
+    control
+        .chain
+        .add_generic_password(SERVICE, "fixture-session-extra.1", invalid_utf8)
+        .unwrap();
+    control
+        .chain
+        .add_generic_password("fixture-other-service", "fixture-session.1", invalid_utf8)
+        .unwrap();
+
+    seed();
+    assert!(store.read(id).unwrap().is_none());
+    assert!(entries.get("fixture-session.1").is_err());
+    assert!(entries.contains("fixture-session.1").unwrap());
+    assert_eq!(
+        control
+            .chain
+            .add_generic_password(SERVICE, "fixture-session.1", b"fixture")
+            .unwrap_err()
+            .code(),
+        errSecDuplicateItem
+    );
+    store.write(id, &replacement).unwrap();
+    assert_eq!(store.read(id).unwrap(), Some(replacement.clone()));
+    assert!(!entries.contains("fixture-session.8").unwrap());
+    let short = tests::secret(10);
+    store.write(id, &short).unwrap();
+    assert_eq!(store.read(id).unwrap(), Some(short));
+    assert!(!entries.contains("fixture-session.1").unwrap());
+    store.delete(id).unwrap();
+
+    seed();
+    store.delete(id).unwrap();
+    for index in 0..=8 {
+        assert!(!entries.contains(&part_name(id, index)).unwrap());
+    }
+    assert!(entries.contains("fixture-session-extra.1").unwrap());
+    assert!(
+        control
+            .chain
+            .find_generic_password("fixture-other-service", "fixture-session.1")
+            .is_ok()
+    );
+    store.write(id, &replacement).unwrap();
+    assert_eq!(store.read(id).unwrap(), Some(replacement));
 }

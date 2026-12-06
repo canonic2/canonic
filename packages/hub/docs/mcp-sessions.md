@@ -353,3 +353,6 @@ reports that the server is unavailable; free the port or set `mcp_auth.port`.
 On macOS, Keychain asks whether `hub` may read its items. A local install
 signed with an Apple Development certificate keeps that permission across
 rebuilds; an ad-hoc signed build asks again after each rebuild.
+Unlock the login Keychain before retrying a logout that failed while it was
+locked. Logout can clear leftover parts of the selected session even if Hub
+cannot read the old token data.
