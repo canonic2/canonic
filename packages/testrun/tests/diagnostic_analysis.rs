@@ -2043,7 +2043,7 @@ async fn diagnostic_state_earlier_parser_indexes_rebuild_and_future_formats_refu
     assert_eq!(error["details"]["observedParser"], "testrun-diagnostics/2");
     assert_eq!(error["details"]["supportedParser"], "testrun-diagnostics/1");
     assert_eq!(std::fs::read(&index_file).unwrap(), newer);
-    f.call(&["manager", "stop"]).await;
+    f.stop_manager_and_wait().await;
 
     // Without a manager the rebuild answers from memory and writes nothing.
     let earlier = replace_index(&dir, aid, &earlier);
@@ -3238,6 +3238,22 @@ impl InvestigationFixture {
         self.call(&["diagnostics", "capabilities", "--include-details"])
             .await
     }
+    async fn stop_manager_and_wait(&self) {
+        let stopped = self.call(&["manager", "stop"]).await;
+        assert_eq!(stopped["retired"], true, "{stopped}");
+        let root =
+            canonic_process_kit::endpoint::Root::explicit(self.0.path().join("state")).unwrap();
+        // Stop acknowledges retirement before the manager releases its lease.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut delay = std::time::Duration::from_millis(5);
+            while root.leased().unwrap() {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_millis(100));
+            }
+        })
+        .await
+        .expect("fixture manager did not release its lease");
+    }
     async fn settled(&self, investigation: &str, analysis: Option<&str>) -> Value {
         let mut last = Value::Null;
         let waited = tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -3399,7 +3415,7 @@ async fn diagnostic_android_public_cli_scopes_release_crash_reports_and_offline_
     let analysis = fixture.settled(&id, Some(aid)).await;
     assert_eq!(analysis["phase"], "complete", "{analysis}");
     let transcript = std::fs::read(fixture.0.path().join("commands.jsonl")).unwrap();
-    fixture.call(&["manager", "stop"]).await;
+    fixture.stop_manager_and_wait().await;
     let failures = fixture
         .call(&[
             "diagnostics",
@@ -3624,7 +3640,7 @@ async fn diagnostic_analysis_public_cli_runs_isolated_parser_and_reads_index_off
             .await["phase"],
         "complete"
     );
-    fixture.call(&["manager", "stop"]).await;
+    fixture.stop_manager_and_wait().await;
     let query = fixture
         .call(&[
             "diagnostics",
