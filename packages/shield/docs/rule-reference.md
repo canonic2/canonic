@@ -281,6 +281,23 @@ To check paths inside an array, point the `field_paths` key at the array and set
 array, a present non-string path, or more than 128 array items across one
 predicate fails the check. This also requires `field-path-arrays-v1`.
 
+In a Hub workspace checkout, Gate's MCP tools can target the main checkout the
+workspace belongs to, which lies outside the workspace's read root. To let a
+rule accept that folder, set `accept: verified_main_checkout` on its `/project`
+selection, for example
+`field_paths: {/project: {path: {within: {root: read}}, absolute: true, accept: verified_main_checkout}}`.
+This requires `field-path-main-checkout-v1`. Shield accepts the path only when
+the request reaches Gate's MCP server, the value is an absolute path to the main
+checkout itself with no symlink or `..` component, and Hub's private workspace
+record and the live checkout confirm the relationship. Other folders, stale
+workspaces and other servers still fail the check, and `exclude` entries still
+apply. The key changes only `within` and `outside` of `{root: read}` without a
+`path`, as in the example; other predicates check the path as usual. Set it on
+every `/project` selection that applies to the tool, including preconditions,
+or the selection without it still fails. The key is valid only on `/project`,
+and not with `recursive: true` or `each`. Gate's `rebase` and
+fast-forward-only `merge` accept the main checkout without the key.
+
 ### Local HTTP requests
 
 Use action `request` to review a shell HTTP operation by method and endpoint.
@@ -597,6 +614,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `graphql-subtree-v1` | Query-root fields with unrestricted descendant selections. |
 | `field-paths-v1` | Explicit path checks on MCP JSON fields. |
 | `field-path-arrays-v1` | Path checks on all items of a bounded MCP JSON array. |
+| `field-path-main-checkout-v1` | `accept: verified_main_checkout` on a `/project` field path. |
 | `glob-v1`, `regex-v1` | Their respective text selectors. |
 | `location-v1` | Path references/predicates, cwd, file domains, or targets. |
 | `access-paths-v1` | `read` or `write` root unions. |

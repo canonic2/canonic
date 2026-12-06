@@ -970,6 +970,79 @@ fn mcp_field_path_arrays_check_every_present_path_within_a_bound() {
     }
 }
 
+#[test]
+fn mcp_field_path_main_checkout_opt_in_is_declared_and_bounded() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let root_path = root.path().canonicalize().unwrap();
+    let selection = json!({"absolute":true,"accept":"verified_main_checkout",
+        "path":{"within":{"root":"read"}}});
+    let row = json!({"id":"status","decision":"allow",
+        "conditions":{"domain":"mcp","server":"acme","tool":"status"},
+        "requirements":{"field_paths":{"/project":selection}},
+        "on_unmet":{"decision":"ask"}});
+    let mut source = document(std::slice::from_ref(&row)).unwrap();
+    assert!(
+        source["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("field-path-main-checkout-v1"))
+    );
+    assert!(CustomRules::from_yaml(&source.to_string()).is_ok());
+    source["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != "field-path-main-checkout-v1");
+    assert!(CustomRules::from_yaml(&source.to_string()).is_err());
+
+    // The opt-in names only Gate's explicit project directory.
+    for (pointer, change) in [
+        ("/path", json!({})),
+        ("/project", json!({"recursive":true})),
+        ("/project", json!({"accept":"main_checkout"})),
+        ("/project", json!({"each":""})),
+    ] {
+        let mut invalid = selection.clone();
+        for (key, value) in change.as_object().unwrap() {
+            invalid[key] = value.clone();
+        }
+        let mut row = row.clone();
+        row["requirements"]["field_paths"] = json!({pointer:invalid});
+        assert!(document(&[row]).is_err(), "{pointer} {change}");
+    }
+
+    // Without a verified Gate connection the opt-in proves nothing.
+    let evaluator = prepared(vec![row]);
+    let context = Context {
+        cwd: root_path.to_string_lossy().into_owned(),
+        environment: None,
+        working_files: None,
+    };
+    for (project, expected) in [
+        (root_path.clone(), "allow"),
+        (outside.path().canonicalize().unwrap(), "ask"),
+    ] {
+        let input = Input::Mcp {
+            server: "acme".into(),
+            tool: "status".into(),
+            arguments: json!({"project":project}),
+            connection: None,
+            original_input: json!({}),
+        };
+        let result = evaluator
+            .evaluate_normalized(
+                &input,
+                &context,
+                &context.cwd,
+                None,
+                &crate::evidence::now(),
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(result["decision"], expected);
+    }
+}
+
 fn check_project_relative_field_paths(root: &std::path::Path, row: &Value) {
     // A server launched at the project root does not follow the agent into
     // its current subfolder. Preserve that coordinate system explicitly.

@@ -109,6 +109,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     rules::NEGATED_SELECTORS,
     rules::INTERLEAVED_LEADING,
     rules::FIELD_NEGATION,
+    rules::FIELD_PATH_MAIN_CHECKOUT,
     "risk-token-exceptions-v1",
 ];
 

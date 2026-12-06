@@ -44,6 +44,9 @@ pub(crate) const NEGATED_SELECTORS: &str = "negated-selectors-v1";
 /// Leading option phases also parsed between prefix words.
 pub(crate) const INTERLEAVED_LEADING: &str = "interleaved-leading-v1";
 pub(crate) const FIELD_NEGATION: &str = "field-negation-v1";
+/// `field_paths` selections that accept a verified Gate main checkout.
+pub(crate) const FIELD_PATH_MAIN_CHECKOUT: &str = "field-path-main-checkout-v1";
+pub(crate) const VERIFIED_MAIN_CHECKOUT: &str = "verified_main_checkout";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -779,8 +782,8 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                 {
                     result.insert("argument-path-file-kind-v1".into());
                 }
-                if key == "field_paths" && any_child_has_key(v, "each") {
-                    result.insert("field-path-arrays-v1".into());
+                if key == "field_paths" {
+                    field_path_capabilities(v, result);
                 }
                 if ["fields", "request_fields", "connection"].contains(&key.as_str())
                     && any_child_has_key(v, "not")
@@ -859,6 +862,18 @@ fn argument_capabilities(value: &Value, result: &mut BTreeSet<String>) {
     }
     if value["long_abbreviations"] == true {
         result.insert(OPTION_ABBREVIATIONS.into());
+    }
+}
+
+/// Capabilities a `field_paths` map needs beyond `field-paths-v1`.
+fn field_path_capabilities(paths: &Value, result: &mut BTreeSet<String>) {
+    for (key, capability) in [
+        ("each", "field-path-arrays-v1"),
+        ("accept", FIELD_PATH_MAIN_CHECKOUT),
+    ] {
+        if any_child_has_key(paths, key) {
+            result.insert(capability.into());
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! Source predicate admission, domain inventory and path-reference syntax.
-use super::{Error, argument_rules, command_environment, selectors};
+use super::{Error, VERIFIED_MAIN_CHECKOUT, argument_rules, command_environment, selectors};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 #[expect(
@@ -161,8 +161,25 @@ fn field_paths(operand: &Value) -> Result<(), Error> {
         selectors::pointer_validate(pointer)?;
         selectors::fields(
             selection,
-            &["path", "recursive", "absolute", "relative_to", "each"],
+            &[
+                "path",
+                "recursive",
+                "absolute",
+                "relative_to",
+                "each",
+                "accept",
+            ],
         )?;
+        // The verified main checkout stands only for Gate's explicit project
+        // directory, never for its contents or for array items.
+        if let Some(accept) = selection.get("accept")
+            && (accept != VERIFIED_MAIN_CHECKOUT
+                || pointer != "/project"
+                || selection["recursive"] == true
+                || selection.get("each").is_some())
+        {
+            return Err(Error::Syntax);
+        }
         path_predicate(&selection["path"])?;
         if let Some(each) = selection.get("each") {
             selectors::pointer_validate(each.as_str().ok_or(Error::Syntax)?)?;

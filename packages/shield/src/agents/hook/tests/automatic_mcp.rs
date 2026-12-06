@@ -276,6 +276,30 @@ fn managed_workspace_locations_fixture() {
             "ask",
         );
     }
+    // A pack rule opts read-only tools in; tools without the opt-in still ask.
+    let none = json!({});
+    for (target, status, ff_preview, merge_preview) in [
+        (project.clone(), "allow", "ask", "ask"),
+        (checkout.clone(), "allow", "allow", "allow"),
+        (other.clone(), "ask", "ask", "ask"),
+        (std::path::PathBuf::from("../acme"), "ask", "ask", "ask"),
+        (project.join(".gate"), "ask", "ask", "ask"),
+        (checkout.join(".shield"), "ask", "ask", "allow"),
+    ] {
+        assert_decision(&integrate("status", &target, &none), "claude", status);
+        let ff = integrate("branch_fast_forward_preview", &target, &none);
+        assert_decision(&ff, "claude", ff_preview);
+        let preview = integrate("merge_preview", &target, &none);
+        assert_decision(&preview, "claude", merge_preview);
+    }
+    // Only the Gate-bound connection, and only the main checkout's own path.
+    let other_status = |target: &Path| integrate("acme_alias__status", target, &none);
+    assert_decision(&other_status(&checkout), "claude", "allow");
+    assert_decision(&other_status(&project), "claude", "ask");
+    std::os::unix::fs::symlink(&project, checkout.join("main")).unwrap();
+    let linked = integrate("status", &checkout.join("main"), &none);
+    assert_decision(&linked, "claude", "ask");
+    fs::remove_file(checkout.join("main")).unwrap();
     for (tool, options, current) in [
         ("merge", json!({"revision":"feature"}), "allow"),
         (
@@ -309,6 +333,7 @@ fn managed_workspace_locations_fixture() {
     )
     .unwrap();
     assert_decision(&integrate("rebase", &project, &json!({})), "claude", "ask");
+    assert_decision(&integrate("status", &project, &none), "claude", "ask");
     write_private(&registry, &record);
     assert_eq!(
         denial_decision(&shell_tool(
@@ -345,6 +370,7 @@ fn managed_workspace_locations_fixture() {
     fs::remove_file(registration.join("gitdir")).unwrap();
     assert!(!ManagedRoots::verifies_gate_main(&checkout, &project));
     assert_decision(&integrate("rebase", &project, &json!({})), "claude", "ask");
+    assert_decision(&integrate("status", &project, &none), "claude", "ask");
     assert_eq!(denial_decision(&write(&file)), "deny");
     assert_decision(&gate("add", &checkout), "claude", "ask");
 
@@ -372,17 +398,27 @@ fn gate_main_checkout_hook(checkout: &Path) -> impl Fn(&str, &Path, &Value) -> V
     let mut protected = inside.clone();
     protected["exclude"] = json!([{"root":"project","path":".shield"}]);
     let field = |path| json!({"field_paths":{"/project":{"absolute":true,"path":path}}});
+    let main_checkout = |path| json!({"field_paths":{"/project":{"absolute":true,"accept":"verified_main_checkout","path":path}}});
+    let mut main_excluded = inside.clone();
+    main_excluded["exclude"] = json!([{"root":"absolute","path":checkout.with_file_name("acme")}]);
+    let read_tool = |id: &str, tool: &str, requirements: Value| {
+        json!({"id":id,"decision":"allow","conditions":{"domain":"mcp","server":"gate","tool":tool},
+            "requirements":requirements,"on_unmet":{"decision":"ask"}})
+    };
     let pack = json!({
         "schema_version":1,"kind":"pack","id":"canonic/gate","version":"1.0.0",
         "description":"Gate scope fixture","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1","requirements-v1",
-            "location-v1","access-paths-v1","field-paths-v1","preconditions-v1"],
+            "location-v1","access-paths-v1","field-paths-v1","preconditions-v1",
+            "field-path-main-checkout-v1"],
         "mcp_integrations":{"gate":{"transport":"stdio","fields":{
-            "/command":{"text":"gate"},"/args":{"exact":["mcp","serve"]}}}},
+            "/command":{"text":"gate"},"/args":{"exact":["mcp","serve"]}}},
+            "acme":{"transport":"stdio","fields":{
+            "/command":{"text":"acme"},"/args":{"exact":["mcp","serve"]}}}},
         "preconditions":[
-            {"id":"mcp-project","conditions":condition,"requires_any":[field(inside)],"on_unmet":{"decision":"ask"}},
-            {"id":"mcp-project-protected","conditions":condition,"requires_any":[field(protected),
+            {"id":"mcp-project","conditions":condition,"requires_any":[field(inside.clone())],"on_unmet":{"decision":"ask"}},
+            {"id":"mcp-project-protected","conditions":condition,"requires_any":[field(protected.clone()),
                 field(json!({"outside":{"root":"read"}}))],"on_unmet":{"decision":"ask"}}
         ],
         "rules":[
@@ -390,7 +426,13 @@ fn gate_main_checkout_hook(checkout: &Path) -> impl Fn(&str, &Path, &Value) -> V
             {"id":"mcp-merge","decision":"allow","conditions":{"domain":"mcp","server":"gate","tool":"merge"}},
             {"id":"mcp-push","decision":"allow","conditions":{"domain":"mcp","server":"gate","tool":"push"},
                 "requirements":{"fields":{"/branch":{"text":"feature"}}},"on_unmet":{"decision":"ask"}},
-            {"id":"mcp-remote-set-url","decision":"ask","conditions":{"domain":"mcp","server":"gate","tool":"remote_set_url"}}
+            {"id":"mcp-remote-set-url","decision":"ask","conditions":{"domain":"mcp","server":"gate","tool":"remote_set_url"}},
+            read_tool("mcp-status", "status", main_checkout(protected.clone())),
+            read_tool("mcp-ff-preview", "branch_fast_forward_preview", field(protected)),
+            read_tool("mcp-merge-preview", "merge_preview", main_checkout(main_excluded)),
+            // The same opt-in on a server outside the Gate integration proves nothing.
+            {"id":"acme-status","decision":"allow","conditions":{"domain":"mcp","server":"acme","tool":"status"},
+                "requirements":main_checkout(inside),"on_unmet":{"decision":"ask"}}
         ]
     });
     let checkout_rules = crate::policy::rules::document(&[
@@ -403,22 +445,35 @@ fn gate_main_checkout_hook(checkout: &Path) -> impl Fn(&str, &Path, &Value) -> V
     )
     .unwrap();
     review::mcp::initialize_fixture(checkout, &bundle);
-    configure(checkout, "claude", "gate_alias", "gate");
     fs::write(
-        claude_home().join("settings.json"),
-        json!({"enabledMcpjsonServers":["gate","gate_alias"]}).to_string(),
+        checkout.join(".mcp.json"),
+        json!({"mcpServers":{
+            "gate_alias":{"command":"gate","args":["mcp","serve"]},
+            "acme_alias":{"command":"acme","args":["mcp","serve"]}}})
+        .to_string(),
     )
     .unwrap();
+    fs::write(
+        claude_home().join("settings.json"),
+        json!({"enabledMcpjsonServers":["gate","gate_alias","acme_alias"]}).to_string(),
+    )
+    .unwrap();
+    // `tool` names a Gate tool, or `<alias>__<tool>` for another server.
     move |tool, target, options| {
         let mut arguments = options.clone();
         arguments["project"] = json!(target);
+        let tool = if tool.contains("__") {
+            tool.to_owned()
+        } else {
+            format!("gate_alias__{tool}")
+        };
         translate_for(
             checkout,
             "claude",
             Event::Before,
             &serde_json::to_vec(&json!({
                 "hook_event_name":"PreToolUse","cwd":checkout,"session_id":"acme-workspace",
-                "tool_use_id":"acme-gate","tool_name":format!("mcp__gate_alias__{tool}"),
+                "tool_use_id":"acme-gate","tool_name":format!("mcp__{tool}"),
                 "tool_input":arguments
             }))
             .unwrap(),

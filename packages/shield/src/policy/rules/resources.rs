@@ -6,21 +6,26 @@ use crate::{
 use serde_json::{Value, json};
 
 pub(crate) trait Resources {
-    /// Check an MCP path in the declared server coordinate system. A caller
-    /// without project-relative observations cannot infer that base.
+    /// Check an MCP path against one validated `field_paths` selection, in the
+    /// declared server coordinate system. A caller without project-relative
+    /// observations cannot infer that base.
     fn field_path(
         &self,
         _pointer: Option<&str>,
         path: &str,
-        predicate: &Value,
-        recursive: bool,
-        relative_to: &str,
+        selection: &Value,
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
-        if relative_to != "cwd" {
+        if selection["relative_to"].as_str().unwrap_or("cwd") != "cwd" {
             return Ok(Some("evidence_unavailable"));
         }
-        self.argument_path(path, predicate, recursive, false, patterns)
+        self.argument_path(
+            path,
+            &selection["path"],
+            selection["recursive"] == true,
+            false,
+            patterns,
+        )
     }
     /// Bounded facts retained by the resource owner, never raw OS errors.
     fn predicate_evidence(&self, _key: &str) -> Option<Value> {
