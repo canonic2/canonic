@@ -470,6 +470,21 @@ pub(crate) enum DockerRuntime {
 }
 
 impl Evaluation {
+    /// The first verified assignment failure from a rule deciding this Ask.
+    pub(crate) fn command_environment_ask(&self) -> Option<(&rules::Check, &str)> {
+        if self.decision != Decision::Ask {
+            return None;
+        }
+        self.requirement_checks
+            .iter()
+            .filter(|check| {
+                check.applied
+                    && check.predicate_path == "/requirements/command_environment"
+                    && check.status == "failed"
+            })
+            .find_map(|check| Some((check, check.evidence.as_ref()?.get("variable")?.as_str()?)))
+    }
+
     pub(crate) fn allows_command_environment(&self) -> bool {
         self.decision == Decision::Allow
             && self

@@ -1,6 +1,6 @@
 //! Requirements for explicit assignments on a shell command.
 use super::{Error, Facts, Provider, selectors};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub(crate) const KEY: &str = "command_environment";
 pub(crate) const CAPABILITY: &str = "command-environment-v1";
@@ -48,17 +48,17 @@ pub(super) fn validate(value: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn check(
+pub(super) fn check<'a>(
     declarations: &Value,
-    facts: &Facts<'_>,
+    facts: &Facts<'a>,
     patterns: &dyn Provider,
-) -> Result<Option<&'static str>, Error> {
+) -> Result<Option<(&'a str, &'static str)>, Error> {
     let Some(assignments) = facts.command_environment else {
         return Ok(None);
     };
     for &(name, value) in assignments.values {
         let Some(constraint) = declarations.get(name) else {
-            return Ok(Some("field_missing"));
+            return Ok(Some((name, "field_missing")));
         };
         let failure = if let Some(exact) = constraint.get("exact") {
             (exact.as_str() != Some(value)).then_some("predicate_mismatch")
@@ -73,9 +73,31 @@ pub(super) fn check(
                 None => Some("evidence_unavailable"),
             }
         };
-        if failure.is_some() {
-            return Ok(failure);
+        if let Some(code) = failure {
+            return Ok(Some((name, code)));
         }
     }
     Ok(None)
+}
+
+pub(super) fn evidence(declarations: &Value, facts: &Facts<'_>, name: &str, code: &str) -> Value {
+    let mut evidence = json!({"variable": name});
+    if code == "evidence_unavailable" {
+        return evidence;
+    }
+    // Missing declarations are conclusive even after the first failed value check.
+    // Do not resume any value or filesystem checks for the remaining assignments.
+    let unlisted: std::collections::BTreeSet<_> = facts
+        .command_environment
+        .into_iter()
+        .flat_map(|assignments| assignments.values)
+        .map(|&(other, _)| other)
+        .filter(|other| {
+            *other != name && other.len() <= MAX_NAME_LENGTH && declarations.get(other).is_none()
+        })
+        .collect();
+    if !unlisted.is_empty() {
+        evidence["other_unlisted_variables"] = json!(unlisted);
+    }
+    evidence
 }

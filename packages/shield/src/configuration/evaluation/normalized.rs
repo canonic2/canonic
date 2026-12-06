@@ -222,52 +222,56 @@ impl Evaluation {
         }) else {
             return;
         };
-        let describe = |operation: &Operation, message: &str| {
-            let excerpt = analysis
-                .source_units
-                .get(operation.source_unit)
-                .zip(operation.span())
-                .and_then(|(unit, (start, end))| unit.source.get(start..end))
-                .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
-                .filter(|part| !part.is_empty() && part.chars().count() <= 120);
-            excerpt.map_or_else(
-                || format!("Part of this command {message}."),
-                |part| format!("`{part}` {message}."),
-            )
-        };
         let (rank, operation, message, alternatives) = chosen;
         let sources = analysis.sensitive_sources();
-        let private = |operation: &Operation| {
-            operation.private_input()
+        let render = |rank, operation: &Operation, message: &str, alternatives: &[String]| {
+            let private = operation.private_input()
                 || analysis
                     .source_units
                     .get(operation.source_unit)
-                    .is_some_and(|unit| sources.contains(&unit.source.as_str()))
+                    .is_some_and(|unit| sources.contains(&unit.source.as_str()));
+            let (assignment_source, assignment_arguments) =
+                operation.assignment_quotes(&analysis.operations);
+            let message = if operation.command_environment_ask().is_some() {
+                match operation.request().filter(|_| !private) {
+                    Some(request) => format!("`{}` {message}.", request.executable),
+                    None => format!("This command {message}."),
+                }
+            } else if assignment_source {
+                format!("This command {message}.")
+            } else {
+                let excerpt = analysis
+                    .source_units
+                    .get(operation.source_unit)
+                    .zip(operation.span())
+                    .and_then(|(unit, (start, end))| unit.source.get(start..end))
+                    .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|part| !part.is_empty() && part.chars().count() <= 120);
+                excerpt.map_or_else(
+                    || format!("Part of this command {message}."),
+                    |part| format!("`{part}` {message}."),
+                )
+            };
+            item(
+                rank,
+                operation,
+                message,
+                alternatives,
+                private,
+                assignment_arguments,
+            )
         };
-        let first = item(
-            *rank,
-            operation,
-            describe(operation, message),
-            alternatives,
-            private(operation),
-        );
+        let first = render(*rank, operation, message, alternatives);
         let others: Vec<_> = candidates
             .iter()
             .filter(|(rank, other, ..)| {
                 !denied
                     && *rank == 2
                     && !std::ptr::eq(*other, *operation)
-                    && other.coverage == Coverage::LiteralArgv
+                    && (other.coverage == Coverage::LiteralArgv
+                        || other.command_environment_ask().is_some())
             })
-            .map(|(rank, other, message, alternatives)| {
-                item(
-                    *rank,
-                    other,
-                    describe(other, message),
-                    alternatives,
-                    private(other),
-                )
-            })
+            .map(|(rank, other, message, alternatives)| render(*rank, other, message, alternatives))
             .collect();
         self.explanation.guidance.insert(0, first);
         self.explanation.guidance.extend(others);
@@ -326,6 +330,9 @@ fn reason(
             )
         });
     }
+    if !denied && let Some((check, name)) = operation.command_environment_ask() {
+        return Some(command_environment_reason(operation, check, name));
+    }
     let launcher = launcher(operation);
     Some(match operation.coverage {
         C::Partial if operation.interpreter_needs_review() => (
@@ -360,6 +367,7 @@ fn reason(
         }
         C::Partial => (2,"runs a program whose effects Shield cannot inspect, so the user decides".into(),vec![]),
         C::AssignmentPrefix => (2,"sets environment variables that can change what the command does, so the user decides".into(),vec![]),
+        C::CodeEnvironment if operation.assignment_guidance_from_launch() => return None,
         C::CodeEnvironment => (2, code_environment(operation.code_variables()), vec![
             "If the variable is not needed, run the command without it. For a recurring reviewed value, a rule's command_environment requirement can cover it.".into(),
         ]),
@@ -395,14 +403,18 @@ fn item(
     message: String,
     alternatives: &[String],
     private_input: bool,
+    assignment_arguments: bool,
 ) -> GuidanceRecord {
+    let environment_ask = operation.command_environment_ask().filter(|_| rank == 2);
     let mut item = GuidanceRecord {
         alternatives: alternatives.into(),
-        branch: None,
+        // This message contains bounded names and static rule text. The request
+        // remains subject to the normal private-input projection.
+        branch: environment_ask.map(|(check, _)| check.branch),
         candidate_only: true,
         message: Some(message),
         operation_ref: reference(operation),
-        rule_ref: None,
+        rule_ref: environment_ask.map(|(check, _)| check.rule_ref.clone()),
         source: Some(match rank {
             0 | 1 => "shield",
             2 => "decisive",
@@ -413,6 +425,7 @@ fn item(
         private_input,
     };
     if rank == 2
+        && !assignment_arguments
         && !matches!(
             operation.coverage,
             Coverage::BackgroundJobKill
@@ -451,6 +464,42 @@ fn item(
         }
     }
     item
+}
+fn command_environment_reason(
+    operation: &Operation,
+    check: &policy::rules::Check,
+    name: &str,
+) -> (u8, String, Vec<String>) {
+    let rule = check.rule_ref.rule_id();
+    let mut message = if check.code == "field_missing" {
+        format!("sets `{name}`, which rule `{rule}` does not name in `command_environment`")
+    } else {
+        format!("sets `{name}` to a value rule `{rule}` does not cover in `command_environment`")
+    };
+    let guidance = operation.evaluation().and_then(|candidate| {
+        candidate
+            .evaluation()
+            .guidance
+            .iter()
+            .find(|item| item.rule_ref.as_ref() == Some(&check.rule_ref))
+    });
+    if let Some(reason) = guidance.and_then(|item| item.message.as_deref()) {
+        message.push_str(". ");
+        message.push_str(reason.trim_end_matches('.'));
+    }
+    let code_variables = operation.uncovered_code_variables();
+    if !code_variables.is_empty() {
+        message.push_str(". Shield also reviews this command because it ");
+        message.push_str(&code_environment(code_variables));
+    }
+    if operation.coverage == Coverage::Partial {
+        message.push_str(". Shell analysis also requires review for this launch");
+    }
+    let mut alternatives = guidance.map_or_default(|item| item.alternatives.clone());
+    if alternatives.is_empty() {
+        alternatives.push("If the variable is unnecessary, run the command without it. For a recurring reviewed value, update the rule's command_environment requirement.".into());
+    }
+    (2, message, alternatives)
 }
 /// Names each code variable an assignment sets, who treats it as code and why.
 fn code_environment(variables: &[policy::rules::code_variables::Match]) -> String {

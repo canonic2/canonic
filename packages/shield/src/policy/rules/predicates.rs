@@ -30,7 +30,21 @@ pub(super) fn domain_matches(
     })
 }
 
-pub(super) type Failures = Vec<(String, &'static str)>;
+pub(super) struct Failure<'a> {
+    pub(super) key: String,
+    pub(super) code: &'static str,
+    pub(super) assignment: Option<&'a str>,
+}
+
+impl Failure<'_> {
+    pub(super) fn new(key: &str, code: &'static str) -> Self {
+        Self {
+            key: key.into(),
+            code,
+            assignment: None,
+        }
+    }
+}
 
 #[cfg(test)]
 #[test]
@@ -87,19 +101,31 @@ fn supabase_test_db_requires_request_path_before_observing_the_container() {
         );
     }
 }
-pub(super) fn checks(
+pub(super) fn checks<'a>(
     value: &Value,
-    facts: &Facts<'_>,
+    facts: &Facts<'a>,
     patterns: &dyn Provider,
-) -> Result<Failures, Error> {
+) -> Result<Vec<Failure<'a>>, Error> {
     let mut failures = Vec::new();
     let fields = value.as_object().ok_or(Error::Syntax)?;
     // Cheap conjuncts can establish a miss without initializing semantic work.
     for (key, predicate) in fields.iter().filter(|(k, _)| k.as_str() != "graphql") {
+        if key == command_environment::KEY {
+            if let Some((name, code)) = command_environment::check(predicate, facts, patterns)? {
+                failures.push(Failure {
+                    key: key.clone(),
+                    code,
+                    assignment: (name.len() <= command_environment::MAX_NAME_LENGTH)
+                        .then_some(name),
+                });
+            }
+            continue;
+        }
         let codes = predicate_codes(key, predicate, facts, patterns)?;
+        let start = failures.len();
         for code in codes {
-            if !failures.contains(&(key.clone(), code)) {
-                failures.push((key.clone(), code));
+            if !failures[start..].iter().any(|failure| failure.code == code) {
+                failures.push(Failure::new(key, code));
             }
         }
     }
@@ -107,7 +133,7 @@ pub(super) fn checks(
         && let Some(predicate) = fields.get("graphql")
     {
         for code in predicate_codes("graphql", predicate, facts, patterns)? {
-            failures.push(("graphql".into(), code));
+            failures.push(Failure::new("graphql", code));
         }
     }
     Ok(failures)
@@ -182,9 +208,6 @@ fn predicate_codes(
         },
         "argument_paths" => codes.extend(argument_paths(predicate, facts, patterns)?),
         "executable_location" => codes.extend(executable_location(predicate, facts, patterns)?),
-        command_environment::KEY => {
-            codes.extend(command_environment::check(predicate, facts, patterns)?);
-        }
         "docker_isolated_bind" => {
             codes.extend(docker_isolated_bind(predicate, facts, patterns)?);
         }

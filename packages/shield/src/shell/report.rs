@@ -436,6 +436,22 @@ impl Operation {
             _ => None,
         }
     }
+    pub(crate) fn command_environment_ask(&self) -> Option<(&crate::policy::rules::Check, &str)> {
+        self.evaluation()?.evaluation().command_environment_ask()
+    }
+    pub(crate) fn uncovered_code_variables(
+        &self,
+    ) -> &[crate::policy::rules::code_variables::Match] {
+        if let Data::Invocation { detail, .. } = &self.data
+            && let Invocation::Literal {
+                uncovered_code_variables,
+                ..
+            } = detail.as_ref()
+        {
+            return uncovered_code_variables;
+        }
+        &[]
+    }
     pub(super) fn trusted_container_decision(&mut self) -> Decision {
         if self.decision != Decision::Ask {
             return self.decision;
@@ -465,6 +481,51 @@ impl Operation {
             Data::Assignments { code_variables, .. } => code_variables,
             _ => &[],
         }
+    }
+    pub(crate) fn assignment_guidance_from_launch(&self) -> bool {
+        matches!(
+            self.data,
+            Data::Assignments {
+                guidance_from_launch: true,
+                ..
+            }
+        )
+    }
+    /// Whether source and literal argv would quote assignments explained by a launch.
+    pub(crate) fn assignment_quotes(&self, operations: &[Self]) -> (bool, bool) {
+        let Some(span) = self.span else {
+            return (false, false);
+        };
+        let arguments = self
+            .request()
+            .map_or(&[][..], |request| request.arguments.as_slice());
+        let mut source = false;
+        for operation in operations
+            .iter()
+            .filter(|operation| operation.source_unit == self.source_unit)
+        {
+            if let Data::Assignments {
+                assignments,
+                guidance_from_launch: true,
+                ..
+            } = &operation.data
+            {
+                for word in assignments
+                    .iter()
+                    .filter(|word| word.span.start < span.end && span.start < word.span.end)
+                {
+                    source = true;
+                    if word
+                        .literal
+                        .as_ref()
+                        .is_some_and(|assignment| arguments.contains(assignment))
+                    {
+                        return (true, true);
+                    }
+                }
+            }
+        }
+        (source, false)
     }
     pub(crate) fn argument_rewrite(&self) -> Option<&ArgumentRewrite> {
         if let Data::Invocation { detail, .. } = &self.data
@@ -505,6 +566,7 @@ pub(super) enum Data {
         assignments: Vec<structure::Word>,
         /// The assigned variables that change what a program runs.
         code_variables: Vec<crate::policy::rules::code_variables::Match>,
+        guidance_from_launch: bool,
     },
     Named {
         name: String,
@@ -542,6 +604,7 @@ pub(crate) enum ArgumentRewrite {
 pub(super) enum Invocation {
     Literal {
         interpreter_needs_review: bool,
+        uncovered_code_variables: Vec<crate::policy::rules::code_variables::Match>,
         effects: Option<Box<effects::Hints>>,
         evaluation_model: &'static str,
         context: Facts,

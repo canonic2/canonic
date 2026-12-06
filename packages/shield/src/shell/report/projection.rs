@@ -135,6 +135,7 @@ impl Serialize for Operation {
             Data::Assignments {
                 assignments,
                 code_variables,
+                ..
             } => {
                 fields.serialize_entry("assignments", assignments)?;
                 if !code_variables.is_empty() {

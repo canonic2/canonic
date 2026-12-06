@@ -33,7 +33,7 @@ fn timestamp(value: &str) -> Option<canonic_registry_kit::timestamp::Parts> {
     canonic_registry_kit::timestamp::parse(value).filter(|parts| parts.0 > 0)
 }
 pub(crate) use preconditions::{MAX_ALTERNATIVES, Precondition};
-use predicates::{Failures, checks, domain_matches};
+use predicates::{Failure, checks, domain_matches};
 
 /// Options grammars that pass over options they do not declare.
 pub(crate) const UNKNOWN_OPTIONS: &str = "unknown-options-v1";
@@ -1132,7 +1132,7 @@ impl Rule {
             .map_or(Ok(vec![]), |r| checks(r, facts, patterns))?;
         let requirements = self.requirements.as_ref().unwrap_or(&Value::Null);
         if !facts.known_arguments && requirements.get("arguments").is_some() {
-            failures.push(("arguments".into(), "evidence_unavailable"));
+            failures.push(Failure::new("arguments", "evidence_unavailable"));
         }
         if self.decision.allows()
             && self.conditions["domain"] == "argv"
@@ -1145,7 +1145,7 @@ impl Rule {
             if self.requirements.is_none() {
                 return Ok(None);
             }
-            failures.push(("targets".into(), "evidence_unavailable"));
+            failures.push(Failure::new("targets", "evidence_unavailable"));
         }
         let met = failures.is_empty();
         let branch = if met { "met" } else { "unmet" };
@@ -1217,7 +1217,7 @@ impl Rule {
         &self,
         facts: &Facts<'_>,
         patterns: &dyn Provider,
-        failures: &Failures,
+        failures: &[Failure<'_>],
         rule_ref: &RuleReference,
         branch: &'static str,
     ) -> Result<Vec<Check>, Error> {
@@ -1227,7 +1227,7 @@ impl Rule {
                 .as_object()
                 .ok_or(Error::Syntax)?
                 .keys()
-                .chain(failures.iter().map(|(key, _)| key))
+                .chain(failures.iter().map(|failure| &failure.key))
                 .collect();
             for key in keys {
                 let path = format!(
@@ -1239,7 +1239,10 @@ impl Rule {
                 } else {
                     "/requirements".into()
                 };
-                let failed: Vec<_> = failures.iter().filter(|(field, _)| field == key).collect();
+                let failed: Vec<_> = failures
+                    .iter()
+                    .filter(|failure| &failure.key == key)
+                    .collect();
                 let evidence = evidence::collect(
                     &requirements[key],
                     key,
@@ -1247,7 +1250,7 @@ impl Rule {
                     patterns,
                     failed
                         .iter()
-                        .any(|(_, code)| *code == "evidence_unavailable"),
+                        .any(|failure| failure.code == "evidence_unavailable"),
                 )?;
                 if failed.is_empty() {
                     requirement_checks.push(Check {
@@ -1262,20 +1265,30 @@ impl Rule {
                         private_input: false,
                     });
                 }
-                for (_, code) in failed {
+                for failure in failed {
                     requirement_checks.push(Check {
                         rule_ref: rule_ref.clone(),
                         operation_ref: "request".into(),
                         predicate_path: path.clone(),
-                        status: if *code == "evidence_unavailable" {
+                        status: if failure.code == "evidence_unavailable" {
                             "unknown"
                         } else {
                             "failed"
                         },
-                        code,
+                        code: failure.code,
                         branch,
                         applied: false,
-                        evidence: evidence.clone(),
+                        evidence: failure.assignment.map_or_else(
+                            || evidence.clone(),
+                            |name| {
+                                Some(command_environment::evidence(
+                                    &requirements[key],
+                                    facts,
+                                    name,
+                                    failure.code,
+                                ))
+                            },
+                        ),
                         private_input: false,
                     });
                 }
