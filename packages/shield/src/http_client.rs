@@ -93,14 +93,20 @@ fn client(executable: &str) -> Option<Client> {
 /// The environment variables that can change what a client requests, grouped
 /// by effect, for reported environments and native observations alike.
 /// Values are not retained: only whether a proxy value is nonempty matters.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent configuration and proxy observations"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Environment {
     /// A nonempty proxy variable or `NETRC`, which can change every fetch.
     any_client: bool,
     /// `CURL_HOME` or `XDG_CONFIG_HOME`, which locate curl's configuration.
     curl_config: bool,
-    /// `WGETRC`, `SYSTEM_WGETRC` or `XDG_CONFIG_HOME`, which locate wget's.
+    /// `WGETRC`, `SYSTEM_WGETRC`, `WGET2RC` or `XDG_CONFIG_HOME`.
     wget_config: bool,
+    /// Wget2 can read `SYSTEM_WGET2RC` even with `--no-config`.
+    wget2_system_config: bool,
 }
 
 impl Environment {
@@ -119,7 +125,8 @@ impl Environment {
             let name = name.as_ref();
             match name {
                 "CURL_HOME" => environment.curl_config = true,
-                "WGETRC" | "SYSTEM_WGETRC" => environment.wget_config = true,
+                "WGETRC" | "SYSTEM_WGETRC" | "WGET2RC" => environment.wget_config = true,
+                "SYSTEM_WGET2RC" => environment.wget2_system_config = true,
                 "XDG_CONFIG_HOME" => {
                     environment.curl_config = true;
                     environment.wget_config = true;
@@ -136,16 +143,18 @@ impl Environment {
         environment
     }
 
-    /// Whether these variables can change this fetch. A proxy or credentials
-    /// location always can. A location of this client's configuration can
-    /// unless the client skips its configuration (curl's leading `-q`, wget's
-    /// `--no-config`) and reads no netrc.
+    /// Whether these variables can change this fetch. Proxy and credential
+    /// locations always can, as can a Wget2 system override for wget.
+    /// Other configuration locations matter unless the client skips its
+    /// configuration and reads no netrc.
     pub(crate) fn changes(self, fetch: &Fetch<'_>) -> bool {
-        let config = match fetch.client {
-            Client::Curl => self.curl_config,
-            Client::Wget => self.wget_config,
-        };
-        self.any_client || (config && fetch.reads_config_or_netrc())
+        self.any_client
+            || match fetch.client {
+                Client::Curl => self.curl_config && fetch.reads_config_or_netrc(),
+                Client::Wget => {
+                    self.wget2_system_config || (self.wget_config && fetch.reads_config_or_netrc())
+                }
+            }
     }
 }
 
@@ -922,6 +931,8 @@ mod tests {
             ("XDG_CONFIG_HOME", [true, false, true, false]),
             ("WGETRC", [false, false, true, false]),
             ("SYSTEM_WGETRC", [false, false, true, false]),
+            ("WGET2RC", [false, false, true, false]),
+            ("SYSTEM_WGET2RC", [false, false, true, true]),
             ("HOME", [false; 4]),
         ] {
             for (command, expected) in [&curl[..], &curl_quiet, &wget, &wget_quiet]
@@ -936,6 +947,8 @@ mod tests {
             }
         }
         assert!(!changes("https_proxy", "", &curl));
+        assert!(changes("XDG_CONFIG_HOME", "", &wget));
+        assert!(!changes("XDG_CONFIG_HOME", "", &wget_quiet));
         // Shield ignores configuration locations only for a fetch that reads
         // neither configuration nor ~/.netrc. wget reads ~/.netrc by default,
         // so --no-config alone stays conservative.
