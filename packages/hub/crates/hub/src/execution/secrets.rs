@@ -148,23 +148,6 @@ pub(crate) struct Prepared {
     approved_revision: Option<String>,
 }
 
-#[cfg(unix)]
-impl Prepared {
-    /// Launch input already obtained from its owning tool.
-    pub(crate) fn launch_input(authority: &str) -> Self {
-        Self {
-            values: Resolved {
-                native: BTreeMap::new(),
-                members: BTreeMap::new(),
-                files: Vec::new(),
-            },
-            sources: BTreeMap::new(),
-            authority: authority.into(),
-            approved_revision: None,
-        }
-    }
-}
-
 impl Drop for Resolved {
     fn drop(&mut self) {
         use zeroize::Zeroize;

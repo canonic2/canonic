@@ -35,6 +35,13 @@ pub(super) fn review(value: &Value) -> Option<String> {
             for line in lines {
                 let _ = writeln!(output, "  {line}");
             }
+            for change in value["changes"].as_array().into_iter().flatten() {
+                if change["kind"] == "policy_contract" {
+                    for line in crate::review::changes::diff::migration_lines(change, label) {
+                        let _ = writeln!(output, "    {line}");
+                    }
+                }
+            }
             if let Some(notice) = automatic_mcp_notice(&value["candidate"]) {
                 let _ = writeln!(output, "  {notice}");
             }
@@ -328,6 +335,7 @@ fn changes(changes: &Value, candidate: &Value) -> Vec<String> {
                 (Some("access_paths"), _) => {
                     format!("~ access paths: {}", access_paths(&change["after"]))
                 }
+                (Some("policy_contract"), _) => "~ explicit access policy".into(),
                 (Some("mcp"), _)
                     if change.get("before").is_none() && change.get("after").is_none() =>
                 {
@@ -825,6 +833,7 @@ fn done(change: &Value) -> String {
             label(&change["role"]),
             label(&change["from"])
         ),
+        (Some("policy_contract"), _) => "Switched this project to explicit access policy.".into(),
         (Some("rule"), Some(kind)) => {
             let verb = match kind {
                 "added" => "Added",
@@ -911,6 +920,52 @@ mod tests {
             text,
             "Change policy\n  + acme/git 1.1.0 · strict profile · 2 rules · digest 0123456789ab\n  ~ acme/git profile 1.0.0 → strict\n  + rule status: allow git status\n  Permissions: stricter, for example acme write: ask → deny\n"
         );
+    }
+
+    #[test]
+    fn migration_review_names_scope_changes_and_retired_modes() {
+        let reference = crate::test_support::absolute("/acme/reference");
+        let scratch = crate::test_support::absolute("/acme/scratch");
+        let candidate = |schema| {
+            json!({
+                "config":json!({"schema_version":schema,
+                    "packs":[{"id":"acme/tools","version":"1.0.0","profile":"strict","path":"tools.yml"}],
+                    "access_paths":{"read":[reference]},
+                    "default_mode":{"codex":"allow-asks"}}).to_string(),
+                "local_config":json!({"schema_version":1,
+                    "access_paths":{"write":[scratch]},
+                    "ask_fallback":{"codex":"block"}}).to_string()
+            })
+        };
+        let before = candidate(1);
+        let after = candidate(2);
+        let changes =
+            crate::review::changes::diff::between(&json!({}), &before, &json!({}), &after);
+        let change = &changes[0];
+        assert_eq!(change["shared_default_mode"]["codex"], "allow-asks");
+        assert_eq!(change["local_ask_fallback"]["codex"], "block");
+        assert_eq!(change["implicit_location_roots_removed"], true);
+        let view = json!({"operation":"change policy","changes":changes,"candidate":after,
+            "comparison":{"relation":"unknown","complete":false}});
+        let terminal = review(&view).unwrap();
+        let grants = [
+            format!("Read grant for {reference} (shared)"),
+            format!("Read and write grant for {scratch} (local only)"),
+        ];
+        for expected in [
+            "schema version 2",
+            "project, managed workspace and agent working folders",
+            "acme/tools 1.0.0 with profile strict (shared)",
+            "codex allow-asks (shared)",
+            "codex block (local only)",
+            "batch grants",
+            "Restart Codex after migration to refresh cached permission rules.",
+        ]
+        .into_iter()
+        .chain(grants.iter().map(String::as_str))
+        {
+            assert!(terminal.contains(expected), "{terminal}");
+        }
     }
 
     #[test]

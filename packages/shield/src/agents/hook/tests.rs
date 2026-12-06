@@ -1835,6 +1835,7 @@ fn codebase_searches_have_no_native_walk_limit() {
     }
 }
 
+#[track_caller]
 fn assert_permitted(value: &Value, agent: &str) {
     let output = &value["hookSpecificOutput"];
     if agent == "codex" {
@@ -2275,9 +2276,9 @@ fn diagnostic_evaluation_records_core_decision_without_command_source() {
             "project_open_start",
             "project_open_ready",
             "registration_ready",
-            "policy_evaluation_start",
             "snapshot_load_start",
             "snapshot_load_ready",
+            "policy_evaluation_start",
             "policy_evaluation_ready",
             "native_handoff_ready",
             "history_start",
@@ -5426,6 +5427,258 @@ fn gate_staging_and_status_keep_policy_files_under_ordinary_policy() {
             "{source}: {result}"
         );
     }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture compares the same locations and exclusions across both hooks and policy preview"
+)]
+fn gate_inspection_of_project_policy_uses_read_effects_in_both_hooks() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let nested = root.join("src");
+    let rules = crate::policy::rules::document(&[json!({"id":"gate-fixture","decision":"allow",
+        "conditions":{"domain":"argv","executable":"gate","arguments":{"kind":"any"}}})])
+    .unwrap()
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 2\npacks: []\nrules: rules.yml\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let context = review::mcp::initialize_fixture(&root, &bundle);
+    fs::create_dir(&nested).unwrap();
+    fs::write(root.join("gate.yml"), "version: 2\n").unwrap();
+    fs::create_dir_all(root.join(".gate/state")).unwrap();
+    fs::write(root.join(".gate/state/worktree.json"), "{}").unwrap();
+    fs::write(root.join(".shield/policy.yml"), "example: true\n").unwrap();
+    fs::write(root.join(".env"), "EXAMPLE=test\n").unwrap();
+    fs::write(
+        root.join(".shield/config.local.yml"),
+        "schema_version: 2\naccess_paths:\n  deny_read: [.env]\n  deny_write: [.shield/policy.yml]\n",
+    )
+    .unwrap();
+    let connection = review::mcp::Connection::new("gate-effects".into());
+    let call_at = |cwd: &Path, agent: &str, source: &str| {
+        translate(
+            &root,
+            agent,
+            &serde_json::to_vec(&json!({"hook_event_name":"PreToolUse",
+            "tool_name":"Bash","tool_use_id":"gate-effects","session_id":"gate-effects",
+            "cwd":cwd,"tool_input":{"command":source}}))
+            .unwrap(),
+        )
+    };
+    let preview = |cwd: &Path, source: &str| {
+        review::mcp::call(
+            &context,
+            &connection,
+            "policy_evaluate",
+            &json!({"input":{"kind":"shell","source":source,
+                "dialect":if cfg!(windows) {"powershell"} else {"posix"},
+                "original_input":{"command":source}}, "context":{"cwd":cwd}}),
+            &|| Ok(()),
+        )["data"]
+            .clone()
+    };
+    for source in [
+        "gate explain .shield/policy.yml",
+        "gate diff -r private .shield/policy.yml",
+        "gate diff -r private -- .shield/policy.yml",
+        "gate discard -r private --dry-run .shield/policy.yml",
+        "gate explain .env",
+    ] {
+        for cwd in [&root, &nested] {
+            let evaluation = preview(cwd, source);
+            assert_eq!(
+                evaluation["decision"], "allow",
+                "{cwd:?} {source}: {evaluation}"
+            );
+            for agent in ["claude", "codex"] {
+                let result = call_at(cwd, agent, source);
+                assert_eq!(result, json!({}), "{agent} {cwd:?} {source}: {result}");
+            }
+        }
+    }
+    for (source, access, entry) in [
+        ("gate diff -r private .env", "read", ".env"),
+        ("gate diff -r private -- .env", "read", ".env"),
+        ("gate discard -r private --dry-run .env", "read", ".env"),
+        (
+            "gate discard -r private .shield/policy.yml",
+            "write",
+            ".shield/policy.yml",
+        ),
+    ] {
+        for cwd in [&root, &nested] {
+            let evaluation = preview(cwd, source);
+            assert_eq!(
+                evaluation["decision"], "deny",
+                "{cwd:?} {source}: {evaluation}"
+            );
+            assert_eq!(
+                evaluation["explanation"]["reason"],
+                format!("project-{access}-denied")
+            );
+            assert!(
+                evaluation["explanation"]["requirement_checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|check| {
+                        check["rule_ref"]["rule_id"] == format!("access_paths.deny_{access}")
+                            && check["evidence"]["entry"] == entry
+                    }),
+                "{cwd:?} {source}: {evaluation}"
+            );
+            for agent in ["claude", "codex"] {
+                let result = call_at(cwd, agent, source);
+                assert_eq!(
+                    denial_decision(&result),
+                    "deny",
+                    "{agent} {cwd:?}: {result}"
+                );
+                assert!(
+                    reason(&result).contains(&format!("{access} exclusions")),
+                    "{agent} {cwd:?}: {result}"
+                );
+            }
+        }
+    }
+    for agent in ["claude", "codex"] {
+        let redirected = call(
+            &root,
+            agent,
+            "gate explain .shield/policy.yml > .shield/policy.yml",
+        );
+        assert_eq!(
+            denial_decision(&redirected),
+            "deny",
+            "{agent}: {redirected}"
+        );
+    }
+}
+
+#[test]
+fn git_restore_content_exclusion_uses_the_same_path_with_or_without_separator() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let config =
+        "schema_version: 2\npacks: []\naccess_paths:\n  write: [.]\n  deny_write: [record.txt]\n";
+    let bundle = Bundle::capture(config, &[], None).unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    fs::write(root.join("record.txt"), "example").unwrap();
+    for source in [
+        "git restore record.txt",
+        "git restore -- record.txt",
+        "git restore --source HEAD record.txt",
+        "git restore --source=HEAD -- record.txt",
+        "git restore -s HEAD -- record.txt",
+        "git restore -sHEAD record.txt",
+    ] {
+        for agent in ["claude", "codex"] {
+            let result = call(&root, agent, source);
+            assert_eq!(
+                denial_decision(&result),
+                "deny",
+                "{agent} {source}: {result}"
+            );
+            assert!(
+                reason(&result).contains("write exclusions"),
+                "{agent} {source}: {result}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_policy_keeps_scope_permissions_passive_and_asks_for_selected_effects() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"review-policy-edit","decision":"ask",
+            "conditions":{"domain":"argv","executable":"gate","arguments":{"kind":"any"},
+            "targets":{"action":"write","any":{"reaches":{"root":"project","path":".shield/policy.yml"}}}}}),
+        json!({"id":"denied-tool","decision":"deny",
+            "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"any"}}}),
+    ]).unwrap().to_string();
+    let config = "schema_version: 2\npacks: []\nrules: rules.yml\naccess_paths:\n  write: [.]\n";
+    let bundle = Bundle::capture(config, &[], Some(&rules)).unwrap();
+    let context = review::mcp::initialize_fixture(&root, &bundle);
+    fs::write(root.join("gate.yml"), "version: 2\n").unwrap();
+    fs::create_dir_all(root.join(".gate/state")).unwrap();
+    fs::write(root.join(".gate/state/worktree.json"), "{}").unwrap();
+    fs::write(root.join("note.txt"), "example").unwrap();
+    fs::write(root.join(".shield/policy.yml"), "example: true\n").unwrap();
+    for source in [
+        "cp note.txt .shield/policy.yml",
+        "gate explain .shield/policy.yml",
+        "/usr/bin/gate explain .shield/policy.yml",
+        "gate discard -r private --dry-run .shield/policy.yml",
+    ] {
+        let reply = call(&root, "claude", source);
+        assert_eq!(reply, json!({}), "{source}: {reply}");
+    }
+    let token = launch_token(review::session_modes::Mode::AllowAll);
+    let blocked = claude_session_call(&root, "acme opaque", "explicit-fixture", Some(&token));
+    assert_eq!(denial_decision(&blocked), "deny", "{blocked}");
+    let sensitive = call(&root, "claude", "cat .shield/state/state.json");
+    assert_eq!(denial_decision(&sensitive), "deny", "{sensitive}");
+
+    let source = "gate discard -r private --all";
+    let diagnostic = review::mcp::call(
+        &context,
+        &review::mcp::Connection::new("selected-mutation".into()),
+        "policy_evaluate",
+        &json!({"input":{"kind":"shell","source":source,"dialect":"posix","original_input":{"command":source}},"context":{"cwd":root}}),
+        &|| Ok(()),
+    );
+    assert_eq!(diagnostic["data"]["decision"], "ask", "{diagnostic}");
+    assert!(
+        diagnostic["data"]["explanation"]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| { rule["rule_id"] == "review-policy-edit" && rule["applied"] == true }),
+        "{diagnostic}"
+    );
+    let ask = claude_session_call(&root, source, "explicit-fixture", Some(&token));
+    assert_eq!(
+        ask["hookSpecificOutput"]["permissionDecision"], "ask",
+        "{ask}"
+    );
+}
+
+#[test]
+fn explicit_file_search_leaves_names_to_the_host_and_denies_excluded_content() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let bundle = Bundle::capture(
+        "schema_version: 2\npacks: []\naccess_paths:\n  read: [.]\n  deny_read: [.env]\n",
+        &[],
+        None,
+    )
+    .unwrap();
+    review::mcp::initialize_fixture(&root, &bundle);
+    fs::write(root.join(".env"), "Acme").unwrap();
+    let listing = tool(
+        &root,
+        "claude",
+        "Glob",
+        &json!({"pattern":".env","path":root}),
+    );
+    assert_eq!(listing, json!({}), "{listing}");
+    let search = tool(
+        &root,
+        "claude",
+        "Grep",
+        &json!({"pattern":"Acme","path":root}),
+    );
+    assert_eq!(denial_decision(&search), "deny", "{search}");
+    assert!(reason(&search).contains("read exclusions"), "{search}");
 }
 
 #[test]

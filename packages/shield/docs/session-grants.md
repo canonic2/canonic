@@ -1,5 +1,9 @@
 # Approve a batch for one conversation
 
+Batch session grants apply to legacy project policy. With
+[explicit access policy](policy-files.md#migrate-a-legacy-project), review
+exact requests or create an explicit rule for recurring operations.
+
 Session grants let you approve repeated operations during one Claude Code or
 Codex conversation. Your project's packs and policy stay unchanged. Other
 conversations keep their normal Ask and Deny decisions.

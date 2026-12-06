@@ -24,7 +24,7 @@ fn init_in_a_clone_needs_no_review_and_creates_no_activation() {
     fs::write(clone.path().join(".shield/config.yml"), config).unwrap();
     fs::write(clone.path().join(".shield/rules.yml"), rules).unwrap();
     // JSON mode has no terminal: init succeeds because there is nothing to review.
-    let report = initialize_in_cache(clone.path(), None, true, None, Baseline::Skip).unwrap();
+    let report = initialize_in_cache(clone.path(), None, true, None, None).unwrap();
     assert_ne!(report["project_id"], before.project_id);
     assert!(report["policy_files"]["digest"].is_string(), "{report}");
     let saved: Value =
@@ -1551,6 +1551,30 @@ fn symlinked_and_oversized_configuration_is_never_replaced() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn first_codex_setup_reviews_a_default_mode_only_under_legacy_policy() {
+    for (schema, expected) in [
+        (1, json!({"codex":{"before":null,"after":"allow-asks"}})),
+        (2, json!({})),
+    ] {
+        let (root, context) = fixture();
+        fs::write(
+            root.path().join(".shield/config.yml"),
+            format!("schema_version: {schema}\npacks: []\n"),
+        )
+        .unwrap();
+        assert!(registration(&meta(&context)).unwrap().is_none());
+        let review = workflow::review(
+            &context,
+            Some(IntegrationChoice::agent("codex")),
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(review["default_modes"], expected);
+    }
 }
 
 #[test]

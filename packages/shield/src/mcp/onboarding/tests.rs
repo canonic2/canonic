@@ -146,6 +146,11 @@ fn project_setup_detects_hub_and_repeats_without_confirmation() {
     assert_eq!(result["setup_status"], "initialized", "{reply}");
     assert_eq!(result["next"]["server"], "hub");
     assert_eq!(result["next"]["tool"], "setup");
+    let authoring = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
+    let policy: Value = crate::policy::parse(&authoring).unwrap();
+    assert_eq!(policy["packs"], json!([]), "{policy}");
+    assert!(policy.get("default_mode").is_none(), "{policy}");
+    assert!(!root.path().join(".shield/config.local.yml").exists());
     let definition = root.path().join(".hub/mcp/shield.yml");
     let before = std::fs::read(&definition).unwrap();
     let ignore = root.path().join(".shield/.gitignore");

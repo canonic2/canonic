@@ -161,8 +161,8 @@ pub(crate) trait AgentAdapter: Sync {
     fn accepts_unpinned_hook_events(&self) -> bool {
         false
     }
-    /// The default mode setup offers first for a host that needs one.
-    fn initial_default_mode(&self) -> crate::review::integrations::DefaultMode {
+    /// The mode reviewed when first connecting to a legacy project.
+    fn initial_legacy_default_mode(&self) -> crate::review::integrations::DefaultMode {
         crate::review::integrations::DefaultMode::AllowAsks
     }
     /// Exact earlier event sets whose missing advisory callbacks do not require

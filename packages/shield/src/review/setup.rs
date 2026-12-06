@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub(crate) const TOOL: &str = "setup";
-pub(crate) const DESCRIPTION: &str = "Set up or repair Shield for this connection's project. Reuse saved integration choices or detect the project's publisher or agent. New projects use the Recommended baseline by default. Changes require human confirmation; unchanged setup does not.";
+pub(crate) const DESCRIPTION: &str = "Set up or repair Shield for this connection's project. Reuse saved integration choices or detect the project's publisher or agent. Select a profile to add Baseline to a new project. Changes require human confirmation; unchanged setup does not.";
 
 pub(crate) fn schema() -> Value {
     let ids: Vec<_> = integrations::host_definition::HOSTS
@@ -14,7 +14,7 @@ pub(crate) fn schema() -> Value {
         .collect();
     json!({"type":"object","additionalProperties":false,"properties":{
         "agents":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","enum":ids}},
-        "profile":{"type":"string","enum":["loose","recommended","strict"],"description":"Baseline profile for a new project."}
+        "profile":{"type":"string","enum":["loose","recommended","strict"],"description":"Select Baseline and its profile for a new project."}
     }})
 }
 

@@ -310,6 +310,9 @@ fn change_lines(change: &Value) -> Vec<String> {
             text(&change["id"])
         ),
         Some("access_paths") => return access_path_lines(change, local),
+        Some("policy_contract") => {
+            return crate::review::changes::diff::migration_lines(change, text);
+        }
         Some("variable" | "override") => format!(
             "{}: {} {} for the {} rule pack{local} ({} → {}).{}",
             if change["kind"] == "variable" {
@@ -335,9 +338,31 @@ fn change_lines(change: &Value) -> Vec<String> {
 
 fn access_path_lines(change: &Value, local: &str) -> Vec<String> {
     let mut lines = Vec::new();
-    for (access, label) in [
-        ("read", "read files in"),
-        ("write", "read and change files in"),
+    for (access, label, add, remove) in [
+        (
+            "read",
+            "read files in",
+            "Allow agents to",
+            "Remove permission to",
+        ),
+        (
+            "write",
+            "read and change files in",
+            "Allow agents to",
+            "Remove permission to",
+        ),
+        (
+            "deny_read",
+            "read",
+            "Deny permission to",
+            "Remove the explicit denial to",
+        ),
+        (
+            "deny_write",
+            "change",
+            "Deny permission to",
+            "Remove the explicit denial to",
+        ),
     ] {
         let old = change["before"][access]
             .as_array()
@@ -345,10 +370,7 @@ fn access_path_lines(change: &Value, local: &str) -> Vec<String> {
         let new = change["after"][access]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
-        for (from, to, verb) in [
-            (new, old, "Allow agents to"),
-            (old, new, "Remove permission to"),
-        ] {
+        for (from, to, verb) in [(new, old, add), (old, new, remove)] {
             let count = from.iter().filter(|path| !to.contains(path)).count();
             for path in from.iter().filter(|path| !to.contains(path)).take(4) {
                 lines.push(format!("{verb} {label} {}{local}.", text(path)));
@@ -418,6 +440,7 @@ fn brief(change: &Value) -> String {
             }
         }
         Some("access_paths") => "change folder access".into(),
+        Some("policy_contract") => "switch to explicit access policy".into(),
         Some("mcp") => format!("change MCP connection {}", text(&change["id"])),
         _ => "change pack settings".into(),
     }

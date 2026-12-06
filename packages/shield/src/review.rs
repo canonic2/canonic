@@ -512,6 +512,15 @@ pub(crate) fn plan_cache_directory() -> std::path::PathBuf {
     files::plans(&cache::default_directory().expect("test cache directory"))
 }
 
+/// Inspect the shared authoring document's policy contract without compiling it.
+pub(crate) fn uses_explicit_policy(project: &Path) -> bool {
+    let config = crate::layout::config_file(project);
+    crate::application::read(&config)
+        .ok()
+        .and_then(|source| crate::policy::parse::<serde_json::Value>(&source).ok())
+        .is_some_and(|document| document["schema_version"] == 2)
+}
+
 /// The cache folder the policy loader reads this project's plans from, which
 /// native path guards protect.
 pub(crate) fn compiled_cache_root(project: &Path) -> Result<Option<std::path::PathBuf>, Error> {

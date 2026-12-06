@@ -5,13 +5,9 @@ print results directly. For setup, follow [your first project](getting-started.m
 
 ## What initialization reviews
 
-`shield init` asks for a baseline profile and agent integrations, then shows
-the policy and settings changes for confirmation. Recommended is preselected.
-`shield init --profile strict` selects Strict directly; `--no-baseline` skips the
-default pack addition. Existing selected baseline profiles are preserved.
-Codex setup preserves a saved default mode or defaults a new choice to
-`allow-asks` for every profile. The final review shows the default mode and its
-scope for confirmation.
+`shield init` asks which agent integrations to connect, then shows the policy
+and settings changes for confirmation. `shield init --profile strict` selects
+the Baseline pack with the Strict profile. Existing pack selections are preserved.
 
 The baseline comes from the pinned main registry, regardless of your default
 source. Its artifacts, dependencies, and catalog checkpoint are written together;
@@ -78,7 +74,7 @@ interfaces never acquire this operator UI or emit human presentation.
 | Command | Workflow |
 | --- | --- |
 | `setup` | Initialize, repeat, or repair Shield using saved or detected choices |
-| `init` | Review default baseline and project configuration, select agents, confirm enrollment |
+| `init` | Review project configuration, select agents, confirm enrollment |
 | `mcp setup [--agent AGENT]... [--remove] [--pending review\|cancel] [--dry-run]` | Install, repair or remove project hooks/MCP integrations; omission opens guided selection or resumes confirmed work; pending reviews conflicts or cancellation; removal keeps unselected agents; restart/trust the agent after registration changes |
 | `status`, `doctor` | Inspect the policy files, history, registrations and reported problems |
 | `pack search`, `pack info` | Discover releases and inspect source, compatibility, profiles and rules before installation |

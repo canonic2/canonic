@@ -87,13 +87,12 @@ and offers its own approval flow. Accept an exact one-time request in Shield's
 confirmation form to let the agent retry once, or review a rule for future
 matching requests. WebSearch follows the normal project policy.
 
-Codex PreToolUse cannot show a Shield approval prompt. A new setup sets its
-default mode to `allow-asks` for every profile; repeated setup preserves the
-saved choice. Under `allow-asks`, valid unmatched requests and explicit Ask
-rules can proceed. A [session mode](session-modes.md) changes this for one
-conversation on any host.
-The policy result remains Ask, and history does not record that as individual
-operator approval. Codex's own sandbox and approvals still apply.
+Codex PreToolUse cannot show a Shield approval prompt. In explicit access
+policy, a matching Ask rule offers an exact request review when the Shield
+connection supports it. When Shield has no applicable requirement, the host
+handles permissions. Shield records the available evidence for the request.
+Projects with [legacy policy](policy-files.md#migrate-a-legacy-project) keep
+their reviewed settings while preparing migration.
 
 Shield evaluates file edits and shell invocations separately. A shell command
 can match an Allow rule and still reach Ask if it runs code Shield cannot
@@ -106,11 +105,9 @@ that read filesystem operands directly use the usual file-read protections.
 Raw directory comparisons require narrowing to specific files because they
 can descend into ignored state.
 
-Some requests still block: protection failures, invalid mapped requests, requests
-requiring a rewrite, and Asks fully covered by Shield's Codex prefix rules.
-Unmodeled Codex internal tools retain host permissions without a Shield decision.
-Automatic Ask allowance is also suspended while a confirmed setup needs repair.
-See [native interception](claude-project.md) for the exact boundaries.
+Protection failures, invalid mapped requests and forms that require a rewrite
+can be refused. Unmodeled Codex internal tools retain host permissions. See
+[native interception](claude-project.md) for the exact boundaries.
 
 The `shield request approve` CLI grants an exact stored request for supported SDK
 reads or checked native execution. Native-hook retries use the separate

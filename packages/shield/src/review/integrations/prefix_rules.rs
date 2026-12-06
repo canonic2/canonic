@@ -209,6 +209,19 @@ pub(crate) fn drifted(root: &Path, prefixes: &[CodexPrefix]) -> bool {
     })
 }
 
+/// Only Shield's former projection can invalidate an explicit-policy handoff.
+/// If its reserved file cannot be inspected, its ownership is unverified.
+pub(crate) fn retired_projection(root: &Path, adapter: &dyn agents::AgentAdapter) -> bool {
+    adapter
+        .spec()
+        .prefix_rules_path
+        .is_some_and(|path| match files::read(root, path) {
+            Ok(Some(text)) => adapter.owns_prefix_rules(&text),
+            Ok(None) => false,
+            Err(_) => true,
+        })
+}
+
 /// Report a missing, stale, edited or unowned prefix rules file.
 pub(in crate::review) fn diagnose(
     root: &Path,

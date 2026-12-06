@@ -75,6 +75,33 @@ fn scope() -> Value {
     json!([{"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"options","prefix":["merge"],"flags":["--squash"],"values":[{"name":"--repo","match":{"exact":"github.example.com/acme/app"},"repeat":"forbid"},{"name":"--head","match":{"regex":"[a-f0-9]{40}"},"repeat":"forbid"}],"require_all":["--squash","--repo","--head"],"operands":{"min":1,"max":1,"match":{"regex":"[1-9][0-9]*"}}},"cwd":{"within":{"root":"project"}}}}])
 }
 
+#[test]
+fn explicit_policy_retires_pending_reusable_grants_and_new_offers() {
+    let (root, context, reference) = fixture();
+    let offer = json!({"session_ref":reference,"idempotency_key":"fixture","scope":scope()});
+    let pending = propose(&context, &offer).unwrap();
+    let args = &pending["apply_arguments"];
+    assert!(confirmation(&context, args).unwrap().is_some());
+    std::fs::write(
+        crate::layout::config_file(root.path()),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    assert!(matches!(propose(&context, &offer), Err(Error::Invalid(_))));
+    assert!(matches!(
+        confirmation(&context, args),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        apply(&context, args, true),
+        Err(Error::Invalid(_))
+    ));
+    let record = show(&context, &json!({"proposal_id":pending["proposal_id"]})).unwrap();
+    assert_eq!(record["proposal_status"], "pending");
+    assert_eq!(record["apply_arguments"], Value::Null);
+    assert_eq!(show(&context, &json!({})).unwrap()["supported"], false);
+}
+
 fn proposal(context: &Context, reference: &str) -> Value {
     propose(
         context,

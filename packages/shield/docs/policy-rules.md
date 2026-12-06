@@ -487,6 +487,13 @@ to that file, while a folder covers its contents. A file entry does not prevent
 access through other approved paths. If Shield cannot verify a path, it reports
 the failed check rather than asking for another folder approval.
 
+For explicit access policy, configure roots and content exclusions in
+[policy files](policy-files.md#declare-project-access). To select a write that
+can reach a path within a recursive effect, use
+`targets: {action: write, any: {reaches: {root: project, path: private/}}}`.
+Declare `path-reaches-v1` with `location-v1` in documents that use this
+predicate.
+
 ### Write Git diff output
 
 Shield checks explicit output files as write targets for `git diff`,

@@ -1,59 +1,49 @@
-//! Gate's submitted staging and status paths at the native hook boundary.
-use super::{Access, Finding, Guard, Protection, git, removal, resolve_existing, submitted_path};
+//! Gate's submitted inspection and staging paths at the native hook boundary.
+use super::{
+    Access, Finding, Guard, Protection, git, inspect_path, removal, strictest, submitted_path,
+};
+use crate::location::gate::{Effect, inspect, project_worktree};
 use std::path::Path;
 
 pub(super) fn access(arguments: &[&str], context: Option<(&Path, &Path)>) -> Access {
-    let access = named_access(arguments);
-    if access != Access::Write && context.is_some_and(|(root, cwd)| at_root(root, cwd)) {
-        access
+    let located =
+        |command| context.is_some_and(|(root, cwd)| project_worktree(root, cwd, command).is_some());
+    if let Some((effect, command, _)) = inspect(arguments) {
+        return match effect {
+            Effect::Metadata if located(command) => Access::Metadata,
+            Effect::Read if located(command) => Access::Diff,
+            _ => Access::Write,
+        };
+    }
+    if ordinary_staging(arguments) && located("add") {
+        Access::Index
     } else {
         Access::Write
     }
 }
 
-fn at_root(root: &Path, cwd: &Path) -> bool {
-    (root == cwd || resolve_existing(root) == resolve_existing(cwd)) && gate_config_at(root)
-}
-
-fn gate_config_at(root: &Path) -> bool {
-    ["gate.yml", ".config/gate.yml"]
-        .iter()
-        .any(|file| root.join(file).is_file())
-}
-
-/// Gate resolves path operands from its worktree root, not a nested cwd.
-/// Recognize ordinary index staging and metadata status from a known root.
-fn named_access(arguments: &[&str]) -> Access {
+fn ordinary_staging(arguments: &[&str]) -> bool {
     let arguments = arguments.strip_prefix(&["--json"]).unwrap_or(arguments);
-    let Some((command, rest)) = arguments.split_first() else {
-        return Access::Write;
+    let ["add", rest @ ..] = arguments else {
+        return false;
     };
-    let mut options = rest.iter().copied().take_while(|arg| *arg != "--");
-    if *command == "status" {
-        if options.any(|arg| matches!(arg.split('=').next(), Some("--project" | "--config"))) {
-            return Access::Write;
-        }
-        return Access::Metadata;
-    }
-    if *command != "add" {
-        return Access::Write;
-    }
     // Force, patch input, path-list files and alternate roots retain the
     // conservative default. Ordinary staging honors the worktree's ignores.
+    let mut options = rest.iter().copied().take_while(|arg| *arg != "--");
     while let Some(arg) = options.next() {
         match arg {
             "-r" | "--repo" => {
                 if options.next().is_none_or(|value| value.starts_with('-')) {
-                    return Access::Write;
+                    return false;
                 }
             }
             "--json" | "-A" | "--all" | "-u" | "--update" | "-N" | "--intent-to-add" | "-n"
             | "--dry-run" | "--chmod=+x" | "--chmod=-x" => {}
             _ if arg.starts_with("--repo=") || !arg.starts_with('-') => {}
-            _ => return Access::Write,
+            _ => return false,
         }
     }
-    Access::Index
+    true
 }
 
 pub(super) fn force_staging(
@@ -96,7 +86,7 @@ pub(super) fn force_staging(
     };
     // Gate resolves all operands from its worktree root. Unknown roots and
     // selectors read at execution time can reach protected files anywhere.
-    if alternate || !cwd_known || paths.is_empty() || !at_root(root, cwd) {
+    if alternate || !cwd_known || paths.is_empty() || project_worktree(root, cwd, "add").is_none() {
         return (Protection::Blocked, None);
     }
     paths
@@ -109,6 +99,35 @@ pub(super) fn force_staging(
                 Some(path.to_string_lossy().into_owned()),
             )
         })
+}
+
+pub(super) fn named_paths(
+    arguments: &[&str],
+    root: &Path,
+    cwd: &Path,
+    cwd_known: bool,
+    guard: Guard<'_>,
+) -> Finding {
+    let Some((effect, command, paths)) = inspect(arguments) else {
+        return (Protection::None, None);
+    };
+    let Some(worktree) = cwd_known
+        .then(|| project_worktree(root, cwd, command))
+        .flatten()
+    else {
+        return (Protection::None, None);
+    };
+    let access = match effect {
+        Effect::Metadata => Access::Metadata,
+        Effect::Read => Access::Diff,
+        Effect::Discard => Access::Write,
+    };
+    // Fixed protections resolve aliases at the same root as the project policy.
+    strictest(
+        paths
+            .into_iter()
+            .map(|path| inspect_path(path, &worktree, guard, access)),
+    )
 }
 
 #[cfg(all(test, unix))]

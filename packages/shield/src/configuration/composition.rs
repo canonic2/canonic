@@ -136,6 +136,10 @@ impl Effective {
         &self.scopes[0].lock.document.access_paths
     }
 
+    pub(crate) fn explicit_access(&self) -> bool {
+        self.scopes[0].lock.document.explicit_access
+    }
+
     pub(super) fn selections(&self) -> impl Iterator<Item = (&str, Profile)> {
         self.packs
             .iter()

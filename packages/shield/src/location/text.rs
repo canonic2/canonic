@@ -145,10 +145,15 @@ pub(super) fn collect(
     let reads_directories = Path::new(executable)
         .file_name()
         .is_some_and(|leaf| leaf == "nl");
+    let is_diff = Path::new(executable).file_name() == Some("diff".as_ref());
+    let mut directory_operands = Vec::new();
     let mut unavailable = Vec::new();
     for operand in parsed.inputs(&missing) {
         let path = cwd.join(operand);
         let metadata = fs::metadata(&path);
+        if is_diff && metadata.as_ref().is_ok_and(fs::Metadata::is_dir) {
+            directory_operands.push(path.clone());
+        }
         let issue = match super::targets::metadata_issue(&metadata) {
             None if !reads_directories && metadata.as_ref().is_ok_and(fs::Metadata::is_dir) => {
                 Some("directory")
@@ -169,13 +174,17 @@ pub(super) fn collect(
     let items = parsed
         .entries(&missing)
         .into_iter()
-        .map(|(write, follow, path)| Target {
-            action: if write { "write" } else { "read" },
-            role: if write { "destination" } else { "source" },
-            path: cwd.join(path),
-            recursive: false,
-            descendants: Descendants::All,
-            follow,
+        .map(|(write, follow, path)| {
+            let path = cwd.join(path);
+            Target {
+                action: if write { "write" } else { "read" },
+                role: if write { "destination" } else { "source" },
+                // Directory comparisons can read children even without -r.
+                recursive: directory_operands.contains(&path),
+                path,
+                descendants: Descendants::All,
+                follow,
+            }
         })
         .collect();
     Some(Targets {

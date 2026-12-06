@@ -692,7 +692,7 @@ fn rebuild_layers(
                 .to_owned(),
         );
     }
-    let mut config = json!({"schema_version":1,"packs":selections});
+    let mut config = json!({"schema_version":previous["schema_version"],"packs":selections});
     // Settings keys ride along with the configuration a pack change rebuilds.
     for field in [
         "access_paths",
@@ -1245,6 +1245,13 @@ fn prepare_shared_add(
             profile.map_or_else(|| rows[index]["profile"].clone(), |p| json!(p)),
         )
     } else {
+        if profile.is_none()
+            && super::uses_explicit_policy(std::path::Path::new(&context.project_root))
+        {
+            return Err(Error::Invalid(
+                "choose a profile for the new pack selection",
+            ));
+        }
         (
             new_selector(before, source.identity(), &entry.id),
             json!(profile.unwrap_or(Profile::Recommended)),

@@ -78,6 +78,7 @@ impl Serialize for RequestEvidence<'_> {
 enum Scope {
     Custom,
     Pack,
+    Project,
 }
 
 /// Field order retains the canonical JSON shape of existing resolver evidence.
@@ -109,6 +110,15 @@ impl Serialize for RuleReference {
 }
 
 impl RuleReference {
+    pub(crate) fn project_path(field: &str) -> Self {
+        Self {
+            pack_selector: None,
+            rule_id: format!("access_paths.{field}"),
+            scope: Scope::Project,
+            unavailable: false,
+        }
+    }
+
     pub(crate) fn rule_id(&self) -> &str {
         &self.rule_id
     }

@@ -675,6 +675,7 @@ impl Server {
         let get = Arguments(arguments);
         let result = match name {
             "agent_start" => (|| {
+                crate::features::agents::shield::validate_mode(arguments["shield_mode"].as_str())?;
                 let workspace = workspaces::select_id(root, arguments["workspace"].as_str())?;
                 let started = self.agent_terminals.start(
                     root,
@@ -685,10 +686,6 @@ impl Server {
                         prompt: get.text("prompt"),
                         request_id: get.text("request_id"),
                         config: None,
-                        shield_mode: crate::features::agents::shield::parse_mode(
-                            arguments["shield_mode"].as_str(),
-                        )?,
-                        shield_token: None,
                     },
                     || context.check().is_err(),
                 );

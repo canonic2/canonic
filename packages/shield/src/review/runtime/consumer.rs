@@ -251,9 +251,14 @@ pub(crate) struct NativeAuthority {
     expiration: Option<ExpirationWindow>,
     modes: serde_json::Value,
     installed: serde_json::Value,
+    explicit_access: bool,
     _registry: crate::review::registry_trust::Guard,
 }
 impl NativeAuthority {
+    pub(crate) fn is_passive(&self) -> bool {
+        self.explicit_access
+    }
+
     pub(crate) fn same_source(&self, other: &Self) -> bool {
         self.identity == other.identity && self.expiration == other.expiration
     }
@@ -298,6 +303,10 @@ impl NativeSource {
         self.evaluator.effective().access_paths()
     }
 
+    pub(crate) fn explicit_access(&self) -> bool {
+        self.evaluator.effective().explicit_access()
+    }
+
     /// Acquire shared registry trust. The native handoff revalidates source
     /// bytes and expiration after waiting, immediately before it grants access.
     pub(crate) fn acquire(&self, root: &Path) -> Result<NativeAuthority, Error> {
@@ -320,6 +329,7 @@ impl NativeSource {
             expiration: self.expiration,
             modes: state.operator["registry_trust"].clone(),
             installed: state.operator["installed"].clone(),
+            explicit_access: self.explicit_access(),
             identity: self.identity.clone(),
             _registry: registry,
         })
@@ -421,6 +431,9 @@ impl Snapshot {
     }
     pub(crate) fn access_paths(&self) -> &crate::configuration::AccessPaths {
         self.evaluator.effective().access_paths()
+    }
+    pub(crate) fn explicit_access(&self) -> bool {
+        self.evaluator.effective().explicit_access()
     }
     pub(crate) fn time_sensitive(&self) -> bool {
         self.evaluator.time_sensitive()
@@ -526,10 +539,24 @@ impl Snapshot {
                 "MCP observation belongs to another project",
             ));
         }
+        // Only the snapshot supplies working-file roots. The native file
+        // adapter also records whether this particular search lists names.
+        let names_only = resource
+            .context
+            .working_files
+            .as_ref()
+            .is_some_and(|files| files.file_search == crate::location::FileSearch::NamesOnly);
         resource
             .context
             .working_files
             .clone_from(&self.working_files);
+        if names_only {
+            resource
+                .context
+                .working_files
+                .get_or_insert_with(Default::default)
+                .file_search = crate::location::FileSearch::NamesOnly;
+        }
         let evaluation = self
             .evaluator
             .evaluate_resource_mcp(

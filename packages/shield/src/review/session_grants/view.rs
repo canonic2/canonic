@@ -169,6 +169,7 @@ pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Str
     let now = super::super::clock::now_ms()?;
     store(context)?.inspect_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
+        super::super::session_modes::require_legacy(context)?;
         let row = state.session_grants.records.get(id).ok_or(Error::Missing)?;
         if row.digest != digest {
             return Err(Error::Invalid("candidate digest differs"));
@@ -200,11 +201,23 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
         ));
     }
     let now = super::super::clock::now_ms()?;
+    let reason = super::super::uses_explicit_policy(std::path::Path::new(&context.project_root))
+        .then_some("Explicit project policy uses reviewed rules and exact approvals.");
     store(context)?.inspect_checkpoint(context,&||Ok(()),|state| {
+        let render = |row| {
+            let mut record = public(row,state,now);
+            if let Some(reason) = reason {
+                record["apply_arguments"] = Value::Null;
+                record["review"] = Value::Null;
+                record["active_in_policy"] = json!(false);
+                record["next_action"] = json!(reason);
+            }
+            record
+        };
         if let Some(id)=args.get("proposal_id").or_else(||args.get("grant_id")) {
             if args.len()!=1 || !id.is_string() {return Err(Error::Invalid("ID selection cannot include pagination"));}
             let row=state.session_grants.records.values().find(|r|json!(r.id)==*id || r.grant.as_ref().is_some_and(|g|json!(g.id)==*id)).ok_or(Error::Missing)?;
-            return Ok(public(row,state,now));
+            return Ok(render(row));
         }
         let selection=args.get("session_ref").and_then(Value::as_str);
         if args.get("session_ref").is_some() && selection.is_none() {return Err(Error::Invalid("session_ref must be a string"));}
@@ -216,11 +229,12 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
         let scope=crate::review::page::scope("session_grant_list",&query);
         let after=crate::review::page::after(&scope,&request)?;
         let page=crate::review::page::collect("session_grant_list",&query,
-            rows.into_iter().filter(|r|after.as_ref().is_none_or(|last|r.id.as_bytes()>last.as_slice())).map(|r|(r.id.as_bytes().to_vec(),public(r,state,now))),
+            rows.into_iter().filter(|r|after.as_ref().is_none_or(|last|r.id.as_bytes()>last.as_slice())).map(|r|(r.id.as_bytes().to_vec(),render(r))),
             "session_grant_show")?;
-        let supported=context.agent.as_deref().is_some_and(|a|super::registration(state,a).is_ok());
+        let supported=reason.is_none() && context.agent.as_deref().is_some_and(|a|super::registration(state,a).is_ok());
+        let reason=reason.or((!supported).then_some("A registered native Claude Code or Codex integration is required."));
         Ok(json!({"supported":supported,"consumer":context.agent,"session_binding":"native host context required",
-            "confirmation_available":Value::Null,"reason":if supported{Value::Null}else{json!("A registered native Claude Code or Codex integration is required.")},
+            "confirmation_available":Value::Null,"reason":reason,
             "records":page.items,"total":total,
             "next_cursor":page.next_cursor}))
     })

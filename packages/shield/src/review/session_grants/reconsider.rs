@@ -66,6 +66,7 @@ pub(crate) fn reconsider(context: &Context, args: &Value) -> Result<Value, Error
     }
     let now = super::super::clock::now_ms()?;
     let scope = store(context)?.inspect_checkpoint(context, &|| Ok(()), |state| {
+        super::super::session_modes::require_legacy(context)?;
         let authority = Authority::capture(state);
         Ok(declined(state, context, &input, &authority, now)?
             .scope
@@ -74,6 +75,7 @@ pub(crate) fn reconsider(context: &Context, args: &Value) -> Result<Value, Error
     let scope_checks = super::scope::check_git(context, &scope)?;
     store(context)?.update_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
+        super::super::session_modes::require_legacy(context)?;
         state.session_grants.compact(now);
         let authority = Authority::capture(state);
         let previous = declined(state, context, &input, &authority, now)?;

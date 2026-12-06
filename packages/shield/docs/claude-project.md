@@ -37,16 +37,15 @@ page. Confirm with **Apply reviewed changes** on **Apply MCP setup?**.
 
 Claude uses `.claude/settings.local.json` and `.mcp.json`. Codex uses
 `.codex/hooks.json` and `.codex/config.toml`. Setup changes project settings.
-When the policy's rules ask for [Codex prefix rules](policy-rules.md#codex-prefix-rules),
-Shield also writes `.codex/rules/shield.rules`. Setup and every policy change
-Shield writes rewrite it, removing it when no such rule remains or Codex is
-removed. Codex loads it only for a trusted project. Shield never replaces a file
+When legacy policy requests a Codex prefix projection, Shield writes
+`.codex/rules/shield.rules`. Setup and Shield's policy commands reconcile that
+file, including removing the owned projection during explicit policy migration.
+Codex loads it only for a trusted project. Shield never replaces a file
 at that path that it did not write; status and the change's result say to move
 such a file aside.
 Status also reports a stale file and hand edits, and `shield mcp setup`
-repairs them. Until then, Codex Asks are refused whatever the mode, because
-the file may let Codex skip its sandbox. Setup and policy reviews list the
-prefixes a change adds or removes.
+repairs them. Setup and policy reviews list the prefixes a change adds or
+removes. [Codex prefix rules](policy-rules.md#codex-prefix-rules)
 
 Other hook groups, MCP servers, plugins, settings and Codex rules files survive
 installation and removal. Repeating setup creates one registration per agent.
@@ -98,7 +97,7 @@ unrecognized definitions. A fresh worktree can recognize a committed
 definition on first use if its connection, hooks and permissions match.
 
 Hub setup takes over matching direct installations. Shield retains the
-native entries during the handover and continues writing Codex prefix rules.
+native entries during the handover and maintains legacy Codex prefix rules.
 Run `hub setup --adopt` to take ownership of existing matching entries.
 Shield still owns its declared [project MCP connections](mcp-connections.md).
 A direct setup can proceed after `shield mcp setup --remove --agent hub`
@@ -245,9 +244,9 @@ permission to read their input files does not authorize their execution.
 
 ### Skill folders
 
-Each native adapter automatically includes its own skill folders in the read/write
-location union. Agents can create, edit, list, search and read skill instructions and supporting
-files without a folder proposal. Codex includes `skills/` under `CODEX_HOME`
+Native adapters observe their own skill folders. Legacy policy includes them
+in the read/write location union. Explicit policy uses the declared grants.
+Codex observes `skills/` under `CODEX_HOME`
 (default `~/.codex`), `~/.agents/skills`, the project's `.codex/skills` and
 `.agents/skills`, and `/etc/codex/skills` on Unix. Claude includes `skills/` under
 `CLAUDE_CONFIG_DIR` (default `~/.claude`) and the project's `.claude/skills`.
@@ -268,11 +267,12 @@ links inside a library retain ordinary containment and protected-file checks.
 
 ### Temporary and session files
 
-Claude and Codex native adapters include the system temporary folders in the
-read/write location unions. On Unix this includes existing `/tmp` and `/var/tmp`
+Claude and Codex native adapters observe the system temporary folders. Legacy
+policy includes them in the read/write location unions. On Unix this includes
+existing `/tmp` and `/var/tmp`
 roots plus the native per-user temporary directory; macOS aliases resolve to
 their actual directories. Existing and newly created temporary files need no
-folder proposal or session ownership check. Explicit command/rule denials and
+folder proposal or session ownership check under legacy policy. Explicit command/rule denials and
 protected Shield files still apply. Removing or replacing a temporary root
 itself is blocked. This access does not edit project `access_paths`.
 
@@ -282,7 +282,7 @@ resolved directory, so a symlink alias cannot bypass that boundary. Custom
 scratch under home follows ordinary project access or an explicitly reviewed
 `access_paths` grant.
 
-For Claude native hooks, the read union also includes the current session's
+Under legacy policy, the read union for Claude native hooks also includes the current session's
 output folder, `projects/<encoded-project>/<session>/`, when the transcript path
 matches the registered project, session ID and configured Claude directory. It
 holds persisted tool results and subagent and workflow output, which the agent
@@ -292,7 +292,7 @@ access through this session scope. Directory or operand symlinks
 cannot redirect this scope outside the verified session folder. The scope is
 observed afresh for each callback and is unavailable to MCP diagnostic input.
 
-Claude's auto-memory folder for the registered project,
+Under legacy policy, Claude's auto-memory folder for the registered project,
 `projects/<encoded-repository>/memory` under the configured Claude directory, is
 readable and writable, including creating it, so Claude can keep its memory
 notes. As in Claude, the folder belongs to the Git repository holding the
@@ -301,7 +301,7 @@ it belongs to the project folder. Other memory folders and the rest of the
 Claude directory get no extra access. A folder chosen with Claude's
 `autoMemoryDirectory` setting follows ordinary policy.
 
-For Codex native hooks, installed plugins under `plugins/cache/` in
+Under legacy policy, installed plugins under `plugins/cache/` in
 `CODEX_HOME` are readable but not writable, so Codex can open its plugins'
 skills. Plugin staging folders, Codex's memory store, which Codex shares across
 projects and updates itself, and the rest of the Codex home get no extra access.
@@ -344,15 +344,19 @@ Agent shell tools cannot run Shield's operator actions or launch its literal
 `mcp serve` startup sequence under another executable name. Help-only requests
 follow ordinary policy and protected-path checks. Use the registered
 Shield MCP tools to propose changes and request approval.
-Allow permits the command; Deny blocks it. Unmatched requests ask. When the only
+Under explicit policy, Shield passes unmatched requests to the host. Deny
+refuses the command. When the only
 explanation for an Ask is source Shield cannot inspect, such as `$(…)`, `eval` or
 `sh -c`, the hook blocks the request and tells the agent which part to rewrite as
 literal, separate commands; the rewritten request then gets its actual decision.
 ### Codex approval handling
 
-Codex PreToolUse cannot request native approval, so each Codex session starts
-in Codex's default mode, `default_mode.codex` in the
-[policy files](policy-files.md#settings). Setup preserves a saved default mode
+Codex PreToolUse cannot request native approval. Under explicit access policy,
+Shield leaves unmatched permissions to Codex. An applicable Shield Ask can
+use exact review when the Shield connection supports it.
+
+Under legacy policy, each Codex session starts in `default_mode.codex`.
+Setup preserves a saved default mode
 or defaults a new choice to **`allow-asks`** for every profile, including
 Strict. The final review shows it without a separate picker. `allow-asks`
 includes unmatched commands and explicit Ask rules; Deny, invalid requests and
@@ -367,20 +371,19 @@ run `shield mcp setup` to finish that plan.
 
 Codex also installs PermissionRequest for approvals Codex independently raises.
 Shield evaluates the request again against current policy. Deny blocks; Ask
-returns no decision, leaving Codex's approval flow in control. Policy Allow can
-resolve the approval using the available host context. An explicit workdir takes
+returns no decision, leaving Codex's approval flow in control. A legacy policy
+Allow can resolve the approval using the available host context. An explicit workdir takes
 precedence; otherwise Shield uses Codex's reported session cwd for all supported
 commands. Missing workdir or tool IDs do not change policy Allow into Ask.
-Fresh policy Allow approves without a prompt or Codex rules file; Ask and Deny
-still apply. History records missing execution context as incomplete while
-retaining the policy decision and its actual handoff. The reported session cwd
-is the evaluation context, not proof of a hidden per-command execution directory.
+History records missing execution context as incomplete while retaining the
+policy decision and its handoff. The reported session cwd is the available
+evaluation context.
 Under `deny-asks`, an Ask stopped at PreToolUse never reaches this event.
 Neither abstention nor completion establishes that a person approved a request.
 
 ### Hold a delegated agent to policy
 
-Claude Code normally shows its own prompt when policy asks. An agent you hand
+Under legacy policy, Claude Code normally shows its own prompt when policy asks. An agent you hand
 a task to and leave running, for example in a disposable worktree, would wait
 at every Ask until you attach. Start it in the `deny-asks`
 [session mode](session-modes.md) instead: Allow still runs, Deny still refuses,

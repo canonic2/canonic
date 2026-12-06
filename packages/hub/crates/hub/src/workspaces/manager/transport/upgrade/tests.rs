@@ -824,7 +824,7 @@ fn compatible_manager_serves_command_inputs_without_offering_an_upgrade() {
 }
 
 #[test]
-fn retained_manager_cannot_admit_a_shield_token_without_the_home_check() {
+fn a_legacy_shield_launch_token_is_never_forwarded_to_a_retained_manager() {
     let fixture = Fixture::new("0.0.1", env!("CARGO_PKG_VERSION"), false);
     let input = serde_json::from_value(json!({
         "workspace": "acme",
@@ -843,7 +843,7 @@ fn retained_manager_cannot_admit_a_shield_token_without_the_home_check() {
     );
     assert_eq!(fixture.observations.calls.load(Ordering::SeqCst), 0);
     let error = result.unwrap_err();
-    assert_eq!(error.code, "shield_manager_upgrade_required");
+    assert_eq!(error.code, "shield_mode_retired");
     assert_eq!(error.context["request_sent"], false);
 }
 

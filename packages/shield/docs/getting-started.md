@@ -10,8 +10,7 @@ The steps below use Claude Code or Codex and an interactive terminal. For other
 agents, see [Supported agents](introduction.md#supported-agents). A connected
 agent can request setup review through its host.
 
-Open a terminal in your project. Default setup downloads a signed baseline
-pack from Shield's main registry, so you need network access.
+Open a terminal in your project.
 
 ## 1. Initialize the project
 
@@ -21,26 +20,26 @@ From the project directory, run:
 shield setup
 ```
 
-Shield uses Recommended for the **baseline**, its default pack of permission
-rules. It picks the project's publisher, such as Hub, or a single detected
-agent. If several agents are detected, choose with `--agent`. Repeat the flag
-to connect more than one.
+Shield starts with no packs or access grants. It picks the project's publisher,
+such as Hub, or a single detected agent. If several agents are detected, choose
+with `--agent`. Repeat the flag to connect more than one.
 
 Review the packs, agent settings, and Shield binary path, then confirm. Shield
 saves the active policy and creates `.shield/` for policy files and private
 runtime state in `.shield/state/`. To keep the policy files in
 `.config/shield/` or another file instead, see
 [where the configuration lives](policy-files.md#where-the-configuration-lives).
-Cancel leaves the project unchanged; a failed baseline download
-or verification leaves a new project unenrolled.
+Cancel leaves the project unchanged.
 
 If your agent already has Shield's MCP tools, it can prepare the same setup
 review in the conversation. See [agent setup](project-mcp.md#initialize-from-an-agent-session)
 for that route, including Hub-managed publication.
 
-For a first setup with a different baseline profile, use
-`shield setup --profile strict`. To start without adding the default baseline,
-use `shield init --no-baseline`. An empty policy returns Ask for unmatched requests.
+To include the signed Baseline pack and its Strict profile during first setup,
+run `shield setup --profile strict`. This option needs access to the main
+registry. Your agent host handles permissions when Shield has no applicable
+rule or access grant. Declare which paths Shield should allow or exclude in
+[the project policy](policy-files.md#declare-project-access).
 
 ## 2. Load the agent integration
 
@@ -67,12 +66,8 @@ Restart the agent after setup. Trust the project, enable hooks, and approve the
 MCP connection as the host requires. In Codex, also review the hook definitions
 through `/hooks`.
 
-**Codex:** new setups use the `allow-asks` default mode, which lets valid Ask
-requests proceed, even with the Strict profile. Saved choices are preserved;
-Deny and protection failures are still refused. Check this default mode in the
-review, and use a [session mode](session-modes.md) to change it for one
-conversation. See
-[Ask handling](policy-decisions.md#what-happens-after-ask).
+**Codex:** check [Ask handling](policy-decisions.md#what-happens-after-ask)
+for the review path when a request requires approval.
 
 Hooks check supported tool requests. MCP lets the agent inspect policy, read
 guides, and propose changes. Check that both load in the restarted agent.

@@ -10,265 +10,88 @@ use nix::{
 use std::{fs::File, io::Read, sync::mpsc};
 
 #[test]
-fn shield_token_reaches_mcp_and_cli_agents_without_saving_the_value() {
-    let runtime = Runtime::new(json!({"version":2}));
-    let path = shield_agent_fixture(&runtime);
+fn agent_starts_in_a_shield_checkout_without_preset_authority() {
+    let runtime = Runtime::new(json!({
+        "version": 2,
+        "env": {
+            "SHIELD_LAUNCH_TOKEN": "recipe-fixture"
+        }
+    }));
     let checkout = &runtime.manager.checkout;
-    set_shield_enforcement(checkout, "enabled");
-    let mut client = Client::start_with_env(&runtime.manager.root, checkout, &[("PATH", &path)]);
-    let request = json!({"kind":"claude", "request_id":fresh_id()});
-    let reply = client.call("agent_start", request.clone());
-    assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
-    let execution = reply["data"]["execution"].as_str().unwrap();
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::create_dir(checkout.join(".shield")).unwrap();
+    fs::write(
+        checkout.join(".shield/config.yml"),
+        "schema_version: 1\npacks: []\nenforcement: enabled\n",
+    )
+    .unwrap();
+    fs::write(
+        tools.join("shield"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> shield-calls\nexit 90\n",
+    )
+    .unwrap();
+    fs::write(
+        tools.join("claude"),
+        concat!(
+            "#!/bin/sh\n",
+            "test -z \"${SHIELD_LAUNCH_TOKEN+x}${HUB_SHIELD_LAUNCH_REF+x}\" || exit 91\n",
+            "printf 'policy checkout: %s\\n' \"$PWD\"\n",
+            "IFS= read -r line\n",
+        ),
+    )
+    .unwrap();
+    for name in ["shield", "claude"] {
+        fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink(env!("CARGO_BIN_EXE_hub"), tools.join("hub")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        checkout,
+        &[
+            ("PATH", &path),
+            ("SHIELD_LAUNCH_TOKEN", "caller-fixture"),
+            ("HUB_SHIELD_LAUNCH_REF", "caller-fixture"),
+        ],
+    );
+
+    let request = json!({"kind":"claude","request_id":fresh_id()});
+    let launched = client.call("agent_start", request.clone());
+    assert_eq!(
+        launched["data"]["outcome"], "terminal_started",
+        "{launched}"
+    );
+    let execution = launched["data"]["execution"].as_str().unwrap();
     await_agent_terminal_page(&mut client, execution, |page| {
-        terminal_output_contains(page, &format!("token delivered: {execution}"))
+        terminal_output_contains(page, &format!("policy checkout: {}", checkout.display()))
     });
-    assert_shield_token_is_launch_only(&runtime, execution);
-    assert_eq!(client.call("agent_start", request), reply);
-    assert!(client.close().success());
+    assert_eq!(client.call("agent_start", request), launched);
+
+    for mode in ["deny-asks", "allow-asks", "allow-all"] {
+        let request = client.call("agent_start", json!({"kind":"claude","shield_mode":mode}));
+        assert_eq!(request["error"]["code"], "invalid_arguments", "{request}");
+        let request = cli_agent_start(&runtime, &path, &["claude", "--shield-mode", mode]);
+        assert_eq!(request["error"]["code"], "shield_mode_retired", "{request}");
+    }
 
     let id = fresh_id();
-    let args = ["claude", "--request-id", &id];
+    let args = ["claude", "--shield-mode", "default", "--request-id", &id];
     let detached = cli_agent_start(&runtime, &path, &args);
     assert_eq!(
         detached["data"]["outcome"], "terminal_started",
         "{detached}"
     );
-    assert!(!detached.to_string().contains("slt1.acme.fixture"));
     assert_eq!(cli_agent_start(&runtime, &path, &args), detached);
+    let mut terminal = Terminal::spawn(&runtime, &["agent", "attach", &id], checkout);
     assert_eq!(
-        fs::read_to_string(checkout.join("shield-calls")).unwrap(),
-        concat!(
-            "status --json\nsession token create --agent claude --mode deny-asks --json\n",
-            "status --json\nsession token create --agent claude --mode deny-asks --json\n",
-        ),
+        terminal.expect("policy checkout: "),
+        checkout.display().to_string()
     );
-    let mut terminal = Terminal::spawn(&runtime, &["agent", "attach", &id], runtime.manager.temp());
-    let execution = terminal.expect("token delivered: ");
-    assert_shield_token_is_launch_only(&runtime, &execution);
     terminal.send("done\n");
     assert_eq!(terminal.wait(), Some(0));
-}
-
-fn shield_agent_fixture(runtime: &Runtime) -> String {
-    let tools = runtime.manager.temp().join("tools");
-    fs::create_dir(&tools).unwrap();
-    fs::write(tools.join("shield"), concat!(
-        "#!/bin/sh\n",
-        "printf '%s\\n' \"$*\" >> shield-calls\n",
-        "if [ \"$*\" = 'status --json' ]; then\n",
-        "  IFS= read -r enforcement < shield-enforcement || exit 90\n",
-        "  printf '{\"enforcement\":\"%s\"}\\n' \"$enforcement\"\n",
-        "  exit 0\n",
-        "fi\n",
-        "if [ -f shield-refuse ]; then\n",
-        "  printf '%s\\n' '{\"error\":{\"code\":\"invalid-review\",\"message\":\"fixture refused token\"}}'\n",
-        "  exit 1\n",
-        "fi\n",
-        "case \"$*\" in\n",
-        "  *'--mode allow-asks --json'|*'--mode allow-all --json')\n",
-        "    printf '%s\\n' '{\"error\":{\"code\":\"approval-required\",\"message\":\"confirm\"}}'\n",
-        "    exit 1;;\n",
-        "esac\n",
-        "test \"$*\" = 'session token create --agent claude --mode deny-asks --json' || exit 90\n",
-        "printf '%s\\n' '{\"variable\":\"SHIELD_LAUNCH_TOKEN\",\"value\":\"slt1.acme.fixture\"}'\n",
-    )).unwrap();
-    fs::write(
-        tools.join("claude"),
-        concat!(
-            "#!/bin/sh\n",
-            "test -z \"${HUB_SHIELD_LAUNCH_REF+x}\" || exit 92\n",
-            "case ${SHIELD_LAUNCH_TOKEN-unset} in\n",
-            "  slt1.acme.fixture) printf 'token delivered: %s\\n' \"$HUB_EXECUTION_ID\";;\n",
-            "  unset) printf 'no token: %s\\n' \"$HUB_EXECUTION_ID\";;\n",
-            "  *) exit 91;;\n",
-            "esac\n",
-            "IFS= read -r line\n",
-        ),
-    )
-    .unwrap();
-    symlink("claude", tools.join("qwen")).unwrap();
-    for program in ["shield", "claude"] {
-        fs::set_permissions(tools.join(program), fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    symlink(env!("CARGO_BIN_EXE_hub"), tools.join("hub")).unwrap();
-    format!("{}:/usr/bin:/bin", tools.display())
-}
-
-fn set_shield_enforcement(checkout: &Path, enforcement: &str) {
-    fs::create_dir_all(checkout.join(".shield")).unwrap();
-    fs::write(
-        checkout.join(".shield/config.yml"),
-        "schema_version: 1\npacks: []\n",
-    )
-    .unwrap();
-    fs::write(
-        checkout.join("shield-enforcement"),
-        format!("{enforcement}\n"),
-    )
-    .unwrap();
-}
-
-#[test]
-fn shield_launch_default_preserves_overrides_and_unprotected_starts() {
-    let runtime = Runtime::new(json!({"version":2}));
-    let checkout = &runtime.manager.checkout;
-    let path = shield_agent_fixture(&runtime);
-    let mut client = Client::start_with_env(&runtime.manager.root, checkout, &[("PATH", &path)]);
-    for (enforcement, mode) in [
-        (None, None),
-        (Some("disabled"), None),
-        (Some("enabled"), Some("default")),
-    ] {
-        if let Some(enforcement) = enforcement {
-            set_shield_enforcement(checkout, enforcement);
-        }
-        let mut request = json!({"kind":"claude"});
-        if let Some(mode) = mode {
-            request["shield_mode"] = json!(mode);
-        }
-        let started = client.call("agent_start", request);
-        assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
-        let execution = started["data"]["execution"].as_str().unwrap();
-        await_agent_terminal_page(&mut client, execution, |page| {
-            terminal_output_contains(page, &format!("no token: {execution}"))
-        });
-    }
-
-    let host = format!(
-        "unix://{}",
-        runtime.manager.temp().join("missing.sock").display()
-    );
-    for mode in [None, Some("default")] {
-        let mut request = json!({"kind":"codex", "host":host});
-        if let Some(mode) = mode {
-            request["shield_mode"] = json!(mode);
-        }
-        let reply = client.call("agent_start", request);
-        assert_eq!(reply["data"]["outcome"], "requires_terminal", "{reply}");
-    }
-    let reply = client.call(
-        "agent_start",
-        json!({"kind":"codex", "host":host, "shield_mode":"deny-asks"}),
-    );
-    assert_eq!(reply["error"]["code"], "shield_mode_unsupported", "{reply}");
-    let reply = client.call("agent_start", json!({"kind":"copilot-vscode"}));
-    assert_eq!(reply["data"]["outcome"], "requires_terminal", "{reply}");
-    let reply = client.call("agent_start", json!({"kind":"qwen"}));
-    let execution = reply["data"]["execution"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{reply}"));
-    await_agent_terminal_page(&mut client, execution, |page| {
-        terminal_output_contains(page, &format!("no token: {execution}"))
-    });
-    let defaulted = cli_agent_start(&runtime, &path, &["claude", "--shield-mode", "default"]);
-    let id = defaulted["data"]["execution"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{defaulted}"));
-    let mut terminal = Terminal::spawn(&runtime, &["agent", "attach", id], checkout);
-    assert_eq!(terminal.expect("no token: "), id);
-    terminal.send("done\n");
-    assert_eq!(terminal.wait(), Some(0));
-    assert_eq!(
-        fs::read_to_string(checkout.join("shield-calls")).unwrap(),
-        "status --json\n"
-    );
+    assert!(!checkout.join("shield-calls").exists());
     assert!(client.close().success());
-}
-
-#[test]
-fn shield_launch_presets_keep_confirmation_and_fail_before_start() {
-    let runtime = Runtime::new(json!({"version":2}));
-    let checkout = &runtime.manager.checkout;
-    let path = shield_agent_fixture(&runtime);
-    set_shield_enforcement(checkout, "enabled");
-    let mut client = Client::start_with_env(&runtime.manager.root, checkout, &[("PATH", &path)]);
-    let reply = client.call(
-        "agent_start",
-        json!({"kind":"claude", "shield_mode":"deny-asks"}),
-    );
-    let execution = reply["data"]["execution"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{reply}"));
-    await_agent_terminal_page(&mut client, execution, |page| {
-        terminal_output_contains(page, &format!("token delivered: {execution}"))
-    });
-    let started = cli_agent_start(&runtime, &path, &["claude", "--shield-mode", "deny-asks"]);
-    let id = started["data"]["execution"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{started}"));
-    let mut terminal = Terminal::spawn(&runtime, &["agent", "attach", id], checkout);
-    assert_eq!(terminal.expect("token delivered: "), id);
-    terminal.send("done\n");
-    assert_eq!(terminal.wait(), Some(0));
-    let prompt = "fixture prompt";
-    for mode in ["allow-asks", "allow-all"] {
-        let reply = client.call(
-            "agent_start",
-            json!({"kind":"claude", "shield_mode":mode, "prompt":prompt}),
-        );
-        assert_eq!(
-            reply["error"]["code"], "shield_confirmation_required",
-            "{reply}"
-        );
-        let command = reply["error"]["context"]["terminal_command"]
-            .as_str()
-            .unwrap();
-        assert!(command.ends_with(mode), "{command}");
-        assert!(!command.contains(prompt), "{command}");
-        let reply = cli_agent_start(&runtime, &path, &["claude", "--shield-mode", mode]);
-        assert_eq!(
-            reply["error"]["code"], "shield_confirmation_required",
-            "{reply}"
-        );
-    }
-    fs::write(checkout.join("shield-refuse"), "").unwrap();
-    runtime.wait(|status| status["commands"]["active_total"] == 1);
-    let mcp = client.call("agent_start", json!({"kind":"claude"}));
-    let cli = cli_agent_start(&runtime, &path, &["claude"]);
-    for reply in [mcp, cli] {
-        assert_eq!(reply["error"]["code"], "shield_token_refused", "{reply}");
-        assert!(reply["data"]["execution"].is_null(), "{reply}");
-    }
-    assert_eq!(runtime.status()["commands"]["active_total"], 1);
-    assert!(client.close().success());
-}
-
-#[test]
-fn shield_launch_refuses_a_different_token_home() {
-    let runtime = Runtime::new(json!({"version":2, "env":{"HOME":"${hub.checkout}"}}));
-    let checkout = &runtime.manager.checkout;
-    let path = shield_agent_fixture(&runtime);
-    set_shield_enforcement(checkout, "enabled");
-    let mut client = Client::start_with_env(&runtime.manager.root, checkout, &[("PATH", &path)]);
-    let mcp = client.call("agent_start", json!({"kind":"claude"}));
-    let cli = cli_agent_start(&runtime, &path, &["claude"]);
-    for reply in [mcp, cli] {
-        assert_eq!(reply["error"]["code"], "shield_token_refused", "{reply}");
-        assert!(reply["data"]["execution"].is_null(), "{reply}");
-    }
-    let host_mode = client.call(
-        "agent_start",
-        json!({"kind":"claude", "shield_mode":"default"}),
-    );
-    assert_eq!(
-        host_mode["data"]["outcome"], "terminal_started",
-        "{host_mode}"
-    );
-    assert!(client.close().success());
-}
-
-fn assert_shield_token_is_launch_only(runtime: &Runtime, execution: &str) {
-    let state = committed_state(&runtime.manager.root);
-    let generation = state["executions"]["executions"][execution]["roots"]["command"]
-        .as_str()
-        .unwrap();
-    let path = state["runs"][generation]["plan_path"].as_str().unwrap();
-    let plan = fs::read_to_string(project_of(&runtime.manager.root).join(path)).unwrap();
-    assert!(!plan.contains("slt1.acme.fixture"));
-    assert!(!state.to_string().contains("slt1.acme.fixture"));
-    let secret_directory = user_dir(&runtime.manager.root).join("state/process-secrets");
-    assert_eq!(fs::read_dir(secret_directory).unwrap().count(), 0);
 }
 
 #[test]

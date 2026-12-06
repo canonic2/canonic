@@ -6,5 +6,6 @@ $ shield status
 --- terminal
 Shield enforcement is disabled. Protected controls remain guarded; policy and session modes have no effect.
 Project [PROJECT]
+Policy contract: explicit access.
 Use enable to review turning enforcement back on.
 --- exit 0

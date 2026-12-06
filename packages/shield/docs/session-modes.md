@@ -1,5 +1,9 @@
 # Choose how one session handles Asks
 
+Session modes apply to projects that still use legacy policy. Projects using
+[explicit access policy](policy-files.md#migrate-a-legacy-project) use named
+rules and exact approval requests.
+
 A session mode decides what happens when policy asks about, or denies, a
 request in one agent conversation. Use it to keep an unattended agent from
 waiting at prompts, or to let a session you are watching run without them. A
@@ -61,9 +65,8 @@ While `shield disable` is in effect, Shield decides nothing in that checkout,
 so modes have no effect there; only the protections above still apply.
 `shield status`, `doctor` and `session_mode_show` still show the session's
 mode, marked `active: false` with the reason. A session keeps its mode, and it
-applies again after `shield enable`. `shield session token create` refuses in a
-disabled checkout. Hub refuses presets that issue a token. Its `default`
-preset is the same as leaving the option out.
+applies again after `shield enable`. `shield session token create` requires
+an enabled legacy checkout.
 
 ## See and change a session's mode
 
@@ -120,8 +123,8 @@ env $(shield session token create --agent codex --mode allow-asks) codex
 With `--json`, or without a terminal, an `allow-asks` or `allow-all` token is
 refused with `approval-required`.
 
-Hub's `hub agent start --shield-mode` does this for you when it starts an
-agent.
+For a Hub-started agent in a legacy checkout, use `shield session mode set`
+with its session reference after the agent starts.
 
 ## Where modes are kept
 

@@ -34,7 +34,7 @@ impl AgentAdapter for OpenCode {
     fn spec(&self) -> &'static AgentSpec {
         &SPEC
     }
-    fn initial_default_mode(&self) -> crate::review::integrations::DefaultMode {
+    fn initial_legacy_default_mode(&self) -> crate::review::integrations::DefaultMode {
         crate::review::integrations::DefaultMode::DenyAsks
     }
     fn request<'a>(&self, host: &'a Value) -> Option<Request<'a>> {

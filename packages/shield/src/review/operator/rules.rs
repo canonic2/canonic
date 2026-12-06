@@ -322,6 +322,36 @@ fn edit_conditions(existing: &Value, tty: &mut Terminal) -> Result<Value, Error>
     }
     Ok(row)
 }
+pub(super) fn migrate(context: &Context, json_mode: bool, dry_run: bool) -> Result<Value, Error> {
+    let (before, evaluator) = crate::review::project::load_prepared(context)?;
+    let Some(candidate) =
+        crate::review::changes::explicit_access_migration(&before.candidates["project"])?
+    else {
+        return Ok(
+            json!({"migration":"already_explicit","policy_revision":before.policy_revision}),
+        );
+    };
+    if dry_run {
+        let (mut report, _) = crate::review::publication::prepare_review(
+            context,
+            &before,
+            &candidate,
+            &before.operator,
+            &evaluator,
+        )?;
+        report["dry_run"] = json!(true);
+        return Ok(report);
+    }
+    state::write_reviewed(
+        context,
+        &before,
+        candidate,
+        before.operator.clone(),
+        &mut Terminal::required(json_mode)?,
+        &evaluator,
+    )
+}
+
 pub(super) fn policy(context: &Context, json_mode: bool) -> Result<Value, Error> {
     let mut tty = Terminal::required(json_mode)?;
     let (before, base) = crate::review::project::load_prepared(context)?;

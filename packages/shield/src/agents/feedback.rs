@@ -91,6 +91,8 @@ fn raw_deny(code: &str) -> Reply {
         "hub-shield-confirmation" => "Shield refused this Hub launch. Ask the user to run the command in their own terminal and answer Shield's confirmation there.".to_owned(),
         "protected-access" => format!("{PROTECTED_ACCESS} Changes to Shield's private state and cache are blocked. {SHIELD_MCP_RECOVERY}"),
         "project-read-denied" => "Shield: the project's read exclusions block this content. Continue without it or narrow the request.".to_owned(),
+        "project-write-denied" => "Shield: the project's write exclusions block this change. Continue without it or narrow the request.".to_owned(),
+        "retired-codex-prefix-rules" => "Shield found a retired Codex prefix rules file. Use doctor to review integration repair, then restart the Codex session to reload its rules.".to_owned(),
         "git-stash-paths-unverified" => "Shield cannot bind the path list Git will read from a file or stdin. Use `git stash push --all -- <literal paths>` with the same selected paths. For worktree-root paths from a Git entry folder, use `:(top,literal)` pathspecs with shell quoting. Keep each command within the host's input limits and preserve the requested snapshot scope.".to_owned(),
         "git-stash-index-unverified" => "Git records the full index even with literal stash paths. Shield could not verify that protected entries are unchanged. Preserve the user's staging and report that the stash needs operator attention.".to_owned(),
         "sensitive-read" => "Shield: settings may contain credentials; this callback cannot request read approval. Continue without them unless essential.".to_owned(),
@@ -538,6 +540,9 @@ pub(super) fn respond(
     operation: &Value,
     session: &str,
 ) -> Option<Reply> {
+    if receipt["code"] == "host-policy" && receipt["disposition"] == "allowed" {
+        return Some(permitted(""));
+    }
     if receipt["code"] == "approval-required"
         && receipt["decision"] == "ask"
         && receipt["disposition"] == "allowed"
@@ -641,8 +646,11 @@ fn response(
     if let Some(reply) = sensitive_prompt(adapter, approval, receipt, &path) {
         return Some(reply);
     }
-    if receipt["code"] == "project-read-denied" {
-        return Some(raw_deny("project-read-denied"));
+    if let Some(
+        code @ ("project-read-denied" | "project-write-denied" | "retired-codex-prefix-rules"),
+    ) = receipt["code"].as_str()
+    {
+        return Some(raw_deny(code));
     }
     if [
         "sensitive-read",

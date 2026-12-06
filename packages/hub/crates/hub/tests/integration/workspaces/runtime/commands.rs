@@ -214,6 +214,34 @@ fn exec_forwards_exact_arguments_streams_and_propagates_exit_status_when_stopped
 }
 
 #[test]
+fn exec_discards_inherited_shield_launch_inputs() {
+    let runtime = Runtime::new(json!({"version":2,"inherit_env":"all"}));
+    let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .env_clear()
+        .envs(scope_env(&runtime.manager.root))
+        .env("HOME", runtime.manager.temp())
+        .env("PATH", "/usr/bin:/bin")
+        .env("SHIELD_LAUNCH_TOKEN", "caller-fixture")
+        .env("HUB_SHIELD_LAUNCH_REF", "caller-fixture")
+        .env("ACME_LABEL", "inherited")
+        .args(project_args(&runtime.manager.root))
+        .args([
+            "process",
+            "exec",
+            "--workspace",
+            "acme",
+            "--",
+            "/bin/sh",
+            "-c",
+            "test -z \"${SHIELD_LAUNCH_TOKEN+x}${HUB_SHIELD_LAUNCH_REF+x}\" && printf '%s' \"$ACME_LABEL\"",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"inherited");
+}
+
+#[test]
 fn exec_keeps_output_after_the_program_closes_its_input() {
     use std::io::{BufRead, BufReader, Write};
 

@@ -252,15 +252,8 @@ fn onboarding_selects_both_agents_together_and_skip_leaves_integrations_absent()
             .len(),
         2
     );
-    // Default modes are settings, kept in the uncommitted configuration layer.
-    let local = std::fs::read_to_string(root.path().join(".shield/config.local.yml"))
-        .expect("local configuration");
-    let modes = local
-        .split("default_mode:")
-        .nth(1)
-        .unwrap_or_else(|| panic!("{local}"));
-    assert!(modes.contains("codex: allow-asks"), "{local}");
-    assert!(!local.contains("ask_fallback"), "{local}");
+    // Fresh setup has no local default mode to publish.
+    assert!(!root.path().join(".shield/config.local.yml").exists());
     // A folder whose review state is gone keeps its host entries: setup names
     // the entries it no longer owns and overwrites none of them.
     let paths = [
@@ -478,7 +471,7 @@ fn invalid_mcp_setup_and_json_requests_never_enroll_or_modify_a_project() {
 
 #[test]
 #[cfg(any(unix, windows))]
-fn setup_defaults_to_allow_asks_and_refuses_unreviewed_default_mode_edits() {
+fn explicit_setup_omits_default_modes_and_ignores_unreviewed_checkpoint_edits() {
     let root = TempDir::new().expect("project");
     cargo_bin_cmd!("shield")
         .args(["mcp", "setup", "--agent", "codex", "--project"])
@@ -493,10 +486,10 @@ fn setup_defaults_to_allow_asks_and_refuses_unreviewed_default_mode_edits() {
     assert_eq!(guided(&root, &["init"], "codex\n\nyes\n")["code"], 0);
     super::mcp::settle_startup(&root);
     let before = query(&root, &["status"]);
-    assert_eq!(
-        before["coverage"]["installed_integrations"][0]["default_mode"],
-        "allow-asks"
-    );
+    assert_eq!(before["policy_contract"], "explicit", "{before}");
+    let codex_row = &before["coverage"]["installed_integrations"][0];
+    assert_eq!(codex_row["agent"], "codex", "{before}");
+    assert!(codex_row.get("default_mode").is_none(), "{codex_row}");
     let state_path = root.path().join(".shield/state/state.json");
     let bytes = std::fs::read(&state_path).unwrap();
     let codex = ["mcp", "setup", "--agent", "codex"];
@@ -521,9 +514,10 @@ fn setup_defaults_to_allow_asks_and_refuses_unreviewed_default_mode_edits() {
     assert_eq!(std::fs::read(&state_path).unwrap(), bytes);
     assert!(!cancelled_cache.exists());
     assert_eq!(interactive(&root, &codex, "\nyes\n")["code"], 0);
+    let repaired = query(&root, &["status"]);
     assert_eq!(
-        query(&root, &["status"])["coverage"]["installed_integrations"][0]["default_mode"],
-        "allow-asks"
+        repaired["coverage"]["installed_integrations"],
+        before["coverage"]["installed_integrations"]
     );
     assert_eq!(
         interactive(&root, &["mcp", "setup", "--agent", "claude"], "\nyes\n")["code"],
@@ -541,10 +535,7 @@ fn setup_defaults_to_allow_asks_and_refuses_unreviewed_default_mode_edits() {
         .arg(root.path())
         .assert()
         .code(1);
-    // Editing the checkpoint cannot manufacture confirmed administrative
-    // intent: the edited registration has no consent and is ignored, and the
-    // folder's agent files bring back the reviewed one. Unit integration tests
-    // separately cover genuinely confirmed deny-asks settings.
+    // An edited checkpoint cannot set a mode or replace a reviewed integration.
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     saved["operator"]["integration"]["ask_fallback"] = json!({"codex": "block"});
     std::fs::write(&state_path, serde_json::to_vec(&saved).unwrap()).unwrap();
@@ -552,20 +543,19 @@ fn setup_defaults_to_allow_asks_and_refuses_unreviewed_default_mode_edits() {
     let after = query(&root, &["status"]);
     assert_eq!(std::fs::read(&state_path).unwrap(), forged);
     assert_eq!(after["active"], before["active"]);
-    assert!(
-        after["coverage"]["installed_integrations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["agent"] == "codex" && row["default_mode"] == "allow-asks"),
-        "{after}"
-    );
     assert_eq!(
-        after["coverage"]["installed_integrations"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+        after["coverage"]["installed_integrations"],
+        after_add["coverage"]["installed_integrations"]
+    );
+    let integrations = after["coverage"]["installed_integrations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(integrations.len(), 2, "{after}");
+    assert!(
+        integrations
+            .iter()
+            .all(|row| row.get("default_mode").is_none()),
+        "{after}"
     );
 }
 
@@ -625,7 +615,17 @@ fn guided_add_asks_setup_questions_in_declaration_order_and_reasks_refused_value
     let registered = interactive(&root, &["registry", "add", "acme", source_path], "yes\n");
     assert_eq!(registered["code"], 0, "{registered}");
     // Installation skips optional setup. Configure walks those questions.
-    let added = interactive(&root, &["pack", "add", "acme/cloud@0.1.0"], "yes\n");
+    let added = interactive(
+        &root,
+        &[
+            "pack",
+            "add",
+            "acme/cloud@0.1.0",
+            "--profile",
+            "recommended",
+        ],
+        "yes\n",
+    );
     assert_eq!(added["code"], 0, "{added}");
     let config = std::fs::read_to_string(root.path().join(".shield/config.yml")).expect("config");
     let config: Value = serde_saphyr::from_str(&config).expect("config YAML");
@@ -741,7 +741,11 @@ fn guided_add_back_revisits_answered_packs_across_a_pack_without_questions() {
             "yes"
         ])
     );
-    let added = interactive(&root, &["pack", "add", "acme/a@0.1.0"], &answers);
+    let added = interactive(
+        &root,
+        &["pack", "add", "acme/a@0.1.0", "--profile", "recommended"],
+        &answers,
+    );
     assert_eq!(added["code"], 0, "{added}");
     let config = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
     let config: Value = serde_saphyr::from_str(&config).unwrap();
@@ -895,7 +899,22 @@ fn pack_add_saves_required_local_answer_in_local_policy() {
         "yes\n",
     );
     assert_eq!(registered["code"], 0, "{registered}");
-    let installed = interactive(&root, &["pack", "add", "acme/tools"], "acme-machine\nyes\n");
+    let before = query(&root, &["status"]);
+    let missing_profile = interactive(&root, &["pack", "add", "acme/tools"], "");
+    assert_eq!(missing_profile["code"], 1, "{missing_profile}");
+    assert!(
+        missing_profile["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("Choose a profile"),
+        "{missing_profile}"
+    );
+    assert_eq!(query(&root, &["status"])["active"], before["active"]);
+    let installed = interactive(
+        &root,
+        &["pack", "add", "acme/tools", "--profile", "recommended"],
+        "acme-machine\nyes\n",
+    );
     assert_eq!(installed["code"], 0, "{installed}");
     let shared = std::fs::read_to_string(root.path().join(".shield/config.yml")).unwrap();
     let local = std::fs::read_to_string(root.path().join(".shield/config.local.yml")).unwrap();
@@ -1620,10 +1639,9 @@ fn cross_source_cli_reviews_foreign_updates_and_prunes_offline() {
         assert_eq!(interactive(&root, &args, "yes\n")["code"], 0);
     }
     let before = query(&root, &["status"])["active"].clone();
-    assert_eq!(
-        interactive(&root, &["pack", "add", "a/acme/parent"], "yes\n")["code"],
-        1
-    );
+    let add = ["pack", "add", "a/acme/parent", "--profile", "recommended"];
+    let unregistered = interactive(&root, &add, "yes\n");
+    assert_eq!(unregistered["code"], 1, "{unregistered}");
     assert_eq!(query(&root, &["status"])["active"], before);
     assert_eq!(
         interactive(
@@ -1633,10 +1651,8 @@ fn cross_source_cli_reviews_foreign_updates_and_prunes_offline() {
         )["code"],
         0
     );
-    assert_eq!(
-        interactive(&root, &["pack", "add", "a/acme/parent"], "yes\n")["code"],
-        0
-    );
+    let installed = interactive(&root, &add, "yes\n");
+    assert_eq!(installed["code"], 0, "{installed}");
     let rows = query(&root, &["pack", "list"])["packs"].clone();
     assert_eq!(rows.as_array().unwrap().len(), 2);
     let child = rows
@@ -1786,10 +1802,17 @@ fn local_dependency_installation_reviews_complete_closure_preserves_profiles_and
         assert_eq!(result["code"], 0, "{result}");
     }
     let before = query(&root, &["status"])["active"].clone();
-    let cancelled = interactive(&root, &["pack", "add", "acme/acme/parent"], "no\n");
+    let add = [
+        "pack",
+        "add",
+        "acme/acme/parent",
+        "--profile",
+        "recommended",
+    ];
+    let cancelled = interactive(&root, &add, "no\n");
     assert_eq!(cancelled["code"], 130, "{cancelled}");
     assert_eq!(query(&root, &["status"])["active"], before);
-    let installed = interactive(&root, &["pack", "add", "acme/acme/parent"], "yes\n");
+    let installed = interactive(&root, &add, "yes\n");
     assert_eq!(installed["code"], 0, "{installed}");
     assert_lock_names_source_by_identity(&root, &source);
     let packs = query(&root, &["pack", "list"]);
@@ -2086,6 +2109,7 @@ fn mcp_setup_dry_run_reviews_without_writing() {
     let review = query(&root, &["mcp", "setup", "--agent", "codex", "--dry-run"]);
     assert_eq!(review["dry_run"], true, "{review}");
     assert_eq!(review["operation"], "set up agent integrations", "{review}");
+    assert_eq!(review["default_modes"], json!({}), "{review}");
     assert_eq!(std::fs::read(&state).expect("state"), before);
     assert!(!root.path().join(".codex").exists());
     assert!(!root.path().join(".mcp.json").exists());

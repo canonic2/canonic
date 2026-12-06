@@ -180,6 +180,11 @@ impl Handler for Manager {
                 )));
             }
         };
+        // A retired launch input cannot register an owner or replay a receipt.
+        if let Action::AdHoc { input } = &action {
+            crate::features::agents::shield::refuse_launch_environment(&input.environment)
+                .map_err(|error| refusal(&error))?;
+        }
         let execution = foreground(&action)
             .expect("foreground execution")
             .to_owned();
@@ -881,7 +886,6 @@ fn serve_engine(
     identity
         .capabilities
         .push(super::AGENT_TERMINAL_KIND.into());
-    identity.capabilities.push(super::SHIELD_LAUNCH_HOME.into());
     #[cfg(debug_assertions)]
     if fixture.is_some() && fixture_owner::legacy_process_list() {
         identity

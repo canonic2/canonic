@@ -13,7 +13,8 @@ existing policy, packs, settings and agent selections.
 
 1. Call `setup` on a fresh or enrolled connection. Omit `agents` to reuse saved
    choices or detect the publisher or native agent. Ask the user to choose when
-   discovery is ambiguous. The baseline defaults to Recommended on first use.
+   discovery is ambiguous. Supply `profile` only when the user selects Baseline
+   with that profile for a new project.
    Let the user confirm material changes. If the host cannot show the review,
    ask the user to run the returned operator command.
 2. Follow the returned `next` action and its arguments. For a Hub project, call

@@ -242,22 +242,13 @@ fn translate_hook(
         );
         return json!({});
     }
-    let mut notice = None;
     if !request.event.post() {
         request.working_files = Some(adapter.working_files(&host, root));
-        let effective = crate::review::session_modes::resolve(
-            adapter.spec().id,
-            request.session,
-            env(crate::review::session_modes::TOKEN_ENV).as_deref(),
-        );
-        log.event(
-            "hook_session_mode",
-            || json!({"mode":effective.mode.as_str(),"notice":effective.notice.is_some()}),
-        );
-        request.session_mode = effective.mode;
-        notice = effective.notice;
     }
-    handle(root, adapter, &request, notice.as_deref(), log).unwrap_or_else(|| {
+    let token = (!request.event.post())
+        .then(|| env(crate::review::session_modes::TOKEN_ENV))
+        .flatten();
+    handle(root, adapter, &mut request, token.as_deref(), log).unwrap_or_else(|| {
         if event.post() {
             json!({"systemMessage":"Shield could not record the tool completion in history."})
         } else {
@@ -278,13 +269,11 @@ fn allow(adapter: &dyn AgentAdapter, event: Event, reason: String) -> Value {
     )
 }
 
-/// `notice` explains a launch token the session could not claim; it reaches
-/// the agent with the first decided reply.
 fn handle(
     root: &Path,
     adapter: &dyn AgentAdapter,
-    request: &Request<'_>,
-    notice: Option<&str>,
+    request: &mut Request<'_>,
+    token: Option<&std::ffi::OsStr>,
     log: &crate::diagnostics::Log,
 ) -> Option<Value> {
     log.event("hook_stage", || json!({"stage":"project_open_start"}));
@@ -314,8 +303,14 @@ fn handle(
         return Some(disabled_reply(adapter, request, &disabled));
     }
     if let Some(name) = request.shield_tool {
+        let notice = legacy_mode(root, adapter, request, token, None, log);
         return Some(shield_tool_reply(
-            &context, adapter, request, name, notice, log,
+            &context,
+            adapter,
+            request,
+            name,
+            notice.as_deref(),
+            log,
         ));
     }
     log.event("hook_stage", || json!({"stage":"registration_ready"}));
@@ -325,17 +320,24 @@ fn handle(
     let operation = request.operation.as_ref()?;
     let prepared = if !request.event.post() && operation["kind"] == "mcp" {
         match prepare_mcp(root, adapter, request, operation["alias"].as_str()?, log) {
-            Ok(prepared) => Some(prepared),
+            Ok(prepared) => Some(Ok(prepared)),
             Err(response) => return Some(response),
         }
     } else {
-        None
+        (!request.event.post()).then(|| {
+            protocol::Prepared::load(root, &|stage| {
+                log.event("hook_stage", || json!({"stage":stage}));
+            })
+        })
     };
     let operations = if operation["kind"] == "batch" {
         operation["operations"].as_array()?.clone()
     } else {
         vec![operation.clone()]
     };
+    let unmodeled = operation["unmodeled"] == true;
+    let snapshot = prepared.as_ref().and_then(|result| result.as_ref().ok());
+    let notice = legacy_mode(root, adapter, request, token, snapshot, log);
     decide_operations(
         adapter,
         request,
@@ -343,9 +345,36 @@ fn handle(
         operations,
         prepared,
         log,
-        operation["unmodeled"] == true,
-        notice,
+        unmodeled,
+        notice.as_deref(),
     )
+}
+
+/// Resolve old modes using the same contract that will decide the request.
+fn legacy_mode(
+    root: &Path,
+    adapter: &dyn AgentAdapter,
+    request: &mut Request<'_>,
+    token: Option<&std::ffi::OsStr>,
+    prepared: Option<&protocol::Prepared>,
+    log: &crate::diagnostics::Log,
+) -> Option<String> {
+    if request.event.post()
+        || prepared.map_or_else(
+            || crate::review::uses_explicit_policy(root),
+            protocol::Prepared::explicit_access,
+        )
+    {
+        return None;
+    }
+    let effective =
+        crate::review::session_modes::resolve(adapter.spec().id, request.session, token);
+    log.event(
+        "hook_session_mode",
+        || json!({"mode":effective.mode.as_str(),"notice":effective.notice.is_some()}),
+    );
+    request.session_mode = effective.mode;
+    effective.notice
 }
 
 /// One native batch retains a single exact source authority through every
@@ -360,7 +389,7 @@ fn decide_operations(
     request: &Request<'_>,
     context: &crate::review::Context,
     operations: Vec<Value>,
-    mut prepared: Option<protocol::Prepared>,
+    mut prepared: Option<protocol::PreparedResult>,
     log: &crate::diagnostics::Log,
     mut unmodeled: bool,
     notice: Option<&str>,
@@ -468,7 +497,12 @@ fn decide_operations(
                 });
             }
             let disposition = || {
-                if unmodeled && reply.decision == Decision::Allow {
+                if reply.decision == Decision::Allow
+                    && (unmodeled
+                        || authority.is_some_and(
+                            crate::review::runtime::consumer::NativeAuthority::is_passive,
+                        ))
+                {
                     // A reply covers the whole call; leave unmodeled actions under
                     // host permissions even when every modeled operation may proceed.
                     return json!({});
@@ -702,7 +736,7 @@ fn decide(
     context: &crate::review::Context,
     id: &str,
     mut operation: Value,
-    prepared: Option<protocol::Prepared>,
+    prepared: Option<protocol::PreparedResult>,
     log: &crate::diagnostics::Log,
 ) -> Option<NativeDecision> {
     let root = Path::new(&context.project_root);

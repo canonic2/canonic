@@ -167,14 +167,17 @@ The guided CLI defaults to `argv` with fixed arguments at the project root.
 Use a structured rule to include reviewed argument variants. The `exact_request`
 form binds the complete normalized input and context for a deliberate exception.
 
-Path predicates use `exact`, `within`, or `outside`. References use `project`,
+Path predicates use `exact`, `within`, `outside`, or `reaches`. References use `project`,
 `absolute`, `read`, or `write` roots. Read/write roots require
-`access-paths-v1`; their configured directories are described in
+`access-paths-v1`. Explicit policy builds these unions from declared grants.
+Legacy policy also includes the project and applicable working folders. See
 [additional access paths](project-review.md#additional-access-paths).
-Enrolled agent requests also include their verified native temporary directories
-in these unions. Use a root-relative value such as
+Use a root-relative value such as
 `{exact: {root: write, path: acme-build-output}}` to match a named destination
 across writable roots and native path aliases.
+
+`reaches` matches an observed target within the reference or a recursive
+effect that covers it. It requires `path-reaches-v1` and `location-v1`.
 
 Use a cwd predicate to constrain where a command starts. Use target predicates
 to constrain its observed file effects. Use `argument_paths` to check explicit
@@ -602,6 +605,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `structured-rules-v1` | Every document. |
 | `argument-rules-v1` | Argument selectors in argv rules. |
 | `argument-paths-v1` | Explicit argument-path checks. |
+| `path-reaches-v1` | A `reaches` path predicate. |
 | `executable-location-v1` | Resolved executable path and optional marker checks in ordinary argv Ask/Deny rules. |
 | `command-environment-v1` | An argv rule uses `command_environment` to check explicit shell assignments. |
 | `code-variables-v1` | A pack declares `code_variables`. |

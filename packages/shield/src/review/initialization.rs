@@ -127,7 +127,7 @@ impl Prepared {
     }
 }
 
-/// A first-run review holds the captured signed baseline and integration plan,
+/// A first-run review holds the selected policy and integration plan,
 /// never a terminal or a tool-supplied approval flag.
 pub(crate) struct Onboarding {
     policy: Prepared,
@@ -139,23 +139,22 @@ impl Onboarding {
     #[cfg(all(test, unix))]
     pub(crate) fn fixture(
         root: &Path,
-        _: crate::policy::Profile,
+        profile: Option<crate::policy::Profile>,
         agents: &[String],
     ) -> Result<Self, Error> {
+        if profile.is_none() && !crate::layout::discovery_root(root) {
+            return Self::prepare(root, None, agents);
+        }
         Self::with_plan(
             root,
             Self::integration(root, agents)?,
-            super::packs::bootstrap::Initial {
-                rows: Vec::new(),
-                bytes: Vec::new(),
-                checkpoints: BTreeMap::new(),
-            },
+            super::packs::bootstrap::Initial::default(),
         )
     }
 
     pub(crate) fn prepare(
         root: &Path,
-        profile: crate::policy::Profile,
+        profile: Option<crate::policy::Profile>,
         agents: &[String],
     ) -> Result<Self, Error> {
         if crate::layout::discovery_root(root) {
@@ -164,8 +163,12 @@ impl Onboarding {
             ));
         }
         let plan = Self::integration(root, agents)?;
-        let initial =
-            super::packs::bootstrap::acquire(root, profile, &super::registries::fetcher())?;
+        let initial = profile
+            .map(|profile| {
+                super::packs::bootstrap::acquire(root, profile, &super::registries::fetcher())
+            })
+            .transpose()?
+            .unwrap_or_default();
         Self::with_plan(root, plan, initial)
     }
 
@@ -179,21 +182,8 @@ impl Onboarding {
             super::integrations::IntegrationChoice::bits(agents)?,
         );
         choice.check_routes()?;
-        let mut plan = super::integrations::setup::prepare_approving(
-            root,
-            &json!({}),
-            choice,
-            true,
-            None,
-            true,
-        )?
-        .ok_or(Error::Invalid("initial integration plan missing"))?;
-        super::integrations::setup::with_default_modes(
-            &configuration::settings::Values::default(),
-            choice,
-            Some(&mut plan),
-        );
-        Ok(plan)
+        super::integrations::setup::prepare_approving(root, &json!({}), choice, true, None, true)?
+            .ok_or(Error::Invalid("initial integration plan missing"))
     }
 
     fn with_plan(
@@ -204,7 +194,7 @@ impl Onboarding {
         let mut metadata =
             json!({"sources":{},"default":null,"installed":initial.rows,"projection":null});
         let base = json!(configuration::Bundle::capture(
-            "schema_version: 1\npacks: []\n",
+            "schema_version: 2\npacks: []\n",
             &[],
             None
         )?);

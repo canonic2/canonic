@@ -49,8 +49,8 @@ For client implementation, see [transport details](#responses-and-transport-life
 
 A project connection launched with `shield mcp serve` also works before the
 project has Shield configuration. Call `setup` with no arguments to use the
-detected publisher or agent and the Recommended baseline. Supply `agents` to
-choose targets and `profile` to change the initial baseline. Review and confirm
+detected publisher or agent. Supply `agents` to choose targets and `profile`
+to select Baseline with that profile. Review and confirm
 the captured setup in the host. A failed
 baseline download, declined review or unavailable confirmation initializes
 nothing. When confirmation is unavailable, `error.operator_action` gives the
@@ -965,12 +965,12 @@ within the enrolled project, and a nullable explicit environment map. It selects
 active policy by default, or a retained `candidate_id`.
 
 For an enrolled agent, Shield observes the MCP server host's verified native
-temporary directories and includes them in the preview's `read` and `write`
-roots. `data.temporary_roots_observed` reports whether that observation was
-available. Sample comparisons use the same discovery. Temporary roots come from
-the registered adapter and server host. The diagnostic environment map supplies
-request facts for policy matching. Session-specific working files require live
-host observations.
+temporary directories. `data.temporary_roots_observed` reports whether that
+observation was available. Legacy policy includes those directories in preview
+`read` and `write` roots. Explicit policy uses the declared access grants.
+Sample comparisons use the same discovery. The diagnostic environment map
+supplies request facts for policy matching. Session-specific working files
+require live host observations.
 
 ```json
 {

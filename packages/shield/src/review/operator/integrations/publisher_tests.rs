@@ -862,8 +862,13 @@ fn hub_definition_files_are_protected_integration_files() {
 }
 
 #[test]
-fn hub_carries_the_codex_default_mode_used_at_hook_time() {
+fn hub_setup_leaves_an_unconfigured_default_mode_absent() {
     let (root, context) = fixture();
+    fs::write(
+        root.path().join(".shield/config.yml"),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
     hub_project(root.path());
     // Without a confirmed choice, a Hub-only Codex refuses Ask requests.
     setup(&context, choice(&["hub"])).unwrap();
@@ -871,20 +876,15 @@ fn hub_carries_the_codex_default_mode_used_at_hook_time() {
         default_mode_in(&context, "codex").unwrap(),
         DefaultMode::DenyAsks
     ));
-    // Setup offers Hub the same allow-asks default it offers a direct Codex.
     let review = workflow::review(&context, Some(choice(&["hub"])), true, false).unwrap();
-    assert_eq!(review["default_modes"]["codex"]["after"], "allow-asks");
-    let text = super::super::presentation::review(&review);
-    assert!(
-        text.contains("(Codex · default mode allow-asks (Asks run without a prompt)"),
-        "{text}"
-    );
+    assert!(review["default_modes"]["codex"]["after"].is_null());
     let before = meta(&context);
     let mut plan = prepare(root.path(), &before, choice(&["hub"]))
         .unwrap()
         .unwrap();
     let settings = crate::review::project::load(&context).unwrap().settings;
     crate::review::integrations::setup::with_default_modes(
+        root.path(),
         &settings,
         choice(&["hub"]),
         Some(&mut plan),
@@ -892,28 +892,14 @@ fn hub_carries_the_codex_default_mode_used_at_hook_time() {
     apply(&context, &before, &plan).unwrap();
     let registered = registration(&meta(&context)).unwrap().unwrap();
     assert!(registered.agents.is_empty());
-    assert!(matches!(
-        default_mode_in(&context, "codex").unwrap(),
-        DefaultMode::AllowAsks
-    ));
-    assert_eq!(
-        coverage(&context)["host_integration"]["default_mode"]["codex"],
-        "allow-asks"
-    );
-    // Default modes remain limited to agents that need one.
+    assert!(registered.default_mode.is_empty());
     assert!(
-        !crate::review::project::load(&context)
+        crate::review::project::load(&context)
             .unwrap()
             .settings
             .default_mode
-            .contains_key("claude")
+            .is_empty()
     );
-    // Removing Hub drops the default mode it carried.
-    setup(&context, removal(&["hub"])).unwrap();
-    assert!(matches!(
-        default_mode_in(&context, "codex").unwrap(),
-        DefaultMode::DenyAsks
-    ));
 }
 
 #[test]

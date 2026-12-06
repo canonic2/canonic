@@ -6,5 +6,6 @@ $ shield status
 --- terminal
 No Shield agent integration is configured.
 Project [PROJECT]
+Policy contract: explicit access.
 Use Shield setup to connect an agent.
 --- exit 0

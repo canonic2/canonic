@@ -121,6 +121,8 @@ pub(super) enum Layer {
 pub(super) enum Access {
     Read,
     Write,
+    DenyRead,
+    DenyWrite,
 }
 
 /// The most changes one proposal applies together.
@@ -746,7 +748,11 @@ pub(super) fn validate_changes(changes: &[&Change]) -> Result<(), Error> {
                     return Err(Error::Invalid("rule edit cannot change identity"));
                 }
             }
-            Change::AccessPathAdd { path, .. } => {
+            Change::AccessPathAdd {
+                access: Access::Read | Access::Write,
+                path,
+                ..
+            } if path != "." => {
                 configuration::AccessPaths::validate_root(path)?;
             }
             _ => {}
@@ -782,6 +788,100 @@ fn recapture(
     )?)
 }
 
+pub(super) fn explicit_access_migration(candidate: &Value) -> Result<Option<Value>, Error> {
+    let mut config = configuration::layers::merged(candidate)?;
+    if config["schema_version"] == 2 {
+        return Ok(None);
+    }
+    config["schema_version"] = json!(2);
+    let (bundle, _) = recapture(
+        candidate,
+        &config,
+        candidate["rules"].as_str(),
+        candidate["local_rules"].as_str(),
+        None,
+    )?;
+    Ok(Some(json!(bundle)))
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_access_migration_preserves_the_authored_layers() {
+    let shared = "schema_version: 1\npacks: []\naccess_paths:\n  deny_read: [.env]\ndefault_mode:\n  codex: allow-asks\n";
+    let local = "schema_version: 1\naccess_paths:\n  deny_read: [private/]\n";
+    let bundle =
+        configuration::Bundle::capture_layers(shared, Some(local), &[], None, None, &[]).unwrap();
+    let original = json!(bundle);
+    let candidate = explicit_access_migration(&original).unwrap().unwrap();
+    assert_eq!(original["config"], shared);
+    assert_eq!(original["local_config"], local);
+    let shared: Value = policy::parse(candidate["config"].as_str().unwrap()).unwrap();
+    let local: Value = policy::parse(candidate["local_config"].as_str().unwrap()).unwrap();
+    assert_eq!(shared["schema_version"], 2);
+    assert_eq!(shared["default_mode"]["codex"], "allow-asks");
+    assert_eq!(shared["access_paths"]["deny_read"], json!([".env"]));
+    assert_eq!(local["access_paths"]["deny_read"], json!(["private/"]));
+    for layer in [shared, local] {
+        for access in ["read", "write"] {
+            assert!(layer["access_paths"].get(access).is_none());
+        }
+    }
+    assert!(explicit_access_migration(&candidate).unwrap().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn migration_previews_the_loss_of_implicit_pack_roots() {
+    let config = "schema_version: 1\npacks: [{id: acme/files, version: '0.1.0', profile: recommended, path: pack.yml}]\n";
+    let pack = json!({"schema_version":1,"kind":"pack","id":"acme/files","version":"0.1.0",
+        "description":"Acme file policy","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
+        "capabilities":["structured-rules-v1","argument-rules-v1","location-v1","access-paths-v1","requirements-v1"],
+        "rules":[{"id":"remove","decision":"allow","conditions":{"domain":"argv","executable":"rm","arguments":{"kind":"any"}},
+        "requirements":{"targets":{"action":"remove","all":{"within":{"root":"write"}}}},
+        "on_unmet":{"decision":"deny"}}]}).to_string();
+    let original = json!(configuration::Bundle::capture(config, &[pack], None).unwrap());
+    let candidate = explicit_access_migration(&original).unwrap().unwrap();
+    let snapshots = |bundle: &Value| {
+        let bytes = serde_json::to_vec(bundle).unwrap();
+        vec![(
+            policy::Scope::Project,
+            configuration::Bundle::snapshot_from_json(&bytes).unwrap(),
+        )]
+    };
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let project = fixture
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    std::fs::write(fixture.path().join("note.txt"), "example").unwrap();
+    let request = policy::Request {
+        executable: "rm".into(),
+        arguments: vec!["note.txt".into()],
+        project: project.clone(),
+        cwd: project,
+    };
+    let before = snapshots(&original);
+    let after = snapshots(&candidate);
+    let decide = |inputs| {
+        configuration::Evaluator::new(inputs)
+            .unwrap()
+            .evaluate(&request)
+            .unwrap()
+            .decision
+    };
+    let comparison = configuration::compare_policy(&before, &after).unwrap();
+    assert!(!comparison.complete);
+    assert_eq!(decide(before), policy::Decision::Allow);
+    assert_eq!(decide(after), policy::Decision::Deny);
+    let change = &diff::between(&json!({}), &original, &json!({}), &candidate)[0];
+    assert_eq!(change["implicit_location_roots_removed"], true);
+    assert_eq!(change["selected_packs"][0]["profile"], "recommended");
+    assert!(change["shared_access"].is_null());
+}
+
 /// Adds or removes one root in the project's `access_paths`, or the local
 /// layer's, keeping packs and rules.
 fn access_path(
@@ -797,6 +897,8 @@ fn access_path(
     let key = match access {
         Access::Read => "read",
         Access::Write => "write",
+        Access::DenyRead => "deny_read",
+        Access::DenyWrite => "deny_write",
     };
     let list = &mut config[if local {
         "local_access_paths"

@@ -102,6 +102,7 @@ pub(in crate::review) const HOST_PATH_WARNING: &str = "Shield project entries us
 mod reconcile;
 pub(in crate::review) mod recovery;
 pub(crate) use prefix_rules::drifted as prefix_rules_drifted;
+pub(crate) use prefix_rules::retired_projection;
 pub(in crate::review) use prefix_rules::{
     preview as preview_prefix_rules, sync as sync_prefix_rules,
 };
@@ -634,14 +635,14 @@ pub(in crate::review) fn apply_owned_guarded(
     Ok(())
 }
 
-/// Write default mode changes into `config.local.yml`. A folder without
-/// policy files keeps every agent at deny-asks.
+/// Write confirmed legacy default modes into `config.local.yml`.
 fn write_modes(
     context: &Context,
     state: &mut State,
     changes: std::collections::BTreeMap<String, DefaultMode>,
 ) -> Result<(), Error> {
-    if changes.is_empty() || !crate::layout::configured(Path::new(&context.project_root)) {
+    let root = Path::new(&context.project_root);
+    if changes.is_empty() || !crate::layout::configured(root) || super::uses_explicit_policy(root) {
         return Ok(());
     }
     super::settings::write(context, &super::settings::default_modes(changes.clone()))?;

@@ -27,6 +27,14 @@ enum ArgvOrigin<'a> {
     PartialShell,
 }
 
+fn project_paths(observer: &crate::location::Observer, evaluation: &mut policy::Evaluation) {
+    if let Some(excluded) = observer.excluded_access() {
+        evaluation.deny_project_path(&excluded);
+    } else if let Some(scope) = observer.explicit_scope() {
+        evaluation.observe_project_scope(&scope);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ContainerScope<'a> {
     pub(crate) runtime: DockerRuntime,
@@ -226,6 +234,7 @@ impl Evaluator {
                 resolved.is_some_and(policy::resolution::compiled::ResolvedMcp::matches_gate),
             )
             .with_access_paths(self.effective.access_paths())
+            .with_explicit_access(self.effective.explicit_access())
             .with_working_files(context.working_files.as_ref());
         let facts = policy::rules::Facts {
             input,
@@ -243,6 +252,7 @@ impl Evaluator {
             .plan
             .evaluate_normalized_input(request, &facts, resolved, true, checkpoint)?;
         self.constrain_mcp(&mut evaluation, input, request, resolved, checkpoint)?;
+        project_paths(&observer, &mut evaluation);
         let mut candidate = self.candidate(evaluation);
         if let policy::resolution::normalized::Input::Mcp { tool, .. } = input
             && crate::evidence::private_mcp_arguments(tool)
@@ -489,6 +499,7 @@ impl Evaluator {
             resolved.is_some_and(policy::resolution::compiled::ResolvedMcp::matches_gate),
         )
         .with_access_paths(self.effective.access_paths())
+        .with_explicit_access(self.effective.explicit_access())
         .with_working_files(facts.context.working_files.as_ref());
         let facts = policy::rules::Facts {
             locations: Some(&observer),
@@ -498,6 +509,7 @@ impl Evaluator {
             .plan
             .evaluate_normalized_input(request, &facts, resolved, true, checkpoint)?;
         self.constrain_mcp(&mut evaluation, facts.input, request, resolved, checkpoint)?;
+        project_paths(&observer, &mut evaluation);
         let complete = !matches!(facts.input, Input::Unknown { .. } | Input::Shell { .. })
             && !self.plan.semantic()
             && observer.complete();
@@ -642,7 +654,11 @@ impl Evaluator {
 
     /// Codex prefixes of the active rules that allow.
     pub(crate) fn codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
-        self.plan.codex_prefixes()
+        if self.effective.explicit_access() {
+            &[]
+        } else {
+            self.plan.codex_prefixes()
+        }
     }
 
     /// Complete project metadata and selected artifacts.
@@ -819,6 +835,7 @@ impl Evaluator {
         let observer = known_cwd.then(|| {
             crate::location::Observer::new(&input, &request.project, &request.cwd, None)
                 .with_access_paths(self.effective.access_paths())
+                .with_explicit_access(self.effective.explicit_access())
                 .with_working_files(context.working_files.as_ref())
                 .with_launch_cwd_override(launch_cwd)
         });
@@ -866,9 +883,14 @@ impl Evaluator {
         // Shell-extracted argv can use reported values for ordinary rules.
         // Its original shell request owns exact-request matching.
         let match_exact = matches!(origin, ArgvOrigin::Direct);
-        let evaluation =
+        let mut evaluation =
             self.plan
                 .evaluate_normalized_input(request, &facts, None, match_exact, checkpoint)?;
+        if let Some(observer) = &observer
+            && facts.known_arguments
+        {
+            project_paths(observer, &mut evaluation);
+        }
         checkpoint()?;
         Ok(self.candidate(evaluation))
     }

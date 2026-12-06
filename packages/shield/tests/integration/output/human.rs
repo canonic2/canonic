@@ -100,10 +100,13 @@ fn pack_list_keeps_explicit_registry_update_observation() {
     let registry = super::super::operator::local_dependency_source();
     let source = registry.path().to_str().unwrap();
     for (args, answers) in [
-        (vec!["init", "--no-setup", "--no-baseline"], "yes\n"),
+        (vec!["init", "--no-setup"], "yes\n"),
         (vec!["registry", "add", "acme", source], "yes\n"),
         (vec!["registry", "default", "acme"], "yes\n"),
-        (vec!["pack", "add", "acme/parent"], "yes\n"),
+        (
+            vec!["pack", "add", "acme/parent", "--profile", "recommended"],
+            "yes\n",
+        ),
     ] {
         let output = screen(root.path(), &args, answers);
         assert!(output.ends_with("--- exit 0\n"), "{output}");
@@ -117,7 +120,14 @@ fn pack_list_keeps_explicit_registry_update_observation() {
 
 #[test]
 fn every_public_command_has_concise_human_output() {
-    let root = TempDir::new().expect("project");
+    // The opening status must not inherit an enrolled ancestor when the
+    // test runner keeps its temporary files inside a Shield project.
+    let root = TempDir::new_in(if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    })
+    .expect("project");
     let registry = super::super::operator::local_dependency_source();
     let source = registry.path().to_str().expect("registry path");
     let steps = public_command_steps(source);
@@ -138,12 +148,8 @@ fn every_public_command_has_concise_human_output() {
 fn public_command_steps(source: &str) -> Vec<(&'static str, Vec<&str>, &'static str)> {
     vec![
         ("uninitialized-status", vec!["status"], ""),
-        (
-            "init-cancel",
-            vec!["init", "--no-setup", "--no-baseline"],
-            "no\n",
-        ),
-        ("init", vec!["init", "--no-setup", "--no-baseline"], "yes\n"),
+        ("init-cancel", vec!["init", "--no-setup"], "no\n"),
+        ("init", vec!["init", "--no-setup"], "yes\n"),
         ("status", vec!["status"], ""),
         ("doctor", vec!["doctor"], ""),
         ("policy-review-empty", vec!["policy", "review"], "\n"),
@@ -178,7 +184,11 @@ fn public_command_steps(source: &str) -> Vec<(&'static str, Vec<&str>, &'static 
             "",
         ),
         ("pack-info-rules", vec!["pack", "info", "acme/test"], ""),
-        ("pack-add", vec!["pack", "add", "acme/parent"], "yes\n"),
+        (
+            "pack-add",
+            vec!["pack", "add", "acme/parent", "--profile", "recommended"],
+            "yes\n",
+        ),
         ("pack-add-missing", vec!["pack", "add", "acme/missing"], ""),
         ("pack-list", vec!["pack", "list"], ""),
         (

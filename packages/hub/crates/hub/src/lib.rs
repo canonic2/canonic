@@ -213,15 +213,13 @@ fn execute_cli(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
         )?;
         let result = detached::start(
             &root,
-            Start {
+            &Start {
                 workspace,
                 kind: kind.clone(),
                 model: input.model,
                 prompt: input.prompt,
                 request_id: input.request_id,
                 config: cli.config.clone(),
-                shield_mode: input.shield_mode,
-                shield_token: None,
             },
         )?;
         return Ok((result, None));

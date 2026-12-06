@@ -11,7 +11,7 @@ pub(crate) fn container_read(executable: &str, arguments: &[String]) -> bool {
             let read = read_operands(leaf, arguments, None);
             read.complete && !read.operands.is_empty() && read.descendants.is_none()
         }
-        "find" => find_syntax(arguments.iter().map(String::as_str)).listing,
+        "find" => find_metadata_listing(arguments),
         _ => false,
     }
 }
@@ -1265,6 +1265,10 @@ fn find_argv(arguments: &[String], cwd: &Path) -> Targets {
 
 pub(crate) fn find_launch_action<'a>(arguments: impl Iterator<Item = &'a str>) -> bool {
     find_syntax(arguments).launches
+}
+
+pub(super) fn find_metadata_listing(arguments: &[String]) -> bool {
+    find_syntax(arguments.iter().map(String::as_str)).listing
 }
 
 struct FindSyntax<'a> {

@@ -19,6 +19,7 @@ use std::{
     path::Path,
 };
 
+#[derive(Default)]
 pub(in crate::review) struct Initial {
     pub(in crate::review) rows: Vec<Value>,
     pub(in crate::review) bytes: Vec<String>,

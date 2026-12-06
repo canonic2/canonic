@@ -2,7 +2,7 @@
 source: tests/integration/output/human.rs
 expression: text
 ---
-$ shield init --no-setup --no-baseline
+$ shield init --no-setup
 --- terminal
 Setting up Shield. Nothing is written until you confirm.
 Shield review for [PROJECT] (project scope)

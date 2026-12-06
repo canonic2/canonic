@@ -600,6 +600,9 @@ fn view(context: &Context, agent: &str, reference: Option<&str>, entry: Option<&
 /// in effect.
 pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
     fields(args, &["session_ref"])?;
+    if super::uses_explicit_policy(Path::new(&context.project_root)) {
+        return Ok(json!({"state":"retired","next_action":"policy_show"}));
+    }
     let (agent, session, reference) = target(context, args)?;
     let entry = stored(&agent, &session)?;
     Ok(view(context, &agent, reference.as_deref(), entry.as_ref()))
@@ -608,6 +611,7 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
 /// The confirmation a switch needs: `Some` only when it loosens the
 /// session's current mode. Tightening and unchanged switches need none.
 pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<String>, Error> {
+    require_legacy(context)?;
     fields(args, &["session_ref", "mode"])?;
     let mode = requested(args)?;
     let (agent, session, reference) = target(context, args)?;
@@ -631,6 +635,7 @@ pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Str
 /// # Errors
 /// [`Error::ApprovalRequired`] for an unconfirmed loosening switch.
 pub(crate) fn set(context: &Context, args: &Value, confirmed: bool) -> Result<Value, Error> {
+    require_legacy(context)?;
     fields(args, &["session_ref", "mode"])?;
     let mode = requested(args)?;
     let (agent, session, reference) = target(context, args)?;
@@ -660,6 +665,15 @@ pub(crate) fn set(context: &Context, args: &Value, confirmed: bool) -> Result<Va
     let mut value = view(context, &agent, reference.as_deref(), Some(&entry));
     value["previous_mode"] = json!(previous.as_str());
     Ok(value)
+}
+
+pub(crate) fn require_legacy(context: &Context) -> Result<(), Error> {
+    if super::uses_explicit_policy(Path::new(&context.project_root)) {
+        return Err(Error::Invalid(
+            "explicit project policy uses reviewed rules and exact approvals",
+        ));
+    }
+    Ok(())
 }
 
 /// What `status` and `doctor` report: the connection's session mode when the

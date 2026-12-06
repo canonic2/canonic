@@ -106,6 +106,7 @@ fn a_refusal_names_an_approved_write_root_and_whether_running_there_can_help() {
         read: vec![read.to_str().unwrap().into()],
         write: vec![write.to_str().unwrap().into()],
         deny_read: vec![],
+        deny_write: vec![],
     };
     let refused = |arguments: Value, cwd: &Path| {
         json!({"_observation":{"request":{"arguments":arguments}},
@@ -317,11 +318,19 @@ fn shell_diff_checks_excluded_descendants_of_directory_operands() {
             .unwrap();
     let excluded = [String::from("left/note")];
     let reads = paths::ProjectReads::new(&root, &excluded);
-    for (source, protection) in [
-        ("diff right clear", paths::Protection::None),
-        ("diff right/note clear/note", paths::Protection::None),
-        ("diff left/note right/note", paths::Protection::DeniedRead),
-        ("diff left right", paths::Protection::DeniedRead),
+    for (source, decision, protection) in [
+        ("diff right clear", "allow", paths::Protection::None),
+        (
+            "diff right/note clear/note",
+            "allow",
+            paths::Protection::None,
+        ),
+        (
+            "diff left/note right/note",
+            "deny",
+            paths::Protection::DeniedRead,
+        ),
+        ("diff left right", "deny", paths::Protection::DeniedRead),
     ] {
         let analysis = crate::shell::analyze(
             source,
@@ -331,7 +340,15 @@ fn shell_diff_checks_excluded_descendants_of_directory_operands() {
             &evaluator,
         )
         .unwrap();
-        assert_eq!(analysis["decision"], "allow", "{source}: {analysis}");
+        assert_eq!(analysis["decision"], decision, "{source}: {analysis}");
+        if decision == "deny" {
+            let evaluation = &analysis["evaluation"]["evaluation"];
+            assert_eq!(evaluation["reason"], "project-read-denied", "{evaluation}");
+            assert_eq!(
+                evaluation["requirement_checks"][0]["evidence"]["entry"], "left/note",
+                "{evaluation}"
+            );
+        }
         let finding = paths::protection(
             &analysis,
             &root,

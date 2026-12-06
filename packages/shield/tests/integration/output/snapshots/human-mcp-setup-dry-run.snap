@@ -5,7 +5,7 @@ expression: text
 $ shield mcp setup --agent codex --dry-run
 --- terminal
 Agent integrations
-  Codex       added · hooks Interrupt, PermissionRequest, PostToolUse, PreToolUse, SessionEnd, Stop · MCP server shield · default mode allow-asks (Asks run without a prompt)
+  Codex       added · hooks Interrupt, PermissionRequest, PostToolUse, PreToolUse, SessionEnd, Stop · MCP server shield
   Hooks and MCP run [SHIELD] for this project.
   56 of 57 Shield MCP tools run without asking; ask each time: policy_apply.
   Policy changes still require your confirmation.

@@ -137,6 +137,22 @@ impl Evaluation {
         }
         self.explanation.decision = self.decision;
         self.nested(&analysis);
+        let checks = &self.explanation.requirement_checks;
+        let excluded = checks
+            .iter()
+            .find(|check| crate::location::EXCLUSION_CODES.contains(&check.code))
+            .map(|check| check.code);
+        let scoped = checks
+            .iter()
+            .find(|check| check.applied && check.branch == "scope")
+            .map(|check| check.code);
+        if let Some(code) = excluded {
+            self.explanation.excluded_by(code);
+        } else if let Some(code) = scoped
+            && self.explanation.matches.is_empty()
+        {
+            self.explanation.reason = code;
+        }
         self.guidance(&analysis);
         self.analysis_coverage = CoverageReport::Shell(Box::new(analysis));
     }

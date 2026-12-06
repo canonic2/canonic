@@ -69,6 +69,26 @@ pub(in crate::review) fn between(
     let config =
         |candidate: &Value| crate::configuration::layers::merged(candidate).unwrap_or_default();
     let (old, new) = (config(before_candidate), config(after_candidate));
+    if old["schema_version"] == 1 && new["schema_version"] == 2 {
+        let local: Value = before_candidate["local_config"]
+            .as_str()
+            .and_then(|source| crate::policy::parse(source).ok())
+            .unwrap_or_default();
+        changes.push(json!({
+            "kind":"policy_contract", "before":"legacy", "after":"explicit",
+            "shared_access":new["access_paths"], "local_access":new["local_access_paths"],
+            "implicit_location_roots_removed":true,
+            "configured_roots_become_grants":true,
+            "unmatched_requests_use_host_permissions":true,
+            "session_modes_and_batch_grants_retired":true,
+            "codex_restart":"Restart Codex after migration to refresh cached permission rules.",
+            "shared_default_mode":old["default_mode"], "shared_ask_fallback":old["ask_fallback"],
+            "local_default_mode":local["default_mode"], "local_ask_fallback":local["ask_fallback"],
+            "selected_packs":new["packs"].as_array().into_iter().flatten().map(|row| {
+                json!({"id":row["id"],"version":row["version"],"profile":row["profile"],"layer":row["layer"]})
+            }).collect::<Vec<_>>()
+        }));
+    }
     for (field, layer) in [("mcp", "project"), ("local_mcp", "local")] {
         let ids: std::collections::BTreeSet<_> = [&old[field], &new[field]]
             .into_iter()
@@ -105,6 +125,65 @@ pub(in crate::review) fn between(
         }
     }
     json!(changes)
+}
+
+/// Describe the material decision changes before the operator confirms migration.
+/// Both presentations render the same facts, using their own safe text formatter.
+pub(in crate::review) fn migration_lines(
+    change: &Value,
+    render: impl Fn(&Value) -> String,
+) -> Vec<String> {
+    let mut lines = vec![
+        "Switch this project to explicit access policy with shared schema version 2.".into(),
+        "Configured roots become grants for verified effects. Effects without a verified grant or applicable rule use host permissions.".into(),
+        "Pack and custom read/write root tests stop implicitly including project, managed workspace and agent working folders. Review those rules against the declared grants. Use `.` in an access list to grant the project root explicitly.".into(),
+        "Policy source edits follow the declared grants, exclusions and rules. Session presets, default modes and batch grants stop deciding requests.".into(),
+    ];
+    lines.extend(change["codex_restart"].as_str().map(str::to_owned));
+    for (layer, suffix) in [("shared", "shared"), ("local", "local only")] {
+        let access = &change[format!("{layer}_access")];
+        for (key, label) in [
+            ("read", "Read grant"),
+            ("write", "Read and write grant"),
+            ("deny_read", "Read exclusion"),
+            ("deny_write", "Write exclusion"),
+        ] {
+            for path in access[key].as_array().into_iter().flatten() {
+                lines.push(format!("{label} for {} ({suffix}).", render(path)));
+            }
+        }
+        for (key, label) in [
+            ("default_mode", "default mode"),
+            ("ask_fallback", "Ask fallback"),
+        ] {
+            for (agent, mode) in change[format!("{layer}_{key}")]
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                lines.push(format!(
+                    "Retire {label} for {} {} ({suffix}).",
+                    render(&json!(agent)),
+                    render(mode)
+                ));
+            }
+        }
+    }
+    lines.push("Selected packs, profiles and authored rules keep their ownership.".into());
+    for row in change["selected_packs"].as_array().into_iter().flatten() {
+        let layer = if row["layer"] == "local" {
+            "local only"
+        } else {
+            "shared"
+        };
+        lines.push(format!(
+            "Keep {} {} with profile {} ({layer}).",
+            render(&row["id"]),
+            render(&row["version"]),
+            render(&row["profile"])
+        ));
+    }
+    lines
 }
 
 /// A selection's values and overrides by layer. Local unsets and cleared

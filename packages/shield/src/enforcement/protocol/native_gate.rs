@@ -27,11 +27,13 @@ pub(crate) fn disabled(
     if !cwd.is_dir() || !super::owns_context(root, &cwd) {
         return Err("invalid-context");
     }
+    let project_reads = crate::review::uses_explicit_policy(root)
+        .then(|| paths::ProjectReads::new(root, &[]).with_explicit_access(true));
     let guard = paths::Guard {
         cache: disabled.cache.as_deref(),
         allow: disabled.access,
         working_files,
-        project_reads: None,
+        project_reads: project_reads.as_ref(),
     };
     let mut value = json!({});
     match operation["kind"].as_str() {
@@ -141,9 +143,12 @@ fn disabled_shell(
 pub(super) fn resolve(
     root: &Path,
     native: NativeContext<'_>,
-    access_paths: Option<&crate::configuration::AccessPaths>,
+    source: Option<&crate::review::runtime::consumer::NativeSource>,
     value: &mut Value,
 ) -> Result<(), Refusal> {
+    let access_paths = source.map(crate::review::runtime::consumer::NativeSource::access_paths);
+    let explicit_access =
+        source.is_some_and(crate::review::runtime::consumer::NativeSource::explicit_access);
     let owner = value["identity"]["project_root"]
         .as_str()
         .map_or(root, Path::new)
@@ -163,7 +168,9 @@ pub(super) fn resolve(
     let allow = settings
         .path_access()
         .map_err(|error| review_failure(Stage::PathAccess, &error))?;
-    let project_reads = access_paths.map(|paths| paths::ProjectReads::new(owner, &paths.deny_read));
+    let project_reads = access_paths.map(|paths| {
+        paths::ProjectReads::new(owner, &paths.deny_read).with_explicit_access(explicit_access)
+    });
     let guard = paths::Guard {
         cache: cache.as_deref(),
         allow,
@@ -172,7 +179,12 @@ pub(super) fn resolve(
     };
     // Recovery always uses the exact Shield form, including on hosts with a
     // native Ask. No host fallback stands in for a review of unavailable policy.
-    let native = if value["policy_unavailable"] == true {
+    let native = if explicit_access {
+        NativeContext {
+            session_mode: Mode::Default,
+            ..native
+        }
+    } else if value["policy_unavailable"] == true {
         NativeContext {
             approval: NativeApproval::Fallback,
             ..native
@@ -182,14 +194,23 @@ pub(super) fn resolve(
     };
     // History records the mode each decision was made under; a default
     // session on a host that cannot prompt records its agent's default mode.
-    value["mode"] = json!(native.session_mode.as_str());
+    value["mode"] = if explicit_access {
+        Value::Null
+    } else {
+        json!(native.session_mode.as_str())
+    };
     // The session's own mode, which decides the routes the agent is offered.
     value["_session_mode"] = json!(native.session_mode.as_str());
     let result = gate(&mut settings, native, value, owner, cwd, guard);
     // A refused request records whether it touches state no approval may open,
     // so in-session approval is offered only for the groups a person can open.
     if result.is_ok() && value["disposition"] != "allowed" {
-        value["fixed_protection"] = json!(fixed(value, owner, cwd, guard));
+        value["fixed_protection"] = json!(
+            exclusion(value).is_some()
+                || explicit_access && value["code"] == "policy-deny"
+                || value["code"] == "retired-codex-prefix-rules"
+                || fixed(value, owner, cwd, guard)
+        );
         value["deny_rules"] = deny_rules(value);
         if value["code"] == "policy-deny"
             && let Some(access_paths) = access_paths
@@ -415,6 +436,9 @@ fn gate(
     let blocked = if let Some(route) = paths::operator_route(&value["_shell_analysis"], cwd) {
         value["operator_route"] = json!(route);
         Some("operator-cli")
+    } else if let Some((code, evidence)) = exclusion(value) {
+        value["path_exclusion"] = evidence.clone();
+        Some(code)
     } else if protection == paths::Protection::UnverifiedStashPaths {
         Some("git-stash-paths-unverified")
     } else if protection == paths::Protection::UnverifiedStashIndex {
@@ -472,10 +496,52 @@ fn gate(
         });
         return Ok(());
     }
+    if guard.explicit_access() {
+        // An earlier Shield-owned projection can still let Codex bypass the
+        // host sandbox. Reconcile it before yielding to ordinary host policy.
+        if value["decision"] != "deny"
+            && value["_shell_analysis"].is_object()
+            && crate::agents::find(native.integration).is_some_and(|adapter| {
+                crate::review::integrations::retired_projection(owner, adapter)
+            })
+        {
+            block(value, "retired-codex-prefix-rules");
+        } else {
+            resolve_explicit(native, value);
+        }
+        return Ok(());
+    }
     // The allow modes never reach past the floor a disabled checkout keeps;
     // other modes never consult it, so only they pay for the check.
     let floored = native.session_mode.loosens() && floor(value, owner, cwd, guard).is_err();
     resolve_mode(settings, native, allow, floored, value)
+}
+
+fn resolve_explicit(native: NativeContext<'_>, value: &mut Value) {
+    value["integration"] = json!(native.integration);
+    value["host_context_complete"] = json!(native.context_complete);
+    let has_applied_rule = || {
+        explanation(value)["matches"]
+            .as_array()
+            .is_some_and(|matches| matches.iter().any(|item| item["applied"] != false))
+    };
+    let disposition = match value["decision"].as_str() {
+        Some("allow") => "allowed",
+        Some("ask") if value["code"] == "approval-required" && !has_applied_rule() => {
+            value["code"] = json!("host-policy");
+            "allowed"
+        }
+        Some("ask")
+            if matches!(
+                native.approval,
+                NativeApproval::Prompt | NativeApproval::ExistingPrompt
+            ) =>
+        {
+            "approval_required"
+        }
+        _ => "blocked",
+    };
+    value["disposition"] = json!(disposition);
 }
 
 fn resolve_mode(
@@ -695,6 +761,16 @@ fn explanation(value: &Value) -> &Value {
     evaluation
         .get("explanation")
         .unwrap_or(&evaluation["evaluation"])
+}
+
+fn exclusion(value: &Value) -> Option<(&'static str, &Value)> {
+    requirement_checks(value).iter().find_map(|check| {
+        let code = check["code"].as_str()?;
+        let code = crate::location::EXCLUSION_CODES
+            .into_iter()
+            .find(|known| *known == code)?;
+        Some((code, check))
+    })
 }
 
 fn requirement_checks(value: &Value) -> &[Value] {

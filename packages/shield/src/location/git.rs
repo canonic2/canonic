@@ -35,6 +35,9 @@ pub(super) fn output(arguments: &[String], cwd: &Path, stable: bool) -> Targets 
     let Some((command, words)) = arguments.split_first() else {
         return Targets::default();
     };
+    if let Some(targets) = working_tree_mutation(command, words, cwd) {
+        return targets;
+    }
     if !stable
         || !matches!(
             command.as_str(),
@@ -113,6 +116,93 @@ pub(super) fn output(arguments: &[String], cwd: &Path, stable: bool) -> Targets 
         targets.complete = operands.iter().all(|word| missing_file(cwd, word));
     }
     targets
+}
+
+fn working_tree_mutation(command: &str, words: &[String], cwd: &Path) -> Option<Targets> {
+    let split = words.iter().position(|word| word == "--");
+    if command == "reset"
+        && split.is_none()
+        && words
+            .iter()
+            .any(|word| matches!(word.as_str(), "--hard" | "--merge" | "--keep"))
+        && words.iter().all(|word| {
+            !word.starts_with('-')
+                || matches!(
+                    word.as_str(),
+                    "--hard" | "--merge" | "--keep" | "--quiet" | "-q"
+                )
+        })
+    {
+        let root = cwd
+            .ancestors()
+            .find(|path| path.join(".git").symlink_metadata().is_ok())?;
+        return Some(Targets {
+            items: vec![working_tree_target(root.to_path_buf())],
+            // A worktree-changing reset also depends on repository state.
+            ..Targets::default()
+        });
+    }
+    if command != "restore" {
+        return None;
+    }
+    let args = words.iter().map(String::as_str).collect::<Vec<_>>();
+    let items = restore_operands(&args)?
+        .into_iter()
+        .filter(|word| !word.starts_with(':') && !word.contains(['*', '?', '[']))
+        .map(|word| working_tree_target(cwd.join(word)))
+        .collect();
+    Some(Targets {
+        items,
+        ..Targets::default()
+    })
+}
+
+/// Literal operand forms shared with the native path guard. `None` leaves
+/// unresolved selectors and modes to the caller's conservative fallback.
+pub(crate) fn restore_operands<'a>(arguments: &[&'a str]) -> Option<Vec<&'a str>> {
+    let mut words = arguments.iter().copied();
+    let mut paths = Vec::new();
+    let mut staged = false;
+    let mut worktree = false;
+    while let Some(word) = words.next() {
+        match word {
+            "--" => {
+                paths.extend(words);
+                break;
+            }
+            "-S" | "--staged" => staged = true,
+            "-W" | "--worktree" => worktree = true,
+            "-q" | "--quiet" | "--overlay" | "--no-overlay" | "--ignore-unmerged" | "--ours"
+            | "--theirs" => {}
+            "-s" | "--source" | "--conflict" => {
+                words
+                    .next()
+                    .filter(|value| !value.is_empty() && *value != "--")?;
+            }
+            _ if word
+                .strip_prefix("--source=")
+                .or_else(|| word.strip_prefix("--conflict="))
+                .or_else(|| word.strip_prefix("-s"))
+                .is_some_and(|value| !value.is_empty()) => {}
+            _ if !word.starts_with('-') || word == "-" => paths.push(word),
+            _ => return None,
+        }
+    }
+    if staged && !worktree {
+        paths.clear();
+    }
+    Some(paths)
+}
+
+fn working_tree_target(path: std::path::PathBuf) -> Target {
+    Target {
+        action: "write",
+        role: "git worktree path",
+        path,
+        recursive: true,
+        descendants: Descendants::All,
+        follow: false,
+    }
 }
 
 enum Arity {
@@ -247,4 +337,63 @@ fn ordinary_component(part: Component<'_>) -> bool {
                 && stem.as_bytes()[3].is_ascii_digit());
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::working_tree_mutation;
+
+    #[test]
+    fn only_supported_worktree_resets_and_restores_name_write_targets() {
+        let root = assert_fs::TempDir::new().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let cwd = root.join("src");
+        std::fs::create_dir(&cwd).unwrap();
+        let paths = |words: &[&str]| {
+            let (command, words) = words.split_first().unwrap();
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            working_tree_mutation(command, &words, &cwd).map(|targets| {
+                targets
+                    .items
+                    .into_iter()
+                    .map(|target| target.path)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let whole = Some(vec![root.to_path_buf()]);
+        assert_eq!(paths(&["reset", "--hard", "HEAD~1"]), whole);
+        assert_eq!(paths(&["reset", "-q", "--keep"]), whole);
+        for restore in [
+            &["restore", "a.txt"][..],
+            &[
+                "restore",
+                "--worktree",
+                "--source=HEAD",
+                "--",
+                "a.txt",
+                ":/b",
+            ],
+            &["restore", "--source", "HEAD", "--", "a.txt"],
+            &["restore", "-s", "HEAD", "a.txt"],
+            &["restore", "-sHEAD", "a.txt"],
+            &["restore", "-S", "--worktree", "--", "a.txt"],
+        ] {
+            assert_eq!(paths(restore), Some(vec![cwd.join("a.txt")]), "{restore:?}");
+        }
+        assert_eq!(
+            paths(&["restore", "--", "status:latest.txt", ":/a.txt", "*.txt"]),
+            Some(vec![cwd.join("status:latest.txt")])
+        );
+        assert_eq!(paths(&["restore", "--staged", "--", "a.txt"]), Some(vec![]));
+        for unmodeled in [
+            &["reset", "--soft", "HEAD"][..],
+            &["reset", "--hard", "--", "a.txt"],
+            &["reset", "--hard", "--recurse-submodules"],
+            &["restore", "--patch", "--", "a.txt"],
+            &["restore", "--source", "--", "a.txt"],
+            &["checkout", "--", "a.txt"],
+        ] {
+            assert_eq!(paths(unmodeled), None, "{unmodeled:?}");
+        }
+    }
 }

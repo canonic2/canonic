@@ -76,20 +76,58 @@ Folders that earlier releases set up keep their state in `.shield/review/`;
 Shield renames it to `.shield/state/` the first time it opens the folder, and
 adds `state/` to `.shield/.gitignore`.
 
+## Declare project access
+
+New projects use `schema_version: 2`. A write root also covers reads. In this
+example, the project is writable and certain files have explicit exclusions:
+
+```yaml
+schema_version: 2
+packs: []
+access_paths:
+  write: [.]
+  deny_read: [.env, private/]
+  deny_write: [.shield/config.yml, .shield/rules.yml]
+```
+
+`.` means the project root. Other grant entries use absolute native paths.
+Exclusions take project-relative or absolute paths and cover descendants.
+Use `config.local.yml` to add personal roots and exclusions. An exclusion
+applies even when a matching command rule allows the request. `gate explain
+.env` uses metadata. A diff reads content, and a real discard can write the
+selected path. For effects Shield cannot verify or find in a declared scope,
+explicit rules still apply and the host handles the remaining permissions.
+
+## Migrate a legacy project
+
+`shield status` and `shield doctor` identify legacy project policy. Run
+`shield policy migrate --dry-run --json` to inspect the planned change, then
+`shield policy migrate` to review and confirm the exact candidate. Migration
+keeps selected packs and profiles, authored rules, and shared and local
+ownership. Existing configured roots become explicit grants. Session and
+default modes and batch session grants stop applying to the project. Pack
+and custom rules that test read or write roots use only your declared grants.
+Review those rules, the roots the migration lists, and any effects your host
+will decide before confirming. To grant the project root explicitly, add `.`
+to the corresponding access list. Edits to valid policy files take effect
+on the next request. Restart Codex after migration so it reloads its cached
+permission rules.
+
 ## Change the policy
 
 Change policy with the commands, which show the change, ask you to confirm it
 once in the terminal and write the files:
 
 ```sh
-shield pack add acme/node
+shield pack add acme/node --profile recommended
 shield rule add
 shield policy review
 ```
 
-`shield policy review` also reviews an agent's pending proposal. An agent cannot
-confirm its own change: commands that change policy refuse `--json` and
-non-interactive use, and native hooks block agents from writing `.shield/`.
+`shield policy review` also reviews an agent's pending proposal. Confirmation
+belongs to the person who owns the host or terminal. Shield applies the
+project's ordinary path rules to policy source files. Private runtime state
+and confirmation routes have their own protections.
 
 You can also edit the files by hand. Shield reads them on the next request; an
 edit that makes them invalid prevents policy from authorizing requests, and
@@ -123,8 +161,6 @@ enforcement: enabled
 protection:
   agent_settings_read: ask
   agent_settings_change: block
-default_mode:
-  codex: deny-asks
 history:
   enabled: true
   limit: 5000
@@ -135,21 +171,20 @@ history:
 | `enforcement` | `enabled`, `disabled` | `enabled` | `shield enable`, `shield disable` |
 | `protection.agent_settings_read` | `ask`, `allow` | `ask` | `shield protection` |
 | `protection.agent_settings_change` | `block`, `allow` | `block` | `shield protection` |
-| `default_mode.<agent>` | `deny-asks`, `allow-asks`: the [session mode](session-modes.md) a host that cannot ask, such as Codex, starts each session in | `deny-asks` | `shield mcp setup` |
+| `default_mode.<agent>` (legacy only) | `deny-asks`, `allow-asks` | `deny-asks` | `shield mcp setup` |
 | `history.enabled` | `true`, `false` | `true` | `shield policy review` |
 | `history.limit` | 1 to 10000 entries | 5000 | `shield policy review` |
 | `registries` | `sources` by alias and an optional `default` alias | None | `shield registry add`, `remove` and `default` |
 
-The [access paths](project-review.md#additional-access-paths) mapping controls
-additional location roots and developer-maintained project read exclusions.
-Its lists combine across the shared and local files.
+The `access_paths` lists combine across the shared and local files. See
+[Declare project access](#declare-project-access).
 
 Settings do not change what a rule decides. An invalid setting does not
-disable Shield: native requests ask until it is fixed. To decide Asks for one
-conversation, use a [session mode](session-modes.md).
+disable Shield: native requests ask until it is fixed. Legacy projects can
+handle Asks for one conversation with a [session mode](session-modes.md).
 
-Shield also reads two older spellings. `enforcement: paused` means `disabled`,
-and `ask_fallback.<agent>` means `default_mode.<agent>`, with `block` read as
+Shield reads `enforcement: paused` as `disabled`. In legacy policy,
+`ask_fallback.<agent>` means `default_mode.<agent>`, with `block` read as
 `deny-asks` and `allow` as `allow-asks`; a `default_mode` key in the same file
 wins. The next command that writes the setting replaces the old key. Claude
 Code asks the person itself, so `ask_fallback.claude` has no effect. Until the
