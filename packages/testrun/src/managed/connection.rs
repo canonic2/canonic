@@ -9,6 +9,11 @@ use std::{path::Path, time::Duration};
 
 impl Caller {
     pub(super) async fn send(connection: &Connection, mut input: Value) -> Result<Value> {
+        #[cfg(target_os = "macos")]
+        if let Some(route) = &connection.retained {
+            connection.require_build()?;
+            return route.call("device_request", input).await;
+        }
         if input["kind"] != "status" && input["kind"] != "close" {
             connection.require_build()?;
         }
@@ -166,14 +171,32 @@ impl Caller {
         // The manager may have begun exiting while this waited: the actor
         // starts only while it is open, with its records written first so
         // the exit finds it.
+        self.start_connection(directory, &desired).await?;
+        self.await_startup(directory, &desired).await
+    }
+
+    async fn start_connection(&self, directory: &Path, desired: &Connection) -> Result<()> {
         let service = self.service()?;
         service.start_if_open(|| {
             storage::directory(&desired.directory)?;
-            storage::write(&desired.directory.join("owner.json"), &desired)?;
-            storage::write(&directory.join("selected.json"), &desired)?;
-            service.supervisor.start(desired.clone())
+            storage::write(&desired.directory.join("owner.json"), desired)?;
+            storage::write(&directory.join("selected.json"), desired)?;
+            service.start_actor(desired.clone())
         })?;
-        self.await_startup(directory, &desired).await
+        #[cfg(target_os = "macos")]
+        if service.retained_resources.is_some() {
+            let desired = desired.clone();
+            let service = service.clone();
+            super::service::detached(move || async move {
+                if let Some(resources) = &service.retained_resources {
+                    resources.start_device(&desired)?;
+                }
+                Ok::<(), Error>(())
+            })
+            .await
+            .map_err(|_| Error::new("HOST_IO", "The retained device start stopped"))??;
+        }
+        Ok(())
     }
     /// Wait for `owner` to report ready or failed.
     async fn await_startup(&self, directory: &Path, owner: &Connection) -> Result<Value> {
@@ -330,6 +353,10 @@ impl Caller {
             // A quarantined actor retries cleanup under its own supervisor.
             if let Some(service) = &self.service {
                 service.supervisor.retry(&connection.epoch);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(route) = &connection.retained {
+                let _ = route.call("device_retry", json!(null)).await;
             }
         }
         while connection.held()? {

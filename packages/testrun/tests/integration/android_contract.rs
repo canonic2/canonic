@@ -81,6 +81,26 @@ devices) printf 'List of devices attached\nAcme-contract device usb:1-2 model:Ac
 esac
 "##;
 
+pub(crate) fn fake_adb(directory: &std::path::Path, serial: &str) -> std::path::PathBuf {
+    image::RgbImage::new(100, 200)
+        .save(directory.join("screen.png"))
+        .unwrap();
+    let adb = directory.join("adb");
+    std::fs::write(&adb, ADB.replace("Acme-contract", serial)).unwrap();
+    std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(directory.join("chords"), "").unwrap();
+    for (file, value) in [
+        ("sdk", "36"),
+        ("airplane", "0"),
+        ("wifi", "1"),
+        ("data", "1"),
+        ("bt", "1"),
+    ] {
+        std::fs::write(directory.join(file), format!("{value}\n")).unwrap();
+    }
+    adb
+}
+
 struct Mcp {
     /// The fake device's files and this test's data root and owner process.
     _directory: std::sync::Arc<crate::Workspace>,
@@ -112,23 +132,7 @@ impl Mcp {
     }
     async fn start_fake(serial: &str, task: Option<String>) -> Self {
         let directory = crate::Workspace::new();
-        image::RgbImage::new(100, 200)
-            .save(directory.path().join("screen.png"))
-            .unwrap();
-        let adb = directory.path().join("adb");
-        std::fs::write(&adb, ADB.replace("Acme-contract", serial)).unwrap();
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(directory.path().join("chords"), "").unwrap();
-        // Online baseline with a SIM and Bluetooth on, as the lab phone had.
-        for (file, value) in [
-            ("sdk", "36"),
-            ("airplane", "0"),
-            ("wifi", "1"),
-            ("data", "1"),
-            ("bt", "1"),
-        ] {
-            std::fs::write(directory.path().join(file), format!("{value}\n")).unwrap();
-        }
+        let adb = fake_adb(directory.path(), serial);
         let mut mcp = Self::spawn(std::sync::Arc::new(directory), Some(adb), task).await;
         mcp.status_target = Some(format!("android:{serial}"));
         mcp

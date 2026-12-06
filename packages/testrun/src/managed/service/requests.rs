@@ -175,8 +175,7 @@ impl Service {
     pub(super) async fn call(self: &Arc<Self>, request: Value) -> Result<Value> {
         if crate::program::handles(request["name"].as_str().unwrap_or_default()) {
             let result = self
-                .programs
-                .call(
+                .program_call(
                     request["name"].as_str().unwrap_or_default(),
                     request["args"].clone(),
                 )
@@ -528,7 +527,7 @@ impl Service {
             return Ok(json!({"state":"closed","closed":true}));
         };
         let connection = crate::browser::runtime::connection(target)?;
-        let receipt = self.browsers.close_connection(&pool, connection).await?;
+        let receipt = self.close_browser(&pool, connection).await?;
         self.release_target(target);
         let mut result = json!({"state":"closed","closed":true,"targetId":target});
         if let Some(cleanup) = receipt.get("cleanup") {

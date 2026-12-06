@@ -123,6 +123,25 @@ impl Spawn {
         &self,
         executable: &std::path::Path,
     ) -> Result<std::thread::JoinHandle<std::io::Result<ExitStatus>>> {
+        #[cfg(unix)]
+        let mut child = self.start_detached_from(executable)?;
+        #[cfg(not(any(unix, windows)))]
+        let mut child = spawn_detached(&mut self.command_for(executable)?)?;
+        #[cfg(windows)]
+        let mut child = crate::windows::spawn_detached(&self.command_for(executable)?, &self.log)?;
+        Ok(std::thread::spawn(move || child.wait()))
+    }
+
+    /// Launch a detached Unix child from a product-authorized image. The
+    /// caller retains the native child handle for peer proof and must reap it.
+    /// # Errors
+    /// Returns invalid relative paths, unsupported hosts or spawn errors.
+    #[cfg(unix)]
+    pub fn start_detached_from(&self, executable: &std::path::Path) -> Result<std::process::Child> {
+        Ok(spawn_detached(&mut self.command_for(executable)?)?)
+    }
+
+    fn command_for(&self, executable: &std::path::Path) -> Result<Command> {
         crate::supported()?;
         if !executable.is_absolute() {
             return Err(Error::Options);
@@ -149,11 +168,7 @@ impl Spawn {
         {
             command.env("SystemRoot", root);
         }
-        #[cfg(not(windows))]
-        let mut child = spawn_detached(&mut command)?;
-        #[cfg(windows)]
-        let mut child = crate::windows::spawn_detached(&command, &self.log)?;
-        Ok(std::thread::spawn(move || child.wait()))
+        Ok(command)
     }
 }
 

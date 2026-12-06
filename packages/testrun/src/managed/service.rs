@@ -189,6 +189,12 @@ pub(crate) struct Service {
     pub(crate) diagnostics: crate::diagnostics::Owners,
     /// Connected command, terminal and MCP programs.
     pub(crate) programs: crate::program::Owners,
+    #[cfg(target_os = "macos")]
+    pub(super) retained_resources: Option<super::retained::Resources>,
+    #[cfg(target_os = "macos")]
+    pub(super) handover: Option<super::handover::Handover>,
+    #[cfg(target_os = "macos")]
+    inherited_requests: std::collections::BTreeSet<String>,
     queues: Mutex<HashMap<String, Arc<Queue>>>,
     requests: Mutex<Requests>,
     /// Release attempts in progress by target: concurrent callers share one.
@@ -222,6 +228,12 @@ impl Service {
             builds: crate::builds::Owners::default(),
             diagnostics: crate::diagnostics::Owners::new(incarnation),
             programs: crate::program::Owners::default(),
+            #[cfg(target_os = "macos")]
+            retained_resources: None,
+            #[cfg(target_os = "macos")]
+            handover: None,
+            #[cfg(target_os = "macos")]
+            inherited_requests: Default::default(),
             queues: Mutex::default(),
             requests: Mutex::default(),
             releases: Mutex::default(),
@@ -233,6 +245,116 @@ impl Service {
             idle_grace: IDLE_GRACE,
             idle_release: registry::IDLE_RELEASE,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn retain_resources(
+        &mut self,
+        coordinator: super::handover::Coordinator,
+        image: Arc<super::handover::Installation>,
+        transfer: Option<&super::handover::Transfer>,
+    ) -> Result<()> {
+        if let Some(pool) = transfer.and_then(|transfer| transfer.pool.as_ref()) {
+            let directory = super::selection::pool_directory(&self.root, super::identity::POOL)?;
+            self.registry().restore(pool, directory)?;
+        }
+        let owners = transfer.map_or_else(Vec::new, |transfer| transfer.owners.clone());
+        self.retained_resources = Some(super::retained::Resources::new(
+            &self.root,
+            coordinator,
+            image,
+            owners,
+        ));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn restore_request_history(&mut self) -> Result<()> {
+        self.inherited_requests = super::handover::receipts::read(&self.root)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn handover_blockers(&self) -> Vec<&'static str> {
+        let mut blockers = Vec::new();
+        let registry = self.registry();
+        if self.supervisor.alive() > 0 {
+            blockers.push("in_process_device");
+        }
+        if registry.handover_pool().is_err() {
+            blockers.push("unsettled_target_pool");
+        }
+        if self.builds.active() {
+            blockers.push("build");
+        }
+        if self.diagnostics.active() {
+            blockers.push("diagnostics");
+        }
+        if self.programs.active() {
+            blockers.push("in_process_program");
+        }
+        if !self
+            .releases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+            || !self
+                .lost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        {
+            blockers.push("cleanup");
+        }
+        blockers
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn handover_pool(&self) -> Result<Option<registry::PoolSnapshot>> {
+        self.registry().export()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn browser_targets(&self) -> Vec<String> {
+        self.registry()
+            .pool()
+            .map(registry::Pool::browsers)
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn handover_requests(&self) -> Vec<String> {
+        let requests = self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut keys: Vec<_> = requests.results.keys().cloned().map(super::hash).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    pub(super) fn programs_active(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(programs) = &self.retained_resources {
+            return programs.active();
+        }
+        self.programs.active()
+    }
+
+    pub(super) async fn program_call(&self, name: &str, args: Value) -> Result<Value> {
+        #[cfg(target_os = "macos")]
+        if let Some(programs) = &self.retained_resources {
+            // A retained program has a small dispatch lane. Leave capacity
+            // for the actions and disconnects that let these waits finish.
+            let waiting = (name == "program_wait")
+                .then(|| self.admission.read(args["targetId"].as_str()))
+                .transpose()?;
+            let result = programs.call(name, args);
+            drop(waiting);
+            self.admission.prune();
+            return result;
+        }
+        self.programs.call(name, args).await
     }
     /// A fixture service with configurable protocol and time budgets. Unix can
     /// also run a retained device actor through its native test socket.
@@ -377,6 +499,22 @@ impl Service {
         }
         start()
     }
+
+    pub(super) fn start_actor(&self, connection: super::Connection) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if self.retained_resources.is_some() {
+            return Ok(());
+        }
+        self.supervisor.start(connection)
+    }
+
+    pub(super) fn actor_running(&self, epoch: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(resources) = &self.retained_resources {
+            return resources.device_running(epoch);
+        }
+        self.supervisor.running(epoch)
+    }
     pub(crate) fn transition(&self, from: &str, to: &str) -> Result<()> {
         self.registry().transition(from, to)
     }
@@ -431,8 +569,8 @@ impl Service {
             .pool_records
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let browsers = self.browsers.snapshots(id);
         let path = directory.join("browser status.json");
+        let browsers = self.browser_snapshots(id, &path)?;
         if browsers.is_empty() && !path.exists() {
             return Ok(());
         }
@@ -549,7 +687,7 @@ impl Service {
     fn obligations_settled(&self, registry: &Registry) -> bool {
         !self.builds.active()
             && !self.diagnostics.active()
-            && !self.programs.active()
+            && !self.programs_active()
             && registry.is_empty()
             && self.supervisor.alive() == 0
             && self
@@ -572,6 +710,9 @@ impl Service {
             .hold
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if busy.gate.snapshot().handover_fenced {
+            return;
+        }
         if self.obligations_settled(&self.registry()) {
             *hold = None;
         } else if hold.is_none() {
@@ -580,6 +721,30 @@ impl Service {
                 None => busy.gate.hold().ok(),
             };
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn handover_holds(&self) -> usize {
+        self.busy.get().map_or(0, |busy| {
+            usize::from(
+                busy.hold
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some(),
+            )
+        })
+    }
+
+    fn maintenance(&self) -> Option<canonic_process_kit::core::Permit> {
+        let gate = &self.busy.get()?.gate;
+        if gate.snapshot().quiescing {
+            return None;
+        }
+        let mut permit = gate.control().ok()?;
+        permit
+            .classify_control(canonic_process_kit::core::ControlRole::Cleanup)
+            .ok()?;
+        Some(permit)
     }
     /// A hold for work that starts outside any request, such as recovery at
     /// startup; `None` when the manager is not hosted or admission closed.
@@ -616,6 +781,10 @@ impl Service {
         self.registry().closing = true;
         self.diagnostics.stop_all(None, "manager_stopping");
         self.programs.close_all().await;
+        #[cfg(target_os = "macos")]
+        if let Some(programs) = &self.retained_resources {
+            programs.terminate();
+        }
         let pool = self.registry().pool().map(|pool| pool.id.clone());
         let mut failed = None;
         if tokio::time::timeout(
@@ -676,6 +845,14 @@ impl Service {
         }
     }
     async fn dispatch(self: &Arc<Self>, request: Value) -> Result<Value> {
+        // Observers can still run during the transfer. Their request IDs
+        // carry no effects and must not change the frozen handover receipts.
+        if request["name"]
+            .as_str()
+            .is_some_and(super::host::read_only_inspection)
+        {
+            return self.perform(request).await;
+        }
         let Some(request_id) = request["requestId"].as_str() else {
             return self.perform(request).await;
         };
@@ -685,6 +862,10 @@ impl Service {
             "{request_id}:{}",
             super::hash(json!([request["kind"], request["name"], request["args"]]).to_string())
         );
+        #[cfg(target_os = "macos")]
+        if self.inherited_requests.contains(&super::hash(id.clone())) {
+            return Err(super::host::outcome_unknown(&json!(request_id)));
+        }
         let joined = {
             let mut requests = self
                 .requests
@@ -759,7 +940,10 @@ impl Service {
             () = super::host::peer_closed(Some(stream)) => {}
             () = self.wait_registry(|registry| {
                 registry.draining
-                    || self.busy.get().is_some_and(|busy| busy.gate.snapshot().retirement_pending)
+                    || self.busy.get().is_some_and(|busy| {
+                        let snapshot = busy.gate.snapshot();
+                        snapshot.retirement_pending || snapshot.quiescing || snapshot.handover_fenced
+                    })
             }) => {}
         }
         drop(guard);

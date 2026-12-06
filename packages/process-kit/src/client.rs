@@ -171,11 +171,11 @@ pub fn connect_versioned(
             return Err(Error::Incompatible);
         }
         retirement_target = Some(identity.manager_id.clone());
-        let reply = control_until(
+        let reply = control_before(
             root,
             &version_retirement_request(&identity, build),
             options,
-            Some(deadline),
+            deadline,
         );
         let reply = match reply {
             Err(Error::Absent | Error::Starting | Error::Draining | Error::Capacity) => {
@@ -267,7 +267,7 @@ fn observe_until(
         if Instant::now() >= deadline {
             return Err(Error::Starting);
         }
-        let result = control_until(
+        let result = control_before(
             root,
             &Control {
                 control_version: 1,
@@ -278,7 +278,7 @@ fn observe_until(
                 arguments: serde_json::Value::Null,
             },
             options,
-            Some(deadline),
+            deadline,
         );
         if Instant::now() >= deadline {
             return Err(Error::Starting);
@@ -348,7 +348,7 @@ fn observe_until(
 /// # Errors
 /// Returns absence, startup, transport, malformed-envelope or control refusal errors.
 pub fn control(root: &Root, request: &Control, options: &Options) -> Result<Reply> {
-    control_until(root, request, options, None)
+    control_until(root, request, options, None, |_| Ok(()))
 }
 
 /// Issue a control with one deadline shared by connection and all frames.
@@ -363,7 +363,22 @@ pub fn control_before(
     options: &Options,
     deadline: Instant,
 ) -> Result<Reply> {
-    control_until(root, request, options, Some(deadline))
+    control_before_verified(root, request, options, deadline, |_| Ok(()))
+}
+
+/// Issue a deadline-bound control after authenticating the connected stream.
+/// `verify` runs before any request frame is sent. It can bind the kernel peer
+/// identity to a process the product already observed.
+/// # Errors
+/// Returns the same errors as [`control_before`] or the verifier's refusal.
+pub fn control_before_verified(
+    root: &Root,
+    request: &Control,
+    options: &Options,
+    deadline: Instant,
+    verify: impl FnOnce(&Stream) -> Result<()>,
+) -> Result<Reply> {
+    control_until(root, request, options, Some(deadline), verify)
 }
 
 fn control_until(
@@ -371,6 +386,7 @@ fn control_until(
     request: &Control,
     options: &Options,
     deadline: Option<Instant>,
+    verify: impl FnOnce(&Stream) -> Result<()>,
 ) -> Result<Reply> {
     let timeout = if let Some(until) = deadline {
         let remaining = until.saturating_duration_since(Instant::now());
@@ -382,6 +398,7 @@ fn control_until(
         options.io
     };
     let mut stream = endpoint::connect_for_exchange(root, true, timeout)?;
+    verify(&stream)?;
     exchange(&mut stream, request, &request.request_id, options, deadline)
 }
 
@@ -476,7 +493,21 @@ pub fn open_cancellable(
 /// As [`call`] before the acknowledgement: definite refusal codes, or
 /// `OutcomeUnknown` after a partial send or a lost acknowledgement.
 pub fn submit(root: &Root, request: &Request, options: &Options) -> Result<Admitted> {
+    submit_verified(root, request, options, |_| Ok(()))
+}
+
+/// Submit work only after `verify` authenticates the same stream that will
+/// carry the request. No product bytes are sent if verification refuses.
+/// # Errors
+/// Returns the same errors as [`submit`] or the verifier's refusal.
+pub fn submit_verified(
+    root: &Root,
+    request: &Request,
+    options: &Options,
+    verify: impl FnOnce(&Stream) -> Result<()>,
+) -> Result<Admitted> {
     let mut stream = endpoint::connect_for_exchange(root, false, options.io)?;
+    verify(&stream)?;
     let ack = acknowledge(&mut stream, request, &request.request_id, options, None)?;
     if ack.accepted == Some(false) {
         // Typed refusals keep their errors; any other complete refusal is

@@ -112,6 +112,36 @@ pub(crate) struct Pool {
     pub(crate) created: u64,
 }
 
+/// Only settled, connected targets can be restored. Queues, active effects,
+/// viewer input reservations and failed release attempts stay with their writer.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PoolSnapshot {
+    id: String,
+    generation: u64,
+    targets: BTreeMap<String, Awake>,
+    aliases: BTreeMap<String, String>,
+    created: u64,
+}
+
+#[cfg(target_os = "macos")]
+impl PoolSnapshot {
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &str> {
+        self.targets.keys().map(String::as_str)
+    }
+
+    pub(crate) fn primary<'a>(&'a self, target: &'a str) -> &'a str {
+        self.aliases.get(target).map_or(target, String::as_str)
+    }
+
+    pub(crate) fn remove(&mut self, target: &str) {
+        let primary = self.primary(target).to_owned();
+        self.targets.remove(&primary);
+        self.aliases.retain(|_, target| *target != primary);
+    }
+}
+
 impl Pool {
     /// Whether `target` is in the pool, directly or as an alias.
     #[cfg(test)]
@@ -198,6 +228,89 @@ fn refused(code: &str, message: &str) -> Error {
 }
 
 impl Registry {
+    #[cfg(target_os = "macos")]
+    pub(super) fn handover_pool(&self) -> Result<Option<&Pool>> {
+        let Some(pool) = self.pool() else {
+            return Ok(None);
+        };
+        if self.is_empty() {
+            return Ok(None);
+        }
+        if pool.calls != 0
+            || !pool.operations.is_empty()
+            || !pool.media.is_empty()
+            || pool.targets.values().any(|held| {
+                !held.connected || held.temporary != 0 || held.viewer || held.release.is_some()
+            })
+        {
+            return Err(Error::new(
+                "HANDOVER_BUSY",
+                "The target pool still has active work, media, viewer input or cleanup",
+            ));
+        }
+        Ok(Some(pool))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn export(&self) -> Result<Option<PoolSnapshot>> {
+        Ok(self.handover_pool()?.map(|pool| PoolSnapshot {
+            id: pool.id.clone(),
+            generation: pool.generation,
+            targets: pool
+                .targets
+                .iter()
+                .map(|(target, held)| (target.clone(), held.last_use))
+                .collect(),
+            aliases: pool.aliases.clone(),
+            created: pool.created,
+        }))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn restore(&mut self, snapshot: &PoolSnapshot, directory: PathBuf) -> Result<()> {
+        if self.pool.is_some()
+            || uuid::Uuid::parse_str(&snapshot.id).is_err()
+            || snapshot.generation == 0
+            || snapshot.targets.is_empty()
+            || snapshot.aliases.iter().any(|(alias, target)| {
+                snapshot.targets.contains_key(alias) || !snapshot.targets.contains_key(target)
+            })
+        {
+            return Err(Error::new(
+                "HANDOVER_FAILED",
+                "The adopted pool identity is invalid",
+            ));
+        }
+        self.pool = Some(Pool {
+            id: snapshot.id.clone(),
+            generation: snapshot.generation,
+            directory,
+            targets: snapshot
+                .targets
+                .iter()
+                .map(|(target, last_use)| {
+                    (
+                        target.clone(),
+                        Held {
+                            last_use: *last_use,
+                            connected: true,
+                            temporary: 0,
+                            viewer: false,
+                            release: None,
+                        },
+                    )
+                })
+                .collect(),
+            aliases: snapshot.aliases.clone(),
+            media_targets: BTreeMap::new(),
+            media: BTreeMap::new(),
+            calls: 0,
+            operations: BTreeMap::new(),
+            created: snapshot.created,
+        });
+        Ok(())
+    }
+
     /// Nothing is pooled and nothing runs: the manager may exit.
     pub(crate) fn is_empty(&self) -> bool {
         self.pool.as_ref().is_none_or(|pool| {

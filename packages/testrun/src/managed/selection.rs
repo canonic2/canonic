@@ -157,6 +157,16 @@ impl Caller {
             }
         };
         self.validate_saved(directory, &connection)?;
+        #[cfg(target_os = "macos")]
+        let connection = {
+            let mut connection = connection;
+            connection.retained = self
+                .service
+                .as_ref()
+                .and_then(|service| service.retained_resources.as_ref())
+                .and_then(|resources| resources.device_route(&connection));
+            connection
+        };
         Ok(connection)
     }
     pub(super) fn validate_saved(&self, directory: &Path, connection: &Connection) -> Result<()> {
@@ -266,6 +276,8 @@ impl Caller {
             )),
             created: now(),
             host_label: self.host.clone(),
+            #[cfg(target_os = "macos")]
+            retained: None,
         };
         Ok(desired)
     }

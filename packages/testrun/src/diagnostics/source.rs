@@ -75,7 +75,7 @@ impl Reader {
         builds: &builds::Owners,
         root: &Path,
         workspace: &str,
-        browsers: Option<(&crate::browser::runtime::Owners, &str)>,
+        browsers: Option<super::BrowserEvidence<'_>>,
         binding: &super::model::Binding,
     ) -> Result<(Self, String)> {
         match source {
@@ -186,9 +186,8 @@ impl Reader {
                 operation_id,
                 request,
             } => {
-                let (owners, pool) = browsers.ok_or_else(|| Error::new("NOT_CONNECTED", "Connect the selected browser and retain its operation before collecting browser evidence"))?;
-                let mut value =
-                    owners.diagnostic_operation(pool, target_id, operation_id, request)?;
+                let evidence = browsers.ok_or_else(|| Error::new("NOT_CONNECTED", "Connect the selected browser and retain its operation before collecting browser evidence"))?;
+                let mut value = evidence(target_id, operation_id, request)?;
                 value["actionIds"] = json!(binding.action_ids);
                 let bytes = serde_json::to_vec(&value)
                     .map_err(|_| Error::invalid("Cannot encode browser operation"))?;

@@ -22,6 +22,10 @@ mod cli;
 mod clock;
 mod connection;
 mod control;
+#[cfg(target_os = "macos")]
+mod handover;
+#[cfg(target_os = "macos")]
+pub(crate) use handover::local_install_executable;
 mod history;
 mod host;
 pub(crate) mod identity;
@@ -35,6 +39,8 @@ mod selection;
 pub(crate) use cli::{execute, manager as manager_command};
 pub(crate) mod owner;
 mod presentation;
+#[cfg(target_os = "macos")]
+mod retained;
 pub(crate) mod service;
 pub(crate) mod storage;
 mod supervisor;
@@ -156,6 +162,9 @@ pub(crate) struct Connection {
     /// The host label of the client that started it, when one was present.
     #[serde(default)]
     host_label: Option<String>,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    retained: Option<retained::Route>,
 }
 impl Connection {
     fn socket(&self) -> PathBuf {
@@ -193,6 +202,10 @@ impl Connection {
         Ok(())
     }
     fn require_build(&self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if self.version == WIRE && self.retained.is_some() {
+            return Ok(());
+        }
         if self.version != WIRE || self.build_id.as_deref() != Some(BUILD_ID) {
             return Err(Error::new(
                 "VERSION_MISMATCH",
@@ -220,8 +233,11 @@ impl Connection {
         Ok(())
     }
     fn compatible(&self, other: &Self) -> bool {
+        let same_build = self.build_id == other.build_id;
+        #[cfg(target_os = "macos")]
+        let same_build = same_build || self.retained.is_some();
         self.version == other.version
-            && self.build_id == other.build_id
+            && same_build
             && self.task == other.task
             && self.target == other.target
             && self.runner_team_id == other.runner_team_id

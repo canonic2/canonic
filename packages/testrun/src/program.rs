@@ -57,7 +57,7 @@ impl Kind {
 
 const PREFIXES: [&str; 3] = ["command:", "terminal:", "mcp:"];
 /// Live program sessions one manager keeps.
-const MAX_SESSIONS: usize = 32;
+pub(crate) const MAX_SESSIONS: usize = 32;
 /// A session unused this long is closed.
 const IDLE_CLOSE: Duration = Duration::from_secs(30 * 60);
 /// Terminal columns and rows when `connect` names no size.
@@ -1100,6 +1100,10 @@ impl Owners {
     }
 
     async fn connect(&self, args: Value) -> Result<Value> {
+        self.connect_owned(args, uuid::Uuid::new_v4()).await
+    }
+
+    pub(crate) async fn connect_owned(&self, args: Value, generation: uuid::Uuid) -> Result<Value> {
         if self
             .sessions
             .lock()
@@ -1166,7 +1170,7 @@ impl Owners {
         if let Some(cwd) = args["cwd"].as_str() {
             context.set_cwd(cwd)?;
         }
-        let id = format!("{}:{}", kind.name(), uuid::Uuid::new_v4());
+        let id = format!("{}:{generation}", kind.name());
         let session = match Session::start(id.clone(), kind, context.clone(), launch, true).await {
             Ok(session) => session,
             Err(error) => {

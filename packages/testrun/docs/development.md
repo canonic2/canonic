@@ -204,10 +204,19 @@ client departure leaving devices connected, task end refusing queued input while
 dispatched input settles, manager loss, automatic retry of a failed release,
 foreign records reported as blockers, manager lifetime and build handover
 through the shipping CLI/MCP with the owned adb fixture.
-Build compatibility uses a Cargo-generated runtime fingerprint; changing a
-compiled input or build configuration hands the device over to a new device
-actor on the next `connect`. Integrating an agent hook requires verifying that
-its event means permanent task completion, rather than turn completion; these tests do not certify any agent's hook API.
+Build compatibility uses a Cargo-generated runtime fingerprint. A verified
+macOS manager can hand settled owners to a newer release while preserving their
+target IDs. Managers that only support retirement wait for their obligations
+to settle. Agent hook integration requires evidence that the hook fires when
+the task ends.
+
+`manager_handover` in the integration suite uses disposable local packages and
+real manager and owner processes. The two-release cases require a handover-capable
+binary with an earlier semantic version, selected with
+`TESTRUN_HANDOVER_PREDECESSOR`. Run `cargo test --locked --test integration
+manager_handover:: -- --include-ignored --test-threads=1` with that fixture.
+The Android script, loopback browser protocol peer and shell program keep the
+suite independent of installed browsers, connected devices and host installation.
 
 `build.rs` fingerprints all bundled Markdown and expected Rust, native, Java
 and runner source types, including the runner project and shared scheme. Local path dependencies, found
@@ -413,8 +422,10 @@ kernel-held ownership generation, not by the recorded PID. Records survive
 disconnect and have no automatic expiry; status returns at most eight history
 entries. Manager logs and diagnostics remain private and are not required for the
 QA workflow. A client that reaches a manager of another protocol asks it to
-retire when empty or to drain otherwise; new clients receive
-`OWNER_UPGRADE_PENDING` until it retires. `src/managed/transition.rs` settles
+retire when empty. While it is busy, new clients receive
+`OWNER_UPGRADE_PENDING` and existing compatible clients can finish their work.
+An explicit drain releases targets after admitted work settles.
+`src/managed/transition.rs` settles
 records of the current layout that a lost manager left and reports what it
 cannot settle as blockers; records of earlier layouts are kept as history.
 Target leases are shared by every manager and data root, so

@@ -445,7 +445,43 @@ pub enum Action {
     ManagedOwner {
         #[arg(long)]
         root: PathBuf,
+        #[cfg(target_os = "macos")]
+        #[arg(long, hide = true)]
+        handover: bool,
     },
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    ManagedProgram {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        generation: uuid::Uuid,
+        #[arg(long)]
+        target_id: String,
+    },
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    ManagedDevice {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        generation: uuid::Uuid,
+        #[arg(long)]
+        target_id: String,
+    },
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    ManagedBrowser {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        generation: uuid::Uuid,
+        #[arg(long)]
+        target_id: String,
+    },
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    ManagedPublish,
     /// Advanced: retain a foreground controller for explicit socket clients.
     #[command(hide = true)]
     Session {

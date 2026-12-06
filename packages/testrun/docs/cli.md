@@ -115,8 +115,9 @@ See [browser lifecycle and cleanup](browser.md#mcp-and-cleanup).
 
 ## The background manager
 
-Device and browser commands are clients of the user's background Testrun manager, which
-holds the connected devices and browsers; a command starts it when needed.
+Device, browser, and program commands share the user's background Testrun
+manager. A command starts it when needed. On a verified macOS installation,
+settled targets can remain connected through a [manager upgrade](distribution.md).
 A command without `--target` uses the only connected device.
 `observe --target` returns the observation itself. `act --target` returns the
 batch result and requires an existing connection.

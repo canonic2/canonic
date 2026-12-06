@@ -414,5 +414,10 @@ fn operation_name(action: &Action) -> &'static str {
         | Action::Session { .. }
         | Action::Batch { .. }
         | Action::Close { .. } => "Retained session",
+        #[cfg(target_os = "macos")]
+        Action::ManagedProgram { .. }
+        | Action::ManagedDevice { .. }
+        | Action::ManagedBrowser { .. }
+        | Action::ManagedPublish => "Manager installation and ownership",
     }
 }

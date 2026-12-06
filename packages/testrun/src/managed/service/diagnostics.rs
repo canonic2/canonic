@@ -72,12 +72,21 @@ impl Service {
                 .as_ref()
                 .and_then(|registry| registry.pool())
                 .map(|pool| pool.id.clone());
+            let evidence = |target: &str, operation: &str, request: &Value| {
+                self.browser_evidence(
+                    pool.as_deref().unwrap_or_default(),
+                    target,
+                    operation,
+                    request,
+                )
+            };
             let (result, mut work) = self.diagnostics.start_with_browser(
                 &self.root,
                 &workspace,
                 args,
                 &self.builds,
-                pool.as_deref().map(|pool| (&self.browsers, pool)),
+                pool.as_ref()
+                    .map(|_| &evidence as crate::diagnostics::BrowserEvidence<'_>),
             )?;
             let perfetto_start = work
                 .as_mut()

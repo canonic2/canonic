@@ -186,6 +186,53 @@ fn lifecycle(error: super::session::Error) -> Error {
 }
 
 impl Owners {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retained_ready(&self, id: &str, connection: Uuid) -> bool {
+        self.resolve(id, &json!({}), Some(connection))
+            .ok()
+            .flatten()
+            .is_some_and(|entry| {
+                let state = entry.state.lock().expect("Browser startup");
+                state.settled
+                    && !state.closing
+                    && state.session.as_ref().is_some_and(|session| {
+                        let status = session.compact_status(0);
+                        status["phase"] == "ready" && session.pending_operation().is_none()
+                    })
+            })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retained_snapshot(
+        &self,
+        id: &str,
+        connection: Uuid,
+        args: &Value,
+    ) -> Result<Value> {
+        let limit = compact_limit(args, false)?;
+        let entry = self
+            .resolve(id, &json!({}), Some(connection))?
+            .expect("explicit connection");
+        if args["activeOnly"] == true && !entry.active() {
+            return Ok(Value::Null);
+        }
+        Ok(entry.status_snapshot(limit))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retained_operation(&self, id: &str, connection: Uuid, operation: Uuid) -> bool {
+        self.resolve(id, &json!({}), Some(connection))
+            .ok()
+            .flatten()
+            .is_some_and(|entry| {
+                let state = entry.state.lock().expect("Browser startup");
+                state.operation == operation
+                    || state
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.operation(operation).is_some())
+            })
+    }
     #[cfg(test)]
     pub(crate) fn fixture_diagnostic(
         &self,
@@ -299,25 +346,17 @@ impl Owners {
         let limit = compact_limit(args, false)?;
         let active = args["activeOnly"] == true;
         let entries = self.entries.lock().expect("Browser owners");
-        let page = crate::pagination::collect(
-            if active {
-                "browser_status.active"
-            } else {
-                "browser_status"
-            },
-            &(id, limit.is_some()),
+        status_page(
+            id,
             args,
+            limit.is_some(),
             entries
                 .get(id)
                 .into_iter()
                 .flat_map(|entries| entries.iter())
                 .filter(|(_, entry)| !active || entry.active())
                 .map(|(id, entry)| (id.as_bytes().to_vec(), entry)),
-            |entry| Ok(entry.status_snapshot(limit)),
-            "browser_status with targetId",
-        )?;
-        Ok(
-            json!({"browsers":page.items,"nextCursor":page.next_cursor,"testrunVersion":env!("CARGO_PKG_VERSION")}),
+            |entry| Some(entry.status_snapshot(limit)),
         )
     }
     /// Run a browser request other than connect on the connection it names:
@@ -693,6 +732,127 @@ fn waits(args: &Value) -> bool {
     args["waitMs"].as_u64().unwrap_or(0) > 0
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn retained_status_list(name: &str, args: &Value, target: Option<Uuid>) -> Result<bool> {
+    if name != "browser_status" || target.is_some() {
+        return Ok(false);
+    }
+    if status_history(args, false)? {
+        return Err(Error::invalid("Browser history requires targetId"));
+    }
+    Ok(args["operationId"].is_null() && !waits(args))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn retained_status_page(
+    id: &str,
+    args: &Value,
+    targets: &[String],
+    mut snapshot: impl FnMut(&str) -> Result<Value>,
+) -> Result<Value> {
+    let limit = compact_limit(args, false)?;
+    let mut rows: Vec<_> = targets
+        .iter()
+        .filter_map(|target| {
+            let id = connection(target).ok()?;
+            Some((id.as_bytes().to_vec(), target.as_str()))
+        })
+        .collect();
+    rows.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    status_page(id, args, limit.is_some(), rows, |target| {
+        retained_status_row(target, snapshot(target), args["activeOnly"] == true)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn retained_status_row(target: &str, snapshot: Result<Value>, active_only: bool) -> Option<Value> {
+    match snapshot {
+        Ok(row) if !row.is_null() => Some(row),
+        Err(error) if !active_only => Some(json!({
+            "targetId":target,"live":false,"state":"owner_unavailable","ownerError":error,
+        })),
+        _ => None,
+    }
+}
+
+/// Keep the last known operation and browser evidence for an unavailable
+/// owner while publishing observations from the other owners.
+#[cfg(target_os = "macos")]
+pub(crate) fn retained_status_records(
+    targets: &[String],
+    record: &Path,
+    mut snapshot: impl FnMut(&str) -> Result<Value>,
+) -> Result<Vec<Value>> {
+    let mut rows: Vec<_> = targets
+        .iter()
+        .filter_map(|target| retained_status_row(target, snapshot(target), false))
+        .collect();
+    if rows.iter().any(|row| row["state"] == "owner_unavailable") {
+        let mut previous: HashMap<_, _> = status_record::read(record)?
+            .into_iter()
+            .filter_map(|row| Some((row["targetId"].as_str()?.to_owned(), row)))
+            .collect();
+        for row in rows
+            .iter_mut()
+            .filter(|row| row["state"] == "owner_unavailable")
+        {
+            if let Some(mut last) = row["targetId"].as_str().and_then(|id| previous.remove(id)) {
+                last["live"] = row["live"].take();
+                last["state"] = row["state"].take();
+                last["ownerError"] = row["ownerError"].take();
+                *row = last;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn status_page<T>(
+    id: &str,
+    args: &Value,
+    compact: bool,
+    rows: impl IntoIterator<Item = (Vec<u8>, T)>,
+    mut snapshot: impl FnMut(T) -> Option<Value>,
+) -> Result<Value> {
+    use canonic_mcp_kit::page::{Builder, Limits, Position};
+    let scope = crate::pagination::scope(
+        if args["activeOnly"] == true {
+            "browser_status.active"
+        } else {
+            "browser_status"
+        },
+        &(id, compact),
+    )?;
+    let (request, after) = crate::pagination::request(args, &scope)?;
+    let mut builder = Builder::new(
+        &scope,
+        request.limit,
+        Limits::STANDARD,
+        crate::protocol::MAX_REPLY,
+        "browser_status with targetId",
+    )?;
+    // Skip earlier keys before inspecting an owner. A filtered-out snapshot
+    // does not consume the page's item or byte budget.
+    let mut rows = rows
+        .into_iter()
+        .filter(|(key, _)| after.as_ref().is_none_or(|after| key > after))
+        .peekable();
+    while !builder.is_full() {
+        let Some((key, row)) = rows.next() else {
+            break;
+        };
+        if let Some(row) = snapshot(row)
+            && !builder.push(row, &Position::Keyset(key))?
+        {
+            break;
+        }
+    }
+    let page = builder.finish(rows.peek().is_some());
+    Ok(
+        json!({"browsers":page.items,"nextCursor":page.next_cursor,"testrunVersion":env!("CARGO_PKG_VERSION")}),
+    )
+}
+
 /// Whether a browser status asks for operation history, after refusing
 /// `history` and `activeOnly` combinations that select something else.
 fn status_history(args: &Value, targeted: bool) -> Result<bool> {
@@ -964,7 +1124,7 @@ impl Starting {
 
 /// Route by the operation's authority, never by data inside an evaluation
 /// argument, fixture metadata or other page-supplied JSON.
-fn referenced(request: &Value) -> Option<Uuid> {
+pub(crate) fn referenced(request: &Value) -> Option<Uuid> {
     [
         "scope",
         "page",
@@ -1090,7 +1250,8 @@ pub(crate) async fn offline(
     rows.retain(|row| target.is_none_or(|target| row["targetId"] == target));
     if args["activeOnly"] == true {
         rows.retain(|row| {
-            row["closing"] != true
+            row["live"] != false
+                && row["closing"] != true
                 && active_phase(&row["browser"]["phase"])
                 && (row["browser"].is_object() || row["failure"].is_null())
         });
@@ -1178,6 +1339,93 @@ pub(crate) fn compact_manager_status(args: &Value, mut result: Value) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retained_status_reads_only_the_page_and_identifies_unavailable_owners() {
+        let first = target(Uuid::from_u128(1));
+        let unavailable = target(Uuid::from_u128(2));
+        let last = target(Uuid::from_u128(3));
+        let targets = vec![last.clone(), unavailable.clone(), first.clone()];
+        let mut fetched = Vec::new();
+        let mut snapshot = |target: &str| {
+            fetched.push(target.to_owned());
+            if target == unavailable {
+                return Err(Error::new("OWNER_UNAVAILABLE", "Cannot verify owner"));
+            }
+            Ok(json!({"targetId":target,"browser":{"phase":"ready"}}))
+        };
+
+        let page =
+            retained_status_page("acme", &json!({"limit":1}), &targets, &mut snapshot).unwrap();
+        assert_eq!(page["browsers"][0]["targetId"], first);
+        let next = retained_status_page(
+            "acme",
+            &json!({"cursor":page["nextCursor"],"limit":2}),
+            &targets,
+            &mut snapshot,
+        )
+        .unwrap();
+        let active = retained_status_page(
+            "acme",
+            &json!({"activeOnly":true,"limit":2}),
+            &targets,
+            snapshot,
+        )
+        .unwrap();
+        assert_eq!(
+            fetched,
+            [
+                first.clone(),
+                unavailable.clone(),
+                last.clone(),
+                first,
+                unavailable.clone(),
+                last.clone()
+            ]
+        );
+        assert_eq!(next["browsers"][0]["targetId"], unavailable);
+        assert_eq!(
+            next["browsers"][0]["ownerError"]["code"],
+            "OWNER_UNAVAILABLE"
+        );
+        assert_eq!(next["browsers"][0]["live"], false);
+        assert_eq!(next["browsers"][1]["targetId"], last);
+        assert!(next["nextCursor"].is_null());
+        assert_eq!(active["browsers"].as_array().unwrap().len(), 2);
+        assert_eq!(active["browsers"][1]["targetId"], last);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retained_status_preserves_unavailable_owner_evidence_and_refreshes_other_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("state");
+        crate::managed::storage::directory(&directory).unwrap();
+        let path = directory.join("browser status.json");
+        let first = target(Uuid::from_u128(1));
+        let second = target(Uuid::from_u128(2));
+        let operation = Uuid::from_u128(3);
+        crate::managed::storage::write(&path, &json!({"browsers":[
+            {"targetId":first,"stage":"before","browser":{"phase":"ready","operations":[{"id":operation,"settled":true}]}},
+            {"targetId":second,"stage":"before"}
+        ]})).unwrap();
+        let rows = retained_status_records(&[first.clone(), second.clone()], &path, |target| {
+            if target == first {
+                return Err(Error::new("OWNER_UNAVAILABLE", "Cannot verify owner"));
+            }
+            Ok(json!({"targetId":target,"stage":"after","browser":{"phase":"ready"}}))
+        })
+        .unwrap();
+        assert_eq!(rows[0]["targetId"], first);
+        assert_eq!(rows[0]["stage"], "before");
+        assert_eq!(rows[0]["browser"]["operations"][0]["id"], json!(operation));
+        assert_eq!(rows[0]["live"], false);
+        assert_eq!(rows[0]["state"], "owner_unavailable");
+        assert_eq!(rows[0]["ownerError"]["code"], "OWNER_UNAVAILABLE");
+        assert_eq!(rows[1]["targetId"], second);
+        assert_eq!(rows[1]["stage"], "after");
+    }
 
     #[test]
     fn compact_discovery_browser_catalog_preserves_readiness_and_pages_the_selected_view() {

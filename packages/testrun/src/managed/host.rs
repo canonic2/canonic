@@ -26,6 +26,10 @@ pub(crate) const EXTENSIONS: &[&str] = &[
     "inspect",
     "held_capabilities",
     "task_end",
+    #[cfg(target_os = "macos")]
+    "handover_offer",
+    #[cfg(target_os = "macos")]
+    "handover_status",
 ];
 
 /// How long a starting manager waits for an exiting predecessor's lease.
@@ -163,9 +167,52 @@ fn manager_io_error() -> Error {
 }
 
 /// Serve the manager for `root` until it exits or is signalled.
-pub(crate) async fn serve(root: &Path) -> Result<Value> {
+pub(crate) async fn serve(
+    root: &Path,
+    #[cfg(target_os = "macos")] successor: bool,
+) -> Result<Value> {
     storage::directory(root)?;
     let library_root = self::root(root)?;
+    let root = library_root.path().to_owned();
+    let root = root.as_path();
+    let service = Service::new(root.to_owned(), super::supervisor::Launcher::Product);
+    #[cfg(target_os = "macos")]
+    let mut service = service;
+    #[cfg(target_os = "macos")]
+    let (prepared, coordinator, installation) = {
+        use super::handover::{self, Coordinator, Installation};
+        let coordinator = Coordinator::current(service.incarnation.clone())?;
+        let path = root.to_owned();
+        let standby = coordinator.clone();
+        let (prepared, installation) = tokio::task::spawn_blocking(move || {
+            let installation = if super::retained::supported(&path) {
+                match Installation::current() {
+                    Ok(installation) => installation.map(Arc::new),
+                    Err(error) if successor => return Err(error),
+                    Err(error) => {
+                        eprintln!("testrun: manager handover unavailable: {}", error.message);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let prepared = if successor {
+                if installation.is_none() {
+                    return Err(handover::failure(
+                        "The successor is outside its verified installation",
+                    ));
+                }
+                Some(handover::prepare_successor(&path, &standby)?)
+            } else {
+                None
+            };
+            Ok((prepared, installation))
+        })
+        .await
+        .map_err(|_| handover::failure("Successor preparation stopped"))??;
+        (prepared, coordinator, installation)
+    };
     let lease = tokio::task::spawn_blocking({
         let library_root = library_root.clone();
         move || Lease::acquire(&library_root, LEASE_WAIT)
@@ -173,7 +220,32 @@ pub(crate) async fn serve(root: &Path) -> Result<Value> {
     .await
     .map_err(|_| Error::new("INTERNAL", "The lease wait stopped"))?
     .map_err(|error| failure(&error))?;
-    let service = Service::new(root.to_owned(), super::supervisor::Launcher::Product);
+    #[cfg(target_os = "macos")]
+    {
+        lease.verify().map_err(|error| failure(&error))?;
+        let service = Arc::get_mut(&mut service).expect("startup has exclusive service ownership");
+        if installation.is_some()
+            || std::fs::symlink_metadata(root.join("coordinator.json")).is_ok()
+        {
+            let authority = super::handover::activate(root, &coordinator, prepared.as_ref())?;
+            if let Some(image) = installation {
+                service.retain_resources(
+                    coordinator.clone(),
+                    image.clone(),
+                    authority.transfer.as_ref(),
+                )?;
+                let mut handover = super::handover::Handover::new(image, coordinator);
+                if let (Some(prepared), Some(active)) =
+                    (prepared.as_ref(), authority.transfer.as_ref())
+                {
+                    handover.record_activation(prepared, active);
+                }
+                service.handover = Some(handover);
+            }
+            authority.write(root)?;
+        }
+        service.restore_request_history()?;
+    }
     storage::write(&root.join("owner.json"), &service.identity())?;
     run(service, lease, None).await
 }
@@ -196,7 +268,9 @@ async fn run_with(
     signal: Option<tokio::sync::oneshot::Receiver<()>>,
     gate: Admission,
 ) -> Result<Value> {
+    let lease = Arc::new(lease);
     service.host(gate.clone());
+    service.keep(None);
     // Settling what a lost manager left, such as shutting down a simulator
     // it booted, holds the manager until it finishes.
     let settling = service.clone();
@@ -205,15 +279,26 @@ async fn run_with(
         super::transition::settle(settling).await;
         drop(hold);
     });
-    let identity = Identity::new(
+    let mut identity = Identity::new(
         RELEASE.into(),
         service.protocol(),
         wire::CAPABILITIES.iter().map(|&c| c.to_owned()).collect(),
     )
     .map_err(|error| failure(&error))?;
+    identity.manager_id = service.incarnation.clone();
+    #[cfg(target_os = "macos")]
+    if service.handover.is_some() {
+        identity
+            .capabilities
+            .push(super::handover::CAPABILITY.into());
+    }
     let handler = Arc::new(Host {
         service: service.clone(),
         runtime: tokio::runtime::Handle::current(),
+        #[cfg(target_os = "macos")]
+        gate: gate.clone(),
+        #[cfg(target_os = "macos")]
+        lease: lease.clone(),
     });
     let policy = IdleGrace(service.idle_grace());
     // A dedicated thread, not the blocking pool: the library's poll loop
@@ -269,8 +354,14 @@ async fn run_with(
         Err(()) => {
             // Close admission first, so nothing new starts during cleanup;
             // status and the other controls keep answering.
-            if gate.drain() {
-                service.drain();
+            match gate.try_drain() {
+                Ok(true) => service.drain(),
+                Ok(false) => {}
+                Err(_) => {
+                    lifetime.abort();
+                    let _ = tokio::time::timeout(Duration::from_secs(10), &mut serving).await;
+                    return Ok(json!({"closed":true,"reason":reason(&gate)}));
+                }
             }
             let cleanup = service.terminate().await;
             lifetime.abort();
@@ -319,10 +410,18 @@ async fn termination() {
 struct Host {
     service: Arc<Service>,
     runtime: tokio::runtime::Handle,
+    #[cfg(target_os = "macos")]
+    gate: Admission,
+    #[cfg(target_os = "macos")]
+    lease: Arc<Lease>,
 }
 
 fn product(result: Result<Value>) -> std::result::Result<Value, ProductError> {
     result.map_err(|error| ProductError(json!(error)))
+}
+
+pub(super) fn read_only_inspection(name: &str) -> bool {
+    super::remote::inspects(name) && name != "build_cancel" && !crate::diagnostics::inspects(name)
 }
 
 impl Handler for Host {
@@ -354,17 +453,14 @@ impl Handler for Host {
         EXTENSIONS
     }
 
-    /// Retry and build cancellation settle existing obligations, so they are
-    /// cleanup: admitted while a drain still has work, and able to hold the
-    /// manager. Everything else on the control lane only reads.
+    /// Diagnostic queries may reconcile retained records or rebuild an index.
+    /// They, cancellations and task-end bookkeeping cannot write after fencing.
     fn control_role(&self, control: &Control) -> ControlRole {
-        if control.action == "retry"
-            || (control.action == "inspect" && control.arguments["name"] == "build_cancel")
+        if matches!(control.action.as_str(), "retry" | "task_end")
             || (control.action == "inspect"
-                && matches!(
-                    control.arguments["name"].as_str(),
-                    Some("diagnostics_stop" | "diagnostics_analysis_cancel")
-                ))
+                && control.arguments["name"].as_str().is_some_and(|name| {
+                    super::remote::inspects(name) && !read_only_inspection(name)
+                }))
         {
             ControlRole::Cleanup
         } else {
@@ -377,11 +473,45 @@ impl Handler for Host {
         control: &Control,
         context: &Context,
     ) -> std::result::Result<Value, ProductError> {
+        #[cfg(target_os = "macos")]
+        if self.gate.snapshot().quiescing && self.control_role(control) == ControlRole::Cleanup {
+            return product(Err(draining()));
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(
+            control.action.as_str(),
+            "handover_offer" | "handover_status"
+        ) {
+            return product(match &self.service.handover {
+                Some(handover) if control.action == "handover_status" => {
+                    Ok(handover.status(&self.service.root))
+                }
+                Some(handover)
+                    if control.manager_id.as_deref() == Some(&self.service.incarnation) =>
+                {
+                    let build = control.arguments["build"].as_str().unwrap_or_default();
+                    handover.offer(&self.service, &self.gate, &self.lease, build)
+                }
+                _ => Ok(json!({"phase":"unsupported"})),
+            });
+        }
         // Inspection carries a product request of the client's protocol.
         if control.action == "inspect"
             && control.arguments["protocol"].as_u64() != Some(u64::from(self.service.protocol()))
         {
             return Err(ProductError(json!(failure(&runtime::Error::Incompatible))));
+        }
+        if control.action == "inspect"
+            && (control.arguments["kind"] != "call"
+                || !control.arguments["name"]
+                    .as_str()
+                    .is_some_and(super::remote::inspects))
+        {
+            return product(Err(Error::new(
+                "INSPECTION_ONLY",
+                "The manager inspection lane cannot dispatch this operation",
+            )
+            .details(json!({"admitted":false,"dispatched":false}))));
         }
         // Admission negotiates capabilities in the library; the control lane
         // checks the ones an inspection names itself.
@@ -563,6 +693,61 @@ pub(crate) fn socket(root: &Path) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inspection_cannot_mutate_or_change_the_handover_history() {
+        use canonic_process_kit::{client, protocol::Code};
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let path = directory.path().join("owner");
+        let service =
+            Service::fixture(path.clone(), super::super::PROTOCOL, Duration::from_secs(2));
+        let gate = Admission::new();
+        let hold = gate.hold().unwrap();
+        let (running, stop) = start(service.clone(), gate.clone()).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while gate.snapshot().state == canonic_process_kit::core::State::Starting
+                || gate.snapshot().held != 1
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("The manager is ready and startup cleanup has settled");
+        let mut preparation = gate.quiesce().unwrap();
+        let before = service.handover_requests();
+        for fenced in [false, true] {
+            if fenced {
+                preparation.fence().unwrap();
+            }
+            let identity = super::super::identity::Identity::from_environment().unwrap();
+            let library_root = root(&path).unwrap();
+            tokio::task::spawn_blocking(move || {
+                let inspect = |name: &str| {
+                    let request_id = uuid::Uuid::new_v4().to_string();
+                    client::control(&library_root, &Control {
+                        control_version: 1,
+                        request_id: request_id.clone(),
+                        action: "inspect".into(),
+                        manager_id: None,
+                        requires: vec![],
+                        arguments: json!({"kind":"call","protocol":super::super::PROTOCOL,"name":name,"requestId":request_id,"identity":identity,"client":{"kind":"cli"},"args":{}}),
+                    }, &client::Options::default()).unwrap()
+                };
+                let refused = inspect("program_connect");
+                assert_eq!(refused.code, Some(Code::Product));
+                assert_eq!(wire::error(&refused.data).code, "INSPECTION_ONLY");
+                let status = inspect("status");
+                assert_eq!(status.code, None, "{}", status.data);
+            }).await.unwrap();
+            assert_eq!(service.handover_requests(), before);
+        }
+        drop(hold);
+        preparation.commit().unwrap();
+        running.await.unwrap().unwrap();
+        drop(stop);
+    }
 
     #[test]
     fn inspection_naming_a_capability_the_manager_lacks_is_refused_before_dispatch() {

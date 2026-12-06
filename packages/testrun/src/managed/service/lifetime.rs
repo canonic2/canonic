@@ -116,11 +116,20 @@ impl Service {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            self.release_idle();
-            if self.programs.active() {
+            if let Some(_maintenance) = self.maintenance() {
+                self.release_idle();
+            }
+            if self.programs_active()
+                && let Some(maintenance) = self.maintenance()
+            {
                 let service = self.clone();
                 let draining = self.registry().draining;
-                tokio::spawn(async move {
+                super::detached(move || async move {
+                    let _maintenance = maintenance;
+                    #[cfg(target_os = "macos")]
+                    if let Some(resources) = &service.retained_resources {
+                        resources.maintain(draining);
+                    }
                     service.programs.close_idle(draining).await;
                     service.keep(None);
                 });
@@ -151,9 +160,10 @@ impl Service {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(&target);
-            if !releasing {
+            if !releasing && let Some(maintenance) = self.maintenance() {
                 let service = self.clone();
                 tokio::spawn(async move {
+                    let _maintenance = maintenance;
                     let _ = service.release(&target, Kind::Cli, None).await;
                 });
             }
