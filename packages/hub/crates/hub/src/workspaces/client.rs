@@ -223,7 +223,18 @@ fn admit_shell(
     let token = admitted["terminal_token"]
         .as_str()
         .ok_or_else(|| Error::new("protocol_frame", "terminal token missing"))?;
-    let stream = connect_terminal(Path::new(socket), token, cancelled)?;
+    #[cfg(target_os = "macos")]
+    let failure = || {
+        if !pipe || agent.is_none() {
+            return None;
+        }
+        let state = super::storage::Store::snapshot(root).ok()?;
+        let execution = state.executions.executions.get(&request_id)?;
+        agent_terminal::protocol_failure(&state, execution)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let failure = || None;
+    let stream = connect_terminal(Path::new(socket), token, cancelled, failure)?;
     Ok((request_id, stream, owner))
 }
 
@@ -231,6 +242,7 @@ fn connect_terminal(
     socket: &Path,
     token: &str,
     cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    failure: impl Fn() -> Option<Error>,
 ) -> Result<std::os::unix::net::UnixStream> {
     use crate::execution::process::terminal::{TOKEN, write_frame};
     use std::os::unix::net::UnixStream;
@@ -240,13 +252,21 @@ fn connect_terminal(
         check_terminal_cancellation(cancelled)?;
         match UnixStream::connect(socket) {
             Ok(stream) => break stream,
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                if let Some(failure) = failure() {
+                    return Err(failure);
+                }
+                if Instant::now() >= deadline {
+                    return Err(error.into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     };
     // The guard starts the command only after receiving this token.
     check_terminal_cancellation(cancelled)?;
-    write_frame(&stream, TOKEN, token.as_bytes())?;
+    write_frame(&stream, TOKEN, token.as_bytes())
+        .map_err(|error| failure().unwrap_or_else(|| error.into()))?;
     Ok(stream)
 }
 
@@ -276,7 +296,9 @@ mod terminal_admission_tests {
         let cancel = AtomicBool::new(false);
         let cancelled = || cancel.swap(true, Ordering::SeqCst);
 
-        let result = connect_terminal(&socket, "fixture-admission-token", Some(&cancelled));
+        let result = connect_terminal(&socket, "fixture-admission-token", Some(&cancelled), || {
+            None
+        });
 
         assert!(matches!(result, Err(error) if error.code == "request_cancelled"));
         let (peer, _) = listener.accept().unwrap();
@@ -389,8 +411,7 @@ fn wait_session_result(
     signals: &relay::Signals,
     owner: &std::os::unix::net::UnixStream,
 ) -> Result<Value> {
-    // One bounded preparation + activation window, then ordinary cleanup.
-    let deadline = Instant::now() + Duration::from_secs(100);
+    let deadline = Instant::now() + owned::OUTCOME_LIMIT;
     let mut owner_readable = false;
     loop {
         if signals.status().is_some() {

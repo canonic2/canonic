@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspaces::mcp::Client;
 
-fn fixture_path(runtime: &Runtime) -> String {
+pub(super) fn fixture_path(runtime: &Runtime) -> String {
     let tools = runtime.manager.temp().join("relay-bin");
     fs::create_dir(&tools).unwrap();
     for kind in ["claude", "codex"] {
@@ -20,12 +20,110 @@ fn fixture_path(runtime: &Runtime) -> String {
     format!("{}:/usr/bin:/bin", tools.display())
 }
 
-fn connect(runtime: &Runtime, path: &str) -> Client {
+pub(super) fn connect(runtime: &Runtime, path: &str) -> Client {
     Client::start_with_env(
         &runtime.manager.root,
         &runtime.manager.checkout,
         &[("PATH", path)],
     )
+}
+
+#[test]
+fn agent_relay_keeps_a_codex_startup_child_in_another_group_owned() {
+    use nix::{sys::signal::kill, unistd::Pid};
+
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let reply = parent.modern(
+        "tools/call",
+        json!({"name":"agent_run_relay","arguments":{
+            "kind":"codex","model":"fixture-process-group","prompt":"Ask for the fixture label"
+        }}),
+    );
+    assert_eq!(reply["result"]["resultType"], "input_required", "{reply}");
+    let child = Pid::from_raw(
+        fs::read_to_string(runtime.manager.checkout.join("relay-child-pid"))
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+    assert_eq!(nix::unistd::getpgid(Some(child)).unwrap(), child);
+    assert!(parent.close().success());
+    let stopped = runtime.wait(|status| status["state"] == "stopped");
+    assert!(
+        !stopped["executions"][0]["failure"]
+            .as_str()
+            .is_some_and(|failure| failure.contains("process_escaped")),
+        "{stopped}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while kill(child, None) != Err(nix::errno::Errno::ESRCH) {
+        assert!(Instant::now() < deadline, "the relay child remained alive");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn agent_relay_reports_its_managed_startup_failure_without_private_output() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let reply = parent.modern(
+        "tools/call",
+        json!({"name":"agent_run_relay","arguments":{
+            "kind":"codex","model":"fixture-startup-failure","prompt":"Do not deliver this prompt"
+        }}),
+    );
+    let error = &reply["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "agent_execution_failed", "{reply}");
+    let context = &error["context"];
+    assert_eq!(context["reason"], "target_failed", "{reply}");
+    assert_eq!(context["message"], "command: job_failed", "{reply}");
+    assert_eq!(context["exit_code"], 23, "{reply}");
+    assert!(!reply.to_string().contains("fixture private startup stderr"));
+    let execution = context["execution"].as_str().unwrap();
+    let state = runtime.wait(|status| status["state"] == "stopped");
+    let retained = state["executions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == execution)
+        .unwrap();
+    assert_eq!(retained["phase"], "failed", "{state}");
+    assert_eq!(retained["failure"], context["message"], "{state}");
+    assert!(parent.close().success());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn agent_relay_reports_a_guard_failure_before_the_native_pipe_opens() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let fault = user_dir(&runtime.manager.root).join("guard-startup-command");
+    fs::write(&fault, "fail").unwrap();
+    let mut parent = connect(&runtime, &path);
+    let result = parent.call(
+        "agent_run_relay",
+        json!({"kind":"codex","prompt":"Never deliver this prompt"}),
+    );
+    assert_eq!(
+        result["error"]["code"], "agent_execution_failed",
+        "{result}"
+    );
+    let context = &result["error"]["context"];
+    assert_eq!(context["message"], "process_handshake", "{result}");
+    let state = runtime.wait(|status| status["state"] == "stopped");
+    assert_eq!(
+        context["execution"], state["executions"][0]["id"],
+        "{state}"
+    );
+    assert_eq!(
+        state["executions"][0]["failure"], context["message"],
+        "{state}"
+    );
+    assert!(!fault.exists());
+    assert!(parent.close().success());
 }
 
 #[test]

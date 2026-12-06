@@ -424,6 +424,65 @@ impl Drop for Client {
 }
 
 #[test]
+fn handover_preserves_the_relay_startup_failure_while_observation_is_paused() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = super::agent_relay::fixture_path(&runtime);
+    let mut parent = super::agent_relay::connect(&runtime, &path);
+    let request = parent.request(
+        "agent_run_relay",
+        json!({
+            "kind":"codex","model":"fixture-startup-handover","prompt":"Never deliver this prompt"
+        }),
+    );
+    let start = runtime.manager.checkout.join("relay-startup-execution");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let execution = loop {
+        if let Ok(execution) = fs::read_to_string(&start)
+            && execution.len() == 32
+        {
+            break execution;
+        }
+        assert!(Instant::now() < deadline, "fixture did not open its pipe");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let running = wait_execution(&runtime, &execution, |state| {
+        state["execution"]["phase"] == "running"
+    });
+    let run = runtime.saved_node(&running, "command");
+    let report = Path::new(run["plan_path"].as_str().unwrap())
+        .parent()
+        .unwrap()
+        .join("command/report.json");
+    let pause = failures::Barrier::new(&runtime, "inventory_io");
+    fs::write(
+        runtime.manager.checkout.join("relay-fixture-codex"),
+        "exit\n",
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let observed: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        if observed["exit_code"] == 23 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fixture did not exit: {observed}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Keep observations paused beyond the ordinary disconnect window after this exit.
+    std::thread::sleep(Duration::from_millis(1400));
+    drop(pause);
+    let result = parent.result(request);
+    let error = &result["error"];
+    assert_eq!(error["code"], "agent_execution_failed", "{result}");
+    assert_eq!(error["context"]["execution"], execution, "{result}");
+    assert_eq!(error["context"]["exit_code"], 23, "{result}");
+    assert!(parent.close().success());
+}
+
+#[test]
 fn handover_finite_deadline_keeps_running_while_manager_is_paused() {
     let runtime = Runtime::new(json!({"version":2}));
     let mut client = Client(Some(

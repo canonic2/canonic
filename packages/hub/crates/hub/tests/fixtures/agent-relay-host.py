@@ -2,7 +2,9 @@
 """A host wire fixture that never answers its own request."""
 
 import json
+import os
 import pathlib
+import subprocess
 import sys
 import time
 
@@ -40,8 +42,21 @@ if kind == "codex":
         assert thread["params"]["excludeTurns"] is True
     else:
         assert thread["method"] == "thread/start"
+    model = thread["params"].get("model")
+    if model == "fixture-startup-handover":
+        pathlib.Path("relay-startup-execution").write_text(os.environ["HUB_EXECUTION_ID"])
+        wait_for_operator(kind)
+        sys.exit(23)
+    if model == "fixture-startup-failure":
+        print("fixture private startup stderr", file=sys.stderr)
+        sys.exit(23)
+    if model == "fixture-process-group":
+        child = subprocess.Popen(["/bin/sleep", "15"], preexec_fn=os.setpgrp)
+        pathlib.Path("relay-child-pid").write_text(str(child.pid))
+        # Keep the child alive across guard observations before replying.
+        time.sleep(0.5)
     returned_thread = "fixture-thread"
-    if thread["params"].get("model") == "fixture-mismatch":
+    if model == "fixture-mismatch":
         returned_thread = "wrong-thread"
     send({"id": thread["id"], "result": {"thread": {"id": returned_thread}}})
     turn = receive()
