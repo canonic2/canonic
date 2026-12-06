@@ -211,7 +211,11 @@ impl Fixture {
         let serving = std::thread::spawn(move || {
             // Both simulated managers run in this process. Hold its lease
             // across the switch so clients can follow the in-flight handover.
-            let lease = Arc::new(Lease::acquire(&endpoints, Duration::ZERO).unwrap());
+            // Readiness probes can briefly hold the lock during startup.
+            let lease = Arc::new(
+                Lease::acquire(&endpoints, IO_TIMEOUT)
+                    .expect("fixture coordinator could not acquire its lease"),
+            );
             for (index, (build, admission)) in managers.into_iter().enumerate() {
                 if shared.closing.load(Ordering::SeqCst) {
                     break;
