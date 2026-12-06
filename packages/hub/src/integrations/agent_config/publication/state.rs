@@ -145,6 +145,12 @@ impl Receipt {
         let (other, other_portable) = other.reviewed();
         this_portable && other_portable && this == other
     }
+
+    /// Whether this records Claude Code's `attribution` setting rather than
+    /// an MCP connection, approval, hook or skill.
+    pub(crate) fn is_attribution(&self) -> bool {
+        self.server == super::projection::ATTRIBUTION
+    }
 }
 
 impl Receipts {
@@ -223,7 +229,10 @@ impl Receipts {
         if self.agents != checkout.agents {
             return false;
         }
-        let included = |(_, receipt): &(&String, &Receipt)| !excluded(receipt);
+        // Attribution grants nothing: a checkout writes what the project's
+        // committed configuration says, whatever the project's own copy holds.
+        let included =
+            |(_, receipt): &(&String, &Receipt)| !receipt.is_attribution() && !excluded(receipt);
         let mut published = checkout.entries.iter().filter(included);
         for (key, approved) in self.entries.iter().filter(included) {
             let Some((published_key, entry)) = published.next() else {
