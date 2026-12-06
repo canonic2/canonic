@@ -35,7 +35,36 @@ pub(crate) async fn execute(input: &crate::cli::Mobile) -> Option<Result<Value>>
             "app_uninstall",
             json!({"targetId":input.target,"appId":app_id}),
         ),
-        Action::ManagedOwner { root } => return Some(super::host::serve(root).await),
+        Action::ManagedOwner {
+            root,
+            #[cfg(target_os = "macos")]
+            handover,
+        } => {
+            #[cfg(target_os = "macos")]
+            return Some(super::host::serve(root, *handover).await);
+            #[cfg(not(target_os = "macos"))]
+            return Some(super::host::serve(root).await);
+        }
+        #[cfg(target_os = "macos")]
+        Action::ManagedProgram {
+            root,
+            generation,
+            target_id,
+        }
+        | Action::ManagedDevice {
+            root,
+            generation,
+            target_id,
+        }
+        | Action::ManagedBrowser {
+            root,
+            generation,
+            target_id,
+        } => {
+            return Some(super::retained::serve(root, *generation, target_id.clone()).await);
+        }
+        #[cfg(target_os = "macos")]
+        Action::ManagedPublish => return Some(super::handover::publish()),
         Action::Connect { program, .. } if program.kind.is_some() => {
             if input.target.is_some() {
                 return Some(Err(Error::invalid(

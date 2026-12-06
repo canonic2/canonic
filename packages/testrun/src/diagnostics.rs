@@ -437,7 +437,7 @@ impl Owners {
         workspace: &str,
         args: &Value,
         builds: &builds::Owners,
-        browsers: Option<(&crate::browser::runtime::Owners, &str)>,
+        browsers: Option<BrowserEvidence<'_>>,
     ) -> Result<(Value, Option<Work>)> {
         let mut start: Start = parse(args)?;
         if matches!(start.source, Source::NativeTrace { .. })
@@ -757,6 +757,8 @@ impl Owners {
         Ok(chunk.reason.unwrap_or_else(|| "source_complete".into()))
     }
 }
+
+pub(crate) type BrowserEvidence<'a> = &'a dyn Fn(&str, &str, &Value) -> Result<Value>;
 pub(crate) struct Work {
     dir: PathBuf,
     collector: String,

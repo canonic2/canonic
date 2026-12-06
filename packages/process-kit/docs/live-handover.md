@@ -24,6 +24,11 @@ protocol. For resources inside the manager, `transfer` copies `Resource::File`
 (including pipe ends represented by `File`), `TcpListener`, `TcpStream`,
 `LocalListener` and `LocalStream`. Local types come from `net`.
 
+A resource owner that authorizes mutations through a product-specific writer
+proof can return `false` from `Handler::lifecycle_controls`. The endpoint still
+serves identity and status. Its handler can keep a private cleanup control and
+drain admission after validating the caller.
+
 Copies share kernel state. They do not copy buffered readers, threads, callbacks,
 event-loop registrations, child-parent relationships or application authority.
 Pause old readers/writers and keep standby copies idle until ownership commits.

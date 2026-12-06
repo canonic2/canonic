@@ -294,7 +294,11 @@ fn install(args: &[String]) -> Result<()> {
         std::fs::remove_dir_all(&runner)
             .map_err(|error| format!("cannot replace {}: {error}", runner.display()))?;
     }
-    install_resources(&root, &prefix)
+    install_resources(&root, &prefix)?;
+    if cfg!(target_os = "macos") {
+        run(Command::new(prefix.join("bin/testrun")).arg("managed-publish"))?;
+    }
+    Ok(())
 }
 
 fn stage_release(args: &[String]) -> Result<()> {

@@ -10,6 +10,7 @@ unsafe extern "system" {
 
 /// A point on the host's awake clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Awake(Duration);
 
 impl Awake {
@@ -60,7 +61,7 @@ impl Awake {
         now.0.saturating_sub(self.0)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn later(self, by: Duration) -> Self {
         Self(self.0 + by)
     }

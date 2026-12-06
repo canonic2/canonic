@@ -570,6 +570,10 @@ impl Server {
 }
 
 fn runner_source(executable: &std::path::Path, source: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    let installed = crate::managed::local_install_executable(executable);
+    #[cfg(target_os = "macos")]
+    let executable = installed.as_path();
     executable
         .parent()
         .and_then(std::path::Path::parent)

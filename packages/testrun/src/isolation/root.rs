@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const KEPT_MARKER: &str = ".testrun-kept";
+const ACTIVE_LOCK: &str = ".testrun-active";
 /// A root without a kept marker this old belonged to a process that exited
 /// without cleaning up.
 const ORPHAN_AGE: Duration = Duration::from_secs(24 * 3600);
@@ -15,6 +16,7 @@ const ORPHAN_AGE: Duration = Duration::from_secs(24 * 3600);
 #[derive(Debug)]
 pub(crate) struct RunRoot {
     path: PathBuf,
+    _active: Option<fs::File>,
     removed: bool,
 }
 
@@ -43,10 +45,24 @@ impl RunRoot {
             &uuid::Uuid::new_v4().simple().to_string()[..12]
         ));
         fs::create_dir(&path).map_err(|error| io("create the run root", &path, &error))?;
-        let root = Self {
+        let mut root = Self {
             path,
+            _active: None,
             removed: false,
         };
+        let active = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(root.path.join(ACTIVE_LOCK))
+            .map_err(|error| io("create the run-root lock", &root.path, &error))?;
+        active.try_lock().map_err(|error| {
+            io(
+                "lock the run root",
+                &root.path,
+                &std::io::Error::other(error),
+            )
+        })?;
+        root._active = Some(active);
         for directory in [
             "home",
             "config",
@@ -191,7 +207,20 @@ pub(crate) fn sweep(base: &Path, keep: Duration) -> usize {
             .ok()
             .and_then(|time| now.duration_since(time).ok())
             .is_some_and(|age| age >= limit);
-        if old && remove_tree(&path).is_ok() {
+        if !old {
+            continue;
+        }
+        // A different process may be using even an old root. Keep the lock
+        // through deletion, and sweep legacy roots without a lock as before.
+        let _active = match fs::OpenOptions::new()
+            .write(true)
+            .open(path.join(ACTIVE_LOCK))
+        {
+            Ok(active) if active.try_lock().is_ok() => Some(active),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            _ => continue,
+        };
+        if remove_tree(&path).is_ok() {
             removed += 1;
         }
     }
@@ -223,7 +252,10 @@ mod tests {
         let kept = second.keep();
         assert!(kept.join(KEPT_MARKER).exists());
         assert_eq!(sweep(base.path(), Duration::from_secs(3600)), 0);
+        let active = RunRoot::create(base.path(), "active").unwrap();
+        fs::write(active.path().join(KEPT_MARKER), b"").unwrap();
         assert_eq!(sweep(base.path(), Duration::ZERO), 1);
+        assert!(active.path().exists());
         assert!(!kept.exists());
     }
 

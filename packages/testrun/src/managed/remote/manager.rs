@@ -32,10 +32,19 @@ pub(super) struct Target {
     start: bool,
 }
 
+#[cfg(target_os = "macos")]
+enum HandoverOffer {
+    Unsupported,
+    Deferred,
+    Pending,
+    Stale,
+    Committed(String),
+}
+
 fn upgrade_pending(holders: Value) -> Error {
     let mut error = Error::new(
         "OWNER_UPGRADE_PENDING",
-        "A manager from another Testrun protocol is still busy; it drains and retires once its devices are released",
+        "A manager from another Testrun protocol is still busy. Let its work finish or explicitly run testrun manager drain, then retry",
     )
     .details(json!({"admitted":false,"holders":holders}));
     error.retryable = true;
@@ -241,6 +250,8 @@ impl Target {
     fn select_release(&self) -> Result<()> {
         let deadline = Instant::now() + Options::default().readiness;
         let mut retirement = None;
+        #[cfg(target_os = "macos")]
+        let mut committed = None;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -252,6 +263,13 @@ impl Target {
             };
             let identity = match client::connect(&self.root, None, &probe) {
                 Ok(identity) => identity,
+                #[cfg(target_os = "macos")]
+                Err(Failure::Absent | Failure::Starting | Failure::Draining)
+                    if committed.is_some() =>
+                {
+                    pause_release(deadline);
+                    continue;
+                }
                 Err(Failure::Draining) if retirement.is_none() => return Ok(()),
                 Err(Failure::Absent | Failure::Starting | Failure::Draining) => self
                     .start_manager(&Options {
@@ -264,10 +282,37 @@ impl Target {
                 }
                 Err(error) => return Err(host::failure(&error)),
             };
+            #[cfg(target_os = "macos")]
+            if let Some((predecessor, successor)) = &committed {
+                if &identity.manager_id == successor {
+                    return Ok(());
+                }
+                if &identity.manager_id != predecessor {
+                    return Err(Error::new("HANDOVER_RECONCILIATION", "A different manager acquired the lease after the transfer; inspect manager status before retrying")
+                        .details(json!({"admitted":false,"dispatched":false})));
+                }
+                pause_release(deadline);
+                continue;
+            }
             if retirement.as_ref() != Some(&identity.manager_id) {
                 let Some(retire) = retirement_request(&identity) else {
                     return Ok(());
                 };
+                #[cfg(target_os = "macos")]
+                match self.offer_handover(&identity, deadline, remaining)? {
+                    HandoverOffer::Unsupported => {}
+                    HandoverOffer::Deferred => return Ok(()),
+                    HandoverOffer::Stale => continue,
+                    HandoverOffer::Pending => {
+                        pause_release(deadline);
+                        continue;
+                    }
+                    HandoverOffer::Committed(successor) => {
+                        committed = Some((identity.manager_id.clone(), successor));
+                        pause_release(deadline);
+                        continue;
+                    }
+                }
                 match client::control_before(&self.root, &retire, &probe, deadline) {
                     Ok(reply)
                         if reply.code.is_none() && reply.data["retirement_pending"] == true =>
@@ -300,9 +345,47 @@ impl Target {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn offer_handover(
+        &self,
+        identity: &Identity,
+        deadline: Instant,
+        remaining: Duration,
+    ) -> Result<HandoverOffer> {
+        if !identity
+            .capabilities
+            .iter()
+            .any(|capability| capability == super::super::handover::CAPABILITY)
+        {
+            return Ok(HandoverOffer::Unsupported);
+        }
+        let offer = control("handover_offer", Some(identity), json!({"build":RELEASE}));
+        match client::control_before(&self.root, &offer, &options(remaining), deadline) {
+            Ok(reply) if reply.code.is_none() => match reply.data["phase"].as_str() {
+                Some("unsupported") => Ok(HandoverOffer::Unsupported),
+                Some("deferred") => Ok(HandoverOffer::Deferred),
+                Some("committed") => reply.data["successor"]
+                    .as_str()
+                    .map(|id| HandoverOffer::Committed(id.to_owned()))
+                    .ok_or_else(unavailable),
+                Some("reconciling") => Err(wire::error(&reply.data["error"])),
+                _ => Ok(HandoverOffer::Pending),
+            },
+            Ok(reply) if reply.code == Some(Code::StaleManager) => Ok(HandoverOffer::Stale),
+            Ok(reply) => result(&reply).map(|_| HandoverOffer::Deferred),
+            Err(
+                Failure::OutcomeUnknown(_)
+                | Failure::Absent
+                | Failure::Starting
+                | Failure::Draining
+                | Failure::Capacity,
+            ) => Ok(HandoverOffer::Pending),
+            Err(error) => Err(host::failure(&error)),
+        }
+    }
+
     /// A manager of this protocol with `requires`, replacing one of another
-    /// protocol when this request may start one: an empty one retires, a
-    /// busy one is asked to drain.
+    /// protocol when this request may start one and the predecessor is empty.
     fn reach(&self, requires: &[String]) -> Result<Identity> {
         for _ in 0..3 {
             let (identity, draining_now) = self.reach_any()?;
@@ -349,19 +432,7 @@ impl Target {
             Ok(Upgrade::Busy {
                 compatible: true, ..
             }) => Ok(()),
-            Ok(Upgrade::Busy {
-                identity, blockers, ..
-            }) => {
-                let drained = client::control(
-                    &self.root,
-                    &control("drain", Some(&identity), Value::Null),
-                    &probe,
-                );
-                match drained {
-                    Ok(_) | Err(Failure::Draining) => Err(upgrade_pending(blockers)),
-                    Err(error) => Err(host::failure(&error)),
-                }
-            }
+            Ok(Upgrade::Busy { blockers, .. }) => Err(upgrade_pending(blockers)),
             Err(Failure::Absent | Failure::Starting | Failure::Draining) => Ok(()),
             Err(error) => Err(host::failure(&error)),
         }

@@ -114,18 +114,19 @@ Testrun starts without a configuration file. Agents and tools on the same host
 use the one installed command. Restart an agent's Testrun MCP server to load a
 new installation.
 
-When a command from a newer release uses a compatible device manager, it asks
-the older manager to retire after its work and sessions settle. An empty manager
-is replaced before the command proceeds. A busy manager keeps serving compatible
-requests until its sessions close normally. The next use from a newer client
-starts its release. An open MCP connection can follow the replacement on its
-next request.
+On macOS, compatible managers from verified installations can pass settled
+device, browser, and program sessions to the newer coordinator. Existing
+targets keep their IDs and owners. New targets start with the newer release.
+The older manager keeps serving if a target is opening or closing, an operation
+is unsettled, or a resource cannot be transferred. See `testrun manager status`
+for the handover result.
 
-When the manager protocol changes, a busy manager drains and releases its devices
-before retiring. Requests can return retryable `OWNER_UPGRADE_PENDING` while it
-drains. For a manager from before release-aware retirement, or one missing a
-capability you need immediately, `testrun manager stop` stops an empty manager
-and `testrun manager drain` finishes admitted work and releases its devices.
+Managers without live handover support retire when their work and sessions
+settle. When the running manager uses an incompatible protocol, requests can
+return retryable `OWNER_UPGRADE_PENDING` until it retires. Use
+`testrun manager stop` to stop an empty manager or `testrun manager drain` to
+finish admitted work and release its targets. An open MCP connection can follow
+the replacement on its next request.
 
 ## Diagnostic tools
 

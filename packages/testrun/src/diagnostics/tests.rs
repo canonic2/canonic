@@ -511,7 +511,15 @@ async fn diagnostic_browser_borrow_retains_results_replays_after_owner_loss_and_
     let args = json!({"investigationId":id,"submissionId":"borrow","source":{"kind":"browser_operation","targetId":target,"operationId":operation,"request":{"operation":"page_list"}}});
     let capture_began = Instant::now();
     let (_, work) = owner
-        .start_with_browser(&root, "acme", &args, &builds, Some((&browsers, "pool")))
+        .start_with_browser(
+            &root,
+            "acme",
+            &args,
+            &builds,
+            Some(&|target, operation, request| {
+                browsers.diagnostic_operation("pool", target, operation, request)
+            }),
+        )
         .unwrap();
     drop(browsers);
     owner

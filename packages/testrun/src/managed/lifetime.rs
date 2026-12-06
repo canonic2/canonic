@@ -108,7 +108,7 @@ impl Caller {
             let supervised = self
                 .service
                 .as_ref()
-                .is_some_and(|service| service.supervisor.running(&owner.epoch));
+                .is_some_and(|service| service.actor_running(&owner.epoch));
             if supervised {
                 continue;
             }

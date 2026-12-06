@@ -18,6 +18,64 @@ use std::{
     path::Path,
 };
 
+#[cfg(unix)]
+#[test]
+fn a_verified_exchange_refuses_a_different_process_before_sending_work() {
+    let (_owner_temp, owner_root) = root();
+    let mut owner = ChildGuard(
+        spawn(&owner_root)
+            .start_detached_from(&std::env::current_exe().unwrap())
+            .unwrap(),
+    );
+    ready(&owner_root);
+    let pid = owner.0.id();
+    let (_other_temp, other_root) = root();
+    let mut other = child(&other_root, "manager");
+    let other_identity = ready(&other_root);
+    let verify = |stream: &Stream| {
+        if endpoint::peer_pid(stream)? == pid {
+            Ok(())
+        } else {
+            Err(Error::Peer)
+        }
+    };
+    let request = request(json!("dispatch-count"));
+    assert!(matches!(
+        client::submit_verified(&other_root, &request, &options(), verify),
+        Err(Error::Peer)
+    ));
+    let mut drain = control(&other_root, "drain");
+    drain.manager_id = Some(other_identity.manager_id);
+    assert!(matches!(
+        client::control_before_verified(
+            &other_root,
+            &drain,
+            &options(),
+            std::time::Instant::now() + Duration::from_secs(2),
+            verify,
+        ),
+        Err(Error::Peer)
+    ));
+    assert_eq!(
+        client::call(&other_root, &request, &options())
+            .unwrap()
+            .data,
+        0
+    );
+    assert_eq!(
+        client::submit_verified(&owner_root, &request, &options(), verify)
+            .unwrap()
+            .result()
+            .unwrap()
+            .data,
+        0
+    );
+    stop(&other_root, "drain");
+    stop(&owner_root, "drain");
+    assert!(other.0.wait().unwrap().success());
+    assert!(owner.0.wait().unwrap().success());
+}
+
 #[test]
 fn request_frame_limit_can_grow_without_growing_reply_frames() {
     use canonic_process_kit::core::Explicit;

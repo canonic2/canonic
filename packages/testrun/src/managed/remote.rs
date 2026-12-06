@@ -192,7 +192,7 @@ impl Default for Client {
 }
 
 /// Requests that inspect and never start a manager or renew a device's idle timeout.
-fn inspects(name: &str) -> bool {
+pub(super) fn inspects(name: &str) -> bool {
     if crate::diagnostics::inspects(name) {
         return true;
     }

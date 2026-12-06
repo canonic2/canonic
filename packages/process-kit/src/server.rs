@@ -81,6 +81,11 @@ pub trait Handler: Send + Sync + 'static {
     fn identity_details(&self) -> Value {
         Value::Null
     }
+    /// Whether the built-in mutation controls are reachable on this endpoint.
+    /// Resource owners can use product controls with their own writer proof.
+    fn lifecycle_controls(&self) -> bool {
+        true
+    }
     /// Product-specific controls, independent of the product protocol version.
     ///
     /// # Errors
@@ -337,12 +342,12 @@ pub fn serve_with_request_limit<H: Handler>(
             .capabilities
             .push(protocol::CONNECTION_HANDOFF.into());
     }
-    if version.is_some() {
+    if version.is_some() && handler.lifecycle_controls() {
         identity
             .capabilities
             .push(protocol::VERSION_RETIREMENT.into());
     }
-    if options.allow_force_stop {
+    if options.allow_force_stop && handler.lifecycle_controls() {
         identity.capabilities.push(protocol::FORCE_STOP.into());
     }
     validate(&identity, &options)?;
@@ -659,10 +664,11 @@ fn outcome(result: std::result::Result<Value, protocol::ProductError>) -> (Optio
 
 fn handle_control<H: Handler>(s: &Shared<H>, job: &mut Job, r: &Control) -> Result<()> {
     let id = &r.request_id;
-    let built_in = matches!(
+    let lifecycle = matches!(
         r.action.as_str(),
-        "identity" | "status" | "retire_if_empty" | "retire_if_older" | "drain" | "force_stop"
+        "retire_if_empty" | "retire_if_older" | "drain" | "force_stop"
     );
+    let built_in = lifecycle || matches!(r.action.as_str(), "identity" | "status");
     let refusal = if r.control_version != 1
         || (r.action == "force_stop" && !s.options.allow_force_stop)
         || r.requires
@@ -672,13 +678,11 @@ fn handle_control<H: Handler>(s: &Shared<H>, job: &mut Job, r: &Control) -> Resu
         Some(Code::Incompatible)
     } else if !protocol::valid_id(id) {
         Some(Code::Invalid)
-    } else if !built_in && !s.handler.extensions().contains(&r.action.as_str()) {
-        Some(Code::UnknownAction)
-    } else if matches!(
-        r.action.as_str(),
-        "retire_if_empty" | "retire_if_older" | "drain" | "force_stop"
-    ) && r.manager_id.as_ref() != Some(&s.identity.manager_id)
+    } else if (lifecycle && !s.handler.lifecycle_controls())
+        || (!built_in && !s.handler.extensions().contains(&r.action.as_str()))
     {
+        Some(Code::UnknownAction)
+    } else if lifecycle && r.manager_id.as_ref() != Some(&s.identity.manager_id) {
         Some(Code::StaleManager)
     } else {
         None

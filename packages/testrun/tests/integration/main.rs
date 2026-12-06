@@ -20,6 +20,8 @@ mod builds_native;
 mod device_media;
 #[cfg(unix)]
 mod emulator;
+#[cfg(target_os = "macos")]
+mod manager_handover;
 mod mcp;
 #[cfg(unix)]
 mod playback;

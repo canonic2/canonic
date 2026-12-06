@@ -59,7 +59,14 @@ impl Service {
     }
 
     fn pool(&self) -> Value {
-        json!({"live":true,"owner":self.identity(),"pool":self.pool_summary()})
+        let status = json!({"live":true,"owner":self.identity(),"pool":self.pool_summary()});
+        #[cfg(target_os = "macos")]
+        if let Some(handover) = &self.handover {
+            let mut status = status;
+            status["handover"] = handover.status(&self.root);
+            return status;
+        }
+        status
     }
 
     /// Everything that keeps a device or the manager from being released,
