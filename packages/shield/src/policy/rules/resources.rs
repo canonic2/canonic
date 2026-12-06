@@ -10,6 +10,7 @@ pub(crate) trait Resources {
     /// without project-relative observations cannot infer that base.
     fn field_path(
         &self,
+        _pointer: Option<&str>,
         path: &str,
         predicate: &Value,
         recursive: bool,

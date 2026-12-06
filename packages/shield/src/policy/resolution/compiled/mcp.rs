@@ -30,6 +30,17 @@ pub(crate) struct McpMatch {
 }
 
 impl ResolvedMcp {
+    pub(crate) fn matches_gate(&self) -> bool {
+        self.matches.iter().any(|matched| {
+            matched.integration == "gate"
+                && (matched.pack == "canonic/gate"
+                    || matched
+                        .pack
+                        .split_once('/')
+                        .is_some_and(|(_, id)| id == "canonic/gate"))
+        })
+    }
+
     pub(crate) fn facts(&self, arguments: &Value) -> Option<Value> {
         let mut facts = self.connection.as_ref()?.facts(arguments);
         if self.source == "project" {
