@@ -17,6 +17,8 @@ pub(in crate::review) struct Selection {
     pub(in crate::review) set: BTreeMap<String, Value>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::review) struct Setting {
     pub(in crate::review) key: String,
     pub(in crate::review) name: String,
@@ -40,7 +42,9 @@ fn requested_variables(selection: &Selection) -> Result<BTreeSet<String>, Error>
     Ok(names)
 }
 
-pub(in crate::review) struct Installation {
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Installation {
     pub(in crate::review) settings: Vec<Setting>,
     pub(in crate::review) revision: String,
     pub(in crate::review) changes: Vec<Value>,

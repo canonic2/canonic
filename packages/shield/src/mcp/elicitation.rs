@@ -1,6 +1,6 @@
 //! Bounded, connection-owned input continuations; input never approves effects.
 //! A form stays answerable until answered, refused or its connection ends.
-use super::{Server, operation_call, requests_review, response};
+use super::{CaptureUpdate, Server, operation_call, requests_review, response};
 use crate::review::{Context as Review, mcp::Question};
 use canonic_mcp_kit::{
     RequestContext, RpcError, ToolCall,
@@ -158,6 +158,7 @@ pub(super) fn use_registry_inputs(
 struct Capture {
     source_bytes: Arc<AtomicUsize>,
     bytes: usize,
+    _worker: Option<canonic_mcp_kit::worker::Hold>,
 }
 
 impl Questions {
@@ -180,6 +181,7 @@ impl Questions {
         Ok(Capture {
             source_bytes: self.source_bytes.clone(),
             bytes,
+            _worker: None,
         })
     }
 }
@@ -227,6 +229,7 @@ pub(super) fn call(
     review: Arc<Review>,
     call: ToolCall,
     context: &Context,
+    capture_update: Option<&CaptureUpdate<'_>>,
 ) -> Outcome {
     if let Some(request) = context.request_context()
         && (request.request_state.is_some() || request.input_responses.is_some())
@@ -235,16 +238,22 @@ pub(super) fn call(
     }
     let operation = operation_call(&call);
     let operation = operation.as_ref().unwrap_or(&call);
-    let plan = match Question::prepare(&review, &operation.name, &operation.arguments) {
+    let capture_update = capture_update.filter(|_| operation.name == "pack_update");
+    let prepared = if let Some(capture) = capture_update {
+        crate::review::mcp::PackQuestion::update_with(
+            &review,
+            &operation.arguments,
+            |reference| capture(&review, reference),
+            |error| crate::review::mcp::question_error(&review, &error),
+        )
+        .map(|plan| Question::Pack(Box::new(plan)))
+    } else {
+        Question::prepare(&review, &operation.name, &operation.arguments)
+            .map_err(|error| crate::review::mcp::question_error(&review, &error))
+    };
+    let plan = match prepared {
         Ok(plan) => plan,
-        Err(error) => {
-            return output(
-                &review,
-                &call.name,
-                crate::review::mcp::question_error(&review, &error),
-                context,
-            );
-        }
+        Err(value) => return output(&review, &call.name, value, context),
     };
     let token = match token() {
         Ok(token) => token,
@@ -258,7 +267,7 @@ pub(super) fn call(
         });
         return server.review_guided_result(review, call, value, context);
     }
-    let capture = match server
+    let mut capture = match server
         .questions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -267,6 +276,17 @@ pub(super) fn call(
         Ok(capture) => capture,
         Err(error) => return Outcome::Method(Err(error)),
     };
+    if capture_update.is_some() {
+        capture._worker = match context.worker_hold() {
+            Ok(worker) => worker,
+            Err(_) => {
+                return Outcome::Method(Err(RpcError::new(
+                    rpc::INTERNAL_ERROR,
+                    "Shield cannot retain the update worker for this form",
+                )));
+            }
+        };
+    }
     if let Some(request) = context.request_context() {
         let requests = match Requests::new(vec![("settings".into(), plan.question().clone())]) {
             Ok(requests) => requests,
@@ -331,12 +351,14 @@ fn legacy_form(
         None
     };
     let trace = crate::diagnostics::trace::current();
+    let engine = crate::policy::engine::verified();
     let waiting = trace
         .as_ref()
         .map(|trace| trace.wait("input.wait", "input.wait_us"));
     Outcome::Elicit(Elicit::new(
         plan.question().clone(),
         move |answer, context| {
+            let _engine = crate::policy::engine::enter(engine);
             let _capture = capture;
             let review = super::progress::resume(review, context);
             drop(waiting);

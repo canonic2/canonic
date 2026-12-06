@@ -162,10 +162,13 @@ skips, disables, kills, or times out a hook. See
 ## The agent still uses the previous Shield
 
 Follow [Update Shield](installation.md#update-shield) and check the version in
-the shell that starts the agent. Hooks launch Shield for each request. The MCP
-server runs for the session, so restart the session or reconnect the server from
-the host. If `shield status` reports a changed installation, review repair for
-the registered agent and follow any publisher action reported by `shield doctor`.
+the shell that starts the agent. Hooks launch Shield for each request. In an
+enrolled MCP session with worker update support, use Shield's `docs_list` tool
+to check the worker version. Finish any pending Shield forms and check again.
+If the new version changes the MCP connection contract or the session started
+before worker update support, reconnect Shield MCP or restart the agent. If
+`shield status` reports a changed installation, review repair for the
+registered agent and follow any publisher action reported by `shield doctor`.
 
 Policy files, proposals, history and approvals stay in place across updates.
 Do not delete `.shield/state/` to recover; only the compiled cache is

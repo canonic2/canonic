@@ -37,6 +37,12 @@ pub(crate) const MAX_MESSAGES: u64 = 1024;
 /// [`MAX_MESSAGE`] frame.
 pub(crate) const MAX_QUEUED_CALLS: usize = 64;
 
+pub(crate) type CaptureUpdate<'a> = dyn Fn(
+        &crate::review::Context,
+        Option<&str>,
+    ) -> Result<crate::review::mcp::PackUpdatePlan, serde_json::Value>
+    + 'a;
+
 /// One enrolled project connection. A pristine diagnostic connection can adopt
 /// its first runtime epoch; retained authority and later epoch changes cannot.
 pub(crate) struct Server {
@@ -127,7 +133,12 @@ impl Server {
         Ok(())
     }
 
-    fn call_tool(&self, call: ToolCall, context: &stdio::Context) -> Outcome {
+    fn call_tool(
+        &self,
+        call: ToolCall,
+        context: &stdio::Context,
+        capture: Option<&CaptureUpdate<'_>>,
+    ) -> Outcome {
         let call = canonic_mcp_kit::tool::preview::normalize(crate::review::mcp::PREVIEWS, call);
         if let Err(error) = self.check_runtime(&call.name, &call.arguments) {
             return self.runtime_refusal(&call, context, &error);
@@ -148,7 +159,7 @@ impl Server {
             return outcome;
         }
         if input_form {
-            return elicitation::call(self, review, call, context);
+            return elicitation::call(self, review, call, context, capture);
         }
         if call.name == "policy_review" {
             let args = crate::review::mcp::review_arguments(
@@ -278,7 +289,10 @@ impl Server {
         self
     }
 
-    fn review_for_request(&self, context: &stdio::Context) -> Arc<crate::review::Context> {
+    pub(crate) fn review_for_request(
+        &self,
+        context: &stdio::Context,
+    ) -> Arc<crate::review::Context> {
         let review = self.review();
         let progress = progress::for_request(context);
         if context.request_context().is_none() && progress.is_none() {
@@ -449,12 +463,22 @@ impl Server {
             call.action.is_some(),
         ) {
             Ok(Some(question)) => {
+                let worker = match context.worker_hold() {
+                    Ok(worker) => worker,
+                    Err(_) => {
+                        return Outcome::Method(Err(RpcError::new(
+                            rpc::INTERNAL_ERROR,
+                            "Shield cannot retain the implementation for this confirmation",
+                        )));
+                    }
+                };
                 let mut guard = match PolicyWait::begin(
                     &self.policy_waits,
                     &review,
                     &operation.arguments,
                     &question.proposal_id,
                     context.request_id(),
+                    worker,
                 ) {
                     Ok(guard) => guard,
                     Err(error) => return Outcome::Method(Err(error)),
@@ -712,16 +736,7 @@ impl stdio::Handler for Server {
     }
 
     fn call(&self, request: Request, context: &stdio::Context) -> Outcome {
-        traced_call(
-            self.log.as_ref(),
-            request,
-            context,
-            || Some(self.review()),
-            |request| match request {
-                Request::Tool(call) => self.call_tool(call, context),
-                _ => self.non_tool(&request, context),
-            },
-        )
+        self.call_with_update(request, context, None)
     }
 
     fn invalid_arguments(&self, call: &ToolCall, error: &ArgumentError) -> ToolResult {
@@ -729,6 +744,26 @@ impl stdio::Handler for Server {
         let value =
             crate::review::mcp::invalid_arguments(&review, &call.name, &error.path, &error.message);
         response::tool_result(&call.name, review.agent.as_deref(), value, true, &|| Ok(()))
+    }
+}
+
+impl Server {
+    pub(crate) fn call_with_update(
+        &self,
+        request: Request,
+        context: &stdio::Context,
+        capture: Option<&CaptureUpdate<'_>>,
+    ) -> Outcome {
+        traced_call(
+            self.log.as_ref(),
+            request,
+            context,
+            || Some(self.review()),
+            |request| match request {
+                Request::Tool(call) => self.call_tool(call, context, capture),
+                _ => self.non_tool(&request, context),
+            },
+        )
     }
 }
 
@@ -766,10 +801,12 @@ fn traced_confirm(
     resume: impl FnOnce(Decision, &stdio::Context) -> Outcome + Send + 'static,
 ) -> Outcome {
     let trace = crate::diagnostics::trace::current();
+    let engine = crate::policy::engine::verified();
     let waiting = trace
         .as_ref()
         .map(|trace| trace.wait("approval.wait", "approval.wait_us"));
     Outcome::Confirm(Confirm::new(message, move |decision, context| {
+        let _engine = crate::policy::engine::enter(engine);
         let _scope = trace
             .as_ref()
             .map(crate::diagnostics::trace::Request::enter);
@@ -910,6 +947,8 @@ struct PolicyWait {
     context: crate::review::Context,
     arguments: serde_json::Value,
     armed: bool,
+    _worker: Option<canonic_mcp_kit::worker::Hold>,
+    engine: Option<semver::Version>,
 }
 impl PolicyWait {
     fn disarm(&mut self) {
@@ -921,6 +960,7 @@ impl PolicyWait {
         arguments: &serde_json::Value,
         proposal_id: &str,
         request_id: Option<&serde_json::Value>,
+        worker: Option<canonic_mcp_kit::worker::Hold>,
     ) -> Result<Self, RpcError> {
         let mut open = waits
             .lock()
@@ -942,12 +982,15 @@ impl PolicyWait {
             context: context.clone(),
             arguments: arguments.clone(),
             armed: true,
+            _worker: worker,
+            engine: crate::policy::engine::verified(),
         })
     }
 }
 impl Drop for PolicyWait {
     fn drop(&mut self) {
         if self.armed {
+            let _engine = crate::policy::engine::enter(self.engine.take());
             let _ = crate::review::proposal_lifecycle::settle(
                 &self.context,
                 &self.arguments,
@@ -1149,11 +1192,22 @@ pub(crate) fn serve(
         let _ = server.task_schema.set(schema);
     }
     let options = project_options(options, messages::instructions_for(&review))?;
-    stdio::serve(Arc::new(server), Arc::new(catalog), input, output, &options)
-        .map_err(ServeError::Transport)
+    let server = Arc::new(server);
+    let mut options = options;
+    let update = match crate::mcp_io::update::Runtime::start(&server, &catalog, &options) {
+        Ok(update) => update,
+        Err(error) => {
+            eprintln!("Shield MCP live replacement unavailable: {error}");
+            None
+        }
+    };
+    if let Some(update) = &update {
+        options.worker = Some(update.frontend.clone());
+    }
+    stdio::serve(server, Arc::new(catalog), input, output, &options).map_err(ServeError::Transport)
 }
 
-fn project_options(
+pub(crate) fn project_options(
     options: &stdio::Options,
     instructions: String,
 ) -> Result<stdio::Options, ServeError> {

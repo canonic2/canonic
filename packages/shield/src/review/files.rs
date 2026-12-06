@@ -455,23 +455,24 @@ fn bytes_key(sources: &project_sources::Sources) -> String {
 
 fn hash<'a>(label: &'a str, parts: impl Iterator<Item = Option<&'a str>>) -> String {
     let mut hasher = blake3::Hasher::new();
+    let engine = policy::engine::verified().map(|version| version.to_string());
     let header = [
         label,
-        env!("CARGO_PKG_VERSION"),
+        engine.as_deref().unwrap_or(env!("CARGO_PKG_VERSION")),
         policy::resolution::compiled::FORMAT,
     ];
-    for part in header.into_iter().map(Some).chain(parts) {
-        match part {
-            Some(bytes) => {
-                hasher.update(&[1]);
-                hasher.update(&(bytes.len() as u64).to_le_bytes());
-                hasher.update(bytes.as_bytes());
-            }
-            None => {
-                hasher.update(&[0]);
-            }
+    let mut update = |part: Option<&str>| match part {
+        Some(bytes) => {
+            hasher.update(&[1]);
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes.as_bytes());
         }
-    }
+        None => {
+            hasher.update(&[0]);
+        }
+    };
+    header.into_iter().map(Some).for_each(&mut update);
+    parts.for_each(update);
     hasher.finalize().to_hex().to_string()
 }
 

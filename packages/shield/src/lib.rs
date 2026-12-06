@@ -49,6 +49,11 @@ pub fn run(cli: &cli::Cli) -> std::process::ExitCode {
             },
         );
     }
+    if let Some(input) = cli.command.mcp_serve()
+        && let Some(exit) = mcp_io::internal(input)
+    {
+        return exit;
+    }
     if (!matches!(cli.command, cli::PublicCommand::Internal(_))
         || cli.command.mcp_serve().is_some())
         && let Err(error) = review::pack_updates::enabled()

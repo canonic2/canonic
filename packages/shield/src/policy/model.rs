@@ -400,8 +400,7 @@ impl PackDocument {
             .map_err(|_| Error::Contract("invalid pack version"))?;
         let requirement = semver::VersionReq::parse(&self.engines.shield)
             .map_err(|_| Error::Contract("invalid Shield version requirement"))?;
-        let version =
-            semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|_| Error::Syntax)?;
+        let version = super::engine::current().map_err(|_| Error::Syntax)?;
         if !requirement.matches(&version) {
             return Err(Error::Contract("pack requires a different Shield version"));
         }

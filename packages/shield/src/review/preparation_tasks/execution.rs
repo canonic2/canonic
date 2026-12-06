@@ -69,9 +69,11 @@ impl Runtime {
         let arguments = arguments.clone();
         let trace = crate::diagnostics::trace::child("preparation");
         let worker_trace = trace.clone();
+        let engine = crate::policy::engine::verified();
         if let Ok(worker) = std::thread::Builder::new()
             .name("shield-preparation".into())
             .spawn(move || {
+                let _engine = crate::policy::engine::enter(engine);
                 let _owner = owner;
                 let _scope = worker_trace
                     .as_ref()

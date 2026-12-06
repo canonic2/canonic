@@ -13,6 +13,24 @@ use std::{
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod update;
+
+pub(crate) fn internal(input: &McpServe) -> Option<ExitCode> {
+    let result = if let Some(path) = &input.publish_installation {
+        update::installation::publish(path)
+    } else if let Some(path) = &input.implementation_worker {
+        update::worker_main(path, input.implementation_parent.unwrap_or_default())
+    } else {
+        return None;
+    };
+    Some(match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Shield MCP setup failed: {error}");
+            ExitCode::FAILURE
+        }
+    })
+}
 
 #[expect(
     clippy::bufreader_stdin,

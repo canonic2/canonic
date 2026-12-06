@@ -22,9 +22,25 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-#[cfg(test)]
 pub(crate) use elicitation::PackQuestion;
 pub(crate) use elicitation::Question;
+pub(crate) use packs::installation::Installation as PackUpdatePlan;
+
+pub(crate) fn capture_pack_update(
+    context: &Context,
+    reference: Option<&str>,
+) -> Result<PackUpdatePlan, Value> {
+    PackUpdatePlan::update(context, reference).map_err(|error| question_error(context, &error))
+}
+
+pub(crate) fn pack_update_worker_unavailable(context: &Context) -> Value {
+    refused(
+        context,
+        "worker_unavailable",
+        "Shield could not complete pack update preparation. Reconnect the Shield MCP session if the worker does not recover.",
+        None,
+    )
+}
 pub(super) use operator::list as operator_list;
 pub(super) use operator::{Diagnostic, diagnostic as operator_diagnostic, docs as operator_docs};
 pub(in crate::review) fn captured_summary(

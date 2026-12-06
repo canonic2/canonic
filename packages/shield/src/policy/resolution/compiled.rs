@@ -217,7 +217,9 @@ impl Plan {
     ) -> Result<Self, Error> {
         let mut encoding = workspace::Encoding::new();
         let mut metadata = Metadata {
-            engine: env!("CARGO_PKG_VERSION").into(),
+            engine: crate::policy::engine::current()
+                .map_err(|_| Error::Syntax)?
+                .to_string(),
             packs: vec![],
             custom: None,
             effective,
@@ -328,7 +330,10 @@ impl Plan {
         for pack in &mut metadata.packs {
             pack.document.retained_legacy = pack.retained_legacy;
         }
-        if metadata.engine != env!("CARGO_PKG_VERSION")
+        if metadata.engine
+            != crate::policy::engine::current()
+                .map_err(|_| Error::Syntax)?
+                .to_string()
             || metadata.packs.len() > 64
             || metadata.packs.iter().any(|p| !p.document.rules.is_empty())
             || metadata

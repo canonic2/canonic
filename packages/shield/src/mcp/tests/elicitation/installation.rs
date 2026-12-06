@@ -23,6 +23,22 @@ fn fresh_with_source_limit(
     capabilities: &Value,
     source_limit: usize,
 ) -> (Transport, Project, std::path::PathBuf) {
+    fresh_with_transport(
+        required,
+        version,
+        capabilities,
+        source_limit,
+        Transport::start,
+    )
+}
+
+fn fresh_with_transport(
+    required: bool,
+    version: &str,
+    capabilities: &Value,
+    source_limit: usize,
+    start: impl FnOnce(Server) -> Transport,
+) -> (Transport, Project, std::path::PathBuf) {
     let (server, project) = fixture(Some("claude"));
     server.questions.lock().unwrap().source_limit = source_limit;
     let source = std::path::Path::new(&project.review.project_root).join("registry");
@@ -40,7 +56,7 @@ fn fresh_with_source_limit(
     std::fs::write(source.join("pack.yml"), &bytes).unwrap();
     std::fs::write(source.join("catalog.json"), json!({"schema_version":1,"packs":[{"id":"acme/settings","version":"1.0.0","path":"pack.yml","sha256":crate::policy::fingerprint(bytes.as_bytes())}]}).to_string()).unwrap();
     crate::review::mcp::register_fixture(&project.review, &source);
-    let transport = Transport::start(server);
+    let transport = start(server);
     let mut messages = initialize(capabilities, "claude-code");
     messages[0]["params"]["protocolVersion"] = json!(version);
     for message in messages {

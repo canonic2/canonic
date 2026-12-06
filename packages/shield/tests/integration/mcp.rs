@@ -19,6 +19,8 @@ struct Server {
 
 #[cfg(unix)]
 mod combined_setup;
+#[cfg(unix)]
+mod replacement;
 
 pub(super) fn settle_startup(root: &assert_fs::TempDir) {
     cargo_bin_cmd!("shield")
@@ -59,10 +61,14 @@ impl Server {
     }
 
     fn spawn(command: &mut std::process::Command) -> Self {
+        Self::spawn_with_stderr(command, Stdio::inherit())
+    }
+
+    fn spawn_with_stderr(command: &mut std::process::Command, stderr: Stdio) -> Self {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .expect("spawn owned MCP server");
         let mut reader = BufReader::new(child.stdout.take().expect("piped server stdout"));

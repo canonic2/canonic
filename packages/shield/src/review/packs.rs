@@ -232,7 +232,7 @@ fn unsupported_release(bytes: &str) -> bool {
     if unknown_capability {
         return true;
     }
-    let current = semver::Version::parse(env!("CARGO_PKG_VERSION"));
+    let current = policy::engine::current();
     header.engines["shield"]
         .as_str()
         .or_else(|| header.engine.as_str())

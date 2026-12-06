@@ -11,6 +11,7 @@
 pub(crate) mod baseline;
 pub(crate) mod dependencies;
 pub(crate) mod docker;
+pub(crate) mod engine;
 #[cfg(test)]
 mod historical_tests;
 pub(crate) mod model;

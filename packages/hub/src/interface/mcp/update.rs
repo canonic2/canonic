@@ -19,7 +19,6 @@ use canonic_process_kit::{
     endpoint::{Lease, Root},
     frame::Channel,
     protocol::Identity,
-    version::Version,
     worker::{Transition, Worker},
 };
 use serde::{Deserialize, Serialize};
@@ -59,17 +58,11 @@ impl InstalledUpdate {
     }
 
     fn candidate(&self, anchor: &Path, running: &str) -> Result<Option<installation::Image>> {
-        match installation::read(anchor)? {
-            Some(image)
-                if Version::parse(&image.build)?.is_newer_than(&Version::parse(running)?) =>
-            {
-                Ok(Some(image))
-            }
-            _ => {
-                self.record(None);
-                Ok(None)
-            }
+        let candidate = installation::read_newer(anchor, running)?;
+        if candidate.is_none() {
+            self.record(None);
         }
+        Ok(candidate)
     }
 
     pub(super) fn recover(&self, mut result: ToolResult) -> ToolResult {
@@ -218,7 +211,7 @@ impl Native {
     ) -> Result<Arc<Self>> {
         let image_lease = installation::hold_image(&image)?;
         installation::verify(&image, until)?;
-        if image.resident != RESIDENT {
+        if image.wire != WIRE || image.resident != RESIDENT {
             return Err(ReconnectRequired(image.build.clone()).into());
         }
         let directory = tempfile::Builder::new().prefix("hm-").tempdir()?;

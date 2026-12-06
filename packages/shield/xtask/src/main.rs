@@ -210,11 +210,25 @@ fn install(args: &[String]) -> Result<()> {
         .args(["--target-dir", "target", "--locked", "--force", "--root"])
         .arg(&prefix)
         .args(&options.rest))?;
+    let installed = prefix.join("bin").join(if cfg!(windows) {
+        "shield.exe"
+    } else {
+        "shield"
+    });
     if cfg!(target_os = "macos") {
         run(Command::new("/usr/bin/codesign")
             .args(["--sign", "-", "--force"])
-            .arg(prefix.join("bin").join("shield")))?;
+            .arg(&installed))?;
     }
+    let installed = installed.canonicalize().map_err(|error| {
+        format!(
+            "cannot locate installed Shield at {}: {error}",
+            installed.display()
+        )
+    })?;
+    run(Command::new(&installed)
+        .args(["mcp", "serve", "--publish-installation"])
+        .arg(&installed))?;
     Ok(())
 }
 

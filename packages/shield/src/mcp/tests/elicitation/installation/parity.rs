@@ -1,6 +1,8 @@
 //! Pack maintenance keeps capture and final authorization separate.
 use super::*;
 
+mod replacement;
+
 #[test]
 fn pack_parity_bare_configure_rejects_invalid_metadata_before_asking() {
     let (transport, project) = prepared("claude", &json!({"elicitation":{"form":{}}}));

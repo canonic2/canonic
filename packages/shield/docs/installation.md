@@ -87,17 +87,20 @@ host-specific approval behavior, see [Supported agents](introduction.md#supporte
 
 ## Update Shield
 
-1. Close the agent sessions that use this installation. For a source install,
-   build and install the desired revision with the same command and prefix.
-   Run the same one-line installer to update an installation it manages. For a
-   manually extracted portable build, replace the executable at its installed path.
+1. For a source install, build and install the desired revision with the same
+   command and prefix. Run the same one-line installer to update an installation
+   it manages. For a manually extracted portable build, replace the executable
+   at its installed path and restart the agent.
 2. Check `shield --version`. In each enrolled project, run `shield status` and
    `shield doctor`. If either reports a changed executable or registration,
    review `shield setup` to refresh the saved integration. For a managed
    integration, follow the reported publisher action before restarting the agent.
-3. Restart the agent and inspect `shield history list` after a supported request
-   to check that the hook ran. An existing MCP session keeps the server process
-   it already started.
+3. Inspect `shield history list` after a supported request to check that the
+   hook ran. An enrolled MCP session started with worker update support can
+   load a compatible worker from the same installer once pending work settles.
+   Reconnect Shield MCP or restart the agent if the update changes the MCP
+   connection contract, the session predates worker update support, or the
+   agent connected while the installer was still publishing the initial receipt.
 
 Keep the project's `.shield/` directory across updates. See
 [upgrade and recovery](troubleshooting.md#the-agent-still-uses-the-previous-shield)
@@ -110,4 +113,7 @@ and review the changes. A Hub installation also needs the host to remove
 its published entries. Follow
 [managed integration removal](claude-project.md#set-up-through-hub).
 Once the agents stop using Shield, remove the installed executable or portable
-folder. Keep `.shield/` if you want to retain the project's policy and history.
+folder. If present beside the installed executable, remove the
+`shield.mcp-update.json` receipt (`shield.exe.mcp-update.json` on Windows) and
+the `.shield-mcp/` image store. Keep `.shield/` if you want to retain the
+project's policy and history.

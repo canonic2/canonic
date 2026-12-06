@@ -1,7 +1,7 @@
 //! Optional operation stages; observers are request-owned and carry no authority.
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Stage {
     DiscoverRegistry,
     Catalog,
@@ -50,7 +50,7 @@ impl Progress {
         })))
     }
 
-    pub(super) fn stage(&self, stage: Stage) {
+    pub(crate) fn stage(&self, stage: Stage) {
         if let Some(observer) = &self.0 {
             let Ok(mut number) = observer.sequence.lock() else {
                 return;

@@ -1,5 +1,7 @@
 //! Installed-pack questions and inactive proposals bound to the active revision.
-use super::{Checkpoint, Connection, Context, Error, changes, fields, packs, required};
+use super::{
+    Checkpoint, Connection, Context, Error, PackUpdatePlan, changes, fields, packs, required,
+};
 use canonic_mcp_kit::elicitation::{Form, Request};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,8 +32,22 @@ impl PackQuestion {
     }
 
     fn update(context: &Context, args: &Value) -> Result<Self, Error> {
-        fields(args, &["reference", "idempotency_key", "agent_reason"])?;
-        let reference = super::text(args, "reference")?;
+        Self::update_with(
+            context,
+            args,
+            |reference| PackUpdatePlan::update(context, reference),
+            |error| error,
+        )
+    }
+
+    pub(crate) fn update_with<E>(
+        context: &Context,
+        args: &Value,
+        capture: impl FnOnce(Option<&str>) -> Result<PackUpdatePlan, E>,
+        error: impl Fn(Error) -> E,
+    ) -> Result<Self, E> {
+        fields(args, &["reference", "idempotency_key", "agent_reason"]).map_err(&error)?;
+        let reference = super::text(args, "reference").map_err(&error)?;
         let mut proposal = json!({"change":{"kind":"pack_update"},
                 "agent_reason":"Pack review prepared through guided MCP input; final approval required."});
         if let Some(reference) = reference {
@@ -43,12 +59,13 @@ impl PackQuestion {
             }
         }
         let input: changes::Input = serde_json::from_value(proposal)
-            .map_err(|_| Error::Invalid("invalid pack update arguments"))?;
-        if changes::applied_retry(context, &input)? {
+            .map_err(|_| error(Error::Invalid("invalid pack update arguments")))?;
+        if changes::applied_retry(context, &input).map_err(&error)? {
             return Ok(Self {
                 tool: "pack_update",
                 needs_input: false,
-                question: question(json!({}), &[], "Return the retained update receipt")?,
+                question: question(json!({}), &[], "Return the retained update receipt")
+                    .map_err(&error)?,
                 arguments: args.clone(),
                 revision: String::new(),
                 selector: String::new(),
@@ -57,8 +74,8 @@ impl PackQuestion {
                 replay: Some(input),
             });
         }
-        let installation = packs::installation::Installation::update(context, reference)?;
-        Self::captured("pack_update", args, installation, "updated packs")
+        let installation = capture(reference)?;
+        Self::captured("pack_update", args, installation, "updated packs").map_err(error)
     }
 
     fn configuration(context: &Context, args: &Value) -> Result<Self, Error> {

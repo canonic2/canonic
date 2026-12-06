@@ -104,6 +104,10 @@ pub(super) fn read(anchor: &Path) -> Result<Option<Image>> {
     Ok(shared::read(anchor, IMAGE_STORE, image_name())?)
 }
 
+pub(super) fn read_newer(anchor: &Path, active_build: &str) -> Result<Option<Image>> {
+    Ok(shared::read_newer(anchor, IMAGE_STORE, image_name(), active_build)?)
+}
+
 pub(super) fn verify(image: &Image, until: Instant) -> Result<()> {
     let folder = image
         .image
@@ -234,18 +238,7 @@ pub(super) fn hold_current() -> Result<Option<File>> {
 }
 
 pub(super) fn hold_image(image: &Image) -> Result<File> {
-    let lease = crate::workspaces::storage::options()
-        .read(true)
-        .write(true)
-        .open(
-            image
-                .image
-                .parent()
-                .ok_or_else(|| anyhow::anyhow!("image parent"))?
-                .join("use.lock"),
-        )?;
-    FileExt::try_lock_shared(&lease)?;
-    Ok(lease)
+    Ok(shared::hold_image(image)?)
 }
 
 fn retire_unused(store: &Path, selected: &Path) -> Result<()> {

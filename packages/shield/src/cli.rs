@@ -134,6 +134,12 @@ pub struct ReviewContext {
 /// Project MCP server; the enrolled project comes from `--project` or the working directory.
 #[derive(Args)]
 pub struct McpServe {
+    #[arg(long, hide = true, conflicts_with_all = ["skills_only", "implementation_worker"])]
+    pub(crate) publish_installation: Option<PathBuf>,
+    #[arg(long, hide = true, conflicts_with = "skills_only")]
+    pub(crate) implementation_worker: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "implementation_worker")]
+    pub(crate) implementation_parent: Option<u32>,
     /// Serve bundled skills and resources without opening a project or exposing tools.
     #[arg(long)]
     pub skills_only: bool,
