@@ -82,7 +82,7 @@ impl Client {
         client
     }
 
-    fn launch_command(root: &Path, cwd: &Path, mut command: Command) -> Self {
+    pub(super) fn launch_command(root: &Path, cwd: &Path, mut command: Command) -> Self {
         let user = if root.ends_with(".hub/local/state") {
             user_dir(root)
         } else {
@@ -117,7 +117,7 @@ impl Client {
         }
     }
 
-    fn initialize(&mut self, version: &str, capabilities: Value) -> Value {
+    pub(super) fn initialize(&mut self, version: &str, capabilities: Value) -> Value {
         let mut initialize = json!({"jsonrpc":"2.0","id":"init","method":"initialize","params":{
             "protocolVersion":"2025-11-25","clientInfo":{"name":"acme-host","version":"1.0"}}});
         initialize["params"]["capabilities"] = capabilities;

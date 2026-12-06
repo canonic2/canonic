@@ -124,6 +124,58 @@ run `hub agent attach EXECUTION --resume-capture` in an interactive terminal to
 share new output. Output received while capture was paused stays private. The
 agent's own permissions and prompts apply throughout.
 
+### Run a turn with input relayed to this client
+
+On macOS, use the `agent_run_relay` MCP tool when you want to answer a child
+agent's prompts in the MCP client that starts it. Ask your agent to call the
+tool with `kind` (`codex` or `claude`), `prompt`, and the target `workspace`.
+For example, send the tool these arguments:
+
+```json
+{
+  "kind": "claude",
+  "workspace": "acme#report-preview",
+  "prompt": "Use the configured report server to prepare a preview."
+}
+```
+
+Hub starts one foreground turn using the workspace's normal configuration.
+The finished call returns the execution ID, workspace ID, outcome and up to
+64 KiB of assistant text. For a Codex follow-up, call `agent_run_relay` again on the
+same MCP connection with the same `kind` and `workspace`, a new `prompt`, and
+the `resume` token from the completed turn. Each turn ends its foreground
+execution. Hub reopens the same native conversation for the follow-up and
+returns an updated token on success. Tokens are single-use and expire when
+the connection closes or newer tokens fill its bounded history. Starting a
+follow-up spends the token. The call fails if Codex cannot reopen that thread.
+
+Use `agent_start` when you want an interactive terminal that stays open across
+turns, including for a Claude Code conversation that needs follow-ups.
+`agent_message` targets those terminals or managed agents. Codex relayed turns
+and their follow-ups run through `agent_run_relay`.
+
+The client must support MCP elicitation and display each request to you. The
+relay handles empty confirmations, structured forms (including text, single
+and multiple selections) and HTTPS URL prompts from configured MCP servers.
+For URL prompts, review the destination and complete the external step in
+your browser. Acceptance records your consent and carries no form data. The
+requesting server checks completion separately.
+
+The relay also handles Codex command and network approvals and ordinary Claude
+Code tool permission prompts. Each acceptance applies to the displayed request
+once. Codex file-change approvals and permission grants, and Claude Code's
+`AskUserQuestion`, require an attended terminal. An unsupported native request
+ends the relayed turn. The same limit applies if a question or set of pending
+questions exceeds 64 KiB, including the input shown in a tool approval. A
+parent client might support only some MCP revisions, modes or form schemas.
+Hub reports those capability failures without supplying a decision.
+
+Keep the initiating MCP connection open while a prompt is pending. In legacy
+MCP, Hub presents one question at a time in the original call. In modern MCP,
+the client handles the interim response and repeats the same call with its
+`requestState` and your `inputResponses`. Closing the connection stops its
+relay runs. Hub offers no tool arguments for entering approvals or form answers.
+
 ### From the command line
 
 Name the kind. `-w` selects the workspace; without it, Hub uses the workspace

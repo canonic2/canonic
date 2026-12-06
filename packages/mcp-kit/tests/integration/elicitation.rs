@@ -77,6 +77,35 @@ fn legacy_elicitation_multiround_keeps_worker_free_and_invalid_distinct() {
 }
 
 #[test]
+fn relay_source_disconnect_withdraws_the_legacy_prompt() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let closed = Arc::new(AtomicBool::new(false));
+    let source = closed.clone();
+    let host = Host::ready(
+        Script::new(move |_, _| {
+            Outcome::Elicit(
+                Elicit::new(question(), |answer, _| text(&format!("{answer:?}")))
+                    .until_source_closes(source.clone()),
+            )
+        }),
+        Options::default(),
+        json!({"elicitation":{}}),
+    );
+    host.call(1, "acme_change", json!({}));
+    let pending = host.recv();
+    closed.store(true, Ordering::Release);
+    assert_eq!(host.recv()["params"]["requestId"], pending["id"]);
+    assert_eq!(result_text(&host.recv()), "Unavailable");
+    answer(
+        &host,
+        &pending,
+        json!({"action":"accept","content":{"format":"md"}}),
+    );
+    host.assert_quiet();
+    host.finish().0.unwrap();
+}
+
+#[test]
 fn human_input_lifetime_multiround_pauses_active_time_and_frees_the_worker() {
     use crate::fixture::{Events, tool_name};
     use canonic_mcp_kit::stdio::Handler;

@@ -89,8 +89,12 @@ impl<T: Send + 'static> Store<T> {
             return None;
         }
         pending.entries.insert(key.clone(), Entry { value, bytes });
+        Some(PendingInput::new(interim, self.withdraw(key)))
+    }
+
+    pub(super) fn withdraw(&self, key: String) -> impl FnOnce() + Send + 'static {
         let store = Arc::downgrade(&self.0);
-        Some(PendingInput::new(interim, move || {
+        move || {
             if let Some(store) = store.upgrade() {
                 let entry = store
                     .lock()
@@ -99,7 +103,7 @@ impl<T: Send + 'static> Store<T> {
                     .remove(&key);
                 drop(entry);
             }
-        }))
+        }
     }
 
     /// Validate the originating call and answer before atomically taking the round.

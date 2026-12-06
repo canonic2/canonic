@@ -16,6 +16,8 @@ pub(crate) mod outbox;
 pub(crate) mod presentation;
 pub(crate) mod protocol;
 pub(crate) mod read;
+#[cfg(target_os = "macos")]
+pub(crate) mod relay;
 pub(crate) mod shield;
 pub(crate) mod state;
 pub(crate) mod wait;

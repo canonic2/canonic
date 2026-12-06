@@ -103,6 +103,20 @@ weakened. `2025-11-25` supports forms and URLs. Legacy URL issuance needs a
 consumer-supplied `elicitationId`; modern encoding omits it. Optional legacy
 URL completion notifications and URL-required errors are not provided.
 
+## Relay input from another process
+
+Use `Request::from_params` to validate a received `elicitation/create` question.
+An omitted mode defaults to a form and preserves its schema. A `Relay` assigns
+each pending source request a single-use key. Publish its first question for
+legacy stdio or its request set for modern calls. Validate the response against
+the published question before settling its key and sending the encoded
+`Response::as_value()` to the source.
+
+Bind the relay to the initiating client and the originating process. Withdraw
+a key when its source no longer needs an answer. For a pending legacy question,
+`Elicit::until_source_closes` lets the stdio driver cancel the prompt when the
+source withdraws or disconnects.
+
 ## External interaction and durable input
 
 `Request::url` accepts absolute HTTPS without embedded credentials or fragments.
