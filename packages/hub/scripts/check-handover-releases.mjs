@@ -61,13 +61,17 @@ for (const name of ['hub', 'agent-kit', 'process-kit', 'mcp-kit', 'tui-kit']) {
   }
 }
 await copyFile(path.join(repository, 'LICENSE'), path.join(source, 'LICENSE'));
-const manifest = await readFile(path.join(source, 'packages/hub/Cargo.toml'), 'utf8');
-const lock = await readFile(path.join(source, 'packages/hub/Cargo.lock'), 'utf8');
+const packageRoot = path.join(source, 'packages/hub');
+const crateRoot = path.join(packageRoot, 'crates/hub');
+const manifestPath = path.join(crateRoot, 'Cargo.toml');
+const lockPath = path.join(packageRoot, 'Cargo.lock');
+const manifest = await readFile(manifestPath, 'utf8');
+const lock = await readFile(lockPath, 'utf8');
 const match = manifest.match(/^version = "(\d+)\.(\d+)\.(\d+)"$/m);
 if (!match) throw new Error('acceptance builder needs a stable semantic Hub package version');
 const versions = (stateUpgrade ? [0, 1] : [0, 1, 2])
   .map((step) => `${match[1]}.${match[2]}.${Number(match[3]) + step}`);
-const stateStorage = path.join(source, 'packages/hub/src/workspaces/storage.rs');
+const stateStorage = path.join(crateRoot, 'src/workspaces/storage.rs');
 const storage = stateUpgrade ? await readFile(stateStorage, 'utf8') : null;
 const stateVersion = storage?.match(/const STATE_VERSION: u32 = (\d+);/);
 if (stateUpgrade && (!stateVersion || Number(stateVersion[1]) <= sourceState)) {
@@ -75,11 +79,10 @@ if (stateUpgrade && (!stateVersion || Number(stateVersion[1]) <= sourceState)) {
 }
 const binaries = [];
 for (const [index, version] of versions.entries()) {
-  const packageRoot = path.join(source, 'packages/hub');
-  await writeFile(path.join(packageRoot, 'Cargo.toml'), manifest.replace(match[0], `version = "${version}"`));
+  await writeFile(manifestPath, manifest.replace(match[0], `version = "${version}"`));
   const packageEntry = `name = "canonic-hub"\nversion = "${match[1]}.${match[2]}.${match[3]}"`;
   if (!lock.includes(packageEntry)) throw new Error('Hub lock entry does not match the package version');
-  await writeFile(path.join(packageRoot, 'Cargo.lock'), lock.replace(packageEntry, `name = "canonic-hub"\nversion = "${version}"`));
+  await writeFile(lockPath, lock.replace(packageEntry, `name = "canonic-hub"\nversion = "${version}"`));
   if (stateUpgrade) {
     await writeFile(stateStorage, index === 0 ? storage.replace(stateVersion[0], `const STATE_VERSION: u32 = ${sourceState};`) : storage);
     if (index === 1) {

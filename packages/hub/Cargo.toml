@@ -1,103 +1,37 @@
-[package]
-name = "canonic-hub"
-version = "0.78.1"
+[workspace]
+resolver = "3"
+members = ["crates/hub", "crates/hub-proxy-protocol", "xtask"]
+# Commands in this folder select Hub alone unless they request the workspace.
+default-members = ["crates/hub"]
+
+[workspace.package]
 edition = "2024"
 rust-version = "1.102"
 publish = false
-default-run = "hub"
-license-file = "../../LICENSE"
-description = "Isolated coding workspaces with ordinary Git worktrees"
 
-# Commands in this folder select Hub alone unless they request the workspace.
-[workspace]
-members = ["proxy-protocol", "xtask"]
-
-[[bin]]
-name = "hub"
-path = "src/main.rs"
-
-[[bin]]
-name = "hub-proxy-connector"
-path = "src/bin/hub-proxy-connector.rs"
-
-[dependencies]
-canonic-agent-kit = { path = "../agent-kit", version = "0.9.0" }
-pulldown-cmark = { version = "0.13.6", default-features = false }
-hcl = { package = "hcl-rs", version = "0.19.10" }
-regex = "1.12"
-unicode-segmentation = "1.13"
-unicode-normalization = "0.1"
-percent-encoding = "2.3"
-serde_path_to_error = "0.1"
-dirs = "7.0"
-toml_edit = "0.25"
-schemars = "1.2"
-canonic-tui-kit = { path = "../tui-kit", version = "0.6.0" }
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.29.0", features = ["worker-process"] }
-canonic-process-kit = { path = "../process-kit", version = "0.10.0" }
-anyhow = "1.0"
-clap = { version = "4.5", features = ["derive"] }
-memchr = "2.7"
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde-saphyr = "2.2"
-serde_json = { version = "1.0", features = ["preserve_order"] }
+# Dependencies more than one member declares. Members add their own features.
+# canonic-hub-proxy-protocol inherits nothing: Hub Proxy builds it by path
+# outside this workspace.
+[workspace.dependencies]
+canonic-hub-proxy-protocol = { path = "crates/hub-proxy-protocol", version = "0.1.0" }
+regex = "1.13.2"
+rustix = "1.1.6"
+serde_json = "1.0"
 sha2 = "0.11"
-thiserror = "2.0"
-getrandom = "0.4"
-ring = "0.17"
 tempfile = "3.27"
-fs2 = "0.4"
-zeroize = "1.8"
-ureq = { version = "~3.5.2", default-features = false, features = ["rustls"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1.0"
-base64 = "0.23"
-url = "2.5.9"
-keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
-imbl = { version = "7.0.2", default-features = false }
+toml_edit = "0.25"
 
-[build-dependencies]
-sha2 = "0.11"
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.29.0", features = ["docs-build"] }
-pulldown-cmark = { version = "0.13.6", default-features = false }
-
-[target.'cfg(unix)'.dependencies]
-# Only the Unix proxy connector speaks the proxy protocol.
-canonic-hub-proxy-protocol = { path = "proxy-protocol", version = "0.1.0" }
-rustix = { version = "1.1", features = ["fs", "process", "termios"] }
-nix = { version = "0.32", features = ["fs", "signal", "process", "term", "user", "socket", "poll", "event"] }
-signal-hook = "0.4"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-libproc = "0.15.0"
-security-framework = "3.7"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Threading"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Headless managers must report locked stores instead of waiting on unlock UI.
-dbus-secret-service = { version = "4.1", features = ["crypto-rust", "vendored"] }
-
-[dev-dependencies]
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.29.0", features = ["http-server"] }
-jsonschema = { version = "0.63.2", default-features = false }
-assert_cmd = "2.2"
-assert_fs = "1.1"
-predicates = "3.1"
-proptest = { version = "1.11", default-features = false, features = ["std"] }
-
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "deny"
 # Items outside the library's public API use pub(crate) or narrower.
 unreachable_pub = "warn"
 
-[lints.rustdoc]
+[workspace.lints.rustdoc]
 # Doc comments must link to items that exist.
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "warn"
 # Modules use self-named files, not mod.rs.

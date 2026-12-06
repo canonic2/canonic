@@ -1,0 +1,15 @@
+[package]
+name = "canonic-hub-proxy-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.102"
+publish = false
+license-file = "../../LICENSE"
+
+[dependencies]
+base64 = "0.23"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+
+[lints.rust]
+unsafe_code = "deny"

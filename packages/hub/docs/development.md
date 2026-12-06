@@ -3,23 +3,37 @@
 The `canonic-hub` Cargo package provides the `hub` executable.
 `rust-toolchain.toml` pins Rust nightly-2026-11-09 (rustc 1.102) with rustfmt, Clippy and llvm-tools.
 Cargo.lock pins the dependencies; rustfmt uses its defaults. Run Cargo from
-this package, where rustup selects the pinned toolchain. The package's own
-workspace includes `proxy-protocol` for the connector wire format and
-`xtask` for development tasks. Run `cargo xtask --help` to list those tasks.
+this package, where rustup selects the pinned toolchain.
+
+The root `Cargo.toml` defines the Cargo workspace, including its members,
+shared package settings, shared dependencies, lints and profiles.
+
+| Crate | Folder | Owns |
+| --- | --- | --- |
+| `canonic-hub` | `crates/hub/` | The `hub` and `hub-proxy-connector` executables, the library, build scripts, unit tests and the `tests/` integration binary with its fixtures |
+| `canonic-hub-proxy-protocol` | `crates/hub-proxy-protocol/` | The connector wire format |
+| `xtask` | `xtask/` | Development tasks listed by `cargo xtask --help` |
+
+Plain Cargo commands from this folder select `canonic-hub` alone. Add
+`--workspace` or `--package` to select other members. Paths such as
+`src/lib.rs`, `build.rs` and `tests/fixtures/` in this guide are relative to
+`crates/hub/`. The guides in
+`docs/`, the bundled skills in `skills/` and the editor schemas in `config/`
+stay at the package root.
 
 `cargo generate-lockfile` regenerates the package lockfile when dependency
 changes require resolution; `cargo update --offline --package canonic-hub`
 resolves only the changed package's graph from the local cache, and the same
 command without `--offline` lets Cargo refresh the registry when a selected
-release is not cached. `rustfmt --edition 2024 src/interface/cli.rs` formats
+release is not cached. `rustfmt --edition 2024 crates/hub/src/interface/cli.rs` formats
 the named files and every module they declare in a separate file, so naming
-`src/lib.rs` formats the whole crate.
+`crates/hub/src/lib.rs` formats the whole crate.
 
 `mcp setup` uses `src/integrations/agent_setup.rs` and `src/integrations/agent_setup/` for host codecs,
 ownership, review and recovery, independently of runtime/workspace startup.
 
-`build.rs` calls `canonic_mcp_kit::docs::build::embed` to validate and bundle the
-Markdown guides under `docs/`.
+`crates/hub/build.rs` calls `canonic_mcp_kit::docs::build::embed_into` to validate and bundle the
+Markdown guides under the package's `docs/`.
 The shared helper tracks the docs tree for Cargo and writes the compressed
 bundle to `OUT_DIR`. `src/interface/mcp/documentation.rs` embeds it with `include_docs!`
 and adapts the shared documentation tools to Hub's result envelope. The
@@ -30,7 +44,7 @@ documentation guide describes the build and runtime contract.
 ## Release candidates
 
 Run the **Hub Release** workflow on the public repository's `main` branch.
-Provide the full commit SHA and the version in `packages/hub/Cargo.toml`.
+Provide the full commit SHA and the version in `packages/hub/crates/hub/Cargo.toml`.
 The workflow uploads an archive for each x64 and ARM64 target on Linux, macOS
 and Windows. Each archive contains the CLI, license notices and build metadata.
 The workflow runs the extracted executable's `--version`, checks the Linux
@@ -218,7 +232,7 @@ a later installation collects unused images. Cargo options after `--` reach
 `cargo install`, such as `cargo xtask install -- --offline` when the locked
 dependencies are cached.
 
-Manifest lint levels deny unsafe code outside narrow native adapters (Seatbelt,
+The root manifest's `[workspace.lints]` levels, which `canonic-hub` inherits, deny unsafe code outside narrow native adapters (Seatbelt,
 volume UUID, `clonefile` and tagged socket metadata) and enable pedantic Clippy,
 `unwrap_used`, `mod_module_files` and `unreachable_pub`. Doc links to missing
 or private items are denied. `clippy.toml` permits unwraps in tests.
@@ -356,7 +370,7 @@ total `us`. The trace setting stays private to Hub's processes.
 Costs that grow with history or size only show on state built up by real use.
 `tests/fixtures/scaling/aged-project.sh` builds a project with ordinary Git workspace
 worktrees and aged project state with recorded commands;
-The [scaling fixture guide](../tests/fixtures/scaling/README.md) describes it.
+The [scaling fixture guide](../crates/hub/tests/fixtures/scaling/README.md) describes it.
 The scaling tests (`cargo nextest run --locked --test integration scaling`)
 compare traced commands on fresh and aged project state.
 
