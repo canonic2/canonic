@@ -205,6 +205,77 @@ async fn paused_popup_is_emulated_before_resume_and_keeps_a_shared_locale() {
     assert_eq!(worker.startup_summary()["pausedTargets"], 0);
 }
 
+/// A created page arrives paused before `Target.createTarget` replies, and its
+/// first reply waits for the renderer to start. Its setup has the creating
+/// operation's deadline, not a fixed internal ceiling shorter than it.
+#[tokio::test]
+async fn created_page_setup_uses_the_creating_operations_deadline() {
+    let (mut worker, mut peer, _root, context, _page) = owned_page().await;
+    worker.startup.enabled = true;
+    let info = second_page_info();
+    let request =
+        serde_json::from_value(json!({"operation":"page_create","context":context})).unwrap();
+    let mut task = tokio::spawn(async move {
+        let result = worker
+            .execute_one(
+                Uuid::new_v4(),
+                request,
+                Instant::now() + Duration::from_secs(15),
+            )
+            .await;
+        (worker, result)
+    });
+    let mut resumed = false;
+    let mut create = None;
+    let (worker, result) = loop {
+        let message = tokio::select! {
+            finished = &mut task => break finished.unwrap(),
+            message = peer.next() => message.expect("CDP command").unwrap(),
+        };
+        let Message::Text(message) = message else {
+            panic!("Expected CDP command");
+        };
+        let value: Value = serde_json::from_str(&message).unwrap();
+        let result = match value["method"].as_str().unwrap() {
+            // The paused attachment is handled while creation is still in
+            // flight, so its setup runs inside the creating call.
+            "Target.createTarget" => {
+                send(
+                    &mut peer,
+                    json!({"method":"Target.targetCreated","params":{"targetInfo":info}}),
+                )
+                .await;
+                send(&mut peer, json!({"method":"Target.attachedToTarget","params":{"sessionId":"session-two","targetInfo":info,"waitingForDebugger":true}})).await;
+                create = Some(value);
+                continue;
+            }
+            "Target.getTargetInfo" => json!({"targetInfo":info}),
+            "Page.enable" if value["sessionId"] == "session-two" => {
+                let create = create.take().expect("setup started inside page creation");
+                reply(&mut peer, &create, json!({"targetId":"page-two"})).await;
+                tokio::time::sleep(Duration::from_millis(5500)).await;
+                json!({})
+            }
+            "Page.getFrameTree" => {
+                json!({"frameTree":{"frame":{"id":"frame-two","loaderId":"loader-two","url":"about:blank","domainAndRegistry":"","securityOrigin":"://","mimeType":"text/html","secureContextType":"Secure","crossOriginIsolatedContextType":"NotIsolated","gatedAPIFeatures":[]}}})
+            }
+            "Page.addScriptToEvaluateOnNewDocument" => json!({"identifier":"acme-two"}),
+            "Runtime.runIfWaitingForDebugger" => {
+                resumed = true;
+                json!({})
+            }
+            _ => json!({}),
+        };
+        reply(&mut peer, &value, result).await;
+    };
+    result.unwrap();
+    assert!(resumed);
+    assert!(worker.index.target_reference("page-two").is_some());
+    let summary = worker.startup_summary();
+    assert_eq!(summary["failure"], Value::Null, "{summary}");
+    assert_eq!(summary["pausedTargets"], 0, "{summary}");
+}
+
 #[tokio::test]
 async fn default_context_sends_only_the_sdk_media_baseline_and_metrics() {
     let (mut worker, mut peer, _root, context, _page) = owned_page().await;

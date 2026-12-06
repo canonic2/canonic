@@ -282,6 +282,10 @@ impl Client {
                 .map(crate::browser::api::result);
         }
         crate::browser::api::validate_mobile(name, &args)?;
+        #[cfg(not(unix))]
+        if name == "connect" {
+            return Err(crate::interactive::unsupported_mobile_host());
+        }
         crate::browser::api::prepare_host_paths(name, &mut args)?;
         let identity = self.identity()?.clone();
         let request_id = self
@@ -775,6 +779,25 @@ mod tests {
     use crate::managed::service::Service;
     use crate::managed::{host, tests, wire};
     use std::time::Duration;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mobile_connect_refuses_before_opening_a_manager_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("unused-manager");
+        let mut client = Client::in_root(&state, tests::identity("acme", root.path()));
+        for target in [
+            "android:AcmeQualificationMissing",
+            "simulator:00000000-0000-4000-8000-000000000001",
+        ] {
+            let error = client
+                .call("connect", json!({"targetId":target}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "UNSUPPORTED_HOST");
+        }
+        assert!(!state.exists());
+    }
 
     #[test]
     fn browser_status_and_native_trace_requirements_match_manager_generation() {

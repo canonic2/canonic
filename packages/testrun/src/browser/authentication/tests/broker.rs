@@ -37,6 +37,8 @@ struct Page {
     /// Active request-body withholdings, and entries made without one.
     withholding: usize,
     unwithheld_entries: usize,
+    /// Waits that reach their deadline before evaluating, as on a loaded host.
+    unevaluated_waits: usize,
 }
 fn frame(document: u128) -> Reference {
     Reference {
@@ -75,9 +77,13 @@ impl Pages for Scripted {
                 ),
                 Request::PageWait {
                     locator: Some(locator),
-                    condition: Condition::Visible {},
+                    condition: condition @ (Condition::Visible {} | Condition::Hidden {}),
                     ..
                 } => {
+                    if page.unevaluated_waits > 0 {
+                        page.unevaluated_waits -= 1;
+                        return Err("NOT_DISPATCHED".into());
+                    }
                     let visible = match locator.selector().unwrap().as_str() {
                         "css=#account" => page.signed_in,
                         "css=#sign-in" => !page.signed_in,
@@ -85,7 +91,7 @@ impl Pages for Scripted {
                         "css=#code" => page.otp_shown,
                         _ => false,
                     };
-                    if visible {
+                    if visible == matches!(condition, Condition::Visible {}) {
                         Ok(json!({}))
                     } else {
                         Err("CONDITION_TIMEOUT".into())
@@ -494,6 +500,36 @@ async fn status_reads_state_and_identity_without_entry_and_brokers_list_labels_o
     .await
     .unwrap();
     assert_eq!(missing["brokers"], json!([]));
+}
+
+/// A state probe that reaches its deadline before evaluating observed nothing:
+/// a loaded host still reports the visible state, and a page it cannot observe
+/// in time is undetermined, never `unknown`.
+#[tokio::test]
+async fn status_is_never_inferred_from_probes_that_did_not_evaluate() {
+    let (mut pages, state) = page(ORIGIN);
+    {
+        let mut page = state.lock().unwrap();
+        page.signed_in = true;
+        page.unevaluated_waits = 2;
+    }
+    let journey = journey();
+    let out = status(&mut pages, reference(), &journey, None, deadline())
+        .await
+        .unwrap();
+    assert_eq!(out["state"], "signed_in", "{out}");
+    state.lock().unwrap().unevaluated_waits = usize::MAX;
+    let error = status(
+        &mut pages,
+        reference(),
+        &journey,
+        None,
+        Instant::now() + Duration::from_millis(300),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "SIGN_IN_STATE_UNDETERMINED");
+    assert_eq!(error.partial.unwrap()["nextAction"], "auth_status");
 }
 
 fn otp_journey() -> Journey {

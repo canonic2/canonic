@@ -18,11 +18,15 @@ pub(crate) async fn serve_managed(
     local::serve_with_owner(input, Some(owner), server).await
 }
 #[cfg(not(unix))]
-pub(crate) async fn request(_path: &std::path::Path, _input: &Value) -> Result<Value> {
-    Err(Error::new(
+pub(crate) fn unsupported_mobile_host() -> Error {
+    Error::new(
         "UNSUPPORTED_HOST",
-        "Managed iOS control requires a Unix host",
-    ))
+        "Managed iOS and Android device control requires a macOS or Linux host",
+    )
+}
+#[cfg(not(unix))]
+pub(crate) async fn request(_path: &std::path::Path, _input: &Value) -> Result<Value> {
+    Err(unsupported_mobile_host())
 }
 #[cfg(not(unix))]
 pub(crate) async fn serve_managed(
@@ -30,10 +34,7 @@ pub(crate) async fn serve_managed(
     _owner: &crate::managed::Owner,
     _server: &mut crate::qa::Server,
 ) -> Result<Value> {
-    Err(Error::new(
-        "UNSUPPORTED_HOST",
-        "Managed iOS control requires a Unix host",
-    ))
+    Err(unsupported_mobile_host())
 }
 
 pub(crate) async fn execute(input: &Mobile) -> Option<Result<Value>> {

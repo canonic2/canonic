@@ -4138,6 +4138,8 @@ async fn pending_download_allocation_keeps_cancel_responsive_and_retains_its_rep
     let (session, mut peer, _directory, _, _) = harness().await;
     let incoming = session.journal_directory().join("incoming");
     crate::artifacts::directory(&incoming).unwrap();
+    let partial = incoming.join("owned.bin");
+    std::fs::write(&partial, b"partial response").unwrap();
     peer.send(&created(
         "artifact",
         "Artifact",
@@ -4177,6 +4179,41 @@ async fn pending_download_allocation_keeps_cancel_responsive_and_retains_its_rep
         session.status()["transfers"]["downloads"][0]
             .get("artifact")
             .is_none()
+    );
+    let delete = session
+        .submit(Uuid::new_v4(), Request::DownloadDelete { download }, 5000)
+        .unwrap();
+    let native_delete = peer.request().await;
+    assert_eq!(native_delete["method"], "delete");
+    peer.send(&method_error(native_delete["id"].clone())).await;
+    let native_failure = peer.request().await;
+    assert_eq!(native_failure["method"], "failure");
+    assert!(partial.exists());
+    peer.send(&json!({"id":native_failure["id"],"result":{}}))
+        .await;
+    let refused = complete(&session, delete).await;
+    assert_eq!(refused.outcome, Outcome::Failed);
+    assert_eq!(refused.code.as_deref(), Some("BROWSER_METHOD_FAILED"));
+    assert!(partial.exists());
+
+    let delete = session
+        .submit(Uuid::new_v4(), Request::DownloadDelete { download }, 5000)
+        .unwrap();
+    let native_delete = peer.request().await;
+    assert_eq!(native_delete["method"], "delete");
+    peer.send(&method_error(native_delete["id"].clone())).await;
+    let native_failure = peer.request().await;
+    assert_eq!(native_failure["method"], "failure");
+    peer.send(&json!({"id":native_failure["id"],"result":{"error":"interrupted response"}}))
+        .await;
+    assert_eq!(complete(&session, delete).await.outcome, Outcome::Succeeded);
+    assert!(!partial.exists());
+    let repeated = session
+        .submit(Uuid::new_v4(), Request::DownloadDelete { download }, 5000)
+        .unwrap();
+    assert_eq!(
+        complete(&session, repeated).await.outcome,
+        Outcome::Succeeded
     );
     close(&session).await;
 }

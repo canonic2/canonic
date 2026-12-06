@@ -96,10 +96,26 @@ impl Worker {
         ignore_cache: Option<bool>,
         deadline: Instant,
     ) -> Result<Value, Error> {
-        let scope = self.page_scope(id, page, None, deadline).await?;
+        // Only set_content executes script in the document being replaced.
+        let old_document = if matches!(navigation, Navigation::SetContent { .. }) {
+            Some(self.page_scope(id, page, None, deadline).await?)
+        } else {
+            self.drain()?;
+            self.reconcile(id, deadline).await?;
+            None
+        };
+        let frame = match &old_document {
+            Some(scope) => scope.frame,
+            None => self.index.page_frame(page, None).map_err(resource_error)?,
+        };
+        let session = self
+            .index
+            .route(frame, Some(Kind::Frame))
+            .map_err(resource_error)?
+            .session_id;
         self.call(
             id,
-            Some(&scope.session),
+            Some(&session),
             "Page.setLifecycleEventsEnabled",
             json!({"enabled":true}),
             deadline,
@@ -107,9 +123,9 @@ impl Worker {
         .await?;
         self.call(
             id,
-            Some(&scope.session),
+            Some(&session),
             "Network.enable",
-            json!({"maxTotalBufferSize":1048576,"maxResourceBufferSize":262144,"maxPostDataSize":self.capture_post_data_budget(&scope.session)}),
+            json!({"maxTotalBufferSize":1048576,"maxResourceBufferSize":262144,"maxPostDataSize":self.capture_post_data_budget(&session)}),
             deadline,
         )
         .await?;
@@ -117,9 +133,9 @@ impl Worker {
         let gaps = self.navigation.gaps;
         let native = self
             .index
-            .native(scope.frame, Kind::Frame)
+            .native(frame, Kind::Frame)
             .map_err(resource_error)?;
-        let key = (scope.session.clone(), native.clone());
+        let key = (session.clone(), native);
         self.navigation.milestones.remove(&key);
         let same_document = self
             .navigation
@@ -127,11 +143,20 @@ impl Worker {
             .get(&key)
             .copied()
             .unwrap_or_default();
+        if let Some(scope) = &old_document {
+            self.page_expression(
+                id,
+                scope,
+                "globalThis.__testrunMessages?.reset(); null".into(),
+                deadline,
+            )
+            .await?;
+        }
         let (method, mut params, load) = self
-            .navigation_command(id, &scope, &navigation, deadline)
+            .navigation_command(id, &key, &navigation, deadline)
             .await?;
         let Some(method) = method else {
-            return Ok(json!({"page":page,"frame":scope.frame,"navigated":false,"response":null}));
+            return Ok(json!({"page":page,"frame":frame,"navigated":false,"response":null}));
         };
         if method == "Page.reload"
             && let Some(ignore_cache) = ignore_cache
@@ -141,12 +166,10 @@ impl Worker {
         // Fence the old tree before dispatch. New child-frame events can be
         // delivered before setDocumentContent replies and must remain owned.
         if matches!(navigation, Navigation::SetContent { .. }) {
-            self.index
-                .content_replaced(scope.frame)
-                .map_err(resource_error)?;
+            self.index.content_replaced(frame).map_err(resource_error)?;
         }
         let result = self
-            .call(id, Some(&scope.session), method, params, deadline)
+            .call(id, Some(&session), method, params, deadline)
             .await?;
         if result["isDownload"] == true {
             return Err("NAVIGATION_DOWNLOAD".into());
@@ -161,13 +184,13 @@ impl Worker {
         self.wait_navigation(
             id,
             page,
-            &scope,
+            frame,
             &key,
             (load, loader, same_document),
             deadline,
         )
         .await?;
-        self.navigation_result(id, page, scope.frame, response_barrier, gaps, deadline)
+        self.navigation_result(id, page, frame, response_barrier, gaps, deadline)
             .await
     }
 
@@ -223,7 +246,7 @@ impl Worker {
     async fn navigation_command(
         &mut self,
         id: Uuid,
-        scope: &page::Scope,
+        key: &(String, String),
         navigation: &Navigation,
         deadline: Instant,
     ) -> Result<(Option<&'static str>, Value, Load), Error> {
@@ -231,26 +254,17 @@ impl Worker {
             Navigation::Goto { url, wait_until } => {
                 (Some("Page.navigate"), json!({"url":url}), *wait_until)
             }
-            Navigation::SetContent { html, wait_until } => {
-                self.page_expression(
-                    id,
-                    scope,
-                    "globalThis.__testrunMessages?.reset(); null".into(),
-                    deadline,
-                )
-                .await?;
-                (
-                    Some("Page.setDocumentContent"),
-                    json!({"frameId":self.index.native(scope.frame, Kind::Frame).map_err(resource_error)?,"html":html}),
-                    *wait_until,
-                )
-            }
+            Navigation::SetContent { html, wait_until } => (
+                Some("Page.setDocumentContent"),
+                json!({"frameId":key.1,"html":html}),
+                *wait_until,
+            ),
             Navigation::Reload { wait_until } => (Some("Page.reload"), json!({}), *wait_until),
             Navigation::Back { wait_until } | Navigation::Forward { wait_until } => {
                 let history = self
                     .call(
                         id,
-                        Some(&scope.session),
+                        Some(&key.0),
                         "Page.getNavigationHistory",
                         json!({}),
                         deadline,
@@ -281,7 +295,7 @@ impl Worker {
         &mut self,
         id: Uuid,
         page: Reference,
-        scope: &page::Scope,
+        previous_frame: Reference,
         key: &(String, String),
         expected: (Load, Option<String>, u64),
         deadline: Instant,
@@ -300,7 +314,7 @@ impl Worker {
             {
                 return Ok(());
             }
-            if matches!(load, Load::Commit) && frame != scope.frame {
+            if matches!(load, Load::Commit) && frame != previous_frame {
                 return Ok(());
             }
             let milestone = match load {
@@ -322,7 +336,7 @@ impl Worker {
                     .native(frame, Kind::Frame)
                     .map_err(resource_error)?,
             );
-            let current_loader = if frame != scope.frame {
+            let current_loader = if frame != previous_frame {
                 self.index.loader(frame).map_err(resource_error)?
             } else {
                 loader.clone()

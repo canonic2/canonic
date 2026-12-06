@@ -1,4 +1,6 @@
 //! Ephemeral roots for Windows private side-channel listeners.
+pub(crate) mod socket;
+
 use canonic_process_kit::{
     Error, Result,
     endpoint::{Lease, Root, RootIdentity},

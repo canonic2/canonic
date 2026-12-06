@@ -637,16 +637,6 @@ async fn native_trace_reload_follows_start_ack_and_preserves_capture_on_reload_f
                 .is_err()
         );
         reply(&mut peer, &start, json!({})).await;
-        let world = command(&mut peer, "Page.createIsolatedWorld").await;
-        send(&mut peer,json!({"method":"Runtime.executionContextCreated","sessionId":"session-acme","params":{"context":{"id":2,"uniqueId":"Acme-isolated","origin":"://","name":page::WORLD,"auxData":{"frameId":"frame-acme","isDefault":false}}}})).await;
-        reply(&mut peer, &world, json!({"executionContextId":2})).await;
-        let initialize = command(&mut peer, "Runtime.evaluate").await;
-        reply(
-            &mut peer,
-            &initialize,
-            json!({"result":{"type":"object","value":null}}),
-        )
-        .await;
         for method in ["Page.setLifecycleEventsEnabled", "Network.enable"] {
             let call = command(&mut peer, method).await;
             reply(&mut peer, &call, json!({})).await;

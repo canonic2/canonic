@@ -539,6 +539,17 @@ impl Worker {
         context: Reference,
         deadline: Instant,
     ) -> Result<Reference, Error> {
+        let previous = self.begin_startup_owner(deadline);
+        let result = self.create_page(id, context, deadline).await;
+        self.end_startup_owner(previous);
+        result
+    }
+    async fn create_page(
+        &mut self,
+        id: Uuid,
+        context: Reference,
+        deadline: Instant,
+    ) -> Result<Reference, Error> {
         if self
             .adoption
             .as_ref()

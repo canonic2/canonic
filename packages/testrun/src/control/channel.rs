@@ -27,7 +27,7 @@ use tokio::{
 };
 
 #[cfg(windows)]
-mod windows;
+use crate::windows_ipc::socket as windows;
 
 #[cfg(unix)]
 #[derive(Clone)]

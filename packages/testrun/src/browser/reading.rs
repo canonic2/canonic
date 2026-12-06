@@ -6,13 +6,16 @@ pub(crate) const SECURE_FIXTURE: &str =
 
 pub(crate) fn selector(browser: &str) -> String {
     format!(
-        "(() => {{const key=Symbol.for('canonic.testrun.selector.v3');return globalThis[key] ||= (()=>{{const module={{exports:{{}}}};\n{}\nreturn ({}) (module.exports.InjectedScript(),generateAriaTree,ariaNodeElement,renderAriaTreeAsJSON,renderAriaSnapshotAsYaml,{},{});}})();}})()",
+        "(() => {{return {} ||= (()=>{{const module={{exports:{{}}}};\n{}\nreturn ({}) (module.exports.InjectedScript(),generateAriaTree,ariaNodeElement,renderAriaTreeAsJSON,renderAriaSnapshotAsYaml,{},{});}})();}})()",
+        CACHED_SELECTOR,
         include_str!("reading/selector.js"),
         include_str!("reading/factory.js"),
         serde_json::json!(browser),
         serde_json::json!(REFERENCES)
     )
 }
+
+pub(crate) const CACHED_SELECTOR: &str = "globalThis[Symbol.for('canonic.testrun.selector.v3')]";
 
 pub(crate) fn aria_reader(browser: &str) -> String {
     format!(
@@ -63,9 +66,12 @@ impl LocatorProgress {
 }
 
 pub(crate) fn query_function(browser: &str) -> String {
+    query_with_selector(&selector(browser))
+}
+
+pub(crate) fn query_with_selector(injected: &str) -> String {
     format!(
-        "options=>{{const injected={};return ({}) (injected,{},options,{},{});}}",
-        selector(browser),
+        "options=>{{const injected={injected};return ({}) (injected,{},options,{},{});}}",
         include_str!("reading/query.js"),
         DOM,
         ARIA_BOUND,

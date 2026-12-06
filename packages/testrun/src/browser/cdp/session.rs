@@ -114,6 +114,7 @@ struct Worker {
     deferred_executions: VecDeque<Command>,
     waits: BTreeMap<Uuid, Command>,
     condition_probes: BTreeMap<Uuid, conditions::Probe>,
+    action_scope: Option<page::Scope>,
     inputs: crate::browser::input::State,
     pointer_positions: BTreeMap<Reference, (f64, f64)>,
     touch_contexts: BTreeSet<Reference>,
@@ -300,6 +301,7 @@ impl Session {
             deferred_executions: VecDeque::new(),
             waits: BTreeMap::new(),
             condition_probes: BTreeMap::new(),
+            action_scope: None,
             inputs: Default::default(),
             pointer_positions: BTreeMap::new(),
             touch_contexts: BTreeSet::new(),
@@ -1317,6 +1319,7 @@ fn protocol_error(error: super::Error) -> Error {
     let (kind, dispatch) = match &error {
         E::Timeout { dispatch } => ("deadline", dispatch),
         E::ScopeClosed { dispatch } => ("scope-closed", dispatch),
+        E::TargetCrashed { dispatch } => ("target-crashed", dispatch),
         E::Lost { dispatch, .. } => ("connection-lost", dispatch),
         _ => {
             return match error {
@@ -1330,6 +1333,8 @@ fn protocol_error(error: super::Error) -> Error {
         }
     };
     let code = match (dispatch, &error) {
+        // The page is gone either way; backendFailure keeps the dispatch evidence.
+        (_, E::TargetCrashed { .. }) => "PAGE_CRASHED",
         (Dispatch::PossiblyDispatched, _) => "OUTCOME_UNKNOWN",
         (Dispatch::NotDispatched, E::Lost { .. }) => "BACKEND_LOST",
         (Dispatch::NotDispatched, _) => "NOT_DISPATCHED",

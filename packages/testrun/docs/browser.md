@@ -4,7 +4,11 @@ Testrun provides isolated Chrome, Firefox and WebKit sessions on **macOS 15 x64*
 On **Windows x64**, the installed CLI and stdio MCP can launch managed Chrome
 for Testing, Firefox and WebKit. Linux browser launch is currently unavailable.
 For a headed launch, start the Testrun manager in the active Windows console
-session. From an SSH service session, use a headless managed launch. Use
+session. From an SSH service session, use a headless managed launch. On
+Windows, the pinned WebKit build can crash intermittently, also when Playwright
+drives it directly. A crashed page fails its pending work with `PAGE_CRASHED`;
+open a new page and repeat the step. If WebKit's browser process is lost, calls
+fail with `BACKEND_LOST`; disconnect, connect again and repeat the step. Use
 `testrun browser doctor --engine webkit --include-details` to check the available modes and
 preparation state for WebKit. For the first launch and a page check, follow
 [Getting started](getting-started.md#try-a-browser).
@@ -554,6 +558,11 @@ Once the URL matches, `url_match` also waits for the frame's document to reach
 does not wait for images. `networkidle` waits for the load event and then for
 the browser to report no network requests for 500 ms; a page that keeps polling
 the network never reaches it, so prefer `load` or an element condition.
+
+On native Chrome, when the page's renderer crashes while a `page_wait` is
+pending, the wait fails with `PAGE_CRASHED` as soon as Chrome reports the crash
+instead of running to its timeout. The crashed page cannot be used again; open
+a new page to continue.
 
 Normal actions use Playwright actionability checks. `force: true` is explicit
 and supported only for compatible actions; `dispatch` explicitly sends a
@@ -4071,8 +4080,10 @@ don't evaluate script against the form or read its fields during sign-in.
 `BROKER_UNTRUSTED` names the directory or socket check that failed.
 
 `auth_status` reports `signed_in`, `signed_out` (the journey's `signedOut`
-element is visible), `unknown` or `other_origin`, with the identity text when
-signed in.
+element is visible), `unknown` (neither element is visible) or `other_origin`,
+with the identity text when signed in. `SIGN_IN_STATE_UNDETERMINED` means the
+page could not be observed before the deadline, for example on a busy host;
+call `auth_status` again.
 
 ## Upload and download files
 

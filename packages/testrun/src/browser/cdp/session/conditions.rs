@@ -2,7 +2,7 @@
 use super::*;
 use crate::browser::page::{Condition, Locator};
 
-const QUERY_KEY: &str = "canonic.testrun.condition-query.v1";
+const QUERY_KEY: &str = "canonic.testrun.condition-query.v2";
 
 #[derive(Default)]
 pub(super) struct Probe {
@@ -289,6 +289,10 @@ impl Worker {
         self.shared.control.input_current(id)?;
         self.controller_current(id, true)?;
         let state = self.shared.state.lock().expect("Chrome lifecycle");
+        // A lost session never becomes ready; browser status keeps the exact cause.
+        if state.phase == Phase::Lost {
+            return Err("BACKEND_LOST".into());
+        }
         if state.phase != Phase::Ready {
             return Err("SESSION_NOT_READY".into());
         }
@@ -332,9 +336,18 @@ impl Worker {
 
 /// A wait's own scope or probe call that reaches the wait's deadline before
 /// dispatch is the wait timing out, as on the driver backend; it changed nothing.
+/// Its probes are Testrun's own reads, so a transport loss during one leaves no
+/// caller effect unknown: the wait reports the loss.
 fn timed_out(mut error: Error, deadline: Instant) -> Error {
     if error.code == "NOT_DISPATCHED" && Instant::now() >= deadline {
         error.code = "CONDITION_TIMEOUT";
+    } else if error.code == "OUTCOME_UNKNOWN"
+        && error
+            .partial
+            .as_ref()
+            .is_some_and(|partial| partial["backendFailure"]["kind"] == "connection-lost")
+    {
+        error.code = "BACKEND_LOST";
     }
     error
 }

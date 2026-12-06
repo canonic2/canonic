@@ -6,7 +6,7 @@ capture a mobile screenshot or start a browser and verify its page list.
 ## Before you begin
 
 Run `testrun --help` to check that the command is available. See
-[Distribution](distribution.md) for release and installation availability.
+[Install and update Testrun](distribution.md) for release and installation availability.
 
 ## Choose your host and target
 

@@ -19,6 +19,58 @@ pub(super) struct Scope {
 }
 
 impl Worker {
+    pub(super) async fn action_scope(
+        &mut self,
+        id: Uuid,
+        page: Reference,
+        frame: Option<Reference>,
+        deadline: Instant,
+    ) -> Result<Scope, Error> {
+        if let Some(scope) = self.checked_action_scope(id, page, frame, deadline).await? {
+            return Ok(scope);
+        }
+        self.action_scope = None;
+        let initialization = format!(
+            "{INITIALIZATION}\nvoid {};",
+            crate::browser::reading::selector("chromium")
+        );
+        let scope = self
+            .page_scope_with_initialization(id, page, frame, deadline, &initialization)
+            .await?;
+        self.action_scope = Some(scope.clone());
+        Ok(scope)
+    }
+
+    async fn checked_action_scope(
+        &mut self,
+        id: Uuid,
+        page: Reference,
+        frame: Option<Reference>,
+        deadline: Instant,
+    ) -> Result<Option<Scope>, Error> {
+        if self.action_scope.is_none() {
+            return Ok(None);
+        }
+        self.drain()?;
+        self.reconcile(id, deadline).await?;
+        let current = self.index.page_frame(page, frame).map_err(resource_error)?;
+        Ok(self
+            .action_scope
+            .as_ref()
+            .filter(|scope| {
+                scope.frame == current
+                    && self
+                        .index
+                        .route(scope.world, Some(Kind::World))
+                        .is_ok_and(|route| {
+                            route.session_id == scope.session
+                                && route.execution_unique_id.as_deref()
+                                    == Some(scope.unique.as_str())
+                        })
+            })
+            .cloned())
+    }
+
     pub(super) async fn page_clipboard(
         &mut self,
         id: Uuid,
@@ -72,13 +124,25 @@ impl Worker {
         frame: Option<Reference>,
         deadline: Instant,
     ) -> Result<Scope, Error> {
+        self.page_scope_with_initialization(id, page, frame, deadline, INITIALIZATION)
+            .await
+    }
+
+    async fn page_scope_with_initialization(
+        &mut self,
+        id: Uuid,
+        page: Reference,
+        frame: Option<Reference>,
+        deadline: Instant,
+        initialization: &str,
+    ) -> Result<Scope, Error> {
         let mut attempts = 0;
         loop {
             attempts += 1;
             let before = self.index.page_frame(page, frame).ok();
             let result: Result<Scope, Error> = async {
                 let scope = self.page_storage_scope(id, page, frame, deadline).await?;
-                self.page_expression(id, &scope, INITIALIZATION.into(), deadline)
+                self.page_expression(id, &scope, initialization.into(), deadline)
                     .await?;
                 Ok(scope)
             }
@@ -161,6 +225,12 @@ impl Worker {
             .map_err(resource_error)?;
         let result = self.call_read(id, Some(&scope.session), "Runtime.evaluate",
             json!({"expression":expression,"uniqueContextId":scope.unique,"returnByValue":true,"awaitPromise":true}), deadline).await;
+        // A renderer crash also retires the world; report the crash, not a stale reference.
+        if let Err(error) = &result
+            && error.code == "PAGE_CRASHED"
+        {
+            return result;
+        }
         self.index
             .route(scope.world, Some(Kind::World))
             .map_err(resource_error)?;
@@ -269,7 +339,10 @@ impl Worker {
         else {
             unreachable!()
         };
-        let scope = self.page_scope(id, page, frame, deadline).await?;
+        let scope = match self.checked_action_scope(id, page, frame, deadline).await? {
+            Some(scope) => scope,
+            None => self.page_scope(id, page, frame, deadline).await?,
+        };
         let selector = locator
             .as_ref()
             .map(|locator| locator.scoped_selector(scope.frame))

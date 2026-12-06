@@ -1,9 +1,34 @@
-# Distribution
+# Install and update Testrun
+
+<a id="distribution"></a>
 
 The [download page](https://canonic.sh/testrun/#install) lists the latest complete
 release when available. Release archives target macOS, Windows and Linux on
 ARM64 and x64 (AMD64). Linux archives carry Canonic signatures. Windows and
 macOS archives are offered without publisher signing or notarization.
+
+## Install from the terminal
+
+On macOS or Linux, run:
+
+```sh
+curl -fsSL https://canonic.sh/testrun/install.sh | sh
+```
+
+On Windows, run this in PowerShell:
+
+```powershell
+irm -UseBasicParsing https://canonic.sh/testrun/install.ps1 | iex
+```
+
+The installer selects the archive for your host and checks its SHA-256 against
+the Canonic release manifest before extracting it. On macOS and Linux it links
+the command into `~/.local/bin` and prints a reminder if that directory is missing
+from your PATH. On Windows it adds Testrun to your user PATH. Open a new
+PowerShell window to pick up the change.
+
+Run `testrun --version` to verify the installation. Run the same installer again
+to update. Use the archive steps below to verify a Linux signature with Cosign.
 
 ## Install a release archive
 
@@ -25,6 +50,21 @@ cosign verify-blob --key linux-release.pub --bundle ARCHIVE.sigstore.json --inse
 
 Run `testrun --help` to see the available commands and `testrun docs list` to
 find the guides embedded in your build.
+
+## Build from source
+
+Install Rust through rustup and run the following from the Canonic source
+checkout.
+
+```sh
+cd packages/testrun
+cargo xtask install
+```
+
+On macOS and Linux, the installer puts the command in `~/.local/bin` and
+its runner resources in `~/.local/share/testrun` by default. With the
+command directory on your PATH, run `testrun --version`. See
+[Development](development.md) for build requirements and options.
 
 ## Host requirements
 

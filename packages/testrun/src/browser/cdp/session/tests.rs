@@ -475,6 +475,7 @@ pub(super) async fn fixture() -> (Worker, Peer, tempfile::TempDir) {
             deferred_executions: VecDeque::new(),
             waits: BTreeMap::new(),
             condition_probes: BTreeMap::new(),
+            action_scope: None,
             inputs: Default::default(),
             pointer_positions: BTreeMap::new(),
             touch_contexts: BTreeSet::new(),

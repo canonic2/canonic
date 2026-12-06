@@ -1255,11 +1255,36 @@ test('wrapped inline actions hit a visible fragment and still refuse an overlay'
   assert.equal((await run()).satisfied,false);assert.equal((await prepare()).retry,true);
 });
 
+test('repeated condition probes use pinned matchers without building discarded failure snapshots', async () => {
+  const source=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
+  const selector=await readFile(new URL('../src/browser/reading/selector.js',import.meta.url),'utf8');
+  const document={body:{}};
+  const query=runInNewContext(`(${source})`,{document});
+  const prototype=runInNewContext(`${selector}\nmodule.exports.InjectedScript().prototype`,{module:{exports:{}}});
+  const element={};
+  let snapshots=0,checks=0;
+  const injected=Object.assign(Object.create(prototype),{
+    document,parseSelector:value=>value,querySelectorAll:()=>[element],
+    elementState(selected,state,frameVisible){
+      assert.equal(selected,element);assert.equal(state,'visible');assert.equal(frameVisible,false);
+      checks++;return {matches:false,received:'hidden'};
+    },
+    ariaSnapshotForExpectFailure(){snapshots++;return 'unrelated page snapshot';},
+  });
+  for(let index=0;index<33;index++) {
+    const result=await query(injected,()=>{},{selector:'css=#pending',condition:{kind:'visible'},frameVisible:false},()=>{});
+    assert.equal(result.satisfied,false);assert.equal(result.matchCount,1);
+  }
+  const counted=await query(injected,()=>{},{selector:'css=#pending',condition:{kind:'count',value:1}},()=>{});
+  assert.equal(counted.satisfied,true);assert.equal(counted.matchCount,1);
+  assert.equal(checks,33);assert.equal(snapshots,0);
+});
+
 test('checked conditions pass the pinned helper its explicit checked expectation', async () => {
   const source=await readFile(new URL('../src/browser/reading/query.js',import.meta.url),'utf8');
   const query=runInNewContext(`(${source})`,{document:{}});
   const element={};
-  const injected={parseSelector:value=>value,querySelectorAll:()=>[element],expect(selected,options){
+  const injected={parseSelector:value=>value,querySelectorAll:()=>[element],expectSingleElement(selected,options){
     assert.equal(selected,element);
     assert.equal(options.expression,'to.be.checked');
     assert.equal(options.expectedValue.checked,true);

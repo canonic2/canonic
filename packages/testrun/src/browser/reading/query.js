@@ -46,7 +46,11 @@ async (injected, read, options, bound, geometry) => {
     if (condition.kind === 'checked') expected.expectedValue={checked:true};
     if (condition.kind === 'count') expected.expectedNumber=condition.value;
     if (['text','value','url'].includes(condition.kind)) expected.expectedText=[{string:condition.value,matchSubstring:!!condition.contains,normalizeWhiteSpace:condition.kind==='text'}];
-    const result = await injected.expect(elements[0], expected, elements, options.frameVisible !== false);
+    // The assertion wrapper builds failure ARIA snapshots, which polling never
+    // returns. Keep its pinned matchers without traversing unrelated page content.
+    const result = condition.kind === 'count'
+      ? injected.expectArray(elements, expected)
+      : await injected.expectSingleElement(elements[0], expected, options.frameVisible !== false);
     return {satisfied:result.matches,matchCount:elements.length};
   }
   if (options.read === 'count') return {value:elements.length};

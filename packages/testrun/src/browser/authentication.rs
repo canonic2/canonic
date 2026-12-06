@@ -22,8 +22,10 @@ const MAX_ACCOUNTS: usize = 64;
 const MAX_LABEL_BYTES: usize = 256;
 /// The longest wait for a sign-in outcome after submission.
 const OUTCOME_WAIT: Duration = Duration::from_secs(30);
-/// One visibility probe within an outcome or state wait.
+/// The first visibility probe window; each unanswered round doubles it.
 const PROBE: Duration = Duration::from_millis(250);
+/// The widest probe window, so a state change is still seen promptly.
+const MAX_PROBE: Duration = Duration::from_secs(2);
 /// Broker refusal codes a result may carry; broker messages are never relayed.
 #[cfg(unix)]
 const BROKER_CODES: [&str; 6] = [
@@ -499,35 +501,52 @@ async fn document(
         Reference::deserialize(&read["frame"]).map_err(|_| Error::from("BACKEND_PROTOCOL"))?;
     Ok((origin.as_str().ok_or("BACKEND_PROTOCOL")?.to_owned(), frame))
 }
+/// Whether `locator` is visible now, or `None` when no probe evaluated before
+/// `deadline`. A probe that times out may not have run at all, so only a met
+/// condition answers: visible and hidden alternate, one of them holds at any
+/// moment, and each round doubles the window a busy host needs to evaluate.
 async fn visible(
     pages: &mut impl Pages,
     page: Reference,
     locator: &Locator,
-) -> Result<bool, Error> {
-    let probe = Instant::now() + PROBE;
-    match pages
-        .run(
-            super::contract::Request::PageWait {
-                page,
-                frame: None,
-                locator: Some(locator.clone()),
-                condition: Condition::Visible {},
-            },
-            probe,
-        )
-        .await
-    {
-        Ok(_) => Ok(true),
-        Err(error)
-            if matches!(
-                error.code,
-                "CONDITION_TIMEOUT" | "NOT_DISPATCHED" | "TIMEOUT"
-            ) =>
-        {
-            Ok(false)
+    deadline: Instant,
+) -> Result<Option<bool>, Error> {
+    let mut window = PROBE;
+    loop {
+        for (condition, shown) in [(Condition::Visible {}, true), (Condition::Hidden {}, false)] {
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            match pages
+                .run(
+                    super::contract::Request::PageWait {
+                        page,
+                        frame: None,
+                        locator: Some(locator.clone()),
+                        condition,
+                    },
+                    deadline.min(now + window),
+                )
+                .await
+            {
+                Ok(_) => return Ok(Some(shown)),
+                Err(error)
+                    if matches!(
+                        error.code,
+                        "CONDITION_TIMEOUT" | "NOT_DISPATCHED" | "TIMEOUT"
+                    ) => {}
+                Err(error) => return Err(error),
+            }
         }
-        Err(error) => Err(error),
+        window = (window * 2).min(MAX_PROBE);
     }
+}
+/// The page could not be observed before the deadline; nothing was inferred.
+fn undetermined(page: Reference) -> Error {
+    let mut error = Error::from("SIGN_IN_STATE_UNDETERMINED");
+    error.partial = Some(json!({"page":page,"nextAction":"auth_status"}));
+    error
 }
 async fn text(
     pages: &mut impl Pages,
@@ -560,14 +579,22 @@ enum State {
     SignedOut,
     Unknown,
 }
-async fn state(pages: &mut impl Pages, page: Reference, journey: &Journey) -> Result<State, Error> {
-    if visible(pages, page, &journey.signed_in).await? {
-        return Ok(State::SignedIn);
+async fn state(
+    pages: &mut impl Pages,
+    page: Reference,
+    journey: &Journey,
+    deadline: Instant,
+) -> Result<State, Error> {
+    match visible(pages, page, &journey.signed_in, deadline).await? {
+        Some(true) => return Ok(State::SignedIn),
+        Some(false) => {}
+        None => return Err(undetermined(page)),
     }
-    if visible(pages, page, &journey.signed_out).await? {
-        return Ok(State::SignedOut);
+    match visible(pages, page, &journey.signed_out, deadline).await? {
+        Some(true) => Ok(State::SignedOut),
+        Some(false) => Ok(State::Unknown),
+        None => Err(undetermined(page)),
     }
-    Ok(State::Unknown)
 }
 /// The identity text and whether it contains `expected`; null without an
 /// identity reader.
@@ -629,7 +656,7 @@ pub(crate) async fn status(
             json!({"page":page,"frame":frame,"state":"other_origin","signedIn":Value::Null,"origin":origin,"sideEffects":false}),
         );
     }
-    let state = state(pages, page, journey).await?;
+    let state = state(pages, page, journey, deadline).await?;
     let identity = if state == State::SignedIn {
         observed_identity(pages, page, journey, expected, deadline).await?
     } else {
@@ -803,7 +830,7 @@ pub(crate) async fn sign_in(
         error.partial = Some(json!({"page":page,"origin":origin,"expectedOrigin":journey.origin}));
         return Err(error);
     }
-    match state(pages, page, journey).await? {
+    match state(pages, page, journey, deadline).await? {
         State::SignedIn => {
             let identity =
                 identity(pages, page, journey, expected_identity, None, deadline).await?;
@@ -880,16 +907,19 @@ async fn enter(
         } else {
             "outcome"
         };
-        if visible(pages, page, &journey.signed_in)
+        // Undetermined probes keep waiting; the outcome bound below reports them.
+        if visible(pages, page, &journey.signed_in, wait_until)
             .await
             .map_err(|error| entry_error(error, step, page))?
+            == Some(true)
         {
             return Ok(otp_entered);
         }
         if let Some(failure) = &journey.failure
-            && visible(pages, page, failure)
+            && visible(pages, page, failure, wait_until)
                 .await
                 .map_err(|error| entry_error(error, step, page))?
+                == Some(true)
         {
             let message = text(pages, page, failure, deadline)
                 .await
@@ -903,9 +933,10 @@ async fn enter(
         }
         if let Some(otp) = &journey.otp
             && !otp_entered
-            && visible(pages, page, otp)
+            && visible(pages, page, otp, wait_until)
                 .await
                 .map_err(|error| entry_error(error, step, page))?
+                == Some(true)
         {
             let Some(code) = &values.otp else {
                 let mut error = Error::from("MFA_REQUIRED");

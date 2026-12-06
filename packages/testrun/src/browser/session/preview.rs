@@ -521,8 +521,17 @@ impl Host {
         })
         .await
         .map_err(|_| Error::from("MEDIA_DECODE_FAILED"))??;
-        let identity = self.state.lock().expect("Browser owner").identity.clone();
-        let engine = self.state.lock().expect("Browser owner").engine;
+        let (engine, firefox_headed) = {
+            let state = self.state.lock().expect("Browser owner");
+            (
+                state.engine,
+                state.engine == contract::Engine::Firefox
+                    && state
+                        .identity
+                        .as_ref()
+                        .is_some_and(|identity| identity["mode"] == "headed"),
+            )
+        };
         let mut sources = self.previews.lock().expect("Browser previews");
         let source = sources.get_mut(reference)?;
         if self.connection()?.frame_lane().failure().is_some() {
@@ -556,7 +565,11 @@ impl Host {
         // up to even JPEG dimensions; only this bounded right/bottom padding is mapped.
         let metadata = json!({"streamId":reference.id,"platform":"browser","page":page,"frame":scope.reference,"sourceEpoch":source.epoch,"viewportEpoch":source.viewport_epoch,"seq":source.sequence.to_string(),"codec":"jpeg","mimeType":"image/jpeg","width":decoded.1,"height":decoded.2,"logicalViewport":geometry["viewport"],"dpr":geometry["dpr"],"driverViewport":{"width":raw.params["viewportWidth"],"height":raw.params["viewportHeight"]},"sourceTimestamp":raw.params["timestamp"],"clockDomain":"driver-reported-unverified","arrivalUnixMs":raw.arrival_unix_ms,"publicationUnixMs":super::page::now_ms(),"arrivalToPublicationMs":raw.arrived.elapsed().as_millis(),"healthScope":"owner-connection-only","contentGeometryVerified":false,"transform":null,"coordinateInputAvailable":false,"privacy":"local-private"});
         let mut metadata = metadata;
-        let exact = decoded.1 >= source.bounds.width
+        // Headed Windows Firefox can shift and clip content while reporting
+        // exact viewport dimensions. Those dimensions cannot prove an origin.
+        let window_offset_unverified = cfg!(windows) && firefox_headed;
+        let exact = !window_offset_unverified
+            && decoded.1 >= source.bounds.width
             && decoded.2 >= source.bounds.height
             && (engine == contract::Engine::Firefox
                 || (decoded.1 == source.bounds.width && decoded.2 == source.bounds.height))
@@ -578,11 +591,9 @@ impl Host {
             metadata["inputObservationTtlMs"] = json!(10000);
         }
         metadata["sourceDroppedFrames"] = json!(source.source_dropped + source.discarded);
-        metadata["visibilityLimit"] = if engine == contract::Engine::Firefox
-            && identity
-                .as_ref()
-                .is_some_and(|identity| identity["mode"] == "headed")
-        {
+        metadata["visibilityLimit"] = if window_offset_unverified {
+            json!({"kind":"native-window-content-offset","extentVerified":false})
+        } else if firefox_headed {
             json!({"kind":"native-window-corner-mask","corners":["bottom_left","bottom_right"],"extentVerified":false})
         } else {
             Value::Null

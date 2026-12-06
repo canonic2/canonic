@@ -8,8 +8,8 @@ app failures.
 
 - [Getting started](getting-started.md) helps you choose a host and target, then
   capture a mobile screenshot or check a browser's pages.
-- [Distribution](distribution.md) covers installation availability, dependencies,
-  and updating an existing installation.
+- [Install and update Testrun](distribution.md) covers terminal installers,
+  release archives, source builds, and target prerequisites.
 
 ## Test apps and browsers
 

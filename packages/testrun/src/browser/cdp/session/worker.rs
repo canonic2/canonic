@@ -1034,6 +1034,26 @@ impl Worker {
         owned_process: bool,
         regular_context: bool,
     ) -> Result<Value, Error> {
+        let previous = self.begin_startup_owner(deadline);
+        let result = Box::pin(self.start_owned_context(
+            options,
+            id,
+            deadline,
+            owned_process,
+            regular_context,
+        ))
+        .await;
+        self.end_startup_owner(previous);
+        result
+    }
+    async fn start_owned_context(
+        &mut self,
+        options: LaunchOptions,
+        id: Uuid,
+        deadline: Instant,
+        owned_process: bool,
+        regular_context: bool,
+    ) -> Result<Value, Error> {
         let explicit_proxy = options.context.proxy.is_some();
         let initial_state = self
             .native_load_initial_storage(

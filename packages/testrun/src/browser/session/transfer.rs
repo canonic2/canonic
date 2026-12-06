@@ -479,7 +479,7 @@ impl Host {
         deadline: Instant,
     ) -> Result<Value, Error> {
         self.transfer_scope(reference)?;
-        let (wire, path) = {
+        let (wire, path, failed_incoming) = {
             let transfers = self.transfers.lock().expect("Transfers");
             let d = transfers
                 .downloads
@@ -494,11 +494,43 @@ impl Host {
             (
                 d.wire.clone(),
                 d.summary["artifact"]["path"].as_str().map(PathBuf::from),
+                (d.summary["state"] == "partial_or_failed").then(|| d.incoming.clone()),
             )
         };
-        self.connection()?
+        let connection = self.connection()?;
+        if let Err(error) = connection
             .retained(&wire, "delete", json!({}), deadline, true)
-            .await?;
+            .await
+        {
+            let (connection::Error::Remote(_), Some(incoming)) = (&error, failed_incoming) else {
+                return Err(error.into());
+            };
+            // Playwright delete rethrows a failed download before unlinking it.
+            // A local collection failure alone does not prove the SDK is done.
+            let failure = connection
+                .retained(&wire, "failure", json!({}), deadline, false)
+                .await?;
+            if !failure
+                .as_ref()
+                .and_then(|reply| reply["error"].as_str())
+                .is_some_and(|message| !message.is_empty())
+            {
+                return Err(error.into());
+            }
+            let root = self.journal.directory().join("incoming");
+            let canonical = tokio::fs::canonicalize(&root)
+                .await
+                .map_err(|error| Error::caused("DOWNLOAD_IO", error))?;
+            let parent = incoming.parent().ok_or("FOREIGN_DOWNLOAD_PATH")?;
+            if tokio::fs::canonicalize(parent).await.ok().as_ref() != Some(&canonical) {
+                return Err("FOREIGN_DOWNLOAD_PATH".into());
+            }
+            match tokio::fs::remove_file(incoming).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Error::caused("DOWNLOAD_IO", error)),
+            }
+        }
         if let Some(path) = path {
             tokio::fs::remove_file(path)
                 .await

@@ -1,13 +1,21 @@
 //! Kernel-owned controller exclusion across MCP processes and direct CLI invocations.
 use crate::error::{Error, Result};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use sha2::{Digest, Sha256};
 use std::fs::File;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::path::Path;
+
+/// The Windows folder that `acquire` locks and `inspect` probes.
+#[cfg(windows)]
+const CONTROL_FOLDER: &str = "control";
 
 pub struct ControlLease {
     _file: File,
+    /// Windows byte-range locks keep other processes from reading the locked
+    /// file, so owner diagnostics live beside it.
+    #[cfg(windows)]
+    owner: std::path::PathBuf,
 }
 #[cfg(unix)]
 impl Drop for ControlLease {
@@ -24,48 +32,99 @@ impl Drop for ControlLease {
 impl ControlLease {
     /// Browser ownership spans independent local manager roots.
     pub(crate) fn acquire_browser(target: &str) -> Result<Self> {
-        #[cfg(unix)]
-        return Self::acquire(target);
         #[cfg(windows)]
-        {
-            use canonic_process_kit::endpoint;
-            use sha2::{Digest, Sha256};
-            let unavailable = || Error::new("LEASE_IO", "Cannot open private browser control lock");
-            let path = dirs::data_local_dir()
-                .ok_or_else(unavailable)?
-                .join("Testrun/browser-control")
-                .join(format!(
-                    "{}.lock",
-                    crate::hex::encode(&Sha256::digest(target.as_bytes()))
-                ));
-            let file = endpoint::lock_private_file(&path).map_err(|error| {
-                if matches!(error, canonic_process_kit::Error::AlreadyRunning) {
-                    let mut error = Error::new(
-                        "TARGET_BUSY",
-                        "Another Testrun connection holds browser control",
-                    ).details(serde_json::json!({
-                        "blockingState":"local_process_lease","lockPath":path,
-                        "recoveryAction":"Close the owning session or wait for its cleanup. Keep the lock file in place."
-                    }));
-                    error.retryable = true;
-                    error
-                } else {
-                    unavailable()
-                }
-            })?;
-            Ok(Self { _file: file })
-        }
-        #[cfg(not(any(unix, windows)))]
+        return Self::acquire_windows(
+            target,
+            "browser-control",
+            "Another Testrun connection holds browser control",
+        );
+        #[cfg(not(windows))]
         Self::acquire(target)
     }
 
-    #[cfg(not(unix))]
-    pub(crate) fn inspect(_target: &str) -> Result<Option<(bool, serde_json::Value)>> {
-        Err(Error::new(
-            "UNSUPPORTED_HOST",
-            "Managed iOS control requires a Unix host",
-        ))
+    /// Lock `<local data>/Testrun/<folder>/<target digest>.lock`. The folder is
+    /// per user and independent of data roots and installed versions.
+    #[cfg(windows)]
+    fn acquire_windows(target: &str, folder: &str, busy: &str) -> Result<Self> {
+        let directory = dirs::data_local_dir()
+            .ok_or_else(lock_unavailable)?
+            .join("Testrun")
+            .join(folder);
+        Self::acquire_windows_in(target, &directory, busy)
     }
+    #[cfg(windows)]
+    fn acquire_windows_in(target: &str, directory: &Path, busy: &str) -> Result<Self> {
+        use canonic_process_kit::endpoint;
+        let (path, owner) = windows_paths(directory, target);
+        let file = endpoint::lock_private_file(&path).map_err(|error| {
+            if !matches!(error, canonic_process_kit::Error::AlreadyRunning) {
+                return lock_unavailable();
+            }
+            let reported = read_owner(&owner);
+            let mut error = Error::new("TARGET_BUSY", busy).details(serde_json::json!({
+                "blockingState":"local_process_lease","lockPath":path,
+                "reportedOwnerPid":reported.and_then(|v| v["pid"].as_u64()),
+                "recoveryAction":"Close the owning session or wait for its cleanup. Lock files are not authority; keep them in place."
+            }));
+            error.retryable = true;
+            error
+        })?;
+        let mut lease = Self { _file: file, owner };
+        lease.publish(serde_json::json!({}))?;
+        Ok(lease)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn inspect(target: &str) -> Result<Option<(bool, serde_json::Value)>> {
+        let Some(local) = dirs::data_local_dir() else {
+            return Ok(None);
+        };
+        Self::inspect_windows_in(target, &local.join("Testrun").join(CONTROL_FOLDER))
+    }
+    /// Probe the kernel lock without creating it, then read the advisory owner.
+    #[cfg(windows)]
+    fn inspect_windows_in(
+        target: &str,
+        directory: &Path,
+    ) -> Result<Option<(bool, serde_json::Value)>> {
+        let (path, owner) = windows_paths(directory, target);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                return Err(Error::new(
+                    "LEASE_IO",
+                    "Cannot inspect controller ownership",
+                ));
+            }
+        }
+        let held = match canonic_process_kit::endpoint::lock_private_file(&path) {
+            Ok(probe) => {
+                drop(probe);
+                false
+            }
+            Err(canonic_process_kit::Error::AlreadyRunning) => true,
+            Err(_) => return Err(Error::new("LEASE_IO", "Cannot probe controller ownership")),
+        };
+        Ok(Some((
+            held,
+            read_owner(&owner).unwrap_or(serde_json::Value::Null),
+        )))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn publish(&mut self, mut value: serde_json::Value) -> Result<()> {
+        value["pid"] = serde_json::json!(std::process::id());
+        // Only the lock holder writes, so the staging name cannot collide.
+        let staged = self.owner.with_extension("partial");
+        std::fs::write(&staged, value.to_string())
+            .and_then(|()| crate::artifacts::windows::publish(&staged, &self.owner, true))
+            .map_err(|_| {
+                let _ = std::fs::remove_file(&staged);
+                Error::new("LEASE_IO", "Cannot publish controller ownership")
+            })
+    }
+    #[cfg(not(windows))]
     pub(crate) fn publish(&mut self, mut value: serde_json::Value) -> Result<()> {
         use std::io::{Seek, Write};
         value["pid"] = serde_json::json!(std::process::id());
@@ -205,13 +264,35 @@ impl ControlLease {
             .map_err(|_| Error::new("LEASE_IO", "Cannot record controller lease diagnostics"))?;
         Ok(Self { _file: file })
     }
-    #[cfg(not(unix))]
-    pub fn acquire(_target: &str) -> Result<Self> {
-        Err(Error::new(
-            "UNSUPPORTED_HOST",
-            "Cross-process controller leases require a Unix host",
-        ))
+    #[cfg(windows)]
+    pub fn acquire(target: &str) -> Result<Self> {
+        Self::acquire_windows(
+            target,
+            CONTROL_FOLDER,
+            "Target control is held by another Testrun process",
+        )
     }
+}
+
+#[cfg(windows)]
+fn windows_paths(directory: &Path, target: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let digest = format!("{:x}", Sha256::digest(target.as_bytes()));
+    (
+        directory.join(format!("{digest}.lock")),
+        directory.join(format!("{digest}.owner.json")),
+    )
+}
+
+#[cfg(windows)]
+fn lock_unavailable() -> Error {
+    Error::new("LEASE_IO", "Cannot open private controller lock")
+}
+
+/// Owner records are advisory diagnostics; an unreadable record is absent.
+#[cfg(windows)]
+fn read_owner(path: &Path) -> Option<serde_json::Value> {
+    let bytes = crate::artifacts::read_private_file(path, 16384).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 #[cfg(all(test, unix))]
@@ -325,5 +406,63 @@ mod tests {
         );
         drop(replacement);
         ControlLease::acquire_in("simulator:Acme", &root).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    const BUSY: &str = "Target control is held by another Testrun process";
+
+    #[test]
+    fn controllers_exclude_other_handles_and_release_on_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("locks");
+        let first = ControlLease::acquire_windows_in("android:Acme", &root, BUSY).unwrap();
+        let busy = ControlLease::acquire_windows_in("android:Acme", &root, BUSY)
+            .err()
+            .unwrap();
+        assert_eq!(busy.code, "TARGET_BUSY");
+        assert!(busy.retryable);
+        let details = busy.details.unwrap();
+        assert_eq!(details["reportedOwnerPid"], std::process::id());
+        assert_eq!(details["blockingState"], "local_process_lease");
+        let other = ControlLease::acquire_windows_in("android:Other", &root, BUSY).unwrap();
+        drop(first);
+        ControlLease::acquire_windows_in("android:Acme", &root, BUSY).unwrap();
+        drop(other);
+    }
+
+    #[test]
+    fn inspection_reports_the_holder_without_creating_a_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("locks");
+        assert!(
+            ControlLease::inspect_windows_in("managed:android:Acme", &root)
+                .unwrap()
+                .is_none()
+        );
+        let mut owner =
+            ControlLease::acquire_windows_in("managed:android:Acme", &root, BUSY).unwrap();
+        owner
+            .publish(serde_json::json!({"epoch":"acme-epoch"}))
+            .unwrap();
+        let (held, record) = ControlLease::inspect_windows_in("managed:android:Acme", &root)
+            .unwrap()
+            .unwrap();
+        assert!(held);
+        assert_eq!(record["epoch"], "acme-epoch");
+        assert_eq!(record["pid"], std::process::id());
+        drop(owner);
+        let (held, _) = ControlLease::inspect_windows_in("managed:android:Acme", &root)
+            .unwrap()
+            .unwrap();
+        assert!(!held);
+        ControlLease::acquire_windows_in("managed:android:Acme", &root, BUSY).unwrap();
+        assert!(
+            ControlLease::inspect_windows_in("managed:android:Other", &root)
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -47,7 +47,6 @@ async fn load_navigation_follows_client_redirect_without_replaying_navigation() 
         assert_eq!(result["response"]["status"], 200);
         worker
     });
-    isolated_scope(&mut peer, true).await;
     let lifecycle = command(&mut peer, "Page.setLifecycleEventsEnabled").await;
     reply(&mut peer, &lifecycle, json!({})).await;
     let network = command(&mut peer, "Network.enable").await;
@@ -129,7 +128,6 @@ async fn navigation_method_failure_keeps_cdp_code_and_message_in_the_batch_recei
         assert_eq!(worker.shared.state.lock().unwrap().phase, Phase::Ready);
         worker
     });
-    isolated_scope(&mut peer, true).await;
     let lifecycle = command(&mut peer, "Page.setLifecycleEventsEnabled").await;
     reply(&mut peer, &lifecycle, json!({})).await;
     let network = command(&mut peer, "Network.enable").await;

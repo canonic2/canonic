@@ -1,5 +1,5 @@
-//! Nonblocking Windows AF_UNIX I/O for the shared viewer protocol.
-use crate::windows_ipc::IdleBackoff;
+//! Nonblocking Windows AF_UNIX I/O for retained sessions and the shared viewer protocol.
+use super::IdleBackoff;
 use canonic_process_kit::{endpoint, net::Stream};
 use std::{
     future::Future,
@@ -13,7 +13,7 @@ use tokio::{
     time::{Sleep, sleep},
 };
 
-pub(super) async fn lost(listener: &endpoint::Endpoint<'_>) {
+pub(crate) async fn lost(listener: &endpoint::Endpoint<'_>) {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     loop {
         interval.tick().await;
@@ -23,7 +23,7 @@ pub(super) async fn lost(listener: &endpoint::Endpoint<'_>) {
     }
 }
 
-pub(super) async fn accept(listener: &endpoint::Endpoint<'_>) -> io::Result<Option<Socket>> {
+pub(crate) async fn accept(listener: &endpoint::Endpoint<'_>) -> io::Result<Option<Socket>> {
     let mut backoff = IdleBackoff::default();
     loop {
         match listener.listener().accept() {
@@ -85,14 +85,14 @@ impl Retry {
     }
 }
 
-pub(super) struct Socket {
+pub(crate) struct Socket {
     stream: Stream,
     read: Retry,
     write: Retry,
 }
 
 impl Socket {
-    pub(super) fn new(stream: Stream) -> io::Result<Self> {
+    pub(crate) fn new(stream: Stream) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,

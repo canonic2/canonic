@@ -18,7 +18,6 @@ async fn scope(peer: &mut Peer, fresh: bool) {
     .await;
 }
 async fn navigation(peer: &mut Peer, url: &str, fresh: bool, fail: bool) {
-    scope(peer, fresh).await;
     for method in ["Page.setLifecycleEventsEnabled", "Network.enable"] {
         let call = command(peer, method).await;
         reply(peer, &call, json!({})).await;
@@ -42,7 +41,7 @@ async fn navigation(peer: &mut Peer, url: &str, fresh: bool, fail: bool) {
         "Navigation must reach load before tracing or further preparation"
     );
     send(peer,json!({"method":"Page.lifecycleEvent","sessionId":"session-acme","params":{"frameId":"frame-acme","loaderId":"loader-acme","name":"load","timestamp":1.0}})).await;
-    scope(peer, false).await;
+    scope(peer, fresh).await;
     let geometry = command(peer, "Runtime.evaluate").await;
     reply(
         peer,

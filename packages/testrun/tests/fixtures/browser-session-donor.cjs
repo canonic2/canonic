@@ -95,7 +95,34 @@ async function chrome() {
       target.type === 'page' && target.browserContextId && !baseline.browserContextIds.includes(target.browserContextId)
     )?.browserContextId;
     assert.equal(typeof defaultContextId, 'string', 'Fixture needs the exact default context identity');
-    return {endpoint, contextId: browserContextId, defaultContextId, stop, async check() {
+    async function queryCache(seed) {
+      const {sessionId} = await command('Target.attachToTarget', {targetId, flatten: true});
+      try {
+        await command('Page.enable', {}, sessionId);
+        const {frameTree} = await command('Page.getFrameTree', {}, sessionId);
+        const {executionContextId} = await command('Page.createIsolatedWorld', {
+          frameId: frameTree.frame.id, worldName: 'canonic.testrun.page.v1', grantUniveralAccess: false,
+        }, sessionId);
+        const expression = seed ? `(() => {
+          const key = Symbol.for('canonic.testrun.condition-query.v1');
+          const counter = Symbol.for('acme.legacy-query-calls');
+          if (Object.getOwnPropertyDescriptor(globalThis, key)) throw Error('Prior helper already exists');
+          globalThis[counter] = 0;
+          Object.defineProperty(globalThis, key, {value: options => {
+            globalThis[counter]++;
+            return {satisfied: options.condition.kind === 'url' && location.href === options.condition.value};
+          }});
+          return {legacyCalls: globalThis[counter], url: location.href};
+        })()` : `({legacyCalls: globalThis[Symbol.for('acme.legacy-query-calls')], url: location.href})`;
+        const value = await command('Runtime.evaluate', {expression, contextId: executionContextId, returnByValue: true}, sessionId);
+        assert.equal(value.exceptionDetails, undefined, JSON.stringify(value.exceptionDetails));
+        assert.equal(typeof value.result.value.legacyCalls, 'number', 'Seeded donor world was not preserved');
+        return value.result.value;
+      } finally {
+        await command('Target.detachFromTarget', {sessionId});
+      }
+    }
+    return {endpoint, contextId: browserContextId, defaultContextId, stop, queryCache, async check() {
       const expected = baseline.browserContextIds.sort();
       const deadline = Date.now() + 5000;
       let contexts;
@@ -237,6 +264,12 @@ async function ownedPageWitness() {
     for await (const line of input) {
       if (line === 'stop') break;
       const [command, name] = line.split(' ');
+      if (command === 'seed-query-cache' || command === 'query-cache-status') {
+        assert.equal(engine, 'chrome');
+        assert.equal(name, undefined);
+        report(await donor.queryCache(command === 'seed-query-cache'));
+        continue;
+      }
       assert.equal(command, 'check');
       if (name) await witness.check(name);
       await donor.check();

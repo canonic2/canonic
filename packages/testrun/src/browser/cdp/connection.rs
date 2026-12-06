@@ -49,6 +49,7 @@ pub enum Loss {
     Eof,
     Read,
     Write,
+    WriteTimeout,
     Protocol,
     EventCapacity,
     ReplyCapacity,
@@ -72,6 +73,8 @@ pub enum Error {
     ScopeClosing,
     #[error("CDP scoped owner closed ({dispatch:?}); caller effects are not confirmed")]
     ScopeClosed { dispatch: Dispatch },
+    #[error("CDP target renderer crashed ({dispatch:?}); caller effects are not confirmed")]
+    TargetCrashed { dispatch: Dispatch },
     #[error(
         "CDP retired-call ownership is full; close the connection before admitting more closed calls"
     )]
@@ -813,6 +816,11 @@ impl Shared {
                 {
                     self.frames.fence(session);
                 }
+                if event.method == "Inspector.targetCrashed"
+                    && let Some(session) = event.session_id.as_deref()
+                {
+                    self.fail_crashed(session)?;
+                }
                 self.events.push(event, text.len())
             }
             Incoming::Reply {
@@ -1017,7 +1025,8 @@ where
         let expires = call.deadline.min(Instant::now() + WRITE_BUDGET);
         match timeout_at(expires, sink.send(Message::Text(call.text.into()))).await {
             Ok(Ok(())) => {}
-            _ => return Loss::Write,
+            Ok(Err(_)) => return Loss::Write,
+            Err(_) => return Loss::WriteTimeout,
         }
     }
 }
