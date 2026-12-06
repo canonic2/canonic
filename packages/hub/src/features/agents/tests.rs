@@ -297,8 +297,12 @@ fn admission_retry_and_cancellation_preserve_unknown_effects() {
         "agent work never revises the task"
     );
     assert_eq!(next.agents[&operation.agent_id].state, State::Starting);
+    let host_mode = Input {
+        shield_mode: Some("default".into()),
+        ..input.clone()
+    };
     assert_eq!(
-        operations::existing(&next, "agent_start", &input)
+        operations::existing(&next, "agent_start", &host_mode)
             .unwrap()
             .unwrap()
             .id,

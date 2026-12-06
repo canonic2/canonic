@@ -881,6 +881,7 @@ fn serve_engine(
     identity
         .capabilities
         .push(super::AGENT_TERMINAL_KIND.into());
+    identity.capabilities.push(super::SHIELD_LAUNCH_HOME.into());
     #[cfg(debug_assertions)]
     if fixture.is_some() && fixture_owner::legacy_process_list() {
         identity

@@ -59,7 +59,11 @@ pub(crate) fn start(root: &Path, mut input: Start) -> Result<Value> {
         input.model.as_deref(),
         input.prompt.as_deref(),
     )?;
-    if let Some(mode) = &input.shield_mode {
+    // Only explicit presets use the launching CLI's terminal. The detached
+    // owner resolves omission after reserving the execution and checking for replay.
+    if let Some(mode) =
+        crate::features::agents::shield::explicit_preset(input.shield_mode.as_deref())
+    {
         let state = super::storage::Store::snapshot(root)?;
         let workspace = state.workspaces.get(&input.workspace).ok_or_else(|| {
             Error::new(
