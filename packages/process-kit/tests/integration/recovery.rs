@@ -76,6 +76,18 @@ fn connect_or_start_waits_for_the_live_lease_before_activating() {
     assert_eq!(activations, 0);
 }
 
+/// Check the result of bounding an accepted probe stream's reads. The client
+/// gives up after its short I/O limit and may already have closed the stream;
+/// macOS then refuses socket options with `EINVAL`, while the request it sent
+/// stays readable.
+fn bounded(result: std::io::Result<()>) {
+    match result {
+        Err(error)
+            if cfg!(target_os = "macos") && error.kind() == std::io::ErrorKind::InvalidInput => {}
+        other => other.unwrap(),
+    }
+}
+
 #[test]
 fn connect_or_start_retries_dropped_and_timed_out_identity_probes_before_replacement() {
     for timeout in [false, true] {
@@ -92,9 +104,7 @@ fn connect_or_start_retries_dropped_and_timed_out_identity_probes_before_replace
         });
         let (mut first, _) = wait(|| endpoint.listener().accept().ok());
         first.set_nonblocking(false).unwrap();
-        first
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
+        bounded(first.set_read_timeout(Some(Duration::from_secs(1))));
         let probe: protocol::Control = frame::read_json(&mut first, frame::DEFAULT_LIMIT).unwrap();
         assert_eq!(probe.action, "identity");
         // A retained silent stream exceeds io; closing it models a lost reply.
@@ -106,9 +116,7 @@ fn connect_or_start_retries_dropped_and_timed_out_identity_probes_before_replace
         };
         let (mut second, _) = wait(|| endpoint.listener().accept().ok());
         second.set_nonblocking(false).unwrap();
-        second
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
+        bounded(second.set_read_timeout(Some(Duration::from_secs(1))));
         let retry: protocol::Control = frame::read_json(&mut second, frame::DEFAULT_LIMIT).unwrap();
         assert_eq!(retry.action, "identity");
         assert_eq!(probe.request_id, retry.request_id);
