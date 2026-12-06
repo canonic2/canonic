@@ -2,7 +2,7 @@
 
 <a id="distribution"></a>
 
-The [download page](https://canonic.sh/testrun/#install) lists the latest complete
+The [Install page](https://canonic.sh/testrun/install/) lists the latest complete
 release when available. Release archives target macOS, Windows and Linux on
 ARM64 and x64 (AMD64). Linux archives carry Canonic signatures. Windows and
 macOS archives are offered without publisher signing or notarization.
@@ -30,7 +30,24 @@ PowerShell window to pick up the change.
 Run `testrun --version` to verify the installation. Run the same installer again
 to update. Use the archive steps below to verify a Linux signature with Cosign.
 
-## Install a release archive
+## Install in one command
+
+On macOS or Linux:
+
+```sh
+curl -fsSL https://canonic.sh/testrun/install.sh | sh
+```
+
+On Windows, run in PowerShell:
+
+```powershell
+irm -UseBasicParsing https://canonic.sh/testrun/install.ps1 | iex
+```
+
+Open a new terminal if prompted and run `testrun --version`. Rerun the same
+command to update your installation.
+
+## Install a release archive manually
 
 1. Download the archive for your operating system and architecture. Compare its
    SHA-256 with the published checksum. On Linux, verify the Sigstore bundle with
