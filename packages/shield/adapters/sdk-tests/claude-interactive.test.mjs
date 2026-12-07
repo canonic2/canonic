@@ -14,7 +14,7 @@ import { policyChangeSteps, reviewStatus } from './policy-proposal.mjs';
 
 const exec = promisify(execFile);
 const helper = fileURLToPath(new URL('./claude-terminal.py', import.meta.url));
-const initializer = fileURLToPath(new URL('../../tests/integration/operator_terminal.py', import.meta.url));
+const initializer = fileURLToPath(new URL('../../crates/shield/tests/integration/operator_terminal.py', import.meta.url));
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const unstyle = text => text.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
   .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');

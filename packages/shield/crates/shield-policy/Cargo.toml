@@ -1,0 +1,49 @@
+[package]
+name = "shield-policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+canonic-registry-kit.workspace = true
+clap.workspace = true
+globset = "0.4.20"
+# serde-saphyr's parser, used directly for the source spans of policy file edits.
+granit-parser = { version = "2.2", default-features = false, features = ["std", "comments"] }
+graphql-parser = "0.4.1"
+# Offline site boundaries for reusable web permission drafts.
+psl = "=2.1.265"
+regex-automata = "0.4.18"
+ring.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+shield-json.workspace = true
+shield-shell-syntax.workspace = true
+shield-trace.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["fs", "user"] }
+rustix = { workspace = true, features = ["process", "fs", "net", "event"] }
+toml_edit.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+
+[dev-dependencies]
+assert_fs.workspace = true
+canonic-mcp-kit.workspace = true
+proptest.workspace = true
+shield-test-support.workspace = true
+shield-trace = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

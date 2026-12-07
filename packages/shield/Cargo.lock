@@ -350,45 +350,20 @@ version = "0.75.0"
 dependencies = [
  "assert_cmd",
  "assert_fs",
- "atomicwrites",
- "base64",
- "blake3",
  "canonic-mcp-kit",
- "canonic-process-kit",
- "canonic-registry-kit",
- "canonic-tui-kit",
  "clap",
- "ctrlc",
- "globset",
- "granit-parser",
- "graphql-parser",
  "insta",
- "libproc",
  "nix 0.32.0",
- "object",
  "portable-pty",
  "predicates",
- "process-wrap",
- "proptest",
- "psl",
  "regex",
- "regex-automata",
  "ring",
- "rustix 1.1.6",
- "rustls",
- "semver",
- "serde",
  "serde-saphyr",
  "serde_json",
- "shield-shell-syntax",
- "signal-hook 0.4.6",
+ "shield-app",
  "tempfile",
- "thiserror 2.0.21",
- "toml_edit",
- "url",
  "win32job",
  "winapi-util",
- "windows-permissions",
  "winsafe",
 ]
 
@@ -2326,10 +2301,135 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
+name = "shield-app"
+version = "0.75.0"
+dependencies = [
+ "assert_fs",
+ "atomicwrites",
+ "base64",
+ "blake3",
+ "canonic-mcp-kit",
+ "canonic-process-kit",
+ "canonic-registry-kit",
+ "canonic-tui-kit",
+ "clap",
+ "insta",
+ "nix 0.32.0",
+ "predicates",
+ "proptest",
+ "ring",
+ "rustix 1.1.6",
+ "rustls",
+ "semver",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "shield-json",
+ "shield-native",
+ "shield-policy",
+ "shield-test-support",
+ "shield-trace",
+ "signal-hook 0.4.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml_edit",
+ "url",
+ "win32job",
+ "winapi-util",
+ "windows-permissions",
+ "winsafe",
+]
+
+[[package]]
+name = "shield-json"
+version = "0.0.0"
+dependencies = [
+ "canonic-registry-kit",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "shield-native"
+version = "0.0.0"
+dependencies = [
+ "assert_fs",
+ "ctrlc",
+ "libproc",
+ "nix 0.32.0",
+ "object",
+ "process-wrap",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "shield-policy",
+ "shield-test-support",
+ "shield-trace",
+ "signal-hook 0.4.6",
+ "thiserror 2.0.21",
+ "win32job",
+ "winapi-util",
+ "windows-permissions",
+ "winsafe",
+]
+
+[[package]]
+name = "shield-policy"
+version = "0.75.0"
+dependencies = [
+ "assert_fs",
+ "canonic-mcp-kit",
+ "canonic-registry-kit",
+ "clap",
+ "globset",
+ "granit-parser",
+ "graphql-parser",
+ "nix 0.32.0",
+ "proptest",
+ "psl",
+ "regex-automata",
+ "ring",
+ "rustix 1.1.6",
+ "semver",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "shield-json",
+ "shield-shell-syntax",
+ "shield-test-support",
+ "shield-trace",
+ "thiserror 2.0.21",
+ "toml_edit",
+ "url",
+ "winapi-util",
+]
+
+[[package]]
 name = "shield-shell-syntax"
 version = "0.0.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "shield-test-support"
+version = "0.0.0"
+dependencies = [
+ "assert_fs",
+ "base64",
+ "shield-trace",
+ "tempfile",
+ "winsafe",
+]
+
+[[package]]
+name = "shield-trace"
+version = "0.0.0"
+dependencies = [
+ "assert_fs",
+ "serde_json",
+ "shield-json",
 ]
 
 [[package]]

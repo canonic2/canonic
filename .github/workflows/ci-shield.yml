@@ -50,4 +50,4 @@ jobs:
     uses: ./.github/workflows/ci-windows.yml
     with:
       package: shield
-      tests: test(execution::windows_process::tests::windows_owned_job_)
+      tests: test(windows_process::tests::windows_owned_job_)

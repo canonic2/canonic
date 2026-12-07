@@ -1,22 +1,54 @@
-[package]
-name = "canonic-shield"
+[workspace]
+resolver = "3"
+members = [
+    "crates/shield", "crates/shield-app", "crates/shield-json", "crates/shield-native", "crates/shield-policy",
+    "crates/shield-shell-syntax", "crates/shield-test-support", "crates/shield-trace", "xtask",
+]
+default-members = [
+    "crates/shield", "crates/shield-app", "crates/shield-json", "crates/shield-native",
+    "crates/shield-policy", "crates/shield-shell-syntax", "crates/shield-trace",
+]
+
+[workspace.package]
 version = "0.75.0"
 edition = "2024"
 rust-version = "1.102"
 publish = false
 license-file = "../../LICENSE"
-description = "Standalone AI-agent protection CLI"
 
-# Commands in this folder select Shield unless workspace members are requested.
-[workspace]
-members = ["crates/shield-shell-syntax", "xtask"]
-
-[lib]
-name = "shield"
-
-[[bin]]
-name = "shield"
-path = "src/main.rs"
+[workspace.dependencies]
+assert_fs = "1.1"
+base64 = "0.23.1"
+canonic-mcp-kit = { version = "0.29.0", path = "../mcp-kit" }
+canonic-registry-kit = { version = "0.7.0", path = "../registry-kit" }
+clap = { version = "4.5", features = ["derive"] }
+insta = { version = "1.49", features = ["filters"] }
+nix = "0.32"
+object = { version = "0.41.0", default-features = false, features = ["read_core", "std"] }
+predicates = "3.1"
+proptest = { version = "1.11", default-features = false, features = ["std"] }
+ring = "0.17.14"
+rustix = "1.1.6"
+semver = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
+signal-hook = "0.4"
+shield-app = { path = "crates/shield-app" }
+shield-json = { path = "crates/shield-json" }
+shield-native = { path = "crates/shield-native" }
+shield-policy = { path = "crates/shield-policy" }
+shield-shell-syntax = { path = "crates/shield-shell-syntax" }
+shield-test-support = { path = "crates/shield-test-support" }
+shield-trace = { path = "crates/shield-trace" }
+tempfile = "3"
+thiserror = "2.0"
+toml_edit = "0.25"
+url = "2.5.9"
+win32job = "2.0.3"
+winapi-util = "0.1.11"
+windows-permissions = "0.2.4"
+winsafe = { version = "0.0.29", features = ["advapi"] }
 
 # Without debug info, macOS builds keep no per-unit object files in deps/.
 # Kept objects pile up with every edit, and a crowded deps/ slows every test
@@ -41,82 +73,6 @@ inherits = "release"
 debug = 2
 debug-assertions = true
 strip = "none"
-
-[dependencies]
-shield-shell-syntax = { path = "crates/shield-shell-syntax" }
-canonic-tui-kit = { version = "0.6.0", path = "../tui-kit" }
-canonic-registry-kit = { version = "0.7.0", path = "../registry-kit" }
-canonic-mcp-kit = { version = "0.29.0", path = "../mcp-kit", features = ["worker-process"] }
-canonic-process-kit = { version = "0.10.0", path = "../process-kit" }
-tempfile = "3"
-blake3 = "1.8.2"
-clap = { version = "4.5", features = ["derive"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
-# serde-saphyr's parser, used directly for the source spans of policy file edits.
-granit-parser = { version = "2.2", default-features = false, features = ["std", "comments"] }
-semver = "1.0"
-globset = "0.4.20"
-graphql-parser = "0.4.1"
-regex-automata = "0.4.18"
-url = "2.5.9"
-# Offline site boundaries for reusable web permission drafts.
-psl = "=2.1.265"
-ring = "0.17.14"
-thiserror = "2.0"
-# Enforce the patched TLS provider floor for registry acquisition.
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-toml_edit = "0.25"
-
-[build-dependencies]
-blake3 = "1.8.2"
-canonic-mcp-kit = { version = "0.29.0", path = "../mcp-kit", features = ["docs-build"] }
-
-[target.'cfg(unix)'.dependencies]
-signal-hook = "0.4"
-rustix = { version = "1.1.6", features = ["process", "termios", "fs", "time", "net", "event"] }
-nix = { version = "0.32", features = ["fs", "signal", "process", "user"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
-
-[target.'cfg(windows)'.dependencies]
-atomicwrites = "0.4.4"
-ctrlc = "3.5.2"
-# UTF-16 encoded PowerShell launch commands keep project paths literal.
-base64 = "0.23.1"
-win32job = "2.0.3"
-# Suspend before assigning owned Jobs, then resume through a safe stable API.
-process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object", "creation-flags"] }
-object = { version = "0.41.0", default-features = false, features = ["read_core", "pe", "std"] }
-# Safe handle-based file identity on stable Rust.
-winapi-util = "0.1.11"
-windows-permissions = "0.2.4"
-winsafe = { version = "0.0.29", features = ["advapi"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-libproc = "0.15.0"
-
-[dev-dependencies]
-# Exercise the Windows PE contract on every development host.
-object = { version = "0.41.0", default-features = false, features = ["read_core", "pe", "elf", "std"] }
-base64 = "0.23.1"
-canonic-registry-kit = { version = "0.7.0", path = "../registry-kit", features = ["test-support"] }
-# Builds fixture documentation bundles for the bundled-docs integration tests.
-canonic-mcp-kit = { version = "0.29.0", path = "../mcp-kit", features = ["docs-build"] }
-assert_cmd = "2.2"
-assert_fs = "1.1"
-insta = { version = "1.49", features = ["filters"] }
-predicates = "3.1"
-proptest = { version = "1.11", default-features = false, features = ["std"] }
-regex = "1.13.1"
-
-[target.'cfg(windows)'.dev-dependencies]
-portable-pty = "0.9.0"
-
-[lints]
-workspace = true
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

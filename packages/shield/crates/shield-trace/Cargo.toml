@@ -1,0 +1,20 @@
+[package]
+name = "shield-trace"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+serde_json.workspace = true
+shield-json.workspace = true
+
+[dev-dependencies]
+assert_fs.workspace = true
+
+[lints]
+workspace = true

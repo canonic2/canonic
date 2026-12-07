@@ -61,7 +61,8 @@ function CopyNotice([string]$Source, [string]$Relative) {
     return $Relative.Replace('\', '/')
 }
 try {
-    $metadata = (ReadToolOutput 'cargo' @('metadata', '--locked', '--offline', '--format-version', '1', '--filter-platform', $triple)) | ConvertFrom-Json
+    $metadata = (ReadToolOutput 'cargo' @('metadata', '--manifest-path', 'crates/shield/Cargo.toml',
+        '--locked', '--offline', '--format-version', '1', '--filter-platform', $triple)) | ConvertFrom-Json
     $sysroot = ReadToolOutput 'rustc' @('--print', 'sysroot')
     $compiler = ReadToolOutput 'rustc' @('--version')
     $packages = @{}
@@ -95,9 +96,15 @@ try {
     Copy-Item -LiteralPath (Join-Path $package 'LICENSE') -Destination (Join-Path $stage 'LICENSE')
     $rows = @()
     $firstParty = @()
+    # Match the Rust release packager's first-party notice list.
+    $firstPartyNames = @(
+        'canonic-shield', 'shield-app', 'shield-json', 'shield-native', 'shield-policy',
+        'shield-shell-syntax', 'shield-trace', 'canonic-mcp-kit', 'canonic-process-kit',
+        'canonic-registry-kit', 'canonic-tui-kit'
+    )
     foreach ($id in ($seen.Keys | Sort-Object)) {
         $item = $packages[$id]
-        if ($item.name -in @('canonic-shield', 'canonic-mcp-kit', 'canonic-registry-kit', 'canonic-tui-kit', 'shield-shell-syntax') -and !$item.source) {
+        if ($item.name -in $firstPartyNames -and !$item.source) {
             $firstParty += "$($item.name) $($item.version)"
             continue
         }

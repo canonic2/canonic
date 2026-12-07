@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Shield version in Cargo.toml and CHANGELOG.md
+        description: Shield version in the workspace Cargo.toml and CHANGELOG.md
         required: true
         type: string
       commit:

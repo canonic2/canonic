@@ -1,0 +1,65 @@
+[package]
+name = "shield-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+description = "Shield project, review and agent application"
+
+[dependencies]
+shield-json.workspace = true
+shield-native.workspace = true
+shield-policy.workspace = true
+shield-trace.workspace = true
+canonic-tui-kit = { version = "0.6.0", path = "../../../tui-kit" }
+canonic-registry-kit.workspace = true
+canonic-mcp-kit = { workspace = true, features = ["worker-process"] }
+canonic-process-kit = { version = "0.10.0", path = "../../../process-kit" }
+tempfile.workspace = true
+blake3 = "1.8.2"
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+semver.workspace = true
+url.workspace = true
+ring.workspace = true
+thiserror.workspace = true
+# Enforce the patched TLS provider floor for registry acquisition.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+toml_edit.workspace = true
+
+[build-dependencies]
+blake3 = "1.8.2"
+canonic-mcp-kit = { workspace = true, features = ["docs-build"] }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook.workspace = true
+rustix = { workspace = true, features = ["process", "termios", "fs", "time", "net", "event"] }
+nix = { workspace = true, features = ["fs", "signal", "process", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+atomicwrites = "0.4.4"
+# UTF-16 encoded PowerShell launch commands keep project paths literal.
+base64.workspace = true
+win32job.workspace = true
+winapi-util.workspace = true
+windows-permissions.workspace = true
+winsafe.workspace = true
+
+[dev-dependencies]
+assert_fs.workspace = true
+base64.workspace = true
+# Builds fixture bundles for the bundled documentation tests.
+canonic-mcp-kit = { workspace = true, features = ["docs-build"] }
+canonic-registry-kit = { workspace = true, features = ["test-support"] }
+insta.workspace = true
+predicates.workspace = true
+proptest.workspace = true
+shield-policy = { workspace = true, features = ["test-support"] }
+shield-test-support.workspace = true
+shield-trace = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

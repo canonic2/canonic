@@ -1,13 +1,13 @@
 [package]
 name = "shield-shell-syntax"
 version = "0.0.0"
-edition = "2024"
-rust-version = "1.102"
-publish = false
-license-file = "../../../../LICENSE"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
+serde.workspace = true
 
 [lints]
 workspace = true

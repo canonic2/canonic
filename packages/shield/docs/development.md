@@ -54,7 +54,7 @@ SHIELD_FIND_TEST_REGISTRY=/path/to/shield-registry cargo nextest run --locked --
 
 Shield yields Baseline's unclassified-command refusal to directory options,
 `cd`, checked reads and `find -exec` only for Baseline rules it has reviewed.
-`src/policy/baseline.rs` recognizes them by content in a pack that declares
+`crates/shield-policy/src/policy/baseline.rs` recognizes them by content in a pack that declares
 itself `canonic/baseline`, from the release that introduced each behavior on,
 so a Baseline release that keeps those rules needs no Shield change. The first fixture runs every published Baseline from 0.21.3 on with
 the Git pack. The second checks that each published release keeps exactly
@@ -308,6 +308,31 @@ location, run its isolated repository acceptance separately:
 cargo test --locked --test integration windows_git_inspections -- --ignored
 ```
 
+## Cargo workspace
+
+Run Cargo from `packages/shield/` to use the pinned toolchain, lockfile and
+Cargo configuration. The virtual manifest supplies the release version,
+shared dependency versions and lints. The product crates are the default
+members. Use `--package` to select one crate and `--workspace` to include
+development tooling.
+
+Application tests enable fixture support in the policy and trace dependencies.
+Switching between unit tests and a plain debug build can rebuild affected crates.
+The fixture-enabled binary uses a separate resident MCP fingerprint. The
+ordinary debug and release builds use process-wide configuration selection.
+
+| Crate | Folder | Owns |
+| --- | --- | --- |
+| `canonic-shield` | `crates/shield/` | The `shield` executable and integration tests, including their CLI and compatibility fixtures |
+| `shield-app` | `crates/shield-app/` | CLI routing, MCP and native hook adapters, enrolled project state, reviewed changes, approvals and persistence. The build script embeds docs and skills and computes the resident MCP fingerprint |
+| `shield-policy` | `crates/shield-policy/` | Policy models and compiled evaluation, project policy source selection, shell analysis, and request-scoped resource observations |
+| `shield-native` | `crates/shield-native/` | Platform executable binding, exact launch preparation, process ownership and Windows host file and console interfaces |
+| `shield-json` | `crates/shield-json/` | Strict parsing, bounded JSON serialization and canonical digest input |
+| `shield-trace` | `crates/shield-trace/` | Bounded event recording and request spans across threads |
+| `shield-shell-syntax` | `crates/shield-shell-syntax/` | Bounded POSIX and Bash syntax, word decoding and source spans |
+| `shield-test-support` | `crates/shield-test-support/` | Development-only home, Git, filesystem and trace fixtures |
+| `xtask` | `xtask/` | Installation, release builds and targeted development commands |
+
 ## Source ownership
 
 Shield separates policy decisions from filesystem observations, host adapters,
@@ -315,39 +340,39 @@ and operator workflows. Start with the module for the behavior you are changing:
 
 | Area | Source |
 | --- | --- |
-| Operator commands and routing | `src/cli/public.rs`, `src/cli.rs`, `src/lib.rs` |
-| Policy documents, schema, templates and variables | `src/policy.rs`, `policy/model.rs` and `policy/model/` |
-| Rule predicates, selectors and argv grammars | `policy/rules.rs` and `policy/rules/` |
-| Typed requests and resource-evidence interface | `policy/resolution/normalized.rs`, `policy/rules/resources.rs` |
-| Filesystem observations and supported command effects | `src/location.rs`, `location/directory.rs`, `location/text.rs`, `location/node.rs` |
+| Operator commands and routing | `crates/shield-app/src/cli/public.rs`, `crates/shield-app/src/cli.rs`, `crates/shield-app/src/lib.rs` |
+| Policy documents, schema, templates and variables | `crates/shield-policy/src/policy.rs`, `crates/shield-policy/src/policy/model.rs` and `crates/shield-policy/src/policy/model/` |
+| Rule predicates, selectors and argv grammars | `crates/shield-policy/src/policy/rules.rs` and `crates/shield-policy/src/policy/rules/` |
+| Typed requests and resource-evidence interface | `crates/shield-policy/src/policy/resolution/normalized.rs`, `crates/shield-policy/src/policy/rules/resources.rs` |
+| Filesystem observations and supported command effects | `crates/shield-policy/src/location.rs`, `crates/shield-policy/src/location/directory.rs`, `crates/shield-policy/src/location/text.rs`, `crates/shield-policy/src/location/node.rs` |
 | Bounded POSIX/Bash parsing, literal words and source spans | `crates/shield-shell-syntax/` |
-| Shell policy evaluation, expansion, redaction, directory outcomes and PID provenance | `src/shell.rs` and `shell/` |
-| Declared directory options | `policy/rules/directories.rs` |
-| Compiled plans, indexes, and policy comparison | `policy/resolution.rs` and `policy/resolution/` |
-| Pack dependencies and profile bounds | `policy/dependencies.rs` and `policy/dependencies/` |
-| Project composition, captured source, and evaluation | `src/configuration.rs` and `configuration/` |
-| Shared project, policy and request inspection | `review/project.rs`, `review/history.rs`, `review/approvals.rs` |
-| Pack discovery, acquisition and candidate preparation | `review/packs.rs`, `review/packs/`, `review/registries.rs` |
-| Writing the policy files, writer lease and connection publication | `review/files/write.rs`, `review/publication.rs`, `review/publication/`, `review/changes/diff.rs` |
-| CLI questions, reviews and confirmation | `review/operator/` |
-| Agent configuration ownership and repair mechanics | `review/integrations.rs`, `review/integrations/`, `review/path_access.rs` |
-| Approval clocks and request-specific grants | `review/clock.rs`, `review/read_approval.rs`, `review/run_approval.rs` |
-| Following the policy files, disposable cache, and history | `review/files.rs`, `review/cache.rs`, `review/storage/history.rs`, `history/correlation.rs` |
-| Contained object directories | `review/storage/objects.rs` |
-| Retained proposal report projections and MCP publication | `review/reports.rs`, `mcp/resources.rs` |
-| Request-owned operation stages and MCP progress | `review/progress.rs`, `mcp/progress.rs` |
-| Durable preparation, task storage and management | `review/changes/preparation.rs`, `review/preparation_tasks/`, `mcp/tasks.rs` |
-| Agent payloads, setup codecs, and replies | `src/agents.rs`, `agents/claude_code.rs`, `agents/codex.rs`, `agents/setup.rs` |
-| Shared hook dispatch and feedback | `agents/hook.rs`, `agents/feedback.rs`, `src/agent_message.rs` |
-| Host-specific MCP confirmation | `agents/review.rs`, `agents/*/review.rs` |
-| MCP startup, transport handler, and output | `src/mcp_io.rs`, `src/mcp.rs`, `mcp/response.rs`, `mcp/messages.rs` |
-| MCP tools, schemas, snapshots, and cursors | `review/mcp/` |
-| Guided input plans and bounded form continuations | `review/mcp/elicitation.rs`, `review/mcp/elicitation/guided.rs`, `mcp/elicitation.rs` |
-| Bundled Markdown guides | `build.rs`, `review/mcp/documentation.rs` |
-| Runtime snapshots and protected handoff | `src/runtime.rs`, `review/runtime/consumer.rs`, `src/enforcement.rs` |
-| Supported native launches and cleanup | `src/execution.rs` and `execution/` |
-| Document validation and pack fixtures | `src/application.rs` |
-| Private process diagnostics | `src/diagnostics.rs` |
+| Shell policy evaluation, expansion, redaction, directory outcomes and PID provenance | `crates/shield-policy/src/shell.rs` and `crates/shield-policy/src/shell/` |
+| Declared directory options | `crates/shield-policy/src/policy/rules/directories.rs` |
+| Compiled plans, indexes, and policy comparison | `crates/shield-policy/src/policy/resolution.rs` and `crates/shield-policy/src/policy/resolution/` |
+| Pack dependencies and profile bounds | `crates/shield-policy/src/policy/dependencies.rs` and `crates/shield-policy/src/policy/dependencies/` |
+| Project composition, captured source, and evaluation | `crates/shield-policy/src/configuration.rs` and `crates/shield-policy/src/configuration/` |
+| Shared project, policy and request inspection | `crates/shield-app/src/review/project.rs`, `crates/shield-app/src/review/history.rs`, `crates/shield-app/src/review/approvals.rs` |
+| Pack discovery, acquisition and candidate preparation | `crates/shield-app/src/review/packs.rs`, `crates/shield-app/src/review/packs/`, `crates/shield-app/src/review/registries.rs` |
+| Writing the policy files, writer lease and connection publication | `crates/shield-app/src/review/files/write.rs`, `crates/shield-app/src/review/publication.rs`, `crates/shield-app/src/review/publication/`, `crates/shield-app/src/review/changes/diff.rs` |
+| CLI questions, reviews and confirmation | `crates/shield-app/src/review/operator/` |
+| Agent configuration ownership and repair mechanics | `crates/shield-app/src/review/integrations.rs`, `crates/shield-app/src/review/integrations/`, `crates/shield-app/src/review/path_access.rs` |
+| Approval clocks and request-specific grants | `crates/shield-app/src/review/clock.rs`, `crates/shield-app/src/review/read_approval.rs`, `crates/shield-app/src/review/run_approval.rs` |
+| Following the policy files, disposable cache, and history | `crates/shield-app/src/review/files.rs`, `crates/shield-app/src/review/cache.rs`, `crates/shield-app/src/review/storage/history.rs`, `crates/shield-app/src/review/storage/history/correlation.rs` |
+| Contained object directories | `crates/shield-app/src/review/storage/objects.rs` |
+| Retained proposal report projections and MCP publication | `crates/shield-app/src/review/reports.rs`, `crates/shield-app/src/mcp/resources.rs` |
+| Request-owned operation stages and MCP progress | `crates/shield-app/src/review/progress.rs`, `crates/shield-app/src/mcp/progress.rs` |
+| Durable preparation, task storage and management | `crates/shield-app/src/review/changes/preparation.rs`, `crates/shield-app/src/review/preparation_tasks/`, `crates/shield-app/src/mcp/tasks.rs` |
+| Agent payloads, setup codecs, and replies | `crates/shield-app/src/agents.rs`, `crates/shield-app/src/agents/claude_code.rs`, `crates/shield-app/src/agents/codex.rs`, `crates/shield-app/src/agents/setup.rs` |
+| Shared hook dispatch and feedback | `crates/shield-app/src/agents/hook.rs`, `crates/shield-app/src/agents/feedback.rs`, `crates/shield-policy/src/agent_message.rs` |
+| Host-specific MCP confirmation | `crates/shield-app/src/agents/review.rs`, `crates/shield-app/src/agents/*/review.rs` |
+| MCP startup, transport handler, and output | `crates/shield-app/src/mcp_io.rs`, `crates/shield-app/src/mcp.rs`, `crates/shield-app/src/mcp/response.rs`, `crates/shield-app/src/mcp/messages.rs` |
+| MCP tools, schemas, snapshots, and cursors | `crates/shield-app/src/review/mcp/` |
+| Guided input plans and bounded form continuations | `crates/shield-app/src/review/mcp/elicitation.rs`, `crates/shield-app/src/review/mcp/elicitation/guided.rs`, `crates/shield-app/src/mcp/elicitation.rs` |
+| Bundled Markdown guides | `crates/shield-app/build.rs`, `crates/shield-app/src/review/mcp/documentation.rs` |
+| Runtime snapshots and protected handoff | `crates/shield-app/src/runtime.rs`, `crates/shield-app/src/review/runtime/consumer.rs`, `crates/shield-app/src/enforcement.rs` |
+| Supported native launches and cleanup | `crates/shield-app/src/execution.rs` and `crates/shield-native/src/` |
+| Document validation and pack fixtures | `crates/shield-app/src/application.rs` |
+| Private process diagnostics | `crates/shield-app/src/diagnostics.rs` and `crates/shield-trace/src/` |
 
 CLI and MCP map their inputs into shared review operations. History queries use
 an application-owned query type; pack operations expose direct list, show, search,
@@ -361,7 +386,7 @@ tables. Packs and custom rules supply permissions; `location/` supplies fresh
 request facts. Shell analysis uses submitted source and available context,
 without attesting execution.
 
-`build.rs` checks any bundled skill folders under `skills/` and calls `canonic-mcp-kit`'s
+`crates/shield-app/build.rs` checks bundled skill folders under `skills/` and calls `canonic-mcp-kit`'s
 documentation build helper, which validates every guide under `docs/` and
 writes one compressed bundle to `OUT_DIR`. An invalid guide, such as a symbolic
 link or a page that is not UTF-8, fails the build with its relative path.
@@ -372,7 +397,7 @@ declarations and the review that writes acquired artifacts into the policy. `can
 handles framing, lifecycle, validation, cancellation, deadlines, and confirmation
 requests; Shield's handler supplies its tools and limits. Its documentation
 module also supplies the `docs_*` tool definitions and queries;
-`src/review/mcp/documentation.rs` embeds the bundle and maps the library's
+`crates/shield-app/src/review/mcp/documentation.rs` embeds the bundle and maps the library's
 failures into Shield's result envelope.
 
 Agent adapters translate vendor payloads and setup formats. They cannot bypass
@@ -384,7 +409,8 @@ without starting the tool.
 `adapters/` contains private Node 24+ ESM modules: `process-transport/` handles
 subprocess I/O and cancellation, `enforcement-response/` validates receipts,
 and `claude-read-only/` maps SDK callbacks. `adapters/sdk-tests/` pins the SDK
-dependencies. Rust integration tests share `tests/integration/main.rs`.
+dependencies. Rust CLI integration tests share `crates/shield/tests/integration/main.rs`.
+The checkpoint fixtures in that crate also serve the application's upgrade tests.
 
 ## Check tools
 
@@ -431,7 +457,7 @@ Use `--offline` only with a populated dependency cache.
 | Test runner | nextest reports every failure; slow tests are flagged after 30 seconds and terminated after two minutes |
 | CLI fixtures | assert_cmd/predicates check status/output; assert_fs owns temporary projects and cleanup |
 | Property tests | proptest exercises unknown-command refusal and literal argv exact-match boundaries |
-| Snapshots | insta records command help and settled human output under tests/integration/ |
+| Snapshots | insta records command help and settled human output under `crates/shield/tests/integration/` |
 | API docs | `[lints.rustdoc]` in Cargo.toml: a doc comment linking to a missing or private item fails `cargo doc` |
 | Dependencies | cargo-deny checks advisories, licenses, duplicate versions, and crates.io-only sources; wildcard versions fail |
 | Coverage | cargo-llvm-cov reports line, region, and function coverage; no minimum threshold |
@@ -790,8 +816,8 @@ which only suppresses their generated pages. Keep Cargo caches between runs.
 
 | Category | Command from this package |
 | --- | --- |
-| Apply formatting | `cargo fmt` |
-| Verify formatting | `cargo fmt --check` |
+| Apply formatting | `cargo fmt --all` |
+| Verify formatting | `cargo fmt --all --check` |
 | Strict Clippy and type checking | `cargo clippy --locked --workspace --all-targets` |
 | Tests | `cargo nextest run --locked` |
 | Documentation examples | `cargo test --doc --locked` |
@@ -799,7 +825,7 @@ which only suppresses their generated pages. Keep Cargo caches between runs.
 | Dependency audit | `cargo deny check` |
 | Free disk space | `cargo sweep --time 3` (from cargo-sweep), while no build or test uses `target/` |
 
-`rustfmt --edition 2024 src/cli/public.rs` formats the named files and their
+`rustfmt --edition 2024 crates/shield-app/src/cli/public.rs` formats the named files and their
 out-of-line child modules. Name only leaf files (files with no out-of-line child
-modules) to keep edits limited to those files. For example, naming `src/agents.rs`
-also formats modules under `src/agents/`.
+modules) to keep edits limited to those files. Naming `crates/shield-app/src/agents.rs`
+also formats its child modules.
