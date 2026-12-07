@@ -156,6 +156,10 @@ impl Drop for Server {
     }
 }
 
+#[expect(
+    deprecated,
+    reason = "the loopback fixture matches the ring provider ureq's client uses; post-quantum key exchange is out of scope"
+)]
 fn tls_config() -> rustls::ServerConfig {
     let cert = CertificateDer::from_pem_slice(include_bytes!("fixtures/server.pem"))
         .expect("fixture certificate");

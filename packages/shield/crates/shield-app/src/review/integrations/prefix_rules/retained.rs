@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, path::Path};
 
 const KEY: &str = "retained_codex_prefixes";
+const VERSION: u32 = 2;
 const MAX_BYTES: usize = 128 * 1024;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -16,29 +17,76 @@ pub(crate) struct Retained {
     pub(crate) unverified: bool,
 }
 
+/// The stored form. Its version keeps 0.77 readers, which refuse unknown
+/// fields, failing closed instead of misreading a converted record.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u32,
+    patterns: BTreeSet<Vec<Vec<String>>>,
+    unverified: bool,
+}
+
 impl Retained {
     pub(crate) fn read(root: &Path, operator: &Value) -> Self {
         if let Some(value) = operator.get(KEY) {
-            return Self::deserialize(value).unwrap_or_else(|_| Self::unverified());
+            return Self::decode(value).unwrap_or_else(Self::unverified);
         }
         match super::registration(operator) {
             Ok(registered) if registered.as_ref().is_none_or(|r| !r.covers("codex")) => {
                 Self::default()
             }
-            Ok(_) => {
-                // An enrolled checkout can have an older live Codex session,
-                // even if a prior migration already removed the file.
-                let observed = codex_path().and_then(|path| files::read(root, path).ok().flatten());
-                observed
-                    .as_deref()
-                    .and_then(generated_patterns)
-                    .map_or_else(Self::unverified, |patterns| Self {
+            // Shield records each projection before it writes one, so with no
+            // record only the file can describe an earlier projection. A
+            // missing file grants nothing; unreadable content stays unknown.
+            Ok(_) => match codex_path().map(|path| files::read(root, path)) {
+                None | Some(Ok(None)) => Self::default(),
+                Some(Ok(Some(source))) => {
+                    generated_patterns(&source).map_or_else(Self::unverified, |patterns| Self {
                         patterns,
                         unverified: false,
                     })
-            }
+                }
+                Some(Err(_)) => Self::unverified(),
+            },
             Err(_) => Self::unverified(),
         }
+    }
+
+    /// Shield 0.77 wrote a versionless record and marked an enrolled checkout
+    /// without a prefix file as unverified, which refused every incomplete
+    /// Codex request for good. Its unverified records cannot say why, and that
+    /// one is the state 0.77 produced from every earlier explicit enrollment,
+    /// so convert them to the patterns they kept, which were none.
+    fn decode(value: &Value) -> Option<Self> {
+        if value.get("version").is_none() {
+            let legacy = Self::deserialize(value).ok()?;
+            return Some(if legacy.unverified {
+                Self::default()
+            } else {
+                legacy
+            });
+        }
+        Record::deserialize(value)
+            .ok()
+            .filter(|record| record.version == VERSION)
+            .map(|record| Self {
+                patterns: record.patterns,
+                unverified: record.unverified,
+            })
+    }
+
+    fn encode(self) -> Value {
+        let Self {
+            patterns,
+            unverified,
+        } = self;
+        serde_json::to_value(Record {
+            version: VERSION,
+            patterns,
+            unverified,
+        })
+        .expect("prefix record serializes")
     }
 
     fn unverified() -> Self {
@@ -89,7 +137,7 @@ pub(in crate::review) fn retain(
         if retained.unverified {
             retained.patterns.clear();
         }
-        let next = serde_json::to_value(retained).expect("prefix record serializes");
+        let next = retained.encode();
         if state.operator[KEY] == next {
             return Ok(false);
         }

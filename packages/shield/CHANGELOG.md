@@ -1,5 +1,9 @@
 # Shield changelog
 
+## 0.77.1
+
+- Fix Codex shell commands that policy allows being refused with `codex-prefix-unverified` after upgrading a project enrolled before 0.77, when Codex leaves the command's working directory out of its hook input. A missing `.codex/rules/shield.rules` grants nothing, and projects where 0.77 already recorded the refusal recover on their next request without another setup. Commands covered by published or earlier prefixes keep their full checks.
+
 ## 0.77.0
 
 - Always let agents read and write the project folder, its verified Hub-managed worktrees and their writable working files under explicit project policy, and read their read-only working files, as legacy policy does. Read and write rules in packs and custom rules include these folders without an `access_paths` entry; a `.` entry stays valid and changes nothing. Read and write exclusions and Shield's protected files still take precedence.

@@ -950,6 +950,8 @@ mod tests {
             {"id":"read-options","decision":"allow",
              "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"options","prefix":["pr","list"],"flags":[],
                  "values":["--limit","-R","--json"],"operands":false}}},
+            {"id":"auth-status","decision":"allow",
+             "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["auth","status"]}}},
             {"id":"review-destination","decision":"ask",
              "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["pr","list","--repo","acme/other"]}}},
             {"id":"denied-destination","decision":"deny",
@@ -1025,11 +1027,11 @@ mod tests {
         let receipt = finish(&context, &meta(), plan().as_ref(), None).unwrap();
         assert_eq!(receipt["repair_route"], "mcp_setup", "{receipt}");
         assert!(!path.exists());
+        // An enrollment from before Shield recorded projections, with no file,
+        // has nothing Codex could have loaded from Shield since its removal.
         let pre_upgrade = native_receipt(&context, root.path(), "gh retired-command", true);
-        assert_eq!(
-            pre_upgrade["code"], "codex-prefix-unverified",
-            "{pre_upgrade}"
-        );
+        assert_eq!(pre_upgrade["code"], "host-policy", "{pre_upgrade}");
+        assert_eq!(legacy_codex_hook(root.path(), "gh auth status"), json!({}));
 
         let mut reviewed = plan();
         setup_preview(root.path(), reviewed.as_mut()).unwrap();
@@ -1050,6 +1052,76 @@ mod tests {
                 .unwrap()
                 .contains("issue-pr-list")
         );
+        let record =
+            &review::project::checkpoint(&context).unwrap().operator["retained_codex_prefixes"];
+        assert_eq!(
+            record,
+            &json!({"version":2,"patterns":[[["gh"],["issue","pr"],["list"]]],"unverified":false})
+        );
+        check_codex_prefix_repair_handoff(&context, root.path());
+
+        // Shield 0.77 saved an unverified record during this same repair.
+        // Its known patterns remain; its unverified flag converts on read.
+        for (record, unknown) in [
+            (json!({"patterns":[],"unverified":true}), false),
+            (
+                json!({"patterns":[[["gh"],["pr"],["list"]]],"unverified":false}),
+                false,
+            ),
+            (json!({"version":2,"patterns":[],"unverified":true}), true),
+            (json!({"version":3,"patterns":[],"unverified":false}), true),
+        ] {
+            crate::review::storage::Store::open(root.path())
+                .unwrap()
+                .update_checkpoint_if_changed(&context, &|| Ok(()), |state| {
+                    state.operator["retained_codex_prefixes"] = record.clone();
+                    Ok(true)
+                })
+                .unwrap();
+            if unknown {
+                // Unknown coverage, including a future record, still needs
+                // verified context.
+                let receipt = native_receipt(&context, root.path(), "gh auth status", false);
+                assert_eq!(receipt["code"], "codex-prefix-unverified", "{record}");
+                assert_ne!(legacy_codex_hook(root.path(), "gh auth status"), json!({}));
+            } else {
+                check_codex_prefix_repair_handoff(&context, root.path());
+            }
+        }
+    }
+
+    /// After repair, ordinary Allow rules outside the published prefixes run
+    /// from Codex builds whose hook omits the call's working directory, while
+    /// published prefixes and policy refusals keep their full checks.
+    fn check_codex_prefix_repair_handoff(context: &Context, root: &Path) {
+        assert_eq!(legacy_codex_hook(root, "gh auth status"), json!({}));
+        for (source, code) in [
+            ("gh auth status", "policy-allow"),
+            ("gh pr status", "host-policy"),
+            ("gh pr list --limit 5", "codex-prefix-unverified"),
+            ("gh pr list --repo acme/denied", "policy-deny"),
+        ] {
+            let receipt = native_receipt(context, root, source, false);
+            assert_eq!(receipt["code"], code, "{source}: {receipt}");
+        }
+        for source in ["gh pr list --limit 5", "gh pr list --repo acme/denied"] {
+            let reply = legacy_codex_hook(root, source);
+            assert_ne!(reply, json!({}), "{source}: {reply}");
+        }
+    }
+
+    /// A Codex `PreToolUse` payload without `workdir` or `tool_target_is_remote`.
+    fn legacy_codex_hook(root: &Path, source: &str) -> Value {
+        let input = json!({"hook_event_name":"PreToolUse","tool_name":"Bash",
+            "tool_use_id":"acme-call","session_id":"acme-session","cwd":root,
+            "tool_input":{"command":source}});
+        crate::agents::translate_event(
+            root,
+            crate::agents::find("codex").unwrap(),
+            &serde_json::to_vec(&input).unwrap(),
+            crate::agents::Event::Before,
+            &crate::diagnostics::Log::disabled(),
+        )
     }
 
     #[test]
