@@ -221,9 +221,13 @@ proposing an allowance. A command can be denied for its argument form even when
 its input file is readable; folder-access suggestions require a matching
 outside-location failure.
 
-Claude Ask reads and shell requests normally use its permission prompt or SDK
-callback. In Claude Code auto mode, pending Asks block and eligible requests can
-use [in-session one-time approval](project-review.md#allowing-one-blocked-request).
+Claude Ask reads and shell requests use its permission prompt or SDK callback;
+in Claude Code auto mode, auto mode decides policy Asks. With
+[`claude_auto_mode_review: true`](policy-files.md#settings), pending Asks in
+auto mode block instead, and eligible requests can use
+[in-session one-time approval](project-review.md#allowing-one-blocked-request).
+Credential reads of agent settings and Git that may replace the policy files
+block in auto mode with that approval whatever the setting.
 Arguments containing only an unresolved exit-status expansion (`$?` or `${?}`),
 such as `echo "exit $?"`, keep ordinary approval instead of requiring a rewrite.
 Shield does not guess the status or propose exact literal arguments for it.

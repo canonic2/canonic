@@ -1,6 +1,7 @@
 //! Shield's settings, held as keys of the configuration files: native
 //! enforcement, protected file access, each agent's default session mode,
-//! request history and project registries. A key may appear in the shared or
+//! request history, project registries and Shield review of Claude Code
+//! auto-mode Asks. A key may appear in the shared or
 //! the local layer; the local value wins, leaf by leaf, except `registries`,
 //! which the local layer replaces whole so it can also remove a shared
 //! registry. Keys earlier releases wrote (`enforcement: paused` and
@@ -176,6 +177,10 @@ pub struct Layer {
     pub history: Option<History>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registries: Option<Registrations>,
+    /// Whether Shield, rather than Claude Code's auto mode, decides policy
+    /// Asks in Claude Code auto mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_auto_mode_review: Option<bool>,
 }
 
 /// Every setting with its value in effect.
@@ -192,6 +197,9 @@ pub struct Values {
     pub history_enabled: bool,
     pub history_limit: usize,
     pub registries: Registrations,
+    /// Refuse Claude Code auto-mode Asks and offer Shield's approval; off by
+    /// default, so auto mode decides them.
+    pub claude_auto_mode_review: bool,
 }
 
 impl Default for Values {
@@ -289,6 +297,9 @@ impl Layer {
             ask_fallback,
             history,
             registries: local.registries.clone().or_else(|| self.registries.clone()),
+            claude_auto_mode_review: local
+                .claude_auto_mode_review
+                .or(self.claude_auto_mode_review),
         }
     }
 
@@ -329,6 +340,7 @@ impl Layer {
             history_enabled: history.enabled.unwrap_or(true),
             history_limit: history.limit.unwrap_or(DEFAULT_HISTORY_LIMIT),
             registries: self.registries.clone().unwrap_or_default(),
+            claude_auto_mode_review: self.claude_auto_mode_review.unwrap_or(false),
         }
     }
 
@@ -371,19 +383,23 @@ impl Layer {
         if current.registries != target.registries {
             changes.registries = Some(target.registries.clone());
         }
+        if current.claude_auto_mode_review != target.claude_auto_mode_review {
+            changes.claude_auto_mode_review = Some(target.claude_auto_mode_review);
+        }
         changes
     }
 }
 
 /// The keys of a configuration document that hold settings, including the
 /// local layer's settings as the layer merge carries them.
-pub const KEYS: [&str; 7] = [
+pub const KEYS: [&str; 8] = [
     "enforcement",
     "protection",
     "default_mode",
     "ask_fallback",
     "history",
     "registries",
+    "claude_auto_mode_review",
     "local_settings",
 ];
 

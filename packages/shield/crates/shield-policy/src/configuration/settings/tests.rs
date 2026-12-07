@@ -25,6 +25,19 @@ fn the_local_layer_wins_leaf_by_leaf() {
 }
 
 #[test]
+fn claude_auto_mode_review_takes_the_local_value_over_the_shared_one() {
+    let unset = layer("{}");
+    let enabled = layer("claude_auto_mode_review: true\n");
+    let disabled = layer("claude_auto_mode_review: false\n");
+    let review = |shared: &Layer, local| shared.under(local).values().claude_auto_mode_review;
+    assert!(!review(&unset, &unset));
+    assert!(review(&enabled, &unset));
+    assert!(review(&unset, &enabled));
+    assert!(!review(&enabled, &disabled));
+    assert!(review(&disabled, &enabled));
+}
+
+#[test]
 fn earlier_releases_keys_read_as_their_current_names() {
     // `enforcement: paused` reads as disabled.
     let values = layer("enforcement: paused\n").values();
@@ -93,6 +106,7 @@ fn absent_keys_take_their_defaults() {
     assert!(values.history_enabled);
     assert_eq!(values.history_limit, DEFAULT_HISTORY_LIMIT);
     assert!(values.registries.sources.is_empty());
+    assert!(!values.claude_auto_mode_review);
 }
 
 #[test]
@@ -127,8 +141,10 @@ fn changes_name_only_the_settings_that_differ() {
     target
         .default_mode
         .insert("codex".into(), DefaultMode::DenyAsks);
+    target.claude_auto_mode_review = true;
     let changes = files.changes_to(&target);
     assert_eq!(changes.enforcement, Some(Enforcement::Enabled));
+    assert_eq!(changes.claude_auto_mode_review, Some(true));
     assert_eq!(
         changes.protection,
         Some(Protection {
@@ -161,6 +177,7 @@ fn invalid_values_are_refused() {
     assert!(crate::policy::parse::<Layer>("enforcement: off\n").is_err());
     assert!(crate::policy::parse::<Layer>("protection: {agent_settings_read: maybe}\n").is_err());
     assert!(crate::policy::parse::<Layer>("history: {keep: 1}\n").is_err());
+    assert!(crate::policy::parse::<Layer>("claude_auto_mode_review: maybe\n").is_err());
 }
 
 #[test]
@@ -198,7 +215,7 @@ fn a_retired_claude_ask_fallback_is_read_but_ignored() {
 #[test]
 fn configuration_files_accept_settings_in_either_layer() {
     let shared = "schema_version: 1\npacks: []\nenforcement: disabled\nhistory: {limit: 200}\n";
-    let local = "schema_version: 1\nprotection: {agent_settings_read: allow}\ndefault_mode: {codex: allow-asks}\n";
+    let local = "schema_version: 1\nprotection: {agent_settings_read: allow}\ndefault_mode: {codex: allow-asks}\nclaude_auto_mode_review: true\n";
     let merged = crate::configuration::layers::merge(shared, Some(local)).expect("merge");
     crate::configuration::Candidate::from_yaml(&merged).expect("valid configuration");
     let (shared_after, local_after) =
@@ -227,7 +244,7 @@ fn settings_are_not_part_of_the_policy_revision() {
     let history = revision(
         plain,
         Some(
-            "schema_version: 1\nhistory: {limit: 9}\nprotection: {agent_settings_read: allow}\ndefault_mode: {codex: allow-asks}\n",
+            "schema_version: 1\nhistory: {limit: 9}\nprotection: {agent_settings_read: allow}\ndefault_mode: {codex: allow-asks}\nclaude_auto_mode_review: true\n",
         ),
     );
     assert_eq!(disabled, enabled);

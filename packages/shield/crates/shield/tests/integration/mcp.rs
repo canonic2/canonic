@@ -495,7 +495,7 @@ fn claude_auto_hook_requires_one_time_review_for_an_unmatched_search() {
     let root = assert_fs::TempDir::new().unwrap();
     root.child(".shield").create_dir_all().unwrap();
     root.child(".shield/config.yml")
-        .write_str("schema_version: 1\npacks: []\n")
+        .write_str("schema_version: 1\npacks: []\nclaude_auto_mode_review: true\n")
         .unwrap();
     let setup = super::operator::interactive(&root, &["init", "--agent", "claude"], "\nyes\n");
     assert_eq!(setup["code"], 0, "{setup}");

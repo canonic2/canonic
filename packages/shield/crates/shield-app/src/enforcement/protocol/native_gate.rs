@@ -497,6 +497,7 @@ fn gate(
         return Ok(());
     }
     if guard.explicit_access() {
+        let native = auto_mode_approval(settings, native, allow, false, value)?;
         // An earlier Shield-owned projection can still let Codex bypass the
         // host sandbox. Reconcile it before yielding to ordinary host policy.
         if value["decision"] != "deny"
@@ -514,7 +515,39 @@ fn gate(
     // The allow modes never reach past the floor a disabled checkout keeps;
     // other modes never consult it, so only they pay for the check.
     let floored = native.session_mode.loosens() && floor(value, owner, cwd, guard).is_err();
+    let native = auto_mode_approval(settings, native, allow, floored, value)?;
     resolve_mode(settings, native, allow, floored, value)
+}
+
+/// Claude Code auto mode decides an ordinary policy Ask unless the project
+/// opts into Shield review. Shield's own protections keep Shield review
+/// whatever the setting says: the sensitive reads and uncertain policy writes
+/// `gate` returns earlier, Git that may replace the policy files, and requests
+/// past a disabled checkout's floor. Without this exception auto mode could
+/// approve a change to Shield's own policy. Only auto-mode requests read the
+/// setting, under the same protection-checked read as the default mode.
+fn auto_mode_approval<'a>(
+    settings: &mut path_access::NativeSettings,
+    native: NativeContext<'a>,
+    allow: path_access::PathAccess,
+    floored: bool,
+    value: &mut Value,
+) -> Result<NativeContext<'a>, Refusal> {
+    if native.approval != NativeApproval::ShieldReview
+        || floored
+        || value["policy_change"] == true
+        || settings
+            .claude_auto_mode_review(allow)
+            .map_err(|error| review_failure(Stage::PathAccess, &error))?
+    {
+        return Ok(native);
+    }
+    // The hook answers this request as a host that prompts.
+    value["_host_asks"] = json!(true);
+    Ok(NativeContext {
+        approval: NativeApproval::Prompt,
+        ..native
+    })
 }
 
 fn resolve_explicit(native: NativeContext<'_>, value: &mut Value) {
