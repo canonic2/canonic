@@ -265,6 +265,12 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
         assert_eq!(empty.pending_prompt, None, "{kind}");
         assert!(empty.argv.len() <= 2, "{kind}: {:?}", empty.argv);
     }
+    // A leading slash command reaches Claude Code as the interactive
+    // session's typed first turn, so it runs the checkout's skill.
+    let skill = "/acme-flow Resolve the issue";
+    let invocation = terminal_invocation("claude", None, Some(skill)).unwrap();
+    assert_eq!(invocation.argv, ["claude", "--", skill]);
+    assert_eq!(invocation.pending_prompt, None);
     for kind in ["cursor", "copilot-cli", "goose", "/bin/sh"] {
         assert_eq!(terminal_program(kind), None, "{kind}");
     }
