@@ -55,13 +55,13 @@ def key_bytes(answer, view):
         # Enter would leak into the next host step.
         return answer.encode()
     if b"Agentintegrations" in compact or b"Selectagents" in compact:
-        # The agent page lists Hub and every adapter, more rows than
-        # digit shortcuts allow, so it filters: type each name, mark it with
-        # Space and clear the filter with Backspace before the next one.
-        if answer in ("hub", "claude", "codex", "claude,codex"):
+        shortcuts = {"hub": b"1", "claude": b"2", "codex": b"3", "claude,codex": b"23"}
+        if answer in shortcuts and b"typetofilter" in compact:
+            # A longer list, such as one with a retired publisher to remove,
+            # uses the filter and Space to mark rows instead of digit shortcuts.
             return b"".join(name.encode() + b" " + b"\x7f" * len(name)
                             for name in answer.split(",")) + b"\r"
-        return b"\r"
+        return shortcuts.get(answer, b"") + b"\r"
     if b"Recordrequesthistory" in compact:
         return {"yes": b"1\r", "no": b"2\r"}.get(answer, b"\r")
     if b"Clear existing history".replace(b" ", b"") in compact:

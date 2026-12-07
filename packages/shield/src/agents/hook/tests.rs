@@ -1568,17 +1568,24 @@ fn grep_and_nl_read_verified_absences_and_name_operands_they_cannot_check() {
                 assert!(!text.contains("A required check could not be completed"));
             }
         }
-        // Absence never bypasses containment or exclusions.
+        // The sibling lives under the system temp root, which the hook can
+        // grant as a working-file root. Test project-only containment here.
         for source in [
             format!("grep -n Acme '{}/missing.md'", outside.path().display()),
             "grep -n Acme outside-link/missing.md".into(),
-            "grep -n Acme secret/missing.md".into(),
-            "grep -n Acme secret".into(),
-            // An ambient GREP_OPTIONS=-r would walk into the excluded folder.
-            "grep -n Acme .".into(),
-            "nl -ba secret/missing.md".into(),
         ] {
-            let value = call(root.path(), agent, &source);
+            let value = unscoped_shell(root.path(), agent, &source);
+            assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
+        }
+        // Absence never bypasses project exclusions.
+        for source in [
+            "grep -n Acme secret/missing.md",
+            "grep -n Acme secret",
+            // An ambient GREP_OPTIONS=-r would walk into the excluded folder.
+            "grep -n Acme .",
+            "nl -ba secret/missing.md",
+        ] {
+            let value = call(root.path(), agent, source);
             assert_eq!(denial_decision(&value), "deny", "{source}: {value}");
         }
     }

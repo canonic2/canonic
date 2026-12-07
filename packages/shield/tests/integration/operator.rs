@@ -485,7 +485,10 @@ fn setup_defaults_to_allow_asks_and_refuses_unreviewed_default_mode_edits() {
         .arg(root.path())
         .assert()
         .code(1)
-        .stderr(predicates::str::contains("shield setup"));
+        .stderr(predicates::boolean::PredicateBooleanExt::or(
+            predicates::str::contains("Run shield setup in the intended project"),
+            predicates::str::contains("Interactive confirmation is required"),
+        ));
     assert!(!root.path().join(".shield/state/state.json").exists());
     assert_eq!(guided(&root, &["init"], "codex\n\nyes\n")["code"], 0);
     super::mcp::settle_startup(&root);

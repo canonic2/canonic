@@ -65,10 +65,9 @@ fn retired_publisher_receipt_defaults_to_reviewed_hub_migration() {
             .to_string()
             .contains("--remove")
     );
-    assert!(
-        super::workflow::preselected(root.path(), &before)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        super::workflow::preselected(root.path(), &before).unwrap(),
+        [] as [String; 0]
     );
     hub_project(root.path());
     let defaults = crate::review::setup::agents(root.path(), &before, &[], None).unwrap();
@@ -104,10 +103,18 @@ fn edited_retired_publisher_receipt_preserves_the_operator_edit() {
 
 #[test]
 fn retired_publisher_receipt_can_be_removed_without_hub() {
+    use std::os::unix::fs::PermissionsExt;
+
     let (root, context) = fixture();
     let before = retired_publisher(&context);
+    fs::write(root.path().join(".box/config.yml"), "schema_version: 1\n").unwrap();
+    fs::set_permissions(
+        root.path().join(".box/local/mcp/shield.yml"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     let report = crate::review::project::status(&context).unwrap();
-    assert_eq!(report["integration_state"], "retired-publisher");
+    assert_eq!(report["integration_state"], "retired-publisher", "{report}");
     let path = root.path().join(".mcp.json");
     let unrelated = "{\"mcpServers\":{\"unrelated\":{\"command\":\"fixture\"}}}";
     fs::write(&path, unrelated).unwrap();

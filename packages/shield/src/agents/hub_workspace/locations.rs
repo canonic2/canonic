@@ -5,6 +5,8 @@ use std::path::Path;
 pub(crate) struct ManagedRoots {
     #[cfg(unix)]
     registry: Option<unix::Registry>,
+    #[cfg(not(unix))]
+    roots: [&'static Path; 0],
 }
 
 impl ManagedRoots {
@@ -14,6 +16,8 @@ impl ManagedRoots {
         Self {
             #[cfg(unix)]
             registry: unix::account_home().and_then(|home| unix::registry(&home, project)),
+            #[cfg(not(unix))]
+            roots: [],
         }
     }
 
@@ -32,7 +36,7 @@ impl ManagedRoots {
         #[cfg(not(unix))]
         {
             let _ = target;
-            std::iter::empty()
+            self.roots.iter().copied()
         }
     }
 }
