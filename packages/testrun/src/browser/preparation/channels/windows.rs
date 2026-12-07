@@ -15,7 +15,7 @@ use windows_sys::{
             GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
         },
         System::Com::CoTaskMemFree,
-        UI::Shell::{FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath},
+        UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath},
     },
     core::GUID,
 };
@@ -24,11 +24,11 @@ pub(super) fn inspect(channel: Channel) -> Result<(PathBuf, String)> {
     let (components, folders) = match channel {
         Channel::Chrome => (
             ["Google", "Chrome", "Application", "chrome.exe"],
-            [FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86],
+            [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86],
         ),
         Channel::Msedge => (
             ["Microsoft", "Edge", "Application", "msedge.exe"],
-            [FOLDERID_ProgramFilesX86, FOLDERID_ProgramFilesX64],
+            [FOLDERID_ProgramFilesX86, FOLDERID_ProgramFiles],
         ),
     };
     for folder in &folders {

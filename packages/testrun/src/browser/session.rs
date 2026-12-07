@@ -287,7 +287,7 @@ impl Session {
             return Err("BACKEND_UNAVAILABLE".into());
         }
         options.validate()?;
-        let windows_supported = super::processes::windows_bundle_host()
+        let windows_supported = super::preparation::windows_bundle_host()
             && (matches!(&bundle, BackendStart::Attach(_))
                 || super::processes::windows_mode_supported(options.mode));
         if !super::preparation::macos_bundle_host() && !windows_supported {

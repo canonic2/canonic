@@ -289,7 +289,7 @@ mod tests {
             (json!({"engine":"webkit"}), Ok(())),
             (
                 json!({"engine":"chrome","profile":{"kind":"disposable"}}),
-                if cfg!(unix) || crate::browser::processes::windows_bundle_host() {
+                if cfg!(any(unix, all(windows, target_pointer_width = "64"))) {
                     Ok(())
                 } else {
                     Err("DISPOSABLE_PROFILE_UNSUPPORTED")

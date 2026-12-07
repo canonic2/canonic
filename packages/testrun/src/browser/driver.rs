@@ -94,7 +94,7 @@ impl DiagnosticBundle {
         browsers: &Path,
         deadline: Instant,
     ) -> Result<Self, Error> {
-        if !cfg!(unix) && !super::processes::windows_bundle_host() {
+        if !cfg!(unix) && !super::preparation::windows_bundle_host() {
             return Err(Error::UnsupportedHost);
         }
         if !node.is_absolute() || !package.is_absolute() || !browsers.is_absolute() {
@@ -389,7 +389,7 @@ impl Driver {
         if Instant::now() >= deadline {
             return Err(Error::Timeout);
         }
-        if !cfg!(unix) && !super::processes::windows_bundle_host() {
+        if !cfg!(unix) && !super::preparation::windows_bundle_host() {
             return Err(Error::UnsupportedHost);
         }
         let scope = LaunchScope::prepare(deadline).await?;

@@ -1,4 +1,4 @@
-//! Verified x64 archives for the native Windows browser runtime.
+//! Verified x64 archives for the Windows browser runtime, including emulation on ARM64.
 
 use super::Artifact;
 

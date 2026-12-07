@@ -11,6 +11,13 @@ pub(super) enum Host {
     Macos15X64,
     Ubuntu26X64,
     WindowsX64,
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "Detected only on Windows")
+    )]
+    WindowsArm64 {
+        x64_emulation: bool,
+    },
 }
 
 impl Host {
@@ -26,8 +33,9 @@ impl Host {
         {
             return Some(host);
         }
-        if cfg!(all(windows, target_arch = "x86_64")) {
-            return Some(Self::WindowsX64);
+        #[cfg(windows)]
+        if let Some(host) = super::windows::detect_host() {
+            return Some(host);
         }
         if cfg!(all(target_os = "linux", target_arch = "x86_64"))
             && std::fs::read_to_string("/etc/os-release").is_ok_and(|release| {
@@ -44,6 +52,21 @@ impl Host {
         matches!(self, Self::Macos15Arm64 | Self::Macos15X64)
     }
 
+    pub(super) const fn is_windows(self) -> bool {
+        matches!(self, Self::WindowsX64 | Self::WindowsArm64 { .. })
+    }
+
+    pub(super) const fn missing_prerequisite(self) -> Option<&'static str> {
+        match self {
+            Self::WindowsArm64 {
+                x64_emulation: false,
+            } => Some(
+                "Managed browsers on Windows ARM64 require Windows 11 with x64 user-mode emulation available",
+            ),
+            _ => None,
+        }
+    }
+
     pub(super) fn macos(arch: &str, kernel_major: u32) -> Option<Self> {
         match (arch, kernel_major) {
             ("aarch64", 24) => Some(Self::Macos15Arm64),
@@ -58,6 +81,14 @@ impl Host {
             Self::Macos15X64 => "darwin-x64-macos15",
             Self::Ubuntu26X64 => "linux-x64-ubuntu26.04",
             Self::WindowsX64 => "win32-x64",
+            Self::WindowsArm64 { .. } => "win32-arm64",
+        }
+    }
+
+    pub(super) const fn bundle_label(self) -> &'static str {
+        match self {
+            Self::WindowsArm64 { .. } => Self::WindowsX64.label(),
+            _ => self.label(),
         }
     }
 
@@ -66,7 +97,7 @@ impl Host {
             Self::Macos15Arm64 => &macos_arm64::NODE,
             Self::Macos15X64 => &NODE,
             Self::Ubuntu26X64 => &linux::NODE,
-            Self::WindowsX64 => &windows::NODE,
+            Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::NODE,
         }
     }
 
@@ -81,7 +112,7 @@ impl Host {
             Self::Macos15Arm64 => &macos_arm64::CHROME,
             Self::Macos15X64 => &CHROME,
             Self::Ubuntu26X64 => &linux::CHROME,
-            Self::WindowsX64 => &windows::CHROME,
+            Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::CHROME,
         }
     }
 
@@ -90,7 +121,7 @@ impl Host {
             Self::Macos15Arm64 => &macos_arm64::FIREFOX,
             Self::Macos15X64 => &FIREFOX,
             Self::Ubuntu26X64 => &linux::FIREFOX,
-            Self::WindowsX64 => &windows::FIREFOX,
+            Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::FIREFOX,
         }
     }
 
@@ -99,7 +130,7 @@ impl Host {
             Self::Macos15Arm64 => &macos_arm64::WEBKIT,
             Self::Macos15X64 => &WEBKIT,
             Self::Ubuntu26X64 => &linux::WEBKIT,
-            Self::WindowsX64 => &windows::WEBKIT,
+            Self::WindowsX64 | Self::WindowsArm64 { .. } => &windows::WEBKIT,
         }
     }
 }
@@ -190,7 +221,7 @@ pub(super) fn selected(host: Host, engine: Engine) -> Result<Vec<&'static Artifa
         }
     };
     let mut artifacts = vec![host.node(), &CORE, browser];
-    if matches!(host, Host::WindowsX64) {
+    if host.is_windows() {
         artifacts.push(&windows::WINLDD);
     }
     Ok(artifacts)

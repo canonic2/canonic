@@ -3,12 +3,15 @@
 Testrun provides isolated Chrome, Firefox and WebKit sessions on **macOS 15**
 with a native Testrun build for Apple Silicon or Intel.
 
-On **Windows x64**, the installed CLI and stdio MCP can launch managed Chrome
-for Testing, Firefox and WebKit. Linux browser launch is currently unavailable.
+The installed CLI and stdio MCP can launch managed Chrome for Testing, Firefox
+and WebKit on **Windows x64** and on **Windows 11 ARM64** with x64 user-mode
+emulation available. On ARM64, the Testrun manager can run natively while the
+pinned browsers and Playwright's Node runtime run under Windows emulation.
+Linux browser launch is currently unavailable.
 For a headed launch, start the Testrun manager in the active Windows console
-session. From an SSH service session, use a headless managed launch. On
-Windows, the pinned WebKit build can crash intermittently, also when Playwright
-drives it directly. A crashed page fails its pending work with `PAGE_CRASHED`;
+session. From an SSH service session, use a headless managed launch. On Windows
+x64, the pinned WebKit build has crashed intermittently under both Testrun and
+direct Playwright control. A crashed page fails its pending work with `PAGE_CRASHED`;
 open a new page and repeat the step. If WebKit's browser process is lost, calls
 fail with `BACKEND_LOST`; disconnect, connect again and repeat the step. Use
 `testrun browser doctor --engine webkit --include-details` to check the available modes and
@@ -70,7 +73,7 @@ ownership rather than repeating uncertain setup or silently running that target.
 
 ## Select a profile, installed channel or running browser
 
-These modes are available on macOS 15. On Windows x64, managed Chrome for
+These modes are available on macOS 15. On supported Windows hosts, managed Chrome for
 Testing supports `--disposable-profile` in either available launch mode.
 Windows installed-channel launches require the active console session, even
 with `--mode headless`.
@@ -293,6 +296,16 @@ separate visible window. Select `--engine webkit` for WebKit.
 Each connect starts another browser, so Firefox and WebKit, or several of
 either, can run side by side; see [MCP and cleanup](#mcp-and-cleanup).
 
+On Windows ARM64, doctor reports `hostPrerequisite` when x64 emulation is
+unavailable. With details, `capabilities.bundle` identifies the x64 bundle
+and reports whether emulation is available. This checks OS capability.
+Preparation still verifies the pinned archives, and launch checks the
+browser's startup prerequisites.
+
+On Windows, the detailed `lifecycle.modes` reflects the console session of the
+process running doctor. If a manager is already running in another session,
+its session determines whether a headed request can launch.
+
 ### Browser cache
 
 Run `testrun browser doctor --engine firefox` or choose `webkit` to see the
@@ -304,10 +317,10 @@ access. The default cache depends on the Testrun build.
 | --- | --- |
 | Apple Silicon macOS 15 | `~/.local/share/testrun/browser-bundles/v1-darwin-arm64-macos15/` |
 | Intel macOS 15 | `~/.local/share/testrun/browser-bundles/v1-darwin-x64-macos15/` |
-| Windows x64 | `%LOCALAPPDATA%\Testrun\browser-bundles\v1-win32-x64\` |
+| Windows x64 and Windows 11 ARM64 | `%LOCALAPPDATA%\Testrun\browser-bundles\v1-win32-x64\` |
 
 The advanced host variable `TESTRUN_BROWSER_ROOT` selects an absolute private
-cache root, including for isolated development fixtures. Give each architecture
+cache root, including for isolated development fixtures. Give each archive family
 its own directory when overriding the root. If doctor reports `cache_mismatch`,
 check the selected root for a different or invalid bundle receipt. No project
 config or agent-provided executable, download URL or profile path is accepted.

@@ -30,8 +30,25 @@ pub(super) fn macos_bundle_host() -> bool {
     Host::current().is_some_and(Host::is_macos)
 }
 
+pub(super) fn windows_bundle_host() -> bool {
+    bundle_host().is_ok_and(Host::is_windows)
+}
+
+pub(super) fn host_prerequisite() -> Option<&'static str> {
+    Host::current().and_then(Host::missing_prerequisite)
+}
+
 pub(crate) fn macos_arm64_bundle_host() -> bool {
     matches!(Host::current(), Some(Host::Macos15Arm64))
+}
+
+pub(crate) fn windows_arm64_bundle_host() -> bool {
+    matches!(
+        Host::current(),
+        Some(Host::WindowsArm64 {
+            x64_emulation: true
+        })
+    )
 }
 
 pub(crate) fn root() -> Result<PathBuf> {
@@ -49,13 +66,15 @@ pub(crate) fn root() -> Result<PathBuf> {
         std::env::var_os("HOME")
             .map(|home| PathBuf::from(home).join(".local/share/testrun/browser-bundles"))
     };
-    root.map(|root| root.join(format!("v1-{}", host.label())))
+    root.map(|root| root.join(format!("v1-{}", host.bundle_label())))
         .ok_or_else(|| Error::new("HOST_IO", "Cannot locate the private browser cache"))
 }
 
 fn supported_host(host: Option<Host>, engine: Engine) -> Option<Host> {
     host.filter(|host| {
-        engine.pinned_version().is_some() && (host.is_macos() || matches!(host, Host::WindowsX64))
+        engine.pinned_version().is_some()
+            && (host.is_macos() || host.is_windows())
+            && host.missing_prerequisite().is_none()
     })
 }
 
@@ -64,19 +83,47 @@ pub(super) fn host_capabilities(engine: Engine) -> Value {
 }
 
 fn capabilities_for_host(host: Option<Host>, engine: Engine) -> Value {
+    capabilities_for_session(host, engine, super::processes::windows_console_session)
+}
+
+fn capabilities_for_session(
+    host: Option<Host>,
+    engine: Engine,
+    in_windows_console: impl FnOnce() -> bool,
+) -> Value {
+    let windows_arm64 = match host {
+        Some(Host::WindowsArm64 { x64_emulation }) => Some(x64_emulation),
+        _ => None,
+    };
     let host = supported_host(host, engine);
     let mut capabilities = super::contract::capabilities(engine, host.is_some_and(Host::is_macos));
     capabilities["host"] = json!(host.map(Host::label));
+    if let Some(available) = windows_arm64 {
+        capabilities["bundle"] =
+            json!({"architecture":"x64","execution":"emulated","available":available});
+    }
     if matches!(host, Some(Host::Macos15Arm64)) {
         capabilities["lifecycle"]["acceptance"] = json!("pending-native-arm64");
         capabilities["preview"]["acceptance"] = json!("pending-native-arm64");
     }
-    if matches!(host, Some(Host::WindowsX64)) {
+    if host.is_some_and(Host::is_windows) {
         let mut modes = vec!["headless"];
-        if super::processes::windows_mode_supported(super::contract::Mode::Headed) {
+        if in_windows_console() {
             modes.push("headed");
         }
-        capabilities["lifecycle"] = json!({"available":true,"scope":"owned-launch","modes":modes,"acceptance":"fixture-only"});
+        let acceptance = if windows_arm64.is_some() {
+            "pending-native-arm64"
+        } else {
+            "fixture-only"
+        };
+        capabilities["lifecycle"] = json!({
+            "available": true,
+            "scope": "owned-launch",
+            "modes": modes,
+            "modesScope": "inspecting-process",
+            "headedPrerequisite": "manager-active-windows-console-session",
+            "acceptance": acceptance
+        });
         capabilities["connectionModes"]["profiles"]
             .as_array_mut()
             .expect("Browser profile capability list")
@@ -119,7 +166,8 @@ fn doctor_at(
     let artifacts = manifest::selected(host.unwrap_or(Host::Macos15X64), engine)?;
     let mut missing = Vec::new();
     let mut cache_mismatches = Vec::new();
-    if host.is_some() {
+    let prerequisite = host.and_then(Host::missing_prerequisite);
+    if host.is_some() && prerequisite.is_none() {
         for artifact in artifacts {
             let receipt = root.join(artifact.directory).join("verified.json");
             if !receipt.is_file() {
@@ -148,6 +196,9 @@ fn doctor_at(
         "state":state,
         "missing":missing.iter().map(|a|json!({"id":a.id,"bytes":a.bytes,"url":a.url})).collect::<Vec<_>>(),
         "downloadBytes":missing.iter().map(|a|a.bytes).sum::<u64>()});
+    if let Some(prerequisite) = prerequisite {
+        result["hostPrerequisite"] = json!(prerequisite);
+    }
     if !cache_mismatches.is_empty() {
         result["cacheMismatches"] = json!(cache_mismatches);
     }
@@ -165,8 +216,7 @@ pub(crate) async fn prepare(engine: Engine, progress: impl Fn(&str)) -> Result<D
 }
 
 pub(super) fn matches_node_identity(bundle: &DiagnosticBundle) -> bool {
-    Host::current()
-        .is_some_and(|host| bundle.identity().node_sha256 == host.node_executable_sha256())
+    bundle_host().is_ok_and(|host| bundle.identity().node_sha256 == host.node_executable_sha256())
 }
 
 /// A verified private Chrome executable. Construction is restricted to the
@@ -182,7 +232,7 @@ pub(crate) const CHROME_VERSION: &str = "156.0.8078.47";
 #[cfg(feature = "acceptance-browser-public")]
 #[doc(hidden)]
 pub fn checkpoint_artifacts(root: &Path) -> [PathBuf; 3] {
-    let host = Host::current().expect("Checkpoint runs on a pinned browser bundle host");
+    let host = bundle_host().expect("Checkpoint runs on a pinned browser bundle host");
     let node = host.node();
     let chrome = host.chrome();
     [
@@ -193,7 +243,7 @@ pub fn checkpoint_artifacts(root: &Path) -> [PathBuf; 3] {
 }
 
 pub(crate) fn chrome_identity() -> Value {
-    let Some(host) = Host::current() else {
+    let Ok(host) = bundle_host() else {
         return Value::Null;
     };
     let chrome = host.chrome();
@@ -250,12 +300,20 @@ async fn prepare_in(
 }
 
 fn bundle_host() -> Result<Host> {
-    Host::current().ok_or_else(|| {
+    bundle_host_for(Host::current())
+}
+
+fn bundle_host_for(host: Option<Host>) -> Result<Host> {
+    let host = host.ok_or_else(|| {
         Error::new(
             "HOST_UNAVAILABLE",
             "No pinned browser distribution for this host",
         )
-    })
+    })?;
+    if let Some(prerequisite) = host.missing_prerequisite() {
+        return Err(Error::new("HOST_UNAVAILABLE", prerequisite));
+    }
+    Ok(host)
 }
 
 #[cfg(windows)]
