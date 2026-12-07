@@ -10,9 +10,10 @@ const sources = new Map([
   ['--state-upgrade-from-17', 17],
   ['--state-upgrade', 18],
   ['--state-upgrade-from-19', 19],
+  ['--state-upgrade-from-20', 20],
 ]);
 if (flags.length > 1 || flags.some((flag) => flag !== '--reuse' && !sources.has(flag))) {
-  throw new Error('Expected no arguments, --reuse, --state-upgrade, --state-upgrade-from-17 or --state-upgrade-from-19');
+  throw new Error('Expected no arguments, --reuse, --state-upgrade, --state-upgrade-from-17, --state-upgrade-from-19 or --state-upgrade-from-20');
 }
 const sourceState = sources.get(flags[0]);
 const stateUpgrade = sourceState !== undefined;

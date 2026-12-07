@@ -49,6 +49,174 @@ impl Outcome {
     }
 }
 
+/// Setup's decision at checkout creation: the outcome and, when Hub withheld
+/// publication, why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Setup {
+    pub(crate) outcome: Outcome,
+    pub(crate) reason: Option<Reason>,
+}
+
+impl From<Reason> for Setup {
+    fn from(reason: Reason) -> Self {
+        Self {
+            outcome: reason.outcome(),
+            reason: Some(reason),
+        }
+    }
+}
+
+impl From<Outcome> for Setup {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            reason: None,
+        }
+    }
+}
+
+/// Why setup withheld a new checkout's publication. It names integrations,
+/// agents, tools, approval modes and checkout-relative paths, never native
+/// values, connection details or credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Reason {
+    /// The project root has no setup, or its setup hasn't approved new
+    /// workspaces.
+    ProjectNotApproved,
+    /// The project's setup changed, or has unfinished publication, while the
+    /// checkout was being set up.
+    ProjectChanged,
+    /// The project paused an approved tool grant.
+    GrantPaused,
+    /// The checkout folder isn't a root Hub configures.
+    NotProjectRoot,
+    /// The checkout has its own recorded setup choices, and publishing would
+    /// change them.
+    CheckoutChoices,
+    /// Publishing would change native entries Hub doesn't own there.
+    OwnershipConflict,
+    /// Hooks Hub published there were removed.
+    OwnedHooksRemoved,
+    /// An agent can't express the checkout's configuration.
+    CapabilityUnavailable,
+    /// The checkout's setup selects nothing to publish.
+    SelectionEmpty,
+    /// Native hooks need reconciling before publication.
+    UnreconciledHooks { count: usize },
+    /// The checkout would set up other agents than the project approved.
+    AgentsDiffer {
+        approved: Vec<String>,
+        proposed: Vec<String>,
+    },
+    /// An entry differs from the one the project approved. Modes are set for
+    /// tool permissions: `ask`, `allow` or `deny`, absent when that side has
+    /// no such entry.
+    EntryDiffers {
+        integration: String,
+        agents: Vec<String>,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposed_mode: Option<String>,
+    },
+    /// The checkout's configuration differs from what the project approved.
+    ConfigurationDiffers,
+    /// Publishing would replace a value in an existing native file.
+    ReplacesFile { path: String },
+}
+
+impl Reason {
+    /// Whose review settles it: the project's, or the checkout's.
+    fn outcome(&self) -> Outcome {
+        match self {
+            Self::ProjectNotApproved | Self::ProjectChanged | Self::GrantPaused => {
+                Outcome::ProjectReviewRequired
+            }
+            _ => Outcome::CheckoutReviewRequired,
+        }
+    }
+
+    /// One line for people, naming what differs and where.
+    pub(crate) fn message(&self) -> String {
+        let list = |items: &[String]| {
+            if items.is_empty() {
+                "none".to_owned()
+            } else {
+                items.join(", ")
+            }
+        };
+        match self {
+            Self::ProjectNotApproved => {
+                "the project's setup hasn't approved agent configuration for new workspaces".into()
+            }
+            Self::ProjectChanged => {
+                "the project's agent configuration changed while this checkout was set up, or its last publication didn't finish".into()
+            }
+            Self::GrantPaused => "the project paused an approved tool grant".into(),
+            Self::NotProjectRoot => "the checkout isn't a folder Hub configures".into(),
+            Self::CheckoutChoices => {
+                "the checkout has its own setup choices, which publishing would change".into()
+            }
+            Self::OwnershipConflict => {
+                "publishing would change native agent entries Hub doesn't own".into()
+            }
+            Self::OwnedHooksRemoved => "hooks Hub published in the checkout were removed".into(),
+            Self::CapabilityUnavailable => {
+                "an agent can't express the checkout's configuration".into()
+            }
+            Self::SelectionEmpty => "the checkout's setup selects nothing to publish".into(),
+            Self::UnreconciledHooks { count } => {
+                let entries = if *count == 1 { "entry needs" } else { "entries need" };
+                format!("{count} native hook {entries} reconciling")
+            }
+            Self::AgentsDiffer { approved, proposed } => format!(
+                "the project approved agents {}, the checkout selects {}",
+                list(approved),
+                list(proposed)
+            ),
+            Self::EntryDiffers {
+                integration,
+                agents,
+                path,
+                tool,
+                approved_mode,
+                proposed_mode,
+            } => {
+                let agents = list(agents);
+                let subject = match tool {
+                    Some(tool) => format!("tool {tool} of {integration} for {agents}"),
+                    None => format!("{integration} for {agents}"),
+                };
+                let change = match (approved_mode, proposed_mode) {
+                    (Some(approved), Some(proposed)) => format!(
+                        "the project approved {approved}, this checkout would set {proposed}"
+                    ),
+                    (Some(approved), None) => {
+                        format!("the project approved {approved}, this checkout would leave it out")
+                    }
+                    (None, Some(proposed)) => {
+                        format!(
+                            "this checkout would add {proposed}, which the project didn't approve"
+                        )
+                    }
+                    (None, None) => "the entry differs from what the project approved".into(),
+                };
+                format!("{subject}: {change} ({path})")
+            }
+            Self::ConfigurationDiffers => {
+                "the checkout's configuration differs from what the project approved".into()
+            }
+            Self::ReplacesFile { path } => {
+                format!("publishing would replace an existing value in {path}")
+            }
+        }
+    }
+}
+
 /// The `setup` action, as an MCP call and a CLI command, for the folder `path`.
 pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
     let quoted = crate::interface::output::shell_quote(&path.to_string_lossy());
@@ -56,7 +224,7 @@ pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
         "command":format!("hub --project {quoted} setup")})
 }
 
-pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Outcome> {
+pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Setup> {
     configure_with(project, checkout, Environment::native)
 }
 
@@ -65,8 +233,8 @@ pub(super) fn configure_with(
     project: &Path,
     checkout: &Path,
     environment: impl FnOnce() -> Result<Environment>,
-) -> Option<Outcome> {
-    publish(project, checkout, environment).unwrap_or(Some(Outcome::PublicationFailed))
+) -> Option<Setup> {
+    publish(project, checkout, environment).unwrap_or(Some(Outcome::PublicationFailed.into()))
 }
 
 /// What setup must settle before an agent of `kind` starts in `checkout`, from
@@ -115,22 +283,23 @@ fn publish(
     project: &Path,
     checkout: &Path,
     environment: impl FnOnce() -> Result<Environment>,
-) -> Result<Option<Outcome>> {
+) -> Result<Option<Setup>> {
+    let withheld = |reason: Reason| Ok(Some(reason.into()));
     let Some(project) = discovery::classify(project)?.project_root(project) else {
         return Ok(None);
     };
     let (bytes, approved) = state::receipts(&project)?;
     if bytes.is_none() {
-        return Ok(Some(Outcome::ProjectReviewRequired));
+        return withheld(Reason::ProjectNotApproved);
     }
     if approved.agents.is_empty() {
         return Ok(None);
     }
     if !approved.approves_workspaces()? {
-        return Ok(Some(Outcome::ProjectReviewRequired));
+        return withheld(Reason::ProjectNotApproved);
     }
     let Some(checkout) = discovery::classify(checkout)?.project_root(checkout) else {
-        return Ok(Some(Outcome::CheckoutReviewRequired));
+        return withheld(Reason::NotProjectRoot);
     };
     let environment = environment()?;
     let mut snapshot = Snapshot::capture(&checkout)?.with_hub();
@@ -144,11 +313,11 @@ fn publish(
     let _queued = PUBLICATION.lock().unwrap_or_else(PoisonError::into_inner);
     let _entries = mcp_project::lock_entries(&project.path)?;
     let _lease = mcp_project::lease(&project.path)?;
-    if bytes != state::receipts(&project)?.0
-        || unresolved(&project).is_err()
-        || paused_grant(&project, &approved)
-    {
-        return Ok(Some(Outcome::ProjectReviewRequired));
+    if bytes != state::receipts(&project)?.0 || unresolved(&project).is_err() {
+        return withheld(Reason::ProjectChanged);
+    }
+    if paused_grant(&project, &approved) {
+        return withheld(Reason::GrantPaused);
     }
     // Preexisting approvals need the project's current Claude settings as
     // evidence. When those can't be read, the checkout gets none of them; the
@@ -173,26 +342,24 @@ fn publish(
         &environment,
     ) {
         Ok(candidate) => candidate,
-        Err(
-            super::Error::OwnershipConflict(_)
-            | super::Error::OwnedHooksRemoved { .. }
-            | super::Error::CapabilityUnavailable(_)
-            | super::Error::SelectionEmpty(_),
-        ) => {
-            return Ok(Some(Outcome::CheckoutReviewRequired));
+        Err(super::Error::OwnershipConflict(_)) => return withheld(Reason::OwnershipConflict),
+        Err(super::Error::OwnedHooksRemoved { .. }) => return withheld(Reason::OwnedHooksRemoved),
+        Err(super::Error::CapabilityUnavailable(_)) => {
+            return withheld(Reason::CapabilityUnavailable);
         }
+        Err(super::Error::SelectionEmpty(_)) => return withheld(Reason::SelectionEmpty),
         Err(error) => return Err(error),
     };
     // An explicitly configured checkout keeps its own choices. New publication
     // can only add entries, never alter or adopt native settings.
     if effective.snapshot.recorded {
         if candidate.changes_publication() {
-            return Ok(Some(Outcome::CheckoutReviewRequired));
+            return withheld(Reason::CheckoutChoices);
         }
         if candidate.changes() {
             candidate.apply(&environment)?;
         }
-        return Ok(Some(Outcome::Configured));
+        return Ok(Some(Outcome::Configured.into()));
     }
     // A preexisting approval the checkout doesn't publish, whether recorded or
     // derived, isn't required of it: one for a registration no Claude
@@ -201,24 +368,27 @@ fn publish(
     authorized.entries.retain(|id, receipt| {
         !receipt.preexisting || candidate.receipts_after.entries.contains_key(id)
     });
-    if !candidate.unreconciled_hooks.is_empty()
-        || !authorized.matches_checkout(&candidate.receipts_after)
-        || candidate
-            .effects
-            .iter()
-            .any(|effect| effect.before.is_some())
+    if !candidate.unreconciled_hooks.is_empty() {
+        let count = candidate.unreconciled_hooks.len();
+        return withheld(Reason::UnreconciledHooks { count });
+    }
+    if !authorized.matches_checkout(&candidate.receipts_after) {
+        return withheld(authorized.checkout_difference(&candidate.receipts_after));
+    }
+    if let Some(effect) = candidate
+        .effects
+        .iter()
+        .find(|effect| effect.before.is_some())
     {
-        return Ok(Some(Outcome::CheckoutReviewRequired));
+        let path = effect.destination.clone();
+        return withheld(Reason::ReplacesFile { path });
     }
     let published = candidate.receipts_after.clone();
     candidate.apply(&environment)?;
-    Ok(Some(
-        if follow_pause(&project, &approved, &checkout, &published)? {
-            Outcome::ProjectReviewRequired
-        } else {
-            Outcome::Configured
-        },
-    ))
+    if follow_pause(&project, &approved, &checkout, &published)? {
+        return withheld(Reason::GrantPaused);
+    }
+    Ok(Some(Outcome::Configured.into()))
 }
 
 /// The relay records a pause without the project locks held above, so one can

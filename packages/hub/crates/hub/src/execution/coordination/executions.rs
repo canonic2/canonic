@@ -1337,6 +1337,7 @@ pub(super) fn accepted_invocation(
         failure_context: BTreeMap::new(),
         checkout_hooks: None,
         checkout_agent_setup: None,
+        checkout_agent_setup_reason: None,
         runtime_id: None,
         runtime_command: Some("run_targets".into()),
         root_workspace: None,

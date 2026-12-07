@@ -679,16 +679,8 @@ pub(crate) fn registration_failure(
             operation.phase == Phase::Cancelled
         )});
     }
-    if let Some(status) = operation.checkout_agent_setup {
-        use crate::integrations::agent_config::publication::checkout::{Outcome, setup_action};
-        value["agent_setup"] = json!({"status":status});
-        if let Some(message) = status.message() {
-            value["agent_setup"]["message"] = json!(message);
-            value["agent_setup"]["next_action"] = setup_action(&workspace.checkout.path);
-        }
-        if status == Outcome::ProjectReviewRequired {
-            value["agent_setup"]["project_review"] = setup_action(super::project::root_of(root));
-        }
+    if let Some(setup) = agent_setup(root, &workspace.checkout.path, operation) {
+        value["agent_setup"] = setup;
     }
     if matches!(operation.phase, Phase::RecoveryRequired | Phase::Failed)
         && let Some(code) = &operation.detail
@@ -704,6 +696,26 @@ pub(crate) fn registration_failure(
             ));
         }
     }
+}
+
+/// The setup decision recorded at the checkout's creation, with why Hub
+/// withheld publication and the setup calls that settle it.
+fn agent_setup(root: &Path, checkout: &Path, operation: &Operation) -> Option<Value> {
+    use crate::integrations::agent_config::publication::checkout::{Outcome, setup_action};
+    let status = operation.checkout_agent_setup?;
+    let mut value = json!({"status":status});
+    if let Some(message) = status.message() {
+        value["message"] = json!(message);
+        value["next_action"] = setup_action(checkout);
+    }
+    if let Some(reason) = &operation.checkout_agent_setup_reason {
+        value["reason"] = json!(reason);
+        value["reason"]["message"] = json!(reason.message());
+    }
+    if status == Outcome::ProjectReviewRequired {
+        value["project_review"] = setup_action(super::project::root_of(root));
+    }
+    Some(value)
 }
 
 pub(super) fn workspace_view(
@@ -960,6 +972,59 @@ mod tests {
         assert_eq!(
             offline_run_state(&run(&["process_cleanup_pending"])),
             "stopped"
+        );
+    }
+
+    /// A record from before setup reasons still shows its status; a recorded
+    /// reason shows beside it, structured and as one line.
+    #[test]
+    fn agent_setup_shows_the_recorded_reason_and_reads_records_without_one() {
+        let root = Path::new("/acme/.hub/local/state");
+        let checkout = Path::new("/acme-feature");
+        let mut record = json!({"id":"o","workspace_id":"w","generation_id":"g",
+            "manager_id":"m","phase":"succeeded","cancellation_requested":false,
+            "detail":null,"checkout_agent_setup":"checkout_review_required"});
+        let operation: Operation = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(operation.checkout_agent_setup_reason, None);
+        let view = agent_setup(root, checkout, &operation).unwrap();
+        assert_eq!(view["status"], "checkout_review_required");
+        assert_eq!(view["next_action"]["arguments"]["project"], json!(checkout));
+        assert!(view.get("reason").is_none(), "{view}");
+
+        record["checkout_agent_setup_reason"] = json!({"kind":"entry_differs",
+            "integration":"acme","agents":["claude"],"path":".claude/settings.local.json",
+            "tool":"mcp__acme__echo","approved_mode":"ask","proposed_mode":"allow"});
+        let operation: Operation = serde_json::from_value(record).unwrap();
+        let view = agent_setup(root, checkout, &operation).unwrap();
+        let reason = &view["reason"];
+        assert_eq!(reason["kind"], "entry_differs");
+        assert_eq!(reason["approved_mode"], "ask");
+        assert_eq!(reason["proposed_mode"], "allow");
+        let message = reason["message"].as_str().unwrap();
+        for part in [
+            "mcp__acme__echo",
+            "acme",
+            "claude",
+            "ask",
+            "allow",
+            ".claude/",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        let summary = crate::checkout::preparation::view::summary(&json!({
+            "preparation":{"workspace_id":"w","outcome":"ready"},"agent_setup":view}))
+        .unwrap();
+        assert!(summary.contains(&format!("Why: {message}")), "{summary}");
+
+        let mut project = serde_json::to_value(&operation).unwrap();
+        project["checkout_agent_setup"] = json!("project_review_required");
+        project["checkout_agent_setup_reason"] = json!({"kind":"project_not_approved"});
+        let operation: Operation = serde_json::from_value(project).unwrap();
+        let view = agent_setup(root, checkout, &operation).unwrap();
+        assert_eq!(view["reason"]["kind"], "project_not_approved");
+        assert_eq!(
+            view["project_review"]["arguments"]["project"],
+            json!("/acme")
         );
     }
 

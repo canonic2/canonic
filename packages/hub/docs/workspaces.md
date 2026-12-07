@@ -56,6 +56,44 @@ inspection. This is the outcome at creation time. Its `status` is one of:
 | `checkout_review_required` | The checkout's configuration differs from what the project approved, the checkout has its own setup choices, or publishing would change native agent files Hub doesn't own. Native files that already hold exactly the approved values, such as tracked ones, don't need review | Run `next_action` (setup in the checkout); `hub setup --dry-run` there shows what setup would do |
 | `publication_failed` | Setting up the checkout failed | Run `next_action` to inspect and finish it |
 
+When Hub withholds publication, `agent_setup.reason` says why, and
+`hub workspace show` prints it on a `Why:` line. It stays on the workspace's
+record after you set up the checkout yourself. `reason.kind` is one of:
+
+| `kind` | Meaning |
+| --- | --- |
+| `project_not_approved` | The project root has no setup, or its setup hasn't approved new workspaces |
+| `project_changed` | The project's setup changed, or had unfinished publication, while the checkout was set up |
+| `grant_paused` | The project paused an approved tool grant |
+| `entry_differs` | An entry differs from the one the project approved. `integration`, `agents` and `path` (relative to the checkout) name it; for a tool permission, `tool`, `approved_mode` and `proposed_mode` (`ask`, `allow` or `deny`) name the tool and both decisions. `tool` is the Codex tool name, or the Claude Code permission rule such as `mcp__acme__echo`; it is left out for a name with characters other than letters, digits, `_`, `-` and `.`. A mode is left out when that side has no such entry, or when Codex hides the tool through an `enabled_tools` list |
+| `agents_differ` | The checkout selects other agents (`proposed`) than the project approved (`approved`) |
+| `replaces_file` | Publishing would replace an existing value in the native file at `path` |
+| `checkout_choices` | The checkout has its own setup choices, and publishing would change them |
+| `ownership_conflict` | Publishing would change native entries Hub doesn't own |
+| `owned_hooks_removed` | Hooks Hub published in the checkout were removed |
+| `unreconciled_hooks` | `count` native hook entries need reconciling |
+| `capability_unavailable` | An agent can't express the checkout's configuration |
+| `selection_empty` | The checkout's setup selects nothing to publish |
+| `not_project_root` | The checkout isn't a folder Hub configures |
+| `configuration_differs` | The checkout's configuration differs from what the project approved |
+
+`reason.message` is the same explanation as one line. A reason names
+integrations, agents, tools, approval modes and checkout-relative paths; it
+never includes connection addresses, headers, credentials or file contents.
+For example, a project that asks before `describe_table` and a checkout whose
+definition allows it report:
+
+```json
+{"status": "checkout_review_required",
+ "reason": {"kind": "entry_differs", "integration": "acme-db",
+            "agents": ["codex"], "path": ".codex/config.toml",
+            "tool": "describe_table", "approved_mode": "ask",
+            "proposed_mode": "allow", "message": "..."}}
+```
+
+Workspaces created by Hub builds before reasons were recorded show only the
+status.
+
 The approval covers the project's configuration as you reviewed it. Republishing
 the same configuration at the project root, for example after turning a server
 off and on again, keeps it. While a connection, hook, tool permission or the
@@ -817,8 +855,8 @@ whenever it opens the project's state and when a workspace changes, so
 existing workspaces are listed on the next ordinary run and a deleted or
 loosened list is restored. Hub never reads its own state back from it.
 
-Project state uses format 20 and reads formats 8 through 19. The next state-changing
-command converts earlier state to format 20 under the writer lock, moving each
+Project state uses format 21 and reads formats 8 through 20. The next state-changing
+command converts earlier state to format 21 under the writer lock, moving each
 workspace's older finished work to `history/<workspace>.jsonl` in the state
 folder; inspection
 uses an in-memory view without changing files and reports
@@ -1051,7 +1089,7 @@ when the journal is compacted.
 Hub automatically recognizes a historical JSON key-order defect in state from
 before format 16 when every original checksum still verifies. Inspection reads
 it without writing anything. Before another write, the state owner converts
-the recovered state to format 20 in a new record set through an atomic switch,
+the recovered state to format 21 in a new record set through an atomic switch,
 keeping the original files, and the requested write then continues. Altered
 values, incomplete journals and unverifiable state still refuse mutation; no
 files need manual editing.

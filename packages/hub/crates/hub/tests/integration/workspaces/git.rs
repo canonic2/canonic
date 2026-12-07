@@ -1054,7 +1054,18 @@ fn a_created_checkout_starts_with_the_projects_private_agent_configuration() {
     assert!(!checkout.join(".hub/local/agent-config").exists());
 }
 
+/// Asserts a created workspace's agent setup status and the recorded reason.
+fn assert_withheld(created: &Value, status: &str, kind: &str) {
+    let setup = &created["data"]["workspace"]["agent_setup"];
+    assert_eq!(setup["status"], status, "{created}");
+    assert_eq!(setup["reason"]["kind"], kind, "{created}");
+}
+
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one unreviewed-to-reviewed-to-changed story on one project"
+)]
 fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     let mut manager = Manager::new();
     let home = manager.project.with_file_name("home");
@@ -1099,9 +1110,10 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     );
     assert!(!project.join(".codex/config.toml").exists());
     let unreviewed = invoke(&manager, &args(&manager, "unreviewed", &fresh_id()));
-    assert_eq!(
-        unreviewed["data"]["workspace"]["agent_setup"]["status"], "project_review_required",
-        "{unreviewed}"
+    assert_withheld(
+        &unreviewed,
+        "project_review_required",
+        "project_not_approved",
     );
     assert!(
         !project
@@ -1149,11 +1161,16 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     let changed = invoke(&manager, &args(&manager, "changed", &fresh_id()));
     let checkout = project.with_file_name("changed");
     let setup = &changed["data"]["workspace"]["agent_setup"];
-    assert_eq!(setup["status"], "checkout_review_required", "{changed}");
+    assert_withheld(&changed, "checkout_review_required", "entry_differs");
     assert_eq!(
         setup["next_action"]["arguments"]["project"],
         json!(checkout)
     );
+    // The reason names the integration and file, never the changed value.
+    let reason = &setup["reason"];
+    assert_eq!(reason["integration"], "acme", "{changed}");
+    assert!(reason["path"].is_string(), "{changed}");
+    assert!(!reason.to_string().contains("guard"), "{changed}");
     assert!(!checkout.join(".codex/config.toml").exists());
 }
 
@@ -1299,6 +1316,23 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     assert_eq!(
         shown["data"]["agent_setup"]["status"], "project_review_required",
         "{shown}"
+    );
+    // Creation's reason stays on record after the manual setup, in JSON and text.
+    assert_eq!(
+        shown["data"]["agent_setup"]["reason"]["kind"], "project_not_approved",
+        "{shown}"
+    );
+    let text = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .current_dir(&project)
+        .env_remove("_HUB_SESSION_OWNER")
+        .envs(scope_env(&manager.root))
+        .args(["workspace", "show", "-w", "unready"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text.contains("Why: the project's setup hasn't approved"),
+        "{text}"
     );
     let handoff = hub(&[
         "agent",
@@ -1450,6 +1484,10 @@ fn pause_managed_grant(project: &Path) -> PathBuf {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one grant's approved, paused and widened checkouts on one project"
+)]
 fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     let mut manager = Manager::new();
     let home = manager.project.with_file_name("home");
@@ -1521,10 +1559,7 @@ fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     // checkout waits for the project's review instead of resuming them.
     let marker = pause_managed_grant(project);
     let paused = invoke(&manager, &args(&manager, "paused", &fresh_id()));
-    assert_eq!(
-        paused["data"]["workspace"]["agent_setup"]["status"], "project_review_required",
-        "{paused}"
-    );
+    assert_withheld(&paused, "project_review_required", "grant_paused");
     assert!(
         !project
             .with_file_name("paused")
@@ -1543,8 +1578,14 @@ fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     git(project, &["commit", "-m", "Allow another tool"]);
     let widened = invoke(&manager, &args(&manager, "widened", &fresh_id()));
     let checkout = project.with_file_name("widened");
+    assert_withheld(&widened, "checkout_review_required", "entry_differs");
+    // The project asks before the tool; the checkout would allow it.
+    let reason = &widened["data"]["workspace"]["agent_setup"]["reason"];
     assert_eq!(
-        widened["data"]["workspace"]["agent_setup"]["status"], "checkout_review_required",
+        reason,
+        &json!({"kind":"entry_differs","integration":"acme-db","agents":["codex"],
+            "path":".codex/config.toml","tool":"describe_table","approved_mode":"ask",
+            "proposed_mode":"allow","message":reason["message"]}),
         "{widened}"
     );
     assert!(!checkout.join(".codex/config.toml").exists());

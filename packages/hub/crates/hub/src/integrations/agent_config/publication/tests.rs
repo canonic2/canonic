@@ -5180,6 +5180,11 @@ fn root_plan(project: &Project) -> Plan {
 
 /// Publication at the creation of `checkout`, after creation seeded it.
 fn create_checkout(project: &Project, checkout: &Project) -> Option<checkout::Outcome> {
+    create_checkout_setup(project, checkout).map(|setup| setup.outcome)
+}
+
+/// [`create_checkout`] with the recorded reason.
+fn create_checkout_setup(project: &Project, checkout: &Project) -> Option<checkout::Setup> {
     let (project, checkout_root) = (project.root().path, checkout.root().path);
     crate::integrations::agent_config::sources::seed_checkout(&project, &checkout_root).unwrap();
     checkout::configure_with(&project, &checkout_root, || Ok(checkout.environment()))
@@ -5560,9 +5565,89 @@ fn a_checkout_publishes_the_projects_reviewed_hub_login_grant() {
     );
     let checkout = Project::new(&[CONFIG, other]);
     checkout.link_to(&project);
+    let setup = create_checkout_setup(&project, &checkout).unwrap();
+    assert_eq!(setup.outcome, Outcome::CheckoutReviewRequired);
+    // The reason names the integration, agent, tool and both modes, and
+    // nothing about the connection.
+    let reason = setup.reason.unwrap();
     assert_eq!(
-        create_checkout(&project, &checkout),
-        Some(Outcome::CheckoutReviewRequired)
+        reason,
+        checkout::Reason::EntryDiffers {
+            integration: "acme".into(),
+            agents: vec!["codex".into()],
+            path: ".codex/config.toml".into(),
+            tool: Some("echo".into()),
+            approved_mode: Some("allow".into()),
+            proposed_mode: Some("ask".into()),
+        }
+    );
+    let shown = format!("{} {}", json!(reason), reason.message());
+    assert!(!shown.contains("example.com"), "{shown}");
+    assert!(!shown.contains("oauth"), "{shown}");
+}
+
+/// A project that asks before a Claude Code tool and a checkout whose own
+/// definition allows it: the reason pairs the two permission rules.
+#[test]
+fn a_claude_permission_mode_difference_names_the_tool_and_both_modes() {
+    use checkout::{Outcome, Reason};
+    let definition = |mode: &str| {
+        format!(
+            "schema_version: 1\nconnection: {{transport: stdio, command: acme-guard}}\npermissions:\n  tools: {{echo: {mode}}}\n"
+        )
+    };
+    let (ask, allow) = (definition("ask"), definition("allow"));
+    let project = Project::new(&[CONFIG, (GUARD.0, &ask)]).choosing(&["claude"]);
+    setup_root(&project, true);
+    let checkout = Project::new(&[CONFIG, (GUARD.0, &allow)]);
+    let setup = create_checkout_setup(&project, &checkout).unwrap();
+    assert_eq!(setup.outcome, Outcome::CheckoutReviewRequired);
+    let reason = setup.reason.unwrap();
+    let Reason::EntryDiffers {
+        integration,
+        agents,
+        path,
+        tool,
+        approved_mode,
+        proposed_mode,
+    } = &reason
+    else {
+        panic!("{reason:?}");
+    };
+    assert_eq!(integration, "acme");
+    assert_eq!(agents, &["claude"]);
+    assert!(path.starts_with(".claude/"), "{path}");
+    assert!(tool.as_deref().is_some_and(|tool| tool.contains("echo")));
+    assert_eq!(approved_mode.as_deref(), Some("ask"));
+    assert_eq!(proposed_mode.as_deref(), Some("allow"));
+    let shown = format!("{} {}", json!(reason), reason.message());
+    assert!(!shown.contains("acme-guard"), "{shown}");
+    // Nothing was published in the checkout.
+    let (bytes, _) = state::receipts(&checkout.root()).unwrap();
+    assert!(bytes.is_none());
+}
+
+/// Each project-side refusal records why, pointing at the project root.
+#[test]
+fn project_review_reasons_say_whether_approval_is_missing_or_stale() {
+    use checkout::{Outcome, Reason, Setup};
+    let files = [CONFIG, GUARD];
+    let project = Project::new(&files);
+    setup_root(&project, false);
+    assert_eq!(
+        create_checkout_setup(&project, &Project::new(&files)),
+        Some(Setup {
+            outcome: Outcome::ProjectReviewRequired,
+            reason: Some(Reason::ProjectNotApproved),
+        })
+    );
+    setup_root(&project, true);
+    assert_eq!(
+        create_checkout_setup(&project, &Project::new(&files)),
+        Some(Setup {
+            outcome: Outcome::Configured,
+            reason: None,
+        })
     );
 }
 

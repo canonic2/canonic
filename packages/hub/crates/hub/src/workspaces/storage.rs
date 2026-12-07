@@ -22,7 +22,7 @@ mod writer;
 pub(crate) use writer::Pending;
 pub(crate) mod history;
 mod upgrades;
-pub(crate) const STATE_VERSION: u32 = 20;
+pub(crate) const STATE_VERSION: u32 = 21;
 #[cfg(target_os = "macos")]
 mod volume;
 #[cfg(unix)]
@@ -2206,6 +2206,7 @@ mod tests {
                     failure_context: std::collections::BTreeMap::new(),
                     checkout_hooks: None,
                     checkout_agent_setup: None,
+                    checkout_agent_setup_reason: None,
                     runtime_id: None,
                     runtime_command: None,
                     root_workspace: None,

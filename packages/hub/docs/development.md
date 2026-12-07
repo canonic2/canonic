@@ -93,6 +93,7 @@ Opt-in acceptance campaigns, each run on its own from this package:
 | MCP worker updates | `node scripts/check-mcp-updates.mjs` |
 | Long-lived MCP prompts | `cargo nextest run --locked --test integration --run-ignored only human_input_lifetime_hub_answers_after_the_former_five_minute_limit` |
 | Workspace agent parity with real hosts | [macOS Claude Code and Codex acceptance](#workspace-agent-parity) |
+| Format 20 to current handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade-from-20` |
 | Format 19 to current handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade-from-19` |
 | Format 18 to current handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade` |
 | Format 17 to current handover and MCP reconnect | `node scripts/check-mcp-updates.mjs --state-upgrade-from-17` |
@@ -201,7 +202,7 @@ contain no active barriers. Fixtures own their installation, user
 root and project; they never update the developer's installed command.
 
 The macOS format-upgrade campaign builds two independent fixture binaries, one
-for the selected source format (17, 18 or 19) and one for the current format.
+for the selected source format (17, 18, 19 or 20) and one for the current format.
 It exercises deferral with a detached service and with a foreground execution,
 conversion after the runtime settles, and recovery through a new MCP connection.
 
