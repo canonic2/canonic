@@ -913,11 +913,20 @@ impl Plan {
         };
         let CandidateRules { packs, custom } =
             self.candidate_rules(request, &facts, false, &|| Ok(()))?;
+        let only_fields = |value: &serde_json::Value, fields: &[&str]| {
+            value
+                .as_object()
+                .is_some_and(|object| object.keys().all(|key| fields.contains(&key.as_str())))
+        };
         for (pack, _) in &packs {
             for gate in &pack.document.preconditions {
-                if gate.conditions["domain"] == "shell"
-                    || gate.conditions["domain"] == "argv"
+                if gate.domain() == "shell"
+                    || gate.domain() == "argv"
                         && self.argv_could_match(&gate.conditions, request)?
+                        && (!only_fields(&gate.conditions, &["domain", "executable", "arguments"])
+                            || !gate.requires_any.iter().all(|alternative| {
+                                only_fields(alternative, &["executable", "arguments"])
+                            }))
                 {
                     return Ok(false);
                 }
@@ -931,16 +940,11 @@ impl Plan {
             if self.argv_could_match(&rule.conditions, request)?
                 && (rule.legacy.is_some()
                     || rule.legacy_normalized.is_some()
-                    || rule.conditions.as_object().is_none_or(|conditions| {
-                        conditions.keys().any(|key| {
-                            !matches!(key.as_str(), "domain" | "executable" | "arguments")
-                        })
-                    })
-                    || rule.requirements.as_ref().is_some_and(|requirements| {
-                        requirements
-                            .as_object()
-                            .is_none_or(|fields| fields.keys().any(|key| key != "arguments"))
-                    }))
+                    || !only_fields(&rule.conditions, &["domain", "executable", "arguments"])
+                    || rule
+                        .requirements
+                        .as_ref()
+                        .is_some_and(|requirements| !only_fields(requirements, &["arguments"])))
             {
                 return Ok(false);
             }

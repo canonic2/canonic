@@ -366,6 +366,7 @@ impl Inner {
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_per_read(Some(LISTEN_POLL))
+            .tls_config(crate::tls::ureq())
             .build()
             .into();
         let (url, mut headers) = (url.clone(), headers.clone());
@@ -816,6 +817,7 @@ impl Client {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(10)))
+            .tls_config(crate::tls::ureq())
             .build()
             .into();
         let inner = Inner::new(
