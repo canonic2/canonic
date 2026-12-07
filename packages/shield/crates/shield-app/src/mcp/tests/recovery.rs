@@ -410,9 +410,36 @@ fn incompatible_saved_policy_is_reported_by_rule_and_proposal_tools() {
     assert!(transport.receive()["result"].is_object());
     let doctor = transport.call(json!(2), "doctor", &json!({}));
     let diagnostic = &doctor["result"]["structuredContent"]["data"];
-    let reason = diagnostic["policy_files"]["error"].as_str().unwrap();
+    let files = &diagnostic["policy_files"];
+    let running = env!("CARGO_PKG_VERSION");
+    assert_eq!(files["code"], "engine_mismatch", "{doctor}");
+    assert_eq!(
+        (&files["pack"], &files["required"], &files["running"]),
+        (&json!("acme/tools"), &json!(">9999.0.0"), &json!(running)),
+        "{doctor}"
+    );
+    let reason = files["error"].as_str().unwrap();
+    assert_eq!(
+        reason,
+        format!(
+            "pack acme/tools requires Shield >9999.0.0, newer than the running Shield {running}"
+        )
+    );
+    let check = diagnostic["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["check"] == "policy")
+        .unwrap();
+    assert_eq!(check["detail"], reason, "{doctor}");
+    let repair = check["repair"].as_str().unwrap();
     assert!(
-        reason.contains("pack requires a different Shield version"),
+        repair.contains("Restart or reconnect the Shield MCP server")
+            && repair.contains("install a Shield that satisfies >9999.0.0"),
+        "{repair}"
+    );
+    assert!(
+        diagnostic["summary"].as_str().unwrap().contains(reason),
         "{doctor}"
     );
     assert_eq!(
@@ -439,6 +466,8 @@ fn incompatible_saved_policy_is_reported_by_rule_and_proposal_tools() {
         let error = &envelope["error"];
         let message = error["message"].as_str().unwrap();
         assert!(message.contains(reason), "{name}: {message}");
+        assert!(message.contains(repair), "{name}: {message}");
+        assert!(!message.contains("doctor"), "{name}: {message}");
         assert_eq!(error["code"], "policy_unavailable", "{response}");
         assert_eq!(error["operator_route"], "doctor", "{response}");
         assert_eq!(

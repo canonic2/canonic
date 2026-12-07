@@ -74,6 +74,16 @@ impl Report {
     }
 }
 fn report(command: &PublicCommand, error: &Error) -> Report {
+    if let Some(mismatch) = error.engine_mismatch() {
+        let mut report = Report::detailed(
+            "A pack needs another Shield version",
+            "Shield cannot apply the project's policy files until it runs a version the pack accepts.",
+            &[],
+        );
+        report.details = mismatch.error.to_string();
+        report.help.push(format!("{}.", mismatch.recovery()));
+        return report;
+    }
     let mut result = classify(command, error);
     result.details = match error {
         Error::Cancelled => String::new(),
@@ -332,6 +342,18 @@ fn policy(error: &crate::policy::Error) -> Report {
             "The supplied policy or request exceeds a supported bound.",
             &["Reduce the input size or complexity, then retry."],
         ),
+        // A registry or proposed pack, not the project's saved policy.
+        crate::policy::Error::Engine { required, .. } => {
+            let mut report = Report::detailed(
+                "The pack needs another Shield version",
+                "This Shield cannot use the pack.",
+                &[],
+            );
+            report.help.push(format!(
+                "Install a Shield that satisfies {required}, or choose a pack release that supports this Shield."
+            ));
+            report
+        }
         _ => Report::detailed(
             "Policy needs correction",
             "The supplied policy does not satisfy Shield's structured v1 contract.",
@@ -774,6 +796,42 @@ mod tests {
         assert!(output.contains("Policy needs correction"));
         assert!(output.contains("invalid requirement"));
         assert!(!output.contains("registry connection"));
+    }
+    #[test]
+    fn pack_for_another_shield_version_names_versions_and_recovery() {
+        let engine = || crate::policy::Error::Engine {
+            pack: "acme/tools".into(),
+            required: ">9999.0.0".into(),
+            running: "0.1.0".into(),
+            newer: true,
+        };
+        // The saved policy files: restart the outdated process or install.
+        // A registry or proposed pack: only installing helps.
+        for (error, restart) in [
+            (Error::PolicyFiles(Box::new(Error::Policy(engine()))), true),
+            (Error::Policy(engine()), false),
+        ] {
+            let output = compact(&report(&init(), &error), false, false);
+            assert!(output.lines().count() <= 4, "{output}");
+            assert!(
+                output.contains(
+                    "Pack acme/tools requires Shield >9999.0.0, newer than the running Shield 0.1.0."
+                ),
+                "{output}"
+            );
+            assert_eq!(
+                output.contains("Restart or reconnect the Shield MCP server"),
+                restart,
+                "{output}"
+            );
+            assert!(
+                output.contains("install a Shield that satisfies >9999.0.0")
+                    || output.contains("Install a Shield that satisfies >9999.0.0"),
+                "{output}"
+            );
+            assert!(!output.contains("Fix the named file"), "{output}");
+            assert!(!output.contains("Policy needs correction"), "{output}");
+        }
     }
     #[test]
     fn ambiguous_references_list_bounded_alternatives() {

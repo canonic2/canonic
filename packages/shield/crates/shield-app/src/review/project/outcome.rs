@@ -30,6 +30,17 @@ fn unavailable(
             "Restore the locked pack artifacts.",
             action("pack_restore", &["pack", "restore"]),
         ),
+        // Restarting or installing Shield is outside every Shield tool.
+        Some("engine_mismatch") => (
+            format!(
+                "Shield policy is unavailable because {}.",
+                files["error"]
+                    .as_str()
+                    .unwrap_or("a pack requires another Shield version")
+            ),
+            "Restart or reconnect the Shield MCP server or the agent session so it runs the installed Shield, or install a Shield that satisfies the pack's requirement.",
+            Value::Null,
+        ),
         Some("invalid_rule") => (
             format!(
                 "Shield policy is unavailable because rule {} in {} is invalid.",

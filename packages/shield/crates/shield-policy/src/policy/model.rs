@@ -402,7 +402,12 @@ impl PackDocument {
             .map_err(|_| Error::Contract("invalid Shield version requirement"))?;
         let version = super::engine::current().map_err(|_| Error::Syntax)?;
         if !requirement.matches(&version) {
-            return Err(Error::Contract("pack requires a different Shield version"));
+            return Err(Error::Engine {
+                pack: self.id.clone(),
+                required: self.engines.shield.clone(),
+                running: version.to_string(),
+                newer: requires_newer(&requirement, &version),
+            });
         }
         if self.maintainers.is_empty() || self.maintainers.len() > 256 {
             return Err(Error::Limit);
@@ -467,6 +472,28 @@ impl CustomDocument {
 
 /// The capability a document declares when it holds directory options.
 pub(super) const DIRECTORY_OPTIONS: &str = "directory-options-v1";
+/// Whether a requirement that excludes `running` asks for a newer Shield: a
+/// lower bound, not an upper one, is what rejects it. Bounds are compared
+/// with the release the running version belongs to, since semver's
+/// prerelease rule would otherwise make every plain bound reject it.
+pub(super) fn requires_newer(requirement: &semver::VersionReq, running: &semver::Version) -> bool {
+    let running = &semver::Version::new(running.major, running.minor, running.patch);
+    requirement
+        .comparators
+        .iter()
+        .filter(|comparator| !comparator.matches(running))
+        .any(|comparator| match comparator.op {
+            semver::Op::Greater | semver::Op::GreaterEq => true,
+            semver::Op::Less | semver::Op::LessEq => false,
+            _ => {
+                semver::Version::new(
+                    comparator.major,
+                    comparator.minor.unwrap_or(0),
+                    comparator.patch.unwrap_or(0),
+                ) > *running
+            }
+        })
+}
 fn schema(version: u8, kind: &str, expected: &str) -> Result<(), Error> {
     if version != 1 || kind != expected {
         return Err(Error::Contract("unsupported policy schema or kind"));

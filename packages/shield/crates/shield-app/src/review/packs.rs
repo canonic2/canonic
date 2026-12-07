@@ -181,7 +181,9 @@ fn candidate_artifact(
             matches_entry(&pack, entry)?;
             Ok(Some(bytes))
         }
-        Err(policy::Error::Syntax | policy::Error::Contract(_)) if unsupported_release(&bytes) => {
+        Err(policy::Error::Syntax | policy::Error::Contract(_) | policy::Error::Engine { .. })
+            if unsupported_release(&bytes) =>
+        {
             Ok(None)
         }
         Err(error) => Err(error.into()),
@@ -525,7 +527,9 @@ pub(super) fn info(context: &Context, query: &str) -> Result<Value, Error> {
     let bytes = registries::artifact(&context.fetcher, &source, selected)?;
     match policy::Pack::from_yaml(&bytes) {
         Ok(pack) => matches_entry(&pack, selected)?,
-        Err(policy::Error::Syntax | policy::Error::Contract(_)) if unsupported_release(&bytes) => {
+        Err(policy::Error::Syntax | policy::Error::Contract(_) | policy::Error::Engine { .. })
+            if unsupported_release(&bytes) =>
+        {
             // A release this Shield cannot read reports only what it requires.
             let header = policy::parse::<ReleaseHeader>(&bytes)?;
             let engines = if header.engines.is_null() {

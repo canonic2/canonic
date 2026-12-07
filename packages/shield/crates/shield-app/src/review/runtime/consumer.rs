@@ -53,6 +53,14 @@ pub enum RuntimeError {
 }
 impl From<Error> for RuntimeError {
     fn from(error: Error) -> Self {
+        // Hooks name the versions and the way to run an accepted Shield.
+        if let Some(mismatch) = error.engine_mismatch() {
+            return Self::PolicyFiles(format!(
+                "{}; the files need no repair. {}",
+                mismatch.error,
+                mismatch.recovery()
+            ));
+        }
         match error {
             Error::Docker(_) => Self::Invalid("Docker Engine observation failed"),
             Error::RegistryRevoked {
