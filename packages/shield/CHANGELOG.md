@@ -4,6 +4,8 @@
 
 - Always let agents read and write the project folder, its verified Hub-managed worktrees and their writable working files under explicit project policy, and read their read-only working files, as legacy policy does. Read and write rules in packs and custom rules include these folders without an `access_paths` entry; a `.` entry stays valid and changes nothing. Read and write exclusions and Shield's protected files still take precedence.
 - An explicit policy that granted the project only for reading, such as `read: [.]`, now also allows writes inside the project that no rule decides. Add project-relative `deny_write` entries for folders that must stay read-only.
+- Let Claude Code auto mode decide ordinary policy Asks by default. Set `claude_auto_mode_review: true` in `.shield/config.yml` to keep Shield's refusal and in-session approval for those Asks. Reads of agent settings that may hold credentials and Git commands that may replace the policy files are always refused in auto mode with in-session approval.
+- Publish Codex prefix rules again in explicit project policy. Shield writes `.codex/rules/shield.rules` from the prefixes declared by active Allow rules in selected packs and custom rules, and checks requests a running Codex session may still cover with earlier prefixes. If a migrated project is missing the file, review and confirm `shield mcp setup`, then restart Codex. Set `publish_codex_prefixes: false` in `.shield/config.yml` to keep the file absent.
 
 ## 0.76.0
 
