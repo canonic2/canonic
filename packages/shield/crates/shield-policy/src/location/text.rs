@@ -10,6 +10,8 @@ use std::{fs, path::Path};
 #[derive(Default)]
 struct Parsed {
     operands: Vec<String>,
+    /// Files bound by jq options. A filename of `-` is literal here.
+    data_files: Vec<String>,
     /// The backup suffix when sed edits its operands in place; empty for none.
     in_place: Option<String>,
     /// Files a sed script writes (`w`, `W`, the `w` flag) or reads (`r`, `R`).
@@ -66,12 +68,12 @@ impl Parsed {
     /// open the name and follow it.
     fn entries(&self, missing: &dyn Fn(&str) -> bool) -> Vec<(bool, bool, String)> {
         let mut files = Vec::new();
-        for operand in self.present(missing) {
-            files.push((false, true, operand.clone()));
+        for input in self.input_files(missing) {
+            files.push((false, true, input.clone()));
             if let Some(suffix) = &self.in_place {
-                files.push((true, false, operand.clone()));
+                files.push((true, false, input.clone()));
                 if !suffix.is_empty() {
-                    files.push((true, false, format!("{operand}{suffix}")));
+                    files.push((true, false, format!("{input}{suffix}")));
                 }
             }
         }
@@ -89,27 +91,26 @@ impl Parsed {
         files
     }
 
-    /// The input operands this reading opens, without the in-place inputs
-    /// `missing` reports. Only a reading that creates no file can skip them: a
-    /// `w` file is created before input is read, and a backup can be a later
-    /// operand, so either could create a missing input that sed then edits.
-    /// Without both, sed only renames its output onto existing inputs, so a
-    /// missing one is reported, not edited.
-    fn present(&self, missing: &dyn Fn(&str) -> bool) -> Vec<&String> {
+    /// Positional input files, then jq binding files. Only sed can edit in
+    /// place. It can skip a missing operand if it writes no `w` file or backup
+    /// that a later operand could name. In that case it only renames output
+    /// onto existing inputs, so a missing input is reported, not edited.
+    fn input_files(&self, missing: &dyn Fn(&str) -> bool) -> Vec<&String> {
         let creates_nothing =
             self.writes.is_empty() && self.in_place.as_deref().is_some_and(str::is_empty);
         self.operands
             .iter()
             .filter(|operand| operand.as_str() != "-")
             .filter(|operand| !creates_nothing || !missing(operand))
+            .chain(&self.data_files)
             .collect()
     }
 
     /// Every input file either reading edits or reads.
     fn inputs(&self, missing: &dyn Fn(&str) -> bool) -> Vec<&String> {
-        let mut inputs = self.present(missing);
+        let mut inputs = self.input_files(missing);
         if let Some(other) = &self.alternative {
-            inputs.extend(other.present(missing));
+            inputs.extend(other.input_files(missing));
         }
         inputs
     }
@@ -154,13 +155,9 @@ pub(super) fn collect(
         if is_diff && metadata.as_ref().is_ok_and(fs::Metadata::is_dir) {
             directory_operands.push(path.clone());
         }
-        let issue = match super::targets::metadata_issue(&metadata) {
-            None if !reads_directories && metadata.as_ref().is_ok_and(fs::Metadata::is_dir) => {
-                Some("directory")
-            }
-            issue => issue,
+        let Some(code) = input_issue(&metadata, reads_directories) else {
+            continue;
         };
-        let Some(code) = issue else { continue };
         let read_only = parsed.read_only();
         complete &= code == "not_found" && (alone || stable) && read_only;
         // A missing input an edit could create first stays unverified even
@@ -196,7 +193,46 @@ pub(super) fn collect(
     })
 }
 
-/// Whether the filter only reads its operands and names no other file.
+fn input_issue(
+    metadata: &std::io::Result<fs::Metadata>,
+    reads_directories: bool,
+) -> Option<&'static str> {
+    match super::targets::metadata_issue(metadata) {
+        None if !reads_directories && metadata.as_ref().is_ok_and(fs::Metadata::is_dir) => {
+            Some("directory")
+        }
+        issue => issue,
+    }
+}
+
+/// Read-only sources for the shell's fallback to file policy.
+pub(crate) fn read_sources(
+    executable: &str,
+    arguments: &[String],
+    cwd: &Path,
+    stable: bool,
+) -> Option<Vec<String>> {
+    let parsed = parse(executable, arguments)?;
+    if !parsed.read_only() {
+        return None;
+    }
+    // A generic file request does not enforce the input type and stable
+    // absence checks that the jq argv model uses for data-file invocations.
+    if !parsed.data_files.is_empty()
+        && parsed.input_files(&|_| false).into_iter().any(|input| {
+            let path = Path::new(input);
+            !super::native_operand(path)
+                || input_issue(&fs::metadata(cwd.join(path)), false)
+                    .is_some_and(|code| code != "not_found" || !stable)
+        })
+    {
+        return None;
+    }
+    let sources: Vec<_> = parsed.files().into_iter().map(|(_, path)| path).collect();
+    (!sources.is_empty()).then_some(sources)
+}
+
+/// Whether the filter has modeled read-only effects.
 pub(super) fn read_only(executable: &str, arguments: &[String]) -> bool {
     parse(executable, arguments).is_some_and(|parsed| parsed.read_only())
 }
@@ -300,8 +336,8 @@ fn parse_reading(
     let grammar = match leaf {
         "sed" => ("nEru", "", "", 256),
         "awk" => ("", "F", "", 256),
-        // --arg, --argjson and --indent are read in `parse_reading`; file-loading
-        // options (-f, -L, --slurpfile, --rawfile) and --args stay unmodeled.
+        // Valued jq options are handled in `parse_arguments`. Program files,
+        // module search paths and positional value bindings stay unmodeled.
         "jq" => (
             "rceSMCasRnj",
             "",
@@ -403,6 +439,19 @@ fn parse_arguments(
         } else if options && leaf == "jq" && ["--arg", "--argjson"].contains(&argument.as_str()) {
             // A variable name and its value; the program reads them as $name.
             parsed.complete &= arguments.next().is_some() && arguments.next().is_some();
+        } else if options
+            && leaf == "jq"
+            && matches!(argument.as_str(), "--slurpfile" | "--rawfile")
+        {
+            if let (Some(name), Some(file)) = (arguments.next(), arguments.next())
+                && !name.contains('\0')
+                && !file.is_empty()
+                && !file.contains('\0')
+            {
+                parsed.data_files.push(file.clone());
+            } else {
+                parsed.complete = false;
+            }
         } else if options && leaf == "jq" && argument == "--indent" {
             parsed.complete &= arguments.next().is_some_and(|count| digits(count));
         } else if options && argument.starts_with('-') && argument != "-" {
@@ -427,7 +476,7 @@ fn parse_arguments(
         parsed.set_sed_script(sed_expressions.join("\n"));
     }
     parsed.complete &= script
-        && parsed.operands.len() <= max
+        && parsed.operands.len() + parsed.data_files.len() <= max
         && !(parsed.in_place.is_some() && parsed.operands.iter().any(|o| o.as_str() == "-"));
     parsed
 }
@@ -1202,7 +1251,7 @@ mod tests {
     }
 
     #[test]
-    fn jq_variable_and_output_options_are_modeled_but_file_loading_is_not() {
+    fn jq_variable_and_output_options_are_modeled_but_program_loads_are_not() {
         let model = |arguments: &[&str]| {
             let arguments: Vec<String> = arguments.iter().map(|a| (*a).to_owned()).collect();
             read_only("jq", &arguments)
@@ -1218,14 +1267,57 @@ mod tests {
         for arguments in [
             &["--arg", "sha"][..],
             &["--indent", "two", "."],
-            &["--slurpfile", "data", "data.json", "$data"],
-            &["--rawfile", "text", "notes.txt", "$text"],
             &["-f", "filter.jq"],
+            &["--from-file", "filter.jq"],
             &["-L", "lib", "."],
             &["--args", ".", "one"],
             &["-n", "$ENV.HOME"],
         ] {
             assert!(!model(arguments), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn jq_data_file_options_name_literal_reads_in_addition_to_input_operands() {
+        for flag in ["--slurpfile", "--rawfile"] {
+            for (arguments, paths) in [
+                (
+                    vec!["-n", flag, "data", "binding", "$data"],
+                    vec!["binding"],
+                ),
+                (
+                    vec![flag, "data", "-", "$data", "input.json", "-"],
+                    vec!["input.json", "-"],
+                ),
+                (
+                    vec![flag, "--arg", "--", ".", "input.json"],
+                    vec!["input.json", "--"],
+                ),
+                (vec![".", "--", flag], vec![flag]),
+            ] {
+                let arguments: Vec<_> = arguments.into_iter().map(str::to_owned).collect();
+                assert!(read_only("jq", &arguments), "{arguments:?}");
+                assert!(!stdin_only("jq", &arguments), "{arguments:?}");
+                assert_eq!(
+                    files("jq", &arguments),
+                    Some(paths.into_iter().map(|path| (false, path.into())).collect()),
+                    "{arguments:?}"
+                );
+            }
+            for arguments in [
+                vec![flag],
+                vec![flag, "data"],
+                vec![flag, "data", "binding"],
+                vec![flag, "data", "", "$data"],
+                vec![flag, "data", "binding\0other", "$data"],
+                vec![".", flag, "data", "binding"],
+                vec![flag, "data", "binding", "include \"helper\"; $data"],
+                vec![flag, "data", "binding", "-f", "program.jq"],
+            ] {
+                let arguments: Vec<_> = arguments.into_iter().map(str::to_owned).collect();
+                assert!(!read_only("jq", &arguments), "{arguments:?}");
+                assert_eq!(files("jq", &arguments), None, "{arguments:?}");
+            }
         }
     }
 }

@@ -356,14 +356,30 @@ fn pagers_require_command_policy_even_when_their_input_is_readable() {
 fn jq_file_filters_follow_read_policy_and_keep_explicit_refusals() {
     use crate::{configuration::Candidate, policy::Scope};
     let root = assert_fs::TempDir::new().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let outside_file = outside.path().join("outside.json");
     std::fs::write(root.path().join("report.json"), "{}").unwrap();
+    std::fs::write(root.path().join("input.json"), "null").unwrap();
+    std::fs::write(root.path().join("notes.txt"), "Acme").unwrap();
+    std::fs::write(&outside_file, "{}").unwrap();
+    std::fs::create_dir(root.path().join("directory")).unwrap();
     std::fs::create_dir(root.path().join(".aws")).unwrap();
     std::fs::write(root.path().join(".aws/credentials"), "{}").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_file, root.path().join("-")).unwrap();
+        nix::unistd::mkfifo(
+            root.path().join("data.pipe").as_path(),
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )
+        .unwrap();
+    }
     let cwd = root.path().to_str().unwrap();
     let pack = json!({"schema_version":1,"kind":"pack","id":"acme/baseline","version":"1.0.0",
         "description":"Acme text inspection","license":"MIT","maintainers":["Acme"],"engines":{"shield":env!("CARGO_PKG_VERSION")},
         "capabilities":["access-paths-v1","argument-rules-v1","fallback-rules-v1","location-v1","requirements-v1","structured-rules-v1"],"rules":[
             {"id":"jq-fallback","decision":"ask","fallback":true,"conditions":{"domain":"argv","executable":"jq","arguments":{"kind":"any"}}},
+            {"id":"touch","decision":"allow","conditions":{"domain":"argv","executable":"touch","arguments":{"kind":"any"}}},
             {"id":"read","decision":"allow","conditions":{"domain":"file","action":"read"},
                 "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"},"exclude":[{"root":"read","path":".aws"}]}}},
                 "on_unmet":{"decision":"deny","message":"Read only approved files."}}
@@ -388,6 +404,7 @@ fn jq_file_filters_follow_read_policy_and_keep_explicit_refusals() {
             let result = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
             assert_eq!(result["decision"], refusal.unwrap_or("allow"), "{result}");
         }
+        assert_jq_binding_reads(cwd, &evaluator, refusal, &outside_file);
         if refusal.is_none() {
             for source in [
                 "jq env report.json",
@@ -402,18 +419,85 @@ fn jq_file_filters_follow_read_policy_and_keep_explicit_refusals() {
                     "{source}"
                 );
             }
-            assert_eq!(
-                analyze(
-                    "jq -r '.data | length' .aws/credentials",
-                    Dialect::Bash,
-                    cwd,
-                    cwd,
-                    &evaluator
-                )
-                .unwrap()["decision"],
-                "deny"
-            );
+            let result = analyze(
+                "jq -r '.data | length' .aws/credentials",
+                Dialect::Bash,
+                cwd,
+                cwd,
+                &evaluator,
+            )
+            .unwrap();
+            assert_eq!(result["decision"], "deny", "{result}");
         }
+    }
+}
+
+fn assert_jq_binding_reads(
+    cwd: &str,
+    evaluator: &Evaluator,
+    refusal: Option<&str>,
+    outside_file: &std::path::Path,
+) {
+    let evaluate = |source| analyze(source, Dialect::Bash, cwd, cwd, evaluator).unwrap();
+    for (source, files) in [
+        (
+            "jq -n --slurpfile data report.json '$data'",
+            vec!["report.json"],
+        ),
+        (
+            "jq -n --rawfile notes notes.txt '$notes'",
+            vec!["notes.txt"],
+        ),
+        (
+            "jq --slurpfile data report.json --rawfile notes notes.txt '$data' input.json",
+            vec!["input.json", "report.json", "notes.txt"],
+        ),
+    ] {
+        let result = evaluate(source);
+        assert_eq!(result["decision"], refusal.unwrap_or("allow"), "{result}");
+        let policy_request = &result["operations"][0]["policy_request"];
+        if refusal.is_none() {
+            assert_eq!(policy_request["sources"], json!(files), "{result}");
+        } else {
+            assert!(policy_request.is_null(), "{result}");
+        }
+    }
+    if refusal.is_some() {
+        return;
+    }
+    let outside_source = format!(
+        "jq -n --slurpfile data '{}' '$data'",
+        outside_file.display()
+    );
+    for (source, expected) in [
+        ("jq -n --rawfile data missing '$data'", "allow"),
+        ("jq -n --rawfile data directory '$data'", "ask"),
+        ("jq -n --slurpfile data directory '$data'", "ask"),
+        #[cfg(unix)]
+        ("jq -n --rawfile data data.pipe '$data'", "ask"),
+        ("touch missing; jq -n --rawfile data missing '$data'", "ask"),
+        (
+            "jq --slurpfile data report.json --from-file program.jq",
+            "ask",
+        ),
+        ("jq --rawfile notes notes.txt '$ENV.HOME'", "ask"),
+        ("jq --rawfile notes", "ask"),
+        ("jq --slurpfile=data report.json '$data'", "ask"),
+        (
+            "jq --slurpfile data .aws/credentials '$data' report.json",
+            "deny",
+        ),
+        ("jq -n --rawfile notes .aws/credentials '$notes'", "deny"),
+        (
+            "jq --rawfile notes notes.txt '$notes' .aws/credentials",
+            "deny",
+        ),
+        (&outside_source, "deny"),
+        #[cfg(unix)]
+        ("jq -n --rawfile notes - '$notes'", "deny"),
+    ] {
+        let result = evaluate(source);
+        assert_eq!(result["decision"], expected, "{source}: {result}");
     }
 }
 
