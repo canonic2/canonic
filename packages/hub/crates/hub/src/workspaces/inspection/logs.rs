@@ -20,6 +20,10 @@ fn workspace<'a>(
     state: &'a Registry,
     selector: &str,
 ) -> Result<&'a crate::workspaces::model::Workspace> {
+    #[cfg(unix)]
+    if let Some(id) = crate::workspaces::model::exact_workspace_id(selector) {
+        return state.workspace_by_id(id);
+    }
     let current: Vec<_> = state
         .workspaces
         .values()

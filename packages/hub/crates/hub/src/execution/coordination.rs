@@ -166,6 +166,29 @@ pub(crate) fn verify_checkout(
     Ok(())
 }
 
+/// Deadline for a recorded ad hoc command. Attached terminals may omit it.
+#[cfg(unix)]
+pub(crate) fn recorded_command_timeout(timeout_ms: Option<u64>) -> Result<u64> {
+    const DAY_MS: u64 = 86_400_000;
+    let timeout_ms = timeout_ms.unwrap_or(DAY_MS);
+    if !(1..=DAY_MS).contains(&timeout_ms) {
+        return Err(Error::new(
+            "command_timeout",
+            "timeouts must be 1 ms to 24 hours",
+        ));
+    }
+    Ok(timeout_ms)
+}
+
+#[cfg(unix)]
+pub(crate) fn unavailable_checkout(mut error: Error) -> Error {
+    error
+        .context
+        .insert("checkout_error".into(), json!(error.code));
+    error.code = "workspace_unavailable".into();
+    error
+}
+
 /// The exact operation and generation, rechecked when the worker takes over.
 fn recovery_operation<'a>(
     state: &'a Registry,
@@ -336,6 +359,9 @@ impl Engine {
 
     #[cfg(unix)]
     pub(crate) fn runtime_workspace(&self, selector: &str) -> Result<Workspace> {
+        if let Some(id) = crate::workspaces::model::exact_workspace_id(selector) {
+            return self.runtime_workspace_by_id(id);
+        }
         select_workspace(&lock(&self.store)?.state, selector)
     }
 

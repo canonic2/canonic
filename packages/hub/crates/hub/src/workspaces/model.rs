@@ -101,6 +101,17 @@ pub(crate) fn valid_id(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Internal selector for a snapshotted ID. Workspace names cannot contain NUL.
+#[cfg(unix)]
+pub(crate) fn exact_selector(id: &str) -> String {
+    format!("\0{id}")
+}
+
+#[cfg(unix)]
+pub(crate) fn exact_workspace_id(selector: &str) -> Option<&str> {
+    selector.strip_prefix('\0')
+}
+
 /// Validate user input before discovery or manager startup, and again at admission.
 pub(crate) fn creation_arguments(name: &str, request: &str) -> Result<()> {
     workspace_name(name)?;
@@ -1397,4 +1408,16 @@ pub(crate) enum Action {
         stream: String,
         limit: u64,
     },
+}
+
+#[cfg(unix)]
+impl Action {
+    pub(crate) fn selects_exact_workspace(&self) -> bool {
+        let selector = match self {
+            Self::AdHoc { input } => &input.workspace,
+            Self::CommandInputs { workspace, .. } | Self::Read { workspace, .. } => workspace,
+            _ => return false,
+        };
+        exact_workspace_id(selector).is_some()
+    }
 }

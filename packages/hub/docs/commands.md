@@ -160,17 +160,57 @@ Hub stops owned background children and verifies cleanup before releasing the
 workspace. `hub status` reports the hosting execution, and workspace stop
 includes it, with the usual safeguard against stopping your own session.
 
+### Exec across one project
+
+```sh
+hub process exec --all-workspaces --dry-run -- git status --short
+hub process exec --all-workspaces -- git status --short
+hub --project /path/to/project process exec --all-workspaces --jobs 4 -- git status --short
+```
+
+Hub snapshots the selected project's registered workspaces, including the
+registered project root and stopped workspaces. It skips registrations already
+removed and checks each selected checkout again when its turn comes. A new
+registration made during the run waits for the next invocation. Preview lists
+the initial selection and marks unavailable checkouts without running the command.
+
+Commands run one at a time by default, in workspace name order. Use `--jobs N`
+to run up to N at once, capped by Hub's project execution limit. If other work
+already holds an execution slot that the batch needs, Hub reports the refusal
+for that workspace and continues. Each command uses its
+own checkout, a closed stdin, the ordinary exec environment and any configured
+write guard. These commands start no configured services. Use `--timeout-ms`
+to give each command its own deadline (24 hours by default). This CLI mode
+cannot be combined with `--workspace`, `--execution`, `--target`, `--service`,
+or `--request-id`.
+
+Human output labels the workspace and summarizes the results. With `--json`,
+`data.results` contains one row per selected workspace with `workspace_id`,
+`workspace`, `checkout`, and `outcome`. Outcomes are `ready` in preview,
+`succeeded`, `unavailable`, `removed`, `failed`, `timed_out`, `cancelled`, or
+`cleanup_unverified`. Each row gives the `execution_id`, `exit_code` and
+`signal` when available. An `error` gives the code and message when Hub reports
+a diagnostic. Use `hub operation show EXECUTION_ID` to find the
+saved output handles for that command.
+
+Hub continues after individual failures. The aggregate status is 0 when every
+workspace succeeds or previews as ready, and 1 if any fails or the selection
+is empty. Ctrl+C or a closed human output stream stops queued launches and
+exits 130 after requesting and checking cleanup for this invocation's commands.
+Unrelated executions stay running. After Ctrl+C, a stalled output consumer
+may receive only part of the result.
+
 ## Output, exit status and Ctrl+C
 
-In human mode, commands stream stdout and stderr and exit with the program's
-status. Piped exec streams preserve bytes exactly. A signal exit becomes 128 plus the signal number,
+In human mode, a single-workspace exec streams stdout and stderr and exits
+with the program's status. Piped exec streams preserve bytes exactly. A signal exit becomes 128 plus the signal number,
 a timeout 124, cancellation 130, and an unverified cleanup 1. Ctrl+C cancels only
 this execution: its guards stop its unshared commands and descendants. Closing
 the client cancels its execution. Retained results remain available with
 `hub operation show ID`.
 Input EOF or a program closing its input leaves its output relay running.
 Hub waits for pending delivery to slow output readers after the program exits.
-SIGTERM, SIGHUP and off-terminal Ctrl+C interrupt stalled output delivery and
+For attached sessions, SIGTERM, SIGHUP and off-terminal Ctrl+C interrupt stalled output delivery and
 operation or workspace-close waits, with statuses 143, 129 and 130.
 For attached execs and shells, if a stdout or stderr consumer closes early,
 as with `hub process exec -- yes | head -n 1`,

@@ -1382,6 +1382,24 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
                 !cli.json,
                 *show_private,
             ),
+            ProcessCommand::Exec {
+                all_workspaces: true,
+                dry_run,
+                jobs,
+                timeout_ms,
+                command,
+                ..
+            } => client::batch_exec::run(
+                &root,
+                &client::batch_exec::Options {
+                    argv: command,
+                    config: cli.config.as_deref(),
+                    timeout_ms: *timeout_ms,
+                    dry_run: *dry_run,
+                    jobs: *jobs,
+                    json: cli.json,
+                },
+            ),
             // Without borrowed services, a request ID or captured JSON output,
             // nothing needs a supervisor: run the command on this terminal.
             ProcessCommand::Exec {
@@ -1392,6 +1410,7 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
                 timeout_ms,
                 request_id: None,
                 command,
+                ..
             } if !cli.json => client::attached(
                 &root,
                 &select(&root, workspace.as_deref())?,
@@ -1413,6 +1432,7 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
                 timeout_ms,
                 request_id,
                 command,
+                ..
             } => client::targets::ad_hoc(
                 &root,
                 &select(&root, workspace.as_deref())?,
@@ -1477,6 +1497,7 @@ pub(crate) fn interactive(cli: &crate::interface::cli::Cli) -> Result<(serde_jso
                 command,
                 target: None,
                 service: None,
+                ..
             } => client::targets::ad_hoc(
                 &root,
                 &select(&root, workspace.as_deref())?,

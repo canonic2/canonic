@@ -11,6 +11,7 @@ Use `hub --help` to see the commands in your installed version and
 | Read the goal and plan | `hub task show -w feature --section summary` | [Tasks](task.md) |
 | Run a configured target | `hub process run web -w feature` | [Services and commands](processes.md) |
 | Run a one-off command | `hub process exec -w feature -- /bin/pwd` | [Exec](commands.md#exec) |
+| Run a command across the project | `hub process exec --all-workspaces -- /bin/pwd` | [Exec across one project](commands.md#exec-across-one-project) |
 | Open a workspace terminal | `hub shell -w feature` | [Shells](commands.md#shells) |
 | Check a workspace’s services | `hub process list --running -w feature` · `hub process url -w feature` | [Inspect a run](processes.md#inspect-without-keeping-a-manager-alive) |
 | Stop one execution | `hub process stop --execution EXECUTION_ID` | [Stop services and commands](processes.md#stop-services-and-commands) |

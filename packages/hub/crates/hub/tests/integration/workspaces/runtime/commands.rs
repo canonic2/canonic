@@ -213,6 +213,410 @@ fn exec_forwards_exact_arguments_streams_and_propagates_exit_status_when_stopped
     assert_eq!(runtime.status()["state"], "stopped");
 }
 
+fn attach_batch_workspace(runtime: &Runtime, name: &str) -> PathBuf {
+    let path = runtime.manager.temp().join(name);
+    fs::create_dir(&path).unwrap();
+    runtime.call(&["workspace", "attach", name, path.to_str().unwrap()]);
+    path
+}
+
+fn batch_row<'a>(result: &'a Value, workspace: &str) -> &'a Value {
+    result["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["workspace"] == workspace)
+        .unwrap_or_else(|| panic!("{workspace} missing from {result}"))
+}
+
+struct BatchClient(Option<Child>);
+
+impl BatchClient {
+    fn spawn(runtime: &Runtime, args: &[&str]) -> Self {
+        Self::with_stdout(runtime, args, Stdio::piped())
+    }
+
+    fn with_stdout(runtime: &Runtime, args: &[&str], stdout: Stdio) -> Self {
+        Self(Some(
+            scoped(&runtime.manager.root, args)
+                .stdout(stdout)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ))
+    }
+
+    fn interrupt(&self) {
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
+        let child = self.0.as_ref().unwrap();
+        kill(
+            Pid::from_raw(i32::try_from(child.id()).unwrap()),
+            Signal::SIGINT,
+        )
+        .unwrap();
+    }
+
+    fn finish(mut self) -> std::process::Output {
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+
+    fn wait_while_output_is_unread(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = self.0.as_mut().unwrap().try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "interrupt stalled behind the output pipe"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for BatchClient {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn wait_for_batch_marker(path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(contents) = fs::read_to_string(path)
+            && !contents.is_empty()
+        {
+            return contents;
+        }
+        assert!(Instant::now() < deadline, "missing marker {path:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn exec_all_workspaces_previews_and_continues_after_mixed_failures() {
+    let runtime = Runtime::new(
+        json!({"version":2,"services":{"implicit":{"kind":"process","command":["/bin/sh","-c","touch service-started; exec sleep 300"]}}}),
+    );
+    let missing = attach_batch_workspace(&runtime, "missing");
+    fs::rename(&missing, missing.with_extension("moved")).unwrap();
+    let retired = attach_batch_workspace(&runtime, "retired");
+    runtime.call(&keep_all("retired"));
+    let child_args = [
+        "--",
+        "/bin/sh",
+        "-c",
+        "if read -r ignored; then exit 98; fi; printf '%s|%s|%s' \"$PWD\" \"$HUB_WORKSPACE_ID\" \"$1\" > ran; printf 'out\\n'; printf 'err\\n' >&2; test \"${PWD##*/}\" != project || exit 17",
+        "fixture",
+        "two words $HOME",
+    ];
+    let args = |head: &[&'static str]| head.iter().copied().chain(child_args).collect::<Vec<_>>();
+    let preview = run_hub(
+        &runtime,
+        &args(&["--json", "process", "exec", "--all-workspaces", "--dry-run"]),
+    );
+    assert_eq!(preview.status.code(), Some(1));
+    let preview = json_output(&preview);
+    assert_eq!(
+        preview["data"]["results"].as_array().unwrap().len(),
+        3,
+        "{preview}"
+    );
+    assert_eq!(batch_row(&preview, "main")["outcome"], "ready");
+    assert_eq!(batch_row(&preview, "acme")["outcome"], "ready");
+    assert_eq!(batch_row(&preview, "missing")["outcome"], "unavailable");
+    assert!(!runtime.manager.project.join("ran").exists());
+    assert!(!runtime.manager.checkout.join("ran").exists());
+    assert_eq!(
+        runtime.call(&["process", "list", "-w", "acme"])["items"],
+        json!([])
+    );
+
+    // Discover the project from the linked checkout, without selecting a single workspace.
+    let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .envs(scope_env(&runtime.manager.root))
+        .current_dir(&runtime.manager.checkout)
+        .args(args(&["--json", "process", "exec", "--all-workspaces"]))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_output(&output);
+    assert_eq!(batch_row(&result, "main")["outcome"], "failed");
+    assert_eq!(batch_row(&result, "main")["exit_code"], 17);
+    assert_eq!(batch_row(&result, "missing")["outcome"], "unavailable");
+    assert!(batch_row(&result, "missing")["execution_id"].is_null());
+    let acme = batch_row(&result, "acme");
+    assert_eq!(acme["outcome"], "succeeded");
+    assert_eq!(acme["exit_code"], 0);
+    assert!(acme["execution_id"].is_string());
+    assert_eq!(
+        fs::read_to_string(runtime.manager.checkout.join("ran")).unwrap(),
+        format!(
+            "{}|{}|two words $HOME",
+            runtime.manager.checkout.canonicalize().unwrap().display(),
+            acme["workspace_id"].as_str().unwrap()
+        )
+    );
+    assert!(!retired.join("ran").exists());
+    assert!(!runtime.manager.checkout.join("service-started").exists());
+
+    let human = run_hub(&runtime, &args(&["process", "exec", "--all-workspaces"]));
+    assert_eq!(human.status.code(), Some(1));
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(
+        stdout.contains("[acme] out\n") && stdout.contains("1 of 3 workspaces succeeded."),
+        "{stdout}"
+    );
+    assert!(stderr.contains("[main] err\n"), "{stderr}");
+}
+
+#[test]
+fn exec_all_workspaces_reports_an_empty_selection_without_registering_the_root() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let empty = runtime.manager.temp().join("empty");
+    fs::create_dir(&empty).unwrap();
+    for preview in [true, false] {
+        let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+            .envs(scope_env(&runtime.manager.root))
+            .arg("--project")
+            .arg(&empty)
+            .args(["--json", "process", "exec", "--all-workspaces"])
+            .args(preview.then_some("--dry-run"))
+            .args(["--", "/usr/bin/touch", "ran"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(json_output(&output)["data"]["results"], json!([]));
+        assert!(!empty.join(".hub").exists() && !empty.join("ran").exists());
+    }
+}
+
+#[test]
+fn exec_all_workspaces_rejects_invalid_timeout_before_selecting_workspaces() {
+    let fixture = TempDir::new_in(short_parent()).unwrap();
+    let empty = fixture.path();
+    for (timeout, preview) in [("0", None), ("86400001", Some("--dry-run"))] {
+        let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+            .env("HUB_TEST_USER_DIR", empty.join("user"))
+            .arg("--project")
+            .arg(empty)
+            .args([
+                "--json",
+                "process",
+                "exec",
+                "--all-workspaces",
+                "--timeout-ms",
+                timeout,
+            ])
+            .args(preview)
+            .args(["--", "/usr/bin/touch", "ran"])
+            .output()
+            .unwrap();
+        let result = json_output(&output);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(result["error"]["code"], "command_timeout", "{result}");
+        assert!(!empty.join(".hub").exists() && !empty.join("ran").exists());
+    }
+}
+
+#[test]
+fn exec_all_workspaces_keeps_the_initial_ids_and_defaults_to_one_job() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let removed = attach_batch_workspace(&runtime, "z-removed");
+    let id = runtime.call(&["workspace", "show", "-w", "z-removed"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let gate = runtime.manager.temp().join("continue");
+    let batch = BatchClient::spawn(
+        &runtime,
+        &[
+            "--json",
+            "process",
+            "exec",
+            "--all-workspaces",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo started > ran; if test \"${PWD##*/}\" = 'checkout with spaces'; then while ! test -e \"$1\"; do sleep .05; done; fi",
+            "fixture",
+            gate.to_str().unwrap(),
+        ],
+    );
+    wait_for_batch_marker(&runtime.manager.checkout.join("ran"));
+    runtime.call(&keep_all("z-removed"));
+    let alias = attach_batch_workspace(&runtime, &id);
+    assert!(!runtime.manager.project.join("ran").exists());
+    assert!(!removed.join("ran").exists());
+    fs::write(gate, "continue").unwrap();
+    let output = batch.finish();
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_output(&output);
+    assert_eq!(
+        result["data"]["results"].as_array().unwrap().len(),
+        3,
+        "{result}"
+    );
+    assert_eq!(batch_row(&result, "z-removed")["workspace_id"], id);
+    assert_eq!(batch_row(&result, "z-removed")["outcome"], "removed");
+    assert_eq!(batch_row(&result, "main")["outcome"], "succeeded");
+    assert!(!alias.join("ran").exists());
+}
+
+#[test]
+fn exec_all_workspaces_bounds_workers_and_interrupts_only_its_owners() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let queued = attach_batch_workspace(&runtime, "z-queued");
+    let unrelated = BatchClient::spawn(
+        &runtime,
+        &[
+            "--json",
+            "process",
+            "exec",
+            "-w",
+            "acme",
+            "--",
+            "/bin/sh",
+            "-c",
+            "sleep 300 & echo $! > unrelated; wait",
+        ],
+    );
+    let unrelated_pid = wait_for_batch_marker(&runtime.manager.checkout.join("unrelated"));
+    let batch = BatchClient::spawn(
+        &runtime,
+        &[
+            "--json",
+            "process",
+            "exec",
+            "--all-workspaces",
+            "--jobs",
+            "2",
+            "--",
+            "/bin/sh",
+            "-c",
+            "sleep 300 & echo $! > child; wait",
+        ],
+    );
+    let pids = [&runtime.manager.checkout, &runtime.manager.project]
+        .map(|path| wait_for_batch_marker(&path.join("child")));
+    assert!(!queued.join("child").exists());
+    batch.interrupt();
+    let output = batch.finish();
+    assert_eq!(output.status.code(), Some(130));
+    let result = json_output(&output);
+    assert_eq!(result["data"]["interrupted"], true);
+    for name in ["acme", "main"] {
+        let row = batch_row(&result, name);
+        assert_eq!(row["outcome"], "cancelled", "{result}");
+        assert!(row["execution_id"].is_string(), "{result}");
+    }
+    assert_eq!(batch_row(&result, "z-queued")["outcome"], "cancelled");
+    assert!(batch_row(&result, "z-queued")["execution_id"].is_null());
+    assert!(!queued.join("child").exists());
+    assert!(pids.iter().all(|pid| !alive(pid)));
+    assert!(alive(&unrelated_pid));
+    unrelated.interrupt();
+    assert_eq!(unrelated.finish().status.code(), Some(130));
+}
+
+#[test]
+fn exec_all_workspaces_stops_queue_on_closed_output() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut batch = BatchClient::spawn(
+        &runtime,
+        &[
+            "process",
+            "exec",
+            "--all-workspaces",
+            "--",
+            "/bin/sh",
+            "-c",
+            "sleep 300 & echo $! > child; while :; do printf 'line\\n'; sleep .05; done",
+        ],
+    );
+    let descendant = wait_for_batch_marker(&runtime.manager.checkout.join("child"));
+    let mut stdout = BufReader::new(batch.0.as_mut().unwrap().stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line, "[acme] line\n");
+    drop(stdout);
+    assert_eq!(batch.finish().status.code(), Some(130));
+    assert!(!alive(&descendant));
+    assert!(!runtime.manager.project.join("child").exists());
+}
+
+#[test]
+fn exec_all_workspaces_interrupts_with_an_unread_output_pipe() {
+    use std::io::Read as _;
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut batch = BatchClient::spawn(
+        &runtime,
+        &[
+            "process",
+            "exec",
+            "--all-workspaces",
+            "--",
+            "/bin/sh",
+            "-c",
+            "sleep 300 & echo $! > child; exec /usr/bin/yes line",
+        ],
+    );
+    let descendant = wait_for_batch_marker(&runtime.manager.checkout.join("child"));
+    let child = batch.0.as_mut().unwrap();
+    let stdout = child.stdout.as_mut().unwrap();
+    let mut first_byte = [0];
+    stdout.read_exact(&mut first_byte).unwrap();
+    assert_eq!(&first_byte, b"[");
+    // Leave the pipe open and unread while waiting for verified cleanup.
+    batch.interrupt();
+    assert_eq!(batch.wait_while_output_is_unread().code(), Some(130));
+    assert!(!alive(&descendant));
+    assert!(!runtime.manager.project.join("child").exists());
+}
+
+#[test]
+fn exec_all_workspaces_interrupts_with_blocked_json_output() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let (reader, mut writer) = UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    loop {
+        match writer.write(&[0; 8192]) {
+            Ok(size) => assert!(size > 0),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("prefilling stdout: {error}"),
+        }
+    }
+    writer.set_nonblocking(false).unwrap();
+    let mut batch = BatchClient::with_stdout(
+        &runtime,
+        &[
+            "--json",
+            "process",
+            "exec",
+            "--all-workspaces",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo ran > completed",
+        ],
+        Stdio::from(std::os::fd::OwnedFd::from(writer)),
+    );
+    for checkout in [&runtime.manager.checkout, &runtime.manager.project] {
+        wait_for_batch_marker(&checkout.join("completed"));
+    }
+    batch.interrupt();
+    assert_eq!(batch.wait_while_output_is_unread().code(), Some(130));
+    drop(reader);
+}
+
 #[test]
 fn exec_discards_inherited_shield_launch_inputs() {
     let runtime = Runtime::new(json!({"version":2,"inherit_env":"all"}));

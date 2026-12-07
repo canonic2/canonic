@@ -29,6 +29,9 @@ impl Engine {
         file: Option<&Path>,
     ) -> Result<Value> {
         let workspace = self.runtime_workspace(selector)?;
+        if crate::workspaces::model::exact_workspace_id(selector).is_some() {
+            storage::verify(&workspace.checkout).map_err(super::super::unavailable_checkout)?;
+        }
         let recipe = recipe(&workspace.checkout.path, file, named_command.is_some())?;
         let mut keys: std::collections::BTreeSet<String> = process::plan::BASELINE
             .iter()
