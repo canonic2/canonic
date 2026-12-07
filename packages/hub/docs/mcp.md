@@ -91,11 +91,12 @@ Use `task_show` when you need the latest task context. In its response,
 `saved` for committed state, including removed workspaces. The native host
 decides how it presents and follows the instructions.
 
-`agent_start` and `agent_message` act on explicit user requests. On macOS,
-Hub can start supported local CLI agents in a terminal. For login, trust,
-approval, or a returned `pending_prompt`, read `agent_terminal_read` and use
-the attach command it returns. Terminal capture stays paused after the user
-detaches until they resume it locally. If Hub returns
+`agent_start`, `agent_run` and `agent_message` act on explicit user requests.
+On macOS, Hub can start supported local CLI agents in a terminal. Use
+`agent_terminal_read` for startup checks and raw output diagnosis. For login,
+trust, approval or a returned `pending_prompt`, give the user the returned
+attach command. Terminal capture stays paused after the user detaches until
+they resume it locally. If Hub returns
 `outcome: "requires_terminal"`, use its launch command and prompt. If it
 refuses with `workspace_not_ready`, run the `setup` in its `next`, then
 retry. If Codex launch returns `agent_hook_review_required`, the command in
@@ -106,12 +107,22 @@ For `agent_claude_profile_unavailable`, use `next.command` to open an
 attended Claude Code terminal with the workspace environment. For
 `agent_claude_setup_review_required`, run the `setup` in `next`, then retry.
 `agent_message` can send a follow-up prompt to a Claude Code terminal the
-session started while it waits for input. Agents report back with
-`agent_report`; subscribe to `hub://agents/reports` to be notified.
-To follow an agent as it works, run `hub agent watch EXECUTION --json` as a
-background command, or call `agent_wait`, which returns at the agent's next
-milestone and never sends it input.
-See [Agents in workspaces](agents.md#follow-an-agent) for the full workflow.
+session started while it waits for input.
+
+For live milestones, use `agent_start` and keep the originating MCP connection
+open. After a supervised launch returns `terminal_started`, promptly
+[start a streaming watch or use `agent_wait`](agents.md#watch-from-claude-code).
+For fire-and-forget, skip continuous watching and ask for a result or blocker
+in the task messages only if needed. Children report their own progress and
+outcome. Request [`agent_report` milestones](agents.md#hear-from-an-agent) in the
+first prompt if you need them and the workflow leaves them optional.
+Subscribe to `hub://agents/reports` for notifications from terminals this
+connection started.
+
+[`agent_run`](agents.md#run-a-turn-with-input-relayed-to-this-client) runs a
+foreground turn, relays supported approvals and returns the result through
+that call. Keep the originating MCP connection open through the turn. Use
+`agent_start` if you need a separate live terminal milestone feed.
 
 ## Installed implementation updates
 
@@ -199,7 +210,7 @@ The table lists common tools. Run `hub mcp serve --check` for the full catalog.
 | Run things | `process_list`, `process_run`, `process_exec`, `process_stop`, `process_forget`, `process_restart`, `process_pause`, `process_resume`, `process_logs`, `process_url`, `process_gateway_enable`, `process_gateway_disable`, `process_gateway_status` |
 | Connect public routes | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
 | Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
-| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_message`, `agent_stop` |
+| Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_run`, `agent_message`, `agent_stop` |
 | Project configuration | `init`, `config_check`, `config_check_compose`, `config_plan`, `config_schema` |
 | Agent configuration | `setup`, `mcp_catalog_show`, `mcp_catalog_probe`, `mcp_app_create_preview` |
 | Project | `doctor`, `manager_status`, `manager_stop`, `manager_drain` |

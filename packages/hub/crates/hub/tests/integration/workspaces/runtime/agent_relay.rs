@@ -30,6 +30,15 @@ pub(super) fn connect(runtime: &Runtime, path: &str) -> Client {
 
 #[test]
 fn agent_relay_keeps_a_codex_startup_child_in_another_group_owned() {
+    assert_relay_keeps_startup_child_owned("codex");
+}
+
+#[test]
+fn agent_relay_keeps_a_claude_startup_child_in_another_group_owned() {
+    assert_relay_keeps_startup_child_owned("claude");
+}
+
+fn assert_relay_keeps_startup_child_owned(kind: &str) {
     use nix::{sys::signal::kill, unistd::Pid};
 
     let runtime = Runtime::new(json!({"version":2}));
@@ -37,11 +46,14 @@ fn agent_relay_keeps_a_codex_startup_child_in_another_group_owned() {
     let mut parent = connect(&runtime, &path);
     let reply = parent.modern(
         "tools/call",
-        json!({"name":"agent_run_relay","arguments":{
-            "kind":"codex","model":"fixture-process-group","prompt":"Ask for the fixture label"
+        json!({"name":"agent_run","arguments":{
+            "kind":kind,"model":"fixture-process-group","prompt":"Ask for the fixture label"
         }}),
     );
-    assert_eq!(reply["result"]["resultType"], "input_required", "{reply}");
+    assert_eq!(
+        reply["result"]["resultType"], "input_required",
+        "{kind}: {reply}"
+    );
     let child = Pid::from_raw(
         fs::read_to_string(runtime.manager.checkout.join("relay-child-pid"))
             .unwrap()
@@ -49,19 +61,27 @@ fn agent_relay_keeps_a_codex_startup_child_in_another_group_owned() {
             .unwrap(),
     );
     assert_eq!(nix::unistd::getpgid(Some(child)).unwrap(), child);
+    assert_eq!(kill(child, None), Ok(()), "{kind} startup child is alive");
+    let deadline = Instant::now() + Duration::from_secs(3);
     assert!(parent.close().success());
+    loop {
+        // A slow disconnect must not let the fixture's own exit count as cleanup.
+        assert!(
+            Instant::now() < deadline,
+            "the {kind} relay child did not exit within the disconnect deadline"
+        );
+        if kill(child, None) == Err(nix::errno::Errno::ESRCH) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let stopped = runtime.wait(|status| status["state"] == "stopped");
     assert!(
         !stopped["executions"][0]["failure"]
             .as_str()
             .is_some_and(|failure| failure.contains("process_escaped")),
-        "{stopped}"
+        "{kind}: {stopped}"
     );
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while kill(child, None) != Err(nix::errno::Errno::ESRCH) {
-        assert!(Instant::now() < deadline, "the relay child remained alive");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 #[test]
@@ -71,7 +91,7 @@ fn agent_relay_reports_its_managed_startup_failure_without_private_output() {
     let mut parent = connect(&runtime, &path);
     let reply = parent.modern(
         "tools/call",
-        json!({"name":"agent_run_relay","arguments":{
+        json!({"name":"agent_run","arguments":{
             "kind":"codex","model":"fixture-startup-failure","prompt":"Do not deliver this prompt"
         }}),
     );
@@ -104,7 +124,7 @@ fn agent_relay_reports_a_guard_failure_before_the_native_pipe_opens() {
     fs::write(&fault, "fail").unwrap();
     let mut parent = connect(&runtime, &path);
     let result = parent.call(
-        "agent_run_relay",
+        "agent_run",
         json!({"kind":"codex","prompt":"Never deliver this prompt"}),
     );
     assert_eq!(
@@ -134,7 +154,7 @@ fn agent_relay_mcp_turns_are_bound_to_the_starting_connection_and_call() {
         let mut parent = connect(&runtime, &path);
         let mut other = connect(&runtime, &path);
         let args = json!({"kind":kind,"prompt":"Ask for the fixture label"});
-        let mut call = json!({"name":"agent_run_relay","arguments":args});
+        let mut call = json!({"name":"agent_run","arguments":args});
         let interim = parent.modern("tools/call", call.clone());
         let interim = &interim["result"];
         assert_eq!(interim["resultType"], "input_required", "{interim}");
@@ -183,10 +203,7 @@ fn agent_relay_mcp_turns_are_bound_to_the_starting_connection_and_call() {
             assert_codex_follow_up(&mut parent, &mut other, final_result);
         }
 
-        let abandoned = parent.modern(
-            "tools/call",
-            json!({"name":"agent_run_relay","arguments":args}),
-        );
+        let abandoned = parent.modern("tools/call", json!({"name":"agent_run","arguments":args}));
         let abandoned = &abandoned["result"];
         assert_eq!(abandoned["resultType"], "input_required", "{abandoned}");
         assert!(parent.close().success());
@@ -196,7 +213,7 @@ fn agent_relay_mcp_turns_are_bound_to_the_starting_connection_and_call() {
 }
 
 fn assert_codex_follow_up(parent: &mut Client, other: &mut Client, initial: &Value) {
-    let mut follow_up = json!({"name":"agent_run_relay","arguments":{
+    let mut follow_up = json!({"name":"agent_run","arguments":{
         "kind":"codex","prompt":"Ask again","resume":initial["resume"].as_str().unwrap()
     }});
     let rejected = |client: &mut Client, call: &Value| {
@@ -229,7 +246,7 @@ fn assert_codex_follow_up(parent: &mut Client, other: &mut Client, initial: &Val
     assert_ne!(second["execution"], initial["execution"]);
     assert_ne!(second["resume"], initial["resume"]);
 
-    let mismatch = parent.modern("tools/call", json!({"name":"agent_run_relay","arguments":{
+    let mismatch = parent.modern("tools/call", json!({"name":"agent_run","arguments":{
         "kind":"codex","prompt":"Never deliver this prompt","model":"fixture-mismatch","resume":second["resume"]
     }}));
     assert_eq!(
@@ -248,10 +265,7 @@ fn agent_relay_withdraws_legacy_input_and_publishes_the_next_live_question() {
         let mut parent =
             Client::launch_command(&runtime.manager.root, &runtime.manager.checkout, command);
         parent.initialize("2025-06-18", json!({"elicitation":{}}));
-        let id = parent.request(
-            "agent_run_relay",
-            json!({"kind":kind,"prompt":"Withdraw first"}),
-        );
+        let id = parent.request("agent_run", json!({"kind":kind,"prompt":"Withdraw first"}));
         let first = parent.recv();
         assert_eq!(first["method"], "elicitation/create", "{first}");
         fs::write(
@@ -285,7 +299,8 @@ fn agent_relay_retires_modern_input_when_its_child_exits() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = fixture_path(&runtime);
     let mut parent = connect(&runtime, &path);
-    let mut call = json!({"name":"agent_run_relay","arguments":{"kind":"codex","prompt":"Exit while waiting"}});
+    let mut call =
+        json!({"name":"agent_run","arguments":{"kind":"codex","prompt":"Exit while waiting"}});
     let interim = parent.modern("tools/call", call.clone());
     assert_eq!(
         interim["result"]["resultType"], "input_required",
@@ -307,7 +322,7 @@ fn agent_relay_retires_modern_input_when_its_child_exits() {
     runtime.wait(|status| status["state"] == "stopped");
     let late = parent.modern("tools/call", call);
     assert_eq!(late["error"]["code"], -32602, "{late}");
-    let next = parent.modern("tools/call", json!({"name":"agent_run_relay","arguments":{"kind":"codex","prompt":"Ask for the fixture label"}}));
+    let next = parent.modern("tools/call", json!({"name":"agent_run","arguments":{"kind":"codex","prompt":"Ask for the fixture label"}}));
     assert_eq!(next["result"]["resultType"], "input_required", "{next}");
     assert!(parent.close().success());
 }

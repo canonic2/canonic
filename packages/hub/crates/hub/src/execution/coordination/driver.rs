@@ -1506,6 +1506,34 @@ fn reap_unauthorized(child: &mut Child) -> io::Result<()> {
     child.wait().map(|_| ())
 }
 
+/// The guard can record an exit while the manager's observation remains paused.
+#[cfg(target_os = "macos")]
+pub(crate) fn application_exit_observed(run: &Run, name: &str) -> bool {
+    let Some(observation) = run.services.get(name) else {
+        return false;
+    };
+    if observation.report.as_ref().is_some_and(|report| {
+        report.exit_code.is_some()
+            || report.signal.is_some()
+            || report.application.as_ref().is_some_and(|application| {
+                matches!(native::observe(application), Ok(native::Observation::Gone))
+            })
+    }) {
+        return true;
+    }
+    let Some(guard) = observation.guard.as_ref() else {
+        return false;
+    };
+    // Use the private report only as exit evidence. The manager still owns
+    // recording the execution's failure and exit status.
+    read_report(&run.plan_path, name).is_ok_and(|report| {
+        report.guard == *guard
+            && report.generation_id == run.id
+            && report.service == name
+            && (report.exit_code.is_some() || report.signal.is_some())
+    })
+}
+
 fn read_report(plan: &Path, name: &str) -> Result<Report> {
     process::plan::verify_storage(plan)?;
     storage::decode(&storage::read(&report_path(plan, name))?)

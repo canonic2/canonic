@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Hub keeps Claude Code relay helpers supervised when they move to another process group during startup.
+- The Hub MCP tool `agent_run_relay` is now `agent_run`. Update callers and per-tool permissions, then reconnect the Hub MCP client. Finish pending relayed turns and Codex follow-ups before reconnecting.
+
 ## 0.80.0
 
 - Hub-started agents now follow the checkout’s Shield project policy and the host’s permission settings. Remove `--shield-mode` from CLI scripts and `shield_mode` from MCP calls. Reconnect existing Hub MCP sessions after upgrading.

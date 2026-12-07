@@ -8,6 +8,8 @@ pub(crate) mod executions;
 mod forget;
 #[cfg(unix)]
 mod restart;
+#[cfg(target_os = "macos")]
+pub(crate) use driver::application_exit_observed;
 #[cfg(unix)]
 pub(crate) use executions::ReplacementEnvironment;
 #[cfg(all(test, target_os = "macos"))]

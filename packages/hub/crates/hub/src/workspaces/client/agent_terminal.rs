@@ -9,11 +9,9 @@ use super::{
 };
 use crate::{
     execution::{
+        coordination::application_exit_observed,
         graph::Execution,
-        process::{
-            native,
-            terminal::{DATA, RESIZE, read_frame, resize, write_frame},
-        },
+        process::terminal::{DATA, RESIZE, read_frame, resize, write_frame},
     },
     features::agents::{
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
@@ -368,15 +366,7 @@ fn protocol_application_exited(state: &model::Registry, execution: &Execution) -
         .roots
         .get("command")
         .and_then(|id| state.runs.get(id))
-        .and_then(|run| run.services.get("command"))
-        .and_then(|observation| observation.report.as_ref())
-        .is_some_and(|report| {
-            report.exit_code.is_some()
-                || report.signal.is_some()
-                || report.application.as_ref().is_some_and(|application| {
-                    matches!(native::observe(application), Ok(native::Observation::Gone))
-                })
-        })
+        .is_some_and(|run| application_exit_observed(run, "command"))
 }
 
 #[cfg(test)]

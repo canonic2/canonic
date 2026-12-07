@@ -281,7 +281,7 @@ impl Server {
     }
 
     fn tool(&self, public: &ToolCall, context: &Context) -> Outcome {
-        if public.name == "agent_run_relay" {
+        if public.name == catalog::AGENT_RUN {
             #[cfg(target_os = "macos")]
             return match Self::state_root(&self.cli(&public.arguments)) {
                 Ok(root) => self.relay_runs.call(&root, &public.arguments, context),
@@ -997,7 +997,7 @@ fn admission(name: &str, arguments: &Value) -> Admission {
     let (lane, keyed) = match name {
         "manager_drain" => (DRAIN, false),
         "agent_wait" => (WAITS, false),
-        "agent_run_relay" => (RELAY, false),
+        catalog::AGENT_RUN => (RELAY, false),
         "operation_show" if get.integer("wait_ms").is_some_and(|ms| ms > 0) => (EXECUTIONS, false),
         "process_run"
         | "process_exec"

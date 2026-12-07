@@ -1,14 +1,14 @@
 //! The `agent_*` tools. Each lists only the arguments its handler reads, and
 //! every argument carries the description of the matching CLI option.
 
-use super::tool;
+use super::{AGENT_RUN, tool};
 use canonic_mcp_kit::Tool;
 use serde_json::{Value, json};
 
 const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     (
         "agent_start",
-        "Start an agent in the workspace on explicit user request, using a live terminal for supported local CLI agents on macOS when no host is specified.",
+        "Start an agent only on explicit user request, and follow supervised terminal launches with hub agent watch EXECUTION --json in Claude Code's Monitor or equivalent live streaming, falling back to agent_wait.",
         &["workspace", "kind", "prompt", "model", "host", "request_id"],
         &["kind"],
     ),
@@ -19,8 +19,8 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
         &[],
     ),
     (
-        "agent_run_relay",
-        "On explicit user request, run a Codex or Claude Code turn in a macOS workspace and relay its human input to this MCP client.",
+        AGENT_RUN,
+        "On explicit user request, run a foreground Codex or Claude Code turn on macOS, relay supported input requests such as approvals to this MCP client, and return the result in the same call.",
         &["workspace", "kind", "prompt", "model", "resume"],
         &["kind", "prompt"],
     ),
@@ -44,7 +44,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_report",
-        "Post progress, a question, a blocker or completion from this workspace's agent to the task's messages section and notify the connection that started the agent, without granting approval; report progress as each phase starts and ends, because orchestrators follow reports as milestones.",
+        "Post a workspace agent report to task messages and notify the subscribed MCP connection that started its terminal, without granting approval.",
         &["workspace", "kind", "text"],
         &["kind", "text"],
     ),
@@ -99,7 +99,7 @@ fn schema(tool: &str, field: &str) -> Value {
         "workspace" => text(
             "Workspace ID or name; defaults to the workspace whose checkout contains the server's working directory.",
         ),
-        "kind" if tool == "agent_run_relay" => json!({"enum":["codex","claude"],
+        "kind" if tool == AGENT_RUN => json!({"enum":["codex","claude"],
             "description":"Choose the installed Codex or Claude Code native protocol host."}),
         "kind" => text("Agent kind: codex, claude or another agent ID Hub supports."),
         "agent" if tool == "agent_message" => text(
@@ -138,10 +138,10 @@ fn schema(tool: &str, field: &str) -> Value {
         "prompt" if tool == "agent_message" => text(
             "The exact prompt, up to 128 KiB, or 32 KiB with no control characters other than newlines and tabs for a terminal; it is never passed through a shell.",
         ),
-        "prompt" if tool == "agent_run_relay" => {
+        "prompt" if tool == AGENT_RUN => {
             text("The exact prompt for the single turn, up to 128 KiB.")
         }
-        "resume" if tool == "agent_run_relay" => text(
+        "resume" if tool == AGENT_RUN => text(
             "Single-use token from a completed Codex relay turn on this connection. Use the same workspace and kind with a new prompt.",
         ),
         "prompt" => text(
