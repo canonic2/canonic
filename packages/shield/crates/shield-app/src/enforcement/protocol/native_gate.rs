@@ -261,9 +261,10 @@ fn fallback_only(value: &Value) -> bool {
     denies.peek().is_some() && denies.all(|found| found["fallback"] == true)
 }
 
-/// An approved write root outside the project that the refused request names
-/// but does not work in, such as `git -C <root>`. That folder is already
-/// approved, so proposing access to it is no recovery.
+/// An approved write root or verified Hub workspace checkout outside the
+/// project that the refused request names but does not work in, such as
+/// `git -C <root>`. That folder is already approved, so proposing access to it
+/// is no recovery.
 fn named_write_root(
     value: &Value,
     owner: &Path,
@@ -271,7 +272,8 @@ fn named_write_root(
     working_files: Option<&crate::location::WorkingFiles>,
     paths: &crate::configuration::AccessPaths,
 ) -> Option<String> {
-    let roots = crate::location::CommandRoots::new(owner, paths, working_files)?;
+    let managed = std::cell::OnceCell::new();
+    let roots = crate::location::CommandRoots::new(owner, paths, working_files, &managed)?;
     let root = |folder: &Path| roots.holding(&folder.canonicalize().ok()?);
     let mut named = Vec::new();
     for operation in value["_shell_analysis"]["operations"]

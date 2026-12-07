@@ -142,63 +142,76 @@ fn link_lines(file: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// The approved write root a command outside the project works in, which
+/// The approved root a command outside the project works in, which
 /// project-scoped predicates treat as part of the command's project.
 ///
 /// `None` when `cwd` is inside the project, or not inside an existing write
-/// root from `paths.write`. Read roots and request-scoped temporary roots never
-/// qualify. A write root that holds the project, overlaps Shield's own files or
-/// a request-protected root grants no command location. Of nested write roots
-/// holding `cwd`, the innermost is used.
+/// root from `paths.write` or a Hub workspace checkout that `managed` verifies
+/// for the project. Read roots, request-scoped temporary roots and unverified
+/// folders never qualify. A root that holds the project, lies inside it, or
+/// overlaps Shield's own files or a request-protected root grants no command
+/// location. Of nested roots holding `cwd`, the innermost is used.
+///
+/// `managed` is read only when `cwd` is outside the project; pass a request's
+/// cell to share its Hub registry read.
 #[must_use]
 pub fn command_root(
     project: &Path,
     cwd: &Path,
     paths: &crate::configuration::AccessPaths,
     scope: Option<&WorkingFiles>,
+    managed: &OnceCell<crate::hub_workspace::ManagedRoots>,
 ) -> Option<PathBuf> {
-    let roots = CommandRoots::new(project, paths, scope)?;
+    let roots = CommandRoots::new(project, paths, scope, managed)?;
     let cwd = cwd.canonicalize().ok().filter(|cwd| cwd.is_dir())?;
     roots.holding(&cwd)
 }
 
-/// The write roots that qualify as command locations, resolved once so
-/// several folders can be checked against them.
-pub struct CommandRoots {
+/// The roots that qualify as command locations, resolved once so several
+/// folders can be checked against them.
+pub struct CommandRoots<'a> {
     project: PathBuf,
+    protected: Vec<PathBuf>,
     roots: Vec<PathBuf>,
+    managed: &'a OnceCell<crate::hub_workspace::ManagedRoots>,
 }
 
-impl CommandRoots {
+impl<'a> CommandRoots<'a> {
     #[must_use]
     pub fn new(
         project: &Path,
         paths: &crate::configuration::AccessPaths,
         scope: Option<&WorkingFiles>,
+        managed: &'a OnceCell<crate::hub_workspace::ManagedRoots>,
     ) -> Option<Self> {
-        if paths.write.is_empty() {
-            return None;
-        }
         let project = project.canonicalize().ok()?;
-        let protected = protected_roots(scope);
-        let roots = paths
+        let mut roots = Self {
+            project,
+            protected: protected_roots(scope),
+            roots: Vec::new(),
+            managed,
+        };
+        roots.roots = paths
             .write
             .iter()
             // Resolve like `Observer::reference`: the relative `.` names the
             // project, which is never a command location. Canonicalizing it
             // alone would resolve against Shield's own working folder.
-            .filter_map(|root| project.join(root).canonicalize().ok())
-            .filter(|root| {
-                root.is_dir()
-                    && !project.starts_with(root)
-                    && !root.starts_with(&project)
-                    // Shield's explicit policy files are among the protected roots.
-                    && !protected
-                        .iter()
-                        .any(|path| path.starts_with(root) || root.starts_with(path))
-            })
-            .collect::<Vec<_>>();
-        (!roots.is_empty()).then_some(Self { project, roots })
+            .filter_map(|root| roots.project.join(root).canonicalize().ok())
+            .filter(|root| root.is_dir() && roots.qualifies(root))
+            .collect();
+        Some(roots)
+    }
+
+    /// A resolved root separate from the project and from protected roots.
+    fn qualifies(&self, root: &Path) -> bool {
+        !self.project.starts_with(root)
+            && !root.starts_with(&self.project)
+            // Shield's explicit policy files are among the protected roots.
+            && !self
+                .protected
+                .iter()
+                .any(|path| path.starts_with(root) || root.starts_with(path))
     }
 
     /// The innermost qualifying root holding the resolved `folder`, which is
@@ -208,11 +221,22 @@ impl CommandRoots {
         if folder.starts_with(&self.project) {
             return None;
         }
+        // Hub's record is optional: without a readable, valid one, or off
+        // Unix, it lists no checkout. Only verified checkouts holding
+        // `folder` are listed, and only from this project's record, so a
+        // cell initialized for another project lends it nothing.
+        let managed = self
+            .managed
+            .get_or_init(|| crate::hub_workspace::ManagedRoots::new(&self.project))
+            .holding(&self.project, folder)
+            .filter(|root| self.qualifies(root));
         self.roots
             .iter()
+            .map(PathBuf::as_path)
+            .chain(managed)
             .filter(|root| folder.starts_with(root))
             .max_by_key(|root| root.components().count())
-            .cloned()
+            .map(Path::to_path_buf)
     }
 }
 
@@ -592,21 +616,22 @@ impl Observer {
         self
     }
 
-    /// The project, then the approved write root a command works in, if any.
-    /// File, web and MCP requests keep the project alone: their decisions must
-    /// not depend on the folder a shell last changed to.
+    /// The project, then the approved write root or verified Hub workspace
+    /// checkout a command works in, if any. File, web and MCP requests keep
+    /// the project alone: their decisions must not depend on the folder a
+    /// shell last changed to.
     fn project_roots(&self) -> impl Iterator<Item = &Path> {
         let root = self.command_root.get_or_init(|| {
-            matches!(self.input, Input::Argv { .. })
-                .then(|| {
-                    command_root(
-                        &self.project,
-                        &self.cwd,
-                        &self.access_paths,
-                        self.working_files.as_ref(),
-                    )
-                })
-                .flatten()
+            if !matches!(self.input, Input::Argv { .. }) {
+                return None;
+            }
+            command_root(
+                &self.project,
+                &self.cwd,
+                &self.access_paths,
+                self.working_files.as_ref(),
+                &self.managed_roots,
+            )
         });
         std::iter::once(self.project.as_path()).chain(root.as_deref())
     }
@@ -1932,6 +1957,12 @@ mod tests {
             deny_read: vec![],
             deny_write: vec![],
         };
+        let command_root = |project: &Path,
+                            cwd: &Path,
+                            paths: &crate::configuration::AccessPaths,
+                            scope: Option<&WorkingFiles>| {
+            super::command_root(project, cwd, paths, scope, &OnceCell::new())
+        };
         let approved = paths(&[&write, &nested]);
         assert_eq!(
             command_root(&project, &write, &approved, None),
@@ -2172,6 +2203,97 @@ mod tests {
             decision, None,
             "a linked folder outside both roots met `within`"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_predicates_cover_a_verified_hub_workspace_only() {
+        use crate::hub_workspace::fixtures::{checkout as hub_checkout, register, write_private};
+        use std::os::unix::fs::PermissionsExt;
+        if !crate::test_support::isolated_home(concat!(
+            module_path!(),
+            "::project_predicates_cover_a_verified_hub_workspace_only"
+        )) {
+            return;
+        }
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        let fixture = assert_fs::TempDir::new().unwrap();
+        let parent = fixture.path().canonicalize().unwrap();
+        let project = parent.join("acme");
+        let checkout = parent.join("acme-feature");
+        let sibling = parent.join("acme-other");
+        let other_project = parent.join("globex");
+        for folder in [project.join(".git"), other_project.join(".git")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let entry = hub_checkout(&project, &checkout);
+        // A sibling with its own link file that Hub's record never lists.
+        let unlisted = hub_checkout(&project, &sibling);
+        let nested = checkout.join("packages/hub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(sibling.join("packages")).unwrap();
+
+        let within = serde_json::json!({"within":{"root":"project"}});
+        let input = Input::Argv {
+            executable: "cargo".into(),
+            arguments: vec!["xtask".into(), "install".into()],
+            original_input: serde_json::json!({}),
+        };
+        let at = |cwd: &Path| {
+            Observer::new(
+                &input,
+                project.to_str().unwrap(),
+                cwd.to_str().unwrap(),
+                None,
+            )
+            .cwd(&within, &NoPatterns)
+            .unwrap()
+        };
+        let none = crate::configuration::AccessPaths::default();
+        let root = |cwd: &Path, scope: Option<&WorkingFiles>| {
+            command_root(&project, cwd, &none, scope, &OnceCell::new())
+        };
+        let outside = Some("location_outside");
+
+        // Without Hub's record, nothing changes and no error surfaces.
+        assert_eq!(at(&checkout), outside);
+        assert_eq!(root(&checkout, None), None);
+
+        let registry = register(&home, &project, &[&entry]);
+        assert_eq!(at(&checkout), None);
+        assert_eq!(at(&nested), None);
+        assert_eq!(root(&nested, None), Some(checkout.clone()));
+        assert_eq!(at(&project), None);
+        // A cell read for one project lends its checkouts to no other.
+        let shared = OnceCell::new();
+        assert_eq!(
+            command_root(&project, &checkout, &none, None, &shared),
+            Some(checkout.clone())
+        );
+        assert_eq!(
+            command_root(&other_project, &checkout, &none, None, &shared),
+            None
+        );
+        // A sibling Hub does not list stays outside, link file or not.
+        assert_eq!(at(&sibling), outside);
+        assert_eq!(at(&sibling.join("packages")), outside);
+        // A request-protected folder inside the checkout keeps it out.
+        let scope = WorkingFiles {
+            protected: vec![checkout.join(".shield")],
+            ..Default::default()
+        };
+        assert_eq!(root(&checkout, Some(&scope)), None);
+
+        // A record others can read, an invalid one, or a listed checkout
+        // whose binding no longer matches, vouches for nothing.
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(at(&checkout), outside);
+        write_private(&registry, &serde_json::json!({"version":1}));
+        assert_eq!(at(&checkout), outside);
+        let mut stale = unlisted;
+        stale["checkout"] = serde_json::json!(checkout);
+        register(&home, &project, &[&stale]);
+        assert_eq!(at(&checkout), outside);
     }
 
     #[test]
