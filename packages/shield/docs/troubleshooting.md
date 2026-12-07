@@ -227,7 +227,8 @@ not resolve the target, check its parent directories and links. If the message
 names allowed or excluded paths instead, inspect the matching rule and resolve
 those paths before retrying the patch.
 
-Check the host action too: an `allow-asks` default or session mode can let a policy Ask proceed.
+Check the host action too: in a project with legacy policy, an `allow-asks`
+default or session mode can let a policy Ask proceed.
 
 Ordinary `git diff` inspection, including `git diff --check` and staged diffs,
 follows the active Git policy even when agent settings appear in the diff.
@@ -300,16 +301,23 @@ request or an appropriate policy change instead. See
 
 ## A command runs even though policy says Ask
 
-Check the default mode and the session's mode with `shield status`. New Codex
-setups use the `allow-asks` default mode, which lets valid Ask requests proceed,
+Check which host handled the request. In Claude Code auto mode, auto mode
+decides a policy Ask unless
+[`claude_auto_mode_review: true`](policy-files.md#settings) is set. In Codex,
+a request that no Shield rule asks about follows Codex's own sandbox and
+approvals. To refuse an operation whatever the host decides, review a matching
+Deny rule.
+
+In a project with [legacy policy](policy-files.md#migrate-a-legacy-project),
+also check the default mode and the session's mode with `shield status`. Codex
+setup there defaults to `allow-asks`, which lets valid Ask requests proceed,
 including unmatched requests and Strict-profile Asks. A session switched to
 `allow-asks` or `allow-all` does the same on any host. History still records
-Ask and the `mode`, without individual operator approval.
+the Ask and the `mode`, without individual operator approval. To hold one
+session to policy, switch it to `deny-asks` ([session modes](session-modes.md)).
+Explicit access policy ignores these settings.
 
-To reject an operation, review a matching Deny rule. Ask or a missing match
-will not refuse it under `allow-asks`. To hold one session to policy, switch it
-to `deny-asks` ([session modes](session-modes.md)). See
-[policy decisions](policy-decisions.md#what-happens-after-ask) and
+See [policy decisions](policy-decisions.md#what-happens-after-ask) and
 [requirements with an unmet branch](policy-rules.md#match-commands-and-enforce-requirements).
 The [integration guide](claude-project.md) covers exceptions and saved default modes.
 

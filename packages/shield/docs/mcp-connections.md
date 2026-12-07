@@ -299,9 +299,9 @@ pointer. Use this declaration only where the verified connector/tool semantics
 support that precedence. Unknown defaults stay absent and cannot pass a required
 gate. These mappings do not invent tool arguments or modify forwarded calls.
 
-Ask follows the host's supported prompt, the session's
-[mode](session-modes.md) or the confirmed default mode. In particular,
-`allow-asks` may let an Ask proceed; use Deny for mandatory
+Ask follows the host's supported approval. In a project with legacy policy,
+the session's [mode](session-modes.md) or the confirmed default mode applies,
+and `allow-asks` may let an Ask proceed. Use Deny for mandatory
 restrictions. Native third-party server defaults remain `prompt` in generated
 Codex configuration. Shield's own tool approval selections remain separate.
 

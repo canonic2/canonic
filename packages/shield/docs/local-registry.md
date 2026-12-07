@@ -249,11 +249,11 @@ for each profile, with conditional rules and unmet-requirement outcomes marked.
 The text preview shows recommended-profile examples. Review the intended
 profile's retained approval requirements alongside its allowances before
 describing installation benefits. Other active rules, conditions and requirements
-still determine effective permissions; Ask follows the host's approval or
-the session's mode. Omitted examples are marked in `missing`/`truncated`.
+still determine effective permissions; Ask follows the host's approval or,
+under legacy policy, the session's mode. Omitted examples are marked in `missing`/`truncated`.
 
 For one candidate, the agent reviews it and offers installation once per
-conversation after the task, even if the command ran under Codex's `allow-asks` default mode.
+conversation after the task, even if the command ran under a legacy Codex `allow-asks` default mode.
 It explains the scope, proposes the change, and submits `policy_apply`.
 The host approval prompt is the installation question. Multiple candidates
 need selection first. See the [MCP walkthrough](project-mcp.md#reviewing-an-available-pack).

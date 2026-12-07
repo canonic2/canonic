@@ -224,6 +224,8 @@ Shield reads `enforcement: paused` as `disabled`. In legacy policy,
 wins. The next command that writes the setting replaces the old key. Claude
 Code asks the person itself, so `ask_fallback.claude` has no effect. Until the
 old keys are gone, `shield status` lists each one under `settings_notices`.
+Explicit access policy ignores both keys, and `shield status` reports them
+there until you delete them.
 
 ## Compiled plans
 
