@@ -944,7 +944,7 @@ mod tests {
         let change = &changes[0];
         assert_eq!(change["shared_default_mode"]["codex"], "allow-asks");
         assert_eq!(change["local_ask_fallback"]["codex"], "block");
-        assert_eq!(change["implicit_location_roots_removed"], true);
+        assert!(change.get("implicit_location_roots_removed").is_none());
         let view = json!({"operation":"change policy","changes":changes,"candidate":after,
             "comparison":{"relation":"unknown","complete":false}});
         let terminal = review(&view).unwrap();
@@ -954,7 +954,7 @@ mod tests {
         ];
         for expected in [
             "schema version 2",
-            "project, managed workspace and agent working folders",
+            "keep the project, managed workspaces and agent working folders",
             "acme/tools 1.0.0 with profile strict (shared)",
             "codex allow-asks (shared)",
             "codex block (local only)",

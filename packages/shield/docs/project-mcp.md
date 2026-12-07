@@ -966,9 +966,8 @@ active policy by default, or a retained `candidate_id`.
 
 For an enrolled agent, Shield observes the MCP server host's verified native
 temporary directories. `data.temporary_roots_observed` reports whether that
-observation was available. Legacy policy includes those directories in preview
-`read` and `write` roots. Explicit policy uses the declared access grants.
-Sample comparisons use the same discovery. The diagnostic environment map
+observation was available. Preview `read` and `write` roots include those
+directories. Sample comparisons use the same discovery. The diagnostic environment map
 supplies request facts for policy matching. Session-specific working files
 require live host observations.
 

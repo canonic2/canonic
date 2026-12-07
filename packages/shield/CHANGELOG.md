@@ -1,5 +1,10 @@
 # Shield changelog
 
+## 0.77.0
+
+- Always let agents read and write the project folder, its verified Hub-managed worktrees and their writable working files under explicit project policy, and read their read-only working files, as legacy policy does. Read and write rules in packs and custom rules include these folders without an `access_paths` entry; a `.` entry stays valid and changes nothing. Read and write exclusions and Shield's protected files still take precedence.
+- An explicit policy that granted the project only for reading, such as `read: [.]`, now also allows writes inside the project that no rule decides. Add project-relative `deny_write` entries for folders that must stay read-only.
+
 ## 0.76.0
 
 - New projects use explicit project policy with declared read and write roots and path exclusions. For an existing legacy project, run `shield policy migrate --dry-run --json` to preview the changes, then run `shield policy migrate` to review and confirm them. Restart Codex after migration so it reloads the permission rules.

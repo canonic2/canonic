@@ -831,7 +831,7 @@ fn explicit_access_migration_preserves_the_authored_layers() {
 
 #[cfg(test)]
 #[test]
-fn migration_previews_the_loss_of_implicit_pack_roots() {
+fn migration_keeps_the_project_in_pack_roots() {
     let config = "schema_version: 1\npacks: [{id: acme/files, version: '0.1.0', profile: recommended, path: pack.yml}]\n";
     let pack = json!({"schema_version":1,"kind":"pack","id":"acme/files","version":"0.1.0",
         "description":"Acme file policy","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
@@ -872,12 +872,10 @@ fn migration_previews_the_loss_of_implicit_pack_roots() {
             .unwrap()
             .decision
     };
-    let comparison = configuration::compare_policy(&before, &after).unwrap();
-    assert!(!comparison.complete);
     assert_eq!(decide(before), policy::Decision::Allow);
-    assert_eq!(decide(after), policy::Decision::Deny);
+    assert_eq!(decide(after), policy::Decision::Allow);
     let change = &diff::between(&json!({}), &original, &json!({}), &candidate)[0];
-    assert_eq!(change["implicit_location_roots_removed"], true);
+    assert!(change.get("implicit_location_roots_removed").is_none());
     assert_eq!(change["selected_packs"][0]["profile"], "recommended");
     assert!(change["shared_access"].is_null());
 }

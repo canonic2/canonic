@@ -39,13 +39,15 @@ fn explicit_policy_handoff_requires_retired_codex_prefix_projection_to_be_remove
     assert_eq!(retained["code"], "retired-codex-prefix-rules");
     assert_eq!(retained["disposition"], "blocked");
     assert_eq!(retained["fixed_protection"], true);
-    assert_eq!(observe("claude")["code"], "host-policy");
+    // Explicit policy grants the project itself, so `ls` there is an
+    // in-scope read once the retired projection is gone.
+    assert_eq!(observe("claude")["code"], "policy-allow");
     fs::remove_file(&prefix).unwrap();
     let repaired = observe("codex");
-    assert_eq!(repaired["code"], "host-policy");
+    assert_eq!(repaired["code"], "policy-allow");
     assert_eq!(repaired["disposition"], "allowed");
     fs::write(prefix, "# Operator-owned Codex rules\n").unwrap();
-    assert_eq!(observe("codex")["code"], "host-policy");
+    assert_eq!(observe("codex")["code"], "policy-allow");
 }
 
 #[test]

@@ -248,9 +248,8 @@ permission to read their input files does not authorize their execution.
 
 ### Skill folders
 
-Native adapters observe their own skill folders. Legacy policy includes them
-in the read/write location union. Explicit policy uses the declared grants.
-Codex observes `skills/` under `CODEX_HOME`
+Native adapters observe their own skill folders and include them in the
+read/write location union. Codex observes `skills/` under `CODEX_HOME`
 (default `~/.codex`), `~/.agents/skills`, the project's `.codex/skills` and
 `.agents/skills`, and `/etc/codex/skills` on Unix. Claude includes `skills/` under
 `CLAUDE_CONFIG_DIR` (default `~/.claude`) and the project's `.claude/skills`.
@@ -271,12 +270,12 @@ links inside a library retain ordinary containment and protected-file checks.
 
 ### Temporary and session files
 
-Claude and Codex native adapters observe the system temporary folders. Legacy
-policy includes them in the read/write location unions. On Unix this includes
+Claude and Codex native adapters observe the system temporary folders and
+include them in the read/write location unions. On Unix this includes
 existing `/tmp` and `/var/tmp`
 roots plus the native per-user temporary directory; macOS aliases resolve to
 their actual directories. Existing and newly created temporary files need no
-folder proposal or session ownership check under legacy policy. Explicit command/rule denials and
+folder proposal or session ownership check. Explicit command/rule denials and
 protected Shield files still apply. Removing or replacing a temporary root
 itself is blocked. This access does not edit project `access_paths`.
 
@@ -286,7 +285,7 @@ resolved directory, so a symlink alias cannot bypass that boundary. Custom
 scratch under home follows ordinary project access or an explicitly reviewed
 `access_paths` grant.
 
-Under legacy policy, the read union for Claude native hooks also includes the current session's
+The read union for Claude native hooks also includes the current session's
 output folder, `projects/<encoded-project>/<session>/`, when the transcript path
 matches the registered project, session ID and configured Claude directory. It
 holds persisted tool results and subagent and workflow output, which the agent
@@ -296,7 +295,7 @@ access through this session scope. Directory or operand symlinks
 cannot redirect this scope outside the verified session folder. The scope is
 observed afresh for each callback and is unavailable to MCP diagnostic input.
 
-Under legacy policy, Claude's auto-memory folder for the registered project,
+Claude's auto-memory folder for the registered project,
 `projects/<encoded-repository>/memory` under the configured Claude directory, is
 readable and writable, including creating it, so Claude can keep its memory
 notes. As in Claude, the folder belongs to the Git repository holding the
@@ -305,7 +304,7 @@ it belongs to the project folder. Other memory folders and the rest of the
 Claude directory get no extra access. A folder chosen with Claude's
 `autoMemoryDirectory` setting follows ordinary policy.
 
-Under legacy policy, installed plugins under `plugins/cache/` in
+Installed plugins under `plugins/cache/` in
 `CODEX_HOME` are readable but not writable, so Codex can open its plugins'
 skills. Plugin staging folders, Codex's memory store, which Codex shares across
 projects and updates itself, and the rest of the Codex home get no extra access.
