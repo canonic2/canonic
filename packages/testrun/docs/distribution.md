@@ -94,7 +94,7 @@ to find your first workflow.
 | --- | --- | --- |
 | iOS simulators and physical iPhones | macOS with Xcode and the selected simulator runtime or device support | [iOS QA](ios.md#setup-and-readiness) |
 | Android devices and emulators | Android SDK platform tools (`adb`). Emulator launches also need an installed emulator and AVD. | [Android QA](android.md#setup-and-readiness) |
-| Isolated Chrome, Firefox and WebKit | An x64 Testrun build on macOS 15 or Windows. Headed Windows launches require the manager in the active console session. | [Browsers](browser.md) |
+| Isolated Chrome, Firefox and WebKit | A native Testrun build on macOS 15 (Apple Silicon or Intel), or an x64 build on Windows. Headed Windows launches require the manager in the active console session. | [Browsers](browser.md) |
 
 `testrun browser doctor --engine chrome` checks the browser host and prepared
 dependencies without opening a browser or downloading anything. For mobile
@@ -127,6 +127,10 @@ return retryable `OWNER_UPGRADE_PENDING` until it retires. Use
 `testrun manager stop` to stop an empty manager or `testrun manager drain` to
 finish admitted work and release its targets. An open MCP connection can follow
 the replacement on its next request.
+
+On macOS 15, a native Apple Silicon browser connection needs a manager that
+supports its ARM64 bundles. Testrun replaces an incompatible empty manager. If
+it is busy, finish its current work before retrying.
 
 ## Diagnostic tools
 

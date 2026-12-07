@@ -12,7 +12,7 @@ Run `testrun --help` to check that the command is available. See
 
 | Testrun host | iOS | Android | Managed browsers |
 | --- | --- | --- | --- |
-| macOS | [iOS simulator](#prepare-an-ios-simulator) or [physical iPhone](ios.md#physical-iphone-readiness) | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | [Try a browser](#try-a-browser) on Intel macOS 15 |
+| macOS | [iOS simulator](#prepare-an-ios-simulator) or [physical iPhone](ios.md#physical-iphone-readiness) | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | [Try a browser](#try-a-browser) on macOS 15 with Apple Silicon or Intel |
 | Windows | Use a macOS host for iOS | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | [Try a browser](#try-a-browser) with a Windows x64 build |
 | GNU/Linux | Use a macOS host for iOS | [Android emulator](#prepare-an-android-emulator) or [Android device](android.md#readiness-diagnosis) | Use a supported macOS or Windows x64 host |
 

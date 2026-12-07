@@ -31,7 +31,7 @@ async fn successful(session: &Session, operation: Uuid) -> Value {
 
 #[tokio::test]
 async fn browser_process_loss_fences_old_references_and_releases_owned_descendants() {
-    assert!(crate::browser::processes::initial_host());
+    assert!(crate::browser::preparation::macos_bundle_host());
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select an explicit private browser cache");
     let bundle = crate::browser::preparation::prepare_chrome(|_| {})
         .await
@@ -125,8 +125,8 @@ async fn browser_process_loss_fences_old_references_and_releases_owned_descendan
 #[tokio::test]
 async fn private_chrome_connections_isolate_references_and_release_both_modes() {
     assert!(
-        crate::browser::processes::initial_host(),
-        "Chrome lifecycle acceptance requires macOS 15 x64"
+        crate::browser::preparation::macos_bundle_host(),
+        "Chrome lifecycle acceptance requires a pinned macOS browser bundle"
     );
     let cache = std::env::var_os("TESTRUN_BROWSER_ROOT")
         .expect("Select an explicit private TESTRUN_BROWSER_ROOT");

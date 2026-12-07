@@ -44,7 +44,7 @@ enum HandoverOffer {
 fn upgrade_pending(holders: Value) -> Error {
     let mut error = Error::new(
         "OWNER_UPGRADE_PENDING",
-        "A manager from another Testrun protocol is still busy. Let its work finish or explicitly run testrun manager drain, then retry",
+        "The running manager is incompatible and still busy. Let its work finish or run testrun manager drain, then retry",
     )
     .details(json!({"admitted":false,"holders":holders}));
     error.retryable = true;
@@ -409,6 +409,28 @@ impl Target {
                 return Err(draining());
             }
             if identity.require(PROTOCOL, requires).is_err() {
+                if self.start
+                    && requires
+                        .iter()
+                        .any(|name| name == wire::BROWSER_MACOS_ARM64)
+                    && !identity
+                        .capabilities
+                        .iter()
+                        .any(|name| name == wire::BROWSER_MACOS_ARM64)
+                {
+                    // Same-version Intel and older ARM builds cannot admit an ARM launch.
+                    match self.built_in(
+                        "retire_if_empty",
+                        &identity,
+                        &options(Duration::from_secs(3)),
+                    ) {
+                        Ok(status) if status["retired"] == true => {}
+                        Ok(status) => return Err(upgrade_pending(status["blockers"].clone())),
+                        Err(error) if error.code == "OWNER_ABSENT" => {}
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
                 let missing = requires
                     .iter()
                     .find(|capability| !identity.capabilities.contains(capability))
@@ -478,6 +500,13 @@ impl Target {
         for _ in 0..3 {
             if self.start {
                 self.select_release()?;
+            }
+            if request
+                .requires
+                .iter()
+                .any(|name| name == wire::BROWSER_MACOS_ARM64)
+            {
+                self.reach(&request.requires)?;
             }
             match client::submit(&self.root, &request, &options(admission_timeout)) {
                 Ok(admitted) => return Ok(admitted),
@@ -567,16 +596,20 @@ impl Target {
 
     /// Open an MCP server's attachment: a handed-off connection the manager
     /// keeps until its EOF.
-    pub(super) fn attach(&self, connection: &str) -> Result<Stream> {
+    pub(super) fn attach(&self, connection: &str, macos_arm64: bool) -> Result<Stream> {
         let request = Request {
             protocol: PROTOCOL,
             request_id: uuid::Uuid::new_v4().to_string(),
-            requires: vec![],
+            requires: if macos_arm64 {
+                vec![wire::BROWSER_MACOS_ARM64.into()]
+            } else {
+                vec![]
+            },
             payload: json!({"kind":"attach","client":{"kind":"mcp","connection":connection}}),
         };
         for attempt in 0..3 {
-            if attempt > 0 {
-                self.reach(&[])?;
+            if macos_arm64 || attempt > 0 {
+                self.reach(&request.requires)?;
             }
             match client::open(&self.root, &request, &options(Duration::from_secs(10))) {
                 Ok((_, stream)) => return Ok(stream),
@@ -662,6 +695,53 @@ mod tests {
                 .unwrap_or_default();
             Ok(json!({"bytes":argument.len()}))
         }
+    }
+
+    #[tokio::test]
+    async fn arm_browser_connect_does_not_replace_a_busy_same_version_manager() {
+        let temporary = crate::managed::tests::root();
+        let state = temporary.path().join("state");
+        let lease = Lease::acquire(&host::root(&state).unwrap(), Duration::ZERO).unwrap();
+        let identity =
+            Identity::new(RELEASE.into(), PROTOCOL, vec!["browser_lifecycle".into()]).unwrap();
+        let gate = Admission::new();
+        let hold = gate.hold().unwrap();
+        let serving = gate.clone();
+        let running = tokio::task::spawn_blocking(move || {
+            server::serve(
+                lease,
+                identity,
+                serving,
+                Arc::new(MixedVersionBrowser),
+                &IdleGrace(Duration::from_secs(1)),
+                server::Options::default(),
+            )
+        });
+        host::wait_for_fixture_socket(&state, &running).await;
+        let target = Target::new(&state, true).unwrap();
+        let outcome = target.submit(&json!({
+            "requestId":"acme-arm-browser",
+            "requires":["browser_lifecycle",wire::BROWSER_MACOS_ARM64],
+            "name":"browser_connect",
+            "args":{"engine":"chrome"}
+        }));
+        let attachment = target.attach("acme-arm-browser", true);
+        let was_serving = target
+            .status()
+            .unwrap()
+            .is_some_and(|status| status["lifetime"]["state"] == "serving");
+        let _ = gate.drain();
+        drop(hold);
+        running.await.unwrap().unwrap();
+
+        let error = outcome
+            .err()
+            .expect("An incompatible manager admitted an ARM browser");
+        assert_eq!(error.code, "OWNER_UPGRADE_PENDING");
+        assert!(error.retryable);
+        let error = attachment.expect_err("An incompatible manager accepted ARM presence");
+        assert_eq!(error.code, "OWNER_UPGRADE_PENDING");
+        assert!(was_serving);
     }
 
     fn register_large_fixture(target: &Target) -> Result<Value> {

@@ -212,7 +212,7 @@ impl Session {
             if !supported {
                 return Err("HOST_UNAVAILABLE".into());
             }
-        } else if !crate::browser::processes::initial_host() {
+        } else if !crate::browser::preparation::macos_bundle_host() {
             return Err("HOST_UNAVAILABLE".into());
         }
         chrome_options(&options.context)?;

@@ -26,6 +26,14 @@ pub(super) fn ubuntu_bundle_host() -> bool {
     matches!(Host::current(), Some(Host::Ubuntu26X64))
 }
 
+pub(super) fn macos_bundle_host() -> bool {
+    Host::current().is_some_and(Host::is_macos)
+}
+
+pub(crate) fn macos_arm64_bundle_host() -> bool {
+    matches!(Host::current(), Some(Host::Macos15Arm64))
+}
+
 pub(crate) fn root() -> Result<PathBuf> {
     if let Some(root) = std::env::var_os("TESTRUN_BROWSER_ROOT") {
         let root = PathBuf::from(root);
@@ -45,20 +53,25 @@ pub(crate) fn root() -> Result<PathBuf> {
         .ok_or_else(|| Error::new("HOST_IO", "Cannot locate the private browser cache"))
 }
 
-fn host_support(engine: Engine) -> (bool, bool) {
-    let macos = super::processes::initial_host();
-    let engine_bundled = engine.revision().is_some() || engine == Engine::Chrome;
-    (
-        macos && engine_bundled,
-        super::processes::windows_bundle_host() && engine_bundled,
-    )
+fn supported_host(host: Option<Host>, engine: Engine) -> Option<Host> {
+    host.filter(|host| {
+        engine.pinned_version().is_some() && (host.is_macos() || matches!(host, Host::WindowsX64))
+    })
 }
 
 pub(super) fn host_capabilities(engine: Engine) -> Value {
-    let (macos_supported, windows_supported) = host_support(engine);
-    let mut capabilities = super::contract::capabilities(engine, macos_supported);
-    if windows_supported {
-        capabilities["host"] = json!(Host::WindowsX64.label());
+    capabilities_for_host(Host::current(), engine)
+}
+
+fn capabilities_for_host(host: Option<Host>, engine: Engine) -> Value {
+    let host = supported_host(host, engine);
+    let mut capabilities = super::contract::capabilities(engine, host.is_some_and(Host::is_macos));
+    capabilities["host"] = json!(host.map(Host::label));
+    if matches!(host, Some(Host::Macos15Arm64)) {
+        capabilities["lifecycle"]["acceptance"] = json!("pending-native-arm64");
+        capabilities["preview"]["acceptance"] = json!("pending-native-arm64");
+    }
+    if matches!(host, Some(Host::WindowsX64)) {
         let mut modes = vec!["headless"];
         if super::processes::windows_mode_supported(super::contract::Mode::Headed) {
             modes.push("headed");
@@ -93,25 +106,53 @@ pub(super) fn host_capabilities(engine: Engine) -> Value {
 }
 
 pub(crate) fn doctor(engine: Engine, include_details: bool) -> Result<Value> {
-    let (macos, windows) = host_support(engine);
-    let supported = macos || windows;
-    let root = root()?;
-    let artifacts = manifest::selected(Host::current().unwrap_or(Host::Macos15X64), engine)?;
-    let missing: Vec<_> = artifacts
-        .iter()
-        .filter(|artifact| {
-            !root
-                .join(artifact.directory)
-                .join("verified.json")
-                .is_file()
-        })
-        .collect();
+    doctor_at(Host::current(), &root()?, engine, include_details)
+}
+
+fn doctor_at(
+    host: Option<Host>,
+    root: &Path,
+    engine: Engine,
+    include_details: bool,
+) -> Result<Value> {
+    let supported = supported_host(host, engine).is_some();
+    let artifacts = manifest::selected(host.unwrap_or(Host::Macos15X64), engine)?;
+    let mut missing = Vec::new();
+    let mut cache_mismatches = Vec::new();
+    if host.is_some() {
+        for artifact in artifacts {
+            let receipt = root.join(artifact.directory).join("verified.json");
+            if !receipt.is_file() {
+                missing.push(artifact);
+                continue;
+            }
+            let matches = crate::artifacts::read_private_file(&receipt, 4096)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .is_some_and(|record| archive::matches_receipt(&record, artifact));
+            if !matches {
+                cache_mismatches.push(artifact.id);
+            }
+        }
+    }
+    let state = if !supported {
+        "unsupported_host"
+    } else if !cache_mismatches.is_empty() {
+        "cache_mismatch"
+    } else if missing.is_empty() {
+        "prepared_unchecked"
+    } else {
+        "not_prepared"
+    };
     let mut result = json!({"engine":engine,"backend":engine.backend(),"hostSupported":supported,
-        "state":if !supported{"unsupported_host"} else if missing.is_empty(){"prepared_unchecked"}else{"not_prepared"},
+        "state":state,
         "missing":missing.iter().map(|a|json!({"id":a.id,"bytes":a.bytes,"url":a.url})).collect::<Vec<_>>(),
         "downloadBytes":missing.iter().map(|a|a.bytes).sum::<u64>()});
+    if !cache_mismatches.is_empty() {
+        result["cacheMismatches"] = json!(cache_mismatches);
+    }
     if include_details {
-        result["capabilities"] = host_capabilities(engine);
+        result["capabilities"] = capabilities_for_host(host, engine);
     }
     if engine == Engine::Chrome {
         result["installedChannels"] = json!(Channel::ALL.map(|channel| channel.status(supported)));

@@ -2,9 +2,6 @@
 
 use super::Artifact;
 
-pub(super) const NODE_EXECUTABLE_SHA256: &str =
-    "2ffe3acc0458fdde999f50d11809bbe7c9b7ef204dcf17094e325d26ace101d8";
-
 pub(super) static NODE: Artifact = Artifact {
     id: "node-24.12.0-win-x64",
     url: "https://nodejs.org/dist/v24.12.0/node-v24.12.0-win-x64.zip",
@@ -12,6 +9,7 @@ pub(super) static NODE: Artifact = Artifact {
     bytes: 36_361_909,
     directory: "node-24.12.0",
     entry: "node-v24.12.0-win-x64/node.exe",
+    entry_sha256: Some("2ffe3acc0458fdde999f50d11809bbe7c9b7ef204dcf17094e325d26ace101d8"),
     zip: true,
     license: "node-v24.12.0-win-x64/LICENSE",
 };
@@ -23,6 +21,7 @@ pub(super) static FIREFOX: Artifact = Artifact {
     bytes: 129_834_277,
     directory: "browsers/firefox-1555",
     entry: "firefox/firefox.exe",
+    entry_sha256: None,
     zip: true,
     license: "about:license (inside the Firefox distribution); https://www.mozilla.org/MPL/2.0/",
 };
@@ -34,6 +33,7 @@ pub(super) static WEBKIT: Artifact = Artifact {
     bytes: 63_138_602,
     directory: "browsers/webkit-2370",
     entry: "Playwright.exe",
+    entry_sha256: None,
     zip: true,
     license: "https://webkit.org/licensing-webkit/",
 };
@@ -45,6 +45,7 @@ pub(super) static WINLDD: Artifact = Artifact {
     bytes: 128_684,
     directory: "browsers/winldd-1007",
     entry: "PrintDeps.exe",
+    entry_sha256: None,
     zip: true,
     license: "https://github.com/microsoft/playwright/blob/v1.64.1/browser_patches/winldd/PrintDeps.cpp",
 };
@@ -56,6 +57,7 @@ pub(super) static CHROME: Artifact = Artifact {
     bytes: 209_154_801,
     directory: "browsers/chrome-156.0.8078.47",
     entry: "chrome-win64/chrome.exe",
+    entry_sha256: None,
     zip: true,
     license: "https://www.google.com/intl/en/chrome/terms/; bundled chrome-win64/ABOUT",
 };

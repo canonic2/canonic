@@ -366,8 +366,25 @@ async fn new_coordinator_uses_retained_browser_and_device_and_launches_its_own_o
         true
     );
 
+    verify_browser_replacement(&fixture, &browser, peer, &new_build).await;
     assert_eq!(
-        fixture.cli(&["--target", &browser, "browser", "disconnect"])["closed"],
+        fixture.cli(&["--target", &program, "disconnect"])["closed"],
+        true
+    );
+    assert_eq!(
+        fixture.cli(&["--target", &fallback_program, "disconnect"])["closed"],
+        true
+    );
+}
+
+async fn verify_browser_replacement(
+    fixture: &Fixture,
+    browser: &str,
+    peer: tokio::task::JoinHandle<()>,
+    new_build: &str,
+) {
+    assert_eq!(
+        fixture.cli(&["--target", browser, "browser", "disconnect"])["closed"],
         true
     );
     tokio::time::timeout(Duration::from_secs(5), peer)
@@ -391,14 +408,6 @@ async fn new_coordinator_uses_retained_browser_and_device_and_launches_its_own_o
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        fixture.cli(&["--target", &program, "disconnect"])["closed"],
-        true
-    );
-    assert_eq!(
-        fixture.cli(&["--target", &fallback_program, "disconnect"])["closed"],
-        true
-    );
 }
 
 fn request(id: &str, name: &str, args: Value) -> Request {

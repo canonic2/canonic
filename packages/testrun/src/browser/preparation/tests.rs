@@ -3,8 +3,109 @@ use super::*;
 use std::io::Write;
 
 #[test]
+fn macos_browser_availability_uses_the_pinned_host() {
+    for (arch, label) in [
+        ("aarch64", "darwin-arm64-macos15"),
+        ("x86_64", "darwin-x64-macos15"),
+    ] {
+        let host = Host::macos(arch, 24).unwrap();
+        for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+            let capabilities = capabilities_for_host(Some(host), engine);
+            assert_eq!(capabilities["host"], label);
+            assert_eq!(capabilities["lifecycle"]["available"], true);
+            if arch == "aarch64" {
+                assert_eq!(
+                    capabilities["lifecycle"]["acceptance"],
+                    "pending-native-arm64"
+                );
+            }
+        }
+    }
+    for host in [
+        Host::macos("aarch64", 23),
+        Host::macos("aarch64", 25),
+        Host::macos("x86_64", 23),
+        Host::macos("x86_64", 25),
+        Host::macos("powerpc", 24),
+    ] {
+        assert!(host.is_none());
+        let capabilities = capabilities_for_host(host, Engine::Webkit);
+        assert!(capabilities["host"].is_null());
+        assert_eq!(capabilities["lifecycle"]["available"], false);
+    }
+}
+
+#[test]
+fn doctor_reports_an_intel_receipt_in_the_arm_cache() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let arm = Host::Macos15Arm64;
+    let intel_artifact = Host::Macos15X64.chrome();
+    let directory = root.join(intel_artifact.directory);
+    assert_eq!(directory, root.join(arm.chrome().directory));
+    private_tree(&directory).unwrap();
+    let path = directory.join("verified.json");
+    let mut receipt = json!({
+        "id": intel_artifact.id,
+        "archiveSha256": intel_artifact.sha256,
+        "archiveBytes": intel_artifact.bytes,
+        "treeSha256": "0".repeat(64),
+    });
+    crate::artifacts::write(&path, &serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let report = doctor_at(Some(arm), root, Engine::Chrome, false).unwrap();
+    assert_eq!(report["state"], "cache_mismatch");
+    assert_eq!(report["cacheMismatches"], json!([arm.chrome().id]));
+    assert_eq!(report["downloadBytes"], 0);
+    let report = doctor_at(Some(Host::Macos15X64), root, Engine::Chrome, false).unwrap();
+    assert_eq!(report["state"], "prepared_unchecked");
+    receipt.as_object_mut().unwrap().remove("treeSha256");
+    fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let report = doctor_at(Some(Host::Macos15X64), root, Engine::Chrome, false).unwrap();
+    assert_eq!(report["state"], "cache_mismatch");
+}
+
+#[test]
+fn apple_silicon_selects_native_archives_and_executable_pins() {
+    let arm = Host::macos("aarch64", 24).unwrap();
+    let intel = Host::macos("x86_64", 24).unwrap();
+    assert_ne!(arm.label(), intel.label());
+    assert_ne!(arm.node_executable_sha256(), intel.node_executable_sha256());
+    assert!(
+        arm.node()
+            .url
+            .ends_with("node-v24.12.0-darwin-arm64.tar.gz")
+    );
+
+    for (engine, archive_name) in [
+        (Engine::Chrome, "chrome-mac-arm64.zip"),
+        (Engine::Firefox, "firefox-mac-arm64.zip"),
+        (Engine::Webkit, "webkit-mac-15-arm64.zip"),
+    ] {
+        let arm_artifacts = manifest::selected(arm, engine).unwrap();
+        let intel_artifacts = manifest::selected(intel, engine).unwrap();
+        let browser = arm_artifacts.last().unwrap();
+        let intel_browser = intel_artifacts.last().unwrap();
+        assert!(browser.url.ends_with(archive_name));
+        assert!(browser.entry_sha256.is_some());
+        assert_ne!(browser.id, intel_browser.id);
+        assert_ne!(browser.sha256, intel_browser.sha256);
+        if engine != Engine::Chrome {
+            assert_eq!(arm_artifacts.len(), 3);
+            assert_eq!(arm_artifacts[0].id, arm.node().id);
+            assert_eq!(arm_artifacts[1].id, manifest::CORE.id);
+            assert!(manifest::has_dependency_marker(browser));
+        }
+    }
+}
+
+#[test]
 fn chrome_preparation_has_no_node_or_playwright_dependency() {
-    for host in [Host::Macos15X64, Host::Ubuntu26X64, Host::WindowsX64] {
+    for host in [
+        Host::Macos15Arm64,
+        Host::Macos15X64,
+        Host::Ubuntu26X64,
+        Host::WindowsX64,
+    ] {
         let artifacts = manifest::selected(host, Engine::Chrome).unwrap();
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].id, host.chrome().id);
@@ -152,11 +253,56 @@ fn unsafe_paths_links_and_corrupt_installations_are_refused() {
     }
     archive(&file, "node-v24.12.0-darwin-x64/bin/node", b"Acme");
     super::archive::extract(&file, &root, true).unwrap();
-    super::archive::seal(&root, &manifest::NODE).unwrap();
-    super::archive::verify_install(&root, &manifest::NODE).unwrap();
-    fs::write(root.join(manifest::NODE.entry), b"changed").unwrap();
+    let artifact = Artifact {
+        entry_sha256: None,
+        ..manifest::NODE
+    };
+    super::archive::seal(&root, &artifact).unwrap();
+    super::archive::verify_install(&root, &artifact).unwrap();
+    fs::write(root.join(artifact.entry), b"changed").unwrap();
     assert_eq!(
-        super::archive::verify_install(&root, &manifest::NODE)
+        super::archive::verify_install(&root, &artifact)
+            .unwrap_err()
+            .code,
+        "BUNDLE_CORRUPT"
+    );
+}
+
+#[test]
+fn executable_pin_is_checked_when_sealing_and_reusing_a_receipt() {
+    use sha2::{Digest, Sha256};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("contents");
+    private_tree(&root).unwrap();
+    let archive_path = temporary.path().join("fixture.zip");
+    let contents = b"Acme browser fixture";
+    archive(&archive_path, "Acme/browser", contents);
+    let fixture = fixture_artifact(&archive_path);
+    let pin = crate::hex::encode(&Sha256::digest(contents));
+    let wrong_pin = crate::hex::encode(&Sha256::digest(b"Other architecture"));
+    let pinned = Artifact {
+        // The manifest entry and the walked path can spell the same path differently.
+        entry: "Acme/./browser",
+        entry_sha256: Some(Box::leak(pin.into_boxed_str())),
+        ..*fixture
+    };
+    let mismatched = Artifact {
+        entry_sha256: Some(Box::leak(wrong_pin.into_boxed_str())),
+        ..pinned
+    };
+
+    super::archive::verify_download(&archive_path, &pinned).unwrap();
+    super::archive::extract(&archive_path, &root, true).unwrap();
+    assert_eq!(
+        super::archive::seal(&root, &mismatched).unwrap_err().code,
+        "BUNDLE_CHECKSUM"
+    );
+    assert!(!root.join("verified.json").exists());
+    super::archive::seal(&root, &pinned).unwrap();
+    super::archive::verify_install(&root, &pinned).unwrap();
+    assert_eq!(
+        super::archive::verify_install(&root, &mismatched)
             .unwrap_err()
             .code,
         "BUNDLE_CORRUPT"
@@ -185,6 +331,7 @@ fn fixture_artifact(path: &Path) -> &'static Artifact {
         bytes: bytes.len() as u64,
         directory: "chrome-fixture",
         entry: "Acme/browser",
+        entry_sha256: None,
         zip: true,
         license: "Acme fixture",
     }))
