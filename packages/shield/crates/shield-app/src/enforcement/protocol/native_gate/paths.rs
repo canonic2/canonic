@@ -473,6 +473,39 @@ pub(super) struct Outside {
     pub(super) folder: Option<PathBuf>,
 }
 
+impl Outside {
+    pub(super) fn overlaps_protected_folder(
+        &self,
+        scope: Option<&crate::location::WorkingFiles>,
+    ) -> bool {
+        self.folder.as_deref().is_some_and(|folder| {
+            let overlaps = |path: &Path| folder.starts_with(path) || path.starts_with(folder);
+            scope.is_some_and(|scope| {
+                scope
+                    .protected
+                    .iter()
+                    .any(|path| overlaps(path) || overlaps(&resolve_existing(path)))
+            })
+        })
+    }
+
+    pub(super) fn new(path: PathBuf, root: &Path, access: &'static str) -> Self {
+        let folder = if path.is_dir() {
+            path.as_path()
+        } else {
+            path.parent().unwrap_or(&path)
+        };
+        let broad = folder.parent().is_none()
+            || root.starts_with(folder)
+            || std::env::home_dir().is_some_and(|home| resolve_existing(&home).as_path() == folder);
+        Self {
+            folder: (!broad).then(|| folder.to_path_buf()),
+            path,
+            access,
+        }
+    }
+}
+
 pub(super) fn outside(
     operation: &Value,
     root: &Path,
@@ -505,22 +538,7 @@ pub(super) fn outside(
             (!value.is_empty() && !path.starts_with(&root)).then_some(path)
         })
         .find(|path| path.is_absolute() && unapproved(path, access))
-        .map(|path| {
-            let folder = if path.is_dir() {
-                path.clone()
-            } else {
-                path.parent().map_or(path.clone(), Path::to_path_buf)
-            };
-            let home = std::env::home_dir().map(|home| resolve_existing(&home));
-            let broad = folder.parent().is_none()
-                || root.starts_with(&folder)
-                || home.is_some_and(|home| home == folder);
-            Outside {
-                folder: (!broad).then_some(folder),
-                path,
-                access,
-            }
-        })
+        .map(|path| Outside::new(path, &root, access))
 }
 
 /// Whether an inspected operation runs the operator's `shield` CLI, by name or

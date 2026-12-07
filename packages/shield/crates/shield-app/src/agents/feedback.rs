@@ -9,6 +9,8 @@ mod presentation;
 const PROPOSE: &str = "If the work is needed and this denial is broader than the project intends, or the user asks for an allowance, propose a narrow rule or outside-folder access with policy_propose (see skill://shield/custom-rules/SKILL.md); copy the returned apply_arguments object unchanged into policy_apply, whose form is the user's approval.";
 // The same route when the folder a request names is already approved.
 const PROPOSE_RULE: &str = "If it still needs an allowance, propose a narrow rule with policy_propose (see skill://shield/custom-rules/SKILL.md); copy the returned apply_arguments object unchanged into policy_apply, whose form is the user's approval.";
+// An outside path whose folder is too broad to offer as access.
+const BROAD_FOLDER: &str = "Its folder would open far more than this request needs, so do not propose it. Use a narrower path or ask the user.";
 // Stable marker for protected-access feedback across groups.
 const PROTECTED_ACCESS: &str = "Shield: protected path.";
 const SHIELD_MCP_RECOVERY: &str = "Use Shield MCP to inspect rules with rule_list, proposals with policy_show, or past decisions with history_list. To change policy, call policy_propose and pass its apply_arguments unchanged to policy_apply for user confirmation.";
@@ -48,6 +50,7 @@ pub(super) fn name_patch_target(
         || receipt["protected_path"].is_string()
         || receipt["outside_path"]["path"].is_string()
         || crate::agent_message::resource_failure(&receipt["diagnostics"]).is_some()
+        || crate::agent_message::location_failure(&receipt["diagnostics"]).is_some()
     {
         return;
     }
@@ -754,12 +757,19 @@ fn policy_denial(
                 entry,
             )
         });
+        if crate::agent_message::location_check(diagnostics).is_some() {
+            value.reason = match folder.or_else(|| outside.map(|_| BROAD_FOLDER.into())) {
+                Some(next) => format!("Shield: refused. {detail} {next}"),
+                None => format!("Shield: refused. {detail}"),
+            };
+            return Some(value);
+        }
         value.reason = match (outside, folder) {
             (Some(path), Some(offer)) => format!(
                 "Shield: refused because `{path}` is outside the folders agents may use. {offer}"
             ),
             (Some(path), None) => format!(
-                "Shield: refused because `{path}` is outside the folders agents may use. {}Its folder would open far more than this request needs, so do not propose it. Use a narrower path or ask the user.",
+                "Shield: refused because `{path}` is outside the folders agents may use. {}{BROAD_FOLDER}",
                 guidance["message"]
                     .as_str()
                     .map_or_else(String::new, |message| format!("{message} "))
@@ -782,17 +792,6 @@ fn policy_denial(
                 );
                 format!(
                     "{detail} {inspect} before retrying. Another folder approval cannot resolve missing evidence."
-                )
-            }
-            (None, _)
-                if checks
-                    .iter()
-                    .any(|check| check["code"] == "location_outside") =>
-            {
-                let rule = crate::agent_message::denial_detail(diagnostics)
-                    .unwrap_or_else(|| "Inspect the matching rule before retrying.".into());
-                format!(
-                    "Shield: an affected path does not meet the matching rule's location requirement. {rule}"
                 )
             }
             (None, _) if unmet => {

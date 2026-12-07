@@ -6425,12 +6425,18 @@ fn refusals_offer_command_drafting_guidance_or_non_command_proposals() {
     );
     assert!(!guidance.contains("with change {"), "{guidance}");
     // A path outside the project: the folder it needs.
+    let scoped = assert_fs::TempDir::new().unwrap();
+    let context = working_files::scoped_project(scoped.path());
+    let root = Path::new(&context.project_root);
     let outside = assert_fs::TempDir::new().unwrap();
     std::fs::write(outside.path().join("notes.txt"), "acme").unwrap();
     let file = outside.path().join("notes.txt");
     let value = unscoped_shell(root, "codex", &format!("cat '{}'", file.display()));
     let text = reason(&value);
-    assert!(text.contains("is outside the folders"), "{text}");
+    assert!(
+        text.contains("is outside the location required by the rule"),
+        "{text}"
+    );
     let arguments = propose_offered(&context, text);
     assert_eq!(arguments["change"]["kind"], "access_path_add");
     assert_eq!(arguments["change"]["access"], "read");
@@ -6876,10 +6882,11 @@ fn large_completions_are_read_and_oversized_pre_tool_calls_stay_blocked() {
 
 #[test]
 fn outside_paths_are_named_and_broad_folders_are_never_proposed() {
-    let (_root, context) = fixture();
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let context = working_files::scoped_project(fixture.path());
     let root = Path::new(&context.project_root);
     // In a compound command, the refused command's outside path is named.
-    let value = call(root, "codex", "ls -la; cat /acme-missing.md");
+    let value = call(root, "codex", "printf acme; cat /acme-missing.md");
     let text = reason(&value);
     if cfg!(windows) {
         assert_unsupported_shell(&value);

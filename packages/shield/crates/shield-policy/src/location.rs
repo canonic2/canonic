@@ -442,6 +442,45 @@ impl ReferenceRoot {
     }
 }
 
+fn outside_evidence(
+    target: &Target,
+    path: &Path,
+    relation: &str,
+    reference: &Value,
+    roots: &[ReferenceRoot],
+    predicate: &Value,
+) -> Value {
+    use crate::agent_message::{LOCATION_PATH_BYTES, LOCATION_ROOT_BYTES, display_location_path};
+    let root = reference["root"].as_str().unwrap_or_default();
+    let roots = (roots.len() <= 2)
+        .then(|| {
+            roots
+                .iter()
+                .map(|root| display_location_path(root.path.to_str()?, LOCATION_ROOT_BYTES))
+                .collect::<Option<Vec<_>>>()
+        })
+        .flatten();
+    // Added folder access cannot establish a relative selector or the absence
+    // of excluded paths under the new root.
+    let access = if predicate.get("match").is_some()
+        || predicate["exclude"]
+            .as_array()
+            .is_some_and(|paths| !paths.is_empty())
+    {
+        None
+    } else {
+        match (relation, root, reference["path"].as_str().unwrap_or(".")) {
+            ("within", "read", ".") if target.action == "read" => Some("read"),
+            ("within", "write", ".") if target.action != "read" => Some("write"),
+            _ => None,
+        }
+    };
+    serde_json::json!({
+        "path":path.to_str().and_then(|path| display_location_path(path, LOCATION_PATH_BYTES)),
+        "relation":relation,"root":root,"roots":roots,"folder_access":access
+    })
+}
+
 pub struct Observer {
     input: Input,
     project: PathBuf,
@@ -460,6 +499,7 @@ pub struct Observer {
     #[cfg(any(unix, windows))]
     entries: RefCell<BTreeMap<PathBuf, EntryIdentity>>,
     targets: OnceCell<Targets>,
+    location_evidence: RefCell<Option<Value>>,
     #[cfg(unix)]
     supabase_test_db: supabase::test_db::Inspection,
     observations: Cell<usize>,
@@ -519,6 +559,7 @@ impl Observer {
             #[cfg(any(unix, windows))]
             entries: RefCell::new(BTreeMap::new()),
             targets: OnceCell::new(),
+            location_evidence: RefCell::default(),
             #[cfg(unix)]
             supabase_test_db: supabase::test_db::Inspection::default(),
             observations: Cell::new(0),
@@ -917,6 +958,9 @@ impl Observer {
             _ => false,
         };
         if !matched {
+            if let Some(evidence) = self.location_evidence.borrow_mut().as_mut() {
+                *evidence = outside_evidence(target, &path, kind, reference, &roots, predicate);
+            }
             return Ok(Some(Mismatch("location_outside")));
         }
         for reference in predicate["exclude"].as_array().into_iter().flatten() {
@@ -1183,6 +1227,16 @@ impl Observer {
 }
 
 impl crate::policy::rules::resources::Resources for Observer {
+    fn begin_location_check(&self) {
+        self.location_evidence.replace(Some(Value::Null));
+    }
+
+    fn finish_location_check(&self) -> Option<Value> {
+        self.location_evidence
+            .take()
+            .filter(|value| !value.is_null())
+    }
+
     fn field_path(
         &self,
         pointer: Option<&str>,

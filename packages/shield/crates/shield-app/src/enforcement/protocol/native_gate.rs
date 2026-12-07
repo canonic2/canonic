@@ -696,19 +696,19 @@ fn unapproved_outside(
     paths: &crate::configuration::AccessPaths,
 ) -> Option<paths::Outside> {
     let checks = requirement_checks(value);
+    let location_mismatch = checks
+        .iter()
+        .any(|check| check["code"] == "location_outside");
     if checks
         .iter()
         .any(|check| check["code"] == "evidence_unavailable")
-        || (!checks
-            .iter()
-            .any(|check| check["code"] == "location_outside")
-            && checks.iter().any(|check| check["status"] != "met"))
+        || (!location_mismatch && checks.iter().any(|check| check["status"] != "met"))
     {
         return None;
     }
     let readable = std::cell::OnceCell::new();
     let writable = std::cell::OnceCell::new();
-    outside(value, owner, cwd, &|path, access| {
+    let unapproved = |path: &Path, access: &str| {
         let read = access == "read";
         let roots = if read { &readable } else { &writable };
         roots
@@ -716,7 +716,22 @@ fn unapproved_outside(
             .as_ref()
             .is_some_and(|roots| !roots.iter().any(|root| path.starts_with(root)))
             && !within_working_files(path, read, working_files)
-    })
+    };
+    let found = if location_mismatch {
+        let check = crate::agent_message::location_check(explanation(value))?;
+        let location = &check["evidence"]["location"];
+        let path = Path::new(location["path"].as_str()?);
+        let access = match location["folder_access"].as_str()? {
+            "read" => "read",
+            "write" => "write",
+            _ => return None,
+        };
+        (path.is_absolute() && unapproved(path, access))
+            .then(|| paths::Outside::new(path.to_path_buf(), owner, access))
+    } else {
+        outside(value, owner, cwd, &unapproved)
+    }?;
+    (!found.overlaps_protected_folder(working_files)).then_some(found)
 }
 
 fn within_working_files(
@@ -758,8 +773,9 @@ fn disposition(
     }
 }
 
-/// The outside path behind a location refusal: the file tool's own path, or an
-/// outside argument of the shell command a failed location check names.
+/// Outside operands used by the existing session-grant boundary and the
+/// recovery for unclassified reads. This check uses the operation, independently
+/// of which facts can be displayed or which folder a failed rule can use.
 fn outside(
     value: &Value,
     owner: &Path,

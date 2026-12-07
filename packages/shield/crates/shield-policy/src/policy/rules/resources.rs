@@ -6,6 +6,13 @@ use crate::{
 use serde_json::{Value, json};
 
 pub(crate) trait Resources {
+    /// Capture an outside-location witness for one requirement predicate.
+    fn begin_location_check(&self) {}
+
+    fn finish_location_check(&self) -> Option<Value> {
+        None
+    }
+
     /// Check an MCP path against one validated `field_paths` selection, in the
     /// declared server coordinate system. A caller without project-relative
     /// observations cannot infer that base.
