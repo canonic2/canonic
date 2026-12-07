@@ -366,6 +366,9 @@ struct Manager {
     git: Option<PathBuf>,
     /// Home for the manager's agent configuration, when a fixture isolates it.
     home: Option<PathBuf>,
+    /// Debug-build overrides every manager start passes on, such as a shorter
+    /// handover budget for tests that wait out a lost successor.
+    environment: &'static [(&'static str, &'static str)],
 }
 
 impl Manager {
@@ -380,6 +383,17 @@ impl Manager {
     }
 
     fn create(isolate_home: bool) -> Self {
+        Self::create_with(isolate_home, &[])
+    }
+
+    fn with_environment(environment: &'static [(&'static str, &'static str)]) -> Self {
+        Self::create_with(false, environment)
+    }
+
+    fn create_with(
+        isolate_home: bool,
+        environment: &'static [(&'static str, &'static str)],
+    ) -> Self {
         let temp = TempDir::new_in(short_parent()).expect("create short-path fixture");
         let project = temp.path().join("project");
         let root = project_dir(&project);
@@ -410,6 +424,7 @@ impl Manager {
             path: None,
             git: None,
             home,
+            environment,
         };
         if let Some(home) = &manager.home {
             let mut launcher =
@@ -441,6 +456,7 @@ impl Manager {
         if let Some(trace) = trace {
             manager.env("HUB_TRACE", trace);
         }
+        manager.envs(self.environment.iter().copied());
         if let Some(home) = &self.home {
             manager
                 .env("HOME", home)

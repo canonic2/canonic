@@ -27,10 +27,12 @@ struct Runtime {
 
 impl Runtime {
     fn new(recipe: Value) -> Self {
+        Self::with_manager(Manager::new(), recipe)
+    }
+    fn with_manager(manager: Manager, recipe: Value) -> Self {
         let Value::Object(recipe) = recipe else {
             panic!("fixture recipe must be an object")
         };
-        let manager = Manager::new();
         fs::write(
             manager.checkout.join("hub.yml"),
             serde_json::to_vec(&recipe).unwrap(),

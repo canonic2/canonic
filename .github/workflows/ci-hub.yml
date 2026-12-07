@@ -118,9 +118,52 @@ jobs:
       test-target: integration
       tests: test(/^cli::(windows_cli_|explicit_target_usage_and_legacy_launch_refusals_are_discoverable|help_lists_available_commands)/)
 
+  # macOS runners are scarce and queue for minutes. The macOS job is CI's only
+  # macOS build of Hub and its path dependencies, so a pull request skips it
+  # only when every changed file is one that job never builds or reads. Pushes
+  # to main, manual runs and any failure to list the files run it.
+  macos-scope:
+    name: Select the macOS runtime job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      # The pull request's merge commit; its first parent is the base it was
+      # tested against, so a rerun classifies the same files it tests.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare the tested files with files the macOS job never builds
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [[ "$EVENT" == pull_request ]] \
+            && git diff --name-only -z --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files" \
+            && [[ -s "$RUNNER_TEMP/files" ]]; then
+            run=false
+            while IFS= read -r -d '' path; do
+              # Hub embeds docs/ and skills/, and the kits embed their own
+              # guides, so only Hub's top-level notes and release tooling skip.
+              case "$path" in
+                LICENSE | tools/docker/linux-release/* | packages/hub/xtask/*) continue ;;
+                packages/hub/*/*) ;;
+                packages/hub/*.md) continue ;;
+              esac
+              echo "The macOS job builds or reads $path"
+              run=true
+              break
+            done < "$RUNNER_TEMP/files"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   recovery-macos:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
+    needs: [changes, macos-scope]
+    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' && needs.macos-scope.outputs.run == 'true' }}
     name: Hub runtime on macOS
     runs-on: macos-15
     timeout-minutes: 30
@@ -131,32 +174,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Only main saves; see the check job.
+      # Only main saves, and only after a successful run: a run that fails
+      # before building would save a nearly empty cache under the full key.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/hub -> target
           shared-key: hub-recovery-macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          cache-on-failure: false
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-nextest
-      - name: Configure retained-cleanup test reporting
-        run: printf '[profile.default.junit]\npath = "ci-retained-cleanup.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
-      - name: Test retained cleanup and confirmed release
+      - name: Configure test reporting
+        run: printf '[profile.default.junit]\npath = "ci-macos.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
+      # One invocation builds the library tests and the integration binary
+      # together. These tests mostly wait on processes and sockets, so they run
+      # more at once than the runner has cores.
+      - name: Test runtime, scaling, retained cleanup and confirmed release
         env:
           NEXTEST_STATUS_LEVEL: fail
         run: >-
-          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" --lib --no-tests=fail
-          -E 'test(/^execution::coordination::tests::(retained_compose_cleanup_|confirmed_forget_|corrupt_frozen_plan_recovery_)/)'
-      - name: Configure runtime test reporting
-        run: printf '[profile.default.junit]\npath = "ci-runtime.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
-      - name: Test runtime and scaling integration
-        env:
-          NEXTEST_STATUS_LEVEL: fail
-        run: >-
-          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" --test integration --no-tests=fail
-          -E 'test(workspaces::runtime::) | test(workspaces::scaling::)'
+          cargo nextest run --locked --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+          --lib --test integration --no-tests=fail --test-threads 8
+          -E '(kind(lib) & test(/^execution::coordination::tests::(retained_compose_cleanup_|confirmed_forget_|corrupt_frozen_plan_recovery_)/))
+          | (binary(integration) & (test(workspaces::runtime::) | test(workspaces::scaling::)))'
+      # --no-tests=fail covers only the combined selection; each half must
+      # still find tests after a rename.
+      - name: Check both selections ran tests
+        run: |
+          report=target/nextest/default/ci-macos.xml
+          for suite in canonic-hub canonic-hub::integration; do
+            if ! grep -q "classname=\"$suite\"" "$report"; then
+              echo "::error::The $suite selection ran no tests"
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -293,7 +293,7 @@ impl Server {
                 self.pending = Some(Pending {
                     attempt,
                     successor,
-                    until: Instant::now() + Duration::from_secs(35),
+                    until: Instant::now() + super::handover_budget(),
                     fenced: false,
                 });
                 Ok(true)
@@ -304,11 +304,13 @@ impl Server {
                 self.pending = None;
                 Ok(true)
             }
+            // The ceiling is the release budget, so managers with a different
+            // debug-only override can still fence this guard.
             Action::Fence {
                 attempt,
                 remaining_ms,
             } if remaining_ms > 0
-                && remaining_ms <= 35_000
+                && Duration::from_millis(u64::from(remaining_ms)) <= super::HANDOVER_BUDGET
                 && self.pending.as_ref().is_some_and(|p| p.attempt == attempt) =>
             {
                 let pending = self.pending.as_mut().expect("pending");

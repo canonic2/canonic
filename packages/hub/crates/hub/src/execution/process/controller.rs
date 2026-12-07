@@ -17,6 +17,29 @@ use std::time::{Duration, Instant};
 const REQUEST_LIMIT: usize = 4 * 1024 * 1024;
 const REPLY_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The per-phase handover limit for preparation and activation, including a
+/// guard's prepared successor window and the remaining activation time it can
+/// accept when fenced.
+#[cfg(unix)]
+pub(crate) const HANDOVER_BUDGET: Duration = Duration::from_secs(35);
+
+/// Fixtures that wait out a lost successor can shorten the budget. Managers,
+/// candidates and guards inherit the override, which is active only in debug
+/// builds running under `HUB_TEST_USER_DIR`.
+#[cfg(unix)]
+pub(crate) fn handover_budget() -> Duration {
+    if cfg!(debug_assertions)
+        && std::env::var_os("HUB_TEST_USER_DIR").is_some()
+        && let Ok(value) = std::env::var("HUB_TEST_HANDOVER_BUDGET_MS")
+        && let Ok(milliseconds) = value.parse()
+        && let budget = Duration::from_millis(milliseconds)
+        && (Duration::from_secs(1)..=HANDOVER_BUDGET).contains(&budget)
+    {
+        return budget;
+    }
+    HANDOVER_BUDGET
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
