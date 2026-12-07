@@ -17,6 +17,7 @@ pub(crate) const BROWSER_STATUS_HISTORY: &str = "browser_status_history_v1";
 pub(crate) const DEVICE_STATUS_HISTORY: &str = "device_status_history_v1";
 pub(crate) const BROWSER_STATUS_ACTIVE_FILTER: &str = "browser_status_active_filter_v1";
 pub(crate) const BROWSER_MACOS_ARM64: &str = "browser_macos_arm64_v1";
+pub(crate) const BROWSER_WINDOWS_ARM64: &str = "browser_windows_arm64_v1";
 pub(crate) const NATIVE_TRACE_ENVELOPE: &str = "diagnostic_native_trace_envelope_v1";
 
 /// What this manager protocol provides; a client refuses before admission
@@ -35,6 +36,8 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "browser_preparation_v1",
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     BROWSER_MACOS_ARM64,
+    #[cfg(windows)]
+    BROWSER_WINDOWS_ARM64,
     BROWSER_STATUS_V2,
     BROWSER_STATUS_HISTORY,
     DEVICE_STATUS_HISTORY,
@@ -74,6 +77,10 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "diagnostic_reports_v1",
     PROGRAM_TARGETS,
 ];
+
+pub(super) fn is_browser_host_capability(capability: &str) -> bool {
+    matches!(capability, BROWSER_MACOS_ARM64 | BROWSER_WINDOWS_ARM64)
+}
 
 /// Command, terminal and MCP program targets.
 pub(crate) const PROGRAM_TARGETS: &str = "program_targets_v1";

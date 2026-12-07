@@ -114,7 +114,7 @@ fn chrome_preparation_has_no_node_or_playwright_dependency() {
 }
 
 #[test]
-fn windows_pins_native_executables_and_the_shared_playwright_driver() {
+fn windows_pins_x64_executables_and_the_shared_playwright_driver() {
     for (engine, entry) in [
         (Engine::Firefox, "firefox/firefox.exe"),
         (Engine::Webkit, "Playwright.exe"),
@@ -128,6 +128,83 @@ fn windows_pins_native_executables_and_the_shared_playwright_driver() {
         assert_eq!(artifacts[3].entry, "PrintDeps.exe");
     }
     assert_eq!(Host::WindowsX64.chrome().entry, "chrome-win64/chrome.exe");
+}
+
+#[test]
+fn windows_arm64_selects_the_verified_x64_bundle_and_reports_emulation() {
+    let root = tempfile::tempdir().unwrap();
+    let x64 = Host::WindowsX64;
+    let arm64 = Host::WindowsArm64 {
+        x64_emulation: true,
+    };
+    assert_eq!(arm64.label(), "win32-arm64");
+    assert_eq!(arm64.bundle_label(), x64.bundle_label());
+    assert_eq!(arm64.node_executable_sha256(), x64.node_executable_sha256());
+
+    for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+        let artifacts = manifest::selected(bundle_host_for(Some(arm64)).unwrap(), engine).unwrap();
+        let native = manifest::selected(x64, engine).unwrap();
+        assert_eq!(artifacts.len(), native.len());
+        for (&artifact, native) in artifacts.iter().zip(native) {
+            assert!(std::ptr::eq(artifact, native));
+        }
+        let report = doctor_at(Some(arm64), root.path(), engine, true).unwrap();
+        assert_eq!(report["state"], "not_prepared");
+        assert_eq!(report["hostSupported"], true);
+        assert_eq!(report["capabilities"]["host"], "win32-arm64");
+        assert_eq!(
+            report["capabilities"]["bundle"],
+            json!({"architecture":"x64","execution":"emulated","available":true})
+        );
+        assert_eq!(
+            report["capabilities"]["lifecycle"]["acceptance"],
+            "pending-native-arm64"
+        );
+        assert_eq!(report["missing"].as_array().unwrap().len(), artifacts.len());
+        assert_eq!(
+            report["downloadBytes"],
+            artifacts.iter().map(|artifact| artifact.bytes).sum::<u64>()
+        );
+
+        for host in [x64, arm64] {
+            for (console, modes) in [
+                (false, json!(["headless"])),
+                (true, json!(["headless", "headed"])),
+            ] {
+                let capabilities = capabilities_for_session(Some(host), engine, || console);
+                let lifecycle = &capabilities["lifecycle"];
+                assert_eq!(lifecycle["modes"], modes);
+                assert_eq!(lifecycle["modesScope"], "inspecting-process");
+                assert_eq!(
+                    lifecycle["headedPrerequisite"],
+                    "manager-active-windows-console-session"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn windows_arm64_without_x64_emulation_refuses_preparation_and_reports_no_downloads() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Some(Host::WindowsArm64 {
+        x64_emulation: false,
+    });
+    let error = bundle_host_for(host).err().unwrap();
+    assert_eq!(error.code, "HOST_UNAVAILABLE");
+    for engine in [Engine::Chrome, Engine::Firefox, Engine::Webkit] {
+        let report = doctor_at(host, root.path(), engine, true).unwrap();
+        assert_eq!(report["state"], "unsupported_host");
+        assert_eq!(report["hostSupported"], false);
+        assert_eq!(report["hostPrerequisite"], error.message);
+        assert_eq!(report["downloadBytes"], 0);
+        assert_eq!(report["missing"], json!([]));
+        assert_eq!(report["capabilities"]["bundle"]["available"], false);
+        let capabilities = capabilities_for_session(host, engine, || {
+            panic!("An unsupported host does not need a console check")
+        });
+        assert_eq!(capabilities["lifecycle"]["available"], false);
+    }
 }
 
 #[test]

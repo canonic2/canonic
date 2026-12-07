@@ -2046,7 +2046,7 @@ async fn polling_does_not_hold_an_empty_manager_but_an_open_attachment_does() {
     let mut client =
         crate::managed::remote::Client::in_root(&fixture.service.root, fixture.agent("acme-mcp"));
     client.attach_mcp("acme-connection".into());
-    client.ensure_attached(false).await.unwrap();
+    client.ensure_attached(None).await.unwrap();
     // Past the idle grace, an MCP server's attachment still holds the manager.
     let held = tokio::time::timeout(Duration::from_millis(600), &mut running).await;
     assert!(held.is_err());

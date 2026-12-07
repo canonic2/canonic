@@ -200,7 +200,7 @@ impl Session {
             return Err("BACKEND_UNAVAILABLE".into());
         }
         options.validate()?;
-        if crate::browser::processes::windows_bundle_host() {
+        if crate::browser::preparation::windows_bundle_host() {
             let supported = match &bundle {
                 BackendStart::Attach(_) => true,
                 BackendStart::Launch { bundle, .. } => {

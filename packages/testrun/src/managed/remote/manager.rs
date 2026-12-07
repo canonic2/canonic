@@ -410,15 +410,12 @@ impl Target {
             }
             if identity.require(PROTOCOL, requires).is_err() {
                 if self.start
-                    && requires
-                        .iter()
-                        .any(|name| name == wire::BROWSER_MACOS_ARM64)
-                    && !identity
-                        .capabilities
-                        .iter()
-                        .any(|name| name == wire::BROWSER_MACOS_ARM64)
+                    && requires.iter().any(|name| {
+                        wire::is_browser_host_capability(name)
+                            && !identity.capabilities.contains(name)
+                    })
                 {
-                    // Same-version Intel and older ARM builds cannot admit an ARM launch.
+                    // A same-version manager can lack the browser support needed by this host.
                     match self.built_in(
                         "retire_if_empty",
                         &identity,
@@ -504,7 +501,7 @@ impl Target {
             if request
                 .requires
                 .iter()
-                .any(|name| name == wire::BROWSER_MACOS_ARM64)
+                .any(|name| wire::is_browser_host_capability(name))
             {
                 self.reach(&request.requires)?;
             }
@@ -596,19 +593,15 @@ impl Target {
 
     /// Open an MCP server's attachment: a handed-off connection the manager
     /// keeps until its EOF.
-    pub(super) fn attach(&self, connection: &str, macos_arm64: bool) -> Result<Stream> {
+    pub(super) fn attach(&self, connection: &str, browser_host: Option<&str>) -> Result<Stream> {
         let request = Request {
             protocol: PROTOCOL,
             request_id: uuid::Uuid::new_v4().to_string(),
-            requires: if macos_arm64 {
-                vec![wire::BROWSER_MACOS_ARM64.into()]
-            } else {
-                vec![]
-            },
+            requires: browser_host.into_iter().map(str::to_owned).collect(),
             payload: json!({"kind":"attach","client":{"kind":"mcp","connection":connection}}),
         };
         for attempt in 0..3 {
-            if macos_arm64 || attempt > 0 {
+            if browser_host.is_some() || attempt > 0 {
                 self.reach(&request.requires)?;
             }
             match client::open(&self.root, &request, &options(Duration::from_secs(10))) {
@@ -699,6 +692,15 @@ mod tests {
 
     #[tokio::test]
     async fn arm_browser_connect_does_not_replace_a_busy_same_version_manager() {
+        assert_busy_manager_refuses_browser_upgrade(wire::BROWSER_MACOS_ARM64).await;
+    }
+
+    #[tokio::test]
+    async fn windows_arm64_browser_connect_does_not_replace_a_busy_same_version_manager() {
+        assert_busy_manager_refuses_browser_upgrade(wire::BROWSER_WINDOWS_ARM64).await;
+    }
+
+    async fn assert_busy_manager_refuses_browser_upgrade(host_capability: &'static str) {
         let temporary = crate::managed::tests::root();
         let state = temporary.path().join("state");
         let lease = Lease::acquire(&host::root(&state).unwrap(), Duration::ZERO).unwrap();
@@ -721,11 +723,11 @@ mod tests {
         let target = Target::new(&state, true).unwrap();
         let outcome = target.submit(&json!({
             "requestId":"acme-arm-browser",
-            "requires":["browser_lifecycle",wire::BROWSER_MACOS_ARM64],
+            "requires":["browser_lifecycle",host_capability],
             "name":"browser_connect",
             "args":{"engine":"chrome"}
         }));
-        let attachment = target.attach("acme-arm-browser", true);
+        let attachment = target.attach("acme-arm-browser", Some(host_capability));
         let was_serving = target
             .status()
             .unwrap()

@@ -532,7 +532,7 @@ impl Owners {
         options: ConnectOptions,
     ) -> Result<Value> {
         options.validate().map_err(launch_options_error)?;
-        if super::processes::windows_bundle_host() {
+        if super::preparation::windows_bundle_host() {
             if options.channel.is_some() && !super::processes::windows_console_session() {
                 return Err(Error::new(
                     "HOST_UNAVAILABLE",
@@ -550,7 +550,9 @@ impl Owners {
         } else if !super::preparation::macos_bundle_host() {
             return Err(Error::new(
                 "HOST_UNAVAILABLE",
-                "Browser launch requires macOS 15 (Apple Silicon or Intel) or Windows x64",
+                super::preparation::host_prerequisite().unwrap_or(
+                    "Browser launch requires macOS 15 (Apple Silicon or Intel), Windows x64, or Windows 11 ARM64 with x64 emulation",
+                ),
             ));
         }
         if self.closed.lock().expect("Browser end fences").len() >= 4096 {
@@ -1177,7 +1179,7 @@ pub(crate) fn inspect(name: &str, args: Value) -> Result<Value> {
 
 /// Reuse the owning contracts without probing dependencies or opening a browser.
 pub(crate) fn diagnostic_capabilities() -> Value {
-    let host = super::preparation::macos_bundle_host() || super::processes::windows_bundle_host();
+    let host = super::preparation::macos_bundle_host() || super::preparation::windows_bundle_host();
     let engines = [super::contract::Engine::Chrome,super::contract::Engine::Firefox,super::contract::Engine::Webkit].map(|engine|
         json!({"engine":engine,"nativeContract":super::preparation::host_capabilities(engine)}));
     json!({"registration":"implemented","availability":"unknown","hostSupported":host,

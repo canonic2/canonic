@@ -85,12 +85,8 @@ pub(super) fn macos_kernel_major() -> Option<u32> {
     None
 }
 
-pub(super) const fn windows_bundle_host() -> bool {
-    cfg!(all(windows, target_arch = "x86_64"))
-}
-
 pub(super) fn windows_mode_supported(mode: super::contract::Mode) -> bool {
-    windows_bundle_host() && (mode == super::contract::Mode::Headless || windows_console_session())
+    mode == super::contract::Mode::Headless || windows_console_session()
 }
 
 pub(super) fn windows_console_session() -> bool {

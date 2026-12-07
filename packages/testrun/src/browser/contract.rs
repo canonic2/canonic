@@ -825,7 +825,7 @@ impl ConnectOptions {
         if let Some(profile) = &self.profile {
             profile.validate()?;
             if matches!(profile, super::profiles::Selection::Disposable)
-                && (!(cfg!(unix) || super::processes::windows_bundle_host())
+                && (!cfg!(any(unix, all(windows, target_pointer_width = "64")))
                     || self.launch.engine != Engine::Chrome
                     || self.channel.is_some())
             {
