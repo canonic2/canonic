@@ -67,6 +67,7 @@ fn pending(context: &Context, previous: &Registration, desired: &Registration) {
         targets: None,
         scope_reason: None,
         policy_revision: None,
+        prefix_review: None,
         before: None,
         after: String::new(),
         previous: Some(previous.clone()),

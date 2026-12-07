@@ -101,11 +101,9 @@ pub(in crate::review) use rebind::resume as rebind_launchers;
 pub(in crate::review) const HOST_PATH_WARNING: &str = "Shield project entries use the installed shield command and the host's project working directory. Connector settings you supply may contain machine-specific paths. Host files may be tracked; review their diff before sharing. Private connector settings remain in Shield's private state.";
 mod reconcile;
 pub(in crate::review) mod recovery;
+pub(crate) use prefix_rules::Retained as RetainedCodexPrefixes;
 pub(crate) use prefix_rules::drifted as prefix_rules_drifted;
-pub(crate) use prefix_rules::retired_projection;
-pub(in crate::review) use prefix_rules::{
-    preview as preview_prefix_rules, sync as sync_prefix_rules,
-};
+pub(in crate::review) use prefix_rules::preview as preview_prefix_rules;
 
 /// The mode an agent's sessions start in when its host cannot ask: the
 /// `default_mode` setting of the policy files.
@@ -158,6 +156,9 @@ pub(in crate::review) struct Plan {
     pub(in crate::review) scope_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::review) policy_revision: Option<String>,
+    /// The exact Codex prefix-file change shown in an explicit-policy setup review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::review) prefix_review: Option<String>,
     pub(in crate::review) before: Option<String>,
     pub(in crate::review) after: String,
     pub(in crate::review) previous: Option<Registration>,

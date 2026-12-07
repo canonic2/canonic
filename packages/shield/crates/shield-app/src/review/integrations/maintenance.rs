@@ -200,6 +200,7 @@ mod tests {
         }
         Plan {
             policy_revision: None,
+            prefix_review: None,
             before: None,
             after: String::new(),
             previous: Some(registration.clone()),

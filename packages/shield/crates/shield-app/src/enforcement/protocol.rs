@@ -429,7 +429,8 @@ fn evaluate_with_original(
     if let (Some(agent), Some(input)) = (native, input.as_ref())
         && !matches!(input.operation, Operation::Completion { .. })
         && code == 0
-        && let Err(refusal) = native_gate::resolve(root, agent, source.as_ref(), &mut value)
+        && let Err(refusal) =
+            native_gate::resolve(root, agent, source.as_ref(), authority.as_ref(), &mut value)
     {
         value = match value["diagnostics"]["message"].as_str() {
             // A brief lock can be retried; any other failure leaves the

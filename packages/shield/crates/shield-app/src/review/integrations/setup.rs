@@ -172,19 +172,14 @@ pub(in crate::review) fn prepare_with(
     }
     let mut desired = next_registration(previous.as_ref(), fresh, &approved, choice);
     let handed_over = handed_over(previous.as_ref(), choice, handover);
-    if let Some(desired) = &mut desired {
-        for agent in &handed_over {
-            desired.agents.remove(agent);
-        }
-    }
-    // Files are reconciled as if Shield never recorded the handed-over
-    // installations, so their native entries stay exactly as they are.
-    let planned = previous.clone().map(|mut registration| {
+    // Reconcile as if Shield never recorded the handed-over installations,
+    // so it leaves their native entries alone.
+    let mut planned = previous.clone();
+    for registration in [&mut desired, &mut planned].into_iter().flatten() {
         for agent in &handed_over {
             registration.agents.remove(agent);
         }
-        registration
-    });
+    }
     let mut files = Vec::new();
     let file_choice = file_selection(choice, requested, previous.as_ref())?;
     prepare_files(
@@ -236,6 +231,7 @@ pub(in crate::review) fn prepare_with(
         targets: Some(targets),
         scope_reason,
         policy_revision,
+        prefix_review: None,
         before,
         after,
         previous,
@@ -625,21 +621,27 @@ pub(in crate::review) fn with_default_modes(
 }
 
 /// The review of a setup plan, including the agents' prefix rules.
-pub(in crate::review) fn setup_preview(root: &Path, plan: Option<&Plan>) -> Result<Value, Error> {
+pub(in crate::review) fn setup_preview(
+    root: &Path,
+    plan: Option<&mut Plan>,
+) -> Result<Value, Error> {
     let enabled = crate::review::mode::current(root)?;
-    let mut review = preview(root, plan);
-    if plan.is_none() {
+    let mut review = preview(root, plan.as_deref());
+    let Some(plan) = plan else {
         return Ok(review);
-    }
+    };
     let prefixes = super::prefix_rules::active(root).unwrap_or_default();
-    let desired = plan.and_then(|plan| plan.desired.as_ref());
-    super::prefix_rules::preview_for(root, &mut review, desired, &prefixes, enabled, plan);
-    if plan.is_some_and(Plan::affects_definition)
+    let desired = plan.desired.as_ref();
+    super::prefix_rules::preview_for(root, &mut review, desired, &prefixes, enabled, Some(plan));
+    if plan.affects_definition()
         && let Some(definition) = desired.and_then(|registration| registration.definition.as_ref())
         && files::private_exposed(root, definition.host())
     {
         review["private_definition_access"] =
             json!("Restore owner-only access to the private Shield publisher definition.");
+    }
+    if crate::review::uses_explicit_policy(root) {
+        plan.bind_prefix_review(&review);
     }
     Ok(review)
 }
@@ -921,18 +923,271 @@ fn sync_prefix_rules_for(
     };
     // The evaluator is the policy files' own plan, which requests follow.
     state.check(context)?;
-    super::prefix_rules::sync_for(
-        root,
-        &crate::review::project::metadata(&state),
-        evaluator.codex_prefixes(),
+    let meta = crate::review::project::metadata(&state);
+    super::prefix_rules::sync_effective(
+        context,
+        &meta,
+        &evaluator,
         state.settings.enabled(),
         plan,
+        plan.and_then(|plan| plan.prefix_review.as_deref()),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::configuration;
+
+    const PREFIX_FILE: &str = ".codex/rules/shield.rules";
+
+    fn github_fixture(profile: &str, overrides: &Value) -> configuration::Bundle {
+        let list = json!([{"one_of":["issue","pr"]}, "list"]);
+        let rules = json!([
+            {"id":"issue-pr-list","decision":{"loose":"allow","recommended":"allow","strict":"ask"},
+             "agents":{"codex":{"prefixes":[["gh",["issue","pr"],"list"]]}},
+             "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"sequence","prefix":list,"rest":{"kind":"none"}}}},
+            {"id":"read-options","decision":"allow",
+             "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"options","prefix":["pr","list"],"flags":[],
+                 "values":["--limit","-R","--json"],"operands":false}}},
+            {"id":"review-destination","decision":"ask",
+             "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["pr","list","--repo","acme/other"]}}},
+            {"id":"denied-destination","decision":"deny",
+             "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["pr","list","--repo","acme/denied"]}}},
+            {"id":"scoped-deny","decision":"deny",
+             "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["pr","list","-R","acme/repo","--json","blocked"]},
+                  "cwd":{"exact":{"root":"project","path":"restricted"}}}}
+        ]);
+        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/github","version":"1.0.0",
+            "description":"Review GitHub list commands","license":"MIT","maintainers":["Acme"],
+            "engines":{"shield":env!("CARGO_PKG_VERSION")},
+            "capabilities":["agent-outputs-v1","argument-rules-v1","location-v1","structured-rules-v1"],"rules":rules});
+        let config = json!({"schema_version":2,"packs":[{"id":"acme/github","version":"1.0.0",
+            "path":"github.yml","profile":profile,"overrides":overrides}],
+            "access_paths":{"write":["."],"deny_write":["excluded.txt"]}});
+        configuration::Bundle::capture(&config.to_string(), &[pack.to_string()], None).unwrap()
+    }
+
+    #[test]
+    fn explicit_codex_prefix_review_publishes_only_effective_pack_outputs() {
+        for (profile, override_, published) in [
+            ("recommended", json!({}), true),
+            ("strict", json!({}), false),
+            ("recommended", json!({"issue-pr-list":"ask"}), false),
+            ("recommended", json!({"issue-pr-list":"deny"}), false),
+            ("recommended", json!({"issue-pr-list":"off"}), false),
+        ] {
+            let root = assert_fs::TempDir::new().unwrap();
+            let bundle = github_fixture(profile, &override_);
+            let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+            let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
+            let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
+            let review = setup_preview(root.path(), plan.as_mut()).unwrap();
+            let path = root.path().join(PREFIX_FILE);
+            assert!(!path.exists());
+            if published {
+                let prefixes = review["codex_prefixes"].as_array().unwrap();
+                assert_eq!(prefixes.len(), 1, "{review}");
+                assert_eq!(prefixes[0]["rule"], "issue-pr-list");
+                assert_eq!(
+                    prefixes[0]["pattern"],
+                    json!([["gh"], ["issue", "pr"], ["list"]])
+                );
+            } else {
+                assert!(review["codex_prefixes"].is_null(), "{review}");
+            }
+            let receipt = finish(&context, &meta, plan.as_ref(), None).unwrap();
+            assert!(receipt["setup_error"].is_null(), "{receipt}");
+            if published {
+                let file = std::fs::read_to_string(&path).unwrap();
+                assert_eq!(file.matches("prefix_rule(").count(), 1, "{file}");
+                assert!(
+                    file.contains(r#"["gh", ["issue", "pr"], "list"]"#),
+                    "{file}"
+                );
+                check_pack_prefix_native_boundary(&context, root.path());
+            } else {
+                assert!(!path.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_codex_prefix_repair_requires_the_reviewed_file_change() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let bundle = github_fixture("recommended", &json!({}));
+        let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let meta = || review::project::metadata(&review::project::checkpoint(&context).unwrap());
+        let plan = || prepare(root.path(), &meta(), IntegrationChoice::agent("codex")).unwrap();
+        let path = root.path().join(PREFIX_FILE);
+        // A retained setup plan can predate explicit-policy exports. It can
+        // settle its registration, while its confirmation grants no prefixes.
+        let receipt = finish(&context, &meta(), plan().as_ref(), None).unwrap();
+        assert_eq!(receipt["repair_route"], "mcp_setup", "{receipt}");
+        assert!(!path.exists());
+        let pre_upgrade = native_receipt(&context, root.path(), "gh retired-command", true);
+        assert_eq!(
+            pre_upgrade["code"], "codex-prefix-unverified",
+            "{pre_upgrade}"
+        );
+
+        let mut reviewed = plan();
+        setup_preview(root.path(), reviewed.as_mut()).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let stale = "# Generated by Shield from the active policy.\n";
+        std::fs::write(&path, stale).unwrap();
+        let receipt = finish(&context, &meta(), reviewed.as_ref(), None).unwrap();
+        assert_eq!(receipt["repair_route"], "mcp_setup", "{receipt}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), stale);
+
+        let mut reviewed = plan();
+        let shown = setup_preview(root.path(), reviewed.as_mut()).unwrap();
+        assert_eq!(shown["prefix_files_changed"], true);
+        let receipt = finish(&context, &meta(), reviewed.as_ref(), None).unwrap();
+        assert!(receipt["setup_error"].is_null(), "{receipt}");
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("issue-pr-list")
+        );
+    }
+
+    #[test]
+    fn explicit_codex_prefix_opt_out_retires_the_file_without_forgetting_loaded_prefixes() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let bundle = github_fixture("recommended", &json!({}));
+        let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let setup = || {
+            let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
+            let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
+            let shown = setup_preview(root.path(), plan.as_mut()).unwrap();
+            (meta, plan, shown)
+        };
+        let (meta, plan, _) = setup();
+        finish(&context, &meta, plan.as_ref(), None).unwrap();
+        let path = root.path().join(PREFIX_FILE);
+        assert!(path.is_file());
+
+        let config = crate::layout::config_file(root.path());
+        let mut edited: Value =
+            crate::policy::parse(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        edited["publish_codex_prefixes"] = json!(false);
+        // Remove the prefix from current declarations too, so only the
+        // retained publication can still warn about Codex's cached grant.
+        edited["packs"][0]["overrides"] = json!({"issue-pr-list":"off"});
+        std::fs::write(config, edited.to_string()).unwrap();
+        let stale = native_receipt(&context, root.path(), "gh pr list --unknown", true);
+        assert_eq!(stale["code"], "codex-prefix-drift", "{stale}");
+        let (meta, plan, shown) = setup();
+        assert_eq!(shown["prefix_files_changed"], true, "{shown}");
+        assert!(path.is_file());
+        let receipt = finish(&context, &meta, plan.as_ref(), None).unwrap();
+        assert!(receipt["setup_error"].is_null(), "{receipt}");
+        assert!(!path.exists());
+        for (command, code) in [
+            ("gh pr list --unknown", "codex-prefix-unverified"),
+            ("gh pr status", "host-policy"),
+            ("gh pr list -R acme/repo --limit 5", "policy-allow"),
+        ] {
+            let receipt = native_receipt(&context, root.path(), command, false);
+            assert_eq!(receipt["code"], code, "{command}: {receipt}");
+        }
+    }
+
+    fn check_pack_prefix_native_boundary(context: &Context, root: &Path) {
+        for (source, complete, decision, code) in [
+            ("gh pr list --limit 5", true, "allowed", "policy-allow"),
+            (
+                "gh pr list -R acme/repo --json title",
+                false,
+                "allowed",
+                "policy-allow",
+            ),
+            (
+                "gh pr list -R acme/repo --json blocked",
+                false,
+                "blocked",
+                "codex-prefix-unverified",
+            ),
+            ("gh issue list", true, "allowed", "policy-allow"),
+            (
+                "gh pr list --limit 5",
+                false,
+                "blocked",
+                "codex-prefix-unverified",
+            ),
+            (
+                "gh pr list --repo acme/other",
+                true,
+                "blocked",
+                "approval-required",
+            ),
+            (
+                "gh pr list --repo acme/denied",
+                true,
+                "blocked",
+                "policy-deny",
+            ),
+            (
+                "gh pr list --unknown",
+                true,
+                "blocked",
+                "codex-prefix-unverified",
+            ),
+            (
+                "gh pr list --unknown && git status",
+                true,
+                "blocked",
+                "codex-prefix-unverified",
+            ),
+            (
+                "gh pr list $ACME_UNKNOWN",
+                true,
+                "blocked",
+                "codex-prefix-unverified",
+            ),
+            (
+                "gh pr list > excluded.txt",
+                true,
+                "blocked",
+                "project-write-denied",
+            ),
+            ("gh pr status", true, "allowed", "host-policy"),
+        ] {
+            let receipt = native_receipt(context, root, source, complete);
+            assert_eq!(receipt["disposition"], decision, "{source}: {receipt}");
+            assert_eq!(receipt["code"], code, "{source}: {receipt}");
+        }
+    }
+
+    fn native_receipt(context: &Context, root: &Path, source: &str, complete: bool) -> Value {
+        use crate::{
+            agents::Event,
+            enforcement::protocol::{NativeApproval, NativeContext, evaluate_native},
+        };
+        let cwd = root.canonicalize().unwrap();
+        let input = json!({"protocol_version":1,"request_id":"acme-native","expected_project_id":context.project_id,
+                "cwd":cwd,"operation":{"kind":"shell","source":source,"dialect":"posix","dialect_version":null},
+                "host":{"agent":"codex","session_id":"acme-session","tool_use_id":"acme-call",
+                   "event":"PreToolUse","consumer_id":null},"approval_request_id":null});
+        let (receipt, exit) = evaluate_native(
+            root,
+            &serde_json::to_vec(&input).unwrap(),
+            &json!({"command":source}),
+            NativeContext {
+                integration: "codex",
+                event: Event::Before,
+                approval: NativeApproval::Fallback,
+                session_mode: review::session_modes::Mode::Default,
+                context_complete: complete,
+                working_files: None,
+            },
+            None,
+            &|_| {},
+        );
+        assert_eq!(exit, 0, "{source}: {receipt}");
+        receipt
+    }
 
     #[test]
     fn full_registry_selection_refuses_incompatible_copilot_and_claude() {
@@ -1006,7 +1261,7 @@ mod tests {
             "rules":[{"id":"logs","decision":"allow","agents":{"codex":{"prefixes":[["acme","logs"]]}},
                 "conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"prefix","values":["logs"]}}}]}).to_string();
         let bundle = crate::configuration::Bundle::capture(
-            "schema_version: 1\npacks: []\nrules: rules.yml\n",
+            "schema_version: 2\npacks: []\nrules: rules.yml\n",
             &[],
             Some(&rules),
         )
@@ -1015,8 +1270,8 @@ mod tests {
         let metadata = crate::review::project::metadata(
             &crate::review::project::checkpoint(&context).unwrap(),
         );
-        let plan = prepare(root.path(), &metadata, IntegrationChoice::agent("codex")).unwrap();
-        let shown = setup_preview(root.path(), plan.as_ref()).unwrap();
+        let mut plan = prepare(root.path(), &metadata, IntegrationChoice::agent("codex")).unwrap();
+        let shown = setup_preview(root.path(), plan.as_mut()).unwrap();
         assert_ne!(
             shown["codex_prefixes"].as_array().unwrap().as_slice(),
             [] as [serde_json::Value; 0]
@@ -1027,7 +1282,7 @@ mod tests {
         let damaged = state.to_string();
         std::fs::write(&path, &damaged).unwrap();
         assert!(matches!(
-            setup_preview(root.path(), plan.as_ref()),
+            setup_preview(root.path(), plan.as_mut()),
             Err(Error::StateCorrupt { .. })
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);

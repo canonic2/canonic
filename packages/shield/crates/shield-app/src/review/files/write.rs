@@ -97,6 +97,8 @@ pub(in crate::review) struct Edit<'a> {
     /// For a proposal, the file texts the person reviewed; the edit writes
     /// exactly these or nothing.
     pub(in crate::review) reviewed: Option<&'a BTreeMap<String, Texts>>,
+    /// The exact projection previewed for an explicit-policy change.
+    pub(in crate::review) prefix_review: Option<&'a str>,
 }
 
 /// The policy files an edit from `before` to `candidate` touches, each with
@@ -223,6 +225,7 @@ pub(in crate::review) fn write_controlled(
         base,
         evaluator,
         reviewed,
+        prefix_review,
     } = edit;
     crate::review::changes::historical::validate(&before.candidates["project"], &candidate)?;
     let changes = diff::between(
@@ -253,7 +256,7 @@ pub(in crate::review) fn write_controlled(
     if let Some(reviewed) = reviewed {
         renders_as_reviewed(&files, reviewed)?;
     }
-    let plan = connection_plan(root, before, &candidate, evaluator)?;
+    let plan = connection_plan(root, before, &candidate, evaluator, prefix_review)?;
     if let Some(plan) = &plan {
         integrations::activation::stage(&mut meta, plan, proposal)?;
         integrations::activation::own(&mut meta, &revision);
@@ -298,14 +301,15 @@ pub(in crate::review) fn write_controlled(
         Ok(receipt)
     })?;
     receipt["changes"] = changes;
-    receipt["repair_needed"] = json!(false);
-    if let Err(error) =
-        integrations::sync_prefix_rules(root, &meta, evaluator.codex_prefixes(), enabled)
-    {
-        receipt["repair_needed"] = json!(true);
-        receipt["setup_error"] = json!(error.to_string());
-        receipt["repair_route"] = json!("shield mcp setup");
-    }
+    let prefixes = integrations::prefix_rules::sync_effective(
+        context,
+        &meta,
+        evaluator,
+        enabled,
+        None,
+        prefix_review,
+    );
+    record_prefix_repair(&mut receipt, prefixes);
     if plan.is_some() && meta["integration_publication"]["policy_revision"] == written.as_str() {
         crate::review::publication::resume_connections_guarded(
             context,
@@ -316,6 +320,14 @@ pub(in crate::review) fn write_controlled(
         );
     }
     Ok(receipt)
+}
+
+fn record_prefix_repair(receipt: &mut Value, result: Result<(), Error>) {
+    receipt["repair_needed"] = json!(result.is_err());
+    if let Err(error) = result {
+        receipt["setup_error"] = json!(error.to_string());
+        receipt["repair_route"] = json!("shield mcp setup");
+    }
 }
 
 /// Write `candidate` as a person accepting it at once would: against the
@@ -342,6 +354,7 @@ pub(in crate::review) fn commit_fixture(
             base,
             evaluator: None,
             reviewed: row.map(|row| &row.files).filter(|files| !files.is_empty()),
+            prefix_review: row.and_then(|row| row.comparison["codex_prefix_review"].as_str()),
         },
         proposal,
         "operator-cli",
@@ -423,6 +436,7 @@ fn connection_plan(
     before: &State,
     candidate: &Value,
     evaluator: &Evaluator,
+    prefix_review: Option<&str>,
 ) -> Result<Option<integrations::Plan>, Error> {
     let lock = |candidate: &Value| candidate["lock"].get("mcp").cloned();
     if before.operator["integration"].is_null()
@@ -433,13 +447,17 @@ fn connection_plan(
     let previous =
         serde_json::from_value(lock(&before.candidates["project"]).unwrap_or_else(|| json!({})))
             .map_err(|_| Error::Invalid("invalid retained MCP connection settings"))?;
-    integrations::activation::prepare(
+    let mut plan = integrations::activation::prepare(
         root,
         &before.operator,
         &previous,
         evaluator.effective().mcp_connections(),
         evaluator.revision(),
-    )
+    )?;
+    if let Some(plan) = &mut plan {
+        plan.prefix_review = prefix_review.map(str::to_owned);
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]

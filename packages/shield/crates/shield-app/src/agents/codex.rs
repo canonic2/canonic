@@ -83,7 +83,7 @@ impl AgentAdapter for Codex {
     fn working_file_categories(&self) -> &'static [&'static str] {
         &["temporary", "skills", "runtime_assets"]
     }
-    /// Codex's hook `cwd` is the session folder, never a command's workdir.
+    /// Codex's hook `cwd` can name the local tool target on current hosts.
     fn session_dir(
         &self,
         host: &Value,
@@ -132,6 +132,25 @@ impl AgentAdapter for Codex {
         } else {
             NativeApproval::Fallback
         }
+    }
+    fn request_for_project<'a>(
+        &self,
+        host: &'a Value,
+        event: Event,
+        project: &Path,
+    ) -> Option<Request<'a>> {
+        let mut request = self.request_for_event(host, event)?;
+        if !event.post() && request.tool == "Bash" && crate::review::uses_explicit_policy(project) {
+            request.context_complete = match host.get("tool_target_is_remote") {
+                Some(Value::Bool(false)) => true,
+                None => request.input.get("workdir").is_some(),
+                _ => false,
+            };
+            if host["tool_target_is_remote"] == true {
+                request.operation.as_mut()?["dialect"] = json!("unsupported");
+            }
+        }
+        Some(request)
     }
     fn request<'a>(&self, host: &'a Value) -> Option<Request<'a>> {
         let mut r = envelope(host, self)?;
@@ -510,5 +529,32 @@ mod tests {
                 assert!(instructions.contains(context));
             }
         }
+    }
+    #[test]
+    fn explicit_codex_prefix_context_distinguishes_tool_and_session_cwd() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let bundle =
+            crate::configuration::Bundle::capture("schema_version: 2\npacks: []\n", &[], None)
+                .unwrap();
+        crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let mut host = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"acme-call",
+            "session_id":"acme-session","cwd":root.path(),"tool_input":{"command":"gh pr list"}});
+        let complete = |host: &Value| {
+            Codex
+                .request_for_project(host, Event::Before, root.path())
+                .unwrap()
+                .context_complete
+        };
+        assert!(!complete(&host));
+        host["tool_input"]["workdir"] = json!(root.path());
+        assert!(complete(&host));
+        host["tool_target_is_remote"] = json!(true);
+        assert!(!complete(&host));
+        host["tool_input"]
+            .as_object_mut()
+            .unwrap()
+            .remove("workdir");
+        host["tool_target_is_remote"] = json!(false);
+        assert!(complete(&host));
     }
 }

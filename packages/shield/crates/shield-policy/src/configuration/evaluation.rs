@@ -628,11 +628,7 @@ impl Evaluator {
             snapshot.custom,
             serde_json::to_value(&effective).map_err(|_| Error::Syntax)?,
         )?;
-        Ok(Self {
-            plan: Box::new(plan),
-            effective: Arc::new(effective),
-            revision,
-        })
+        Ok(Self::with_plan(plan, effective, revision))
     }
 
     /// The revision these captured candidates would have, without compiling them.
@@ -658,11 +654,22 @@ impl Evaluator {
         let effective: Effective = serde_json::from_value(plan.effective().clone())
             .map_err(|_| Error::Contract("invalid compiled composition"))?;
         let revision = effective.revision()?;
-        Ok(Self {
+        Ok(Self::with_plan(plan, effective, revision))
+    }
+
+    fn with_plan(
+        mut plan: policy::resolution::compiled::Plan,
+        effective: Effective,
+        revision: String,
+    ) -> Self {
+        if effective.explicit_access() {
+            plan.disable_legacy_node_prefix_trust();
+        }
+        Self {
             plan: Box::new(plan),
             effective: Arc::new(effective),
             revision,
-        })
+        }
     }
 
     #[must_use]
@@ -681,14 +688,30 @@ impl Evaluator {
         policy::rules::code_variables::classify(name, self.plan.code_variables())
     }
 
-    /// Codex prefixes of the active rules that allow.
+    /// Codex prefixes to publish for the active rules that allow.
     #[must_use]
     pub fn codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
-        if self.effective.explicit_access() {
-            &[]
+        if self.effective.publishes_codex_prefixes() {
+            self.declared_codex_prefixes()
         } else {
-            self.plan.codex_prefixes()
+            &[]
         }
+    }
+
+    /// Active declarations even when publication is disabled. A running Codex
+    /// session can retain its previously loaded rules after removal.
+    #[must_use]
+    pub fn declared_codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
+        self.plan.codex_prefixes()
+    }
+
+    /// A bound on cwd-sensitive rules that applies to a complete literal
+    /// invocation. Callers still need a separate proof about tool effects.
+    #[must_use]
+    pub fn shell_policy_is_argv_only(&self, request: &Request, source: &str) -> bool {
+        self.plan
+            .shell_policy_is_argv_only(request, source)
+            .unwrap_or(false)
     }
 
     /// Complete project metadata and selected artifacts.

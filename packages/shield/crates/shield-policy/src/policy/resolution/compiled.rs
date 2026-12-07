@@ -155,6 +155,11 @@ struct Programs {
     items: BTreeMap<String, Prepared>,
     bytes: usize,
 }
+
+struct CandidateRules {
+    packs: Vec<(Pack, Profile)>,
+    custom: Option<CustomRules>,
+}
 #[derive(Clone)]
 enum Prepared {
     Pattern(Arc<PikeVM>),
@@ -455,6 +460,13 @@ impl Plan {
     pub(crate) fn codex_prefixes(&self) -> &[crate::policy::rules::agent_outputs::CodexPrefix] {
         &self.metadata.codex_prefixes
     }
+
+    pub(crate) fn disable_legacy_node_prefix_trust(&mut self) {
+        for prefix in &mut self.metadata.codex_prefixes {
+            prefix.trust_project_node_scripts = false;
+            prefix.trust_project_node_tests = false;
+        }
+    }
     pub(crate) fn directory_options(
         &self,
     ) -> &[crate::policy::rules::directories::DirectoryOption] {
@@ -731,6 +743,40 @@ impl Plan {
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<crate::policy::Evaluation, Error> {
         request.validate()?;
+        let CandidateRules { mut packs, custom } =
+            self.candidate_rules(request, facts, match_exact, checkpoint)?;
+        self.bind_mcp_candidates(facts, mcp, &mut packs)?;
+        let selected: Vec<_> = packs.iter().map(|(p, profile)| (p, *profile)).collect();
+        let customs: Vec<_> = custom.as_ref().into_iter().collect();
+        let mut evaluation = crate::policy::evaluate_facts(
+            &selected,
+            &customs,
+            request,
+            facts,
+            false,
+            checkpoint,
+            if facts.known_arguments && self.semantic() {
+                crate::effects::classify(request)
+            } else {
+                None
+            },
+            Some(self),
+        )?;
+        self.constrain_historical_effects(request, facts, &mut evaluation);
+        if let Some(observer) = facts.locations {
+            observer.ensure_budget()?;
+        }
+        checkpoint()?;
+        Ok(evaluation)
+    }
+
+    fn candidate_rules(
+        &self,
+        request: &Request,
+        facts: &Facts<'_>,
+        match_exact: bool,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<CandidateRules, Error> {
         let mut packs = self
             .metadata
             .packs
@@ -798,6 +844,15 @@ impl Plan {
                 (domain == "argv").then_some(request.executable.as_str()),
             )?;
         }
+        Ok(CandidateRules { packs, custom })
+    }
+
+    fn bind_mcp_candidates(
+        &self,
+        facts: &Facts<'_>,
+        mcp: Option<&ResolvedMcp>,
+        packs: &mut [(Pack, Profile)],
+    ) -> Result<(), Error> {
         if matches!(facts.input, normalized::Input::Mcp { .. }) {
             let empty = BTreeMap::new();
             for (owner, (pack, _)) in packs.iter_mut().enumerate() {
@@ -808,28 +863,120 @@ impl Plan {
                 )?;
             }
         }
-        let selected: Vec<_> = packs.iter().map(|(p, profile)| (p, *profile)).collect();
-        let customs: Vec<_> = custom.as_ref().into_iter().collect();
-        let mut evaluation = crate::policy::evaluate_facts(
-            &selected,
-            &customs,
-            request,
-            facts,
-            false,
-            checkpoint,
-            if facts.known_arguments && self.semantic() {
-                crate::effects::classify(request)
-            } else {
-                None
-            },
-            Some(self),
-        )?;
-        self.constrain_historical_effects(request, facts, &mut evaluation);
-        if let Some(observer) = facts.locations {
-            observer.ensure_budget()?;
+        Ok(())
+    }
+
+    /// The candidate set uses literal argv, independent of cwd. Check even
+    /// rules that did not match in the reported directory, since a narrower
+    /// restriction might match at the actual launch directory.
+    pub(crate) fn shell_policy_is_argv_only(
+        &self,
+        request: &Request,
+        source: &str,
+    ) -> Result<bool, Error> {
+        use crate::policy::rules::directories::Executable;
+        if self
+            .directory_options
+            .iter()
+            .any(|option| match &option.executable {
+                Executable::Name(name) => {
+                    selectors::executable_literal_matches(name, &request.executable)
+                }
+                Executable::OneOf { one_of } => one_of
+                    .iter()
+                    .any(|name| selectors::executable_literal_matches(name, &request.executable)),
+            })
+        {
+            return Ok(false);
         }
-        checkpoint()?;
-        Ok(evaluation)
+        let input = normalized::Input::Argv {
+            executable: request.executable.clone(),
+            arguments: request.arguments.clone(),
+            original_input: serde_json::json!({}),
+        };
+        let context = normalized::Context {
+            cwd: request.cwd.clone(),
+            environment: None,
+            working_files: None,
+        };
+        let facts = Facts {
+            input: &input,
+            context: &context,
+            executable: None,
+            now: "",
+            known_cwd: false,
+            known_arguments: true,
+            command_environment: None,
+            locations: None,
+            container_read: None,
+            effects: None,
+        };
+        let CandidateRules { packs, custom } =
+            self.candidate_rules(request, &facts, false, &|| Ok(()))?;
+        for (pack, _) in &packs {
+            for gate in &pack.document.preconditions {
+                if gate.conditions["domain"] == "shell"
+                    || gate.conditions["domain"] == "argv"
+                        && self.argv_could_match(&gate.conditions, request)?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        for rule in packs
+            .iter()
+            .flat_map(|(pack, _)| &pack.document.rules)
+            .chain(custom.iter().flat_map(|rules| &rules.document.rules))
+        {
+            if self.argv_could_match(&rule.conditions, request)?
+                && (rule.legacy.is_some()
+                    || rule.legacy_normalized.is_some()
+                    || rule.conditions.as_object().is_none_or(|conditions| {
+                        conditions.keys().any(|key| {
+                            !matches!(key.as_str(), "domain" | "executable" | "arguments")
+                        })
+                    })
+                    || rule.requirements.as_ref().is_some_and(|requirements| {
+                        requirements
+                            .as_object()
+                            .is_none_or(|fields| fields.keys().any(|key| key != "arguments"))
+                    }))
+            {
+                return Ok(false);
+            }
+        }
+        for domain in ["shell", "exact_request"] {
+            let query = query(8, domain);
+            for position in self.bound(&query, false)?..self.bound(&query, true)? {
+                let entry = self.entry(position)?;
+                let rule: Rule = serde_json::from_slice(&self.bytes[entry.key_end..entry.end])
+                    .map_err(|_| Error::Syntax)?;
+                if domain == "shell"
+                    || rule.conditions["input"]["kind"] == "shell"
+                        && rule.conditions["input"]["source"].as_str() == Some(source)
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn argv_could_match(
+        &self,
+        conditions: &serde_json::Value,
+        request: &Request,
+    ) -> Result<bool, Error> {
+        if !self.could_match_executable(conditions, &request.executable)? {
+            return Ok(false);
+        }
+        conditions.get("arguments").map_or(Ok(true), |grammar| {
+            Ok(
+                crate::policy::rules::argument_rules::matches(grammar, &request.arguments, self)?
+                    .failures
+                    .is_empty(),
+            )
+        })
     }
 
     fn constrain_historical_effects(

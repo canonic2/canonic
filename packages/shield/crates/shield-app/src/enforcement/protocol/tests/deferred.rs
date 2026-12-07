@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-fn explicit_policy_handoff_requires_retired_codex_prefix_projection_to_be_removed() {
+fn explicit_policy_handoff_refuses_drift_in_the_reserved_codex_prefix_projection() {
     let root = assert_fs::TempDir::new().unwrap();
     let bundle =
         crate::configuration::Bundle::capture("schema_version: 2\npacks: []\n", &[], None).unwrap();
@@ -36,7 +36,7 @@ fn explicit_policy_handoff_requires_retired_codex_prefix_projection_to_be_remove
         receipt
     };
     let retained = observe("codex");
-    assert_eq!(retained["code"], "retired-codex-prefix-rules");
+    assert_eq!(retained["code"], "codex-prefix-drift");
     assert_eq!(retained["disposition"], "blocked");
     assert_eq!(retained["fixed_protection"], true);
     // Explicit policy grants the project itself, so `ls` there is an
@@ -46,8 +46,11 @@ fn explicit_policy_handoff_requires_retired_codex_prefix_projection_to_be_remove
     let repaired = observe("codex");
     assert_eq!(repaired["code"], "policy-allow");
     assert_eq!(repaired["disposition"], "allowed");
-    fs::write(prefix, "# Operator-owned Codex rules\n").unwrap();
-    assert_eq!(observe("codex")["code"], "policy-allow");
+    fs::write(&prefix, "# Operator-owned Codex rules\n").unwrap();
+    assert_eq!(observe("codex")["code"], "codex-prefix-drift");
+    fs::remove_file(&prefix).unwrap();
+    fs::create_dir(prefix).unwrap();
+    assert_eq!(observe("codex")["code"], "codex-prefix-drift");
 }
 
 #[test]

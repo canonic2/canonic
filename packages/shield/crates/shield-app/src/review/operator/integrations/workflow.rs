@@ -245,7 +245,7 @@ pub(super) fn review(
     };
     let mut plan = prepare_approving(root, &meta, selected, false, Some(approved), true)?;
     with_default_modes(root, &state.settings, selected, plan.as_mut());
-    let mut review = setup_preview(root, plan.as_ref())?;
+    let mut review = setup_preview(root, plan.as_mut())?;
     review["dry_run"] = json!(true);
     Ok(review)
 }
@@ -277,12 +277,12 @@ pub(super) fn onboard(
     let mut tty = Terminal::required(json_mode)?;
     tty.progress("Setting up Shield. Nothing is written until you confirm.")?;
     let meta = json!({});
-    let plan = onboarding_answers(root, &mut tty, &meta, selected)?;
+    let mut plan = onboarding_answers(root, &mut tty, &meta, selected)?;
     let receipt = state::initialize(
         root,
         json_mode,
         &preview(root, plan.as_ref()),
-        plan.as_ref().and_then(|plan| plan.desired.as_ref()),
+        plan.as_mut(),
         cache_dir,
         baseline,
     )?;
@@ -360,7 +360,7 @@ pub(super) fn setup(
         management_action(&mut tty, selected)?
     };
     let mut answer = preselected(root, &meta)?;
-    let plan = loop {
+    let mut plan = loop {
         let choice = match choice(&mut tty, root, &meta, action, resumable, &mut answer, shown)? {
             Step::Done(choice) => choice,
             Step::Back => {
@@ -379,7 +379,7 @@ pub(super) fn setup(
         }
     };
     if plan.is_some() {
-        tty.confirm_admin(&setup_preview(root, plan.as_ref())?, &context.project_root)?;
+        tty.confirm_admin(&setup_preview(root, plan.as_mut())?, &context.project_root)?;
     }
     finish(context, &meta, plan.as_ref(), None)
 }

@@ -459,7 +459,13 @@ pub(super) fn propose(
     context
         .progress
         .stage(super::progress::Stage::PrepareReview);
-    compare_prefixes(&base_plan, &next_plan, &mut comparison);
+    compare_prefixes(
+        Path::new(&context.project_root),
+        &before,
+        &base_plan,
+        &next_plan,
+        &mut comparison,
+    );
     if let Some(summary) =
         diff::override_permission_review(&base_candidate, &candidate, &comparison)
     {
@@ -553,14 +559,53 @@ pub(super) fn propose(
 }
 
 pub(super) fn compare_prefixes(
+    root: &Path,
+    state: &super::model::State,
     before: &configuration::Evaluator,
     after: &configuration::Evaluator,
     comparison: &mut Value,
 ) {
     let old: std::collections::BTreeSet<_> = before.codex_prefixes().iter().collect();
     let new: std::collections::BTreeSet<_> = after.codex_prefixes().iter().collect();
-    if old != new {
-        comparison["codex_prefixes"] = json!({"added":new.difference(&old).collect::<Vec<_>>(),"removed":old.difference(&new).collect::<Vec<_>>()});
+    let fields = comparison
+        .as_object_mut()
+        .expect("policy comparison object");
+    fields.remove("codex_prefixes");
+    fields.remove("codex_prefix_review");
+    let refresh = if after.effective().explicit_access() {
+        use super::integrations::prefix_rules;
+        if !state.settings.enabled() {
+            return;
+        }
+        let Ok(changes) = prefix_rules::plan(root, &state.operator, after.codex_prefixes()) else {
+            return;
+        };
+        let Some(change) = changes
+            .iter()
+            .find(|change| Some(change.path.as_str()) == prefix_rules::codex_path())
+        else {
+            return;
+        };
+        if let Some(rendered) = &change.after {
+            fields.insert(
+                "codex_prefix_review".into(),
+                json!(prefix_rules::review_key(change.before.as_deref(), rendered)),
+            );
+        }
+        change.before
+            != crate::agents::find("codex")
+                .and_then(|adapter| adapter.prefix_rules(before.codex_prefixes()))
+    } else {
+        false
+    };
+    if refresh || old != new {
+        let added: Vec<_> = if refresh {
+            new.iter().copied().collect()
+        } else {
+            new.difference(&old).copied().collect()
+        };
+        comparison["codex_prefixes"] =
+            json!({"added":added,"removed":old.difference(&new).collect::<Vec<_>>()});
     }
 }
 

@@ -37,9 +37,15 @@ page. Confirm with **Apply reviewed changes** on **Apply MCP setup?**.
 
 Claude uses `.claude/settings.local.json` and `.mcp.json`. Codex uses
 `.codex/hooks.json` and `.codex/config.toml`. Setup changes project settings.
-When legacy policy requests a Codex prefix projection, Shield writes
-`.codex/rules/shield.rules`. Setup and Shield's policy commands reconcile that
-file, including removing the owned projection during explicit policy migration.
+Shield generates `.codex/rules/shield.rules` from the prefix declarations in
+active Allow rules, including selected permission packs and custom rules.
+Setup and reviewed policy changes reconcile the file in both policy schemas.
+If a project already migrated and the file is missing, review and confirm
+`shield mcp setup` for the installed integration, then restart Codex to load
+the generated rules. Until publication, the missing file grants no host access.
+Shield still guards commands a running session may have cached permissions for.
+Use the [publication opt-out](policy-files.md#stop-publishing-codex-prefixes)
+to keep the projection absent.
 Codex loads it only for a trusted project. Shield never replaces a file
 at that path that it did not write; status and the change's result say to move
 such a file aside.
@@ -97,7 +103,7 @@ unrecognized definitions. A fresh worktree can recognize a committed
 definition on first use if its connection, hooks and permissions match.
 
 Hub setup takes over matching direct installations. Shield retains the
-native entries during the handover and maintains legacy Codex prefix rules.
+native entries during the handover and maintains Codex prefix rules.
 Run `hub setup --adopt` to take ownership of existing matching entries.
 Shield still owns its declared [project MCP connections](mcp-connections.md).
 A direct setup can proceed after `shield mcp setup --remove --agent hub`

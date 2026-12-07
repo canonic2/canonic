@@ -503,6 +503,7 @@ fn review_live_change(context: &Context, tty: &mut Terminal) -> Result<Value, Er
                     .ok_or(Error::StaleSnapshot)?,
                 evaluator: Some(&plan),
                 reviewed: Some(&proposal.files),
+                prefix_review: change["comparison"]["codex_prefix_review"].as_str(),
             },
             Some(&id),
             "operator-cli",

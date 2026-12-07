@@ -57,6 +57,7 @@ pub(super) struct Prepared {
     enabled: bool,
     metadata: Value,
     files: Vec<integrations::files::Change>,
+    codex_prefixes: Vec<crate::policy::rules::agent_outputs::CodexPrefix>,
     /// The policy files this change was reviewed against, which hold the mode.
     policy_files: Option<String>,
 }
@@ -66,23 +67,31 @@ impl Prepared {
         let state = project::checkpoint(context)?;
         let metadata = project::metadata(&state);
         let root = Path::new(&context.project_root);
+        let mut codex_prefixes = Vec::new();
         let files = if enabled == state.settings.enabled() {
             Vec::new()
         } else {
-            let prefixes = if enabled {
-                crate::runtime::Project::open(root)
-                    .and_then(|project| project.snapshot())
-                    .map_err(|_| {
-                        Error::Invalid(
-                            "active policy is unavailable; repair it before enabling Shield",
-                        )
-                    })?
-                    .codex_prefixes()
-                    .to_vec()
-            } else {
-                Vec::new()
-            };
-            integrations::prefix_rules::plan(root, &metadata, &prefixes)?
+            let snapshot = enabled
+                .then(|| crate::runtime::Project::open(root).and_then(|project| project.snapshot()))
+                .transpose()
+                .map_err(|_| {
+                    Error::Invalid("active policy is unavailable; repair it before enabling Shield")
+                })?;
+            let prefixes = snapshot
+                .as_ref()
+                .map_or(&[][..], crate::runtime::Snapshot::codex_prefixes);
+            let files = integrations::prefix_rules::plan(root, &metadata, prefixes)?;
+            let codex_path = integrations::prefix_rules::codex_path();
+            if snapshot
+                .as_ref()
+                .is_some_and(crate::runtime::Snapshot::explicit_access)
+                && files
+                    .iter()
+                    .any(|file| Some(file.path.as_str()) == codex_path && file.after.is_some())
+            {
+                codex_prefixes = prefixes.to_vec();
+            }
+            files
         };
         Ok(Self {
             root: context.project_root.clone(),
@@ -91,6 +100,7 @@ impl Prepared {
             enabled,
             metadata,
             files,
+            codex_prefixes,
             policy_files: super::files::digest(root).ok(),
         })
     }
@@ -112,6 +122,7 @@ impl Prepared {
             "state_trust":self.enabled.then_some("Enabling trusts the saved local policy and authority state, including any edits made while enforcement was disabled outside intercepted requests. Hooks do not authenticate those edits or isolate same-user processes."),
             "preserved":"Policy, packs, history, grants and agent registrations are retained. Shield MCP remains available and administrative changes still require human confirmation. Explicit checked execution and SDK consumers continue to enforce policy.",
             "files":self.files.iter().map(|file|json!({"path":file.path,"before":file.before,"after":file.after,"change":if self.enabled {"restore policy permission rules"} else {"remove policy permission rules"}})).collect::<Vec<_>>(),
+            "codex_prefixes":self.codex_prefixes,
             "restart":"Restart connected agents to refresh cached permission rules. Native hooks read the setting on their next invocation."})
     }
 
@@ -138,6 +149,9 @@ impl Prepared {
                 Ok(false)
             })?;
             integrations::files::validate_before(root, &self.files)?;
+            if super::uses_explicit_policy(root) {
+                integrations::prefix_rules::retain(context, &self.files, None)?;
+            }
             integrations::files::publish(root, &self.files)?;
         }
         let expected_files: Vec<_> = self
@@ -178,6 +192,9 @@ impl Prepared {
                     || project::metadata(&state) != self.metadata
                 {
                     return Err(Error::StaleSnapshot);
+                }
+                if super::uses_explicit_policy(root) {
+                    integrations::prefix_rules::retain(context, &self.files, None)?;
                 }
                 integrations::files::publish(root, &self.files)
             })();

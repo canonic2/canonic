@@ -332,6 +332,7 @@ fn prepare(
         targets: Some(vec![agent.into()]),
         scope_reason: Some(REASON.into()),
         policy_revision: Some(state.policy_revision.clone()),
+        prefix_review: None,
         before,
         after,
         previous: Some(previous),

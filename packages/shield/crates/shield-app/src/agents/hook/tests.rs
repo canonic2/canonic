@@ -940,6 +940,36 @@ fn call(root: &Path, agent: &str, source: &str) -> Value {
     translate(root,agent,&serde_json::to_vec(&json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"acme-call","session_id":"acme-session","cwd":root,"tool_input":{"command":source}})).unwrap())
 }
 
+#[test]
+fn explicit_codex_prefix_hook_keeps_its_project_when_tool_cwd_names_another_project() {
+    let owner = assert_fs::TempDir::new().unwrap();
+    let destination = assert_fs::TempDir::new().unwrap();
+    for (project, decision) in [(owner.path(), "deny"), (destination.path(), "allow")] {
+        let rules = crate::policy::rules::document(&[json!({"id":"list-prs","decision":decision,
+            "conditions":{"domain":"argv","executable":"gh","arguments":{"kind":"exact","values":["pr","list","-R","acme/repo"]}}})]).unwrap().to_string();
+        let bundle = Bundle::capture(
+            "schema_version: 2\npacks: []\nrules: rules.yml\n",
+            &[],
+            Some(&rules),
+        )
+        .unwrap();
+        review::mcp::initialize_fixture(project, &bundle);
+    }
+    let source = "gh pr list -R acme/repo";
+    assert_eq!(call(destination.path(), "codex", source), json!({}));
+    let input = json!({"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":"acme-session",
+        "tool_use_id":"acme-call","cwd":destination.path(),"tool_target_is_remote":false,"tool_input":{"command":source}});
+    let reply = translate(owner.path(), "codex", &serde_json::to_vec(&input).unwrap());
+    assert_eq!(denial_decision(&reply), "deny", "{reply}");
+    fs::write(
+        crate::layout::config_file(owner.path()),
+        "schema_version: [",
+    )
+    .unwrap();
+    let reply = translate(owner.path(), "codex", &serde_json::to_vec(&input).unwrap());
+    assert_eq!(denial_decision(&reply), "deny", "{reply}");
+}
+
 /// Exercise outside-folder proposals with no integration resource observation.
 /// Native adapter tests separately cover the default system temporary scope.
 fn without_working_files(root: &Path, agent: &str, operation: &Value) -> Value {

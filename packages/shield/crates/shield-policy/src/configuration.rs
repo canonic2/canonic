@@ -220,6 +220,7 @@ pub struct Candidate {
     disabled: Vec<Selection>,
     digest: String,
     explicit_access: bool,
+    codex_prefixes_disabled: bool,
     access_paths: AccessPaths,
     mcp: crate::mcp_connections::Connections,
 }
@@ -370,6 +371,8 @@ impl AccessPaths {
 #[serde(deny_unknown_fields)]
 struct Document {
     schema_version: u8,
+    #[serde(default, deserialize_with = "present_bool")]
+    publish_codex_prefixes: Option<bool>,
     #[serde(deserialize_with = "sequence")]
     packs: Vec<Selection>,
     #[serde(default, deserialize_with = "optional_path")]
@@ -403,6 +406,19 @@ struct Document {
     /// The local layer's settings, which the layer merge carries here.
     #[serde(default)]
     local_settings: Option<settings::Layer>,
+}
+
+impl Document {
+    fn explicit_access(&self) -> Result<bool, Error> {
+        match self.schema_version {
+            2 => Ok(true),
+            1 if self.publish_codex_prefixes.is_none() => Ok(false),
+            1 => Err(Error::Contract(
+                "publish_codex_prefixes requires configuration schema version 2",
+            )),
+            _ => Err(Error::Contract("unsupported configuration schema version")),
+        }
+    }
 }
 
 /// Marks a selection the local layer adds.
@@ -491,6 +507,13 @@ fn optional_path<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<St
     String::deserialize(input).map(Some)
 }
 
+fn present_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    serde_json::Value::deserialize(input)?
+        .as_bool()
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("expected a boolean"))
+}
+
 // deserialize_seq in the YAML adapter accepts null as empty; use deserialize_any
 // to require a real sequence at the candidate boundary.
 fn sequence<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
@@ -531,6 +554,8 @@ struct LockDocument {
     config_digest: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     explicit_access: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_prefixes_disabled: bool,
     #[serde(deserialize_with = "sequence")]
     packs: Vec<LockedPack>,
     rules: Option<Artifact>,
@@ -567,18 +592,14 @@ impl Candidate {
         &self.access_paths
     }
 
-    /// Validate a strict version-1 local configuration and its portable paths.
+    /// Validate a strict project configuration and its portable paths.
     ///
     /// # Errors
     /// Rejects invalid syntax, unsupported fields/version, duplicate IDs, invalid
     /// exact versions, nonportable paths, and resource limits.
     pub fn from_yaml(input: &str) -> Result<Self, Error> {
         let document: Document = policy::parse(input)?;
-        let explicit_access = match document.schema_version {
-            1 => false,
-            2 => true,
-            _ => return Err(Error::Contract("unsupported configuration schema version")),
-        };
+        let explicit_access = document.explicit_access()?;
         let mut access_paths = document.access_paths.into_paths(explicit_access)?;
         let local_paths = document.local_access_paths.into_paths(explicit_access)?;
         let shared_settings = settings::Layer {
@@ -634,6 +655,7 @@ impl Candidate {
         crate::mcp_connections::validate(&mcp)?;
         let candidate = Self {
             explicit_access,
+            codex_prefixes_disabled: document.publish_codex_prefixes == Some(false),
             packs: document.packs,
             rules: document.rules,
             local_rules: document.local_rules,
@@ -812,6 +834,7 @@ impl Candidate {
         let lock = Lock {
             document: LockDocument {
                 explicit_access: self.explicit_access,
+                codex_prefixes_disabled: self.codex_prefixes_disabled,
                 schema_version: 1,
                 kind: "local-candidate".into(),
                 config_digest: self.digest.clone(),

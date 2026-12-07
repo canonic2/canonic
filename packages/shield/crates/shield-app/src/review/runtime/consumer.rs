@@ -252,9 +252,14 @@ pub(crate) struct NativeAuthority {
     modes: serde_json::Value,
     installed: serde_json::Value,
     explicit_access: bool,
+    retained_prefixes: crate::review::integrations::RetainedCodexPrefixes,
     _registry: crate::review::registry_trust::Guard,
 }
 impl NativeAuthority {
+    pub(crate) fn retained_prefixes(&self) -> &crate::review::integrations::RetainedCodexPrefixes {
+        &self.retained_prefixes
+    }
+
     pub(crate) fn is_passive(&self) -> bool {
         self.explicit_access
     }
@@ -268,6 +273,12 @@ impl NativeAuthority {
         self.identity.check_project(state)?;
         if state.operator["registry_trust"] != self.modes
             || state.operator["installed"] != self.installed
+            || self.explicit_access
+                && self.retained_prefixes
+                    != crate::review::integrations::RetainedCodexPrefixes::read(
+                        self.identity.project_root(),
+                        &state.operator,
+                    )
         {
             return Err(Error::StaleSnapshot);
         }
@@ -299,6 +310,22 @@ impl NativeAuthority {
     }
 }
 impl NativeSource {
+    pub(crate) fn codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
+        self.evaluator.codex_prefixes()
+    }
+
+    pub(crate) fn declared_codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
+        self.evaluator.declared_codex_prefixes()
+    }
+
+    pub(crate) fn shell_policy_is_argv_only(
+        &self,
+        request: &policy::Request,
+        source: &str,
+    ) -> bool {
+        self.evaluator.shell_policy_is_argv_only(request, source)
+    }
+
     pub(crate) fn access_paths(&self) -> &crate::configuration::AccessPaths {
         self.evaluator.effective().access_paths()
     }
@@ -330,21 +357,25 @@ impl NativeSource {
             modes: state.operator["registry_trust"].clone(),
             installed: state.operator["installed"].clone(),
             explicit_access: self.explicit_access(),
+            retained_prefixes: if self.explicit_access() {
+                crate::review::integrations::RetainedCodexPrefixes::read(&root, &state.operator)
+            } else {
+                crate::review::integrations::RetainedCodexPrefixes::default()
+            },
             identity: self.identity.clone(),
             _registry: registry,
         })
     }
 }
-/// Codex skips its sandbox only when every part of a command chain matches an
-/// allow prefix. Its parts are the submitted script's outermost commands:
+/// Check the submitted script's outermost commands against Shield's prefixes:
 /// commands inside another command's span (a wrapper's target) or in an
 /// embedded script (`bash -c`) are not parts. Operations sharing one span are
 /// one part, covered when any of them is. Operations without an argv request
 /// are skipped, which errs toward reporting coverage.
-pub(crate) fn codex_covers(
-    prefixes: &[policy::rules::agent_outputs::CodexPrefix],
+pub(crate) fn codex_prefix_matches(
     operations: &serde_json::Value,
-) -> bool {
+    matches: impl Fn(&str, &[&str]) -> bool,
+) -> impl Iterator<Item = bool> {
     let span = |operation: &serde_json::Value| {
         Some((
             operation["span"]["start"].as_u64()?,
@@ -376,10 +407,10 @@ pub(crate) fn codex_covers(
             .flatten()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        let covered = prefixes.iter().any(|p| p.covers(executable, &arguments));
+        let covered = matches(executable, &arguments);
         *parts.entry((start, end)).or_default() |= covered;
     }
-    !parts.is_empty() && parts.values().all(|covered| *covered)
+    parts.into_values()
 }
 
 impl Snapshot {
@@ -445,7 +476,12 @@ impl Snapshot {
     /// Whether Codex would run the analyzed command outside its sandbox
     /// without asking: every top-level command matches one of its prefixes.
     pub(crate) fn codex_covers(&self, operations: &serde_json::Value) -> bool {
-        codex_covers(self.codex_prefixes(), operations)
+        let mut covered = codex_prefix_matches(operations, |executable, arguments| {
+            self.codex_prefixes()
+                .iter()
+                .any(|prefix| prefix.covers(executable, arguments))
+        });
+        covered.next() == Some(true) && covered.all(|part| part)
     }
 
     pub(crate) fn analyze_shell(

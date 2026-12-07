@@ -64,6 +64,7 @@ pub(super) fn apply(
                 .map(|capture| capture.evaluator())
                 .transpose()?,
             reviewed: Some(&proposal.files),
+            prefix_review: proposal.comparison["codex_prefix_review"].as_str(),
         },
         Some(&id),
         mechanism.mechanism(),

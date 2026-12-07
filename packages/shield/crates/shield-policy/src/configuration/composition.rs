@@ -143,6 +143,10 @@ impl Effective {
         self.scopes[0].lock.document.explicit_access
     }
 
+    pub(super) fn publishes_codex_prefixes(&self) -> bool {
+        !self.scopes[0].lock.document.codex_prefixes_disabled
+    }
+
     pub(super) fn selections(&self) -> impl Iterator<Item = (&str, Profile)> {
         self.packs
             .iter()

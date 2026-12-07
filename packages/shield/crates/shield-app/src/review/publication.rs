@@ -174,7 +174,8 @@ pub(super) fn prepare_review(
     }
     let mut candidates = BTreeMap::new();
     candidates.insert("project".into(), candidate.clone());
-    let (mut comparison, plan) = review::compare_prepared(&before.candidates, &candidates, base)?;
+    let (mut comparison, plan) =
+        review::compare_prepared(Path::new(&context.project_root), before, &candidates, base)?;
     if let Some(lines) = review::formatting_changes(&before.candidates["project"], candidate) {
         comparison["formatting"] = lines;
     }
