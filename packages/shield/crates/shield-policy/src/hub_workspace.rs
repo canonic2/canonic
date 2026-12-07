@@ -50,6 +50,31 @@ impl ManagedRoots {
             self.roots.iter().copied()
         }
     }
+
+    /// Verified checkouts of the canonical `project` that hold `folder`, for
+    /// locating a command. A record read for another project lists none, so
+    /// a cell shared by mistake cannot lend one project's checkouts to
+    /// another. Checkouts below `folder` are skipped before verification.
+    pub fn holding<'a>(
+        &'a self,
+        project: &'a Path,
+        folder: &'a Path,
+    ) -> impl Iterator<Item = &'a Path> + 'a {
+        #[cfg(unix)]
+        {
+            self.registry
+                .iter()
+                .filter(move |registry| registry.is_for(project))
+                .flat_map(move |registry| {
+                    registry.verified(move |checkout| folder.starts_with(checkout))
+                })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (project, folder);
+            self.roots.iter().copied()
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -154,13 +179,29 @@ mod unix {
     }
 
     impl Registry {
+        /// Whether this record belongs to the canonical `project`.
+        pub(super) fn is_for(&self, project: &Path) -> bool {
+            self.project == project
+        }
+
         pub(super) fn paths<'a>(
             &'a self,
             target: Option<&'a Path>,
         ) -> impl Iterator<Item = &'a Path> + 'a {
+            self.verified(move |checkout| {
+                target.is_none_or(|path| path.starts_with(checkout) || checkout.starts_with(path))
+            })
+        }
+
+        /// Listed checkouts `relevant` selects that pass live verification,
+        /// each verified at most once per record.
+        pub(super) fn verified<'a>(
+            &'a self,
+            relevant: impl Fn(&Path) -> bool + 'a,
+        ) -> impl Iterator<Item = &'a Path> + 'a {
             self.workspaces.iter().filter_map(move |entry| {
                 let checkout = entry.checkout.as_path();
-                (target.is_none_or(|path| path.starts_with(checkout) || checkout.starts_with(path))
+                (relevant(checkout)
                     && *entry
                         .verified
                         .get_or_init(|| live(entry, &self.project, &self.root_id).is_some()))
@@ -272,6 +313,122 @@ mod unix {
 
     fn decode<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
         serde_json::from_value(crate::json::parse(text.as_bytes()).ok()?).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{super::ManagedRoots, super::fixtures, registry};
+
+        #[test]
+        fn locating_a_command_verifies_only_checkouts_that_hold_it() {
+            let temp = assert_fs::TempDir::new().unwrap();
+            let base = temp.path().canonicalize().unwrap();
+            let (home, project) = (base.join("home"), base.join("acme"));
+            std::fs::create_dir_all(project.join(".git")).unwrap();
+            // Hub's link names the project as a sibling of the checkout.
+            let above = base.clone();
+            let checkout = base.join("acme-feature");
+            let entry = fixtures::checkout(&project, &checkout);
+            fixtures::register(&home, &project, &[&entry]);
+            let managed = ManagedRoots {
+                registry: registry(&home.canonicalize().unwrap(), &project),
+            };
+            let listed = || &managed.registry.as_ref().unwrap().workspaces[0];
+            // A folder above the checkout skips it without reading its metadata.
+            assert_eq!(managed.holding(&project, &above).count(), 0);
+            assert_eq!(listed().verified.get(), None);
+            // Another project's lookup lists nothing, even a verified checkout.
+            let nested = checkout.join("src");
+            assert_eq!(managed.holding(&base.join("globex"), &nested).count(), 0);
+            assert_eq!(listed().verified.get(), None);
+            assert_eq!(
+                managed.holding(&project, &nested).collect::<Vec<_>>(),
+                [checkout.as_path()]
+            );
+            assert_eq!(listed().verified.get(), Some(&true));
+        }
+    }
+}
+
+/// Hub records and checkouts that pass live verification, for tests.
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::must_use_candidate,
+    reason = "fixture setup fails the calling test, which may ignore the record path"
+)]
+pub mod fixtures {
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        path::{Path, PathBuf},
+    };
+
+    /// Writes `value` as an owner-only file, as Hub writes its records.
+    ///
+    /// # Panics
+    /// Panics when the file cannot be written.
+    pub fn write_private(path: &Path, value: &Value) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// Makes `checkout`, a sibling of the canonical `project`, a linked Git
+    /// worktree of it with Hub's link file, and returns the record entry that
+    /// binds it.
+    ///
+    /// # Panics
+    /// Panics when the fixture cannot be written.
+    #[must_use]
+    pub fn checkout(project: &Path, checkout: &Path) -> Value {
+        let registration = project
+            .join(".git/worktrees")
+            .join(checkout.file_name().unwrap());
+        fs::create_dir_all(&registration).unwrap();
+        fs::create_dir_all(checkout).unwrap();
+        let gitfile = checkout.join(".git");
+        fs::write(&gitfile, format!("gitdir: {}\n", registration.display())).unwrap();
+        fs::write(
+            registration.join("gitdir"),
+            format!("{}\n", gitfile.display()),
+        )
+        .unwrap();
+        fs::write(registration.join("commondir"), "../..\n").unwrap();
+        let name = project.file_name().unwrap().to_str().unwrap();
+        write_private(
+            &checkout.join(super::LINK),
+            &json!({"version":1,"project":format!("../{name}"),"project_id":"r","workspace_id":"w"}),
+        );
+        let metadata = fs::metadata(checkout).unwrap();
+        let birth = metadata
+            .created()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        json!({"id":"w","checkout":checkout,"binding":{
+            "device":metadata.dev(),"inode":metadata.ino(),
+            "birth":u64::try_from(birth).unwrap(),"gitfiles":[".git"]}})
+    }
+
+    /// Writes Hub's per-user record for the canonical `project` in the
+    /// canonical `home`, listing `entries`, below owner-only folders.
+    ///
+    /// # Panics
+    /// Panics when the record cannot be written.
+    pub fn register(home: &Path, project: &Path, entries: &[&Value]) -> PathBuf {
+        fs::create_dir_all(project.join(".hub/local")).unwrap();
+        let path = super::registry_path(home, project).unwrap();
+        write_private(
+            &path,
+            &json!({"version":1,"project":project,"root_id":"r","workspaces":entries}),
+        );
+        for folder in path.ancestors().skip(1).take(4) {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        path
     }
 }
 

@@ -1446,6 +1446,60 @@ fn diagnostics_decide_commands_in_an_approved_write_root_like_project_commands()
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn diagnostics_decide_commands_in_a_verified_hub_worktree_like_project_commands() {
+    use shield_policy::hub_workspace::fixtures;
+    if !crate::test_support::isolated_home(concat!(
+        module_path!(),
+        "::diagnostics_decide_commands_in_a_verified_hub_worktree_like_project_commands"
+    )) {
+        return;
+    }
+    let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let project = parent.join("acme");
+    let (checkout, sibling) = (parent.join("acme-feature"), parent.join("acme-other"));
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    let mut status = rule("status", "allow");
+    status["conditions"]["executable"] = json!("git");
+    status["conditions"]["arguments"] = json!({"kind":"exact","values":["status"]});
+    status["conditions"]["cwd"] = json!({"within":{"root":"project"}});
+    let source = crate::policy::rules::document(&[status])
+        .unwrap()
+        .to_string();
+    // No write access paths: only Hub's record can make the checkout a location.
+    let config = json!({"schema_version":1,"packs":[],"rules":"rules.yml"}).to_string();
+    let bundle = Bundle::capture(&config, &[], Some(&source)).unwrap();
+    let context = initialize_fixture(&project, &bundle);
+    let connection = Connection::new("hub-worktree".into());
+    let entry = fixtures::checkout(&project, &checkout);
+    let _unlisted = fixtures::checkout(&project, &sibling);
+    let evaluate = |cwd: &Path| {
+        let mut args = request(&context);
+        args["input"]["executable"] = json!("git");
+        args["input"]["arguments"] = json!(["status"]);
+        args["context"]["cwd"] = json!(cwd);
+        invoke(&context, &connection, "policy_evaluate", args)
+    };
+    let refused = |cwd: &Path| {
+        let result = evaluate(cwd);
+        assert!(
+            result["error"].to_string().contains("Hub worktree"),
+            "{cwd:?}: {result}"
+        );
+    };
+    // Without Hub's record the checkout is outside the project.
+    refused(&checkout);
+    fixtures::register(&home, &project, &[&entry]);
+    let result = evaluate(&checkout);
+    assert_eq!(result["error"], Value::Null, "{result}");
+    assert_eq!(result["data"]["decision"], "allow", "{result}");
+    // A sibling Hub does not list stays outside, link file or not.
+    refused(&sibling);
+}
+
 #[test]
 fn a_cached_diagnostic_cannot_hide_changed_policy_files() {
     let (root, context, connection) = fixture();

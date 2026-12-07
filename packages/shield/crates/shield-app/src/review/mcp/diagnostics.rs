@@ -278,7 +278,8 @@ pub(in crate::review) fn request(
 }
 
 /// Admit a cwd inside the project, or, for a command, inside an approved
-/// write root of one of `access`, as hooks evaluate commands there.
+/// write root of one of `access` or a verified Hub workspace checkout, as
+/// hooks evaluate commands there.
 pub(in crate::review) fn admit_cwd(
     context: &Context,
     input: &Input,
@@ -288,11 +289,18 @@ pub(in crate::review) fn admit_cwd(
     let project = Path::new(&context.project_root);
     let cwd = Path::new(&ctx.cwd);
     let command = matches!(input, Input::Argv { .. } | Input::Shell { .. });
+    let managed = std::cell::OnceCell::new();
     if cwd.starts_with(project)
         || command
             && access.iter().any(|paths| {
-                crate::location::command_root(project, cwd, paths, ctx.working_files.as_ref())
-                    .is_some()
+                crate::location::command_root(
+                    project,
+                    cwd,
+                    paths,
+                    ctx.working_files.as_ref(),
+                    &managed,
+                )
+                .is_some()
             })
     {
         Ok(())
@@ -303,7 +311,7 @@ pub(in crate::review) fn admit_cwd(
 
 fn cwd_outside() -> Error {
     Error::Invalid(
-        "cwd must be a directory inside the registered project, or for a command inside an approved write access path",
+        "cwd must be a directory inside the registered project, or for a command inside an approved write access path or a Hub worktree of the project",
     )
 }
 fn evaluate_captured(
