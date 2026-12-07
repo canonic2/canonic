@@ -10,6 +10,7 @@ use super::{
     model::{Operation, Phase, Registry, RuntimeState, Workspace},
     storage::Store,
 };
+use crate::integrations::agent_config::publication::checkout::{self as agent_setup, Outcome};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -401,6 +402,12 @@ pub(crate) fn inspect(root: &Path, action: &Action) -> Result<Value> {
             .and_then(|id| state.workspaces.get(id))
             .filter(|workspace| workspace.removal.is_none())
     {
+        observe_agent_setup(
+            &mut value,
+            root,
+            workspace,
+            &state.operations[&workspace.operation_id],
+        );
         value["agents"] =
             super::inspection::status::agents(root, workspace, state.planning.get(&workspace.id));
     }
@@ -679,7 +686,7 @@ pub(crate) fn registration_failure(
             operation.phase == Phase::Cancelled
         )});
     }
-    if let Some(setup) = agent_setup(root, &workspace.checkout.path, operation) {
+    if let Some(setup) = recorded_agent_setup(root, &workspace.checkout.path, operation) {
         value["agent_setup"] = setup;
     }
     if matches!(operation.phase, Phase::RecoveryRequired | Phase::Failed)
@@ -700,22 +707,51 @@ pub(crate) fn registration_failure(
 
 /// The setup decision recorded at the checkout's creation, with why Hub
 /// withheld publication and the setup calls that settle it.
-fn agent_setup(root: &Path, checkout: &Path, operation: &Operation) -> Option<Value> {
-    use crate::integrations::agent_config::publication::checkout::{Outcome, setup_action};
-    let status = operation.checkout_agent_setup?;
-    let mut value = json!({"status":status});
-    if let Some(message) = status.message() {
-        value["message"] = json!(message);
-        value["next_action"] = setup_action(checkout);
-    }
+fn recorded_agent_setup(root: &Path, checkout: &Path, operation: &Operation) -> Option<Value> {
+    let mut value = agent_setup_view(root, checkout, operation.checkout_agent_setup?);
     if let Some(reason) = &operation.checkout_agent_setup_reason {
         value["reason"] = json!(reason);
         value["reason"]["message"] = json!(reason.message());
     }
-    if status == Outcome::ProjectReviewRequired {
-        value["project_review"] = setup_action(super::project::root_of(root));
-    }
     Some(value)
+}
+
+/// Refresh setup only for explicit workspace inspection. Lists and operation
+/// views render the recorded creation diagnostic.
+pub(super) fn observe_agent_setup(
+    value: &mut Value,
+    root: &Path,
+    workspace: &Workspace,
+    operation: &Operation,
+) {
+    let recorded = operation.checkout_agent_setup;
+    if recorded.is_none()
+        && (operation.phase != Phase::Succeeded
+            || !crate::checkout::preparation::managed(operation))
+    {
+        return;
+    }
+    let observed = super::storage::verify(&workspace.checkout)
+        .ok()
+        .and_then(|()| agent_setup::observe(&workspace.checkout.path, recorded));
+    let status = match observed {
+        Some(status) if Some(status) != recorded => status,
+        None if recorded == Some(Outcome::Configured) => Outcome::PublicationFailed,
+        _ => return,
+    };
+    value["agent_setup"] = agent_setup_view(root, &workspace.checkout.path, status);
+}
+
+fn agent_setup_view(root: &Path, checkout: &Path, status: Outcome) -> Value {
+    let mut setup = json!({"status":status});
+    if let Some(message) = status.message() {
+        setup["message"] = json!(message);
+        setup["next_action"] = agent_setup::setup_action(checkout);
+    }
+    if status == Outcome::ProjectReviewRequired {
+        setup["project_review"] = agent_setup::setup_action(super::project::root_of(root));
+    }
+    setup
 }
 
 pub(super) fn workspace_view(
@@ -986,7 +1022,7 @@ mod tests {
             "detail":null,"checkout_agent_setup":"checkout_review_required"});
         let operation: Operation = serde_json::from_value(record.clone()).unwrap();
         assert_eq!(operation.checkout_agent_setup_reason, None);
-        let view = agent_setup(root, checkout, &operation).unwrap();
+        let view = recorded_agent_setup(root, checkout, &operation).unwrap();
         assert_eq!(view["status"], "checkout_review_required");
         assert_eq!(view["next_action"]["arguments"]["project"], json!(checkout));
         assert!(view.get("reason").is_none(), "{view}");
@@ -995,7 +1031,7 @@ mod tests {
             "integration":"acme","agents":["claude"],"path":".claude/settings.local.json",
             "tool":"mcp__acme__echo","approved_mode":"ask","proposed_mode":"allow"});
         let operation: Operation = serde_json::from_value(record).unwrap();
-        let view = agent_setup(root, checkout, &operation).unwrap();
+        let view = recorded_agent_setup(root, checkout, &operation).unwrap();
         let reason = &view["reason"];
         assert_eq!(reason["kind"], "entry_differs");
         assert_eq!(reason["approved_mode"], "ask");
@@ -1020,7 +1056,7 @@ mod tests {
         project["checkout_agent_setup"] = json!("project_review_required");
         project["checkout_agent_setup_reason"] = json!({"kind":"project_not_approved"});
         let operation: Operation = serde_json::from_value(project).unwrap();
-        let view = agent_setup(root, checkout, &operation).unwrap();
+        let view = recorded_agent_setup(root, checkout, &operation).unwrap();
         assert_eq!(view["reason"]["kind"], "project_not_approved");
         assert_eq!(
             view["project_review"]["arguments"]["project"],

@@ -2084,6 +2084,7 @@ impl Engine {
             orphan,
             Observations::Full,
         )?;
+        super::inspection::observe_agent_setup(&mut view, &root, &workspace, &operation);
         view["address"] = json!(address);
         self.runtime_view(&mut view, runtime.as_ref());
         merge_target_summary(&mut view, targets);
