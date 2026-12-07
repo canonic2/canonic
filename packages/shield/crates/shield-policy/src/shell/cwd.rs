@@ -284,6 +284,7 @@ pub(super) fn resolve(
 }
 
 pub(super) fn change(state: &mut State, target: Option<Directory>) {
+    state.directory_environment_unknown = true;
     let before = state.directories();
     let success = target.map_or_else(
         || Set {
@@ -317,6 +318,7 @@ pub(super) fn change(state: &mut State, target: Option<Directory>) {
 pub(super) fn unchanged(state: &mut State) {
     // Even a physical no-op may reset logical PWD under inherited -P. Keep
     // physical context, but do not guess which logical spelling survived.
+    state.directory_environment_unknown = true;
     let mut success = state.directories();
     for directory in &mut success.paths {
         directory.previous = (!state.environment_unknown)

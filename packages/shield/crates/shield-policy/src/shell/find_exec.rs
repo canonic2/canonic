@@ -1,8 +1,8 @@
 //! Preflight for a bounded physical walk that hands regular files to wc.
 
 use super::{
-    Analysis, CandidateEvaluation, Coverage, Data, Decision, Dialect, Error, Invocation, Operation,
-    ReportFacts, Request, StandaloneArgv, State, structure::Span,
+    Analysis, CandidateEvaluation, Coverage, Data, Decision, Dialect, Error, Invocation,
+    LiteralLaunch, Operation, ReportFacts, Request, RootArgv, State, structure::Span,
 };
 use std::path::Path;
 
@@ -27,7 +27,8 @@ impl Analysis<'_> {
         // Discovered argv is ineligible for grants based on submitted words.
         self.complete = false;
         state.command_outcomes();
-        let (mut outer, _) = self.contextual_evaluation(&request, state, None, false)?;
+        let launch = LiteralLaunch::default();
+        let (mut outer, _) = self.contextual_evaluation(&request, state, &launch)?;
         if outer.decision == Decision::Deny {
             return self.find_operation(span, request, outer, "literal-argv");
         }
@@ -38,7 +39,7 @@ impl Analysis<'_> {
             arguments: [start, "-type", "f", "-print"].map(str::to_owned).into(),
             ..request.clone()
         };
-        let walk_policy = self.contextual_argv(&walk, state, None, false)?;
+        let walk_policy = self.contextual_argv(&walk, state, &launch)?;
         let walk_unmatched = walk_policy.fallback_only_ask();
         let walk_decision = self.find_operation(span, walk, walk_policy, "find-exec-walk")?;
         if walk_decision == Decision::Deny {
@@ -65,7 +66,7 @@ impl Analysis<'_> {
         if child.validate().is_err() {
             return self.unvalidated_find_exec(span);
         }
-        let child_policy = self.contextual_argv(&child, state, None, false)?;
+        let child_policy = self.contextual_argv(&child, state, &launch)?;
         let checked = (child.arguments.len() == 2
             || self
                 .evaluator
@@ -94,7 +95,7 @@ impl Analysis<'_> {
     ) -> Option<(&'a str, &'a str)> {
         if !cfg!(unix)
             || !matches!(self.dialect, Dialect::Bash | Dialect::Posix)
-            || self.standalone_argv != Some(StandaloneArgv::Literal(span))
+            || self.root_argv != Some(RootArgv::StandaloneLiteral(span))
             || self.source_unit != 0
             || state.cwd_unknown
             || state.environment_unknown

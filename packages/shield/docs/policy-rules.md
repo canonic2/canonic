@@ -748,7 +748,7 @@ decides the request, such as a broad review rule a tool-specific pack replaces.
 ### Trust a bounded command that executes code
 
 Set `trust_execution: true` on an Allow rule when you want Shield to permit
-the code run by a matching standalone command, including its imports and child
+the code run by a matching invocation, including its imports and child
 processes. The rule needs a literal executable, a working directory inside the
 project, and an argument grammar that checks the complete command. A policy
 file using this field declares `trust-execution-v1`.
@@ -830,9 +830,16 @@ When this rule applies, its Allow takes precedence over a generic pack Ask and
 covers the interpreter's code execution. A missing file, a link that resolves
 outside `tools/`, or unavailable environment evidence still requires review.
 
-Shield still checks the full shell request. Redirections, wrappers, substitutions
-and chained commands keep their usual review. For Codex access outside its
-sandbox, review a separate [prefix permission](#codex-prefix-rules).
+In Bash and POSIX shells, the same rule can cover a direct literal invocation
+in a sequential or `&&` list. For example,
+`node tools/check.mjs && git status --short` can be allowed when both commands
+pass their respective checks. Every operation in the list still needs coverage
+and permission. Earlier commands can invalidate evidence a later command needs.
+For example, `cd` can change `PWD` or `OLDPWD`, leaving a later interpreter's
+launch environment uncertain. Trust applies to a literal invocation without
+redirections, assignments, wrappers or substitutions.
+Pipelines and other compound forms keep their usual review. For Codex access
+outside its sandbox, review a separate [prefix permission](#codex-prefix-rules).
 
 ## Allow searches and documentation fetches
 
