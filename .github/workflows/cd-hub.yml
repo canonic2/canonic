@@ -130,6 +130,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
+          # Cosign uses the OIDC session established by Azure/login.
+          AZURE_TOKEN_CREDENTIALS: AzureCLICredential
           CANONIC_LINUX_SIGNING_KEY: ${{ secrets.CANONIC_LINUX_SIGNING_KEY }}
           SIGNING_PUBLIC_PEM: ${{ vars.CANONIC_LINUX_SIGNING_PUBLIC_PEM }}
         run: |
