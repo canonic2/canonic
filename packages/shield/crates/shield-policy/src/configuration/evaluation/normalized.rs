@@ -11,6 +11,13 @@ use crate::{
 };
 use serde::Serialize;
 
+const MAX_EXCERPT_CHARS: usize = 120;
+
+pub(super) fn can_show_standalone(source: &str) -> bool {
+    source.chars().count() <= MAX_EXCERPT_CHARS
+        && !source.chars().any(|ch| ch.is_control() || ch == '`')
+}
+
 #[derive(Serialize)]
 pub struct Evaluation {
     mode: &'static str,
@@ -23,6 +30,8 @@ pub struct Evaluation {
     #[serde(serialize_with = "CoverageReport::serialize")]
     pub(crate) analysis_coverage: CoverageReport,
     approval_request_id: Option<&'static str>,
+    #[serde(skip)]
+    separate_interpreter: bool,
 }
 
 pub(crate) enum CoverageReport {
@@ -51,6 +60,19 @@ impl CoverageReport {
 }
 
 impl Evaluation {
+    #[must_use]
+    pub fn standalone_interpreter_next_action(&self) -> Option<String> {
+        if !self.separate_interpreter {
+            return None;
+        }
+        let guidance = self.explanation.guidance.first()?;
+        Some(format!(
+            "{} {}",
+            guidance.message.as_deref()?,
+            guidance.alternatives.first()?
+        ))
+    }
+
     #[must_use]
     pub fn command_environment_arguments(&self) -> Option<&[String]> {
         let CoverageReport::Shell(report) = &self.analysis_coverage else {
@@ -117,6 +139,7 @@ impl Evaluation {
             explanation,
             analysis_coverage: CoverageReport::Literal { complete },
             approval_request_id: None,
+            separate_interpreter: false,
         }
     }
 
@@ -124,17 +147,16 @@ impl Evaluation {
         self.directory_request = Some(request);
         self
     }
-    pub(super) fn shell(&mut self, mut analysis: Report) {
-        if self.decision != Decision::Deny
-            && (analysis.decision == Decision::Deny
-                || (analysis.decision == Decision::Ask
-                    && self.explanation.reason != "matched-exact-request")
-                || self.explanation.matches.is_empty())
-        {
-            self.decision = analysis.decision;
-        }
+    pub(super) fn allows_split_guidance(&self, analysis: &Report) -> bool {
+        (self.decision == Decision::Allow
+            || self.explanation.reason == "unmatched-normalized-request")
+            && shell_decision(&self.explanation, analysis) == Decision::Ask
+    }
+
+    pub(super) fn shell(&mut self, mut analysis: Report, separate_interpreter: bool) {
+        self.decision = shell_decision(&self.explanation, &analysis);
+        self.separate_interpreter = separate_interpreter && self.decision == Decision::Ask;
         if !analysis.supported() {
-            self.decision = self.decision.max(Decision::Ask);
             analysis.mark_unsupported();
         }
         self.explanation.decision = self.decision;
@@ -231,8 +253,14 @@ impl Evaluation {
                     )
             })
             .filter_map(|operation| {
-                reason(operation, &analysis.operations, authored, denied)
-                    .map(|(rank, message, alternatives)| (rank, operation, message, alternatives))
+                reason(
+                    operation,
+                    &analysis.operations,
+                    authored,
+                    denied,
+                    self.separate_interpreter,
+                )
+                .map(|(rank, message, alternatives)| (rank, operation, message, alternatives))
             })
             .collect();
         let Some(chosen) = candidates.iter().min_by_key(|(rank, operation, ..)| {
@@ -263,8 +291,14 @@ impl Evaluation {
                     .get(operation.source_unit)
                     .zip(operation.span())
                     .and_then(|(unit, (start, end))| unit.source.get(start..end))
-                    .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
-                    .filter(|part| !part.is_empty() && part.chars().count() <= 120);
+                    .map(|part| {
+                        if self.separate_interpreter {
+                            part.to_owned()
+                        } else {
+                            part.split_whitespace().collect::<Vec<_>>().join(" ")
+                        }
+                    })
+                    .filter(|part| !part.is_empty() && part.chars().count() <= MAX_EXCERPT_CHARS);
                 excerpt.map_or_else(
                     || format!("Part of this command {message}."),
                     |part| format!("`{part}` {message}."),
@@ -293,6 +327,23 @@ impl Evaluation {
             .collect();
         self.explanation.guidance.insert(0, first);
         self.explanation.guidance.extend(others);
+    }
+}
+
+pub(super) fn shell_decision(evaluation: &policy::Evaluation, analysis: &Report) -> Decision {
+    let decision = if evaluation.decision != Decision::Deny
+        && (analysis.decision == Decision::Deny
+            || (analysis.decision == Decision::Ask && evaluation.reason != "matched-exact-request")
+            || evaluation.matches.is_empty())
+    {
+        analysis.decision
+    } else {
+        evaluation.decision
+    };
+    if analysis.supported() {
+        decision
+    } else {
+        decision.max(Decision::Ask)
     }
 }
 
@@ -335,6 +386,7 @@ fn reason(
     operations: &[Operation],
     authored: bool,
     denied: bool,
+    separate_interpreter: bool,
 ) -> Option<(u8, String, Vec<String>)> {
     use Coverage as C;
     let rewrite =
@@ -353,6 +405,11 @@ fn reason(
     }
     let launcher = launcher(operation);
     Some(match operation.coverage {
+        C::Partial if separate_interpreter && operation.interpreter_needs_review() => (
+            3,
+            "is allowed on its own under this policy and needs approval because it is part of a compound command".into(),
+            vec!["Run it as a separate command in the same working directory and environment, and preserve the original order and conditions.".into()],
+        ),
         C::Partial if operation.interpreter_needs_review() => (
             3,
             "requires shell analysis review because Shield cannot inspect the code the interpreter runs. The arguments match an Allow rule".into(),

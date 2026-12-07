@@ -66,7 +66,7 @@ pub(super) fn evaluate(
         policy_revision: &'a str,
         temporary_roots_observed: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
-        next_action: Option<&'static str>,
+        next_action: Option<String>,
     }
     fields(args, &["input", "context", "candidate_id"])?;
     let (input, request_context) = request(context, args)?;
@@ -85,11 +85,16 @@ pub(super) fn evaluate(
     let (evaluation, mcp_match) =
         evaluate_captured(context, &captured, &input, &request_context, checkpoint)?;
     checkpoint()?;
-    let next_action = (selected.is_none() && evaluation.decision == policy::Decision::Allow)
-        .then_some(match input {
+    let next_action = if selected.is_some() {
+        None
+    } else if evaluation.decision == policy::Decision::Allow {
+        Some(match input {
             Input::Argv { .. } => "Active policy allows this argv. For a shell tool call, preview the complete request with kind shell to check shell analysis.",
             _ => "Active policy already allows this request. Submit it through the normal tool. A policy change is unnecessary to run it.",
-        });
+        }.into())
+    } else {
+        evaluation.standalone_interpreter_next_action()
+    };
     let report = Report {
         evaluation,
         mcp_match,

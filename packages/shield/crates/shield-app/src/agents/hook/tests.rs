@@ -6530,6 +6530,98 @@ fn interpreter_review_explains_why_an_allowed_argv_still_asks() {
     assert!(!message.contains("policy_propose"), "{value}");
 }
 
+#[cfg(unix)]
+#[test]
+fn compound_interpreter_guidance_matches_native_hooks_and_policy_evaluate() {
+    let script = "node scripts/check.mjs";
+    let compound = "node scripts/check.mjs && git status --short";
+    for trust in [true, false] {
+        let root = assert_fs::TempDir::new().unwrap();
+        let mut script_rule = json!({"id":"fixture-script","decision":"allow",
+            "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
+                "arguments":{"kind":"exact","values":["scripts/check.mjs"]}}});
+        if trust {
+            script_rule["trust_execution"] = json!(true);
+        }
+        let rules = crate::policy::rules::document(&[
+            script_rule,
+            json!({"id":"fixture-status","decision":"allow","conditions":{"domain":"argv",
+                "executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}}),
+        ])
+        .unwrap()
+        .to_string();
+        let bundle = Bundle::capture(
+            "schema_version: 1\npacks: []\nrules: rules.yml\n",
+            &[],
+            Some(&rules),
+        )
+        .unwrap();
+        let context = review::mcp::initialize_fixture(root.path(), &bundle);
+        for agent in ["claude", "codex"] {
+            let standalone = call(root.path(), agent, script);
+            let reply = call(root.path(), agent, compound);
+            let agent_message = if agent == "claude" {
+                assert_eq!(denial_decision(&reply), "ask", "{reply}");
+                reply["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{reply}"))
+            } else {
+                assert_eq!(denial_decision(&reply), "deny", "{reply}");
+                reason(&reply)
+            };
+            assert!(reason(&reply).contains("approval required"), "{reply}");
+            assert_eq!(
+                reason(&reply).contains("allowed on its own under this policy"),
+                trust,
+                "{reply}"
+            );
+            assert_eq!(
+                agent_message.contains("Run it as a separate command"),
+                trust,
+                "{reply}"
+            );
+            if trust {
+                assert_permitted(&standalone, agent);
+            } else {
+                assert!(
+                    reason(&standalone).contains("cannot inspect the code"),
+                    "{standalone}"
+                );
+                assert!(
+                    agent_message.contains("review a bounded rule with trust_execution"),
+                    "{reply}"
+                );
+            }
+        }
+        let diagnostic = review::mcp::call(
+            &context,
+            &review::mcp::Connection::new("fixture-preview".into()),
+            "policy_evaluate",
+            &json!({"input":{"kind":"shell","source":compound,"dialect":"bash","dialect_version":null,
+                "original_input":{"command":compound}},"context":{"cwd":context.project_root,"environment":null}}),
+            &|| Ok(()),
+        );
+        assert_eq!(diagnostic["data"]["decision"], "ask", "{diagnostic}");
+        let action = diagnostic["data"]["next_action"].as_str();
+        if trust {
+            let action = action.unwrap_or_else(|| panic!("{diagnostic}"));
+            assert!(
+                action.contains(script) && action.contains("allowed on its own"),
+                "{action}"
+            );
+            assert!(action.contains("Run it as a separate command"), "{action}");
+        } else {
+            assert!(action.is_none(), "{diagnostic}");
+            assert!(
+                diagnostic["data"]["explanation"]["guidance"][0]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("cannot inspect the code")),
+                "{diagnostic}"
+            );
+        }
+    }
+}
+
 #[test]
 fn command_environment_passes_native_hooks_and_keeps_protected_state() {
     let root = assert_fs::TempDir::new().unwrap();

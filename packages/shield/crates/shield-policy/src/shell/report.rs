@@ -21,6 +21,7 @@ pub(crate) struct Report {
     pub(super) native: bool,
     unsupported: bool,
     sensitive_units: Vec<bool>,
+    complete_except_interpreter_review: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -45,6 +46,7 @@ impl Report {
         policy_revision: &str,
         mut structure: structure::Node,
         complete: bool,
+        unrecorded_ask: bool,
         native: bool,
         checkpoint: &dyn Fn() -> Result<(), crate::policy::Error>,
     ) -> Result<Self, crate::policy::Error> {
@@ -54,7 +56,7 @@ impl Report {
             &mut operations,
             checkpoint,
         )?;
-        let coverage = if !complete {
+        let coverage = if !complete || operations.iter().any(Operation::interpreter_needs_review) {
             ReportCoverage::Partial
         } else if matches!(operations.as_slice(), [op] if op.coverage == Coverage::ProjectReaderGlob)
         {
@@ -81,6 +83,7 @@ impl Report {
             native,
             unsupported: false,
             sensitive_units,
+            complete_except_interpreter_review: complete && !unrecorded_ask,
         })
     }
     pub(crate) fn supported(&self) -> bool {
@@ -94,6 +97,79 @@ impl Report {
     }
     pub(crate) fn mark_unsupported(&mut self) {
         self.unsupported = true;
+    }
+    pub(crate) fn allows_literal_invocation(&self) -> bool {
+        self.decision == Decision::Allow && self.coverage == ReportCoverage::SingleLiteralInvocation
+    }
+    pub(crate) fn separate_interpreter(&self, cwd: &str) -> Option<&str> {
+        use structure::Node;
+
+        // Follow only list and conditional-list boundaries. A pipe, redirect,
+        // wrapper or nested script can change what the extracted command does.
+        fn is_list_command(node: &Node, target: structure::Span) -> bool {
+            match node {
+                Node::Sequence { children } => {
+                    children.iter().any(|child| is_list_command(child, target))
+                }
+                Node::Binary {
+                    operator,
+                    left,
+                    right,
+                } if matches!(operator.as_str(), "&&" | "||") => {
+                    is_list_command(left, target) || is_list_command(right, target)
+                }
+                _ => super::literal_command_span(node) == Some(target),
+            }
+        }
+
+        if self.decision != Decision::Ask
+            || !self.complete_except_interpreter_review
+            || !self.supported()
+            || self.sensitive_units.first() == Some(&true)
+            || !matches!(self.structure, Node::Sequence { .. } | Node::Binary { .. })
+            || self.operations.iter().any(|operation| {
+                matches!(
+                    operation.coverage,
+                    Coverage::UnchangedWorkingDirectory | Coverage::ObservedWorkingDirectoryChange
+                )
+            })
+        {
+            return None;
+        }
+        let mut unresolved = self
+            .operations
+            .iter()
+            .filter(|op| op.decision != Decision::Allow);
+        let operation = unresolved.next()?;
+        let Data::Invocation {
+            request, detail, ..
+        } = &operation.data
+        else {
+            return None;
+        };
+        let span = operation.span?;
+        if unresolved.next().is_some()
+            || operation.source_unit != 0
+            || operation.private_input()
+            || request.cwd != cwd
+            || !matches!(
+                detail.as_ref(),
+                Invocation::Literal {
+                    interpreter_needs_review: true,
+                    context: Facts {
+                        cwd_known: true,
+                        environment_known: Some(true),
+                        ..
+                    },
+                    policy_request: None,
+                    ..
+                }
+            )
+            || !is_list_command(&self.structure, span)
+        {
+            return None;
+        }
+        self.source.get(span.start..span.end)
     }
     #[cfg(test)]
     pub(crate) fn complete(&self) -> bool {

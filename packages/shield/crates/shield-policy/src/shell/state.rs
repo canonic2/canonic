@@ -38,6 +38,38 @@ pub(super) struct FunctionBinding {
 }
 
 impl State {
+    pub(super) fn for_request(
+        cwd: &str,
+        environment: Option<&BTreeMap<String, String>>,
+        dialect: Dialect,
+    ) -> Self {
+        let mut state = Self::default();
+        state.cwd_paths.push(super::cwd::Directory {
+            physical: cwd.into(),
+            previous: None,
+            logical: environment
+                .and_then(|environment| environment.get("PWD"))
+                .filter(|reported| reported.as_str() == cwd)
+                .cloned(),
+            derived: false,
+        });
+        // Shells set IFS at startup rather than importing it from the environment.
+        state
+            .variables
+            .insert("IFS".into(), super::expansion::DEFAULT_IFS.into());
+        // A request can establish its shell's HOME independently of Shield's own
+        // process environment.
+        if matches!(dialect, Dialect::Posix | Dialect::Bash)
+            && let Some(home) = environment
+                .and_then(|environment| environment.get("HOME"))
+                .filter(|home| home.starts_with('/') && home.len() <= 4096 && !home.contains('\0'))
+        {
+            state.variables.insert("HOME".into(), home.clone().into());
+            state.exported.insert("HOME".into());
+        }
+        state
+    }
+
     pub(super) fn join(&mut self, other: &Self) {
         if self.stopped && !other.stopped {
             self.clone_from(other);
