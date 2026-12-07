@@ -22,7 +22,7 @@ after(() => rm(home, { recursive: true, force: true }));
 
 export const binary = process.env.SHIELD_TEST_BINARY || fileURLToPath(new URL('../../target/release/shield', import.meta.url));
 const exec = promisify(execFile);
-const terminal = fileURLToPath(new URL('../../tests/fixtures/operator_prompts.py', import.meta.url));
+const terminal = fileURLToPath(new URL('../../crates/shield/tests/fixtures/operator_prompts.py', import.meta.url));
 
 // Test-owned controlling terminals exercise the same confirmation boundary as operators.
 export async function operator(root, args, answers = 'yes\n', env = process.env) {

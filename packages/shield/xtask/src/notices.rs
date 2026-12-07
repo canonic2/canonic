@@ -14,7 +14,12 @@ use crate::process::output;
 
 const FIRST_PARTY: &[&str] = &[
     "canonic-shield",
+    "shield-app",
+    "shield-json",
+    "shield-native",
+    "shield-policy",
     "shield-shell-syntax",
+    "shield-trace",
     "canonic-mcp-kit",
     "canonic-process-kit",
     "canonic-registry-kit",
@@ -32,8 +37,9 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub fn metadata(package: &Path, target: &str) -> Result<Value> {
     serde_json::from_str(&output(
         Command::new("cargo")
+            .args(["metadata", "--manifest-path"])
+            .arg(Path::new(crate::BINARY_CRATE).join("Cargo.toml"))
             .args([
-                "metadata",
                 "--locked",
                 "--offline",
                 "--format-version",

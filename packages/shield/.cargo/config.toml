@@ -4,7 +4,7 @@
 # repositories. Shield's own Git launches clear the environment and set these
 # settings on their command line.
 [env]
-GIT_CONFIG_GLOBAL = { value = "tests/git/config", relative = true, force = true }
+GIT_CONFIG_GLOBAL = { value = "crates/shield/tests/git/config", relative = true, force = true }
 
 # Cargo, not rustc's `-D warnings`, fails every command on warnings: rustc
 # keeps no incremental results from a compilation that ends in errors, so

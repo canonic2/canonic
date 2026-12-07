@@ -52,13 +52,25 @@ pub fn release_notes(changelog: &str, version: &str) -> Result<String> {
     Ok(format!("{notes}\n"))
 }
 
+/// Whether a manifest's `[workspace.package]`, or else a lockfile's or
+/// manifest's `canonic-shield` package, carries `version`.
 fn declares(manifest: &str, version: &str) -> Result<bool> {
     let document: toml_edit::DocumentMut = manifest
         .parse()
         .map_err(|error| format!("invalid TOML: {error}"))?;
+    let has_version = |table: &dyn toml_edit::TableLike| {
+        table.get("version").and_then(toml_edit::Item::as_str) == Some(version)
+    };
+    if let Some(package) = document
+        .get("workspace")
+        .and_then(|item| item.get("package"))
+        .and_then(toml_edit::Item::as_table_like)
+    {
+        return Ok(has_version(package));
+    }
     let matches = |table: &toml_edit::Table| {
         table.get("name").and_then(toml_edit::Item::as_str) == Some("canonic-shield")
-            && table.get("version").and_then(toml_edit::Item::as_str) == Some(version)
+            && has_version(table)
     };
     Ok(match document.get("package") {
         Some(toml_edit::Item::Table(table)) => matches(table),
@@ -78,7 +90,7 @@ pub fn check_version(version: &str) -> Result<()> {
     }
 }
 
-/// Checks that Cargo.toml, Cargo.lock and CHANGELOG.md are prepared for
+/// Checks that the workspace manifest, lockfile and changelog are prepared for
 /// `version`, and returns its release notes.
 pub fn prepared_release(package: &Path, version: &str) -> Result<String> {
     check_version(version)?;
@@ -525,7 +537,7 @@ mod tests {
         let manifest = "name = \"canonic-shield\"\nversion = \"1.2.3\"\n";
         fs::write(
             root.path().join("Cargo.toml"),
-            format!("[package]\n{manifest}"),
+            "[workspace.package]\nversion = \"1.2.3\"\n",
         )
         .unwrap();
         fs::write(

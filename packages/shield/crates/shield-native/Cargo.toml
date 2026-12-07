@@ -1,0 +1,45 @@
+[package]
+name = "shield-native"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+shield-policy.workspace = true
+shield-trace.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["signal", "process", "user"] }
+rustix = { workspace = true, features = ["process"] }
+signal-hook.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.15.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+object = { workspace = true, features = ["elf"] }
+
+[target.'cfg(windows)'.dependencies]
+ctrlc = "3.5.2"
+object = { workspace = true, features = ["pe"] }
+# Suspend before assigning owned Jobs, then resume through a safe stable API.
+process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object", "creation-flags"] }
+win32job.workspace = true
+# Safe handle-based file identity on stable Rust.
+winapi-util.workspace = true
+windows-permissions.workspace = true
+winsafe.workspace = true
+
+[dev-dependencies]
+assert_fs.workspace = true
+# Exercise the Windows PE contract on every development host.
+object = { workspace = true, features = ["pe", "elf"] }
+shield-test-support.workspace = true
+
+[lints]
+workspace = true

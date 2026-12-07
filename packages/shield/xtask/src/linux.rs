@@ -1182,8 +1182,9 @@ Version needs section '.gnu.version_r' contains 1 entry:
             "Internal notes",
         )
         .unwrap();
-        fs::create_dir_all(workspace.join("packages/shield/src/target")).unwrap();
-        fs::write(workspace.join("packages/shield/src/target/build.o"), "").unwrap();
+        let nested_target = "packages/shield/crates/shield-shell-syntax/target";
+        fs::create_dir_all(workspace.join(nested_target)).unwrap();
+        fs::write(workspace.join(nested_target).join("build.o"), "").unwrap();
         fs::write(workspace.join(".git"), "Local Git location").unwrap();
         let snapshot_root = root.path().join("snapshot");
         snapshot(&workspace, &snapshot_root).unwrap();
@@ -1199,7 +1200,7 @@ Version needs section '.gnu.version_r' contains 1 entry:
                 .is_file()
         );
         assert!(!snapshot_root.join("packages/shield/specs").exists());
-        assert!(!snapshot_root.join("packages/shield/src/target").exists());
+        assert!(!snapshot_root.join(nested_target).exists());
         assert!(!snapshot_root.join(".git").exists());
     }
 

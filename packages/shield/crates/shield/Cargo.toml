@@ -1,0 +1,43 @@
+[package]
+name = "canonic-shield"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+description = "Standalone AI-agent protection CLI"
+
+[lib]
+name = "shield"
+
+[[bin]]
+name = "shield"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+shield-app.workspace = true
+
+[dev-dependencies]
+assert_cmd = "2.2"
+assert_fs.workspace = true
+canonic-mcp-kit = { workspace = true, features = ["worker-process"] }
+insta.workspace = true
+predicates.workspace = true
+regex = "1.13.1"
+ring.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["signal", "process"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+portable-pty = "0.9.0"
+win32job.workspace = true
+winapi-util.workspace = true
+winsafe.workspace = true
+
+[lints]
+workspace = true

@@ -19,6 +19,8 @@ use process::run;
 
 type Result<T> = std::result::Result<T, String>;
 
+const BINARY_CRATE: &str = "crates/shield";
+
 const USAGE: &str = "\
 Usage: cargo xtask <task>
 
@@ -206,7 +208,7 @@ fn install(args: &[String]) -> Result<()> {
         None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),
     };
     run(cargo()
-        .args(["install", "--path", ".", "--bin", "shield"])
+        .args(["install", "--path", BINARY_CRATE, "--bin", "shield"])
         .args(["--target-dir", "target", "--locked", "--force", "--root"])
         .arg(&prefix)
         .args(&options.rest))?;
