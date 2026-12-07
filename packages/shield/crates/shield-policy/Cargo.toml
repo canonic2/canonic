@@ -17,7 +17,7 @@ globset = "0.4.20"
 granit-parser = { version = "2.2", default-features = false, features = ["std", "comments"] }
 graphql-parser = "0.4.1"
 # Offline site boundaries for reusable web permission drafts.
-psl = "=2.1.265"
+psl = "=2.1.271"
 regex-automata = "0.4.18"
 ring.workspace = true
 semver.workspace = true
