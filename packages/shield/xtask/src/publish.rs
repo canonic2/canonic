@@ -237,28 +237,67 @@ fn build(
             .map_err(|error| format!("cannot save {}: {error}", state.display()))?;
     }
     wait_for_run(id, run_value)?;
+    keep_artifacts(work, |folder| download_run(id, folder))
+}
+
+/// Downloads run `id`'s `shield-*` artifacts into `folder`.
+fn download_run(id: u64, folder: &Path) -> Result<()> {
+    run(gh()
+        .args([
+            "run",
+            "download",
+            &id.to_string(),
+            "--pattern",
+            "shield-*",
+            "--dir",
+        ])
+        .arg(folder)
+        .args(["--repo", REPO]))
+}
+
+/// Downloads saved run `id` for a published release, after checking that it
+/// built `commit` and succeeded.
+fn download_saved_run(id: u64, commit: &str, folder: &Path) -> Result<()> {
+    let run_value = api(&format!("actions/runs/{id}"))?;
+    if !matches_run(&run_value, commit) {
+        return Err("The saved Actions run does not match its public commit".into());
+    }
+    wait_for_run(id, run_value)?;
+    download_run(id, folder).map_err(|error| {
+        format!(
+            "{error}\nIf the run's artifacts expired, remove run.json from the release \
+             folder to check only the published asset names and states"
+        )
+    })
+}
+
+/// `work/artifacts`, filled by `download` through a temporary folder when it
+/// is missing, so an interrupted download leaves no partial artifacts.
+fn keep_artifacts(work: &Path, download: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
     let artifacts = work.join("artifacts");
     if !artifacts.exists() {
-        let download = tempfile::Builder::new()
+        let folder = tempfile::Builder::new()
             .prefix("download-")
             .tempdir_in(work)
             .map_err(|error| format!("cannot create a download folder: {error}"))?;
-        let downloaded = download.path().join("artifacts");
-        run(gh()
-            .args([
-                "run",
-                "download",
-                &id.to_string(),
-                "--pattern",
-                "shield-*",
-                "--dir",
-            ])
-            .arg(&downloaded)
-            .args(["--repo", REPO]))?;
+        let downloaded = folder.path().join("artifacts");
+        download(&downloaded)?;
         fs::rename(&downloaded, &artifacts)
             .map_err(|error| format!("cannot keep the downloaded artifacts: {error}"))?;
     }
     Ok(artifacts)
+}
+
+/// Holds `work/lock` so only one command writes `work` at a time.
+fn lock_release(work: &Path, version: &str) -> Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(work.join("lock"))
+        .map_err(|error| format!("cannot open the release lock: {error}"))?;
+    lock.try_lock()
+        .map_err(|_| format!("Another Shield {version} release is running"))?;
+    Ok(lock)
 }
 
 fn read_state(state: &Path) -> Result<Option<(String, u64)>> {
@@ -467,19 +506,18 @@ fn candidate_digests(mut assets: Vec<PathBuf>) -> Result<BTreeMap<String, String
     asset_digests(&assets)
 }
 
-/// The saved run's commit and the expected asset digests, when `work` holds
-/// the verified candidates of an earlier run.
+/// The saved run's commit and its verified candidates' digests, or `None`
+/// when `work` records no run. `download` fetches the run's candidates when
+/// `work` does not hold them yet.
 fn saved_candidates(
     work: &Path,
     version: &str,
+    download: &dyn Fn(u64, &str, &Path) -> Result<()>,
 ) -> Result<Option<(String, BTreeMap<String, String>)>> {
-    let artifacts = work.join("artifacts");
-    let Some((commit, _)) = read_state(&work.join("run.json"))? else {
+    let Some((commit, id)) = read_state(&work.join("run.json"))? else {
         return Ok(None);
     };
-    if !artifacts.exists() {
-        return Ok(None);
-    }
+    let artifacts = keep_artifacts(work, |folder| download(id, &commit, folder))?;
     let (assets, _) = candidate_files(&artifacts, version, &commit)?;
     Ok(Some((commit, candidate_digests(assets)?)))
 }
@@ -653,7 +691,13 @@ pub fn main(options: &Options) -> Result<()> {
     let work = package.join("dist/release").join(version);
     if let Some(current) = release_by_tag(&tag)?.filter(|release| release["draft"] == false) {
         let url = current["html_url"].as_str().unwrap_or_default();
-        if let Some((commit, expected)) = saved_candidates(&work, version)? {
+        let saved = if work.join("run.json").exists() {
+            let _lock = lock_release(&work, version)?;
+            saved_candidates(&work, version, &download_saved_run)?
+        } else {
+            None
+        };
+        if let Some((commit, expected)) = saved {
             verify_published(&current, version, Some(&expected))?;
             verify_tag(&tag, &commit)?;
             println!("Verified existing release {url} against the local candidates");
@@ -665,7 +709,7 @@ pub fn main(options: &Options) -> Result<()> {
             )?;
             println!(
                 "Checked the asset names and states of existing release {url}; \
-                 without local candidates their bytes were not compared"
+                 without a saved run their bytes were not compared"
             );
         }
         website_step(&tag);
@@ -673,13 +717,7 @@ pub fn main(options: &Options) -> Result<()> {
     }
     fs::create_dir_all(&work)
         .map_err(|error| format!("cannot create {}: {error}", work.display()))?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(work.join("lock"))
-        .map_err(|error| format!("cannot open the release lock: {error}"))?;
-    lock.try_lock()
-        .map_err(|_| format!("Another Shield {version} release is running"))?;
+    let _lock = lock_release(&work, version)?;
     let commit = match (read_state(&work.join("run.json"))?, run_id) {
         (Some((commit, _)), _) => commit,
         (None, Some(id)) => api(&format!("actions/runs/{id}"))?["head_sha"]
@@ -884,20 +922,74 @@ mod tests {
         );
     }
 
+    fn no_download(_: u64, _: &str, _: &Path) -> Result<()> {
+        panic!("the saved candidates are already downloaded")
+    }
+
+    fn save_run(work: &Path) {
+        fs::write(
+            work.join("run.json"),
+            json!({"commit": commit(), "run": 9}).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn release_assets(digests: &BTreeMap<String, String>) -> Value {
+        let assets: Vec<Value> = digests
+            .iter()
+            .map(|(name, sha256)| json!({"name": name, "state": "uploaded", "digest": format!("sha256:{sha256}")}))
+            .collect();
+        json!({"draft": false, "prerelease": false, "assets": assets})
+    }
+
+    #[test]
+    fn a_resumed_release_downloads_the_saved_run_to_compare_its_bytes() {
+        let work = tempfile::tempdir().unwrap();
+        save_run(work.path());
+        let calls = RefCell::new(Vec::new());
+        let download = |id: u64, commit: &str, folder: &Path| {
+            calls.borrow_mut().push((id, commit.to_owned()));
+            fs::create_dir(folder).unwrap();
+            fake_candidates(folder);
+            Ok(())
+        };
+        let (saved_commit, expected) = saved_candidates(work.path(), VERSION, &download)
+            .unwrap()
+            .unwrap();
+        assert_eq!(*calls.borrow(), [(9, commit())]);
+        assert_eq!(saved_commit, commit());
+        assert!(work.path().join("artifacts").is_dir());
+        assert_eq!(expected.len(), expected_assets(VERSION).len() - 2);
+
+        let (_, again) = saved_candidates(work.path(), VERSION, &no_download)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again, expected);
+
+        let failed = tempfile::tempdir().unwrap();
+        save_run(failed.path());
+        let refuse = |_: u64, _: &str, _: &Path| Err("Actions build 9 failed".to_owned());
+        let error = saved_candidates(failed.path(), VERSION, &refuse).unwrap_err();
+        assert!(error.contains("failed"), "{error}");
+        assert!(!failed.path().join("artifacts").exists());
+    }
+
     #[test]
     fn an_existing_release_is_checked_against_saved_candidates() {
         let work = tempfile::tempdir().unwrap();
-        assert!(saved_candidates(work.path(), VERSION).unwrap().is_none());
+        assert!(
+            saved_candidates(work.path(), VERSION, &no_download)
+                .unwrap()
+                .is_none()
+        );
 
         let artifacts = work.path().join("artifacts");
         fs::create_dir(&artifacts).unwrap();
         fake_candidates(&artifacts);
-        fs::write(
-            work.path().join("run.json"),
-            json!({"commit": commit(), "run": 9}).to_string(),
-        )
-        .unwrap();
-        let (_, unsigned) = saved_candidates(work.path(), VERSION).unwrap().unwrap();
+        save_run(work.path());
+        let (_, unsigned) = saved_candidates(work.path(), VERSION, &no_download)
+            .unwrap()
+            .unwrap();
         assert_eq!(unsigned.len(), expected_assets(VERSION).len() - 2);
 
         for target in TARGETS
@@ -909,24 +1001,19 @@ mod tests {
                 .join(archive_name(VERSION, target));
             fs::write(signing::bundle_path(&archive), b"bundle").unwrap();
         }
-        let (saved_commit, expected) = saved_candidates(work.path(), VERSION).unwrap().unwrap();
+        let (saved_commit, expected) = saved_candidates(work.path(), VERSION, &no_download)
+            .unwrap()
+            .unwrap();
         assert_eq!(saved_commit, commit());
         assert_eq!(expected.len(), unsigned.len() + 2);
-        let assets = |digests: &BTreeMap<String, String>| -> Vec<Value> {
-            digests
-                .iter()
-                .map(|(name, sha256)| json!({"name": name, "state": "uploaded", "digest": format!("sha256:{sha256}")}))
-                .collect()
-        };
-        let published = json!({"draft": false, "prerelease": false, "assets": assets(&expected)});
+        let published = release_assets(&expected);
         verify_published(&published, VERSION, Some(&unsigned)).unwrap();
-        let release = json!({"draft": false, "prerelease": false, "assets": assets(&expected)});
-        verify_published(&release, VERSION, Some(&expected)).unwrap();
+        verify_published(&published, VERSION, Some(&expected)).unwrap();
 
         let mut tampered = expected.clone();
         let archive = archive_name(VERSION, "x86_64-unknown-linux-gnu");
         tampered.insert(archive, "f".repeat(64));
-        let release = json!({"draft": false, "prerelease": false, "assets": assets(&tampered)});
+        let release = release_assets(&tampered);
         verify_published(&release, VERSION, None).unwrap();
         let error = verify_published(&release, VERSION, Some(&expected)).unwrap_err();
         assert!(error.contains("differ"), "{error}");
