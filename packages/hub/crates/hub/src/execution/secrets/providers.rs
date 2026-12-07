@@ -241,6 +241,7 @@ fn agent(deadline: Instant) -> Result<ureq::Agent> {
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(remaining))
+        .tls_config(crate::integrations::tls::ureq().build())
         .build()
         .into())
 }

@@ -14,4 +14,5 @@ pub(crate) mod native_client;
 pub(crate) mod proxy;
 #[cfg(unix)]
 pub mod proxy_connector;
+pub(crate) mod tls;
 pub(crate) mod workspace_mcp;

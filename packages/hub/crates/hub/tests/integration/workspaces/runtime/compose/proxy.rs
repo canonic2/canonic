@@ -3,7 +3,10 @@
 use super::{super::routing::Routed, *};
 use crate::owned_child::OwnedChild;
 use canonic_hub_proxy_protocol::POLL_PATH;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _};
+use rustls::{
+    crypto::aws_lc_rs,
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _},
+};
 use sha2::{Digest as _, Sha256};
 use std::{
     net::TcpListener,
@@ -171,6 +174,7 @@ impl Edge {
             .http_status_as_error(false)
             .tls_config(
                 TlsConfig::builder()
+                    .unversioned_rustls_crypto_provider(Arc::new(aws_lc_rs::default_provider()))
                     .root_certs(RootCerts::from([root]))
                     .build(),
             )
@@ -410,17 +414,15 @@ fn hub_proxy_connector_refuses_an_untrusted_edge() {
 fn fixture_tls() -> (PathBuf, Arc<rustls::ServerConfig>) {
     let tls = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auth-tls");
     let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from_pem_file(tls.join("server.pem")).unwrap()],
-            PrivateKeyDer::from_pem_file(tls.join("server-key.pem")).unwrap(),
-        )
-        .unwrap(),
+        rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(tls.join("server.pem")).unwrap()],
+                PrivateKeyDer::from_pem_file(tls.join("server-key.pem")).unwrap(),
+            )
+            .unwrap(),
     );
     (tls.join("ca.pem"), config)
 }

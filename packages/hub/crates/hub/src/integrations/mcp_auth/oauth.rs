@@ -63,6 +63,7 @@ impl Http {
             .max_redirects(0)
             .timeout_global(Some(timeout))
             .user_agent("hub")
+            .tls_config(crate::integrations::tls::ureq().build())
             .build();
         Self {
             agent: config.into(),

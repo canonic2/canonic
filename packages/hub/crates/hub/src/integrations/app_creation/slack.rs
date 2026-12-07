@@ -24,6 +24,7 @@ impl Slack {
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(20)))
             .timeout_connect(Some(Duration::from_secs(5)))
+            .tls_config(crate::integrations::tls::ureq().build())
             .build()
             .into()
     }

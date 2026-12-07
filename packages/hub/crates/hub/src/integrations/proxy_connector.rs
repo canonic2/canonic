@@ -15,7 +15,7 @@ use std::{
 use ureq::{
     Agent,
     http::{Request, StatusCode, Uri, header},
-    tls::{Certificate, RootCerts, TlsConfig},
+    tls::{Certificate, RootCerts},
 };
 
 use crate::{
@@ -144,7 +144,7 @@ impl Connector {
         };
         let edge = agent(EDGE_WAIT)
             .https_only(true)
-            .tls_config(TlsConfig::builder().root_certs(roots).build())
+            .tls_config(crate::integrations::tls::ureq().root_certs(roots).build())
             .build()
             .new_agent();
         let mut random = [0; 16];
@@ -348,4 +348,5 @@ fn agent(timeout: Duration) -> ureq::config::ConfigBuilder<ureq::typestate::Agen
         .max_redirects_will_error(false)
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
+        .tls_config(crate::integrations::tls::ureq().build())
 }

@@ -438,6 +438,7 @@ impl Client {
             .max_redirects(0)
             .http_status_as_error(false)
             .proxy(None)
+            .tls_config(crate::integrations::tls::ureq().build())
             .build();
         Ok(ureq::Agent::with_parts(
             config,

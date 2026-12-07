@@ -95,12 +95,11 @@ impl Client {
     }
 
     pub(super) fn with_roots(roots: rustls::RootCertStore) -> anyhow::Result<Self> {
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let config =
+            rustls::ClientConfig::builder_with_provider(crate::integrations::tls::provider())
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         Ok(Self {
             tls: Arc::new(config),
         })

@@ -33,17 +33,16 @@ impl TlsServer {
             tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             tcp.set_write_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
-            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from_pem_slice(CERT).unwrap()],
-                PrivateKeyDer::from_pem_slice(KEY).unwrap(),
-            )
-            .unwrap();
+            let config =
+                rustls::ServerConfig::builder_with_provider(crate::integrations::tls::provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(
+                        vec![CertificateDer::from_pem_slice(CERT).unwrap()],
+                        PrivateKeyDer::from_pem_slice(KEY).unwrap(),
+                    )
+                    .unwrap();
             let mut tls = rustls::StreamOwned::new(
                 rustls::ServerConnection::new(Arc::new(config)).unwrap(),
                 tcp,

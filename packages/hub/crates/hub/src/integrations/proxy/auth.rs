@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use ureq::tls::{Certificate, RootCerts, TlsConfig};
+use ureq::tls::{Certificate, RootCerts};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -75,7 +75,7 @@ impl Controller {
             .timeout_global(Some(WAIT))
             .max_redirects(0)
             .http_status_as_error(false)
-            .tls_config(TlsConfig::builder().root_certs(roots).build())
+            .tls_config(crate::integrations::tls::ureq().root_certs(roots).build())
             .build()
             .new_agent();
         Ok(Self {

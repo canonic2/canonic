@@ -44,8 +44,8 @@ ring = "0.17"
 tempfile.workspace = true
 fs2 = "0.4"
 zeroize = "1.8"
-ureq = { version = "~3.5.2", default-features = false, features = ["rustls"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "~3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 webpki-roots = "1.0"
 base64 = "0.23"
 url = "2.5.9"
