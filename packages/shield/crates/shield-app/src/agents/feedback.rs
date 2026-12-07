@@ -90,6 +90,7 @@ fn raw_deny(code: &str) -> Reply {
         "operator-cli" => "Shield's operator CLI is unavailable to agents. For diagnostics use doctor or status; for command help use docs_search or docs_read. For registrations use mcp_setup with explicit agents and repair: true to review conflicts; project may name an explicit enrolled repair target without changing this connection's project. For policy changes use policy_propose and copy apply_arguments unchanged into policy_apply. Registration and policy changes each require the user's confirmation; policy rules and session grants cannot open the operator CLI.".to_owned(),
         "hub-shield-confirmation" => "Shield refused this Hub launch. Ask the user to run the command in their own terminal and answer Shield's confirmation there.".to_owned(),
         "protected-access" => format!("{PROTECTED_ACCESS} Changes to Shield's private state and cache are blocked. {SHIELD_MCP_RECOVERY}"),
+        "cwd-unresolved" => "Shield: a redirect names a relative or unresolved path, and Shield could not resolve the shell's working folder at that point, for example after a `cd` into a missing folder (cwd-unresolved). Use an absolute literal path, or create the folder in an earlier command.".to_owned(),
         "project-read-denied" => "Shield: the project's read exclusions block this content. Continue without it or narrow the request.".to_owned(),
         "project-write-denied" => "Shield: the project's write exclusions block this change. Continue without it or narrow the request.".to_owned(),
         "codex-prefix-drift" => "Shield could not verify the generated Codex prefix rules file against active policy. Use doctor to review integration repair, then restart Codex to reload its rules.".to_owned(),
@@ -648,7 +649,8 @@ fn response(
         return Some(reply);
     }
     if let Some(
-        code @ ("project-read-denied"
+        code @ ("cwd-unresolved"
+        | "project-read-denied"
         | "project-write-denied"
         | "codex-prefix-drift"
         | "codex-prefix-unverified"),

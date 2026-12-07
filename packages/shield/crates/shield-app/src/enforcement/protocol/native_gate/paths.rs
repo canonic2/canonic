@@ -104,6 +104,8 @@ pub(super) enum Protection {
     /// such as a patch or a stash, or from committed content that differs;
     /// the user decides.
     Undetermined,
+    /// A relative redirect follows a `cd` whose folder could not be resolved.
+    CwdUnresolved,
     Blocked,
     /// The active project excludes this content from reads.
     DeniedRead,
@@ -850,8 +852,8 @@ fn inspect_recorded(
             {
                 return finding;
             }
-            if unresolved_redirect(value) || destructive(value, root, cwd, cwd_known, guard) {
-                return (Protection::Blocked, None);
+            if let Some(level) = unchecked(value, root, cwd, cwd_known, guard) {
+                return (level, None);
             }
             let access = inspected_access(value, access, cwd_known.then_some((root, cwd)));
             let named = named_files(&value["request"], cwd, guard);
@@ -1289,6 +1291,22 @@ fn configuration_path(path: &Path, guard: Guard<'_>) -> bool {
             .iter()
             .any(|root| path.starts_with(resolve_existing(root)))
     })
+}
+
+/// Operations refused before their paths are inspected: a redirect whose
+/// target the unknown cwd hides, or a destructive command.
+fn unchecked(
+    value: &Value,
+    root: &Path,
+    cwd: &Path,
+    cwd_known: bool,
+    guard: Guard<'_>,
+) -> Option<Protection> {
+    if unresolved_redirect(value) {
+        Some(Protection::CwdUnresolved)
+    } else {
+        destructive(value, root, cwd, cwd_known, guard).then_some(Protection::Blocked)
+    }
 }
 
 fn unresolved_redirect(value: &Value) -> bool {

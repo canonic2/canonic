@@ -122,6 +122,18 @@ The request reached protected policy, runtime state, cache, or agent
 configuration. Use [the reviewed project workflows](project-review.md) to
 inspect or change the relevant settings.
 
+### `cwd-unresolved`
+
+A shell redirect names a relative or unresolved path at a point where Shield
+could not resolve the shell's working folder, so its target is unknown. For
+example, after a `cd` into a folder that does not exist yet, `cd -` without a
+known previous folder, `cd` through `CDPATH`, or a `cd` after a command that may
+have moved or linked folders. Use an absolute literal path, or create the folder
+in an earlier command. A `cd` into a folder that only an earlier `mkdir` in the
+same command creates, such as
+`mkdir -p /tmp/acme && cd /tmp/acme && echo hi > t.sh`, resolves and is checked
+like any other write.
+
 ### `sensitive-read`
 
 The request includes settings that may contain credentials, and this hook could

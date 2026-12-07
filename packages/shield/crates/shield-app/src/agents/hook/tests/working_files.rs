@@ -76,6 +76,7 @@ fn scoped_project_with_config(root: &Path, config: &str) -> review::Context {
             {"id":"cat","decision":"allow","conditions":{"domain":"argv","executable":"cat","arguments":{"kind":"any"}},"requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},"on_unmet":{"decision":"deny"}},
             {"id":"rg","decision":"allow","conditions":{"domain":"argv","executable":"rg","arguments":{"kind":"any"}},"requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},"on_unmet":{"decision":"deny"}},
             {"id":"printf","decision":"allow","conditions":{"domain":"argv","executable":"printf","arguments":{"kind":"any"}}},
+            {"id":"mkdir","decision":"allow","conditions":{"domain":"argv","executable":"mkdir","arguments":{"kind":"any"}}},
             {"id":"project-cwd","decision":"allow","conditions":{"domain":"argv","executable":"acme-project-only","arguments":{"kind":"any"}},"requirements":{"cwd":{"within":{"root":"project"}}},"on_unmet":{"decision":"deny"}},
             {"id":"git-output","decision":"allow","conditions":{"domain":"argv","executable":"git","arguments":{"kind":"prefix","values":[{"one_of":["diff","show"]}]}},"requirements":{"targets":{"action":"write","all":{"within":{"root":"write"}}}},"on_unmet":{"decision":"ask"}},
             {"id":"explicit-deny","decision":"deny","conditions":{"domain":"argv","executable":"acme-denied","arguments":{"kind":"any"}}}
@@ -1370,4 +1371,114 @@ fn working_files_relocated_configuration_remains_protected_inside_temporary_root
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_writes_after_cd_into_a_new_folder_use_that_folder() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let project = parent.join("project");
+    let scratch = parent.join("temporary");
+    let config = scratch.join("acme-agent/configuration");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    std::os::unix::fs::symlink(&config, scratch.join("alias")).unwrap();
+    let context = scoped_project(&project);
+    let scope = WorkingFiles {
+        write: vec![scratch.clone()],
+        protected: vec![config.clone()],
+        ..WorkingFiles::default()
+    };
+    let shell = |agent: &str, source: String| {
+        protocol::evaluate_native(
+            &project,
+            &serde_json::to_vec(
+                &json!({"protocol_version":1,"request_id":"cd-new-folder-acme",
+                "expected_project_id":context.project_id,"cwd":project,
+                "operation":{"kind":"shell","source":source,"dialect":"bash"},
+                "host":null,"approval_request_id":null}),
+            )
+            .unwrap(),
+            &json!({}),
+            NativeContext {
+                integration: agent,
+                event: Event::Before,
+                approval: NativeApproval::Prompt,
+                session_mode: crate::review::session_modes::Mode::Default,
+                context_complete: true,
+                working_files: Some(&scope),
+            },
+            None,
+            &|_| {},
+        )
+        .0
+    };
+    let sub = scratch.join("sub");
+    for agent in ["claude", "codex"] {
+        // The reported form: the folder is created by the same command.
+        let created = shell(
+            agent,
+            format!(
+                "mkdir -p '{0}' && cd '{0}' && printf 'echo hi\\n' > t.sh",
+                sub.display()
+            ),
+        );
+        assert_eq!(created["decision"], "allow", "{agent}: {created}");
+        // A new folder reached through a link stays under the link's target.
+        let linked = shell(
+            agent,
+            format!(
+                "mkdir -p '{0}' && cd '{0}' && printf acme > settings.json",
+                scratch.join("alias/new").display()
+            ),
+        );
+        assert_eq!(linked["decision"], "deny", "{agent}: {linked}");
+        assert_eq!(linked["code"], "protected-access", "{agent}: {linked}");
+        // Without the `mkdir`, the missing folder stays unresolved and the
+        // refusal says so instead of naming protected state.
+        let unresolved = shell(
+            agent,
+            format!(
+                "cd '{}' && printf 'echo hi\\n' > t.sh",
+                scratch.join("missing").display()
+            ),
+        );
+        assert_eq!(unresolved["decision"], "deny", "{agent}: {unresolved}");
+        assert_eq!(
+            unresolved["code"], "cwd-unresolved",
+            "{agent}: {unresolved}"
+        );
+        assert_eq!(
+            unresolved["fixed_protection"], true,
+            "{agent}: {unresolved}"
+        );
+        // A link with an unresolved operand after the `mkdir` may redirect
+        // the new folder into protected state, so the write stays refused.
+        let linked_later = shell(
+            agent,
+            format!(
+                "mkdir -p '{0}' && ln -s '{1}'\"${{RANDOM:0:0}}\" '{0}/l' && cd '{0}/l' && printf acme > settings.json",
+                scratch.join("w").display(),
+                config.display()
+            ),
+        );
+        assert_eq!(linked_later["decision"], "deny", "{agent}: {linked_later}");
+        assert_eq!(
+            linked_later["code"], "cwd-unresolved",
+            "{agent}: {linked_later}"
+        );
+        // A protected target elsewhere in the request takes precedence.
+        let mixed = shell(
+            agent,
+            format!(
+                "printf acme > '{}'; cd '{}' && printf x > t.sh",
+                config.join("settings.json").display(),
+                scratch.join("missing").display()
+            ),
+        );
+        assert_eq!(mixed["code"], "protected-access", "{agent}: {mixed}");
+        assert_eq!(mixed["fixed_protection"], true, "{agent}: {mixed}");
+    }
+    assert!(!sub.exists(), "evaluation must not run the command");
 }
