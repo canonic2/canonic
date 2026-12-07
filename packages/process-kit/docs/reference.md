@@ -46,9 +46,45 @@ second step fails, the new directory may remain. The method performs no rollback
 Use `Root::prepare()` instead when missing parent directories should also be
 created and an existing private root may be reused.
 
-`Lease::verify()` rechecks the private directory and lock-anchor identity. Use it
-before product-owned writes outside the endpoint loop; it does not make later
-filesystem operations atomic with that check.
+`Lease::acquire(&root, wait)` takes the root's single-instance lease. The root
+keeps two persistent private anchor files. The owner holds an exclusive lock
+on `manager.lock` and a shared lock on `liveness.lock` for the life of the lease.
+
+`Root::leased()` reports whether an owner holds the lease, without creating a
+directory or file. A probe briefly takes an exclusive lock on `liveness.lock`
+and never locks `manager.lock` on a root this release created or has owned,
+so it cannot make a concurrent `Lease::acquire` return `AlreadyRunning`, even
+one with zero wait and on a fresh root. The result is advisory. Concurrent
+probes can mistake each other for an owner, and an owner can go undetected
+while it takes or releases the two locks.
+
+An acquirer that wins exclusion waits for an in-flight probe to release
+`liveness.lock`. That wait is outside `wait` and has no deadline: a probing
+process suspended while it holds `liveness.lock` keeps the acquirer waiting,
+and other acquirers receive `AlreadyRunning`, until the probe resumes or exits.
+
+A root whose `manager.lock` was created by an earlier release of this library
+is probed through `manager.lock` until an owner from this release creates
+`liveness.lock`, so the older owner reads as leased even after an acquisition
+from this release fails against it. Until then, such a probe can hold
+`manager.lock` and make a zero-wait acquisition return `AlreadyRunning`. A
+probe that chose `manager.lock` before `liveness.lock` existed can still do so
+until it finishes, and a client built on an earlier release can do so at any
+time, so the guarantee holds only once every probing client uses this release.
+After a downgrade, a root with
+`liveness.lock` reads as unleased while an older owner holds `manager.lock`.
+Any successor still receives `AlreadyRunning` while the older owner holds that
+lock.
+
+If `manager.lock` is renamed or replaced while its owner runs, that owner keeps
+its shared lock on `liveness.lock`, so `Root::leased()` reports the root as
+leased until the owner exits, and connect-or-start waits rather than launching
+a successor. The library does not repair replaced anchors; recover with an
+explicit `Lease::acquire`.
+
+`Lease::verify()` rechecks the private directory and the identities of both
+anchors. Use it before product-owned writes outside the endpoint loop. Later
+filesystem operations still run separately from that check.
 
 For a custom driver, `Lease::bind(control)` returns an `Endpoint` borrowing the
 lease. `Endpoint::listener() -> &net::Listener` borrows its bound listener.
