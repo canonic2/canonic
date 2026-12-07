@@ -1532,11 +1532,16 @@ impl Analysis<'_> {
         {
             return Ok(web.evaluated);
         }
-        if crate::location::text_read_only(&request.executable, &arguments)
-            && let Some(files) = crate::location::text_files(&request.executable, &arguments)
-            && !files.is_empty()
-        {
-            let sources = files.into_iter().map(|(_, path)| path).collect();
+        let stable = !state.filesystem_unknown
+            && self
+                .working_files
+                .is_none_or(|scope| !scope.filesystem_unknown);
+        if let Some(sources) = crate::location::text_read_sources(
+            &request.executable,
+            &request.arguments,
+            std::path::Path::new(&request.cwd),
+            stable,
+        ) {
             return self.read_evaluation(request, sources);
         }
         Ok((evaluation, None))

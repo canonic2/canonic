@@ -3258,3 +3258,53 @@ fn missing_text_filter_inputs_keep_read_boundaries() {
         }
     }
 }
+
+#[test]
+fn jq_data_bindings_follow_read_target_policy() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    let outside_file = outside.path().join("outside.json");
+    std::fs::write(&outside_file, "{}").unwrap();
+    std::fs::write(root.path().join("item"), "{}").unwrap();
+    std::fs::create_dir(root.path().join("private")).unwrap();
+    std::fs::create_dir(root.path().join("directory")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_file, root.path().join("escape")).unwrap();
+        std::os::unix::fs::symlink("missing", root.path().join("dangling")).unwrap();
+    }
+    let evaluator = prepared(vec![
+        json!({"id":"read","decision":"allow","conditions":{"domain":"argv","executable":"jq","arguments":{"kind":"any"}},"requirements":{"targets":{"action":"read","all":{"within":{"root":"project"},"exclude":[{"root":"project","path":"private"}]}}},"on_unmet":{"decision":"deny"}}),
+    ]);
+    let check = |arguments: &[&str], expected| {
+        let request = Request {
+            executable: "jq".into(),
+            arguments: arguments.iter().map(|value| (*value).into()).collect(),
+            cwd: root.path().to_string_lossy().into_owned(),
+            project: root.path().to_string_lossy().into_owned(),
+        };
+        assert_eq!(
+            evaluator.evaluate(&request).unwrap().decision,
+            expected,
+            "{request:?}"
+        );
+    };
+    for flag in ["--slurpfile", "--rawfile"] {
+        check(&["-n", flag, "data", "item", "$data"], Decision::Allow);
+        for (file, expected) in [
+            ("item", Decision::Allow),
+            ("missing", Decision::Allow),
+            ("private/missing", Decision::Deny),
+            ("directory", Decision::Deny),
+            (outside_file.to_str().unwrap(), Decision::Deny),
+            #[cfg(unix)]
+            ("escape", Decision::Deny),
+            #[cfg(unix)]
+            ("dangling", Decision::Deny),
+        ] {
+            check(&[flag, "data", file, "$data", "item"], expected);
+        }
+        check(&[flag, "data", "item", "inputs"], Decision::Deny);
+        check(&[flag, "data", "item", "-f", "program.jq"], Decision::Deny);
+    }
+}

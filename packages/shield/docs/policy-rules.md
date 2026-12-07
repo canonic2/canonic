@@ -555,14 +555,16 @@ other read or write, so an Allow limited to project reads does not cover an
 edit. The `e` command and flag, blocks and GNU's `*` backup
 suffixes remain unmodeled; awk supports print statements of
 numeric fields, optionally with `-F`; jq supports expressions that compute only
-from their input, such as field lookups, `select`, `map`, `sort_by`, `@tsv` and
-variables from `as` or `--arg`, but not `$ENV`, `env`, `input`, modules or
-program files (`-f`, `--slurpfile`, `--rawfile`). Their submitted
-syntax does not load program files, run helpers or access the environment, and
-loads no input other than the named targets.
+from supplied data, such as field lookups, `select`, `map`, `sort_by`, `@tsv`
+and variables from `as` or `--arg`. With a supported inline filter,
+`--slurpfile NAME FILE` binds an array of parsed JSON values and
+`--rawfile NAME FILE` binds text. Rules that check read targets see each
+binding file, including one named `-`, alongside the positional input paths.
+Environment and input builtins (`$ENV`, `env`, `input`, `inputs`), modules and
+program files (`-f`, `--from-file`) remain unmodeled.
 Sort output files, uniq's second output operand and arbitrary programs
-remain unmodeled. Options precede the program and file operands. A `-` operand
-reads standard input. Packs decide whether to allow these forms or ask.
+remain unmodeled. Options precede the program and file operands. A positional
+`-` reads standard input. Packs decide whether to allow these forms or ask.
 
 ### Base64 transformations
 
