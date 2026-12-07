@@ -27,6 +27,11 @@ impl Drop for Abandon {
     }
 }
 
+struct Attachment {
+    stream: Stream,
+    macos_arm64: bool,
+}
+
 /// Run a blocking library exchange with the manager for `root`.
 async fn exchange<T: Send + 'static>(
     root: &Path,
@@ -116,6 +121,7 @@ fn prepare_browser_call(name: &str, args: &Value, message: &mut Value) {
     if name != "browser_connect" {
         return;
     }
+    require_browser_host(requirements, arm_browser_connect(name));
     for (field, capability) in [
         ("mediaFixtures", "browser_media_fixtures_v1"),
         ("channel", "browser_installed_channels_v1"),
@@ -136,6 +142,16 @@ fn prepare_browser_call(name: &str, args: &Value, message: &mut Value) {
             .entry("mode")
             .or_insert_with(|| json!(crate::browser::contract::Mode::default()));
     }
+}
+
+fn require_browser_host(requirements: &mut Vec<Value>, macos_arm64: bool) {
+    if macos_arm64 {
+        requirements.push(json!(wire::BROWSER_MACOS_ARM64));
+    }
+}
+
+fn arm_browser_connect(name: &str) -> bool {
+    name == "browser_connect" && crate::browser::preparation::macos_arm64_bundle_host()
 }
 
 fn requires_browser_app_features(request: &Value) -> bool {
@@ -181,7 +197,7 @@ pub(crate) struct Client {
     /// before it belonged to the ended task and are refused.
     task_ended: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     /// An open connection that keeps the manager running for this MCP server.
-    attachment: Arc<tokio::sync::Mutex<Option<Stream>>>,
+    attachment: Arc<tokio::sync::Mutex<Option<Attachment>>>,
     /// Whether this client may start an absent manager.
     start: bool,
 }
@@ -368,7 +384,7 @@ impl Client {
             };
         }
         if self.kind == Kind::Mcp {
-            self.ensure_attached().await?;
+            self.ensure_attached(arm_browser_connect(name)).await?;
         }
         match self.send(&message, self.start).await {
             // The manager this connection was attached to exited or drains;
@@ -460,29 +476,37 @@ impl Client {
         // command's future and exceed the compiler's layout depth.
         Box::pin(caller.call(name, args)).await
     }
-    pub(crate) async fn ensure_attached(&self) -> Result<()> {
+    pub(crate) async fn ensure_attached(&self, macos_arm64: bool) -> Result<()> {
         if let Some(error) = &self.root_error {
             return Err(error.clone());
         }
         let mut attachment = self.attachment.lock().await;
         // A manager that exited or drained closed its end: attach to the
         // manager that serves the next request instead.
-        let open = attachment.as_mut().is_some_and(|stream| {
+        let open = attachment.as_mut().is_some_and(|attachment| {
+            if macos_arm64 && !attachment.macos_arm64 {
+                return false;
+            }
             let mut byte = [0_u8; 1];
-            matches!(stream.read(&mut byte), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+            matches!(attachment.stream.read(&mut byte), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         });
         if open {
             return Ok(());
         }
+        // Release our old presence hold before asking the manager to retire.
+        attachment.take();
         let connection = self.connection_id.clone().unwrap_or_default();
         let stream = exchange(&self.root, self.start, move |target| {
-            target.attach(&connection)
+            target.attach(&connection, macos_arm64)
         })
         .await?;
         stream
             .set_nonblocking(true)
             .map_err(|_| Error::new("HOST_IO", "Cannot keep the manager attachment"))?;
-        *attachment = Some(stream);
+        *attachment = Some(Attachment {
+            stream,
+            macos_arm64,
+        });
         Ok(())
     }
     /// Deliver `message` once to a manager of this protocol, starting one
@@ -915,6 +939,9 @@ mod tests {
             "browser_native_chrome_v1",
             "browser_preparation_v1",
         ];
+        if crate::browser::preparation::macos_arm64_bundle_host() {
+            expected.push(wire::BROWSER_MACOS_ARM64);
+        }
         let mut message = json!({});
         prepare_browser_call("browser_connect", &args, &mut message);
         assert_eq!(message["requires"], json!(expected));
@@ -948,6 +975,35 @@ mod tests {
         prepare_browser_call("browser_connect", &args, &mut message);
         assert_eq!(message["requires"], json!(expected));
         assert!(wire::CAPABILITIES.contains(&"browser_attachment_credentials_v2"));
+    }
+
+    #[test]
+    fn arm_browser_connect_requires_a_native_manager_capability() {
+        use canonic_process_kit::protocol::Identity;
+
+        let mut message = json!({});
+        prepare_browser_call(
+            "browser_connect",
+            &json!({"engine":"firefox"}),
+            &mut message,
+        );
+        let requirements = message["requires"].as_array_mut().unwrap();
+        // Exercise the ARM requirement on Intel as well.
+        requirements.retain(|name| name != wire::BROWSER_MACOS_ARM64);
+        require_browser_host(requirements, true);
+        let requirements: Vec<String> =
+            serde_json::from_value(message["requires"].clone()).unwrap();
+        let mut capabilities: Vec<_> = wire::CAPABILITIES
+            .iter()
+            .filter(|&&name| name != wire::BROWSER_MACOS_ARM64)
+            .map(|&name| name.to_owned())
+            .collect();
+        let predecessor =
+            Identity::new(super::super::RELEASE.into(), PROTOCOL, capabilities.clone()).unwrap();
+        assert!(predecessor.require(PROTOCOL, &requirements).is_err());
+        capabilities.push(wire::BROWSER_MACOS_ARM64.into());
+        let native = Identity::new(super::super::RELEASE.into(), PROTOCOL, capabilities).unwrap();
+        assert!(native.require(PROTOCOL, &requirements).is_ok());
     }
 
     #[test]

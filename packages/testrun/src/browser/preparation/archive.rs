@@ -273,13 +273,18 @@ pub(super) fn extract(source: &Path, root: &Path, is_zip: bool) -> Result<()> {
     }
     output.finish()
 }
-fn tree(root: &Path, artifact: &Artifact) -> Result<String> {
-    let canonical = fs::canonicalize(root).map_err(io)?;
-    let root = canonical.as_path();
+/// The tree digest, or `None` when the entry differs from its pinned digest.
+fn tree(root: &Path, artifact: &Artifact) -> Result<Option<String>> {
+    let root = fs::canonicalize(root).map_err(io)?;
+    let receipt = root.join("verified.json");
+    let dependency_marker = root.join("DEPENDENCIES_VALIDATED");
+    let extensions =
+        manifest::external_extensions_directory(artifact).map(|directory| root.join(directory));
     let mut hash = Sha256::new();
-    let mut pending = vec![root.to_path_buf()];
+    let mut pending = vec![root.clone()];
     let mut count = 0;
     let mut bytes = 0u64;
+    let mut entry_verified = artifact.entry_sha256.is_none();
     while let Some(directory) = pending.pop() {
         let mut entries = fs::read_dir(&directory)
             .map_err(io)?
@@ -288,12 +293,10 @@ fn tree(root: &Path, artifact: &Artifact) -> Result<String> {
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let path = entry.path();
-            if path == root.join("verified.json") {
+            if path == receipt {
                 continue;
             }
-            if manifest::external_extensions_directory(artifact)
-                .is_some_and(|directory| path == root.join(directory))
-            {
+            if extensions.as_deref() == Some(path.as_path()) {
                 // Linux Chrome creates this directory when resolving its external
                 // extension path. Its presence is harmless only while empty.
                 let metadata = fs::symlink_metadata(&path).map_err(io)?;
@@ -311,9 +314,7 @@ fn tree(root: &Path, artifact: &Artifact) -> Result<String> {
                 }
                 continue;
             }
-            if manifest::has_dependency_marker(artifact)
-                && path == root.join("DEPENDENCIES_VALIDATED")
-            {
+            if path == dependency_marker && manifest::has_dependency_marker(artifact) {
                 let metadata = fs::symlink_metadata(&path).map_err(io)?;
                 if !metadata.is_file() || metadata.len() != 0 {
                     return Err(invalid());
@@ -337,11 +338,8 @@ fn tree(root: &Path, artifact: &Artifact) -> Result<String> {
             if count > MAX_FILES {
                 return Err(invalid());
             }
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| invalid())?
-                .to_str()
-                .ok_or_else(invalid)?;
+            let relative_path = path.strip_prefix(&root).map_err(|_| invalid())?;
+            let relative = relative_path.to_str().ok_or_else(invalid)?;
             hash.update((relative.len() as u64).to_le_bytes());
             hash.update(relative.as_bytes());
             let metadata = fs::symlink_metadata(&path).map_err(io)?;
@@ -361,7 +359,7 @@ fn tree(root: &Path, artifact: &Artifact) -> Result<String> {
                 hash.update(b"l");
                 let target = fs::read_link(&path).map_err(io)?;
                 safe_link(Path::new(relative), &target)?;
-                if !fs::canonicalize(&path).map_err(io)?.starts_with(root) {
+                if !fs::canonicalize(&path).map_err(io)?.starts_with(&root) {
                     return Err(invalid());
                 }
                 hash.update(target.to_str().ok_or_else(invalid)?.as_bytes());
@@ -371,19 +369,28 @@ fn tree(root: &Path, artifact: &Artifact) -> Result<String> {
                     return Err(invalid());
                 }
                 hash.update(b"f");
-                hash.update(digest(&path)?.as_bytes());
+                let file_sha256 = digest(&path)?;
+                entry_verified |= relative_path == Path::new(artifact.entry)
+                    && artifact.entry_sha256 == Some(file_sha256.as_str());
+                hash.update(file_sha256.as_bytes());
             } else {
                 return Err(invalid());
             }
         }
     }
-    Ok(crate::hex::encode(&hash.finalize()))
+    Ok(entry_verified.then(|| crate::hex::encode(&hash.finalize())))
 }
 pub(super) fn seal(root: &Path, artifact: &Artifact) -> Result<()> {
     if !root.join(artifact.entry).is_file() {
         return Err(invalid());
     }
-    let record = json!({"id":artifact.id,"archiveSha256":artifact.sha256,"archiveBytes":artifact.bytes,"treeSha256":tree(root, artifact)?,"source":artifact.url,"license":artifact.license});
+    let tree_sha256 = tree(root, artifact)?.ok_or_else(|| {
+        Error::new(
+            "BUNDLE_CHECKSUM",
+            "Extracted executable differs from its pinned SHA-256",
+        )
+    })?;
+    let record = json!({"id":artifact.id,"archiveSha256":artifact.sha256,"archiveBytes":artifact.bytes,"treeSha256":tree_sha256,"source":artifact.url,"license":artifact.license});
     crate::artifacts::write(
         &root.join("verified.json"),
         &serde_json::to_vec(&record).map_err(|_| invalid())?,
@@ -416,10 +423,8 @@ pub(super) fn verify_install(root: &Path, artifact: &Artifact) -> Result<()> {
     }
     let record: Value = serde_json::from_slice(&fs::read(root.join("verified.json")).map_err(io)?)
         .map_err(|_| invalid())?;
-    if record["id"] != artifact.id
-        || record["archiveSha256"] != artifact.sha256
-        || record["archiveBytes"] != artifact.bytes
-        || record["treeSha256"] != tree(root, artifact)?
+    if !matches_receipt(&record, artifact)
+        || tree(root, artifact)?.is_none_or(|tree_sha256| record["treeSha256"] != tree_sha256)
     {
         return Err(Error::new(
             "BUNDLE_CORRUPT",
@@ -427,4 +432,13 @@ pub(super) fn verify_install(root: &Path, artifact: &Artifact) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn matches_receipt(record: &Value, artifact: &Artifact) -> bool {
+    record["id"] == artifact.id
+        && record["archiveSha256"] == artifact.sha256
+        && record["archiveBytes"] == artifact.bytes
+        && record["treeSha256"].as_str().is_some_and(|digest| {
+            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }

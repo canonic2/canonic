@@ -766,6 +766,10 @@ prerequisites in the environment, followed by `-- --nocapture --test-threads=1`:
 | `cargo test --locked --features acceptance-downloads --lib browser::preparation::tests::private_downloads` | Downloads the four fixed HTTPS archives into a temporary private root, concurrently prepares both engines and verifies complete offline reuse; no browser launch |
 | `cargo test --locked --features acceptance-browser-public --test integration browser::` | macOS 15 x64; real CLI and stdio MCP with a test-owned cache and manager, automatic preparation, both headless engines, a browser shared by CLI and MCP, contexts, evaluation, diagnostic privacy, preview/recording alongside input, screenshots/transfers and disconnect; optional `TESTRUN_TEST_INSTALLED_BINARY=/absolute/path/to/testrun` selects an installed command; no external page URLs or devices |
 
+The Intel entries describe the verified acceptance matrix. Some Playwright
+comparison fixtures use literal Intel Node and Chrome paths. On Apple Silicon,
+select the matching native binaries and cache for focused lifecycle runs.
+
 For example,
 `TESTRUN_TEST_DEVICE=SELECTED-UDID cargo test --features acceptance-ios-device device_media:: -- --nocapture --test-threads=1`.
 Compile every retained acceptance case without acquiring a target using

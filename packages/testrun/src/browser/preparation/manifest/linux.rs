@@ -2,9 +2,6 @@
 
 use super::Artifact;
 
-pub(super) const NODE_EXECUTABLE_SHA256: &str =
-    "16143bdaa79716e871d3d9b2f50ce680bca293eba7f0c3fc1d004ed2258fc839";
-
 pub(super) static NODE: Artifact = Artifact {
     id: "node-24.12.0-linux-x64",
     url: "https://nodejs.org/dist/v24.12.0/node-v24.12.0-linux-x64.tar.gz",
@@ -12,6 +9,7 @@ pub(super) static NODE: Artifact = Artifact {
     bytes: 56_331_493,
     directory: "node-24.12.0",
     entry: "node-v24.12.0-linux-x64/bin/node",
+    entry_sha256: Some("16143bdaa79716e871d3d9b2f50ce680bca293eba7f0c3fc1d004ed2258fc839"),
     zip: false,
     license: "node-v24.12.0-linux-x64/LICENSE",
 };
@@ -23,6 +21,7 @@ pub(super) static FIREFOX: Artifact = Artifact {
     bytes: 116_377_639,
     directory: "browsers/firefox-1555",
     entry: "firefox/firefox",
+    entry_sha256: None,
     zip: true,
     license: "about:license (inside the Firefox distribution); https://www.mozilla.org/MPL/2.0/",
 };
@@ -34,6 +33,7 @@ pub(super) static WEBKIT: Artifact = Artifact {
     bytes: 100_816_904,
     directory: "browsers/webkit-2370",
     entry: "pw_run.sh",
+    entry_sha256: None,
     zip: true,
     license: "https://webkit.org/licensing-webkit/",
 };
@@ -45,6 +45,7 @@ pub(super) static CHROME: Artifact = Artifact {
     bytes: 200_206_486,
     directory: "browsers/chrome-156.0.8078.47",
     entry: "chrome-linux64/chrome",
+    entry_sha256: None,
     zip: true,
     license: "https://www.google.com/intl/en/chrome/terms/; bundled chrome-linux64/ABOUT",
 };

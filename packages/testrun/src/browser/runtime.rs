@@ -547,10 +547,10 @@ impl Owners {
                     "Headed browser launch requires the active Windows console session",
                 ));
             }
-        } else if !super::processes::initial_host() {
+        } else if !super::preparation::macos_bundle_host() {
             return Err(Error::new(
                 "HOST_UNAVAILABLE",
-                "Browser launch requires macOS 15 x64 or Windows x64",
+                "Browser launch requires macOS 15 (Apple Silicon or Intel) or Windows x64",
             ));
         }
         if self.closed.lock().expect("Browser end fences").len() >= 4096 {
@@ -1177,7 +1177,7 @@ pub(crate) fn inspect(name: &str, args: Value) -> Result<Value> {
 
 /// Reuse the owning contracts without probing dependencies or opening a browser.
 pub(crate) fn diagnostic_capabilities() -> Value {
-    let host = super::processes::initial_host() || super::processes::windows_bundle_host();
+    let host = super::preparation::macos_bundle_host() || super::processes::windows_bundle_host();
     let engines = [super::contract::Engine::Chrome,super::contract::Engine::Firefox,super::contract::Engine::Webkit].map(|engine|
         json!({"engine":engine,"nativeContract":super::preparation::host_capabilities(engine)}));
     json!({"registration":"implemented","availability":"unknown","hostSupported":host,

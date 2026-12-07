@@ -290,7 +290,7 @@ impl Session {
         let windows_supported = super::processes::windows_bundle_host()
             && (matches!(&bundle, BackendStart::Attach(_))
                 || super::processes::windows_mode_supported(options.mode));
-        if !super::processes::initial_host() && !windows_supported {
+        if !super::preparation::macos_bundle_host() && !windows_supported {
             return Err("HOST_UNAVAILABLE".into());
         }
         if matches!(&bundle, BackendStart::Launch(bundle) if !super::preparation::matches_node_identity(bundle))

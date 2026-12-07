@@ -2,10 +2,12 @@
 use super::*;
 
 mod linux;
+mod macos_arm64;
 mod windows;
 
 #[derive(Clone, Copy)]
 pub(super) enum Host {
+    Macos15Arm64,
     Macos15X64,
     Ubuntu26X64,
     WindowsX64,
@@ -19,8 +21,10 @@ impl Host {
     }
 
     fn detect() -> Option<Self> {
-        if super::super::processes::initial_host() {
-            return Some(Self::Macos15X64);
+        if let Some(host) = super::super::processes::macos_kernel_major()
+            .and_then(|major| Self::macos(std::env::consts::ARCH, major))
+        {
+            return Some(host);
         }
         if cfg!(all(windows, target_arch = "x86_64")) {
             return Some(Self::WindowsX64);
@@ -36,8 +40,21 @@ impl Host {
         None
     }
 
+    pub(super) const fn is_macos(self) -> bool {
+        matches!(self, Self::Macos15Arm64 | Self::Macos15X64)
+    }
+
+    pub(super) fn macos(arch: &str, kernel_major: u32) -> Option<Self> {
+        match (arch, kernel_major) {
+            ("aarch64", 24) => Some(Self::Macos15Arm64),
+            ("x86_64", 24) => Some(Self::Macos15X64),
+            _ => None,
+        }
+    }
+
     pub(super) const fn label(self) -> &'static str {
         match self {
+            Self::Macos15Arm64 => "darwin-arm64-macos15",
             Self::Macos15X64 => "darwin-x64-macos15",
             Self::Ubuntu26X64 => "linux-x64-ubuntu26.04",
             Self::WindowsX64 => "win32-x64",
@@ -46,6 +63,7 @@ impl Host {
 
     pub(super) const fn node(self) -> &'static Artifact {
         match self {
+            Self::Macos15Arm64 => &macos_arm64::NODE,
             Self::Macos15X64 => &NODE,
             Self::Ubuntu26X64 => &linux::NODE,
             Self::WindowsX64 => &windows::NODE,
@@ -53,15 +71,14 @@ impl Host {
     }
 
     pub(super) const fn node_executable_sha256(self) -> &'static str {
-        match self {
-            Self::Macos15X64 => super::super::contract::NODE_SHA256,
-            Self::Ubuntu26X64 => linux::NODE_EXECUTABLE_SHA256,
-            Self::WindowsX64 => windows::NODE_EXECUTABLE_SHA256,
-        }
+        self.node()
+            .entry_sha256
+            .expect("Pinned Node executable digest")
     }
 
     pub(super) const fn chrome(self) -> &'static Artifact {
         match self {
+            Self::Macos15Arm64 => &macos_arm64::CHROME,
             Self::Macos15X64 => &CHROME,
             Self::Ubuntu26X64 => &linux::CHROME,
             Self::WindowsX64 => &windows::CHROME,
@@ -70,6 +87,7 @@ impl Host {
 
     fn firefox(self) -> &'static Artifact {
         match self {
+            Self::Macos15Arm64 => &macos_arm64::FIREFOX,
             Self::Macos15X64 => &FIREFOX,
             Self::Ubuntu26X64 => &linux::FIREFOX,
             Self::WindowsX64 => &windows::FIREFOX,
@@ -78,6 +96,7 @@ impl Host {
 
     fn webkit(self) -> &'static Artifact {
         match self {
+            Self::Macos15Arm64 => &macos_arm64::WEBKIT,
             Self::Macos15X64 => &WEBKIT,
             Self::Ubuntu26X64 => &linux::WEBKIT,
             Self::WindowsX64 => &windows::WEBKIT,
@@ -99,6 +118,7 @@ pub(super) struct Artifact {
     pub bytes: u64,
     pub directory: &'static str,
     pub entry: &'static str,
+    pub entry_sha256: Option<&'static str>,
     pub zip: bool,
     pub license: &'static str,
 }
@@ -109,6 +129,7 @@ pub(super) static NODE: Artifact = Artifact {
     bytes: 52376978,
     directory: "node-24.12.0",
     entry: "node-v24.12.0-darwin-x64/bin/node",
+    entry_sha256: Some(super::super::contract::NODE_SHA256),
     zip: false,
     license: "node-v24.12.0-darwin-x64/LICENSE",
 };
@@ -119,6 +140,7 @@ pub(super) static CORE: Artifact = Artifact {
     bytes: 3172161,
     directory: "playwright-core-1.64.1",
     entry: "package/cli.js",
+    entry_sha256: None,
     zip: false,
     license: "package/LICENSE",
 };
@@ -129,6 +151,7 @@ static FIREFOX: Artifact = Artifact {
     bytes: 118829566,
     directory: "browsers/firefox-1555",
     entry: "firefox/Nightly.app/Contents/MacOS/firefox",
+    entry_sha256: None,
     zip: true,
     license: "about:license (inside the Firefox distribution); https://www.mozilla.org/MPL/2.0/",
 };
@@ -139,6 +162,7 @@ static WEBKIT: Artifact = Artifact {
     bytes: 88587279,
     directory: "browsers/webkit-2370",
     entry: "pw_run.sh",
+    entry_sha256: None,
     zip: true,
     license: "https://webkit.org/licensing-webkit/; bundled WebInspectorUI.framework resources include third-party licenses",
 };
@@ -149,6 +173,7 @@ pub(super) static CHROME: Artifact = Artifact {
     bytes: 205405847,
     directory: "browsers/chrome-156.0.8078.47",
     entry: "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    entry_sha256: None,
     zip: true,
     license: "https://www.google.com/intl/en/chrome/terms/; bundled chrome-mac-x64/ABOUT",
 };
@@ -175,6 +200,8 @@ pub(super) fn has_dependency_marker(artifact: &Artifact) -> bool {
     [
         FIREFOX.id,
         WEBKIT.id,
+        macos_arm64::FIREFOX.id,
+        macos_arm64::WEBKIT.id,
         linux::FIREFOX.id,
         linux::WEBKIT.id,
         windows::FIREFOX.id,

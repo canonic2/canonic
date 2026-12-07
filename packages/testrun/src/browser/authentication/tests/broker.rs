@@ -40,6 +40,40 @@ struct Page {
     /// Waits that reach their deadline before evaluating, as on a loaded host.
     unevaluated_waits: usize,
 }
+
+impl Page {
+    fn click(&mut self, selector: String) -> Result<(), Error> {
+        if self
+            .failing_click
+            .is_some_and(|failing| selector == failing)
+        {
+            return Err("TIMEOUT".into());
+        }
+        let entered = |field: &str, expected: &str| {
+            self.fills
+                .iter()
+                .any(|(name, value)| name == field && value == expected)
+        };
+        let accepted = if selector == "css=#verify" {
+            entered("css=#code", OTP)
+        } else {
+            entered("css=#password", PASSWORD)
+        };
+        self.clicks.push(selector);
+        if let Some(origin) = self.redirect.take() {
+            self.origin = origin;
+            self.document += 1;
+        }
+        if !self.stall {
+            let challenge = accepted && self.otp_required && !self.otp_shown;
+            self.otp_shown = challenge;
+            self.signed_in = accepted && !challenge;
+            self.refused = !accepted;
+        }
+        Ok(())
+    }
+}
+
 fn frame(document: u128) -> Reference {
     Reference {
         connection_id: uuid::Uuid::nil(),
@@ -115,39 +149,8 @@ impl Pages for Scripted {
                     }
                     let selector = locator.selector().unwrap();
                     match action {
-                        Action::Fill { value } => {
-                            page.fills.push((selector, value));
-                        }
-                        Action::Click {} => {
-                            if page
-                                .failing_click
-                                .is_some_and(|failing| selector == failing)
-                            {
-                                return Err("TIMEOUT".into());
-                            }
-                            let entered = |field: &str, expected: &str| {
-                                page.fills
-                                    .iter()
-                                    .any(|(name, value)| name == field && value == expected)
-                            };
-                            let accepted = if selector == "css=#verify" {
-                                entered("css=#code", OTP)
-                            } else {
-                                entered("css=#password", PASSWORD)
-                            };
-                            page.clicks.push(selector);
-                            if let Some(origin) = page.redirect.take() {
-                                page.origin = origin;
-                                page.document += 1;
-                            }
-                            if page.stall {
-                                return Ok(json!({"dispatchCompleted":true}));
-                            }
-                            let challenge = accepted && page.otp_required && !page.otp_shown;
-                            page.otp_shown = challenge;
-                            page.signed_in = accepted && !challenge;
-                            page.refused = !accepted;
-                        }
+                        Action::Fill { value } => page.fills.push((selector, value)),
+                        Action::Click {} => page.click(selector)?,
                         _ => unreachable!(),
                     }
                     Ok(json!({"dispatchCompleted":true}))

@@ -62,6 +62,29 @@ impl LaunchScope {
     }
 }
 
+pub(super) fn macos_kernel_major() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut name = std::mem::MaybeUninit::<libc::utsname>::zeroed();
+        // SAFETY: uname fills this correctly sized writable native structure.
+        if unsafe { libc::uname(name.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: uname initialized the complete NUL-terminated release field.
+        let name = unsafe { name.assume_init() };
+        // SAFETY: the verified release field contains its terminating NUL.
+        unsafe { std::ffi::CStr::from_ptr(name.release.as_ptr()) }
+            .to_str()
+            .ok()?
+            .split_once('.')?
+            .0
+            .parse()
+            .ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 pub(super) const fn windows_bundle_host() -> bool {
     cfg!(all(windows, target_arch = "x86_64"))
 }
@@ -92,26 +115,6 @@ struct Info {
     parent: u32,
     start: u64,
     zombie: bool,
-}
-
-pub(crate) fn initial_host() -> bool {
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        let mut name = std::mem::MaybeUninit::<libc::utsname>::zeroed();
-        // SAFETY: uname fills this correctly sized writable native structure.
-        if unsafe { libc::uname(name.as_mut_ptr()) } != 0 {
-            return false;
-        }
-        // SAFETY: uname initialized the complete NUL-terminated release field.
-        let name = unsafe { name.assume_init() };
-        unsafe { std::ffi::CStr::from_ptr(name.release.as_ptr()) }
-            .to_bytes()
-            .starts_with(b"24.")
-    }
-    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-    {
-        false
-    }
 }
 
 #[derive(Clone, Default)]

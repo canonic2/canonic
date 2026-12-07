@@ -1,7 +1,7 @@
 //! Independent CDP reader/writer lanes with retained dispatch and late outcomes.
 
 use super::{
-    CONTROL_RESERVE, MAX_MESSAGE_BYTES, MAX_PENDING, MAX_RETAINED_BYTES, RemoteError,
+    CONTROL_RESERVE, Event, MAX_MESSAGE_BYTES, MAX_PENDING, MAX_RETAINED_BYTES, RemoteError,
     events::{Buffer, Events},
     wire::{self, Incoming},
 };
@@ -779,21 +779,7 @@ impl Shared {
     fn incoming(&self, text: &str) -> Result<(), Loss> {
         match wire::incoming(text)? {
             Incoming::Event(mut event) => {
-                if self.react_native {
-                    if event.session_id.is_some() {
-                        return Err(Loss::Protocol);
-                    }
-                } else {
-                    if self.edge_target_metadata.load(Ordering::Acquire) {
-                        super::schema::discard_edge_target_pid(&event.method, &mut event.params);
-                    }
-                    if self.external_browser.load(Ordering::Acquire) {
-                        super::schema::project_incoming(&event.method, true, &mut event.params)
-                            .map_err(|_| Loss::Protocol)?;
-                    }
-                    super::schema::event(&event.method, &event.params)
-                        .map_err(|_| Loss::Protocol)?;
-                }
+                self.validate_event(&mut event)?;
                 let ordinal = self.ordinal.fetch_add(1, Ordering::SeqCst) + 1;
                 if event.method == "Page.screencastFrame" {
                     let session = event.session_id.ok_or(Loss::Protocol)?;
@@ -889,6 +875,24 @@ impl Shared {
                 Ok(())
             }
         }
+    }
+
+    fn validate_event(&self, event: &mut Event) -> Result<(), Loss> {
+        if self.react_native {
+            return if event.session_id.is_some() {
+                Err(Loss::Protocol)
+            } else {
+                Ok(())
+            };
+        }
+        if self.edge_target_metadata.load(Ordering::Acquire) {
+            super::schema::discard_edge_target_pid(&event.method, &mut event.params);
+        }
+        if self.external_browser.load(Ordering::Acquire) {
+            super::schema::project_incoming(&event.method, true, &mut event.params)
+                .map_err(|_| Loss::Protocol)?;
+        }
+        super::schema::event(&event.method, &event.params).map_err(|_| Loss::Protocol)
     }
 
     fn validate_result(&self, method: &str, result: &mut Value) -> Result<(), Loss> {

@@ -469,7 +469,7 @@ async fn exercise(worker: &mut Worker, id: Uuid, site: &Site) {
 
 #[tokio::test]
 async fn owned_popup_worker_oopif_swap_and_renderer_loss_preserve_siblings() {
-    assert!(crate::browser::processes::initial_host());
+    assert!(crate::browser::preparation::macos_bundle_host());
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select an explicit private browser cache");
     let site = Site::start().await;
     for mode in [Mode::Headless, Mode::Headed] {
@@ -495,7 +495,7 @@ async fn owned_popup_worker_oopif_swap_and_renderer_loss_preserve_siblings() {
 #[tokio::test]
 async fn native_page_reads_preserve_semantic_locators_and_document_fences() {
     use crate::browser::page::{Load, Locator, Navigation, Read};
-    assert!(crate::browser::processes::initial_host());
+    assert!(crate::browser::preparation::macos_bundle_host());
     std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select an explicit private browser cache");
     for mode in [Mode::Headless, Mode::Headed] {
         let (mut worker, _root, id) = fixture(mode).await;

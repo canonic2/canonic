@@ -92,7 +92,7 @@ async fn send(session: &Session, request: Request) -> Value {
 
 #[tokio::test]
 async fn native_media_fixtures_reach_get_user_media_in_both_modes() {
-    assert!(crate::browser::processes::initial_host());
+    assert!(crate::browser::preparation::macos_bundle_host());
     let cache = std::env::var_os("TESTRUN_BROWSER_ROOT").expect("Select a private browser cache");
     assert!(Path::new(&cache).is_absolute());
     let bundle = crate::browser::preparation::prepare_chrome(|_| {})
