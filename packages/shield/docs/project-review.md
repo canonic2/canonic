@@ -206,8 +206,10 @@ agent session. Setup also requires valid policy.
 
 You don't need to change these settings to let an agent do one blocked thing.
 When Shield blocks a change to agent settings or policy files, a credentials
-read the agent cannot ask about, a policy Deny, an Ask in Claude Code auto mode
-or Codex, or a Codex tool Shield cannot check, the agent can ask you in the
+read the agent cannot ask about, a policy Deny, an Ask in Codex, an Ask Shield
+refuses in Claude Code auto mode (see
+[`claude_auto_mode_review`](policy-files.md#settings)), or a Codex tool Shield
+cannot check, the agent can ask you in the
 same conversation. It calls Shield's `request_approve` tool, and your agent
 shows Shield's form with the exact action, the folder, why Shield blocked it
 and what allowing it can do. If you accept, the agent repeats the identical

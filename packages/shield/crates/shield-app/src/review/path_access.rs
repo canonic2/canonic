@@ -64,6 +64,18 @@ impl NativeSettings {
         self.inspect(|state| Ok(settings::path_access(&state.settings)))
     }
 
+    /// The `claude_auto_mode_review` setting, read like
+    /// [`Self::with_default_mode`] once the protected-file access is still
+    /// `checked`.
+    pub(crate) fn claude_auto_mode_review(&mut self, checked: PathAccess) -> Result<bool, Error> {
+        self.inspect(|state| {
+            if settings::path_access(&state.settings) != checked {
+                return Err(Error::StaleSnapshot);
+            }
+            Ok(state.settings.claude_auto_mode_review)
+        })
+    }
+
     /// Run `handoff` with `agent`'s default mode, as
     /// [`integrations::default_mode`] gives it, once the protected-file access
     /// is still `checked`.

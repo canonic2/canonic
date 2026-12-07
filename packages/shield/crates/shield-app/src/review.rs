@@ -50,6 +50,8 @@ use crate::{configuration, policy};
 pub(crate) use cli::context as cli_context;
 pub(crate) use model::{Context, EventInput};
 use serde_json::{Value, json};
+#[cfg(test)]
+pub(crate) use settings::claude_auto_mode_review_fixture;
 use std::{collections::BTreeMap, path::Path};
 use storage::Store;
 

@@ -366,6 +366,7 @@ fn web_reviews_decline_suppresses_save_offers_in_ten_native_calls() {
             assert!(!agent_context(&asked).contains(instruction), "{asked}");
         }
     }
+    review::claude_auto_mode_review_fixture(&context, true);
     let auto = hook(
         root,
         "claude",
@@ -439,9 +440,87 @@ fn web_reviews_decline_suppresses_save_offers_in_ten_native_calls() {
 }
 
 #[test]
-fn claude_auto_asks_offer_shield_review_and_keep_other_decisions() {
+fn claude_auto_asks_reach_auto_mode_unless_the_project_opts_into_shield_review() {
     let (_folder, context) = policy_fixture();
     let root = Path::new(&context.project_root);
+    let mut host = json!({"hook_event_name":"PreToolUse","permission_mode":"auto",
+        "tool_use_id":"acme-auto","session_id":"acme-session","cwd":root});
+    let outside = assert_fs::TempDir::new().unwrap();
+    let settings = outside.path().join(".mcp.json");
+    fs::write(&settings, "{}").unwrap();
+    // Absent and false leave policy Asks to auto mode.
+    for configured in [None, Some(false)] {
+        if let Some(enabled) = configured {
+            review::claude_auto_mode_review_fixture(&context, enabled);
+        }
+        for (tool, input) in [
+            ("WebSearch", json!({"query":"Acme sample guide"})),
+            ("Bash", json!({"command":"acme-publish"})),
+        ] {
+            host["tool_name"] = json!(tool);
+            host["tool_input"] = input;
+            let reply = hook(root, "claude", Event::Before, &host);
+            assert_eq!(
+                reply["hookSpecificOutput"]["permissionDecision"], "ask",
+                "{configured:?} {reply}"
+            );
+            assert!(offered_id(&reply).is_none(), "{reply}");
+            assert!(!reason(&reply).contains("auto mode"), "{reply}");
+        }
+        host["tool_input"] = json!({"command":"acme"});
+        host["tool_name"] = json!("Bash");
+        let denied = hook(root, "claude", Event::Before, &host);
+        assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
+        // Shield's own protections never go to auto mode: a credentials read
+        // is still refused with Shield's one-time approval.
+        host["tool_name"] = json!("Read");
+        host["tool_input"] = json!({"file_path":settings});
+        let read = hook(root, "claude", Event::Before, &host);
+        assert_eq!(
+            read["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{read}"
+        );
+        assert!(reason(&read).contains("credentials"), "{read}");
+        assert!(offered_id(&read).is_some(), "{read}");
+    }
+}
+
+#[test]
+fn explicit_policy_auto_asks_follow_the_setting() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let rules = json!({"schema_version":1,"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"],
+        "rules":[{"id":"acme-publish","decision":"ask","conditions":{"domain":"argv","executable":"acme-publish","arguments":{"kind":"any"}}}]})
+    .to_string();
+    let bundle = Bundle::capture(
+        "schema_version: 2\npacks: []\nrules: rules.yml\naccess_paths:\n  write: [.]\n",
+        &[],
+        Some(&rules),
+    )
+    .unwrap();
+    let context = review::mcp::initialize_fixture(root.path(), &bundle);
+    let root = Path::new(&context.project_root);
+    enroll(root);
+    let host = json!({"hook_event_name":"PreToolUse","permission_mode":"auto","tool_name":"Bash",
+        "tool_use_id":"acme-explicit","session_id":"acme-session","cwd":root,
+        "tool_input":{"command":"acme-publish"}});
+    for (enabled, decision) in [(None, "ask"), (Some(true), "deny"), (Some(false), "ask")] {
+        if let Some(enabled) = enabled {
+            review::claude_auto_mode_review_fixture(&context, enabled);
+        }
+        let reply = hook(root, "claude", Event::Before, &host);
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"], decision,
+            "{enabled:?} {reply}"
+        );
+        assert_eq!(offered_id(&reply).is_some(), decision == "deny", "{reply}");
+    }
+}
+
+#[test]
+fn claude_auto_asks_offer_shield_review_when_enabled_and_keep_other_decisions() {
+    let (_folder, context) = policy_fixture();
+    let root = Path::new(&context.project_root);
+    review::claude_auto_mode_review_fixture(&context, true);
     let mut host = json!({"hook_event_name":"PreToolUse","tool_name":"WebSearch",
         "tool_use_id":"acme-search","session_id":"acme-session","cwd":root,
         "tool_input":{"query":"Acme sample guide"}});

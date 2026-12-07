@@ -101,6 +101,8 @@ struct LocalDocument {
     history: Option<super::settings::History>,
     #[serde(default)]
     registries: Option<canonic_registry_kit::registrations::Registrations>,
+    #[serde(default)]
+    claude_auto_mode_review: Option<bool>,
 }
 
 impl LocalDocument {
@@ -113,6 +115,7 @@ impl LocalDocument {
             ask_fallback: self.ask_fallback.clone(),
             history: self.history,
             registries: self.registries.clone(),
+            claude_auto_mode_review: self.claude_auto_mode_review,
         }
     }
 }

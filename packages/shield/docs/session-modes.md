@@ -29,10 +29,14 @@ mode never changes the project's policy files, and it ends with the session.
 | `allow-asks` | runs | runs | refused | your confirmation |
 | `allow-all` | runs | runs | runs | your confirmation |
 
-- **`default`** is what every session starts in. Claude Code normally shows its
-  own prompt. In Claude Code auto mode, Shield blocks pending Asks and offers
+- **`default`** is what every session starts in. Claude Code shows its own
+  prompt, and in auto mode decides a policy Ask the way auto mode decides its
+  own prompts. With
+  [`claude_auto_mode_review: true`](policy-files.md#settings), Shield instead
+  blocks pending Asks in auto mode and offers
   [in-session approval](project-review.md#allowing-one-blocked-request) when
-  eligible. Codex follows `default_mode.codex`, `deny-asks` or `allow-asks`.
+  eligible. Shield's own protections are blocked in auto mode either way.
+  Codex follows `default_mode.codex`, `deny-asks` or `allow-asks`.
 - **`deny-asks`** holds an agent to policy. An Ask is refused with Shield's
   guidance, so the agent revises the request or reports what it needed. Nobody
   is there to answer a form, so the refusal starts "Shield: refused; this

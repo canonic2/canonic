@@ -164,6 +164,7 @@ protection:
 history:
   enabled: true
   limit: 5000
+claude_auto_mode_review: false
 ```
 
 | Key | Values | Default | Changed by |
@@ -175,6 +176,17 @@ history:
 | `history.enabled` | `true`, `false` | `true` | `shield policy review` |
 | `history.limit` | 1 to 10000 entries | 5000 | `shield policy review` |
 | `registries` | `sources` by alias and an optional `default` alias | None | `shield registry add`, `remove` and `default` |
+| `claude_auto_mode_review` | `true`, `false` | `false` | Editing the file |
+
+`claude_auto_mode_review` decides who handles a policy Ask in Claude Code auto
+mode, when the session's [mode](session-modes.md) leaves it pending. With
+`false`, Shield returns the Ask to Claude Code, and auto mode decides it as it
+decides its own prompts. With `true`, Shield refuses the request and the agent
+can ask you through
+[in-session approval](project-review.md#allowing-one-blocked-request).
+Shield's own protections ignore the setting: reads of agent settings that may
+hold credentials, and Git commands that may replace the policy files, are
+always refused in auto mode with that same in-session approval.
 
 The `access_paths` lists combine across the shared and local files. See
 [Declare project access](#declare-project-access).

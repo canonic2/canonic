@@ -342,6 +342,7 @@ impl Legacy {
             ask_fallback: BTreeMap::new(),
             history,
             registries: self.registries.clone(),
+            claude_auto_mode_review: None,
         }
     }
 }
@@ -513,6 +514,16 @@ pub(crate) fn history_fixture(context: &Context, enabled: bool) {
             Ok(json!({}))
         })
         .unwrap();
+}
+
+/// Set `claude_auto_mode_review` in `config.local.yml` without review.
+#[cfg(test)]
+pub(crate) fn claude_auto_mode_review_fixture(context: &Context, enabled: bool) {
+    let changes = Layer {
+        claude_auto_mode_review: Some(enabled),
+        ..Layer::default()
+    };
+    write(context, &changes).unwrap();
 }
 
 /// Set an agent's default mode without review, like [`registries_fixture`].

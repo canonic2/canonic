@@ -809,14 +809,16 @@ fn decide(
             pending_history,
         });
     }
-    let mut reply = feedback::respond(
-        root,
-        adapter,
-        request.approval,
-        &receipt,
-        &decided,
-        request.session,
-    )?;
+    // The gate returns an ordinary Claude Code auto-mode Ask to the host when
+    // the project has not opted into Shield review; Shield's own protections
+    // never carry this mark, so they keep Shield review.
+    let approval = if receipt["_host_asks"] == true {
+        protocol::NativeApproval::Prompt
+    } else {
+        request.approval
+    };
+    let mut reply =
+        feedback::respond(root, adapter, approval, &receipt, &decided, request.session)?;
     if request.tool == "apply_patch" {
         feedback::name_patch_target(root, &decided, &receipt, &mut reply);
     }

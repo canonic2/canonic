@@ -398,6 +398,8 @@ struct Document {
     history: Option<settings::History>,
     #[serde(default)]
     registries: Option<canonic_registry_kit::registrations::Registrations>,
+    #[serde(default)]
+    claude_auto_mode_review: Option<bool>,
     /// The local layer's settings, which the layer merge carries here.
     #[serde(default)]
     local_settings: Option<settings::Layer>,
@@ -586,6 +588,7 @@ impl Candidate {
             ask_fallback: document.ask_fallback,
             history: document.history,
             registries: document.registries,
+            claude_auto_mode_review: document.claude_auto_mode_review,
         };
         shared_settings.validate()?;
         if let Some(local) = &document.local_settings {
