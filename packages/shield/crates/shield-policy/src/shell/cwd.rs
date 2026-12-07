@@ -142,10 +142,19 @@ impl State {
 
     pub(super) fn filesystem_mutation(&mut self) {
         self.filesystem_unknown = true;
+        self.directories_only = false;
         if self.cwd_paths.iter().any(|path| path.derived) {
             self.cwd_unknown = true;
             self.command_outcomes();
         }
+    }
+
+    /// A literal `mkdir`: later `cd` targets may exist only once it runs, but
+    /// no existing path component can have become a link.
+    pub(super) fn directory_creation(&mut self) {
+        let only = !self.filesystem_unknown || self.directories_only;
+        self.filesystem_mutation();
+        self.directories_only = only;
     }
 }
 
@@ -171,7 +180,7 @@ pub(super) fn resolve(
     checkpoint: &dyn Fn() -> Result<(), Error>,
 ) -> Result<Option<Directory>, Error> {
     if state.cwd_unknown
-        || state.filesystem_unknown
+        || state.filesystem_unknown && !state.directories_only
         || cfg!(windows)
         || words.first().is_none_or(|name| name != "cd")
     {
@@ -248,7 +257,13 @@ pub(super) fn resolve(
     } else {
         Path::new(&current.physical).join(path)
     };
-    let Some(destination) = observer.observe(&candidate, checkpoint)? else {
+    // An earlier `mkdir` may have created the folder as a real directory.
+    // Resolve it through its nearest existing ancestor; the redirect or
+    // command is then checked against that folder like any other. Not with
+    // `..`: when the cleaned logical folder is missing, Bash retries the
+    // submitted spelling, which can land in a different physical folder.
+    let missing = state.filesystem_unknown && !parent;
+    let Some(destination) = observer.observe(&candidate, missing, checkpoint)? else {
         return Ok(None);
     };
     let logical = if physical {

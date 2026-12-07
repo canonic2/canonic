@@ -35,6 +35,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         "approval-required" => "A reusable site allowance needs your review before this request runs. The agent has instructions to open the review.".into(),
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
         "git-stash-index-unverified" => "Git records the full index in a stash. Shield could not verify that protected index entries are unchanged.".into(),
+        "cwd-unresolved" => "A redirect uses a relative path after a `cd` or other command left the working folder unknown. The agent has instructions to revise it.".into(),
         "protected-access" if receipt["protected_path"].as_str().is_none() => "This request reaches protected files or directories.".into(),
         "protected-access" => {
             let path = receipt["protected_path"]
@@ -152,6 +153,7 @@ mod tests {
             "unsupported-operation",
             "operator-cli",
             "protected-access",
+            "cwd-unresolved",
             "sensitive-read",
             "policy-file-unknown",
             "invalid-input",
@@ -167,6 +169,17 @@ mod tests {
             assert!(!reply.reason.contains("policy_apply"));
             assert!(!reply.reason.contains("{\""));
             assert!(reply.agent_context.is_some());
+        }
+    }
+
+    #[test]
+    fn unresolved_directory_refusals_name_the_cause_and_rewrite() {
+        let reply = super::super::deny("cwd-unresolved");
+        assert!(reply.reason.contains("`cd`"), "{}", reply.reason);
+        assert!(!reply.reason.contains("private state"), "{}", reply.reason);
+        let context = reply.agent_context.unwrap();
+        for recovery in ["cwd-unresolved", "earlier command", "absolute literal path"] {
+            assert!(context.contains(recovery), "{context}");
         }
     }
 

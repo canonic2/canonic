@@ -95,13 +95,14 @@ fn floor(
             "operator-cli"
         });
     }
-    if opaque_shell(value)
-        || protected_removal(value, cwd, owner, guard)
-        || footprint(value, owner, cwd, guard).finding.0 != paths::Protection::None
-    {
+    if opaque_shell(value) || protected_removal(value, cwd, owner, guard) {
         return Err("protected-access");
     }
-    Ok(())
+    match footprint(value, owner, cwd, guard).finding.0 {
+        paths::Protection::None => Ok(()),
+        paths::Protection::CwdUnresolved => Err("cwd-unresolved"),
+        _ => Err("protected-access"),
+    }
 }
 
 fn disabled_shell(
@@ -393,7 +394,7 @@ fn fixed(value: &Value, owner: &Path, cwd: &Path, guard: paths::Guard<'_>) -> bo
     opaque_shell(value)
         || paths::operator_cli(&value["_shell_analysis"], cwd)
         || protected_removal(value, cwd, owner, open)
-        || footprint(value, owner, cwd, open).finding.0 >= paths::Protection::Blocked
+        || footprint(value, owner, cwd, open).finding.0 >= paths::Protection::CwdUnresolved
 }
 
 /// The guard with every operator-openable group open: reading and changing
@@ -466,6 +467,8 @@ fn gate(
         || protection == paths::Protection::Blocked
     {
         Some("protected-access")
+    } else if protection == paths::Protection::CwdUnresolved {
+        Some("cwd-unresolved")
     } else {
         None
     };

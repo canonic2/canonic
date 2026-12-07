@@ -15,6 +15,9 @@ pub(super) struct State {
     pub(super) cwd_success: Option<super::cwd::Set>,
     pub(super) cwd_failure: Option<super::cwd::Set>,
     pub(super) filesystem_unknown: bool,
+    /// Every mutation behind `filesystem_unknown` was a literal `mkdir`, which
+    /// only adds real directories: no link, rename or removal.
+    pub(super) directories_only: bool,
     pub(super) environment_unknown: bool,
     pub(super) functions: BTreeMap<String, Vec<FunctionBinding>>,
     pub(super) defined_functions: std::collections::BTreeSet<String>,
@@ -57,7 +60,10 @@ impl State {
         self.set_directories(directories);
         self.cwd_success = Some(success);
         self.cwd_failure = Some(failure);
+        self.directories_only = (self.directories_only || !self.filesystem_unknown)
+            && (other.directories_only || !other.filesystem_unknown);
         self.filesystem_unknown |= other.filesystem_unknown;
+        self.directories_only &= self.filesystem_unknown;
         self.environment_unknown |= other.environment_unknown;
         if self.brace_expansion != other.brace_expansion {
             self.brace_expansion = None;

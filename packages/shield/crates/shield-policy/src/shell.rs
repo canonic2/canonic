@@ -685,11 +685,17 @@ impl Analysis<'_> {
             decision = decision.max(opened);
             if let Some(body) = &redirection.heredoc {
                 if body.expand {
-                    for mut substitution in structure::heredoc_substitutions(
+                    let substitutions = structure::heredoc_substitutions(
                         &body.source,
                         body.span.start,
                         self.checkpoint,
-                    )? {
+                    )?;
+                    // As for word substitutions: the nested commands may
+                    // change the filesystem, and their state is discarded.
+                    if !substitutions.is_empty() {
+                        state.filesystem_mutation();
+                    }
+                    for mut substitution in substitutions {
                         substitution.span = structure::heredoc_span(body, substitution.span);
                         decision = decision.max(self.substitution(&substitution, state, depth)?);
                     }
@@ -834,7 +840,9 @@ impl Analysis<'_> {
         }
         if actions.contains(&"write") {
             // Opening a regular output can change later observations, but it
-            // does not rename the shell's already observed directory.
+            // does not rename the shell's already observed directory, and it
+            // creates no link, so a preceding `mkdir` alone keeps
+            // `directories_only`.
             state.filesystem_unknown = true;
         }
         Ok(decision)
@@ -1039,11 +1047,15 @@ impl Analysis<'_> {
                     &mut self.exit_bytes,
                 )?;
                 state_effect(name, None, state);
+                // Unknown operands can still name links or renames.
+                if filesystem_may_change(&[name.to_owned()], false) {
+                    state.filesystem_mutation();
+                }
                 state.command_outcomes();
                 return Ok(expansions.max(decision));
             }
             state.cwd_unknown = true;
-            state.filesystem_unknown = true;
+            state.filesystem_mutation();
             state.command_outcomes();
             state.environment_unknown = true;
             state.brace_expansion = None;
@@ -1229,6 +1241,10 @@ impl Analysis<'_> {
             return self.find_exec(span, request, state);
         }
         let loop_transfer = control::resolved_loop_transfer(words, &self.frames);
+        // The plain PATH `mkdir` only adds directories; any other command, or
+        // one launched with a changed environment, may link or rename paths.
+        let creates_directories =
+            words[0] == "mkdir" && launch.assignments.is_none() && !state.environment_unknown;
         let same_directory = !state.cwd_unknown
             && same_directory(words, &request.cwd)
             && (!state.filesystem_unknown
@@ -1440,6 +1456,9 @@ impl Analysis<'_> {
             cwd::change(state, target_directory);
             state.variables.remove("PWD");
             state.variables.remove("OLDPWD");
+        } else if creates_directories {
+            state.directory_creation();
+            state.command_outcomes();
         } else if filesystem_may_change(words, syntax_check) {
             state.filesystem_mutation();
             state.command_outcomes();

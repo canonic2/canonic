@@ -171,7 +171,7 @@ impl Analysis<'_> {
                 self.complete = false;
                 state.brace_expansion = None;
                 state.cwd_unknown = true;
-                state.filesystem_unknown = true;
+                state.filesystem_mutation();
                 state.command_outcomes();
                 state.environment_unknown = true;
                 state.variables.clear();
@@ -315,6 +315,8 @@ impl Analysis<'_> {
             // serialization proof allowing fresh directory derivation here.
             lhs.filesystem_unknown = true;
             rhs.filesystem_unknown = true;
+            lhs.directories_only = false;
+            rhs.directories_only = false;
             // A derived directory survives in a stage only while no sibling
             // stage may rename or remove it, or when the stage opens no path.
             // Pipelines nest to the left, so a stage of an enclosing pipeline

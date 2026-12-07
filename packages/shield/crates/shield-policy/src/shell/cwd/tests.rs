@@ -501,8 +501,14 @@ fn derived_directories_apply_to_typed_reads_redirections_and_mutation_invalidati
         assert_eq!(operation["cwd"], base.join("sub").to_str().unwrap());
     }
     assert_eq!(commands(&value, "sed")[0]["policy_request"]["kind"], "file");
+    // A plain `mkdir` adds directories only, so a later `cd` still resolves.
+    let value = analyze("mkdir existing; cd -P -- ./sub && acme read", root.path());
+    assert_eq!(value["decision"], "allow", "{value}");
+    assert_eq!(commands(&value, "acme")[0]["context"]["cwd_known"], true);
     for source in [
-        "mkdir existing; cd -P -- ./sub && acme read",
+        "ln -s .. existing; cd -P -- ./sub && acme read",
+        "mkdir existing; ln -s .. other; cd -P -- ./sub && acme read",
+        "ACME=1 mkdir existing; cd -P -- ./sub && acme read",
         "mkdir existing & cd -P -- ./sub && acme read",
         "mkdir existing | echo x; cd -P -- ./sub && acme read",
         "mkdir existing | { cd -P -- ./sub && acme read; }",
@@ -701,17 +707,123 @@ fn directory_alternative_widening_and_observation_limits_are_bounded() {
     assert_eq!(commands(&value, "acme")[0]["context"]["cwd_known"], false);
     let observer = crate::location::directory::Directories::new();
     for _ in 0..128 {
-        assert!(observer.observe(&base, &|| Ok(())).unwrap().is_some());
+        assert!(
+            observer
+                .observe(&base, false, &|| Ok(()))
+                .unwrap()
+                .is_some()
+        );
     }
     assert!(matches!(
-        observer.observe(&base, &|| Ok(())),
+        observer.observe(&base, false, &|| Ok(())),
         Err(crate::policy::Error::Limit)
     ));
     assert!(matches!(
         crate::location::directory::Directories::new()
-            .observe(&base, &|| Err(crate::policy::Error::Interrupted)),
+            .observe(&base, false, &|| Err(crate::policy::Error::Interrupted)),
         Err(crate::policy::Error::Interrupted)
     ));
+}
+
+#[test]
+fn cd_into_a_folder_created_earlier_in_the_command_resolves_through_its_parent() {
+    fn redirect(value: &Value) -> &Value {
+        value["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|operation| {
+                operation["coverage"]
+                    .as_str()
+                    .is_some_and(|coverage| coverage.ends_with("redirection"))
+            })
+            .unwrap_or_else(|| panic!("redirect in {value}"))
+    }
+
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    let outside = assert_fs::TempDir::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), base.join("alias")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("gone"), base.join("dangling")).unwrap();
+    let new = base.join("new/deeper");
+    for (folder, physical) in [
+        (new.clone(), new.clone()),
+        (base.join("sub"), base.join("sub")),
+        (
+            base.join("alias/made"),
+            outside.path().canonicalize().unwrap().join("made"),
+        ),
+    ] {
+        let folder = folder.to_str().unwrap();
+        let source = format!("mkdir -p '{folder}' && cd '{folder}' && printf x > t.sh");
+        let value = analyze(&source, root.path());
+        let write = redirect(&value);
+        assert_eq!(write["context"]["cwd_known"], true, "{source}: {value}");
+        assert_eq!(
+            write["cwd"],
+            physical.to_str().unwrap(),
+            "{source}: {value}"
+        );
+        if physical == new {
+            assert_eq!(value["decision"], "allow", "{source}: {value}");
+        }
+    }
+    let value = analyze(
+        "mkdir -p fresh && cd ./fresh && printf x > t.sh",
+        root.path(),
+    );
+    assert_eq!(
+        redirect(&value)["cwd"],
+        base.join("fresh").to_str().unwrap(),
+        "{value}"
+    );
+    // A missing folder without an earlier `mkdir`, one an earlier link may
+    // have created (also with unresolved operands, in a heredoc substitution
+    // or on another branch), a dangling link with or without a trailing
+    // separator, a file ancestor, a logical `..` that Bash may retry
+    // physically, and `..` below a missing folder all stay unresolved.
+    let target = outside.path().to_str().unwrap();
+    for source in [
+        format!("cd '{}' && printf x > t.sh", new.to_str().unwrap()),
+        format!("mkdir -p x && ln -s '{target}' made && cd made && printf x > t.sh"),
+        format!(
+            "mkdir -p x && ln -s '{target}'\"${{RANDOM:0:0}}\" made && cd made && printf x > t.sh"
+        ),
+        format!(
+            "mkdir -p x && cat <<EOF\n$(ln -s '{target}' made)\nEOF\ncd made && printf x > t.sh"
+        ),
+        format!(
+            "if true; then mkdir -p x; else ln -s '{target}' made; fi; cd made && printf x > t.sh"
+        ),
+        format!(
+            "mkdir -p x && cd -P '{}/' && printf x > t.sh",
+            base.join("dangling").to_str().unwrap()
+        ),
+        format!(
+            "mkdir -p x && cd -L '{}' && printf x > t.sh",
+            base.join("alias/../fresh-logical").to_str().unwrap()
+        ),
+        format!(
+            "mkdir -p x && cd '{}' && printf x > t.sh",
+            base.join("dangling/made").to_str().unwrap()
+        ),
+        format!(
+            "mkdir -p x && cd '{}' && printf x > t.sh",
+            base.join("note.txt/made").to_str().unwrap()
+        ),
+        format!(
+            "mkdir -p x && cd -P '{}' && printf x > t.sh",
+            base.join("missing/../sub").to_str().unwrap()
+        ),
+    ] {
+        let value = analyze(&source, root.path());
+        assert_eq!(
+            redirect(&value)["context"]["cwd_known"],
+            false,
+            "{source}: {value}"
+        );
+    }
 }
 
 #[test]
