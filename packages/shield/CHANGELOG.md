@@ -1,5 +1,14 @@
 # Shield changelog
 
+## 0.76.0
+
+- New projects use explicit project policy with declared read and write roots and path exclusions. For an existing legacy project, run `shield policy migrate --dry-run --json` to preview the changes, then run `shield policy migrate` to review and confirm them. Restart Codex after migration so it reloads the permission rules.
+- Migrated projects keep their permission packs and authored rules. Review the declared roots before confirming migration, since legacy project session modes and batch session grants no longer apply.
+- Let permission packs accept the verified Gate main checkout for a `/project` field in a Hub-managed worktree. The rule must declare `field-path-main-checkout-v1` and set `accept: verified_main_checkout` on the field selection.
+- Include the folders added or removed by each folder-access change in `policy_propose` summaries, with a count when additional folders appear in the confirmation form.
+- Fix a startup race that could make a new background process report that another instance was already running while a client checked its status.
+- Build Shield from a Cargo workspace organized by capability. The release still ships one `shield` executable per target.
+
 ## 0.75.0
 
 - Keep eligible Shield MCP sessions connected across compatible updates from the same installer. Finish pending work before Shield switches to the new worker. Reconnect Shield MCP or restart the agent when upgrading a session started before worker update support or when the connection contract changes.
