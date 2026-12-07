@@ -964,6 +964,12 @@ capacity is reserved before persisting a proposal that needs new handles.
 within the enrolled project, and a nullable explicit environment map. It selects
 active policy by default, or a retained `candidate_id`.
 
+When a compound request asks solely because it chains a literal interpreter
+command that active policy allows on its own, `data.next_action` identifies the
+command and suggests running it separately in the same working directory and
+environment. Preserve the original order and any conditions on when the command
+runs. Each new request goes through normal policy evaluation.
+
 For an enrolled agent, Shield observes the MCP server host's verified native
 temporary directories. `data.temporary_roots_observed` reports whether that
 observation was available. Preview `read` and `write` roots include those

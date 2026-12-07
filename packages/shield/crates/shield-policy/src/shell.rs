@@ -222,6 +222,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         operations: Vec::new(),
         evidence_bytes: 0,
         complete: true,
+        unrecorded_ask: false,
         dialect,
         nested_bytes: source.len(),
         source_unit: 0,
@@ -237,30 +238,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         pipeline_writer: false,
         exit_bytes: 0,
     };
-    // Shells set IFS at startup rather than importing it from the environment.
-    let mut state = State::default();
-    state.cwd_paths.push(cwd::Directory {
-        physical: cwd.into(),
-        previous: None,
-        logical: environment
-            .and_then(|environment| environment.get("PWD"))
-            .filter(|reported| reported.as_str() == cwd)
-            .cloned(),
-        derived: false,
-    });
-    state
-        .variables
-        .insert("IFS".into(), expansion::DEFAULT_IFS.into());
-    // A request can establish its shell's HOME independently of Shield's own
-    // process environment.
-    if matches!(dialect, Dialect::Posix | Dialect::Bash)
-        && let Some(home) = environment
-            .and_then(|environment| environment.get("HOME"))
-            .filter(|home| home.starts_with('/') && home.len() <= 4096 && !home.contains('\0'))
-    {
-        state.variables.insert("HOME".into(), home.clone().into());
-        state.exported.insert("HOME".into());
-    }
+    let mut state = State::for_request(cwd, environment, dialect);
     let decision = analysis.evaluate_root(&tree, &mut state)?;
     checkpoint()?;
     let result = Report::new(
@@ -273,6 +251,7 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         evaluator.revision(),
         tree,
         analysis.complete,
+        analysis.unrecorded_ask,
         native,
         checkpoint,
     )?;
@@ -370,6 +349,7 @@ struct Analysis<'a> {
     operations: Vec<Operation>,
     evidence_bytes: usize,
     complete: bool,
+    unrecorded_ask: bool,
     dialect: Dialect,
     nested_bytes: usize,
     source_unit: usize,
@@ -509,6 +489,9 @@ impl Analysis<'_> {
                 == (redirection::Target::Inherited { descriptor: 0 });
         let redirects = self.redirections(redirections, words, state, depth)?;
         if words.is_empty() {
+            // A redirect can be allowed on its own while an empty command
+            // still asks. Keep this Ask in the split proof even without a row.
+            self.unrecorded_ask = true;
             return Ok(redirects.max(Decision::Ask));
         }
         let prefix = words
@@ -1342,7 +1325,9 @@ impl Analysis<'_> {
             decision = Decision::Allow;
         }
         if needs_review || unknown_context {
-            self.complete = false;
+            // The report tracks interpreter-only gaps separately so guidance
+            // can require complete coverage of the rest of the compound request.
+            self.complete &= interpreter_needs_review && !unknown_context;
             decision = decision.max(Decision::Ask);
         }
         let transition = target_directory.as_ref().map(|target| Transition {

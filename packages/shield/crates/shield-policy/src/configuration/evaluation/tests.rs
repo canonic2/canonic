@@ -71,6 +71,173 @@ fn value(result: &CandidateEvaluation) -> Value {
     serde_json::to_value(result).expect("candidate result JSON")
 }
 
+fn evaluate_shell(
+    engine: &Evaluator,
+    source: &str,
+    context: &Context,
+    checkpoint: &dyn Fn() -> Result<(), Error>,
+) -> Result<NormalizedEvaluation, Error> {
+    use crate::policy::resolution::normalized::Input;
+    let input = Input::Shell {
+        source: source.into(),
+        dialect: "bash".into(),
+        dialect_version: None,
+        original_input: json!({"command":source,"description":"Fixture check"}),
+    };
+    engine.evaluate_normalized_report(
+        &input,
+        context,
+        &context.cwd,
+        None,
+        "2026-01-01T00:00:00Z",
+        checkpoint,
+    )
+}
+
+#[test]
+fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let cwd = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let context = Context {
+        cwd: cwd.clone(),
+        environment: Some(BTreeMap::new()),
+        working_files: None,
+    };
+    let script = "node scripts/check.mjs";
+    let compound = "node scripts/check.mjs && git status --short";
+    let trusted = json!({"id":"fixture-script","decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
+            "arguments":{"kind":"exact","values":["scripts/check.mjs"]}}});
+    let status = json!({"id":"fixture-status","decision":"allow","conditions":{"domain":"argv",
+        "executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}});
+    let shell_rule = |source: &str, decision: &str| {
+        json!({"id":"whole-request","decision":decision,
+        "conditions":{"domain":"shell","dialect":"bash","source":source}})
+    };
+    let exact_deny = json!({"id":"exact-deny","decision":"deny","conditions":{
+        "domain":"exact_request","input":{"kind":"shell","source":script,"dialect":"bash",
+            "dialect_version":null,"original_input":{"command":script,"description":"Fixture check"}},
+        "context":{"cwd":cwd,"environment":{}},"executable":null}});
+    let mut different_dialect = exact_deny.clone();
+    different_dialect["conditions"]["input"]["dialect"] = json!("posix");
+    let mut different_cwd = exact_deny.clone();
+    different_cwd["conditions"]["context"]["cwd"] = json!(root.path().join("fixture"));
+    // Standalone argv receives the reported environment. The compound argv
+    // Allow alone cannot establish that the environment-dependent rule misses.
+    let environment_deny = json!({"id":"environment-deny","decision":"deny","conditions":{
+        "domain":"argv","executable":"node","arguments":{"kind":"exact","values":["scripts/check.mjs"]},
+        "environment":{"unset_or_empty":["ACME_REVIEW"]}}});
+    let evaluate = |engine: &Evaluator, source: &str| {
+        evaluate_shell(engine, source, &context, &|| Ok(())).unwrap()
+    };
+    for (extra, standalone, split) in [
+        (None, Decision::Allow, true),
+        (Some(shell_rule(script, "ask")), Decision::Ask, false),
+        (Some(exact_deny), Decision::Deny, false),
+        (Some(different_dialect), Decision::Allow, true),
+        (Some(different_cwd), Decision::Allow, true),
+        (Some(environment_deny), Decision::Deny, false),
+        (Some(shell_rule(compound, "ask")), Decision::Allow, false),
+    ] {
+        let rules: Vec<_> = [trusted.clone(), status.clone()]
+            .into_iter()
+            .chain(extra)
+            .collect();
+        let rules = crate::policy::rules::document(&rules).unwrap().to_string();
+        let engine = Evaluator::new(vec![(Scope::Project, snapshot(&[], Some(&rules)))]).unwrap();
+        assert_eq!(evaluate(&engine, script).decision, standalone);
+        let report = evaluate(&engine, compound);
+        assert_eq!(report.decision, Decision::Ask);
+        assert_eq!(report.standalone_interpreter_next_action().is_some(), split);
+        if split {
+            let spaced = evaluate(&engine, "node  scripts/check.mjs && git status --short");
+            assert!(
+                spaced
+                    .standalone_interpreter_next_action()
+                    .unwrap()
+                    .contains("node  scripts/check.mjs")
+            );
+        }
+
+        for source in [
+            "node scripts/check.mjs && fixture-unreviewed",
+            "node scripts/check.mjs | git status --short",
+            "node scripts/check.mjs 2>&1 && git status --short",
+            "node scripts/check.mjs && >/dev/null",
+            "node\tscripts/check.mjs && git status --short",
+            "cd . && node scripts/check.mjs",
+        ] {
+            let report = evaluate(&engine, source);
+            assert_eq!(report.decision, Decision::Ask, "{source}");
+            assert!(
+                report.standalone_interpreter_next_action().is_none(),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compound_interpreter_guidance_keeps_conditions_and_cancellation() {
+    use std::cell::Cell;
+    let context = Context {
+        cwd: std::env::current_dir().unwrap().to_str().unwrap().into(),
+        environment: None,
+        working_files: None,
+    };
+    let long_path = format!("scripts/{}.mjs", "a".repeat(120));
+    let script_rule = |id: &str, path: &str| {
+        json!({"id":id,"decision":"allow","trust_execution":true,
+        "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
+            "arguments":{"kind":"exact","values":[path]}}})
+    };
+    let rules = crate::policy::rules::document(&[
+        script_rule("fixture-script", "scripts/check.mjs"),
+        script_rule("fixture-long-script", &long_path),
+        json!({"id":"fixture-status","decision":"allow","conditions":{"domain":"argv",
+            "executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}}),
+    ])
+    .unwrap()
+    .to_string();
+    let engine = Evaluator::new(vec![(Scope::Project, snapshot(&[], Some(&rules)))]).unwrap();
+    let guarded = "git status --short || node scripts/check.mjs";
+    let call_count = Cell::new(0);
+    let report = evaluate_shell(&engine, guarded, &context, &|| {
+        call_count.set(call_count.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(report.decision, Decision::Ask);
+    assert!(
+        report
+            .standalone_interpreter_next_action()
+            .unwrap()
+            .contains("preserve the original order and conditions")
+    );
+
+    let count = Cell::new(0);
+    let interrupted = evaluate_shell(&engine, guarded, &context, &|| {
+        count.set(count.get() + 1);
+        if count.get() == call_count.get() {
+            Err(Error::Interrupted)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(interrupted, Err(Error::Interrupted)));
+
+    let long_source = format!("node {long_path} && git status --short");
+    let report = evaluate_shell(&engine, &long_source, &context, &|| Ok(())).unwrap();
+    assert_eq!(report.decision, Decision::Ask);
+    assert!(report.standalone_interpreter_next_action().is_none());
+}
+
 /// Explicit policy needs no `.` entry: the project and the agent's working
 /// files are always read and write roots, and exclusions still win, for
 /// both operands and resolved aliases.

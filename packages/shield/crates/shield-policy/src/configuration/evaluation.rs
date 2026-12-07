@@ -500,7 +500,7 @@ impl Evaluator {
                 .with_directory_request(normalized));
         }
         let value = NormalizedEvaluation::new(input, evaluation, complete);
-        self.shell_result(input, context, project, value, checkpoint)
+        self.shell_result(&request, facts, value, checkpoint)
     }
 
     fn evaluate_diagnostic_input(
@@ -542,18 +542,18 @@ impl Evaluator {
     // inspected operations. Uncertainty cannot erase a matched whole-request deny.
     fn shell_result(
         &self,
-        input: &policy::resolution::normalized::Input,
-        context: &policy::resolution::normalized::Context,
-        project: &str,
+        request: &Request,
+        facts: policy::rules::Facts<'_>,
         mut value: NormalizedEvaluation,
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<NormalizedEvaluation, Error> {
-        let policy::resolution::normalized::Input::Shell {
+        use policy::resolution::normalized::Input;
+        let Input::Shell {
             source,
             dialect,
             dialect_version,
             ..
-        } = input
+        } = facts.input
         else {
             return Ok(value);
         };
@@ -565,18 +565,74 @@ impl Evaluator {
             "unsupported" => crate::shell::Dialect::Unsupported,
             _ => return Err(Error::Contract("invalid shell dialect")),
         };
-        let analysis = crate::shell::analyze_versioned_report_with_working_files(
-            source,
-            parsed,
-            dialect_version.as_deref(),
-            &context.cwd,
-            context.environment.as_ref(),
-            project,
-            self,
-            checkpoint,
-            context.working_files.as_ref(),
-        )?;
-        value.shell(analysis);
+        let context = facts.context;
+        let analyze = |source: &str| {
+            crate::shell::analyze_versioned_report_with_working_files(
+                source,
+                parsed,
+                dialect_version.as_deref(),
+                &context.cwd,
+                context.environment.as_ref(),
+                &request.project,
+                self,
+                checkpoint,
+                context.working_files.as_ref(),
+            )
+        };
+        let analysis = analyze(source)?;
+        // Proves that the extracted interpreter command is allowed on its own.
+        let allowed_alone = |source: &str| -> Result<bool, Error> {
+            // The new tool envelope is unknown. Compare the other exact-match
+            // fields so an exact rule for a different context cannot interfere.
+            let exact_context = serde_json::json!(context);
+            let exact_executable = serde_json::json!(facts.executable);
+            let exact_version = serde_json::json!(dialect_version);
+            if self.plan.has_exact_shell_request(
+                source,
+                |conditions| {
+                    conditions["input"]["dialect"].as_str() == Some(dialect.as_str())
+                        && conditions["input"]["dialect_version"] == exact_version
+                        && conditions["context"] == exact_context
+                        && conditions["executable"] == exact_executable
+                },
+                checkpoint,
+            )? {
+                return Ok(false);
+            }
+            let input = Input::Shell {
+                source: source.into(),
+                dialect: dialect.clone(),
+                dialect_version: dialect_version.clone(),
+                original_input: serde_json::json!({"command": source}),
+            };
+            let (evaluation, _) = self.evaluate_diagnostic_input(
+                request,
+                policy::rules::Facts {
+                    input: &input,
+                    ..facts
+                },
+                None,
+                checkpoint,
+            )?;
+            let standalone = analyze(source)?;
+            Ok(standalone.allows_literal_invocation()
+                && normalized::shell_decision(&evaluation, &standalone) == Decision::Allow)
+        };
+        let standalone = match analysis.separate_interpreter(&context.cwd) {
+            Some(source)
+                if normalized::can_show_standalone(source)
+                    && value.allows_split_guidance(&analysis) =>
+            {
+                match allowed_alone(source) {
+                    Ok(allowed) => allowed,
+                    Err(Error::Interrupted) => return Err(Error::Interrupted),
+                    // A failed optional preview supplies no guidance.
+                    Err(_) => false,
+                }
+            }
+            _ => false,
+        };
+        value.shell(analysis, standalone);
         Ok(value)
     }
     /// Compose captured candidates and retain complete metadata once.

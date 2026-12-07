@@ -945,21 +945,32 @@ impl Plan {
                 return Ok(false);
             }
         }
-        for domain in ["shell", "exact_request"] {
-            let query = query(8, domain);
-            for position in self.bound(&query, false)?..self.bound(&query, true)? {
-                let entry = self.entry(position)?;
-                let rule: Rule = serde_json::from_slice(&self.bytes[entry.key_end..entry.end])
-                    .map_err(|_| Error::Syntax)?;
-                if domain == "shell"
-                    || rule.conditions["input"]["kind"] == "shell"
-                        && rule.conditions["input"]["source"].as_str() == Some(source)
-                {
-                    return Ok(false);
-                }
+        let shell = query(8, "shell");
+        Ok(self.bound(&shell, false)? == self.bound(&shell, true)?
+            && !self.has_exact_shell_request(source, |_| true, &|| Ok(()))?)
+    }
+
+    pub(crate) fn has_exact_shell_request(
+        &self,
+        source: &str,
+        could_match: impl Fn(&serde_json::Value) -> bool,
+        checkpoint: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        let exact = query(8, "exact_request");
+        for position in self.bound(&exact, false)?..self.bound(&exact, true)? {
+            checkpoint()?;
+            let entry = self.entry(position)?;
+            let rule: Rule = serde_json::from_slice(&self.bytes[entry.key_end..entry.end])
+                .map_err(|_| Error::Syntax)?;
+            let input = &rule.conditions["input"];
+            if input["kind"] == "shell"
+                && input["source"].as_str() == Some(source)
+                && could_match(&rule.conditions)
+            {
+                return Ok(true);
             }
         }
-        Ok(true)
+        Ok(false)
     }
 
     fn argv_could_match(

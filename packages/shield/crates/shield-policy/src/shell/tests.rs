@@ -1086,6 +1086,7 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
         operations: Vec::new(),
         evidence_bytes: 0,
         complete: true,
+        unrecorded_ask: false,
         dialect: Dialect::Posix,
         nested_bytes: 0,
         source_unit: 0,
