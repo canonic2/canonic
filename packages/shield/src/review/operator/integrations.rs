@@ -3,9 +3,7 @@ use super::{state, terminal::Terminal};
 #[cfg(test)]
 use crate::{
     agents,
-    review::integrations::{
-        DefaultMode, MAX_CONFIG, apply, files, native, prefix_rules, read_file,
-    },
+    review::integrations::{DefaultMode, apply, files, native, prefix_rules, read_file},
 };
 use crate::{
     cli::public::IntegrationChoice,
@@ -22,7 +20,9 @@ mod workflow;
 
 use crate::review::integrations::setup::{approved_tools, prepare_approving};
 #[cfg(test)]
-use crate::review::integrations::setup::{prepare, prepare_initial, prepare_with};
+use crate::review::integrations::setup::{prepare, prepare_initial};
+#[cfg(all(test, unix))]
+use crate::review::integrations::{MAX_CONFIG, setup::prepare_with};
 
 #[derive(Clone, Copy)]
 pub(super) enum Baseline {
