@@ -38,7 +38,6 @@ use std::{
 
 pub(crate) const CAPABILITY: &str = "hub-manager-handover-v1";
 pub(crate) const UPGRADE_CAPABILITY: &str = "hub-manager-upgrade-v2";
-const BUDGET: Duration = Duration::from_secs(35);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -944,7 +943,8 @@ fn perform(
     candidate: &Path,
     selection: Option<&super::Selection>,
 ) -> Result<()> {
-    let deadline = Instant::now() + BUDGET;
+    let budget = controller::handover_budget();
+    let deadline = Instant::now() + budget;
     let root = lock(&engine.store)?.root.clone();
     super::checkpoint::wait(&root, attempt, "preparing", deadline);
     phase(engine, "installation_validation");
@@ -1072,7 +1072,7 @@ fn perform(
     let mut quiescence = quiescence;
     quiescence.fence().map_err(|e| runtime_error(&e))?;
     phase(engine, "fenced");
-    let activation = Instant::now() + BUDGET;
+    let activation = Instant::now() + budget;
     prepared.fenced = true;
     super::checkpoint::wait(&root, attempt, "fenced", activation);
     let commit_result = (|| {
@@ -1181,7 +1181,7 @@ pub(crate) fn bootstrap(root: &Path, runtime: &Root) -> Result<Option<Bootstrap>
     if !path.exists() {
         return Ok(None);
     }
-    let deadline = Instant::now() + BUDGET;
+    let deadline = Instant::now() + controller::handover_budget();
     let mut ticket: Ticket = storage::decode(&storage::read(&path)?)?;
     if ticket.id != attempt {
         return Ok(None);
@@ -1377,15 +1377,17 @@ fn await_commit(
     control: &mut UnixStream,
 ) -> Result<Duration> {
     // A lost notification is reconciled from the durable record, never replayed.
-    control.set_read_timeout(Some(BUDGET + BUDGET))?;
-    let notice: Result<Value> = read_until(control, Instant::now() + BUDGET + BUDGET);
+    let budget = controller::handover_budget();
+    control.set_read_timeout(Some(budget + budget))?;
+    let notice: Result<Value> = read_until(control, Instant::now() + budget + budget);
     // A lost reply permits durable reconciliation, but never renews any guard's
     // earlier local fence deadline. Every adoption still proves a live fence.
     let remaining = notice
         .ok()
         .and_then(|notice| notice.get("remaining_ms").and_then(Value::as_u64))
-        .filter(|ms| *ms <= 35_000)
-        .map_or(BUDGET, Duration::from_millis);
+        .map(Duration::from_millis)
+        .filter(|remaining| *remaining <= controller::HANDOVER_BUDGET)
+        .unwrap_or(budget);
     let state = Store::snapshot(root)?;
     if !state.handover.as_ref().is_some_and(|r| {
         r.id == ticket.id

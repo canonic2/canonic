@@ -208,7 +208,17 @@ fn gone(birth: &Value) -> bool {
 }
 
 fn await_gone(birth: &Value) {
-    let until = Instant::now() + Duration::from_secs(40);
+    await_gone_within(birth, Duration::from_secs(40));
+}
+
+/// Waits out the shortened budget of an [`expiring`] runtime. Finishing before
+/// the 35-second default shows the shortened fence remainder took effect.
+fn await_expired(birth: &Value) {
+    await_gone_within(birth, Duration::from_secs(25));
+}
+
+fn await_gone_within(birth: &Value, bound: Duration) {
+    let until = Instant::now() + bound;
     while !gone(birth) {
         assert!(
             Instant::now() < until,
@@ -228,9 +238,22 @@ impl Drop for Application {
 }
 
 fn service() -> Runtime {
-    Runtime::new(json!({"version":2,"services":{
+    Runtime::new(worker())
+}
+
+/// A runtime whose managers and guards use a 10-second handover budget, for
+/// tests that wait for a lost successor's budget to expire.
+fn expiring(recipe: Value) -> Runtime {
+    Runtime::with_manager(
+        Manager::with_environment(&[("HUB_TEST_HANDOVER_BUDGET_MS", "10000")]),
+        recipe,
+    )
+}
+
+fn worker() -> Value {
+    json!({"version":2,"services":{
         "worker":{"kind":"process","command":["/bin/sleep","300"]}
-    }}))
+    }})
 }
 
 #[test]
@@ -368,13 +391,13 @@ fn handover_guard_crash_after_export_defers_without_adopting_its_stale_receipt()
 
 #[test]
 fn handover_candidate_crash_after_commit_expires_fenced_resources_without_relaunch() {
-    let mut runtime = service();
+    let mut runtime = expiring(worker());
     let before = stable(&runtime);
     let barrier = Barrier::new(&runtime, "durable_commit");
     kill_birth(&barrier.candidate());
     barrier.release();
-    await_gone(&before["runtime"]["services"]["worker"]["report"]["application"]);
-    await_gone(&before["runtime"]["services"]["worker"]["report"]["guard"]);
+    await_expired(&before["runtime"]["services"]["worker"]["report"]["application"]);
+    await_expired(&before["runtime"]["services"]["worker"]["report"]["guard"]);
     // Snapshot inspection is deliberately non-launching after candidate failure.
     let saved = committed_state(&runtime.manager.root);
     assert!(saved["handover"]["phase"] != "active", "{saved}");
@@ -406,13 +429,13 @@ fn handover_candidate_crash_after_commit_expires_fenced_resources_without_relaun
 #[test]
 fn handover_failure_matrix_candidate_loss_after_lease_acquisition_keeps_the_original_fence_deadline()
  {
-    let runtime = service();
+    let runtime = expiring(worker());
     let before = stable(&runtime);
     let barrier = Barrier::new(&runtime, "lease_acquired");
     kill_birth(&barrier.hit()["process"]);
     barrier.release();
-    await_gone(&before["runtime"]["services"]["worker"]["report"]["application"]);
-    await_gone(&before["runtime"]["services"]["worker"]["report"]["guard"]);
+    await_expired(&before["runtime"]["services"]["worker"]["report"]["application"]);
+    await_expired(&before["runtime"]["services"]["worker"]["report"]["guard"]);
 }
 
 /// A command that finds the committed successor between managers waits for
@@ -620,7 +643,7 @@ fn handover_failure_matrix_gateway_worker_loss_after_commit_requires_bounded_cle
 
 #[test]
 fn handover_candidate_crash_during_partial_adoption_cleans_both_authority_epochs() {
-    let runtime = Runtime::new(json!({"version":2,"services":{
+    let runtime = expiring(json!({"version":2,"services":{
         "first":{"kind":"process","command":["/bin/sleep","300"]},
         "second":{"kind":"process","command":["/bin/sleep","300"]}
     }}));
@@ -629,7 +652,7 @@ fn handover_candidate_crash_during_partial_adoption_cleans_both_authority_epochs
     kill_birth(&barrier.hit()["process"]);
     barrier.release();
     for service in ["first", "second"] {
-        await_gone(&before["runtime"]["services"][service]["report"]["application"]);
-        await_gone(&before["runtime"]["services"][service]["report"]["guard"]);
+        await_expired(&before["runtime"]["services"][service]["report"]["application"]);
+        await_expired(&before["runtime"]["services"][service]["report"]["guard"]);
     }
 }
