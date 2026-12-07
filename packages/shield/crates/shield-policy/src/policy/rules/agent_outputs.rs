@@ -105,6 +105,12 @@ impl CodexPrefix {
     }
 }
 
+/// Match the portable executable spelling used by a reviewed prefix.
+#[must_use]
+pub fn home_executable_matches(token: &str, executable: &str) -> bool {
+    selectors::executable_literal_matches(token, executable)
+}
+
 impl Agents {
     pub(super) fn trusts_project_node_tests(&self) -> bool {
         self.codex.trust_project_node_tests

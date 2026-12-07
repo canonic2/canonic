@@ -317,6 +317,7 @@ fn rebase(root: &Path, original: &Plan, action: Action) -> Result<(Plan, Vec<Str
             targets: original.targets.clone(),
             scope_reason: original.scope_reason.clone(),
             policy_revision: original.policy_revision.clone(),
+            prefix_review: original.prefix_review.clone(),
             before: current,
             after,
             previous: original.previous.clone(),

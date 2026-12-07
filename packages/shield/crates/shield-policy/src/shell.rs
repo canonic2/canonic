@@ -1294,6 +1294,7 @@ impl Analysis<'_> {
             evaluation.allow_checked_fallback(reason, reason);
         }
         let trusted_node = self.direct_node == Some(span)
+            && !self.evaluator.effective().explicit_access()
             && opaque
             && !unknown_context
             && !state.environment_unknown

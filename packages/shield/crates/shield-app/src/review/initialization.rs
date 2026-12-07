@@ -188,7 +188,7 @@ impl Onboarding {
 
     fn with_plan(
         root: &Path,
-        plan: super::integrations::Plan,
+        mut plan: super::integrations::Plan,
         initial: super::packs::bootstrap::Initial,
     ) -> Result<Self, Error> {
         let mut metadata =
@@ -214,6 +214,9 @@ impl Onboarding {
         }
         let mut integration = super::integrations::setup::preview(root, Some(&plan));
         policy.preview_prefixes(&mut integration, plan.desired.as_ref());
+        if policy.evaluator.effective().explicit_access() {
+            plan.bind_prefix_review(&integration);
+        }
         let review = json!({"project":root,"operation":"initialize project", "packs":metadata["installed"], "integration_setup":integration});
         Ok(Self {
             policy,

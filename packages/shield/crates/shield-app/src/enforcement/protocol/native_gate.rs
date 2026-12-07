@@ -5,6 +5,7 @@ use super::{
 };
 use crate::review::{integrations::DefaultMode, path_access, session_modes::Mode};
 mod paths;
+mod prefixes;
 mod recovery;
 pub(crate) use paths::git_scope_check;
 pub(crate) use paths::read_allowed as mandatory_read_allowed;
@@ -144,6 +145,7 @@ pub(super) fn resolve(
     root: &Path,
     native: NativeContext<'_>,
     source: Option<&crate::review::runtime::consumer::NativeSource>,
+    authority: Option<&crate::review::runtime::consumer::NativeAuthority>,
     value: &mut Value,
 ) -> Result<(), Refusal> {
     let access_paths = source.map(crate::review::runtime::consumer::NativeSource::access_paths);
@@ -201,14 +203,25 @@ pub(super) fn resolve(
     };
     // The session's own mode, which decides the routes the agent is offered.
     value["_session_mode"] = json!(native.session_mode.as_str());
-    let result = gate(&mut settings, native, value, owner, cwd, guard);
+    let result = gate(
+        &mut settings,
+        native,
+        value,
+        owner,
+        cwd,
+        guard,
+        source.zip(authority),
+    );
     // A refused request records whether it touches state no approval may open,
     // so in-session approval is offered only for the groups a person can open.
     if result.is_ok() && value["disposition"] != "allowed" {
         value["fixed_protection"] = json!(
             exclusion(value).is_some()
                 || explicit_access && value["code"] == "policy-deny"
-                || value["code"] == "retired-codex-prefix-rules"
+                || matches!(
+                    value["code"].as_str(),
+                    Some("codex-prefix-drift" | "codex-prefix-unverified")
+                )
                 || fixed(value, owner, cwd, guard)
         );
         value["deny_rules"] = deny_rules(value);
@@ -404,6 +417,10 @@ fn gate(
     owner: &Path,
     cwd: &Path,
     guard: paths::Guard<'_>,
+    source: Option<(
+        &crate::review::runtime::consumer::NativeSource,
+        &crate::review::runtime::consumer::NativeAuthority,
+    )>,
 ) -> Result<(), Refusal> {
     let allow = guard.allow;
     // No native resource protection can be inferred from an opaque grammar.
@@ -498,18 +515,7 @@ fn gate(
     }
     if guard.explicit_access() {
         let native = auto_mode_approval(settings, native, allow, false, value)?;
-        // An earlier Shield-owned projection can still let Codex bypass the
-        // host sandbox. Reconcile it before yielding to ordinary host policy.
-        if value["decision"] != "deny"
-            && value["_shell_analysis"].is_object()
-            && crate::agents::find(native.integration).is_some_and(|adapter| {
-                crate::review::integrations::retired_projection(owner, adapter)
-            })
-        {
-            block(value, "retired-codex-prefix-rules");
-        } else {
-            resolve_explicit(native, value);
-        }
+        resolve_explicit(native, value, owner, source);
         return Ok(());
     }
     // The allow modes never reach past the floor a disabled checkout keeps;
@@ -550,25 +556,55 @@ fn auto_mode_approval<'a>(
     })
 }
 
-fn resolve_explicit(native: NativeContext<'_>, value: &mut Value) {
+fn resolve_explicit(
+    native: NativeContext<'_>,
+    value: &mut Value,
+    owner: &Path,
+    source: Option<(
+        &crate::review::runtime::consumer::NativeSource,
+        &crate::review::runtime::consumer::NativeAuthority,
+    )>,
+) {
     value["integration"] = json!(native.integration);
     value["host_context_complete"] = json!(native.context_complete);
-    let has_applied_rule = || {
-        explanation(value)["matches"]
+    let defer = value["decision"] == "ask"
+        && value["code"] == "approval-required"
+        && !explanation(value)["matches"]
             .as_array()
-            .is_some_and(|matches| matches.iter().any(|item| item["applied"] != false))
-    };
+            .is_some_and(|matches| matches.iter().any(|item| item["applied"] != false));
+    let mut covered = false;
+    if native.integration == "codex"
+        && value["decision"] != "deny"
+        && value["_shell_analysis"].is_object()
+        && let Some((source, authority)) = source
+    {
+        match prefixes::check(
+            native,
+            value,
+            owner,
+            source,
+            authority.retained_prefixes(),
+            defer,
+        ) {
+            Ok(found) => covered = found,
+            Err(code) => {
+                block(value, code);
+                return;
+            }
+        }
+    }
     let disposition = match value["decision"].as_str() {
         Some("allow") => "allowed",
-        Some("ask") if value["code"] == "approval-required" && !has_applied_rule() => {
+        Some("ask") if defer => {
             value["code"] = json!("host-policy");
             "allowed"
         }
         Some("ask")
-            if matches!(
-                native.approval,
-                NativeApproval::Prompt | NativeApproval::ExistingPrompt
-            ) =>
+            if !covered
+                && matches!(
+                    native.approval,
+                    NativeApproval::Prompt | NativeApproval::ExistingPrompt
+                ) =>
         {
             "approval_required"
         }

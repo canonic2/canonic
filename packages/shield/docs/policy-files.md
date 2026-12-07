@@ -118,8 +118,23 @@ and custom rules that test read or write roots keep the project, verified Hub
 worktrees and agent working folders, plus your declared grants. Review the
 roots the migration lists and any effects your host will decide before
 confirming. Edits to valid policy files take effect
-on the next request. Restart Codex after migration so it reloads its cached
-permission rules.
+on the next request. Migration reconciles the generated Codex prefix file
+against the active pack and custom rules. Review any host access listed by the
+migration, then restart Codex to reload its permission rules. If a previous
+migration left the file missing, use the reviewed [MCP setup](claude-project.md)
+workflow to restore the projection.
+
+## Stop publishing Codex prefixes
+
+In schema v2, add `publish_codex_prefixes: false` to the project
+`.shield/config.yml` to opt out of generating `.codex/rules/shield.rules`.
+Publication defaults to enabled. Review `shield mcp setup` for the installed
+integration to remove Shield's generated file. Restart Codex after applying
+the change, because an existing session can still use its loaded rules. Shield
+keeps checking requests against the same project policy and can refuse a
+request that a previously published prefix might still elevate. To restore
+publication, remove the setting or set it to `true`, then review setup and
+restart Codex.
 
 ## Change the policy
 

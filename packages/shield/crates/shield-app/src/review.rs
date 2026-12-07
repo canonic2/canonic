@@ -356,16 +356,18 @@ pub(crate) fn map_digest(candidates: &BTreeMap<String, Value>) -> String {
 /// Compare captured sources and retain the next plan for publication. Prefix
 /// changes use that plan and the already validated base.
 pub(in crate::review) fn compare_prepared(
-    before: &BTreeMap<String, Value>,
+    root: &Path,
+    state: &model::State,
     after: &BTreeMap<String, Value>,
     base: &configuration::Evaluator,
 ) -> Result<(Value, configuration::Evaluator), Error> {
+    let before = &state.candidates;
     changes::historical::validate(&before["project"], &after["project"])?;
     let before = snapshots(before)?;
     let after = snapshots(after)?;
     let mut comparison = json!(configuration::compare_policy(&before, &after)?);
     let next_plan = configuration::Evaluator::new(after)?;
-    changes::compare_prefixes(base, &next_plan, &mut comparison);
+    changes::compare_prefixes(root, state, base, &next_plan, &mut comparison);
     Ok((comparison, next_plan))
 }
 
@@ -516,11 +518,15 @@ pub(crate) fn plan_cache_directory() -> std::path::PathBuf {
 
 /// Inspect the shared authoring document's policy contract without compiling it.
 pub(crate) fn uses_explicit_policy(project: &Path) -> bool {
+    configuration_version(project) == Some(2)
+}
+
+pub(crate) fn configuration_version(project: &Path) -> Option<u64> {
     let config = crate::layout::config_file(project);
     crate::application::read(&config)
         .ok()
         .and_then(|source| crate::policy::parse::<serde_json::Value>(&source).ok())
-        .is_some_and(|document| document["schema_version"] == 2)
+        .and_then(|document| document["schema_version"].as_u64())
 }
 
 /// The cache folder the policy loader reads this project's plans from, which

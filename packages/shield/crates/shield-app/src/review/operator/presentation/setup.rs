@@ -29,7 +29,14 @@ pub(super) fn review(value: &Value) -> Option<String> {
                     label(&file["change"])
                 );
             }
-            if value["after"] == "enabled"
+            if value["codex_prefixes"]
+                .as_array()
+                .is_some_and(|prefixes| !prefixes.is_empty())
+            {
+                output.push_str(&super::policy::codex_prefixes(
+                    &serde_json::json!({"added":value["codex_prefixes"]}),
+                ));
+            } else if value["after"] == "enabled"
                 && value["files"]
                     .as_array()
                     .is_some_and(|files| !files.is_empty())

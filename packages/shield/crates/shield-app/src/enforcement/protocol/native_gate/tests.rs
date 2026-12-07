@@ -389,6 +389,7 @@ fn a_busy_protection_check_reports_contention_instead_of_invalid_authorization()
                     working_files: None,
                 },
                 None,
+                None,
                 &mut receipt
             )
             .map_err(|refusal| refusal.code),

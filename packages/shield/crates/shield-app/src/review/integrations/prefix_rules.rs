@@ -4,6 +4,10 @@ use crate::{agents, policy::rules::agent_outputs::CodexPrefix};
 use serde_json::Value;
 use std::path::Path;
 
+mod retained;
+pub(crate) use retained::Retained;
+pub(in crate::review) use retained::retain;
+
 /// Shield never replaces a file it did not write; only moving it repairs this.
 const UNOWNED: &str =
     "agent prefix rules file is not Shield's; move it aside, then run shield mcp setup";
@@ -98,7 +102,8 @@ pub(in crate::review) fn plan_for(
 
 /// Write, update or remove each adapter's prefix rules for the given policy.
 /// The caller holds the projection-publication lease and supplies the checked mode.
-pub(crate) fn sync(
+#[cfg(test)]
+pub(in crate::review) fn sync(
     root: &Path,
     meta: &Value,
     prefixes: &[CodexPrefix],
@@ -117,6 +122,61 @@ pub(in crate::review) fn sync_for(
 ) -> Result<(), Error> {
     let prefixes = if enabled { prefixes } else { &[] };
     files::publish(root, &plan_for(root, meta, prefixes, scope)?)
+}
+
+/// Bind the host access a person saw to both sides of the Codex projection.
+/// A previously reviewed policy can still need publication review if its file
+/// was missing or stale, including after an upgrade.
+pub(in crate::review) fn review_key(before: Option<&str>, after: &str) -> String {
+    crate::json::fingerprint(&(before, after)).expect("prefix review strings serialize")
+}
+
+/// The Codex prefix rules file, the one projection that grants host access.
+pub(in crate::review) fn codex_path() -> Option<&'static str> {
+    agents::find("codex").and_then(|adapter| adapter.spec().prefix_rules_path)
+}
+
+impl Plan {
+    pub(in crate::review) fn bind_prefix_review(&mut self, review: &Value) {
+        self.prefix_review = (|| {
+            let path = codex_path()?;
+            let file = review["files"]
+                .as_array()?
+                .iter()
+                .find(|file| file["path"] == path)?;
+            Some(review_key(file["before"].as_str(), file["after"].as_str()?))
+        })();
+    }
+}
+
+pub(in crate::review) fn sync_effective(
+    context: &super::Context,
+    meta: &Value,
+    evaluator: &crate::configuration::Evaluator,
+    enabled: bool,
+    scope: Option<&Plan>,
+    key: Option<&str>,
+) -> Result<(), Error> {
+    let root = Path::new(&context.project_root);
+    let prefixes = evaluator.codex_prefixes();
+    if !evaluator.effective().explicit_access() {
+        return sync_for(root, meta, prefixes, enabled, scope);
+    }
+    let prefixes = if enabled { prefixes } else { &[] };
+    let changes = plan_for(root, meta, prefixes, scope)?;
+    let codex_path = codex_path();
+    for change in &changes {
+        if Some(change.path.as_str()) == codex_path
+            && let Some(after) = &change.after
+            && key != Some(review_key(change.before.as_deref(), after).as_str())
+        {
+            return Err(Error::Invalid(
+                "Codex prefix publication changed outside this review; run shield mcp setup",
+            ));
+        }
+    }
+    retain(context, &changes, scope)?;
+    files::publish(root, &changes)
 }
 
 /// The prefixes of the current activation, from its prepared snapshot.
@@ -207,19 +267,6 @@ pub(crate) fn drifted(root: &Path, prefixes: &[CodexPrefix]) -> bool {
                 Err(_) => true,
             })
     })
-}
-
-/// Only Shield's former projection can invalidate an explicit-policy handoff.
-/// If its reserved file cannot be inspected, its ownership is unverified.
-pub(crate) fn retired_projection(root: &Path, adapter: &dyn agents::AgentAdapter) -> bool {
-    adapter
-        .spec()
-        .prefix_rules_path
-        .is_some_and(|path| match files::read(root, path) {
-            Ok(Some(text)) => adapter.owns_prefix_rules(&text),
-            Ok(None) => false,
-            Err(_) => true,
-        })
 }
 
 /// Report a missing, stale, edited or unowned prefix rules file.

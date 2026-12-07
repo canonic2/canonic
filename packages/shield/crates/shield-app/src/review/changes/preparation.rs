@@ -82,7 +82,13 @@ pub(in crate::review) fn capture(
         .stage(super::super::progress::Stage::ComparePolicy);
     let mut comparison = json!(configuration::compare_policy(&snapshots_before, &next)?);
     let next = configuration::Evaluator::new(next)?;
-    compare_prefixes(&base, &next, &mut comparison);
+    compare_prefixes(
+        Path::new(&context.project_root),
+        &before,
+        &base,
+        &next,
+        &mut comparison,
+    );
     if let Some(lines) = super::super::formatting_changes(&before.candidates["project"], &candidate)
     {
         comparison["formatting"] = lines;

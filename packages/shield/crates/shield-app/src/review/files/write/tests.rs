@@ -31,6 +31,7 @@ fn edit(before: &State, candidate: Value, meta: Value, base: Base) -> Edit<'_> {
         base,
         evaluator: None,
         reviewed: None,
+        prefix_review: None,
     }
 }
 

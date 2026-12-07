@@ -52,6 +52,7 @@ pub(in crate::review) fn prepare(
         targets: Some(targets),
         scope_reason: None,
         policy_revision: Some(revision.into()),
+        prefix_review: None,
         before,
         after,
         previous: Some(previous),

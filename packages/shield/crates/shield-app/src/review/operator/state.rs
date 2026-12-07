@@ -11,7 +11,7 @@ pub(super) fn initialize(
     project: &Path,
     json_mode: bool,
     setup: &Value,
-    desired: Option<&review::integrations::Registration>,
+    plan: Option<&mut review::integrations::Plan>,
     cache_dir: Option<&Path>,
     baseline: Option<policy::Profile>,
 ) -> Result<Value, Error> {
@@ -74,7 +74,13 @@ pub(super) fn initialize(
     let prepared =
         review::initialization::Prepared::new(&project, candidate.clone(), meta, checkpoints)?;
     let mut setup = setup.clone();
-    prepared.preview_prefixes(&mut setup, desired);
+    prepared.preview_prefixes(
+        &mut setup,
+        plan.as_deref().and_then(|plan| plan.desired.as_ref()),
+    );
+    if let Some(plan) = plan {
+        plan.bind_prefix_review(&setup);
+    }
     tty.confirm_admin(&json!({"operation":"initialize project","project":project,
         "policy":candidate,"registry_verification":if verified_main {"signed by the main registry and verified against Shield's pinned key"} else {"project files captured for review; the main registry stays available for discovery"},
         "integration_setup":setup}), &project.to_string_lossy())?;
@@ -109,6 +115,7 @@ pub(super) fn write_reviewed(
             base: files,
             evaluator: Some(&plan),
             reviewed: None,
+            prefix_review: view["comparison"]["codex_prefix_review"].as_str(),
         },
         None,
         "operator-cli",

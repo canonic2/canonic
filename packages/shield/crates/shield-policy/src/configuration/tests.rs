@@ -166,6 +166,39 @@ fn write_exclusions_require_explicit_shared_and_local_schemas() {
 }
 
 #[test]
+fn codex_prefix_publication_opt_out_is_strict_and_defaults_to_enabled() {
+    for (setting, enabled) in [
+        ("", true),
+        ("publish_codex_prefixes: true\n", true),
+        ("publish_codex_prefixes: false\n", false),
+    ] {
+        let input = format!("schema_version: 2\npacks: []\n{setting}");
+        let captured = Candidate::from_yaml(&input)
+            .unwrap()
+            .capture(&[], None)
+            .unwrap();
+        let compiled = Evaluator::new(vec![(policy::Scope::Project, captured)]).unwrap();
+        assert_eq!(compiled.effective().publishes_codex_prefixes(), enabled);
+        let loaded =
+            Evaluator::from_authenticated_compiled(compiled.compiled_bytes().to_vec()).unwrap();
+        assert_eq!(loaded.effective().publishes_codex_prefixes(), enabled);
+    }
+    for value in ["null", "[]", "1", "\"false\""] {
+        assert!(
+            Candidate::from_yaml(&format!(
+                "schema_version: 2\npacks: []\npublish_codex_prefixes: {value}\n"
+            ))
+            .is_err(),
+            "{value}"
+        );
+    }
+    assert!(
+        Candidate::from_yaml("schema_version: 1\npacks: []\npublish_codex_prefixes: false\n")
+            .is_err()
+    );
+}
+
+#[test]
 fn strict_configuration_rejects_unsupported_fields_and_selections() {
     for (key, value) in [
         ("schema_version", json!(3)),

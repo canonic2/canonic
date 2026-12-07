@@ -509,7 +509,7 @@ fn project_setup(
     let mut plan =
         integrations::setup::prepare_with(root, &metadata, choice, false, None, true, false)?;
     integrations::setup::with_default_modes(root, &state.settings, choice, plan.as_mut());
-    let review = integrations::setup::setup_preview(root, plan.as_ref())?;
+    let review = integrations::setup::setup_preview(root, plan.as_mut())?;
     let unchanged = plan.as_ref().is_none_or(|plan| {
         plan.previous == plan.desired
             && review["files"]
@@ -615,7 +615,7 @@ fn setup(
         repair_hooks,
     )?;
     integrations::setup::with_default_modes(root, &state.settings, choice, plan.as_mut());
-    let mut review = integrations::setup::setup_preview(root, plan.as_ref())?;
+    let mut review = integrations::setup::setup_preview(root, plan.as_mut())?;
     review["dry_run"] = json!(dry_run);
     review["repair"] = json!(repair_hooks);
     review["connection_lifecycle"] =

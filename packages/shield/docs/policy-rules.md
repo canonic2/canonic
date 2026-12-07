@@ -1267,9 +1267,12 @@ even when their tests can never hold together.
 
 `agents.codex.prefixes`, which needs the `agent-outputs-v1` capability, lists
 the command prefixes Codex may run outside its sandbox. That matters for
-commands such as `aws` that need the network. While the rule is active and
-allows, Shield writes each prefix to `.codex/rules/shield.rules`. A position can
-list alternatives:
+commands such as `aws` that need the network. Shield publishes declarations
+from selected packs after applying their profiles, conditions and overrides,
+and from active custom rules. An effective Allow with a declared prefix
+contributes to `.codex/rules/shield.rules`. Ask, Deny and disabled rules
+contribute nothing. An ordinary Allow needs a prefix declaration to grant
+Codex host access. A position can list alternatives:
 
 ```yaml
     agents:
@@ -1304,11 +1307,14 @@ tilde expansion when the shell's home is known and resolves to that path.
 Shield writes both spellings as Codex alternatives and adds a Git ignore entry
 for the generated rules file. Keep the portable spelling in shared policy.
 
-Codex matches the executable and leading arguments across the project. The
-prefix cannot match the working directory or require the argument list to end
-there. Shield still checks the full request, including any working-directory
-conditions. If another Shield rule allows a matching command, the prefix can
-also let that command run outside the Codex sandbox without prompting.
+Codex matches the executable and leading arguments across the project. Its
+prefix rules express neither working-directory conditions nor an end to the
+argument list. Shield still checks the full request. It requires the execution
+directory for covered requests whose decision can depend on that directory.
+A literal GitHub issue or pull request list with an explicit repository can
+proceed on an argv-only Allow when the applicable policy and options make the
+directory irrelevant. If another Shield rule allows a matching command, the
+prefix can also let it run outside the Codex sandbox without prompting.
 
 In the Acme workspace, suppose separate Shield rules allow `cargo xtask install`
 from `packages/cli` and `packages/worker`. Exporting `[cargo, xtask, install]`
@@ -1316,14 +1322,14 @@ from the CLI rule can skip Codex approval for both installs. To give only one
 installer host access, use a command whose arguments distinguish it and scope
 its Shield rule to the intended working directory.
 
-Set `agents.codex.trust_project_node_tests: true` on an Allow rule that exports
+In legacy policy, set `agents.codex.trust_project_node_tests: true` on an Allow rule that exports
 the `[node, --test]` prefix to trust literal Node test runs in the project.
 The Node pack exposes the same choice as `host_node_tests`. Enable it only
 when you trust the project's test code, its imports, and any subprocesses it
 starts outside the Codex sandbox. Shield checks explicit test paths against the
 project and requires a separate review when it sees a nonempty `NODE_OPTIONS`.
 
-An Allow rule can opt into `agents.codex.trust_project_node_scripts: true`
+In legacy policy, an Allow rule can opt into `agents.codex.trust_project_node_scripts: true`
 with the `project-node-scripts-v1` capability. The rule must name literal `node`
 and the script path as its first argument. Export a Codex prefix starting with
 those two tokens. The prefix can end at the script path while the rule validates
@@ -1340,14 +1346,19 @@ Agents can include these trust settings, `agents.codex.prefixes` and
 the change to Codex's sandbox permissions and requires your confirmation before
 publishing the prefix.
 
-Shield's hooks still decide every command. When policy asks about a command
-whose every part matches one of these prefixes, such as
-`aws logs tail --follow`, the hook refuses it even under `allow-asks`,
-because Codex would otherwise run it without asking. A command behind a wrapper
-such as `env` or inside `bash -c` keeps Codex's sandbox and follows the
-session's mode. Turning the rule off, changing its
-decision or failing its `when` removes the prefix the next time Shield writes the policy files or runs setup.
-See [project setup](claude-project.md) for when the file is written.
+Shield's hooks still check the full request, including options, destinations,
+filesystem exclusions and the winning rule. In explicit policy, Shield leaves
+unrelated requests to Codex when policy has no decision. If a prefix can let
+Codex skip its sandbox, Shield requires a complete Allow before handing the
+request back to Codex. Shield also accounts for prefixes from earlier
+publications that Codex may still have loaded. In legacy policy, a covered Ask
+is refused even under `allow-asks`. Coverage uses the submitted commands. A
+wrapper or `bash -c` does not inherit a prefix from its child.
+
+Turning the rule off, changing its decision to Ask or Deny, or failing its
+`when` removes its prefix from the next projection. Review the proposed host
+access and restart Codex after the file changes. See
+[project setup](claude-project.md) for how to refresh a missing or stale file.
 `shield rule list --json` reports, for each entry that depends on variables or is
 overridden, the values it used and the resolved rule, or why it is inactive.
 Invalid variable references and templates report the owning entry and field,

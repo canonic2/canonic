@@ -182,10 +182,20 @@ fn translate_hook(
     // so a moved checkout or a worktree that inherited the hook's absolute
     // `--project` keeps working. The agent cannot change that folder.
     // Cwd supplies context, not policy authority.
-    let launch = adapter
-        .session_dir(&host, env)
-        .and_then(|session| crate::mcp_io::session_project(&session))
-        .unwrap_or(launch);
+    let launch = if adapter.spec().id == "codex"
+        && crate::layout::is_project(&launch)
+        && crate::review::configuration_version(&launch) != Some(1)
+    {
+        // Newer Bash callbacks put the tool cwd in the envelope. Their cwd
+        // supplies request evidence and cannot select another project's policy,
+        // including when the launch project's policy cannot be loaded.
+        launch
+    } else {
+        adapter
+            .session_dir(&host, env)
+            .and_then(|session| crate::mcp_io::session_project(&session))
+            .unwrap_or(launch)
+    };
     let root = launch.as_path();
     let actual = adapter.input_event_for(&host, event);
     if actual != Some(event) {
