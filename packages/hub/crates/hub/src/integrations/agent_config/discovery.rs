@@ -65,7 +65,7 @@ pub(crate) fn classify(dir: &Path) -> Result<State> {
             if let Some(parent) = grouped.parent()
                 && let Some(metadata) = exists(&dir.join(parent))?
             {
-                refuse_link(&dir.join(parent), &metadata)?;
+                refuse_link(parent, &metadata)?;
                 return classify_source(dir, grouped, false);
             }
             Ok(State::Absent)
@@ -87,10 +87,10 @@ fn classify_source(dir: &Path, source: &Path, runtime: bool) -> Result<State> {
     let Some(metadata) = exists(&folder)? else {
         return Ok(State::Absent);
     };
-    refuse_link(&folder, &metadata)?;
+    refuse_link(source, &metadata)?;
     let marker = folder.join("config.yml");
     if let Some(metadata) = exists(&marker)? {
-        refuse_link(&marker, &metadata)?;
+        refuse_link(&source.join("config.yml"), &metadata)?;
         return Ok(State::Configured(source.to_path_buf()));
     }
     let only_ignored_entries = std::fs::read_dir(&folder)?.all(|entry| {
@@ -197,7 +197,7 @@ fn classify_user(home: &Path) -> Result<State> {
     let marker = home.join(layout::CONFIG);
     match exists(&marker)? {
         Some(metadata) => {
-            refuse_link(&marker, &metadata)?;
+            refuse_link(Path::new(layout::CONFIG), &metadata)?;
             Ok(State::Configured(PathBuf::from(layout::SOURCE)))
         }
         None => Ok(State::Absent),

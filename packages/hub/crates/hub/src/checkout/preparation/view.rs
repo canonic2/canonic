@@ -203,14 +203,27 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
     let setup = value
         .get("agent_setup")
         .unwrap_or(&value["workspace"]["agent_setup"]);
-    if let (Some(message), Some(command)) = (
-        setup["message"].as_str(),
-        setup["next_action"]["command"].as_str(),
-    ) {
-        write!(text, "\n{message} with `{command}`").expect("writing to a string");
+    let action = &setup["next_action"];
+    if let Some(message) = setup["message"].as_str() {
+        write!(text, "\n{message}").expect("writing to a string");
+        if let Some(command) = action["command"].as_str() {
+            write!(text, " with `{command}`").expect("writing to a string");
+        }
     }
     if let Some(reason) = setup["reason"]["message"].as_str() {
         write!(text, "\nWhy: {reason}").expect("writing to a string");
+    }
+    if let (Some(message), Some(command)) = (
+        action["message"].as_str(),
+        action["then"]["command"].as_str(),
+    ) {
+        write!(text, "\n{message} with `{command}`").expect("writing to a string");
+    }
+    if let (Some(prerequisites), Some(command)) = (
+        action["checkout_setup"]["prerequisites"].as_str(),
+        action["checkout_setup"]["command"].as_str(),
+    ) {
+        write!(text, "\n{prerequisites} with `{command}`").expect("writing to a string");
     }
     if let Some(command) = setup["project_review"]["command"].as_str() {
         write!(

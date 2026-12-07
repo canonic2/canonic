@@ -1,14 +1,14 @@
 //! Automatic publication for a newly managed checkout. The project review
 //! authorizes only the native entries it approved, with fresh local ownership.
 
-use super::{Environment, Result, state, unresolved};
+use super::{Environment, Error, Result, state, unresolved};
 use crate::integrations::{
     agent_config::{
         discovery,
-        layout::{Root, Scope},
+        layout::{self, Root, Scope},
         managed_catalog::Route,
         resolve,
-        sources::Snapshot,
+        sources::{self, SeedError, Snapshot},
     },
     mcp_project,
 };
@@ -34,6 +34,7 @@ static PUBLICATION: Mutex<()> = Mutex::new(());
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Outcome {
     Configured,
+    ConfigurationInvalid,
     ProjectReviewRequired,
     CheckoutReviewRequired,
     PublicationFailed,
@@ -45,6 +46,7 @@ impl Outcome {
     pub(crate) fn message(self) -> Option<&'static str> {
         match self {
             Self::Configured => None,
+            Self::ConfigurationInvalid => Some("Agent configuration is invalid"),
             Self::ProjectReviewRequired => Some(
                 "Review agent configuration for this checkout: the project's setup hasn't approved it for new workspaces, it changed since, or an approved tool grant is paused",
             ),
@@ -82,12 +84,28 @@ impl From<Outcome> for Setup {
     }
 }
 
+/// The folder whose setup sources failed validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SourceScope {
+    Project,
+    Checkout,
+}
+
 /// Why setup withheld a new checkout's publication. It names integrations,
-/// agents, tools, approval modes and checkout-relative paths, never native
+/// agents, tools, approval modes and source or destination paths, never native
 /// values, connection details or credentials.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Reason {
+    /// Setup's source diagnostic, safe to retain with the creation record.
+    InvalidSource {
+        scope: SourceScope,
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        message: String,
+    },
     /// The project root has no setup, or its setup hasn't approved new
     /// workspaces.
     ProjectNotApproved,
@@ -140,6 +158,7 @@ impl Reason {
     /// Whose review settles it: the project's, or the checkout's.
     fn outcome(&self) -> Outcome {
         match self {
+            Self::InvalidSource { .. } => Outcome::ConfigurationInvalid,
             Self::ProjectNotApproved | Self::ProjectChanged | Self::GrantPaused => {
                 Outcome::ProjectReviewRequired
             }
@@ -157,6 +176,7 @@ impl Reason {
             }
         };
         match self {
+            Self::InvalidSource { message, .. } => message.clone(),
             Self::ProjectNotApproved => {
                 "the project's setup hasn't approved agent configuration for new workspaces".into()
             }
@@ -224,6 +244,28 @@ impl Reason {
     }
 }
 
+/// Only the setup loader's semantic source error belongs in saved history.
+fn source_failure(error: Error, scope: SourceScope) -> Result<Option<Setup>> {
+    let Error::Invalid { file, .. } = &error else {
+        return Err(error);
+    };
+    // Some diagnostics name a skill or the whole source set. Only paths in
+    // an automatically discovered source tree belong in the repair action.
+    let path = Path::new(file);
+    let names_path = path.starts_with(layout::SOURCE)
+        || path.starts_with(layout::GROUPED_SOURCE)
+        || Path::new(layout::GROUPED_SOURCE).parent() == Some(path);
+    Ok(Some(
+        Reason::InvalidSource {
+            scope,
+            code: error.code().into(),
+            path: names_path.then(|| file.clone()),
+            message: error.to_string(),
+        }
+        .into(),
+    ))
+}
+
 /// The `setup` action, as an MCP call and a CLI command, for the folder `path`.
 pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
     let quoted = crate::interface::output::shell_quote(&path.to_string_lossy());
@@ -233,6 +275,17 @@ pub(crate) fn setup_action(path: &Path) -> serde_json::Value {
 
 pub(crate) fn configure(project: &Path, checkout: &Path) -> Option<Setup> {
     configure_with(project, checkout, Environment::native)
+}
+
+/// Seed the private sources before checkout hooks. A source refusal withholds
+/// agent setup, while a failed copy still needs workspace preparation recovery.
+pub(crate) fn seed(project: &Path, checkout: &Path) -> Result<Option<Setup>> {
+    match sources::seed_checkout(project, checkout) {
+        Ok(_) => Ok(None),
+        Err(SeedError::ProjectSource(error)) => source_failure(error, SourceScope::Project),
+        Err(SeedError::CheckoutSource(error)) => source_failure(error, SourceScope::Checkout),
+        Err(SeedError::Copy(error)) => Err(error),
+    }
 }
 
 /// [`configure`] with the agents' homes and lock folder `environment` names.
@@ -339,9 +392,16 @@ fn publish(
     environment: impl FnOnce() -> Result<Environment>,
 ) -> Result<Option<Setup>> {
     let withheld = |reason: Reason| Ok(Some(reason.into()));
-    let Some(project) = discovery::classify(project)?.project_root(project) else {
-        return Ok(None);
+    let project = match discovery::classify(project).map(|state| state.project_root(project)) {
+        Ok(Some(project)) => project,
+        Ok(None) => return Ok(None),
+        Err(error) => return source_failure(error, SourceScope::Project),
     };
+    // The project can have uncommitted or private sources absent from the
+    // checkout. A receipt approves publication, but cannot validate those files.
+    if let Err(error) = resolve_sources(&project, &[]) {
+        return source_failure(error, SourceScope::Project);
+    }
     let (bytes, approved) = state::receipts(&project)?;
     if bytes.is_none() {
         return withheld(Reason::ProjectNotApproved);
@@ -352,15 +412,16 @@ fn publish(
     if !approved.approves_workspaces()? {
         return withheld(Reason::ProjectNotApproved);
     }
-    let Some(checkout) = discovery::classify(checkout)?.project_root(checkout) else {
-        return withheld(Reason::NotProjectRoot);
+    let checkout = match discovery::classify(checkout).map(|state| state.project_root(checkout)) {
+        Ok(Some(checkout)) => checkout,
+        Ok(None) => return withheld(Reason::NotProjectRoot),
+        Err(error) => return source_failure(error, SourceScope::Checkout),
+    };
+    let effective = match resolve_sources(&checkout, &approved.agents) {
+        Ok(effective) => effective,
+        Err(error) => return source_failure(error, SourceScope::Checkout),
     };
     let environment = environment()?;
-    let mut snapshot = Snapshot::capture(&checkout)?.with_hub();
-    if !snapshot.recorded {
-        snapshot.agents.clone_from(&approved.agents);
-    }
-    let effective = resolve::resolve(snapshot)?;
 
     // Hold the project's approval stable until the checkout's publication is
     // accepted. The normal publisher takes its own checkout and file locks.
@@ -443,6 +504,14 @@ fn publish(
         return withheld(Reason::GrantPaused);
     }
     Ok(Some(Outcome::Configured.into()))
+}
+
+fn resolve_sources(root: &Root, default_agents: &[String]) -> Result<resolve::Effective> {
+    let mut snapshot = Snapshot::capture(root)?.with_hub();
+    if !snapshot.recorded {
+        default_agents.clone_into(&mut snapshot.agents);
+    }
+    resolve::resolve(snapshot)
 }
 
 /// The relay records a pause without the project locks held above, so one can

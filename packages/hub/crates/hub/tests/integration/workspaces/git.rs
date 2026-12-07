@@ -1066,6 +1066,184 @@ fn assert_withheld(created: &Value, status: &str, kind: &str) {
     assert_eq!(setup["reason"]["kind"], kind, "{created}");
 }
 
+fn assert_invalid_agent_source(
+    created: &Value,
+    preview: &Value,
+    scope: &str,
+    root: &Path,
+    path: Option<&str>,
+) {
+    assert_eq!(
+        preview["error"]["code"], "configuration_invalid",
+        "{preview}"
+    );
+    assert_withheld(created, "configuration_invalid", "invalid_source");
+    let setup = &created["data"]["workspace"]["agent_setup"];
+    assert_eq!(setup["reason"]["scope"], scope);
+    assert_eq!(setup["reason"]["code"], preview["error"]["code"]);
+    assert_eq!(
+        setup["reason"]["message"],
+        preview["error"]["context"]["message"]
+    );
+    assert_eq!(setup["reason"]["path"].as_str(), path);
+    let action = &setup["next_action"];
+    assert_eq!(action["kind"], "fix_source");
+    assert_eq!(action["project"], json!(root));
+    assert_eq!(action["path"].as_str(), path);
+    assert_eq!(action["then"]["tool"], "setup");
+    assert_eq!(action["then"]["arguments"]["project"], json!(root));
+    if scope == "project" {
+        assert_eq!(action["checkout_setup"]["tool"], "setup");
+        assert_eq!(
+            action["checkout_setup"]["arguments"]["project"],
+            created["data"]["workspace"]["checkout"]["path"]
+        );
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one approved project covers both source scopes, redaction and repair"
+)]
+fn managed_checkout_reports_invalid_agent_sources() {
+    let manager = Manager::create(true);
+    let project = &manager.project;
+    let home = manager.home.as_ref().unwrap();
+    let hub = || isolated_command(env!("CARGO_BIN_EXE_hub"), home, "/usr/bin:/bin".as_ref());
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+    let server = ".hub/mcp/acme.yml";
+    let valid = "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\n";
+    fs::write(project.join(server), valid).unwrap();
+    initialize(&manager);
+    let setup = |cwd: &Path| {
+        let applied = hub()
+            .current_dir(cwd)
+            .envs(scope_env(&manager.root))
+            .args(["setup", "--agent", "codex", "--yes", "--json"])
+            .output()
+            .unwrap();
+        assert!(applied.status.success(), "{applied:?}");
+    };
+    setup(project);
+    assert!(project.join(".codex/config.toml").is_file());
+
+    let mut client = super::mcp::Client::start_command(&manager.root, project, hub());
+    let create = |client: &mut super::mcp::Client, name: &str| {
+        let checkout = project.with_file_name(name);
+        let result = client.call(
+            "workspace_create",
+            json!({"name":name,"path":checkout,"from":"HEAD","no_fetch":true}),
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        let created = settled(&manager, result);
+        assert_eq!(
+            created["data"]["preparation"]["outcome"], "ready",
+            "{created}"
+        );
+        assert!(checkout.is_dir());
+        for native in [
+            ".codex/config.toml",
+            ".hub/local/agent-config/receipts.json",
+        ] {
+            assert!(!checkout.join(native).exists(), "published {native}");
+        }
+        (created, checkout)
+    };
+    // Root-only shared and private edits must withhold setup even with a valid HEAD.
+    fs::create_dir_all(project.join(".hub/local/mcp")).unwrap();
+    for (name, unsupported) in [
+        ("invalid-project", ".hub/mcp/invalid.txt"),
+        ("invalid-private", ".hub/local/mcp/invalid.txt"),
+    ] {
+        fs::write(project.join(unsupported), "unused fixture content\n").unwrap();
+        let preview = client.call("setup_preview", json!({"agents":["codex"]}));
+        let (created, checkout) = create(&mut client, name);
+        assert_invalid_agent_source(&created, &preview, "project", project, Some(unsupported));
+        assert!(!checkout.join(unsupported).exists());
+        fs::remove_file(project.join(unsupported)).unwrap();
+    }
+
+    let skill = project.join(".hub/skills/acme");
+    fs::create_dir_all(&skill).unwrap();
+    let preview = client.call("setup_preview", json!({"agents":["codex"]}));
+    let (created, _) = create(&mut client, "invalid-skill");
+    assert_invalid_agent_source(&created, &preview, "project", project, None);
+    assert!(
+        preview["error"]["context"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("skill acme")
+    );
+    fs::remove_dir(skill).unwrap();
+
+    // A regular private source can have been copied before validation fails.
+    let local = ".hub/local/config.yml";
+    fs::write(project.join(local), "mcp: [\n").unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(project.join(local), fs::Permissions::from_mode(0o600)).unwrap();
+    let preview = client.call("setup_preview", json!({"agents":["codex"]}));
+    let (created, checkout) = create(&mut client, "invalid-private-yaml");
+    assert_invalid_agent_source(&created, &preview, "project", project, Some(local));
+    let summary = hub()
+        .current_dir(&checkout)
+        .envs(scope_env(&manager.root))
+        .args(["workspace", "show"])
+        .output()
+        .unwrap();
+    assert!(summary.status.success(), "{summary:?}");
+    let summary = String::from_utf8(summary.stdout).unwrap();
+    assert!(
+        summary.contains(&format!("Fix {local} in {}", project.display())),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("apply any corrected private agent sources in the checkout"),
+        "{summary}"
+    );
+    fs::write(project.join(local), "schema_version: 1\n").unwrap();
+    setup(project);
+    fs::copy(project.join(local), checkout.join(local)).unwrap();
+    setup(&checkout);
+    let repaired = client.call(
+        "workspace_show",
+        json!({"workspace":"invalid-private-yaml"}),
+    );
+    assert_eq!(
+        repaired["data"]["agent_setup"]["status"], "configured",
+        "{repaired}"
+    );
+
+    // Keep the current project valid while selecting a revision with a bad definition.
+    let private_value = "private-fixture-value";
+    fs::write(
+        project.join(server),
+        format!("schema_version: 1\nconnection: {{transport: 'expected {private_value}'}}\n"),
+    )
+    .unwrap();
+    git(project, &["add", server]);
+    git(project, &["commit", "-m", "Seed invalid checkout source"]);
+    fs::write(project.join(server), valid).unwrap();
+    let (created, checkout) = create(&mut client, "invalid-checkout");
+    let preview = client.call(
+        "setup_preview",
+        json!({"project":checkout,"agents":["codex"]}),
+    );
+    assert_invalid_agent_source(&created, &preview, "checkout", &checkout, Some(server));
+    assert!(!created.to_string().contains(private_value));
+    let id = &created["data"]["operation"]["id"];
+    let saved = client.call("operation_show", json!({"id":id}));
+    assert_eq!(
+        saved["data"]["workspace"]["agent_setup"],
+        created["data"]["workspace"]["agent_setup"]
+    );
+    assert!(!saved.to_string().contains(private_value));
+    assert!(client.close().success());
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,

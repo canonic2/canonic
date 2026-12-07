@@ -1483,6 +1483,7 @@ impl Engine {
         let project_root = root
             .ends_with(super::project::STATE)
             .then(|| super::project::root_of(&root));
+        let mut agent_setup = None;
         if let Some(project_root) = project_root {
             let project = super::project::Location {
                 root: project_root.to_owned(),
@@ -1494,7 +1495,7 @@ impl Engine {
             // configuration, as a copied folder would; attached folders are
             // the user's own and are left as they are.
             if managed {
-                crate::integrations::agent_config::sources::seed_checkout(
+                agent_setup = crate::integrations::agent_config::publication::checkout::seed(
                     &project.root,
                     &workspace.checkout.path,
                 )
@@ -1510,11 +1511,13 @@ impl Engine {
         {
             return self.finish_registration(operation, generation, None, None);
         }
-        let agent_setup = project_root.filter(|_| managed).and_then(|project| {
-            crate::integrations::agent_config::publication::checkout::configure(
-                project,
-                &workspace.checkout.path,
-            )
+        let agent_setup = agent_setup.or_else(|| {
+            project_root.filter(|_| managed).and_then(|project| {
+                crate::integrations::agent_config::publication::checkout::configure(
+                    project,
+                    &workspace.checkout.path,
+                )
+            })
         });
         let receipt = provision(
             &root,

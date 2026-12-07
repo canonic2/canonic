@@ -22,7 +22,7 @@ mod writer;
 pub(crate) use writer::Pending;
 pub(crate) mod history;
 mod upgrades;
-pub(crate) const STATE_VERSION: u32 = 21;
+pub(crate) const STATE_VERSION: u32 = 22;
 #[cfg(target_os = "macos")]
 mod volume;
 #[cfg(unix)]

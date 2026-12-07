@@ -86,16 +86,10 @@ fn schema_message(message: &str) -> String {
         return message.split(" at ").next().unwrap_or(message).into();
     }
     if message.starts_with("unknown variant") {
-        let expected = message
-            .split_once("expected ")
-            .map_or("", |(_, expected)| expected);
-        return format!("unsupported value; expected {expected}");
+        return "unsupported value".into();
     }
     if message.starts_with("invalid type") {
-        let expected = message
-            .split_once("expected ")
-            .map_or("", |(_, expected)| expected);
-        return format!("wrong type; expected {expected}");
+        return "wrong type".into();
     }
     "invalid value".into()
 }
