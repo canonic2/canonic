@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       commit:
-        description: Full SHA of the prepared public main commit
+        description: Full SHA of the prepared Shield 0.73.0 release commit
         required: true
         type: string
 
@@ -21,7 +21,10 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    if: >-
+      github.repository == 'canonic2/canonic' &&
+      github.ref == 'refs/heads/release/shield-0.73.0' &&
+      github.sha == inputs.commit && inputs.version == '0.73.0'
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150

@@ -1,5 +1,21 @@
 # Shield changelog
 
+## 0.73.0
+
+- Choose how Shield handles approval requests for an agent session. Use `shield session mode` to inspect or change the mode, or select a mode in a Hub preset. Use `shield session grant` in place of `shield session-grant`.
+- Recognize verified Hub-managed Git and Gate worktrees when applying project read and write rules. Shield also recognizes MCP aliases Hub published for the checkout.
+- Apply project read rules to the checkout by default. Use `deny_read` to exclude paths. Commands run from explicitly approved external write roots can use that root for command rules that refer to the project.
+- Let Ask and Deny rules check the resolved location of an executable before making a decision.
+- Evaluate supported literal environment prefixes and `env` invocations against the launched command. Loader, startup and pack-declared code variables still need review unless a rule covers their values.
+- Keep reviewed directory switches, `find -exec` batches and container reads working with compatible Baseline updates. Baseline 0.21.7 allows web searches outside its Strict profile unless a custom rule decides the request first.
+- Keep the working directory in pipeline stages when sibling commands cannot change the filesystem or the stage reads only from standard input.
+- Allow absolute paths in custom rules, and match home-relative executable selectors against the installed executable's path.
+- Handle supported Git working-directory switches together with explicit repository paths, and route index-only restores of explicit policy paths through exact approval.
+- Let an otherwise approved file read reach a verified-absent operand so the command can report it missing. When an operand cannot be checked, name it in the refusal where possible.
+- Name the policy file and rule behind invalid-policy refusals when Shield can identify them.
+- Preserve request history during bursts of native hook activity.
+- Keep `curl -q` fetches eligible for web rules when the invocation skips startup configuration and does not read a netrc file.
+
 ## 0.67.0
 
 - Keep `cd DIR && …`, `git -C DIR`, `npm --prefix DIR` and other declared directory options, and checked `find -exec … wc` batches, working with Baseline 0.21.4.

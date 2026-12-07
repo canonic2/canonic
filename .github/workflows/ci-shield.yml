@@ -39,3 +39,36 @@ jobs:
     uses: ./.github/workflows/ci-rust.yml
     with:
       package: shield
+
+  windows:
+    name: Shield on ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: packages/shield
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+      - name: Build and smoke-test Shield
+        run: |
+          cargo build --release --locked --bin shield --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "./target/$env:TARGET/release/shield.exe" --version
+      - name: Lint and type-check the Windows library and binaries
+        run: cargo clippy --locked --lib --bins --target $env:TARGET
+      - name: Test native process cleanup
+        run: cargo nextest run --locked --lib --target $env:TARGET --no-tests=fail -E 'test(execution::windows_process::tests::windows_owned_job_)'
