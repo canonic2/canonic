@@ -23,7 +23,7 @@ rustix = { version = "1.1.6", features = ["net", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Networking_WinSock",
@@ -44,7 +44,7 @@ tempfile = "3.0"
 
 [target.'cfg(windows)'.dev-dependencies]
 # Console events and kill-on-close jobs for the detached-start fixtures.
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_System_JobObjects"] }
 
 [[test]]
 name = "integration"
