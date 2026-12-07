@@ -1,14 +1,12 @@
 //! A Shield prefix may combine with other native Codex rules or match the
 //! shell wrapper Codex checks when it cannot lower the submitted script.
-use super::{NativeContext, Path, Value};
+use super::{Path, Value};
 use crate::review::{
     integrations::{RetainedCodexPrefixes, prefix_rules_drifted},
     runtime::consumer::{NativeSource, codex_prefix_matches},
 };
-use serde::Deserialize as _;
 
 pub(super) fn check(
-    native: NativeContext<'_>,
     value: &Value,
     owner: &Path,
     source: &NativeSource,
@@ -52,81 +50,12 @@ pub(super) fn check(
         || incomplete
             && lone_executable
                 .is_none_or(|name| patterns().any(|pattern| matches_executable(pattern, name)));
-    if possibly_covered
-        && (incomplete
-            || defer
-            || !native.context_complete && !known_repository_list(analysis, source))
-    {
+    // Codex omits the command's workdir from hook input, so covered commands
+    // are decided in the reported session cwd like every other Codex request.
+    if possibly_covered && (incomplete || defer) {
         return Err("codex-prefix-unverified");
     }
     Ok(covered)
-}
-
-/// The explicit remote repository and read-only list options resolve without
-/// an execution cwd. The policy proof also checks rules that could match in
-/// another directory. See the native hook's current cwd contract.
-fn known_repository_list(analysis: &Value, source: &NativeSource) -> bool {
-    if analysis["coverage"] != "single-literal-invocation"
-        || !analysis["structure"]["redirections"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-        || analysis["operations"]
-            .as_array()
-            .is_none_or(|ops| ops.len() != 1)
-    {
-        return false;
-    }
-    let Some(command) = analysis["source"].as_str() else {
-        return false;
-    };
-    let Ok(request) = crate::policy::Request::deserialize(&analysis["operations"][0]["request"])
-    else {
-        return false;
-    };
-    let arguments: Vec<_> = request.arguments.iter().map(String::as_str).collect();
-    request.executable == "gh"
-        && github_list_has_repository(&arguments)
-        && source.shell_policy_is_argv_only(&request, command)
-}
-
-fn github_list_has_repository(arguments: &[&str]) -> bool {
-    let ["pr" | "issue", "list", options @ ..] = arguments else {
-        return false;
-    };
-    let mut options = options;
-    let mut named = false;
-    while let [option, rest @ ..] = options {
-        let (name, inline) = option
-            .split_once('=')
-            .map_or((*option, None), |(name, value)| (name, Some(value)));
-        let (value, rest) = match inline {
-            Some(value) => (value, rest),
-            None => match rest.split_first() {
-                Some((value, tail)) => (*value, tail),
-                None => return false,
-            },
-        };
-        match name {
-            "-R" | "--repo" if !named && repository_name(value) => named = true,
-            "-L" | "--limit" | "--json" | "--state" | "--author" | "--assignee" | "--label"
-            | "--search" | "--base" | "--head" | "--app"
-                if !value.is_empty() && !value.starts_with('-') => {}
-            _ => return false,
-        }
-        options = rest;
-    }
-    named
-}
-
-fn repository_name(value: &str) -> bool {
-    value.split_once('/').is_some_and(|(owner, repository)| {
-        [owner, repository].into_iter().all(|name| {
-            !matches!(name, "" | "." | "..")
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-        })
-    })
 }
 
 fn matches_argv(pattern: &[Vec<String>], executable: &str, arguments: &[&str]) -> bool {

@@ -318,14 +318,6 @@ impl NativeSource {
         self.evaluator.declared_codex_prefixes()
     }
 
-    pub(crate) fn shell_policy_is_argv_only(
-        &self,
-        request: &policy::Request,
-        source: &str,
-    ) -> bool {
-        self.evaluator.shell_policy_is_argv_only(request, source)
-    }
-
     pub(crate) fn access_paths(&self) -> &crate::configuration::AccessPaths {
         self.evaluator.effective().access_paths()
     }

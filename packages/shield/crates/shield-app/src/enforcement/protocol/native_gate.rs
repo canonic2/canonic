@@ -578,14 +578,7 @@ fn resolve_explicit(
         && value["_shell_analysis"].is_object()
         && let Some((source, authority)) = source
     {
-        match prefixes::check(
-            native,
-            value,
-            owner,
-            source,
-            authority.retained_prefixes(),
-            defer,
-        ) {
+        match prefixes::check(value, owner, source, authority.retained_prefixes(), defer) {
             Ok(found) => covered = found,
             Err(code) => {
                 block(value, code);

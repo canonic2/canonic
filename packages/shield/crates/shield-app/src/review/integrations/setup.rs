@@ -1014,6 +1014,60 @@ mod tests {
         }
     }
 
+    /// Codex's hook input omits the command's workdir. Commands a published
+    /// prefix covers are decided by policy in the reported session cwd.
+    #[test]
+    fn explicit_codex_prefix_decides_covered_commands_in_the_session_cwd() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let read = |repository: Value| {
+            json!({"kind":"options","prefix":[{"one_of":["issue","pr"]},{"one_of":["list","view"]}],
+                "flags":["--comments"],"values":[repository,"--json","--search","--state"],"operands":true})
+        };
+        let options = read(json!("-R"));
+        let mut scoped_options = read(json!({"name":"-R","match":"acme/repo"}));
+        scoped_options["require_any"] = json!(["-R"]);
+        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/github","version":"1.0.0",
+            "description":"Review explicitly scoped GitHub reads","license":"MIT","maintainers":["Acme"],
+            "engines":{"shield":env!("CARGO_PKG_VERSION")},
+            "capabilities":["agent-outputs-v1","argument-rules-v1","location-v1","preconditions-v1","structured-rules-v1"],
+            "rules":[{"id":"read","decision":"allow","conditions":{"domain":"argv","executable":"gh","arguments":options},
+                "agents":{"codex":{"prefixes":[["gh",["issue","pr"],["list","view"]]]}}}],
+            "preconditions":[{"id":"repository-scope","conditions":{"domain":"argv","executable":"gh","arguments":options},
+                "requires_any":[{"arguments":scoped_options}],"on_unmet":{"decision":"deny"}},
+                {"id":"cwd-scope","conditions":{"domain":"argv","executable":"gh","cwd":{"exact":{"root":"project","path":"restricted"}},
+                    "arguments":{"kind":"exact","values":["issue","view","8","-R","acme/repo"]}},
+                 "requires_any":[{"arguments":{"kind":"exact","values":["--help"]}}],"on_unmet":{"decision":"deny"}}]});
+        let config = json!({"schema_version":2,"packs":[{"id":"acme/github","version":"1.0.0",
+            "path":"github.yml","profile":"recommended"}],"access_paths":{"write":["."]}});
+        let bundle =
+            configuration::Bundle::capture(&config.to_string(), &[pack.to_string()], None).unwrap();
+        let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
+        let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
+        setup_preview(root.path(), plan.as_mut()).unwrap();
+        let setup = finish(&context, &meta, plan.as_ref(), None).unwrap();
+        assert!(setup["setup_error"].is_null(), "{setup}");
+
+        for (source, code) in [
+            (
+                "gh pr list -R acme/repo --state open --search 7 --json number,title",
+                "policy-allow",
+            ),
+            (
+                "gh issue view 7 -R acme/repo --json number,title,comments",
+                "policy-allow",
+            ),
+            ("gh pr view -R acme/repo 7 --comments", "policy-allow"),
+            ("gh issue view 7 -R acme/other", "policy-deny"),
+            ("gh issue view 8 -R acme/repo", "policy-allow"),
+            ("gh pr view -R acme/repo", "policy-allow"),
+            ("gh pr list", "policy-deny"),
+        ] {
+            let receipt = native_receipt(&context, root.path(), source, false);
+            assert_eq!(receipt["code"], code, "{source}: {receipt}");
+        }
+    }
+
     #[test]
     fn explicit_codex_prefix_repair_requires_the_reviewed_file_change() {
         let root = assert_fs::TempDir::new().unwrap();
@@ -1079,35 +1133,36 @@ mod tests {
                 })
                 .unwrap();
             if unknown {
-                // Unknown coverage, including a future record, still needs
-                // verified context.
-                let receipt = native_receipt(&context, root.path(), "gh auth status", false);
+                // Unknown coverage, including a future record, refuses what
+                // policy would leave to Codex, but not a policy Allow.
+                let receipt = native_receipt(&context, root.path(), "gh pr status", false);
                 assert_eq!(receipt["code"], "codex-prefix-unverified", "{record}");
-                assert_ne!(legacy_codex_hook(root.path(), "gh auth status"), json!({}));
+                assert_ne!(legacy_codex_hook(root.path(), "gh pr status"), json!({}));
+                let receipt = native_receipt(&context, root.path(), "gh auth status", false);
+                assert_eq!(receipt["code"], "policy-allow", "{record}");
             } else {
                 check_codex_prefix_repair_handoff(&context, root.path());
             }
         }
     }
 
-    /// After repair, ordinary Allow rules outside the published prefixes run
-    /// from Codex builds whose hook omits the call's working directory, while
-    /// published prefixes and policy refusals keep their full checks.
+    /// After repair, Codex builds whose hook omits the call's working
+    /// directory run Allow rules, published prefixes included, while policy
+    /// refusals still stop them.
     fn check_codex_prefix_repair_handoff(context: &Context, root: &Path) {
         assert_eq!(legacy_codex_hook(root, "gh auth status"), json!({}));
         for (source, code) in [
             ("gh auth status", "policy-allow"),
             ("gh pr status", "host-policy"),
-            ("gh pr list --limit 5", "codex-prefix-unverified"),
+            ("gh pr list --limit 5", "policy-allow"),
             ("gh pr list --repo acme/denied", "policy-deny"),
         ] {
             let receipt = native_receipt(context, root, source, false);
             assert_eq!(receipt["code"], code, "{source}: {receipt}");
         }
-        for source in ["gh pr list --limit 5", "gh pr list --repo acme/denied"] {
-            let reply = legacy_codex_hook(root, source);
-            assert_ne!(reply, json!({}), "{source}: {reply}");
-        }
+        assert_eq!(legacy_codex_hook(root, "gh pr list --limit 5"), json!({}));
+        let reply = legacy_codex_hook(root, "gh pr list --repo acme/denied");
+        assert_ne!(reply, json!({}), "{reply}");
     }
 
     /// A Codex `PreToolUse` payload without `workdir` or `tool_target_is_remote`.
@@ -1178,16 +1233,11 @@ mod tests {
             (
                 "gh pr list -R acme/repo --json blocked",
                 false,
-                "blocked",
-                "codex-prefix-unverified",
+                "allowed",
+                "policy-allow",
             ),
             ("gh issue list", true, "allowed", "policy-allow"),
-            (
-                "gh pr list --limit 5",
-                false,
-                "blocked",
-                "codex-prefix-unverified",
-            ),
+            ("gh pr list --limit 5", false, "allowed", "policy-allow"),
             (
                 "gh pr list --repo acme/other",
                 true,
