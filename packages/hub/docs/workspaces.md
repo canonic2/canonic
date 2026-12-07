@@ -45,20 +45,33 @@ After you approve [project setup](agent-configuration.md), Hub publishes the
 same agent configuration into each Git or Gate checkout it creates. If the
 checkout requires a different connection, hook, tool permission or other native
 setting, creation reports where to run `hub setup` for review. The checkout and
-its task remain available while agent setup is pending. In JSON, see
-`workspace.agent_setup` in the create result or `agent_setup` in workspace
-inspection. This is the outcome at creation time. Its `status` is one of:
+its task remain available while agent setup is pending. `hub workspace show --json`
+and `workspace_show` report the checkout's current setup under `agent_setup`.
+After setup publishes the checkout's selected agent configuration, show reports
+`configured`. Creation, workspace lists and operation results retain the
+original status, setup actions and withholding reason, when recorded. The
+`status` is one of:
 
 | `status` | Meaning | What to do |
 | --- | --- | --- |
-| `configured` | Hub published the approved configuration into the checkout | Nothing |
+| `configured` | The checkout's selected agent configuration is published | Nothing |
 | `project_review_required` | The project's setup hasn't approved configuration for new workspaces, the configuration changed since that review, or the project paused an approved tool grant | Run `project_review` (setup at the project root) so later workspaces are set up when created, then `next_action` for this one |
 | `checkout_review_required` | The checkout's configuration differs from what the project approved, the checkout has its own setup choices, or publishing would change native agent files Hub doesn't own. Native files that already hold exactly the approved values, such as tracked ones, don't need review | Run `next_action` (setup in the checkout); `hub setup --dry-run` there shows what setup would do |
-| `publication_failed` | Setting up the checkout failed | Run `next_action` to inspect and finish it |
+| `publication_failed` | Setting up the checkout failed or Hub could not verify its publication | Run `next_action` to inspect and finish it |
 
-When Hub withholds publication, `agent_setup.reason` says why, and
-`hub workspace show` prints it on a `Why:` line. It stays on the workspace's
-record after you set up the checkout yourself. `reason.kind` is one of:
+`configured` describes the checkout's publication. On macOS, Hub's managed
+Claude Code and Codex launches can still require project approval. Follow the
+action in the agent-start result when launch needs its own review.
+To clear a recorded review, show verifies publication against the checkout's
+discoverable configuration. A scoped setup that leaves entries to publish can
+leave the review, action and reason visible. So can a source selected only with
+`--agent-config`.
+
+When show reports the recorded decision to withhold publication,
+`agent_setup.reason` says why, and `hub workspace show` prints it on a `Why:`
+line. Once show verifies full publication, it clears the review, setup actions
+and reason from the current result. The creation record keeps the original
+reason. `reason.kind` is one of:
 
 | `kind` | Meaning |
 | --- | --- |
@@ -91,8 +104,8 @@ definition allows it report:
             "proposed_mode": "allow", "message": "..."}}
 ```
 
-Workspaces created by Hub builds before reasons were recorded show only the
-status.
+Workspaces created by Hub builds before reasons were recorded have no saved
+reason.
 
 The approval covers the project's configuration as you reviewed it. Republishing
 the same configuration at the project root, for example after turning a server

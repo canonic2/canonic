@@ -272,12 +272,12 @@ says what is missing:
 | `checkout_review_required` | Hub hasn't set up this checkout: its configuration differs from what the project approved, it has its own setup choices, publishing would change native agent files Hub doesn't own, or it was created before the project's approval. A workspace created after the approval whose native files already hold exactly the approved values is set up at creation without review. In an older checkout, setup lists such entries as `exact_match_unowned` and `hub setup --adopt` takes ownership of them. `hub setup --dry-run` in the checkout shows what setup would do |
 | `publication_failed` | Setup in this checkout didn't finish, or a file it wrote is missing |
 
-This check reads the checkout's current publication. To see why Hub withheld
-setup when it created the workspace, read `agent_setup.reason` in
-`hub workspace show` (the `Why:` line in text);
-[Create a workspace](workspaces.md) lists its kinds, such as `entry_differs`
-naming the integration, agent, tool and the project-approved and proposed
-approval modes.
+This check reads the checkout's current publication. While workspace show
+still reports a recorded setup review, `agent_setup.reason` explains why Hub
+withheld setup at creation. `hub workspace show` prints the reason on a `Why:`
+line. After show verifies publication, use `hub operation show ID --json` with
+the creation operation ID to read the recorded reason.
+[Create a workspace](workspaces.md) lists the reason kinds and their details.
 
 Other agent kinds, such as `gemini`, start as before without this check. So
 does a kind the setup selection leaves out, and any agent in a project or

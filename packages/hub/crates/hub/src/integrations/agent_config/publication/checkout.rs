@@ -3,12 +3,19 @@
 
 use super::{Environment, Result, state, unresolved};
 use crate::integrations::{
-    agent_config::{discovery, layout::Root, managed_catalog::Route, resolve, sources::Snapshot},
+    agent_config::{
+        discovery,
+        layout::{Root, Scope},
+        managed_catalog::Route,
+        resolve,
+        sources::Snapshot,
+    },
     mcp_project,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 #[cfg(target_os = "macos")]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -22,7 +29,7 @@ pub(crate) use super::claude_approvals::{
 /// locks; another process holding them still makes this publication fail.
 static PUBLICATION: Mutex<()> = Mutex::new(());
 
-/// The outcome of setup at checkout creation, independent of checkout readiness.
+/// Agent setup status for a managed checkout, independent of checkout readiness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Outcome {
@@ -277,6 +284,53 @@ fn ready(project: &Path, checkout: &Path, kind: &str) -> Result<Option<Outcome>>
     } else {
         Outcome::ProjectReviewRequired
     }))
+}
+
+/// Observe the checkout's own publication independently of project approval
+/// for future workspaces. Missing evidence leaves the recorded review in place.
+pub(crate) fn observe(checkout: &Path, recorded: Option<Outcome>) -> Option<Outcome> {
+    observe_publication(checkout, recorded).unwrap_or(Some(Outcome::PublicationFailed))
+}
+
+fn observe_publication(path: &Path, recorded: Option<Outcome>) -> Result<Option<Outcome>> {
+    let checkout = Root::new(path.to_path_buf(), Scope::Project);
+    let (bytes, receipts) = state::receipts(&checkout)?;
+    unresolved(&checkout)?;
+    if receipts.agents.is_empty() {
+        return Ok(None);
+    }
+    if paused_grant(&checkout, &receipts) {
+        // A pause the project passed down during creation still needs its
+        // original review. A later checkout pause invalidates local evidence.
+        return Ok((recorded != Some(Outcome::ProjectReviewRequired))
+            .then_some(Outcome::PublicationFailed));
+    }
+    let mut texts = BTreeMap::new();
+    for receipt in receipts.entries.values() {
+        mcp_project::checked(path, Path::new(&receipt.destination))?;
+        if super::drift(&checkout, receipt, &mut texts) != "in_sync" {
+            return Ok(Some(Outcome::PublicationFailed));
+        }
+    }
+    if recorded == Some(Outcome::Configured) {
+        return Ok(recorded);
+    }
+    // A scoped setup can leave every recorded entry intact while other entries
+    // still need publication. Check the full checkout plan before clearing review.
+    let Some(root) = discovery::classify(path)?.project_root(path) else {
+        return Ok(None);
+    };
+    let effective = resolve::resolve(Snapshot::capture(&root)?.with_hub())?;
+    let candidate = super::plan(
+        &effective,
+        &super::Selection::default(),
+        false,
+        &Environment::native()?,
+    )?;
+    let complete = bytes == candidate.receipts_before
+        && !candidate.changes()
+        && candidate.unreconciled_hooks.is_empty();
+    Ok(complete.then_some(Outcome::Configured))
 }
 
 fn publish(

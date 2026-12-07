@@ -145,6 +145,11 @@ fn managed_checkout_attestation_follows_verified_directory_lifecycle() {
         .with_file_name("alpha")
         .canonicalize()
         .unwrap();
+    // A linked default source ancestor is irrelevant without a publication.
+    std::os::unix::fs::symlink(&manager.project, checkout.join(".config")).unwrap();
+    let shown = call(&manager.root, &["workspace", "show", "-w", "alpha"]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    assert!(shown["data"].get("agent_setup").is_none(), "{shown}");
     let metadata = fs::metadata(&checkout).unwrap();
     let live = registry();
     let entry = &live["workspaces"][0];
@@ -1064,7 +1069,7 @@ fn assert_withheld(created: &Value, status: &str, kind: &str) {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one unreviewed-to-reviewed-to-changed story on one project"
+    reason = "one project approval sequence covers publication and later inspection"
 )]
 fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     let mut manager = Manager::new();
@@ -1150,6 +1155,17 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
             .join(".hub/local/agent-config/receipts.json")
             .is_file()
     );
+    let show = || call(&manager.root, &["workspace", "show", "-w", "configured"]);
+    assert_eq!(
+        show()["data"]["agent_setup"],
+        json!({"status":"configured"})
+    );
+    fs::remove_file(checkout.join(".hub/local/agent-config/receipts.json")).unwrap();
+    let unverified = show();
+    assert_eq!(
+        unverified["data"]["agent_setup"]["status"], "publication_failed",
+        "{unverified}"
+    );
 
     fs::write(
         &server,
@@ -1174,6 +1190,152 @@ fn managed_checkout_publishes_only_the_project_reviewed_agent_configuration() {
     assert!(!checkout.join(".codex/config.toml").exists());
 }
 
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one setup flow across live and saved inspection"
+)]
+fn workspace_show_observes_adopted_checkout_setup() {
+    let mut manager = Manager::create(true);
+    let root = manager.root.clone();
+    let project = &manager.project;
+    let home = manager.home.as_ref().unwrap();
+    let hub = || isolated_command(env!("CARGO_BIN_EXE_hub"), home, "/usr/bin:/bin".as_ref());
+    let setup = |folder: &Path, selection: &[&str]| {
+        let output = hub()
+            .envs(scope_env(&root))
+            .arg("--project")
+            .arg(folder)
+            .args(["setup", "--yes", "--json", "--agent", "codex"])
+            .args(selection)
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{value}");
+        value
+    };
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+    let server = project.join(".hub/mcp/acme.yml");
+    let definition = "schema_version: 1\nconnection: {transport: stdio, command: project-guard}\n";
+    fs::write(&server, definition).unwrap();
+    initialize(&manager);
+    assert_eq!(
+        setup(project, &["--agent", "claude"])["data"]["applied"],
+        true
+    );
+    fs::write(
+        &server,
+        definition.replace("project-guard", "checkout-guard"),
+    )
+    .unwrap();
+    fs::write(
+        project.join(".hub/mcp/other.yml"),
+        "schema_version: 1\nconnection: {transport: stdio, command: other-guard}\n",
+    )
+    .unwrap();
+    git(project, &["add", ".hub/mcp"]);
+    git(project, &["commit", "-m", "Change agent configuration"]);
+
+    let created = invoke(&manager, &args(&manager, "changed", &fresh_id()));
+    let historical = &created["data"]["workspace"]["agent_setup"];
+    let operation = &created["data"]["operation"];
+    let checkout = project.with_file_name("changed");
+    assert_withheld(&created, "checkout_review_required", "entry_differs");
+    assert_eq!(historical["reason"]["integration"], "acme", "{created}");
+    assert_eq!(
+        operation["checkout_agent_setup_reason"]["kind"],
+        "entry_differs"
+    );
+    assert_eq!(
+        historical["next_action"]["arguments"]["project"],
+        json!(checkout)
+    );
+    let mut client = super::mcp::Client::start_command(&root, &checkout, hub());
+    let show = || call(&root, &["workspace", "show", "-w", "changed"]);
+    let shown = client.call("workspace_show", json!({}));
+    assert_eq!(&shown["data"]["agent_setup"], historical, "{shown}");
+    assert_eq!(&show()["data"]["agent_setup"], historical);
+
+    // Take ownership of a native entry that was added outside Hub.
+    let native = checkout.join(".codex/config.toml");
+    fs::create_dir(native.parent().unwrap()).unwrap();
+    let published = fs::read_to_string(project.join(".codex/config.toml")).unwrap();
+    fs::write(
+        &native,
+        published.replace("project-guard", "checkout-guard"),
+    )
+    .unwrap();
+    assert_eq!(&show()["data"]["agent_setup"], historical);
+    let adoption = client.call(
+        "setup_preview",
+        json!({"agents":["codex"], "adopt":true, "details":true}),
+    );
+    assert!(
+        adoption["data"]["entries"]
+            .as_array()
+            .is_some_and(|entries| entries
+                .iter()
+                .any(|entry| entry["server"] == "acme" && entry["action"] == "adopt")),
+        "{adoption}"
+    );
+    let partial = setup(&checkout, &["--adopt", "--server", "acme"]);
+    assert_eq!(partial["data"]["applied"], true, "{partial}");
+    let shown = client.call("workspace_show", json!({}));
+    assert_eq!(&shown["data"]["agent_setup"], historical, "{shown}");
+    assert_eq!(&show()["data"]["agent_setup"], historical);
+    assert_eq!(setup(&checkout, &["--adopt"])["data"]["applied"], true);
+    let preview = client.call("setup_preview", json!({"adopt":true}));
+    assert_eq!(preview["data"]["changed"], false, "{preview}");
+    assert_eq!(preview["data"]["changes"], json!([]), "{preview}");
+    assert!(!checkout.join(".mcp.json").exists());
+
+    for observation in ["verified", "unobserved"] {
+        for shown in [show(), client.call("workspace_show", json!({}))] {
+            assert_eq!(
+                shown["data"]["checkout_observation"], observation,
+                "{shown}"
+            );
+            assert_eq!(
+                shown["data"]["agent_setup"],
+                json!({"status":"configured"}),
+                "{shown}"
+            );
+        }
+        let saved = client.call("operation_show", json!({"id":operation["id"]}));
+        assert_eq!(
+            &saved["data"]["workspace"]["agent_setup"], historical,
+            "{saved}"
+        );
+        assert_eq!(
+            saved["data"]["operation"]["checkout_agent_setup"],
+            "checkout_review_required"
+        );
+        assert_eq!(
+            saved["data"]["operation"]["checkout_agent_setup_reason"],
+            operation["checkout_agent_setup_reason"]
+        );
+        if observation == "verified" {
+            manager.stop();
+        }
+    }
+
+    fs::remove_file(native).unwrap();
+    let incomplete = client.call("workspace_show", json!({}));
+    assert_eq!(
+        incomplete["data"]["agent_setup"]["status"], "publication_failed",
+        "{incomplete}"
+    );
+    assert_eq!(
+        incomplete["data"]["agent_setup"]["next_action"]["arguments"]["project"],
+        json!(checkout)
+    );
+    assert!(incomplete["data"]["agent_setup"].get("reason").is_none());
+    assert!(client.close().success());
+}
+
 /// A supported agent starts only where Hub published its configuration, from
 /// the current publication rather than the outcome recorded at creation.
 #[test]
@@ -1188,6 +1350,11 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     let launched = manager.project.with_file_name("claude-launched");
     fs::create_dir(&home).unwrap();
     fs::create_dir(&tools).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        fs::create_dir(home.join(".claude")).unwrap();
+        fs::write(home.join(".claude/.claude.json"), "{}").unwrap();
+    }
     // A fixture agent that records its launch; no real agent ever starts.
     for name in ["claude", "gemini"] {
         let path = tools.join(name);
@@ -1216,10 +1383,7 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
     initialize(&manager);
     let created = invoke(&manager, &args(&manager, "unready", &fresh_id()));
-    assert_eq!(
-        created["data"]["workspace"]["agent_setup"]["status"], "project_review_required",
-        "{created}"
-    );
+    assert_withheld(&created, "project_review_required", "project_not_approved");
     let checkout = project.with_file_name("unready");
     let hub = |arguments: &[&str]| {
         let output = command(&manager.root)
@@ -1289,8 +1453,11 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     #[cfg(target_os = "macos")]
     let path = format!("{}:/usr/bin:/bin", tools.display());
     #[cfg(target_os = "macos")]
-    let mut client =
-        super::mcp::Client::start_with_env(&manager.root, &checkout, &[("PATH", &path)]);
+    let mut client = super::mcp::Client::start_command(
+        &manager.root,
+        &checkout,
+        isolated_command(env!("CARGO_BIN_EXE_hub"), &home, path.as_ref()),
+    );
     #[cfg(not(target_os = "macos"))]
     let mut client = super::mcp::Client::start(&manager.root, &checkout, json!({}));
     let request = json!({"kind":"claude","request_id":"00000000000000000000000000000124"});
@@ -1301,6 +1468,23 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
         let generic = client.call("agent_start", json!({"kind":"gemini"}));
         assert_eq!(generic["data"]["outcome"], "terminal_started", "{generic}");
     }
+
+    let show_text = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_hub"))
+            .current_dir(&project)
+            .env_remove("_HUB_SESSION_OWNER")
+            .envs(scope_env(&manager.root))
+            .args(["workspace", "show", "-w", "unready"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let text = show_text();
+    assert!(
+        text.contains("Why: the project's setup hasn't approved"),
+        "{text}"
+    );
 
     // Setup in the checkout settles it, though creation recorded a review.
     let setup = hub(&[
@@ -1314,24 +1498,18 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     assert_eq!(setup["data"]["applied"], true, "{setup}");
     let shown = hub(&["workspace", "show", "-w", "unready"]);
     assert_eq!(
-        shown["data"]["agent_setup"]["status"], "project_review_required",
+        shown["data"]["agent_setup"],
+        json!({"status":"configured"}),
         "{shown}"
     );
-    // Creation's reason stays on record after the manual setup, in JSON and text.
-    assert_eq!(
-        shown["data"]["agent_setup"]["reason"]["kind"], "project_not_approved",
-        "{shown}"
-    );
-    let text = Command::new(env!("CARGO_BIN_EXE_hub"))
-        .current_dir(&project)
-        .env_remove("_HUB_SESSION_OWNER")
-        .envs(scope_env(&manager.root))
-        .args(["workspace", "show", "-w", "unready"])
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&text.stdout);
+    let text = show_text();
+    assert!(!text.contains("Why:"), "{text}");
     assert!(
-        text.contains("Why: the project's setup hasn't approved"),
+        !text.contains("Review agent configuration for this checkout"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Review setup for future workspaces"),
         "{text}"
     );
     let handoff = hub(&[
@@ -1344,6 +1522,18 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
         &missing_host,
     ]);
     assert_eq!(handoff["data"]["outcome"], "requires_terminal", "{handoff}");
+    // The native Claude terminal also needs the project's approval before it
+    // can vouch for checkout server connections.
+    #[cfg(target_os = "macos")]
+    {
+        let refused = client.call("agent_start", json!({"kind":"claude"}));
+        assert_eq!(
+            refused["error"]["code"], "agent_claude_setup_review_required",
+            "{refused}"
+        );
+        let project_setup = hub(&["setup", "--agent", "claude", "--yes"]);
+        assert_eq!(project_setup["data"]["applied"], true, "{project_setup}");
+    }
     let started = client.call("agent_start", request.clone());
     #[cfg(target_os = "macos")]
     {
@@ -1442,9 +1632,9 @@ fn move_managed_grant_route(project: &Path) {
     git(project, &["commit", "-m", "Move the database route"]);
 }
 
-/// Entry IDs and their managed grants from a checkout's publication receipts.
+/// Entry IDs and guarded grants from a checkout's publication receipts.
 #[cfg(target_os = "macos")]
-fn managed_grants(root: &Path) -> impl Iterator<Item = (String, Value)> {
+fn guarded_grants(root: &Path) -> impl Iterator<Item = (String, Value)> {
     let mut receipts: Value = serde_json::from_slice(
         &fs::read(root.join(".hub/local/agent-config/receipts.json")).unwrap(),
     )
@@ -1453,7 +1643,9 @@ fn managed_grants(root: &Path) -> impl Iterator<Item = (String, Value)> {
         .into_iter()
         .filter_map(|(entry, mut receipt)| {
             let grant = receipt.as_object_mut()?.remove("managed_grant")?;
-            Some((entry, grant))
+            let guarded = grant["default_allow"] == true
+                || !grant["approved"].as_object().unwrap().is_empty();
+            guarded.then_some((entry, grant))
         })
 }
 
@@ -1471,7 +1663,7 @@ fn pause_managed_grant(project: &Path) -> PathBuf {
                 text
             })
     };
-    let (entry, grant) = managed_grants(project).next().unwrap();
+    let (entry, grant) = guarded_grants(project).next().unwrap();
     let generation = grant["generation"].as_str().unwrap();
     let folder = project.join(".hub/local/agent-config/catalog-drift");
     fs::create_dir_all(&folder).unwrap();
@@ -1528,9 +1720,9 @@ fn managed_checkout_continues_the_projects_reviewed_managed_mcp_grant() {
     );
     assert_eq!(status, 0, "{output}");
     let only_grant = |root: &Path| {
-        let mut grants = managed_grants(root);
-        let (_, grant) = grants.next().expect("expected one managed grant");
-        assert!(grants.next().is_none(), "expected only one managed grant");
+        let mut grants = guarded_grants(root);
+        let (_, grant) = grants.next().expect("expected one guarded grant");
+        assert!(grants.next().is_none(), "expected only one guarded grant");
         grant
     };
     let mut approved = only_grant(project);
