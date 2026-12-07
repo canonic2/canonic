@@ -1577,10 +1577,11 @@ fn transient_identity(path: &Path) -> Result<Identity> {
 fn initialize(root: &Path) -> Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
-        if entry.file_name() == STARTUP_LOG {
-            // The launcher creates this before the manager can initialize state.
+        let name = entry.file_name();
+        if name == STARTUP_LOG || name == "liveness.lock" {
+            // The launcher and the in-process lease can create these before initialization.
             regular(&entry.path())?;
-        } else if entry.file_name() != "manager.lock" {
+        } else if name != "manager.lock" {
             return Err(Error::new(
                 "incomplete_state",
                 "state format is missing in a nonempty root; no registry was reset",

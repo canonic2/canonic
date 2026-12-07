@@ -800,6 +800,7 @@ copied project never reaches its original's manager:
 ```text
 ~/.hub/projects/<digest>/
   manager.lock       kernel lease: one owner per project
+  liveness.lock      used to check whether the manager is running
   manager.sock
   control.sock       reserved controls, independent of the request protocol
   t/                 short-lived shell attach sockets
