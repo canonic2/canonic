@@ -45,14 +45,20 @@ pub(super) fn eligible(action: &Action, launch: bool) -> bool {
 pub(super) enum SelectionMode<'a> {
     Compatible,
     ProcessRun(Option<ManagerImage<'a>>),
+    BatchExec,
 }
 
 impl<'a> SelectionMode<'a> {
     pub(super) fn for_action(action: &Action, image: Option<ManagerImage<'a>>) -> Self {
         match action {
             Action::TargetInputs { .. } | Action::RunTargets { .. } => Self::ProcessRun(image),
+            _ if action.selects_exact_workspace() => Self::BatchExec,
             _ => Self::Compatible,
         }
+    }
+
+    pub(super) fn before_execution(self) -> bool {
+        !matches!(self, Self::Compatible)
     }
 
     pub(super) fn pinned_image(self) -> Option<ManagerImage<'a>> {
@@ -61,6 +67,7 @@ impl<'a> SelectionMode<'a> {
             // The worker image owns run admission even when the frontend
             // retains the foreground owner channel.
             Self::ProcessRun(image) => image,
+            Self::BatchExec => None,
         }
     }
 
@@ -345,7 +352,7 @@ fn ensure_build(
     if observed.is_none() && !runtime.socket(true).exists() {
         return Ok(None);
     }
-    let before_run = matches!(admission, SelectionMode::ProcessRun(_));
+    let before_run = admission.before_execution();
     let mut activation = Activation::default();
     let mut attempt = Attempt::Idle;
     let mut inputs = None;
@@ -403,10 +410,12 @@ fn ensure_build(
                     return Ok(None);
                 }
                 error.context.insert("request_sent".into(), json!(false));
-                error.message = format!(
-                    "{}. No process run request was sent. Retry the same run.",
-                    error.message
-                );
+                let advice = if matches!(admission, SelectionMode::BatchExec) {
+                    "No batch command request was sent for this workspace."
+                } else {
+                    "No process run request was sent. Retry the same run."
+                };
+                error.message = format!("{}. {advice}", error.message);
                 return Err(error);
             }
             Err(error) => return Err(error),

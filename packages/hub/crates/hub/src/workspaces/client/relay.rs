@@ -201,16 +201,20 @@ fn output(reader: &Weak<UnixStream>) -> io::Result<()> {
             STDERR => stderr.as_fd(),
             _ => continue,
         };
-        let mut remaining = bytes.as_slice();
-        // The CLI may exit while this write is stalled. Holding stdio's lock
-        // here would also block Rust's exit-time stdout flush.
-        while !remaining.is_empty() {
-            match rustix::io::write(sink, remaining) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(count) => remaining = &remaining[count..],
-                Err(rustix::io::Errno::INTR) => {}
-                Err(error) => return Err(error.into()),
-            }
+        write_raw(sink, &bytes)?;
+    }
+    Ok(())
+}
+
+/// The CLI may exit while this write is stalled. Holding stdio's lock here
+/// would also block Rust's exit-time stdout flush.
+pub(super) fn write_raw(sink: std::os::fd::BorrowedFd<'_>, mut remaining: &[u8]) -> io::Result<()> {
+    while !remaining.is_empty() {
+        match rustix::io::write(sink, remaining) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => remaining = &remaining[count..],
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())

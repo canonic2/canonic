@@ -293,8 +293,21 @@ fn follow(
                 cancellation_sent = true;
             }
             let finished = super::terminal_phase(&result["execution"]);
-            let drained =
-                !stream || copy_logs(root, workspace, &result, &mut offsets, private_compose_logs)?;
+            let drained = !stream
+                || copy_logs(
+                    root,
+                    workspace,
+                    &result,
+                    &mut offsets,
+                    private_compose_logs,
+                    |stream, bytes| {
+                        if stream == "stdout" {
+                            std::io::stdout().lock().write_all(bytes)
+                        } else {
+                            std::io::stderr().lock().write_all(bytes)
+                        }
+                    },
+                )?;
             if finished && drained {
                 let status = exit_status(&result);
                 result["exit_status"] = json!(status);
@@ -312,12 +325,13 @@ fn follow(
     outcome
 }
 
-fn copy_logs(
+pub(super) fn copy_logs(
     root: &Path,
     workspace: &str,
     result: &Value,
     offsets: &mut BTreeMap<(String, String), u64>,
     private_compose_logs: bool,
+    mut write: impl FnMut(&str, &[u8]) -> std::io::Result<()>,
 ) -> Result<bool> {
     let mut drained = true;
     for instance in result["instances"].as_array().into_iter().flatten() {
@@ -343,11 +357,7 @@ fn copy_logs(
                 false,
             )?;
             let bytes = decode_output(chunk["bytes"].as_str().unwrap_or_default())?;
-            if stream == "stdout" {
-                std::io::stdout().lock().write_all(&bytes)?;
-            } else {
-                std::io::stderr().lock().write_all(&bytes)?;
-            }
+            write(stream, &bytes)?;
             *offset = chunk["offset"].as_u64().unwrap_or(*offset);
             drained &= *offset >= chunk["size"].as_u64().unwrap_or(*offset);
         }

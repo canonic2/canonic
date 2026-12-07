@@ -715,6 +715,14 @@ fn watch_owner(engine: Arc<Engine>, execution: String, token: String, stream: Un
 }
 
 impl Engine {
+    /// Check the socket before a batch admission mutates the store. The
+    /// asynchronous owner watcher may not have removed a disconnected peer yet.
+    pub(crate) fn batch_owner_open(&self, execution: &str) -> Result<bool> {
+        Ok(lock(&self.execution_owners)?
+            .get(execution)
+            .is_some_and(|owner| owner_channel_open(&owner.stream)))
+    }
+
     pub(crate) fn restore_foreground(
         self: &Arc<Self>,
         copies: Vec<(crate::workspaces::manager::handover::OwnerEntry, UnixStream)>,
@@ -874,6 +882,7 @@ fn serve_engine(
     let state_capability = engine.state_binding.capability();
     identity.capabilities.push(state_capability.clone());
     identity.capabilities.push(super::OWNER_HANDOVER.into());
+    identity.capabilities.push(super::EXACT_WORKSPACE.into());
     identity.capabilities.push(super::WORKSPACE_RUNTIME.into());
     identity
         .capabilities

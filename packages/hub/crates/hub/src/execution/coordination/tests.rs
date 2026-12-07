@@ -131,6 +131,55 @@ fn reviewed_workspace_start_refuses_configuration_changed_before_admission() {
 }
 
 #[test]
+fn exact_ad_hoc_refuses_closed_pending_owner() {
+    let f = Fixture::new();
+    let workspace = f.engine.runtime_workspace("acme").unwrap();
+    let request = id().unwrap();
+    let (stream, client) = std::os::unix::net::UnixStream::pair().unwrap();
+    lock(&f.engine.execution_owners).unwrap().insert(
+        request.clone(),
+        crate::workspaces::engine::ExecutionOwner {
+            token: id().unwrap(),
+            stream,
+            process: None,
+            connection: None,
+            ready: false,
+            handover: true,
+        },
+    );
+    let input = crate::workspaces::model::AdHoc {
+        codex_hook_review: false,
+        agent_kind: None,
+        secret_profile: None,
+        compose: None,
+        workspace: crate::workspaces::model::exact_selector(&workspace.id),
+        request_id: request,
+        kind: "exec".into(),
+        argv: vec!["/usr/bin/true".into()],
+        timeout_ms: None,
+        execution: None,
+        environment: BTreeMap::new(),
+        terminal: None,
+        config: None,
+    };
+    let pause = Arc::new(std::sync::Barrier::new(2));
+    *lock(&f.engine.runtime_admission_pause).unwrap() = Some(Arc::clone(&pause));
+    let command = std::thread::scope(|scope| {
+        let admission = scope.spawn(|| f.engine.start_ad_hoc(&input));
+        pause.wait();
+        // Leave the owner registered, as it can be until the EOF watcher runs.
+        drop(client);
+        let stop = f.engine.stop_execution(&input.request_id, "interrupt");
+        pause.wait();
+        assert_eq!(stop.unwrap_err().code, "execution_missing");
+        admission.join().unwrap()
+    });
+    assert_eq!(command.unwrap_err().code, "execution_owner_lost");
+    let saved = storage::Store::snapshot(&f.root).unwrap();
+    assert!(saved.executions.executions.is_empty() && saved.runs.is_empty());
+}
+
+#[test]
 fn durable_closure_wins_over_waiting_target_and_ad_hoc_admission() {
     let f = Fixture::new();
     let workspace = f.engine.runtime_workspace("acme").unwrap();

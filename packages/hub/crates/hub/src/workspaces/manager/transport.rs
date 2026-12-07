@@ -36,6 +36,16 @@ const PROCESS_RESTART: &str = "hub-process-restart-v1";
 const PROCESS_LIST_RUNNING: &str = "hub-process-list-running-v1";
 /// The manager records an agent terminal's kind on its execution.
 const AGENT_TERMINAL_KIND: &str = "hub-agent-terminal-kind-v1";
+const EXACT_WORKSPACE: &str = "hub-exact-workspace-v1";
+
+fn exact_workspace_requirement(action: &Action) -> Vec<String> {
+    if action.selects_exact_workspace() {
+        vec![EXACT_WORKSPACE.to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// Reply deadline for requests performing provider checks, above the tool bound.
 /// It also bounds manager startup, which replays project state before readiness.
 const PROVIDER_ADMISSION: Duration = Duration::from_secs(35);
@@ -717,7 +727,7 @@ fn send_request(
     let upgrade_deadline = upgrade::deadline();
     let admission = upgrade::SelectionMode::for_action(&action, image);
     let select = upgrade::eligible(&action, launch);
-    if select && matches!(admission, upgrade::SelectionMode::ProcessRun(_)) {
+    if select && admission.before_execution() {
         return RunSelection {
             root: &root,
             runtime: &runtime,
@@ -746,6 +756,7 @@ fn send_request(
         vec![state_requirement(&root)?],
     )?;
     let capability = match &action {
+        _ if action.selects_exact_workspace() => Some(EXACT_WORKSPACE),
         Action::WorkspaceRuntime { .. } => Some(WORKSPACE_RUNTIME),
         Action::CheckReplacement { .. } => Some(COMPOSE_REPLACEMENT),
         Action::LogPage { tail: Some(_), .. } => Some(SAVED_LOG_TAIL),
@@ -994,12 +1005,14 @@ impl RunSelection<'_> {
         owner: bool,
         exchange: impl Fn(&Request) -> std::result::Result<T, RuntimeError>,
     ) -> Result<Option<ManagerDelivery<T>>> {
+        let capabilities = std::mem::take(&mut request.requires);
         let mut retried = false;
         loop {
             let Some((manager, required)) = self.select(launch)? else {
                 return Ok(None);
             };
             request.requires = vec![required];
+            request.requires.extend(capabilities.iter().cloned());
             if owner && manager.capabilities.iter().any(|c| c == OWNER_HANDOVER) {
                 request.requires.push(OWNER_HANDOVER.into());
             }
@@ -1021,7 +1034,11 @@ impl RunSelection<'_> {
         let inspect = crate::workspaces::inspection::supports(action);
         let request_id = request_identity(action).map(str::to_owned);
         let deadline = reply_deadline(action);
-        let mut request = envelope(request_id.clone(), Payload::Action(action.clone()), vec![])?;
+        let mut request = envelope(
+            request_id.clone(),
+            Payload::Action(action.clone()),
+            exact_workspace_requirement(action),
+        )?;
         let Some((_, reply)) = self.deliver(&mut request, !inspect, false, |request| {
             let _traced = crate::interface::trace::span("ipc.request");
             client::call(self.runtime, request, &options(deadline))
@@ -1698,6 +1715,26 @@ pub(crate) fn begin_execution_cancellable(
     image: Option<crate::workspaces::ManagerImage<'_>>,
     cancelled: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<(Value, UnixStream)> {
+    begin_foreground(root, action, image, cancelled, None)
+}
+
+/// Stop dispatching when interrupted and revoke a pending owner on SIGINT.
+pub(crate) fn begin_batch_execution(
+    root: &Path,
+    action: Action,
+    interrupted: &std::sync::atomic::AtomicBool,
+) -> Result<(Value, UnixStream)> {
+    let cancelled = || interrupted.load(std::sync::atomic::Ordering::SeqCst);
+    begin_foreground(root, action, None, Some(&cancelled), Some(interrupted))
+}
+
+fn begin_foreground(
+    root: &Path,
+    action: Action,
+    image: Option<crate::workspaces::ManagerImage<'_>>,
+    cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    before_send: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(Value, UnixStream)> {
     if !matches!(
         action,
         Action::RunTargets { detach: false, .. } | Action::AdHoc { .. }
@@ -1719,11 +1756,15 @@ pub(crate) fn begin_execution_cancellable(
     let upgrade_deadline = upgrade::deadline();
     let admission = upgrade::SelectionMode::for_action(&action, image);
     let request_id = request_identity(&action).map(str::to_owned);
-    let mut envelope = envelope(request_id.clone(), Payload::Action(action), vec![])?;
+    let requires = exact_workspace_requirement(&action);
+    let mut envelope = envelope(request_id.clone(), Payload::Action(action), requires)?;
     let deliver = |request: &Request| {
+        if before_send.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(RuntimeError::Io(std::io::ErrorKind::Interrupted.into()));
+        }
         client::open_cancellable(&runtime, request, &options(PROVIDER_ADMISSION), cancelled)
     };
-    let (manager, opened) = if matches!(admission, upgrade::SelectionMode::ProcessRun(_)) {
+    let (manager, opened) = if admission.before_execution() {
         RunSelection {
             root: &root,
             runtime: &runtime,

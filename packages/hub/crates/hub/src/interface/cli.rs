@@ -674,6 +674,15 @@ pub enum ProcessCommand {
         timeout_ms: Option<u64>,
         #[arg(long)]
         request_id: Option<String>,
+        /// Run in every registered workspace of the selected project.
+        #[arg(long, conflicts_with_all = ["workspace", "execution", "target", "service", "request_id"])]
+        all_workspaces: bool,
+        /// List the selected workspaces and checkout availability without running the command.
+        #[arg(long, requires = "all_workspaces")]
+        dry_run: bool,
+        /// Maximum concurrent workspace commands (default: 1).
+        #[arg(long, requires = "all_workspaces", value_name = "N")]
+        jobs: Option<std::num::NonZeroUsize>,
         /// Executable and arguments, passed exactly.
         #[arg(last = true, required = true, num_args = 1..)]
         command: Vec<String>,
@@ -1384,6 +1393,61 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn exec_all_workspaces_parses_literal_argv_and_rejects_conflicting_flags() {
+        let parse = |options: &[&str]| {
+            Cli::try_parse_from(
+                ["hub", "process", "exec"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .chain(["--", "tool", "--workspace", "two words", ""]),
+            )
+        };
+        let cli = parse(&[
+            "--all-workspaces",
+            "--project=example",
+            "--dry-run",
+            "--jobs=4",
+        ])
+        .unwrap();
+        assert!(cli.root_explicit);
+        let ProcessCommand::Exec {
+            all_workspaces,
+            dry_run,
+            jobs,
+            command,
+            ..
+        } = process(cli)
+        else {
+            panic!("exec");
+        };
+        assert!(all_workspaces && dry_run);
+        assert_eq!(jobs.unwrap().get(), 4);
+        assert_eq!(command, ["tool", "--workspace", "two words", ""]);
+        for options in [
+            &["--dry-run"][..],
+            &["--jobs", "2"],
+            &["--all-workspaces", "--jobs", "0"],
+            &["--all-workspaces", "--jobs"],
+            &["--all-workspaces", "--jobs", "many"],
+            &["-w", "acme", "--all-workspaces"],
+            &["--all-workspaces", "--workspace=acme"],
+            &["--all-workspaces", "--request-id", "id"],
+            &["--all-workspaces", "--execution", "id"],
+            &[
+                "--all-workspaces",
+                "--execution",
+                "id",
+                "--target",
+                "stack",
+                "--service",
+                "api",
+            ],
+        ] {
+            assert!(parse(options).is_err(), "{options:?}");
+        }
     }
 
     #[test]

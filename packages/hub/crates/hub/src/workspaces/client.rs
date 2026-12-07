@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod agent_terminal;
+pub(super) mod batch_exec;
 pub(super) mod controls;
 mod focus;
 pub(crate) mod owned;

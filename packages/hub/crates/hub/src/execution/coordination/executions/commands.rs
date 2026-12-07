@@ -17,6 +17,7 @@ impl Engine {
     pub(crate) fn start_ad_hoc(self: &Arc<Self>, input: &AdHoc) -> Result<Value> {
         shield::refuse_launch_environment(&input.environment)?;
         let timeout_ms = command_timeout(input)?;
+        let exact = crate::workspaces::model::exact_workspace_id(&input.workspace).is_some();
         let workspace = self.runtime_workspace(&input.workspace)?;
         #[cfg(test)]
         self.pause_runtime_admission()?;
@@ -24,7 +25,13 @@ impl Engine {
         let _admission = lock(&admission)?;
         let workspace = self.runtime_workspace_by_id(&workspace.id)?;
         let digest = command_request_digest(&workspace, input, timeout_ms)?;
-        self.runtime_checkout(&workspace)?;
+        self.runtime_checkout(&workspace).map_err(|error| {
+            if exact {
+                crate::execution::coordination::unavailable_checkout(error)
+            } else {
+                error
+            }
+        })?;
         let recipe = command_recipe(&workspace, input.config.as_deref())?;
         if input.compose.is_some() && recipe.sandbox.is_some() {
             return Err(Error::new(
@@ -90,9 +97,14 @@ impl Engine {
             None
         };
         let mut store = lock(&self.store)?;
-        if self.stopping.load(std::sync::atomic::Ordering::SeqCst)
-            || !lock(&self.execution_owners)?.contains_key(&input.request_id)
-        {
+        // An exact stop that finds no record under this same store lock can
+        // verify non-admission after the batch client closes its pending socket.
+        let owner_open = if exact {
+            self.batch_owner_open(&input.request_id)?
+        } else {
+            lock(&self.execution_owners)?.contains_key(&input.request_id)
+        };
+        if self.stopping.load(std::sync::atomic::Ordering::SeqCst) || !owner_open {
             return Err(Error::new(
                 "execution_owner_lost",
                 "foreground owner disconnected or manager is draining",
@@ -585,15 +597,7 @@ fn command_timeout(input: &AdHoc) -> Result<u64> {
     if input.timeout_ms.is_none() && input.terminal.is_some() {
         return Ok(u64::MAX);
     }
-    let timeout_ms = input.timeout_ms.unwrap_or(86_400_000);
-    if timeout_ms == 0 || timeout_ms > 86_400_000 {
-        return Err(Error::new(
-            "command_timeout",
-            "timeouts must be 1 ms to 24 hours",
-        ));
-    }
-
-    Ok(timeout_ms)
+    crate::execution::coordination::recorded_command_timeout(input.timeout_ms)
 }
 
 /// An agent kind's shape. The client resolved the kind itself; a manager from
