@@ -123,7 +123,7 @@ fn shared_upstream_license(package: &Path, item: &Value, crates: &[&Value]) -> O
             .then(|| package.join("third-party/simd-0.8.0.LICENSE"));
     }
     if matches!(name, "jsonschema-regex" | "jsonschema-value")
-        && version == "0.63.2"
+        && matches!(version, "0.63.2" | "0.64.1")
         && repository == "https://github.com/Stranger6667/jsonschema"
     {
         return crates
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn uses_the_license_from_the_matching_locked_upstream_release() {
         let package = Path::new("/acme/shield");
-        let fields = json!({"version": "0.63.2", "source": "registry+locked",
+        let fields = json!({"version": "0.64.1", "source": "registry+locked",
             "repository": "https://github.com/Stranger6667/jsonschema", "license": "MIT"});
         let mut parent = fields.clone();
         parent["name"] = json!("jsonschema");
@@ -272,7 +272,7 @@ mod tests {
                 Some(PathBuf::from("/registry/jsonschema/LICENSE"))
             );
             let mut newer = parent.clone();
-            newer["version"] = json!("0.63.3");
+            newer["version"] = json!("0.64.2");
             assert_eq!(shared_upstream_license(package, &child, &[&newer]), None);
         }
         let mut unrelated = fields;
