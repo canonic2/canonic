@@ -109,7 +109,8 @@ fn unversioned_add_never_falls_back_after_integrity_failure_or_for_an_exact_pin(
         json!({"kind":"pack_add","reference":"acme-dependencies/acme/child@2.0.0"}),
         "unsupported-pin",
     );
-    assert_ne!(exact["error"], Value::Null);
+    // A release for another Shield is unsupported, not a broken saved policy.
+    assert_eq!(exact["error"]["code"], "unsupported_version", "{exact}");
     unchanged_authority(&state_path, &original);
     // The catalog's digest remains unchanged: engine incompatibility must not hide tampering.
     std::fs::write(source.path().join("acme-child-2.0.0.yml"), "tampered").unwrap();

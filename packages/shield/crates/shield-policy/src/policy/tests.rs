@@ -807,6 +807,68 @@ fn incompatible_or_ambiguous_pack_documents_are_rejected() {
 }
 
 #[test]
+fn excluded_shield_version_names_the_pack_requirement_and_running_version() {
+    let running = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let mut next = running.clone();
+    next.major += 1;
+    for (required, newer) in [
+        (">=99999.0.0".to_owned(), true),
+        ("^99999".to_owned(), true),
+        (format!("<{running}"), false),
+        (format!(">=0.0.0, <{running}"), false),
+        (format!("={next}"), true),
+    ] {
+        let mut document = document("acme/test", vec![rule("read", "exact", &["read"], "allow")]);
+        document["engines"] = json!({"shield":required});
+        let Err(error) = Pack::from_yaml(&document.to_string()) else {
+            panic!("{required} accepted");
+        };
+        let Error::Engine {
+            pack,
+            required: named,
+            running: shown,
+            newer: is_newer,
+        } = &error
+        else {
+            panic!("{required}: {error:?}");
+        };
+        assert_eq!(
+            (pack.as_str(), named.as_str(), shown.as_str(), *is_newer),
+            (
+                "acme/test",
+                required.as_str(),
+                running.to_string().as_str(),
+                newer
+            ),
+            "{required}"
+        );
+        let message = error.to_string();
+        for part in ["acme/test", required.as_str(), &running.to_string()] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
+}
+
+#[test]
+fn a_prerelease_shield_is_too_new_for_an_upper_bound_it_fails() {
+    let running = semver::Version::parse("0.78.0-beta.1").unwrap();
+    for (required, newer) in [
+        (">=0.1.0, <0.78.0", false),
+        (">=0.70.0, <0.77.2-beta.1", false),
+        (">=0.79.0", true),
+        ("^0.79", true),
+    ] {
+        let requirement = semver::VersionReq::parse(required).unwrap();
+        assert!(!requirement.matches(&running), "{required}");
+        assert_eq!(
+            super::model::requires_newer(&requirement, &running),
+            newer,
+            "{required}"
+        );
+    }
+}
+
+#[test]
 fn json_policy_preparation_preserves_strict_syntax_and_budgets() {
     for document in [
         r#"{"key":1,"k\u0065y":2}"#,

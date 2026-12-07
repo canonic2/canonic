@@ -185,6 +185,57 @@ fn policy_file_conflicts_are_visible_in_status_and_doctor() {
 }
 
 #[test]
+fn pack_for_another_shield_version_names_both_versions_and_recovery() {
+    let root = TempDir::new().unwrap();
+    root.child(".shield/config.yml")
+        .write_str("schema_version: 1\npacks:\n- id: acme/tools\n  version: 1.0.0\n  profile: recommended\n  path: tools.yml\n")
+        .unwrap();
+    root.child(".shield/tools.yml")
+        .write_str(r#"{"schema_version":1,"kind":"pack","id":"acme/tools","version":"1.0.0","description":"Acme tools","license":"MIT","maintainers":["Acme"],"engines":{"shield":">9999.0.0"},"capabilities":["structured-rules-v1"],"rules":[]}"#)
+        .unwrap();
+    let command = |args: &[&str]| {
+        let mut cmd = cargo_bin_cmd!("shield");
+        cmd.args(["--no-debug-log", "--project"])
+            .arg(root.path())
+            .args(args)
+            .env("HOME", root.path())
+            .env("NO_COLOR", "1")
+            .env("SHIELD_PACK_UPDATE_CHECK", "off");
+        cmd.output().unwrap()
+    };
+    let running = env!("CARGO_PKG_VERSION");
+    let problem = format!(
+        "pack acme/tools requires Shield >9999.0.0, newer than the running Shield {running}"
+    );
+    let recovery = "Restart or reconnect the Shield MCP server or the agent session so it runs the installed Shield";
+    for verb in ["status", "doctor"] {
+        let output = command(&[verb]);
+        assert!(output.status.success(), "{verb}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(&problem), "{verb}: {text}");
+        assert!(text.contains(recovery), "{verb}: {text}");
+        assert!(!text.contains("policy file problem"), "{verb}: {text}");
+    }
+    let output = command(&["doctor", "--json"]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let files = &report["policy_files"];
+    assert_eq!(files["code"], "engine_mismatch", "{report}");
+    assert_eq!(files["pack"], "acme/tools", "{report}");
+    assert_eq!(files["required"], ">9999.0.0", "{report}");
+    assert_eq!(files["running"], running, "{report}");
+    assert_eq!(files["error"], problem.as_str(), "{report}");
+    assert!(
+        report["next_action"]
+            .as_str()
+            .unwrap()
+            .starts_with(recovery),
+        "{report}"
+    );
+    // Restarting or installing Shield is not a Shield tool call.
+    assert!(report["next"].is_null(), "{report}");
+}
+
+#[test]
 fn human_errors_are_actionable_plain_text_and_json_errors_keep_their_contract() {
     let root = TempDir::new().expect("unenrolled project");
     let human = cargo_bin_cmd!("shield")

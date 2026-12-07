@@ -35,6 +35,7 @@ impl Error {
             Self::Policy(
                 policy::Error::ArtifactMismatch
                 | policy::Error::Contract(_)
+                | policy::Error::Engine { .. }
                 | policy::Error::DirectoryOptionConflict(_)
                 | policy::Error::McpDefaults { .. }
                 | policy::Error::Resolution { .. }

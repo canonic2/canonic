@@ -37,7 +37,9 @@ rules:
 
 This pack allows `acme-check verify`, denies `acme-check publish`, and returns
 Ask for other invocations. Scalar decisions apply to all profiles. `engines`
-declares Shield 0.8 compatibility; use the range your own pack supports.
+declares Shield 0.8 compatibility; use the range your own pack supports. A
+Shield outside that range refuses the pack, naming the pack, the requirement
+and its own version.
 
 ## Check a document
 

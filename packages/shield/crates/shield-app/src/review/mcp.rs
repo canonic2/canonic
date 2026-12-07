@@ -1209,6 +1209,16 @@ fn error_fields(error: &Error) -> (&'static str, String) {
     if let Some((code, message)) = static_fields(error) {
         return (code, message.to_owned());
     }
+    if let Some(mismatch) = error.engine_mismatch() {
+        return (
+            "policy_unavailable",
+            format!(
+                "Shield could not load the saved policy: {}. The user must act: {}. Retry after that",
+                mismatch.error,
+                mismatch.recovery()
+            ),
+        );
+    }
     match error {
         Error::PolicyFiles(cause) => policy_unavailable(match cause.downcast_ref::<Error>() {
             Some(Error::Policy(error)) => error.to_string(),
@@ -1245,6 +1255,13 @@ fn error_fields(error: &Error) -> (&'static str, String) {
         } => (
             "capacity_reached",
             capacity_message(*kind, *pending, *retained, *limit),
+        ),
+        // A registry or proposed pack artifact, not the saved policy.
+        Error::Policy(engine @ crate::policy::Error::Engine { required, .. }) => (
+            "unsupported_version",
+            format!(
+                "Shield: {engine}. Ask the user to install a Shield that satisfies {required} before retrying; do not retry with another reference to the same release"
+            ),
         ),
         Error::UnsupportedReleases(pack) => (
             "unsupported_version",

@@ -173,6 +173,19 @@ pub enum Error {
     /// bounded message names the option and both declaring sources.
     #[error("invalid policy: {0}")]
     DirectoryOptionConflict(String),
+    /// A pack's `engines.shield` requirement excludes the running Shield. The
+    /// pack ID and requirement are validated, bounded header fields.
+    #[error("{}", engine_message(pack, required, running, *newer))]
+    Engine {
+        /// Validated `publisher/name` pack ID.
+        pack: String,
+        /// The pack's `engines.shield` requirement as written.
+        required: String,
+        /// The running Shield's version.
+        running: String,
+        /// Whether the requirement asks for a newer Shield than the running one.
+        newer: bool,
+    },
     /// Invalid MCP default shape, naming only bounded integration and variable IDs.
     #[error("{}", mcp_defaults_message(integration, variables, reason))]
     McpDefaults {
@@ -323,6 +336,15 @@ fn resolution_message(
         format!(" (variables: {})", variables.join(", "))
     };
     format!("invalid policy: {selection}entry {entry} field {field}: {reason}{variables}")
+}
+
+fn engine_message(pack: &str, required: &str, running: &str, newer: bool) -> String {
+    let comparison = if newer {
+        "newer than"
+    } else {
+        "which excludes"
+    };
+    format!("pack {pack} requires Shield {required}, {comparison} the running Shield {running}")
 }
 
 fn binding_message(selection: &str, variable: &str, reason: &str) -> String {

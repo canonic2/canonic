@@ -75,6 +75,12 @@ fn policy_files(root: &Path, metadata: &Value) -> Value {
     match super::files::check(root, cache.as_deref()) {
         Ok(digest) => json!({"digest":digest}),
         Err(error) => {
+            // This check loads only the policy files, so a bare mismatch is theirs.
+            if let Some(mismatch) = error.engine_mismatch_in_files() {
+                return json!({"error":mismatch.error.to_string(),"code":"engine_mismatch",
+                    "pack":mismatch.pack,"required":mismatch.required,"running":mismatch.running,
+                    "repair":mismatch.recovery()});
+            }
             let code = match &error {
                 Error::PolicyFileConflict(_) => "conflict",
                 Error::Policy(crate::policy::Error::Contract(message))

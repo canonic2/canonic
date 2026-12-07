@@ -284,6 +284,58 @@ impl Error {
     }
 }
 
+impl Error {
+    /// The pack engine mismatch behind a policy files load refusal, when
+    /// that is its cause: the files are valid for another Shield version. A
+    /// registry artifact's mismatch is not wrapped and is not matched here.
+    pub(crate) fn engine_mismatch(&self) -> Option<EngineMismatch<'_>> {
+        match self {
+            Self::PolicyFiles(cause) => cause.downcast_ref::<Self>()?.engine_mismatch_in_files(),
+            _ => None,
+        }
+    }
+
+    /// The engine mismatch of an error from loading the project's policy
+    /// files, for callers that load only those files.
+    pub(crate) fn engine_mismatch_in_files(&self) -> Option<EngineMismatch<'_>> {
+        match self {
+            Self::Policy(
+                error @ policy::Error::Engine {
+                    pack,
+                    required,
+                    running,
+                    ..
+                },
+            ) => Some(EngineMismatch {
+                error,
+                pack,
+                required,
+                running,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A pack whose `engines.shield` requirement excludes the running Shield.
+pub(crate) struct EngineMismatch<'a> {
+    /// Names the pack, its requirement and the running version.
+    pub(crate) error: &'a policy::Error,
+    pub(crate) pack: &'a str,
+    pub(crate) required: &'a str,
+    pub(crate) running: &'a str,
+}
+
+impl EngineMismatch<'_> {
+    /// How to run a Shield the pack accepts, for every surface.
+    pub(crate) fn recovery(&self) -> String {
+        format!(
+            "Restart or reconnect the Shield MCP server or the agent session so it runs the installed Shield, or install a Shield that satisfies {}",
+            self.required
+        )
+    }
+}
+
 /// The most alternatives an ambiguity error lists.
 pub(crate) const MAX_ALTERNATIVES: usize = 8;
 

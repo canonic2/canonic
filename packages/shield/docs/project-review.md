@@ -60,6 +60,22 @@ Doctor distinguishes agent integration repair (`shield mcp setup`) from
 problems in the policy files, which `policy_files.error` names; fix those in
 the files. Follow the command for the reported problem.
 
+A pack can require a Shield version through `engines.shield`. When it excludes
+the Shield that is running, `policy_files.code` is `engine_mismatch`, and
+`pack`, `required` and `running` name the pack, its requirement and the
+running version:
+
+```text
+pack acme/tools requires Shield >=0.90.0, newer than the running Shield 0.89.1
+```
+
+The files are fine; the running Shield is the problem. An MCP server or agent
+session started before you upgraded Shield keeps running the old binary, so
+restart or reconnect the Shield MCP server (or the agent session) to run the
+installed Shield. If the installed Shield is also too old, install a release
+that satisfies the requirement. Agent tools and hooks report the same pack,
+versions and recovery.
+
 ## Disable or enable Shield
 
 ```sh

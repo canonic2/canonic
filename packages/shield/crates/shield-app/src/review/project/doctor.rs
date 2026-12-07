@@ -30,13 +30,16 @@ pub(in crate::review) fn report(context: &Context) -> Result<Value, Error> {
     // Requests are decided by the policy files; report whether they load.
     value["policy_files"] =
         state::policy_files(Path::new(&context.project_root), &current.operator);
-    if let Some(error) = value["policy_files"]["error"].as_str() {
+    let files = &value["policy_files"];
+    if let Some(error) = files["error"].as_str() {
         problem(
             "policy",
             error.into(),
-            if value["policy_files"]["code"] == "missing_pack" {
+            if let Some(repair) = files["repair"].as_str() {
+                repair
+            } else if files["code"] == "missing_pack" {
                 "shield pack restore"
-            } else if value["policy_files"]["code"] == "invalid_rule" {
+            } else if files["code"] == "invalid_rule" {
                 "Repair or remove the named rule in its rules file, then run shield doctor"
             } else {
                 "Resolve the reported policy file problem, then run shield doctor"
