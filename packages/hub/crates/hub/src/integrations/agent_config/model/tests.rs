@@ -14,6 +14,22 @@ fn code(result: Result<impl std::fmt::Debug>) -> String {
 }
 
 #[test]
+fn source_schema_errors_do_not_echo_rejected_values() {
+    for connection in [
+        "transport: 'expected private-fixture-value'",
+        "transport: stdio\n  inherit_env: 'expected private-fixture-value'",
+    ] {
+        let diagnostic = code(source(&format!(
+            "schema_version: 1\nconnection:\n  {connection}\n"
+        )));
+        assert!(
+            !diagnostic.contains("private-fixture-value"),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn shared_configuration_admits_only_its_fields_and_chooses_no_agents() {
     let config = shared_config(
         b"schema_version: 1\npackages:\n  - name: web\n    path: apps/web\n",

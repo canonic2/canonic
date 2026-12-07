@@ -13,6 +13,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// A source read and a destination write have different recovery paths.
+#[derive(Debug)]
+pub(crate) enum SeedError {
+    ProjectSource(Error),
+    CheckoutSource(Error),
+    Copy(Error),
+}
+
 /// Most definitions in one folder.
 pub(crate) const MAX_DEFINITIONS: usize = 128;
 /// Most definition bytes in one resolved scope.
@@ -214,7 +222,7 @@ impl Snapshot {
 /// same configuration and permission evidence. A file the checkout already
 /// has, such as one committed to it, is kept; publication receipts and
 /// journals are never copied. Returns the copied paths.
-pub(crate) fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathBuf>> {
+fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathBuf>, SeedError> {
     let checkout = destination.path.as_path();
     let from = |relative: &Path| {
         destination
@@ -223,18 +231,25 @@ pub(crate) fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathB
     };
     let mut files = vec![project.local_config()];
     files.extend(
-        folder(project, Layer::Local, &mut 0)?
+        folder(project, Layer::Local, &mut 0)
+            .map_err(SeedError::ProjectSource)?
             .into_values()
             .map(|source| source.path),
     );
     let mut copied = Vec::new();
     for relative in files {
-        let Some(source) = read_private(&project.path, &relative)? else {
+        let Some(source) =
+            read_private(&project.path, &relative).map_err(SeedError::ProjectSource)?
+        else {
             continue;
         };
         let relative = from(&relative);
         let target = mcp_project::checked(checkout, &relative).map_err(|error| {
-            Error::invalid(relative.to_string_lossy(), "", format!("{error:#}"))
+            SeedError::Copy(Error::invalid(
+                relative.to_string_lossy(),
+                "",
+                format!("{error:#}"),
+            ))
         })?;
         if target.symlink_metadata().is_ok() {
             continue;
@@ -242,7 +257,11 @@ pub(crate) fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathB
         mcp_project::prepare_private(checkout, &destination.local())
             .and_then(|()| mcp_project::publish(checkout, &relative, &source.bytes, false))
             .map_err(|error| {
-                Error::invalid(relative.to_string_lossy(), "", format!("{error:#}"))
+                SeedError::Copy(Error::invalid(
+                    relative.to_string_lossy(),
+                    "",
+                    format!("{error:#}"),
+                ))
             })?;
         copied.push(relative);
     }
@@ -254,10 +273,14 @@ pub(crate) fn seed_local(project: &Root, destination: &Root) -> Result<Vec<PathB
 /// into the checkout's own selected tree, each chosen as discovery chooses
 /// it. Nothing is copied when either has no marker; the shadowed tree is
 /// never read.
-pub(crate) fn seed_checkout(project: &Path, checkout: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn seed_checkout(project: &Path, checkout: &Path) -> Result<Vec<PathBuf>, SeedError> {
     use super::discovery::classify;
-    let project = classify(project)?.project_root(project);
-    let checkout = classify(checkout)?.project_root(checkout);
+    let project = classify(project)
+        .map_err(SeedError::ProjectSource)?
+        .project_root(project);
+    let checkout = classify(checkout)
+        .map_err(SeedError::CheckoutSource)?
+        .project_root(checkout);
     let (Some(project), Some(checkout)) = (project, checkout) else {
         return Ok(Vec::new());
     };

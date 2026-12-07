@@ -55,6 +55,7 @@ original status, setup actions and withholding reason, when recorded. The
 | `status` | Meaning | What to do |
 | --- | --- | --- |
 | `configured` | The checkout's selected agent configuration is published | Nothing |
+| `configuration_invalid` | An agent configuration source in the project or checkout failed validation | Fix the source named in `reason.message` in `next_action.project`, then run `next_action.then`. For a project-side error, `next_action.checkout_setup` finishes setting up the existing checkout |
 | `project_review_required` | The project's setup hasn't approved configuration for new workspaces, the configuration changed since that review, or the project paused an approved tool grant | Run `project_review` (setup at the project root) so later workspaces are set up when created, then `next_action` for this one |
 | `checkout_review_required` | The checkout's configuration differs from what the project approved, the checkout has its own setup choices, or publishing would change native agent files Hub doesn't own. Native files that already hold exactly the approved values, such as tracked ones, don't need review | Run `next_action` (setup in the checkout); `hub setup --dry-run` there shows what setup would do |
 | `publication_failed` | Setting up the checkout failed or Hub could not verify its publication | Run `next_action` to inspect and finish it |
@@ -75,6 +76,7 @@ reason. `reason.kind` is one of:
 
 | `kind` | Meaning |
 | --- | --- |
+| `invalid_source` | Setup rejected a source in `scope` (`project` or `checkout`). `code` and `message` match `setup_preview`. When the diagnostic identifies a file or directory, `path` is relative to the affected root |
 | `project_not_approved` | The project root has no setup, or its setup hasn't approved new workspaces |
 | `project_changed` | The project's setup changed, or had unfinished publication, while the checkout was set up |
 | `grant_paused` | The project paused an approved tool grant |
@@ -90,9 +92,11 @@ reason. `reason.kind` is one of:
 | `not_project_root` | The checkout isn't a folder Hub configures |
 | `configuration_differs` | The checkout's configuration differs from what the project approved |
 
-`reason.message` is the same explanation as one line. A reason names
-integrations, agents, tools, approval modes and checkout-relative paths; it
-never includes connection addresses, headers, credentials or file contents.
+`reason.message` is the same explanation as one line. After fixing an invalid
+source at the project root and running setup there, apply any corrected private
+agent sources in the existing checkout, then run `hub setup` there. A reason names source paths,
+integrations, agents, tools, approval modes or checkout-relative native paths.
+It never includes connection addresses, headers, credentials or file contents.
 For example, a project that asks before `describe_table` and a checkout whose
 definition allows it report:
 
@@ -868,8 +872,8 @@ whenever it opens the project's state and when a workspace changes, so
 existing workspaces are listed on the next ordinary run and a deleted or
 loosened list is restored. Hub never reads its own state back from it.
 
-Project state uses format 21 and reads formats 8 through 20. The next state-changing
-command converts earlier state to format 21 under the writer lock, moving each
+Project state uses format 22 and reads formats 8 through 21. The next state-changing
+command converts earlier state to format 22 under the writer lock, moving each
 workspace's older finished work to `history/<workspace>.jsonl` in the state
 folder; inspection
 uses an in-memory view without changing files and reports
@@ -1102,7 +1106,7 @@ when the journal is compacted.
 Hub automatically recognizes a historical JSON key-order defect in state from
 before format 16 when every original checksum still verifies. Inspection reads
 it without writing anything. Before another write, the state owner converts
-the recovered state to format 21 in a new record set through an atomic switch,
+the recovered state to format 22 in a new record set through an atomic switch,
 keeping the original files, and the requested write then continues. Altered
 values, incomplete journals and unverifiable state still refuse mutation; no
 files need manual editing.

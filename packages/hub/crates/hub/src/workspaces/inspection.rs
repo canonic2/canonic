@@ -10,7 +10,9 @@ use super::{
     model::{Operation, Phase, Registry, RuntimeState, Workspace},
     storage::Store,
 };
-use crate::integrations::agent_config::publication::checkout::{self as agent_setup, Outcome};
+use crate::integrations::agent_config::publication::checkout::{
+    self as agent_setup, Outcome, Reason, SourceScope,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -711,7 +713,34 @@ fn recorded_agent_setup(root: &Path, checkout: &Path, operation: &Operation) -> 
     let mut value = agent_setup_view(root, checkout, operation.checkout_agent_setup?);
     if let Some(reason) = &operation.checkout_agent_setup_reason {
         value["reason"] = json!(reason);
-        value["reason"]["message"] = json!(reason.message());
+        if let Reason::InvalidSource { scope, path, .. } = reason {
+            let affected = match scope {
+                SourceScope::Project => super::project::root_of(root),
+                SourceScope::Checkout => checkout,
+            };
+            let source = path
+                .as_deref()
+                .unwrap_or("the source named in the diagnostic");
+            let mut action = json!({
+                "kind": "fix_source",
+                "project": affected,
+                "message": format!("Fix {source} in {} before rerunning setup", affected.display()),
+                "then": agent_setup::setup_action(affected),
+            });
+            if let Some(path) = path {
+                action["path"] = json!(path);
+            }
+            if *scope == SourceScope::Project {
+                let mut setup = agent_setup::setup_action(checkout);
+                setup["prerequisites"] = json!(
+                    "After project setup, apply any corrected private agent sources in the checkout before running checkout setup"
+                );
+                action["checkout_setup"] = setup;
+            }
+            value["next_action"] = action;
+        } else {
+            value["reason"]["message"] = json!(reason.message());
+        }
     }
     Some(value)
 }
