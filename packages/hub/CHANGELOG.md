@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.80.0
+
+- Hub-started agents now follow the checkout’s Shield project policy and the host’s permission settings. Remove `--shield-mode` from CLI scripts and `shield_mode` from MCP calls. Reconnect existing Hub MCP sessions after upgrading.
+- Hub keeps Codex relay helpers supervised when they move to another process group. If an agent fails during startup, `agent_run_relay` reports the recorded failure and execution ID, with the exit code when available.
+- Hub updates existing macOS Keychain credentials in place and clears stale credential fragments during logout, even when the old token data cannot be read. Unlock the login Keychain before retrying a logout that failed while it was locked.
+
 ## 0.79.0
 
 - Start prompted Claude Code agents in interactive terminals that load the workspace's project instructions, skills, hooks, and approved MCP servers.
