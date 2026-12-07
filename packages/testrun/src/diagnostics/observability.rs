@@ -406,6 +406,7 @@ fn provider_read(
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
+        .tls_config(crate::tls::ureq())
         .build()
         .into();
     let mut request = agent.get(endpoint.as_str());

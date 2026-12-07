@@ -11,11 +11,17 @@ use crate::error::{Error, Result};
 use crate::isolation::Prepared;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Scrollback rows the emulator keeps.
 const SCROLLBACK: usize = 1000;
+
+/// A screen dimension for the emulator. Callers accept only 2 through 1000.
+fn dimension(value: u16) -> NonZeroU16 {
+    NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN)
+}
 
 /// A running terminal session.
 pub(crate) struct Terminal {
@@ -108,7 +114,11 @@ impl Terminal {
                 .map_err(|error| pty_error("write the terminal", error))?,
         )
         .map_err(|error| pty_error("start the terminal writer", error))?;
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK)));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            dimension(rows),
+            dimension(cols),
+            SCROLLBACK,
+        )));
         let (eof_tx, eof_rx) = std::sync::mpsc::channel::<()>();
         {
             let parser = parser.clone();
@@ -222,7 +232,9 @@ impl Terminal {
                     format!("Cannot resize the terminal: {error}"),
                 )
             })?;
-        self.lock_parser().screen_mut().set_size(rows, cols);
+        self.lock_parser()
+            .screen_mut()
+            .set_size(dimension(rows), dimension(cols));
         self.shared.lock().transcript.resized(cols, rows);
         self.shared.notify();
         Ok(json!({"cols":cols,"rows":rows}))
@@ -254,7 +266,7 @@ impl Terminal {
             let (_, cols) = screen.size();
             let mut found = None;
             let mut count = 0;
-            for (row, line) in screen.rows(0, cols).enumerate() {
+            for (row, line) in screen.rows(0, cols.get()).enumerate() {
                 let mut from = 0;
                 while let Some(offset) = line[from..].find(text) {
                     count += 1;
@@ -342,7 +354,7 @@ fn color(color: vt100::Color) -> Value {
 fn lines(screen: &vt100::Screen) -> Vec<String> {
     let (_, cols) = screen.size();
     screen
-        .rows(0, cols)
+        .rows(0, cols.get())
         .map(|row| row.trim_end().to_owned())
         .collect()
 }
@@ -350,6 +362,7 @@ fn lines(screen: &vt100::Screen) -> Vec<String> {
 /// The typed screen: rows of text, style runs, cursor and modes.
 pub(crate) fn describe(screen: &vt100::Screen) -> Value {
     let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
     let lines = lines(screen);
     let mut styles = Vec::new();
     for row in 0..rows {
@@ -634,7 +647,11 @@ pub(crate) fn answer(query: &Query, screen: &vt100::Screen) -> Option<Vec<u8>> {
             intermediate: None,
             final_byte: b't',
         } if params == "14" => {
-            format!("\x1b[4;{};{}t", u32::from(rows) * 16, u32::from(cols) * 8)
+            format!(
+                "\x1b[4;{};{}t",
+                u32::from(rows.get()) * 16,
+                u32::from(cols.get()) * 8
+            )
         }
         Query::Csi {
             private: Some(b'?'),
@@ -694,7 +711,7 @@ mod tests {
 
     #[test]
     fn answers_cursor_attribute_and_color_queries() {
-        let mut parser = vt100::Parser::new(24, 80, 0);
+        let mut parser = vt100::Parser::new(dimension(24), dimension(80), 0);
         parser.process(b"\x1b[5;10H");
         let screen = parser.screen();
         let cpr = Query::Csi {
@@ -814,7 +831,7 @@ mod tests {
 
     #[test]
     fn describes_styles_cursor_and_modes() {
-        let mut parser = vt100::Parser::new(4, 20, 0);
+        let mut parser = vt100::Parser::new(dimension(4), dimension(20), 0);
         parser.process(b"plain \x1b[1;31mbold\x1b[0m\r\n\x1b[?2004h\x1b[?1049h");
         let screen = describe(parser.screen());
         assert_eq!(screen["modes"]["bracketedPaste"], true);

@@ -71,6 +71,7 @@ fn fetch(expo: &Expo, platform: &str, physical: bool) -> Result<Value> {
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(5)))
+        .tls_config(crate::tls::ureq())
         .build()
         .into();
     let mut response = agent

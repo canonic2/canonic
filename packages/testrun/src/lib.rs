@@ -103,6 +103,7 @@ mod skills;
 mod snapshot;
 mod suite;
 mod targets;
+pub(crate) mod tls;
 pub mod ui;
 pub mod usbmux;
 #[cfg(windows)]

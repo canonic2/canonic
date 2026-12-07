@@ -284,7 +284,7 @@ impl Tls {
         let provider = tls
             .unversioned_rustls_crypto_provider()
             .clone()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+            .unwrap_or_else(crate::tls::provider);
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(rustls::ALL_VERSIONS)?;
         let builder = if tls.disable_verification() {

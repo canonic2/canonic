@@ -77,7 +77,7 @@ impl Overrides {
                     return Err("ROUTE_HEADER_BOUNDS");
                 }
                 if axum::http::HeaderName::from_bytes(header.name.as_bytes()).is_err()
-                    || axum::http::HeaderValue::from_str(&header.value).is_err()
+                    || axum::http::HeaderValue::from_bytes(header.value.as_bytes()).is_err()
                 {
                     return Err("ROUTE_HEADER_INVALID");
                 }

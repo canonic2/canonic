@@ -48,7 +48,7 @@ pub(super) async fn get(base: &url::Url, path: &str, budget: Duration) -> Result
         .join(path)
         .map_err(|_| Error::invalid("Invalid inspector path"))?;
     tokio::task::spawn_blocking(move||{
-        let agent:ureq::Agent=ureq::Agent::config_builder().proxy(None).max_redirects(0).http_status_as_error(false).timeout_global(Some(budget.min(Duration::from_secs(3)))).build().into();
+        let agent:ureq::Agent=ureq::Agent::config_builder().proxy(None).max_redirects(0).http_status_as_error(false).timeout_global(Some(budget.min(Duration::from_secs(3)))).tls_config(crate::tls::ureq()).build().into();
         let mut response=agent.get(url.as_str()).call().map_err(|_|Error::new("RN_ENDPOINT_UNAVAILABLE","Selected inspector endpoint was refused, inaccessible or timed out; no other endpoint was tried"))?;
         if response.status().as_u16()!=200{return Err(Error::new("RN_DISCOVERY_HTTP","Inspector discovery requires HTTP 200; redirects are not followed"));}
         let bytes=response.body_mut().with_config().limit(1048576).read_to_vec().map_err(|_|Error::new("RN_DISCOVERY_BOUNDS","Inspector response exceeds 1 MiB or could not be read"))?;

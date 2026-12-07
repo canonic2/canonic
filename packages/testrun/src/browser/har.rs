@@ -222,7 +222,7 @@ fn headers(value: &Value) -> Result<Vec<Header>, Error> {
         if header.name.len() > 256
             || size > 8192
             || http::HeaderName::from_bytes(header.name.as_bytes()).is_err()
-            || http::HeaderValue::from_str(&header.value).is_err()
+            || http::HeaderValue::from_bytes(header.value.as_bytes()).is_err()
         {
             return Err("HAR_INVALID_HEADERS".into());
         }

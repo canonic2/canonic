@@ -504,9 +504,8 @@ pub(crate) fn validate_headers(headers: &[Header]) -> Result<(), Error> {
             .name
             .parse::<ureq::http::HeaderName>()
             .map_err(|_| Error::from("HTTP_HEADER_INVALID"))?;
-        header
-            .value
-            .parse::<ureq::http::HeaderValue>()
+        // Byte validation accepts UTF-8 values; `str::parse` admits only ASCII.
+        ureq::http::HeaderValue::from_bytes(header.value.as_bytes())
             .map_err(|_| Error::from("HTTP_HEADER_INVALID"))?;
     }
     Ok(())

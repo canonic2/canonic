@@ -942,10 +942,6 @@ async fn dropping_the_last_connection_handle_closes_its_owned_stream() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "Tungstenite requires its HTTP error response as the handshake callback's error type"
-)]
 async fn diagnostic_react_native_transport_has_separate_schema_and_refuses_sessions_and_control_evaluation()
  {
     let (client, server) = tokio::io::duplex(65536);

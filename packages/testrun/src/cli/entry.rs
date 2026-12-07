@@ -50,6 +50,8 @@ fn parse_from(args: Vec<OsString>) -> std::result::Result<CommandLine, ParseFail
 
 /// Run a parsed command, present any unreported error and select its exit status.
 pub async fn run_to_exit(input: CommandLine) -> ExitCode {
+    // Install the TLS provider before any library looks for the default.
+    crate::tls::provider();
     let machine = input.machine_output();
     let result = super::run(input).await;
     if let Err(error) = &result

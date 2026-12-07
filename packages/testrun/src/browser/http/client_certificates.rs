@@ -67,7 +67,7 @@ impl fmt::Debug for Resolver {
 }
 impl Resolver {
     fn new(identities: Vec<ureq::tls::ClientCert>) -> Result<Self, &'static str> {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = crate::tls::provider();
         let mut keys: Vec<Arc<rustls::sign::CertifiedKey>> = vec![];
         for identity in identities {
             let chain = identity
