@@ -37,22 +37,29 @@ impl Observer {
             return None;
         }
         let targets = self.targets.get_or_init(|| self.collect());
-        let read_roots = self.reference(&json!({"root":"read"}), true, false, None);
-        let write_roots = self.reference(&json!({"root":"write"}), true, false, None);
         let mut complete =
             targets.complete && !targets.items.is_empty() && !self.filesystem_unknown();
         let mut effects = Vec::with_capacity(targets.items.len());
         for target in &targets.items {
-            let (access, roots) = match target.action {
-                "read" if !self.metadata_only(target) => ("read", &read_roots),
-                "read" | "metadata" => ("metadata", &read_roots),
-                "write" | "remove" => ("write", &write_roots),
+            let (access, union) = match target.action {
+                "read" if !self.metadata_only(target) => ("read", "read"),
+                "read" | "metadata" => ("metadata", "read"),
+                "write" | "remove" => ("write", "write"),
                 _ => {
                     complete = false;
                     continue;
                 }
             };
-            let (Some(path), Some(roots)) = (self.observed(&target.path, target.follow), roots)
+            // Resolve the union for this effect's path, so only the Hub
+            // worktrees that could hold it are verified. Without a target,
+            // every listed worktree's binding would be checked on each
+            // request, and enough of them would exhaust the observation
+            // budget for a target inside the project.
+            let Some(path) = self.observed(&target.path, target.follow) else {
+                complete = false;
+                continue;
+            };
+            let Some(roots) = self.reference(&json!({"root":union}), true, false, Some(&path))
             else {
                 complete = false;
                 continue;

@@ -367,10 +367,14 @@ one additional read or write root at a time with the MCP `access_path_add`
 change, which you confirm in the host. These settings are retained when
 installing, updating or removing packs and when changing custom rules.
 
-In explicit policy, rules with `{root: read}` use the declared read and write
-roots, and `{root: write}` uses the declared write roots. Add `.` to include
-the enrolled project. Legacy policy also includes the project, verified Hub
-worktrees and adapter working folders. Each checkout has its own Shield policy
+Rules with `{root: read}` use the project, verified Hub worktrees, every
+adapter working folder and the declared read and write roots. `{root: write}`
+uses the project, verified Hub worktrees, the writable working folders
+(temporary folders, scratch and skill libraries) and the declared write roots;
+read-only working files such as session output and plugin assets stay out of
+it. A `.` entry names the project, which is already included. When no rule
+applies, Shield allows an operation whose verified effects all fall in these
+roots and leaves the rest to the host's own permissions. Each checkout has its own Shield policy
 for sessions launched there. The access mapping accepts at most 64 entries
 across its lists. A configured root that does not exist when evaluated contains
 nothing, so it leaves the union and the remaining roots still decide. Exclusions

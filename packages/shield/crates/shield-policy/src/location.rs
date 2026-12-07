@@ -183,7 +183,10 @@ impl CommandRoots {
         let roots = paths
             .write
             .iter()
-            .filter_map(|root| Path::new(root).canonicalize().ok())
+            // Resolve like `Observer::reference`: the relative `.` names the
+            // project, which is never a command location. Canonicalizing it
+            // alone would resolve against Shield's own working folder.
+            .filter_map(|root| project.join(root).canonicalize().ok())
             .filter(|root| {
                 root.is_dir()
                     && !project.starts_with(root)
@@ -613,33 +616,33 @@ impl Observer {
             }
             "read" | "write" => {
                 let read = reference["root"] == "read";
-                let mut roots = Vec::new();
-                if !self.explicit_access {
-                    roots.push(self.project.join(suffix).into());
-                    let managed = self
-                        .managed_roots
-                        .get_or_init(|| crate::hub_workspace::ManagedRoots::new(&self.project));
-                    for root in managed.paths(target) {
+                // Every policy contract includes the project, verified Hub
+                // worktrees and the agent's working files; `access_paths`
+                // adds to them, and exclusions still take precedence.
+                let mut roots = vec![self.project.join(suffix).into()];
+                let managed = self
+                    .managed_roots
+                    .get_or_init(|| crate::hub_workspace::ManagedRoots::new(&self.project));
+                for root in managed.paths(target) {
+                    let path = self.observed(&root.join(suffix), follow)?;
+                    if !path.starts_with(root) {
+                        self.unverified.set(true);
+                        return None;
+                    }
+                    roots.push(path.into());
+                }
+                if let Some(scope) = &self.working_files {
+                    for root in scope.roots(read) {
+                        let base = self.observed(root, true)?;
                         let path = self.observed(&root.join(suffix), follow)?;
-                        if !path.starts_with(root) {
+                        let directory = scope.skills.contains(root)
+                            && self.present(&base) == Ok(false)
+                            || self.directory(&base)?;
+                        if base != *root || !directory || !path.starts_with(root) {
                             self.unverified.set(true);
                             return None;
                         }
                         roots.push(path.into());
-                    }
-                    if let Some(scope) = &self.working_files {
-                        for root in scope.roots(read) {
-                            let base = self.observed(root, true)?;
-                            let path = self.observed(&root.join(suffix), follow)?;
-                            let directory = scope.skills.contains(root)
-                                && self.present(&base) == Ok(false)
-                                || self.directory(&base)?;
-                            if base != *root || !directory || !path.starts_with(root) {
-                                self.unverified.set(true);
-                                return None;
-                            }
-                            roots.push(path.into());
-                        }
                     }
                 }
                 let additional = self
@@ -893,8 +896,7 @@ impl Observer {
             return Ok(Some(Unavailable("roots_unverified")));
         };
         let inside = roots.iter().any(|root| root.relative(&path).is_some())
-            || (!self.explicit_access
-                && target.role == "gate-mcp-project"
+            || (target.role == "gate-mcp-project"
                 && matches!(kind, "within" | "outside")
                 && reference["root"] == "read"
                 && reference["path"].as_str().unwrap_or(".") == "."
@@ -1905,6 +1907,14 @@ mod tests {
             command_root(&project, &nested, &paths(&[&write]), Some(&scope)),
             None
         );
+        // `.` names the project, never the folder Shield itself runs in.
+        let shield_cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert!(!shield_cwd.starts_with(&project));
+        let dot = crate::configuration::AccessPaths {
+            write: vec![".".into()],
+            ..Default::default()
+        };
+        assert_eq!(command_root(&project, &shield_cwd, &dot, None), None);
     }
 
     /// A pattern provider for predicates that use no text selectors.

@@ -71,80 +71,161 @@ fn value(result: &CandidateEvaluation) -> Value {
     serde_json::to_value(result).expect("candidate result JSON")
 }
 
+/// Explicit policy needs no `.` entry: the project and the agent's working
+/// files are always read and write roots, and exclusions still win, for
+/// both operands and resolved aliases.
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture and one case table cover every root and exclusion under both configs"
+)]
 fn explicit_scope_checks_both_operands_and_resolved_aliases() {
     use crate::policy::resolution::normalized::{Context, Input};
     let temp = assert_fs::TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap().join("project");
+    let scratch = root.with_file_name("scratch");
+    let assets = root.with_file_name("assets");
+    let skills = root.with_file_name("skills");
     let outside = root.with_file_name("outside");
-    std::fs::create_dir(&root).unwrap();
-    std::fs::create_dir(&outside).unwrap();
+    for folder in [&root, &scratch, &assets, &skills, &outside] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(assets.join("guide.txt"), "asset").unwrap();
     std::fs::write(root.join("note.txt"), "example").unwrap();
     std::fs::write(root.join(".env"), "EXAMPLE=secret").unwrap();
     std::fs::write(outside.join("note.txt"), "outside").unwrap();
     std::os::unix::fs::symlink(&outside, root.join("outside-link")).unwrap();
     std::os::unix::fs::symlink(root.join(".env"), root.join("inside-link")).unwrap();
-    let config = "schema_version: 2\npacks: []\naccess_paths:\n  read: [.]\n  write: [.]\n  deny_read: [.env]\n  deny_write: [private/]\n";
-    let snapshot = Candidate::from_yaml(config)
-        .unwrap()
-        .capture(&[], None)
-        .unwrap();
-    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
-    let root_text = root.to_str().unwrap();
-    let evaluate = |executable: &str, arguments: &[&str]| {
-        evaluator
-            .evaluate_normalized(
-                &Input::Argv {
-                    executable: executable.into(),
-                    arguments: arguments
-                        .iter()
-                        .map(|argument| (*argument).to_owned())
-                        .collect(),
-                    original_input: json!({}),
-                },
-                &Context {
-                    cwd: root_text.into(),
-                    environment: None,
-                    working_files: None,
-                },
-                root_text,
-                None,
-                &crate::evidence::policy_now(),
-                &|| Ok(()),
-            )
-            .unwrap()
+    let scratch_copy = scratch.join("copy.txt");
+    let scratch_env = scratch.join("env");
+    let outside_note = outside.join("note.txt");
+    let asset = assets.join("guide.txt");
+    let asset_copy = assets.join("copy.txt");
+    let skill = skills.join("acme.md");
+    let [
+        scratch_copy,
+        scratch_env,
+        outside_note,
+        asset,
+        asset_copy,
+        skill,
+    ] = [
+        &scratch_copy,
+        &scratch_env,
+        &outside_note,
+        &asset,
+        &asset_copy,
+        &skill,
+    ]
+    .map(|path| path.to_str().unwrap());
+    // Read-only working files join only the read union; writable scratch
+    // and skill libraries join both.
+    let context = Context {
+        cwd: root.to_str().unwrap().into(),
+        environment: None,
+        working_files: Some(crate::location::WorkingFiles {
+            write: vec![scratch],
+            read: vec![assets],
+            skills: vec![skills],
+            ..Default::default()
+        }),
     };
-    for (executable, arguments, decision, reason) in [
-        (
-            "cp",
-            &["note.txt", "copy.txt"][..],
-            "allow",
-            "project-scope-grant",
-        ),
-        (
-            "cp",
-            &["note.txt", "private/key.txt"][..],
-            "deny",
-            "project-write-denied",
-        ),
-        (
-            "cp",
-            &["inside-link", "copy.txt"][..],
-            "deny",
-            "project-read-denied",
-        ),
-        (
-            "cat",
-            &["outside-link/note.txt"][..],
-            "ask",
-            "outside-access-scope",
-        ),
-        ("acme", &["note.txt"][..], "ask", "unverified-path-effects"),
-    ] {
-        let result = evaluate(executable, arguments);
-        assert_eq!(result["decision"], decision, "{result}");
-        assert_eq!(result["explanation"]["reason"], reason, "{result}");
+    for grants in ["", "  read: [.]\n  write: [.]\n"] {
+        let config = format!(
+            "schema_version: 2\npacks: []\naccess_paths:\n{grants}  deny_read: [.env]\n  deny_write: [private/]\n"
+        );
+        let snapshot = Candidate::from_yaml(&config)
+            .unwrap()
+            .capture(&[], None)
+            .unwrap();
+        let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+        for (executable, arguments, decision, reason) in [
+            (
+                "cp",
+                &["note.txt", "copy.txt"][..],
+                "allow",
+                "project-scope-grant",
+            ),
+            (
+                "cp",
+                &["note.txt", scratch_copy][..],
+                "allow",
+                "project-scope-grant",
+            ),
+            (
+                "cp",
+                &[asset, "copy.txt"][..],
+                "allow",
+                "project-scope-grant",
+            ),
+            (
+                "cp",
+                &["note.txt", asset_copy][..],
+                "ask",
+                "outside-access-scope",
+            ),
+            (
+                "cp",
+                &["note.txt", skill][..],
+                "allow",
+                "project-scope-grant",
+            ),
+            (
+                "cp",
+                &["note.txt", "private/key.txt"][..],
+                "deny",
+                "project-write-denied",
+            ),
+            (
+                "cp",
+                &[".env", scratch_env][..],
+                "deny",
+                "project-read-denied",
+            ),
+            (
+                "cp",
+                &["inside-link", "copy.txt"][..],
+                "deny",
+                "project-read-denied",
+            ),
+            (
+                "cp",
+                &[outside_note, "copy.txt"][..],
+                "ask",
+                "outside-access-scope",
+            ),
+            (
+                "cat",
+                &["outside-link/note.txt"][..],
+                "ask",
+                "outside-access-scope",
+            ),
+            ("acme", &["note.txt"][..], "ask", "unverified-path-effects"),
+        ] {
+            let result = evaluator
+                .evaluate_normalized(
+                    &Input::Argv {
+                        executable: executable.into(),
+                        arguments: arguments
+                            .iter()
+                            .map(|argument| (*argument).to_owned())
+                            .collect(),
+                        original_input: json!({}),
+                    },
+                    &context,
+                    &context.cwd,
+                    None,
+                    &crate::evidence::policy_now(),
+                    &|| Ok(()),
+                )
+                .unwrap();
+            assert_eq!(result["decision"], decision, "{config}\n{result}");
+            assert_eq!(
+                result["explanation"]["reason"], reason,
+                "{config}\n{result}"
+            );
+        }
     }
 }
 

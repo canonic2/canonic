@@ -77,7 +77,6 @@ pub(in crate::review) fn between(
         changes.push(json!({
             "kind":"policy_contract", "before":"legacy", "after":"explicit",
             "shared_access":new["access_paths"], "local_access":new["local_access_paths"],
-            "implicit_location_roots_removed":true,
             "configured_roots_become_grants":true,
             "unmatched_requests_use_host_permissions":true,
             "session_modes_and_batch_grants_retired":true,
@@ -136,7 +135,7 @@ pub(in crate::review) fn migration_lines(
     let mut lines = vec![
         "Switch this project to explicit access policy with shared schema version 2.".into(),
         "Configured roots become grants for verified effects. Effects without a verified grant or applicable rule use host permissions.".into(),
-        "Pack and custom read/write root tests stop implicitly including project, managed workspace and agent working folders. Review those rules against the declared grants. Use `.` in an access list to grant the project root explicitly.".into(),
+        "Read and write roots keep the project, managed workspaces and agent working folders; configured roots add to them.".into(),
         "Policy source edits follow the declared grants, exclusions and rules. Session presets, default modes and batch grants stop deciding requests.".into(),
     ];
     lines.extend(change["codex_restart"].as_str().map(str::to_owned));

@@ -169,8 +169,8 @@ form binds the complete normalized input and context for a deliberate exception.
 
 Path predicates use `exact`, `within`, `outside`, or `reaches`. References use `project`,
 `absolute`, `read`, or `write` roots. Read/write roots require
-`access-paths-v1`. Explicit policy builds these unions from declared grants.
-Legacy policy also includes the project and applicable working folders. See
+`access-paths-v1`. Each union holds the project, verified Hub worktrees and
+applicable working folders, plus the declared grants. See
 [additional access paths](project-review.md#additional-access-paths).
 Use a root-relative value such as
 `{exact: {root: write, path: acme-build-output}}` to match a named destination

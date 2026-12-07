@@ -78,20 +78,28 @@ adds `state/` to `.shield/.gitignore`.
 
 ## Declare project access
 
-New projects use `schema_version: 2`. A write root also covers reads. In this
-example, the project is writable and certain files have explicit exclusions:
+New projects use `schema_version: 2`. The project folder, the Hub-managed
+worktrees Shield verifies for it and the agent's writable working files (its
+temporary folders and skill libraries) are always readable and writable. The
+agent's read-only working files, such as session output and installed plugin
+assets, are always readable. `access_paths` adds other locations and excludes
+content. A write root also covers reads. To keep part of the project
+read-only, list it in `deny_write`. In this example, the project gains a read-only reference folder
+and certain files have explicit exclusions:
 
 ```yaml
 schema_version: 2
 packs: []
 access_paths:
-  write: [.]
+  read: [/srv/acme/reference]
   deny_read: [.env, private/]
   deny_write: [.shield/config.yml, .shield/rules.yml]
 ```
 
-`.` means the project root. Other grant entries use absolute native paths.
-Exclusions take project-relative or absolute paths and cover descendants.
+Grant entries use absolute native paths. A `.` entry names the project root,
+which is already included, so it changes nothing.
+Exclusions take project-relative or absolute paths and cover descendants, and
+they win over every grant, including the project's own.
 Use `config.local.yml` to add personal roots and exclusions. An exclusion
 applies even when a matching command rule allows the request. `gate explain
 .env` uses metadata. A diff reads content, and a real discard can write the
@@ -106,10 +114,10 @@ explicit rules still apply and the host handles the remaining permissions.
 keeps selected packs and profiles, authored rules, and shared and local
 ownership. Existing configured roots become explicit grants. Session and
 default modes and batch session grants stop applying to the project. Pack
-and custom rules that test read or write roots use only your declared grants.
-Review those rules, the roots the migration lists, and any effects your host
-will decide before confirming. To grant the project root explicitly, add `.`
-to the corresponding access list. Edits to valid policy files take effect
+and custom rules that test read or write roots keep the project, verified Hub
+worktrees and agent working folders, plus your declared grants. Review the
+roots the migration lists and any effects your host will decide before
+confirming. Edits to valid policy files take effect
 on the next request. Restart Codex after migration so it reloads its cached
 permission rules.
 
