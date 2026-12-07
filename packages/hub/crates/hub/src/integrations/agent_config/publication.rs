@@ -1076,17 +1076,27 @@ fn prepare(
                 }
             },
             (Some(_), Some(current)) => {
-                if owned == Some(current)
-                    || (adopt
-                        && item.is_some_and(|item| credentials::explicit(effective, &item.server))
-                        && owned.is_some_and(|owned| credentials::identity_drift(owned, current)))
-                {
+                let drift = item.is_some_and(|item| credentials::explicit(effective, &item.server))
+                    && owned.is_some_and(|owned| credentials::identity_drift(owned, current));
+                if owned == Some(current) || (adopt && drift) {
                     Action::Update
                 } else {
-                    conflicts.push(format!(
-                        "{} in {} differs from Hub's records and the desired value; it is preserved",
-                        key.alias, key.destination
-                    ));
+                    // Deleting the entry makes it an addition, which Hub
+                    // makes for an entry it owned only with --adopt.
+                    conflicts.push(match owned {
+                        None => format!(
+                            "{} in {} holds a value Hub did not write that differs from the desired one; it is preserved. Delete it and rerun setup to add Hub's entry",
+                            key.alias, key.destination
+                        ),
+                        Some(_) if drift => format!(
+                            "{} in {} holds another project's credential identity; it is preserved. Rerun setup with --adopt to replace it with Hub's value",
+                            key.alias, key.destination
+                        ),
+                        Some(_) => format!(
+                            "{} in {} was edited after Hub wrote it; it is preserved. Delete it and rerun setup with --adopt to restore Hub's value",
+                            key.alias, key.destination
+                        ),
+                    });
                     continue;
                 }
             }
