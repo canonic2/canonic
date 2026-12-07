@@ -158,16 +158,36 @@ fn unavailable_path_evidence_does_not_offer_another_folder_grant() {
     });
     // Establish that the same modeled outside read normally offers access.
     let grants = crate::configuration::AccessPaths::default();
-    let outside = |value: &Value| unapproved_outside(value, &project, &project, None, &grants);
-    assert!(outside(&value).is_some());
+    let proposal = |value: &Value| unapproved_outside(value, &project, &project, None, &grants);
+    assert!(proposal(&value).is_some());
     value["_observation"]["evaluation"]["explanation"]["requirement_checks"] = json!([
         {"code":"evidence_unavailable","operation_ref":"shell:0:0-9","status":"unknown"},
         {"code":"location_outside","operation_ref":"shell:0:0-9","status":"failed"}
     ]);
-    assert!(outside(&value).is_none());
-    value["_observation"]["evaluation"]["explanation"]["requirement_checks"] =
-        json!([{"code":"location_outside","operation_ref":"shell:0:0-9","status":"failed"}]);
-    assert!(outside(&value).is_some());
+    assert!(proposal(&value).is_none());
+    value["_observation"]["evaluation"]["explanation"]["requirement_checks"] = json!([{
+        "code":"location_outside","operation_ref":"shell:0:0-9","status":"failed",
+        "evidence":{"location":{"path":null,"root":"project","folder_access":null}}
+    }]);
+    assert!(proposal(&value).is_none());
+    // The display filter and rule-specific offer never remove the existing
+    // boundary used to decide eligibility for a reusable session grant.
+    assert_eq!(
+        outside(&value, &project, &project, &|_, _| true)
+            .unwrap()
+            .path,
+        outside_file
+    );
+    value["_observation"]["evaluation"]["explanation"]["requirement_checks"] = json!([{
+        "code":"location_outside","operation_ref":"shell:0:0-9","status":"failed",
+        "evidence":{"location":{"path":outside_file,"folder_access":"read"}}
+    }]);
+    assert!(proposal(&value).is_some());
+    let scope = crate::location::WorkingFiles {
+        protected: vec![outside_file.parent().unwrap().to_path_buf()],
+        ..Default::default()
+    };
+    assert!(unapproved_outside(&value, &project, &project, Some(&scope), &grants).is_none());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Unranked pack gates: a failed precondition decides its pack before rules compete.
 use super::{
     Check, Error, Facts, Match, Profile, RuleReference, TextField, Unmet, capabilities, checks,
-    domain_matches, valid_id, validation::validate_predicates,
+    domain_matches, predicates::Failure, valid_id, validation::validate_predicates,
 };
 use crate::policy::{normalized::Input, patterns::Provider, selectors, variables::Test};
 use serde::{Deserialize, Serialize};
@@ -203,7 +203,7 @@ impl Precondition {
         profile: Profile,
     ) -> Result<Option<Match>, Error> {
         if !domain_matches(&self.conditions, facts.input, patterns)?
-            || !checks(&self.conditions, facts, patterns)?.is_empty()
+            || !checks(&self.conditions, facts, patterns, false)?.is_empty()
         {
             return Ok(None);
         }
@@ -214,7 +214,13 @@ impl Precondition {
             if failures.is_empty() {
                 return Ok(None);
             }
-            for (key, code) in failures {
+            for Failure {
+                key,
+                code,
+                evidence,
+                ..
+            } in failures
+            {
                 requirement_checks.push(Check {
                     rule_ref: rule_ref.clone(),
                     operation_ref: "request".into(),
@@ -230,13 +236,16 @@ impl Precondition {
                     code,
                     branch: "unmet",
                     applied: false,
-                    evidence: super::evidence::collect(
-                        &alternative[&key],
-                        &key,
-                        facts,
-                        patterns,
-                        code == "evidence_unavailable",
-                    )?,
+                    evidence: super::evidence::with_location(
+                        super::evidence::collect(
+                            &alternative[&key],
+                            &key,
+                            facts,
+                            patterns,
+                            code == "evidence_unavailable",
+                        )?,
+                        evidence.as_ref(),
+                    ),
                     private_input: false,
                 });
             }
@@ -269,12 +278,12 @@ impl Precondition {
         }))
     }
 
-    fn alternative(
+    fn alternative<'a>(
         &self,
         alternative: &Value,
-        facts: &Facts<'_>,
+        facts: &Facts<'a>,
         patterns: &dyn Provider,
-    ) -> Result<Vec<(String, &'static str)>, Error> {
+    ) -> Result<Vec<Failure<'a>>, Error> {
         let (identity, rest) = split(alternative, self.domain())?;
         let mut failures = Vec::new();
         for (key, selector) in &identity {
@@ -292,11 +301,11 @@ impl Precondition {
                 match facts.locations.map(|l| l.executable(selector)) {
                     Some(None) => true,
                     Some(Some(code)) => {
-                        failures.push((key.clone(), code));
+                        failures.push(Failure::new(key, code));
                         continue;
                     }
                     None => {
-                        failures.push((key.clone(), "evidence_unavailable"));
+                        failures.push(Failure::new(key, "evidence_unavailable"));
                         continue;
                     }
                 }
@@ -309,17 +318,13 @@ impl Precondition {
                 actual.map_or(Ok(false), |v| matches(selector, v, patterns))?
             };
             if !met {
-                failures.push((key.clone(), "predicate_mismatch"));
+                failures.push(Failure::new(key, "predicate_mismatch"));
             }
         }
         if !rest.as_object().is_none_or(Map::is_empty) {
-            failures.extend(
-                checks(&rest, facts, patterns)?
-                    .into_iter()
-                    .map(|failure| (failure.key, failure.code)),
-            );
+            failures.extend(checks(&rest, facts, patterns, true)?);
             if !facts.known_arguments && rest.get("arguments").is_some() {
-                failures.push(("arguments".into(), "evidence_unavailable"));
+                failures.push(Failure::new("arguments", "evidence_unavailable"));
             }
         }
         Ok(failures)

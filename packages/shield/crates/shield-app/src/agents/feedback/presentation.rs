@@ -15,7 +15,9 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             "The command could not be checked in this form. The agent has instructions to revise it.".into(),
         "policy-deny" => {
             let checks = diagnostics["requirement_checks"].as_array().map_or(&[][..], Vec::as_slice);
-            if let Some(path) = receipt["outside_path"]["path"].as_str() {
+            if let Some(detail) = crate::agent_message::location_failure(diagnostics) {
+                detail
+            } else if let Some(path) = receipt["outside_path"]["path"].as_str() {
                 format!("`{path}` is outside the approved folders. Additional folder access requires your approval.")
             } else if let Some(detail) = crate::agent_message::resource_failure(diagnostics) {
                 detail
@@ -28,7 +30,8 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
             }
         }
         "approval-required" if receipt["_session_mode"] == "deny-asks" => {
-            let detail = diagnostics["guidance"][0]["message"].as_str().and_then(plain_text);
+            let location = crate::agent_message::location_failure(diagnostics);
+            let detail = location.as_deref().or_else(|| diagnostics["guidance"][0]["message"].as_str().and_then(plain_text));
             let cause = detail.map_or_else(String::new, |text| format!(" {}.", text.trim_end_matches('.')));
             format!("Policy asks about this request, and this session's deny-asks mode refuses Asks instead of prompting.{cause} The agent has the guidance to continue within policy. Change the mode with `shield session mode set`.")
         }

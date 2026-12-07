@@ -1148,14 +1148,14 @@ impl Rule {
                 return Ok(None);
             }
         } else if !domain_matches(&self.conditions, facts.input, patterns)?
-            || !checks(&self.conditions, facts, patterns)?.is_empty()
+            || !checks(&self.conditions, facts, patterns, false)?.is_empty()
         {
             return Ok(None);
         }
         let mut failures = self
             .requirements
             .as_ref()
-            .map_or(Ok(vec![]), |r| checks(r, facts, patterns))?;
+            .map_or(Ok(vec![]), |r| checks(r, facts, patterns, true))?;
         let requirements = self.requirements.as_ref().unwrap_or(&Value::Null);
         if !facts.known_arguments && requirements.get("arguments").is_some() {
             failures.push(Failure::new("arguments", "evidence_unavailable"));
@@ -1305,7 +1305,7 @@ impl Rule {
                         branch,
                         applied: false,
                         evidence: failure.assignment.map_or_else(
-                            || evidence.clone(),
+                            || evidence::with_location(evidence.clone(), failure.evidence.as_ref()),
                             |name| {
                                 Some(command_environment::evidence(
                                     &requirements[key],

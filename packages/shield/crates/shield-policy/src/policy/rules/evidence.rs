@@ -7,6 +7,17 @@ fn sensitive_pointer(pointer: &str) -> bool {
     })
 }
 
+pub(super) fn with_location(evidence: Option<Value>, location: Option<&Value>) -> Option<Value> {
+    match location {
+        Some(location) => {
+            let mut evidence = evidence.unwrap_or_else(|| json!({}));
+            evidence["location"] = location.clone();
+            Some(evidence)
+        }
+        None => evidence,
+    }
+}
+
 pub(super) fn collect(
     predicate: &Value,
     key: &str,

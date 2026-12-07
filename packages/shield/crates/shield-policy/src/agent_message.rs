@@ -19,6 +19,9 @@ pub fn failure(explanation: &Value) -> Option<String> {
     if let Some(message) = resource_failure(explanation) {
         return Some(message);
     }
+    if let Some(message) = location_failure(explanation) {
+        return Some(message);
+    }
     let check = explanation["requirement_checks"].as_array()?.first()?;
     if let Some(field) = check["evidence"]["fields"]
         .as_array()
@@ -96,7 +99,6 @@ pub fn failure(explanation: &Value) -> Option<String> {
             "ambiguous_option" => {
                 "An abbreviated option matches several options; spell it in full."
             }
-            "location_outside" => "An affected path is outside the permitted location.",
             "location_excluded" => "An affected path is excluded by the rule.",
             "evidence_unavailable" => "A required fact could not be verified.",
             "field_missing" => "A required field is missing.",
@@ -104,6 +106,99 @@ pub fn failure(explanation: &Value) -> Option<String> {
         }
         .into(),
     )
+}
+
+pub(crate) const LOCATION_PATH_BYTES: usize = 512;
+pub(crate) const LOCATION_ROOT_BYTES: usize = 192;
+
+pub(crate) fn display_location_path(path: &str, limit: usize) -> Option<&str> {
+    if path.is_empty() || path.len() > limit || path.chars().any(|c| {
+        c.is_control() || matches!(c, '`' | '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return None;
+    }
+    // Test individual components too: a path prefix can hide a secret key
+    // from the ordinary command/argument redactor.
+    (!path
+        .split(std::path::is_separator)
+        .any(|part| crate::evidence::redact(&mut json!(part)))
+        && !crate::evidence::redact(&mut json!(path)))
+    .then_some(path)
+}
+
+/// The first location check contributing to the decision, unless an exclusion
+/// or an unverified requirement takes precedence.
+#[must_use]
+pub fn location_check(explanation: &Value) -> Option<&Value> {
+    let checks = explanation["requirement_checks"].as_array()?;
+    if checks.iter().any(|check| {
+        matches!(
+            check["code"].as_str(),
+            Some("location_excluded" | "evidence_unavailable")
+        ) || crate::location::EXCLUSION_CODES
+            .iter()
+            .any(|code| check["code"] == *code)
+    }) {
+        return None;
+    }
+    checks
+        .iter()
+        .find(|check| check["code"] == "location_outside")
+}
+
+/// Render only the operand and root evidence observed for that requirement.
+#[must_use]
+pub fn location_failure(explanation: &Value) -> Option<String> {
+    let location = &location_check(explanation)?["evidence"]["location"];
+    let subject = location["path"]
+        .as_str()
+        .and_then(|path| display_location_path(path, LOCATION_PATH_BYTES))
+        .map_or_else(|| "An affected path".into(), |path| format!("`{path}`"));
+    let designation = match location["root"].as_str() {
+        Some("project") => "the rule's `project` root",
+        Some("read") => "the rule's `read` roots",
+        Some("write") => "the rule's `write` roots",
+        Some("absolute") => "the rule's configured absolute path",
+        _ => {
+            return Some(format!(
+                "{subject} does not meet the rule's location requirement. Inspect the matching rule for the required root."
+            ));
+        }
+    };
+    let roots = location["roots"]
+        .as_array()
+        .filter(|roots| (1..=2).contains(&roots.len()))
+        .and_then(|roots| {
+            roots
+                .iter()
+                .map(|root| {
+                    Some(format!(
+                        "`{}`",
+                        display_location_path(root.as_str()?, LOCATION_ROOT_BYTES)?
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    let scope = roots.map(|roots| roots.join(" or "));
+    let scope = scope
+        .as_deref()
+        .filter(|scope| subject.len() + scope.len() <= 810)
+        .unwrap_or(designation);
+    let requirement = match location["relation"].as_str() {
+        Some("exact") => format!("must resolve to {scope}"),
+        Some("outside") => format!("must be outside {scope}"),
+        Some("reaches") => format!("must reach {scope}"),
+        Some("within") => format!("is outside the location required by the rule ({scope})"),
+        _ => return None,
+    };
+    let settings = match location["root"].as_str() {
+        Some("read") => {
+            " See `access_paths.read` and `access_paths.write` for additional read roots."
+        }
+        Some("write") => " See `access_paths.write` for additional write roots.",
+        _ => "",
+    };
+    Some(format!("{subject} {requirement}.{settings}"))
 }
 
 fn unavailable_resource(explanation: &Value) -> Option<&Value> {
@@ -189,7 +284,11 @@ fn describe_unavailable_resource(resource: &Value) -> Option<String> {
 
 /// The alternative sharing the most options with the request, so `rg --files`
 /// is offered the `--files` form; the rule's own order breaks ties.
-fn closest<'a>(explanation: &Value, guidance: &'a Value) -> Option<&'a str> {
+fn closest<'a>(
+    explanation: &Value,
+    guidance: &'a Value,
+    folder_alternatives: bool,
+) -> Option<&'a str> {
     let used: Vec<&str> = explanation["requirement_checks"]
         .as_array()
         .into_iter()
@@ -217,14 +316,11 @@ fn closest<'a>(explanation: &Value, guidance: &'a Value) -> Option<&'a str> {
             // Adding an access root helps only a verified outside-location
             // failure, not unknown targets or unsupported argument syntax.
             !alternative.contains("access_path_add")
-                || explanation["requirement_checks"]
-                    .as_array()
-                    .is_some_and(|checks| {
-                        checks.iter().any(|check| {
-                            check["code"] == "location_outside"
-                                && check["operation_ref"] == guidance["operation_ref"]
-                                && check["rule_ref"] == guidance["rule_ref"]
-                        })
+                || folder_alternatives
+                    && location_check(explanation).is_some_and(|check| {
+                        check["evidence"]["location"]["folder_access"].is_string()
+                            && check["operation_ref"] == guidance["operation_ref"]
+                            && check["rule_ref"] == guidance["rule_ref"]
                     })
         })
         .rev()
@@ -261,30 +357,41 @@ fn deciding_rule(explanation: &Value) -> Option<String> {
 /// Rule guidance or a failed requirement, without the deciding rule fallback.
 #[must_use]
 pub fn guidance_detail(explanation: &Value) -> Option<String> {
-    detail_from(explanation, false)
+    detail_from(explanation, false, true)
 }
 
 #[must_use]
 pub fn detail(explanation: &Value) -> Option<String> {
-    detail_from(explanation, true)
+    detail_from(explanation, true, true)
 }
 
-fn detail_from(explanation: &Value, rule_fallback: bool) -> Option<String> {
+fn detail_from(
+    explanation: &Value,
+    rule_fallback: bool,
+    folder_alternatives: bool,
+) -> Option<String> {
     let resource = unavailable_resource(explanation);
     let guidance = explanation["guidance"]
         .as_array()
         .and_then(|v| v.first())
         .filter(|_| !resource.is_some_and(is_container_filesystem));
+    let authored = guidance.and_then(|g| g["message"].as_str());
     let message = resource
         .and_then(describe_unavailable_resource)
         .or_else(|| {
-            guidance
-                .and_then(|g| g["message"].as_str())
-                .map(str::to_owned)
+            if guidance.is_some_and(|g| g["source"] == "shield") {
+                return None;
+            }
+            let location = location_failure(explanation)?;
+            Some(match authored {
+                Some(text) => format!("{location} {text}"),
+                None => location,
+            })
         })
+        .or_else(|| authored.map(str::to_owned))
         .or_else(|| failure(explanation))
         .or_else(|| rule_fallback.then(|| deciding_rule(explanation)).flatten());
-    let alternative = guidance.and_then(|g| closest(explanation, g));
+    let alternative = guidance.and_then(|g| closest(explanation, g, folder_alternatives));
     let mut detail = message.unwrap_or_default();
     if let Some(alternative) = alternative {
         if !detail.is_empty() {
@@ -324,7 +431,15 @@ fn bound(text: &mut String, max: usize) {
     text.push_str("...");
 }
 
+#[must_use]
 pub fn diagnostics(explanation: &Value) -> Value {
+    receipt_diagnostics(explanation, true)
+}
+
+/// Build bounded receipt diagnostics. Native callers omit authored folder alternatives
+/// so the host's recovery checks own the offered folder.
+#[must_use]
+pub fn receipt_diagnostics(explanation: &Value, folder_alternatives: bool) -> Value {
     let checks = explanation["requirement_checks"]
         .as_array()
         .map_or_default(Vec::as_slice);
@@ -336,7 +451,7 @@ pub fn diagnostics(explanation: &Value) -> Value {
         .map(|matched| json!({"executable":matched["executable"],"rule_id":matched["rule_id"],"operation_ref":matched["operation_ref"]}))
         .take(4).collect();
     // Receipts are redacted after this, which can lengthen the message.
-    let mut message = json!(detail(explanation));
+    let mut message = json!(detail_from(explanation, true, folder_alternatives));
     crate::evidence::redact(&mut message);
     if let Value::String(text) = &mut message {
         // Bound the body so the retry instruction survives the cut.
@@ -512,7 +627,16 @@ mod tests {
             assert!(!detail(&explanation).unwrap().contains("access_path_add"));
         }
         explanation["requirement_checks"][0]["code"] = json!("location_outside");
+        assert!(!detail(&explanation).unwrap().contains("access_path_add"));
+        explanation["requirement_checks"][0]["evidence"]["location"] =
+            json!({"relation":"within","root":"read","folder_access":"read"});
         assert!(detail(&explanation).unwrap().contains("access_path_add"));
+        assert!(
+            !receipt_diagnostics(&explanation, false)["message"]
+                .as_str()
+                .unwrap()
+                .contains("access_path_add")
+        );
         explanation["requirement_checks"][0]["operation_ref"] = json!("shell:0:20-30");
         assert!(!detail(&explanation).unwrap().contains("access_path_add"));
         explanation["requirement_checks"][0]["operation_ref"] = json!("shell:0:0-10");
@@ -524,6 +648,35 @@ mod tests {
                 .unwrap()
                 .contains("Use a literal file path.")
         );
+    }
+
+    #[test]
+    fn location_feedback_uses_checked_roots_and_safe_designations() {
+        let mut explanation = json!({"requirement_checks":[{
+            "code":"location_outside","status":"failed","evidence":{"location":{
+                "path":"/acme/actual.txt","relation":"within","root":"project",
+                "roots":["/acme/docs"]
+            }}
+        }],"guidance":[{"message":"Use a supported form."}]});
+        let message = detail(&explanation).unwrap();
+        assert!(message.contains("`/acme/actual.txt`"), "{message}");
+        assert!(message.contains("`/acme/docs`"), "{message}");
+        assert!(message.contains("Use a supported form."), "{message}");
+        assert!(!message.contains("access_paths"), "{message}");
+
+        let location = &mut explanation["requirement_checks"][0]["evidence"]["location"];
+        *location = json!({"path":"/acme/token=private","relation":"within","root":"read",
+            "roots":["/acme/\u{202e}forged", "/acme/docs"]});
+        let message = location_failure(&explanation).unwrap();
+        assert!(message.contains("`read` roots") && message.contains("`access_paths.read`"));
+        for omitted in ["private", "forged", "/acme/docs"] {
+            assert!(!message.contains(omitted), "{message}");
+        }
+        explanation["requirement_checks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"code":"location_excluded","status":"failed"}));
+        assert!(location_failure(&explanation).is_none());
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub(super) struct Failure<'a> {
     pub(super) key: String,
     pub(super) code: &'static str,
     pub(super) assignment: Option<&'a str>,
+    pub(super) evidence: Option<Value>,
 }
 
 impl Failure<'_> {
@@ -42,6 +43,7 @@ impl Failure<'_> {
             key: key.into(),
             code,
             assignment: None,
+            evidence: None,
         }
     }
 }
@@ -105,6 +107,7 @@ pub(super) fn checks<'a>(
     value: &Value,
     facts: &Facts<'a>,
     patterns: &dyn Provider,
+    explain_locations: bool,
 ) -> Result<Vec<Failure<'a>>, Error> {
     let mut failures = Vec::new();
     let fields = value.as_object().ok_or(Error::Syntax)?;
@@ -117,15 +120,37 @@ pub(super) fn checks<'a>(
                     code,
                     assignment: (name.len() <= command_environment::MAX_NAME_LENGTH)
                         .then_some(name),
+                    evidence: None,
                 });
             }
             continue;
         }
-        let codes = predicate_codes(key, predicate, facts, patterns)?;
+        let observer = facts.locations.filter(|_| {
+            explain_locations
+                && matches!(
+                    key.as_str(),
+                    "cwd"
+                        | "targets"
+                        | "sources"
+                        | "destination"
+                        | "argument_paths"
+                        | "field_paths"
+                        | "executable_location"
+                )
+        });
+        if let Some(observer) = observer {
+            observer.begin_location_check();
+        }
+        let codes = predicate_codes(key, predicate, facts, patterns);
+        let mut evidence = observer.and_then(super::resources::Resources::finish_location_check);
         let start = failures.len();
-        for code in codes {
+        for code in codes? {
             if !failures[start..].iter().any(|failure| failure.code == code) {
-                failures.push(Failure::new(key, code));
+                let mut failure = Failure::new(key, code);
+                if code == "location_outside" {
+                    failure.evidence = evidence.take();
+                }
+                failures.push(failure);
             }
         }
     }

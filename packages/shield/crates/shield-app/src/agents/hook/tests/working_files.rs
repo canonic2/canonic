@@ -62,7 +62,7 @@ fn monorepo_cd_uses_normal_lookup_and_preserves_native_boundaries() {
     }
 }
 
-fn scoped_project(root: &Path) -> review::Context {
+pub(super) fn scoped_project(root: &Path) -> review::Context {
     scoped_project_with_config(root, "schema_version: 1\npacks: []\nrules: rules.yml\n")
 }
 
@@ -92,20 +92,31 @@ fn folder_recovery_skips_existing_grants_and_names_the_unapproved_operand() {
     let project = parent.join("project");
     let approved = parent.join("approved");
     let outside = parent.join("outside");
-    for folder in [&project, &approved, &outside] {
-        fs::create_dir(folder).unwrap();
+    let permitted = project.join("docs");
+    for folder in [&permitted, &approved, &outside] {
+        fs::create_dir_all(folder).unwrap();
         fs::write(folder.join("note.txt"), "Acme note").unwrap();
     }
     let rule = crate::policy::rules::document(&[
-        json!({"id":"project-cat","decision":"allow",
-            "conditions":{"domain":"argv","executable":"cat","arguments":{"kind":"any"}},
-            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project"}}}},
+        json!({"id":"docs-grep","decision":"allow",
+            "conditions":{"domain":"argv","executable":"grep","arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project","path":"docs"}}}},
             "on_unmet":{"decision":"deny","message":"Use approved paths.",
                 "alternatives":["Propose folder access with access_path_add."]}}),
+        json!({"id":"docs-read","decision":"allow",
+            "conditions":{"domain":"file","action":"read"},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"project","path":"docs"}}}},
+            "on_unmet":{"decision":"deny"}}),
         json!({"id":"approved-head","decision":"allow",
             "conditions":{"domain":"argv","executable":"head","arguments":{"kind":"any"}},
             "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},
             "on_unmet":{"decision":"deny"}}),
+        json!({"id":"docs-tail","decision":"allow",
+            "conditions":{"domain":"argv","executable":"tail","arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"},
+                "match":{"glob":"docs/**"}}}},
+            "on_unmet":{"decision":"deny","message":"Read files under docs/.",
+                "alternatives":["Propose folder access with access_path_add."]}}),
     ])
     .unwrap()
     .to_string();
@@ -116,17 +127,32 @@ fn folder_recovery_skips_existing_grants_and_names_the_unapproved_operand() {
     let context = review::mcp::initialize_fixture(&project, &bundle);
     let approve_path = approved.join("note.txt");
     let outside_path = outside.join("note.txt");
-    let command = format!("cat '{}'", approve_path.display());
-    let value = unscoped_shell(&project, "codex", &command);
-    assert_eq!(denial_decision(&value), "deny", "{value}");
-    let message = reason(&value);
-    assert!(message.contains("project-cat"), "{message}");
-    assert!(message.contains("rule's location requirement"), "{message}");
-    assert!(!message.contains("access_path_add"), "{message}");
-    assert!(
-        !value.to_string().contains("outside the approved folders"),
-        "{value}"
+    let shell = |path: &Path| format!("grep '{}' '{}'", outside_path.display(), path.display());
+    let read = |path: &Path| tool(&project, "claude", "Read", &json!({"file_path":path}));
+    assert_permitted(&read(&permitted.join("note.txt")), "claude");
+    assert_permitted(
+        &call(&project, "claude", &shell(&permitted.join("note.txt"))),
+        "claude",
     );
+    for value in [
+        read(&approve_path),
+        call(&project, "claude", &shell(&approve_path)),
+    ] {
+        assert_eq!(denial_decision(&value), "deny", "{value}");
+        for field in ["permissionDecisionReason", "additionalContext"] {
+            let message = value["hookSpecificOutput"][field].as_str().unwrap();
+            assert!(
+                message.contains(approve_path.to_str().unwrap()),
+                "{message}"
+            );
+            assert!(message.contains(permitted.to_str().unwrap()), "{message}");
+            assert!(
+                !message.contains(outside_path.to_str().unwrap()),
+                "{message}"
+            );
+            assert!(!message.contains("access_path_add"), "{message}");
+        }
+    }
 
     let both = format!(
         "head '{}' '{}'",
@@ -138,6 +164,16 @@ fn folder_recovery_skips_existing_grants_and_names_the_unapproved_operand() {
     let arguments = propose_offered(&context, reason(&value));
     assert_eq!(arguments["change"]["path"], json!(outside), "{arguments}");
     assert_eq!(arguments["change"]["access"], "read", "{arguments}");
+
+    let command = format!("tail -20 '{}'", outside_path.display());
+    let value = unscoped_shell(&project, "claude", &command);
+    assert_eq!(denial_decision(&value), "deny", "{value}");
+    let message = reason(&value);
+    assert!(
+        message.contains(outside_path.to_str().unwrap()),
+        "{message}"
+    );
+    assert!(!message.contains("access_path_add"), "{message}");
 }
 
 #[test]

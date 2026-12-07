@@ -208,9 +208,9 @@ and up to three static alternatives. Alternatives are candidates that must be
 evaluated again. They cannot rewrite requests, approve execution or bypass another
 rule. Put exclusions in requirements when failure should block with an explanation.
 For an unmet requirement, feedback offers an `access_path_add` alternative only
-when the same rule and operation report an outside-location failure. Unknown
-target evidence, excluded paths and unsupported options do not establish that
-adding a folder would help.
+when the same rule and operation report a verified target outside an unqualified
+`read` or `write` root. A subpath, selector or exclusion needs separate review.
+Project-only and absolute requirements need a path that satisfies the rule.
 
 ## Match text and arguments
 
@@ -343,6 +343,10 @@ Locations use `exact`, `within` or `outside` path predicates with `project`,
 from [project configuration](project-review.md#additional-access-paths) and require
 `access-paths-v1`. `outside` means outside the entire union; an exclusion applies
 under every referenced root. `within` can include a root-relative text match.
+When Shield verifies a location mismatch, it identifies the checked path
+and the applicable roots when it can display them safely. Otherwise it names
+the rule's root designation, such as `project` or `read`, and the relevant
+`access_paths` setting for additional read or write roots.
 
 For a command limited to the project root, use
 `cwd: {exact: {root: project}}`. To include subdirectories, use

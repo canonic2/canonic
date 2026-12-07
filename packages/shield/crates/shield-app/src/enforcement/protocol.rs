@@ -1,5 +1,6 @@
 //! Owns strict normalized host input, bounded text-read binding and gate transport.
 use super::{AgentAccess, Error, handoff, read_text::Binding};
+use crate::agent_message::receipt_diagnostics;
 use crate::failure_cause::{Cause, Stage};
 use crate::review::observations::{self, Host};
 use crate::{agents::Event, policy, runtime::Project};
@@ -512,7 +513,7 @@ fn finish_response(
     // A failure keeps the message it was given, such as its stage and cause,
     // even when a policy evaluation preceded it.
     let failure_message = value["diagnostics"]["message"].take();
-    value["diagnostics"] = crate::agent_message::diagnostics(explanation);
+    value["diagnostics"] = receipt_diagnostics(explanation, native.is_none());
     if (code != 0 || value["diagnostics"]["message"].is_null()) && failure_message.is_string() {
         value["diagnostics"]["message"] = failure_message;
     }
