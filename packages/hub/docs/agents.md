@@ -205,8 +205,9 @@ an `execution` ID, and an `attach_command` you can run from another terminal.
 They work with redirected input and output, and the terminal stays running
 after the start command exits. Hub uses your Claude Code profile and applies
 the same workspace startup checks as MCP `agent_start`. A Claude prompt is the
-interactive session's first turn; attach to follow it or to keep working with
-the agent.
+interactive session's first turn, handled as if you typed it: a prompt that
+starts with `/acme-flow` runs the workspace's `acme-flow` skill. Attach to
+follow it or to keep working with the agent.
 
 `terminal_started` confirms Hub opened the terminal. First prompt processing
 is still unconfirmed. Run the attach command to handle native login, trust or
