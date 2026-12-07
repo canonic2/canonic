@@ -45,15 +45,20 @@ Supply `host` to use the managed adapter. It creates an agent record when that
 adapter can start the agent.
 On macOS, omit `host` to start an identified local CLI. Hub returns
 `outcome: "terminal_started"`, an `execution` ID and an `attach_command`.
-Poll `agent_terminal_read` with that ID and reuse its opaque `next_cursor`.
+For a supervised launch, promptly [follow the execution](#follow-an-agent).
+For fire-and-forget work, skip continuous watching. If you need a final result
+or blocker, ask the child to record it in the [task messages](#hear-from-an-agent).
+Keep the originating MCP connection open while you need the terminal. Closing
+it stops the execution. Use `process_stop` to stop the execution explicitly.
+
+Use `agent_terminal_read` with the execution ID to check whether the agent got
+past startup or to diagnose raw output. Reuse its opaque `next_cursor` to read
+another page.
 `limit` counts source bytes and accepts 4 through 8192, with a default of
 8192. A live terminal retains a cursor at the current end. A closed terminal
 returns null after its final page. This is raw PTY output, which may contain
 ANSI control sequences or only redraws such as spinner frames. Use the
 returned `attach_command` to inspect the full screen or to answer a prompt.
-Look for an `agent_report` or a task update to find the agent's result.
-End the execution with `process_stop` or close the originating MCP
-connection.
 
 Agent terminals inherit Hub's reviewed workspace inputs. When a CLI needs
 additional environment variables, declare them under the top-level `env` of
@@ -128,7 +133,7 @@ agent's own permissions and prompts apply throughout.
 
 ### Run a turn with input relayed to this client
 
-On macOS, use the `agent_run_relay` MCP tool when you want to answer a child
+On macOS, use the `agent_run` MCP tool when you want to answer a child
 agent's prompts in the MCP client that starts it. Ask your agent to call the
 tool with `kind` (`codex` or `claude`), `prompt`, and the target `workspace`.
 For example, send the tool these arguments:
@@ -141,9 +146,11 @@ For example, send the tool these arguments:
 }
 ```
 
-Hub starts one foreground turn using the workspace's normal configuration.
-The finished call returns the execution ID, workspace ID, outcome and up to
-64 KiB of assistant text. For a Codex follow-up, call `agent_run_relay` again on the
+Hub starts one foreground turn using the workspace's normal configuration
+and relays supported approvals and other supported prompts to this client.
+The same call returns the execution ID, workspace ID, outcome and up to
+64 KiB of assistant text when the turn finishes. It has no separate terminal
+milestone feed. For a Codex follow-up, call `agent_run` again on the
 same MCP connection with the same `kind` and `workspace`, a new `prompt`, and
 the `resume` token from the completed turn. Each turn ends its foreground
 execution. Hub reopens the same native conversation for the follow-up and
@@ -156,10 +163,10 @@ failure, the tool returns `agent_execution_failed` with the execution ID,
 the recorded failure message and an exit code when available. Use
 `hub process list` in the workspace to inspect that execution.
 
-Use `agent_start` when you want an interactive terminal that stays open across
-turns, including for a Claude Code conversation that needs follow-ups.
-`agent_message` targets those terminals or managed agents. Codex relayed turns
-and their follow-ups run through `agent_run_relay`.
+Use `agent_start` when you need live milestones or an interactive terminal
+that stays open across turns, including for a Claude Code conversation that
+needs follow-ups.
+`agent_message` targets those terminals or managed agents.
 
 The client must support MCP elicitation and display each request to you. The
 relay handles empty confirmations, structured forms (including text, single
@@ -177,7 +184,7 @@ questions exceeds 64 KiB, including the input shown in a tool approval. A
 parent client might support only some MCP revisions, modes or form schemas.
 Hub reports those capability failures without supplying a decision.
 
-Keep the initiating MCP connection open while a prompt is pending. In legacy
+Keep the initiating MCP connection open through the turn. In legacy
 MCP, Hub presents one question at a time in the original call. In modern MCP,
 the client handles the interim response and repeats the same call with its
 `requestState` and your `inputResponses`. Closing the connection stops its
@@ -378,6 +385,20 @@ an interactive Codex terminal.
 
 ## Hear from an agent
 
+The child reports its own progress and outcome. Terminal events, task changes
+and process exit record separate activity and cannot establish whether the
+child completed the assignment. Include the reports you need in the first
+child prompt if the workflow leaves them optional. Hub uses the supplied
+prompt as written. You can use this prompt to ask a child to review an Acme
+report preview.
+
+```text
+Review the Acme report preview and summarize any discrepancies. Use
+agent_report with kind progress at meaningful checkpoints, question when
+you need my decision, and blocked if you cannot continue without help.
+Post a done report with your outcome and any remaining work.
+```
+
 An agent working in a workspace reports back with `agent_report` (or
 `hub agent report` from its checkout): a kind, `progress`, `question`,
 `blocked` or `done`, and up to 4096 UTF-8 bytes of text.
@@ -413,9 +434,9 @@ the user in the agent's own terminal.
 On macOS, Hub keeps a feed of milestones for each agent terminal it starts:
 the few events you act on while the agent works. `hub agent watch` prints them
 as they happen, `hub agent wait` stops at the first one you care about, and the
-MCP tool `agent_wait` does the same for clients that can't run a background
-command. Following only observes: it never answers a prompt, writes to the
-terminal or changes the task, and it works from any process of the same user.
+MCP tool `agent_wait` does the same for clients without live line streaming.
+Following never answers a prompt, writes to the terminal or changes the task.
+It works from any process of the same user.
 
 | Milestone | When |
 | --- | --- |
@@ -439,14 +460,19 @@ An idle-only wait cannot detect a Codex turn settling.
 
 ### Watch from Claude Code
 
-Run the watch as a background command, for example with Claude Code's Monitor
-tool, so each line reaches the model as it happens:
+After a supervised `agent_start` returns `terminal_started`, use the returned
+execution ID for `EXECUTION` and promptly start the watch. In Claude Code,
+use [Monitor](https://code.claude.com/docs/en/tools-reference#monitor-tool)
+when available so each line reaches the model as it happens. In other hosts,
+use equivalent live line streaming when available. Without it, use
+[`agent_wait`](#wait-for-one-moment) with the execution ID and repeat the
+returned `next` call on timeout.
 
 ```sh
 hub agent watch EXECUTION --json
 ```
 
-```json
+```text
 {"type":"agent.report","id":"agent.report:3f…","kind":"progress","text":"Phase: review — started","source":"report","cursor":"9c….12",…}
 {"type":"agent.needs_input","kind":"approval","excerpt":"Do you want to proceed?\n ❯ 1. Yes","source":"terminal","cursor":"9c….13",…}
 {"type":"watch.ended","reason":"done","exit_code":0,"cursor":"9c….20"}
@@ -457,10 +483,16 @@ The watch ends when the agent reports `done`, when its terminal exits, or at
 `watch.ended` line; an error such as a stale cursor prints the error instead. `--events TYPE,…` shows only those milestones. When one
 agent is noisy, the watch prints at most a burst of 20 lines, then 5 a second,
 and folds the rest into one `watch.dropped` line with counts per type; prompts,
-`done` reports, settled turns and the exit are never folded. To continue after
-a watch ends, pass the last `cursor` or milestone `id` to `--since`: nothing is
-repeated. Without `--since`, the feed starts now, but a prompt that is still
-open is shown first.
+`done` reports, settled turns and the exit are never folded. If Monitor expires
+while the agent is still working, restart it with the last `cursor` the watch
+printed in place of `CURSOR`.
+
+```sh
+hub agent watch EXECUTION --json --since CURSOR
+```
+
+`--since` also accepts a milestone `id`. Without `--since`, the feed starts
+now, with any prompt that is still open shown first.
 
 ### Wait for one moment
 
@@ -482,10 +514,12 @@ reason `not_observable`, the result includes `observation_hint` and
 changes for progress.
 
 `agent_wait` takes the same `execution`, `states`, `events`, `since` and
-`timeout_ms`. On timeout it returns `next`: the same arguments with the
-returned cursor, to call again, or end the turn and resume later. When the call carries a progress
-token, each milestone also arrives as a progress notification. Cancelling the
-call only ends the wait.
+`timeout_ms`. To receive progress reports as well as requests for input and the
+outcome, use `events: ["agent.report"]` with `states: ["attention", "done", "exited"]`.
+To continue after a milestone, pass the returned `cursor` as `since`. On timeout,
+call the tool with the arguments in `next`, which already include the cursor.
+When the call carries a progress token, each milestone also arrives as a
+progress notification. Cancelling the call only ends the wait.
 
 | Exit status | `watch` and `wait` |
 | --- | --- |

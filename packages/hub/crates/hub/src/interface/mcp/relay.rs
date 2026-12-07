@@ -1,6 +1,6 @@
 //! The starting MCP connection owns the run and every modern continuation token.
 
-use super::{envelopes, input};
+use super::{catalog::AGENT_RUN, envelopes, input};
 use crate::{
     features::agents::relay::{Resume, Run},
     workspaces::{self, Error, client::agent_terminal::Start},
@@ -17,7 +17,6 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
 };
 
-pub(super) const TOOL: &str = "agent_run_relay";
 const STATE_PREFIX: &str = "agent-relay:";
 const RESUME_PREFIX: &str = "agent-relay-resume:";
 
@@ -136,7 +135,7 @@ impl Runs {
         context: &Context,
     ) -> Outcome {
         let taken = self.pending.answer(state, |pending| {
-            if !pending.call.matches(protocol, TOOL, arguments) {
+            if !pending.call.matches(protocol, AGENT_RUN, arguments) {
                 return Err(RpcError::new(
                     -32602,
                     "Relay response does not match the originating client and call",
@@ -198,7 +197,7 @@ impl Runs {
         let bytes = input::measure(&(arguments, &protocol.client_info, interim.as_value()));
         let observation = run.observe();
         let pending = Pending {
-            call: input::Call::new(protocol, TOOL, arguments),
+            call: input::Call::new(protocol, AGENT_RUN, arguments),
             run,
             requests,
         };

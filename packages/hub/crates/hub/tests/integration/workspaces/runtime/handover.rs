@@ -429,7 +429,7 @@ fn handover_preserves_the_relay_startup_failure_while_observation_is_paused() {
     let path = super::agent_relay::fixture_path(&runtime);
     let mut parent = super::agent_relay::connect(&runtime, &path);
     let request = parent.request(
-        "agent_run_relay",
+        "agent_run",
         json!({
             "kind":"codex","model":"fixture-startup-handover","prompt":"Never deliver this prompt"
         }),
@@ -453,6 +453,24 @@ fn handover_preserves_the_relay_startup_failure_while_observation_is_paused() {
         .parent()
         .unwrap()
         .join("command/report.json");
+    // Model a running observation made without a native application identity.
+    // Leave the guard identity intact so the real guard can report its exit.
+    let mut running_report: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    running_report["application"] = Value::Null;
+    let pending = report.with_extension("fixture");
+    fs::write(&pending, running_report.to_string()).unwrap();
+    fs::set_permissions(&pending, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(pending, &report).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !runtime.saved_node(&running, "command")["services"]["command"]["report"]["application"]
+        .is_null()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "manager did not observe the fixture receipt"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let pause = failures::Barrier::new(&runtime, "inventory_io");
     fs::write(
         runtime.manager.checkout.join("relay-fixture-codex"),
@@ -463,6 +481,7 @@ fn handover_preserves_the_relay_startup_failure_while_observation_is_paused() {
     loop {
         let observed: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
         if observed["exit_code"] == 23 {
+            assert_eq!(observed["guard"], running_report["guard"]);
             break;
         }
         assert!(
@@ -473,6 +492,11 @@ fn handover_preserves_the_relay_startup_failure_while_observation_is_paused() {
     }
     // Keep observations paused beyond the ordinary disconnect window after this exit.
     std::thread::sleep(Duration::from_millis(1400));
+    let paused = runtime.saved_node(&running, "command");
+    let observation = &paused["services"]["command"];
+    assert_eq!(observation["guard"], running_report["guard"]);
+    assert!(observation["report"]["application"].is_null());
+    assert!(observation["report"]["exit_code"].is_null());
     drop(pause);
     let result = parent.result(request);
     let error = &result["error"];

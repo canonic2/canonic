@@ -1295,6 +1295,22 @@ fn wire_catalog_follows_cursors_without_losing_tools() {
         }
         assert!(pages > 1, "Hub exercises a multi-page catalog");
         assert_eq!(&names, &expected, "complete ordered catalog for {version}");
+        assert!(names.contains(&json!("agent_run")), "{version}");
+        assert!(!names.contains(&json!("agent_run_relay")), "{version}");
+        let arguments = json!({"kind":"codex","prompt":"Answer the fixture question"});
+        let refused = if modern {
+            client.modern(
+                "tools/call",
+                json!({"name":"agent_run_relay","arguments":arguments}),
+            )
+        } else {
+            let id = client.request("agent_run_relay", arguments);
+            let reply = client.recv();
+            assert_eq!(reply["id"], id, "{reply}");
+            reply
+        };
+        assert_eq!(refused["error"]["code"], -32602, "{version}: {refused}");
+        assert_eq!(refused["error"]["message"], "Unknown tool", "{version}");
         assert!(client.close().success());
     }
     assert!(!state.exists(), "catalog discovery starts no runtime state");

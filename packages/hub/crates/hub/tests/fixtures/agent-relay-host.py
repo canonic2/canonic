@@ -26,6 +26,14 @@ def wait_for_operator(kind):
     raise AssertionError("test did not release the fixture")
 
 
+def start_child_in_own_group():
+    # The fallback outlasts the relay startup and disconnect test deadlines.
+    child = subprocess.Popen(["/bin/sleep", "60"], preexec_fn=os.setpgrp)
+    pathlib.Path("relay-child-pid").write_text(str(child.pid))
+    # Keep the child alive across guard observations before replying.
+    time.sleep(0.5)
+
+
 schema = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]}
 message = "Give the fixture a label"
 kind = pathlib.Path(sys.argv[0]).name
@@ -51,10 +59,7 @@ if kind == "codex":
         print("fixture private startup stderr", file=sys.stderr)
         sys.exit(23)
     if model == "fixture-process-group":
-        child = subprocess.Popen(["/bin/sleep", "15"], preexec_fn=os.setpgrp)
-        pathlib.Path("relay-child-pid").write_text(str(child.pid))
-        # Keep the child alive across guard observations before replying.
-        time.sleep(0.5)
+        start_child_in_own_group()
     returned_thread = "fixture-thread"
     if model == "fixture-mismatch":
         returned_thread = "wrong-thread"
@@ -90,6 +95,8 @@ if kind == "codex":
          "turn": {"id": "fixture-turn", "status": "completed"}}})
 else:
     assert start["request"]["subtype"] == "initialize"
+    if "--model" in sys.argv and sys.argv[sys.argv.index("--model") + 1] == "fixture-process-group":
+        start_child_in_own_group()
     send({"type": "control_response", "response": {"subtype": "success", "request_id": start["request_id"]}})
     assert "--resume" not in sys.argv
     user = receive()
