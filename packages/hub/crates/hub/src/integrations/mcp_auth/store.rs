@@ -10,6 +10,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(debug_assertions)]
 mod fixture;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(all(test, target_os = "macos"))]
 pub(super) mod native_macos;
 #[cfg(target_os = "linux")]
@@ -79,6 +81,9 @@ pub(crate) fn select(kind: Option<&str>) -> Arc<dyn CredentialStore> {
             nonce: nonce.into(),
         });
     }
+    #[cfg(target_os = "macos")]
+    return Arc::new(System);
+    #[cfg(not(target_os = "macos"))]
     Arc::new(Chunked(System))
 }
 
@@ -124,23 +129,26 @@ fn part_name(id: &str, index: usize) -> String {
 /// token sets.
 trait Entries: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, StoreError>;
+    fn contains(&self, name: &str) -> Result<bool, StoreError> {
+        Ok(self.get(name)?.is_some())
+    }
     fn set(&self, name: &str, value: &str) -> Result<(), StoreError>;
     /// Remove an entry; an absent entry is not an error.
     fn remove(&self, name: &str) -> Result<(), StoreError>;
 }
 
-/// The operating system's credential store: the login Keychain on macOS,
+/// The operating system's credential store: the default user keychain on macOS,
 /// Credential Manager on Windows and the Secret Service elsewhere.
 struct System;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl System {
     fn entry(name: &str) -> Result<keyring::Entry, StoreError> {
         keyring::Entry::new(SERVICE, name).map_err(map_error)
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl Entries for System {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
         match Self::entry(name)?.get_password() {
@@ -189,7 +197,7 @@ impl<E: Entries> Chunked<E> {
     /// `first` with no gap, and the next sweep finds them all.
     fn sweep(&self, id: &str, first: usize) -> Result<(), StoreError> {
         let mut end = first;
-        while self.0.get(&part_name(id, end))?.is_some() {
+        while self.0.contains(&part_name(id, end))? {
             end += 1;
         }
         for index in (first..end).rev() {
@@ -325,7 +333,7 @@ impl CredentialStore for Memory {
 mod tests {
     use super::*;
 
-    fn secret(size: usize) -> Secret {
+    pub(super) fn secret(size: usize) -> Secret {
         Secret {
             access_token: "a".repeat(size),
             refresh_token: Some("acme-refresh".into()),
@@ -333,6 +341,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     #[ignore = "writes only uniquely named fixture credentials to the native OS store"]
     fn native_credential_store_round_trips_replaces_and_deletes_chunks() {
