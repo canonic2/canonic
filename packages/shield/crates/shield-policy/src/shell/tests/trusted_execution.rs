@@ -70,6 +70,13 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
             "requirements":{"argument_paths":{"grammar":grammar,
                 "operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
             "on_unmet":{"decision":"ask"}}),
+        json!({"id":"run-input","decision":"allow","trust_execution":true,"conditions":{
+            "domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
+            "arguments":{"kind":"exact","values":["input"]}},
+            "requirements":{"argument_paths":{
+                "grammar":{"kind":"options","prefix":[],"flags":[],"values":[],"operands":true},
+                "operands":{"kind":"file","path":{"within":{"root":"project"}}}}},
+            "on_unmet":{"decision":"ask"}}),
     ])
     .unwrap()
     .to_string();
@@ -82,6 +89,9 @@ fn regular_file_requirement_uses_current_shell_filesystem_evidence() {
         ("acme-check inspect input", "allow"),
         ("rm input && mkdir input", "allow"),
         ("rm input && mkdir input && acme-check inspect input", "ask"),
+        ("node input", "allow"),
+        ("rm input && node input", "ask"),
+        ("node input; acme-check inspect input", "ask"),
     ] {
         let report = analyze(source, Dialect::Bash, cwd, cwd, &evaluator).unwrap();
         assert_eq!(report["decision"], expected, "{source}: {report}");
@@ -238,7 +248,9 @@ fn trusted_execution_uses_pack_arguments_paths_and_environment() {
     std::os::unix::fs::symlink("../outside.test.mjs", project.join("escape.test.mjs")).unwrap();
     let cwd = project.to_str().unwrap();
     let rule = test_rule();
-    let enabled = pack(&rule, true, "recommended", &json!({}), None);
+    let version = json!({"id":"node-version","decision":"allow","conditions":{"domain":"argv",
+        "executable":"node","arguments":{"kind":"exact","values":["--version"]}}});
+    let enabled = pack(&rule, true, "recommended", &json!({}), Some(version));
     let empty = BTreeMap::new();
     let evaluate =
         |engine: &Evaluator, source: &str, environment: Option<&BTreeMap<String, String>>| {
@@ -257,6 +269,7 @@ fn trusted_execution_uses_pack_arguments_paths_and_environment() {
         "node --test",
         "node --test first.test.mjs",
         "node --test --test-only second.test.mjs",
+        "node --test && node --version",
     ] {
         assert_eq!(
             evaluate(&enabled, command, Some(&empty))["decision"],
@@ -277,7 +290,6 @@ fn trusted_execution_uses_pack_arguments_paths_and_environment() {
         "node --test > output.txt",
         "node --test $(ls)",
         "env node --test",
-        "node --test && node --version",
         "NODE_OPTIONS= node --test",
     ] {
         assert_eq!(
@@ -393,7 +405,6 @@ fn trusted_execution_project_scripts_override_a_generic_pack_ask() {
         "node $(printf tools/status.mjs)",
         "NODE_OPTIONS= node tools/status.mjs",
         "env node tools/status.mjs",
-        "node tools/status.mjs && node --version",
         #[cfg(unix)]
         "node tools/escape.js",
     ] {
@@ -417,6 +428,161 @@ fn trusted_execution_project_scripts_override_a_generic_pack_ask() {
 }
 
 #[test]
+fn trusted_execution_covers_only_its_own_direct_command_in_lists() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let cwd = project.path().to_str().unwrap();
+    let argv_rule = |id: &str, decision: &str, executable: &str, args: &[&str]| {
+        json!({"id":id,"decision":decision,"conditions":{
+            "domain":"argv","executable":executable,"arguments":{"kind":"exact","values":args}}})
+    };
+    let mut trusted = argv_rule("build", "allow", "node", &["scripts/build.mjs"]);
+    trusted["trust_execution"] = json!(true);
+    trusted["conditions"]["cwd"] = json!({"exact":{"root":"project"}});
+    trusted["requirements"] = json!({"environment":{"unset_or_empty":["NODE_OPTIONS"]}});
+    trusted["on_unmet"] = json!({"decision":"ask"});
+    let rules = crate::policy::rules::document(&[
+        trusted,
+        argv_rule("status", "allow", "git", &["status", "--short"]),
+        argv_rule("review", "ask", "git", &["diff"]),
+        argv_rule("block", "deny", "git", &["push"]),
+        argv_rule("script-name", "allow", "printf", &["scripts/build.mjs"]),
+    ])
+    .unwrap()
+    .to_string();
+    let snapshot = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.yml\n")
+        .unwrap()
+        .capture(&[], Some(&rules))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, snapshot)]).unwrap();
+    let empty = BTreeMap::new();
+    let preload = BTreeMap::from([("NODE_OPTIONS".into(), "--require=other.cjs".into())]);
+    let listed = "node scripts/build.mjs && git status --short";
+    let check = |source: &str, dialect, environment, expected: &str| {
+        let report =
+            analyze_controlled(source, dialect, cwd, environment, cwd, &evaluator, &|| {
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            report["decision"], expected,
+            "{dialect:?} {source}: {report}"
+        );
+        if source == listed && expected == "allow" {
+            assert_eq!(report["coverage"], "structured-literal-operations");
+            for (executable, rule) in [("node", "build"), ("git", "status")] {
+                let operation = shell_operation(&report, executable);
+                assert_eq!(operation["decision"], "allow");
+                assert!(applied_rule_matches(operation, rule).next().is_some());
+            }
+        }
+    };
+    for dialect in [Dialect::Bash, Dialect::Posix] {
+        for (source, expected) in [
+            (listed, "allow"),
+            ("git status --short; node scripts/build.mjs", "allow"),
+            (
+                "node scripts/build.mjs && git status --short; node scripts/build.mjs",
+                "allow",
+            ),
+            ("node scripts/build.mjs && git diff", "ask"),
+            ("node scripts/build.mjs; git push", "deny"),
+            ("node scripts/unknown.mjs && git status --short", "ask"),
+            (
+                "node scripts/build.mjs >/dev/null; git status --short",
+                "ask",
+            ),
+            (
+                "NODE_OPTIONS= node scripts/build.mjs; git status --short",
+                "ask",
+            ),
+            ("command node scripts/build.mjs; git status --short", "ask"),
+            (
+                "node $(printf scripts/build.mjs); git status --short",
+                "ask",
+            ),
+            ("node scripts/build.mjs | git status --short", "ask"),
+            ("node scripts/build.mjs || git status --short", "ask"),
+            ("(node scripts/build.mjs); git status --short", "ask"),
+        ] {
+            check(source, dialect, Some(&empty), expected);
+        }
+        check(listed, dialect, None, "ask");
+        check(
+            "node scripts/build.mjs; git status --short",
+            dialect,
+            Some(&preload),
+            "ask",
+        );
+    }
+    check(listed, Dialect::Unsupported, Some(&empty), "ask");
+}
+
+#[test]
+fn trusted_execution_needs_current_environment_after_cd() {
+    let project = assert_fs::TempDir::new().unwrap();
+    std::fs::create_dir(project.path().join("subdir")).unwrap();
+    let cwd = project.path().to_str().unwrap();
+    let environment = BTreeMap::from([("PWD".into(), cwd.into())]);
+    let mut files = crate::location::WorkingFiles::default();
+    files.observe_environment(std::iter::once("PWD".into()));
+    for (cd, requirement) in [
+        ("cd -P ./subdir", json!({"fields":{"PWD":cwd}})),
+        ("cd .", json!({"unset_or_empty":["OLDPWD"]})),
+        ("cd .", Value::Null),
+    ] {
+        let mut rule = test_rule();
+        let checks_environment = !requirement.is_null();
+        if checks_environment {
+            rule["requirements"]["environment"] = requirement;
+        } else {
+            rule["requirements"]
+                .as_object_mut()
+                .unwrap()
+                .remove("environment");
+        }
+        let evaluator = pack(&rule, true, "recommended", &json!({}), None);
+        for dialect in [Dialect::Bash, Dialect::Posix] {
+            let evaluate = |source: &str| {
+                analyze_with_working_files(
+                    source,
+                    dialect,
+                    cwd,
+                    Some(&environment),
+                    cwd,
+                    &evaluator,
+                    &|| Ok(()),
+                    Some(&files),
+                )
+                .unwrap()
+            };
+            assert_eq!(evaluate("node --test")["decision"], "allow");
+            let source = format!("{cd} && node --test");
+            let report = evaluate(&source);
+            assert_eq!(shell_operation(&report, "cd")["decision"], "allow");
+            assert_eq!(report["decision"], "ask", "{dialect:?} {source}: {report}");
+            let node = shell_operation(&report, "node");
+            assert_eq!(node["context"]["environment_known"], false);
+            let evaluation = &node["evaluation"]["evaluation"];
+            if checks_environment {
+                assert!(
+                    evaluation["requirement_checks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(
+                            |check| check["predicate_path"] == "/requirements/environment"
+                                && check["code"] == "evidence_unavailable"
+                        ),
+                    "{node}"
+                );
+            } else {
+                assert_eq!(evaluation["decision"], "allow");
+            }
+        }
+    }
+}
+
+#[test]
 fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes() {
     let project = assert_fs::TempDir::new().unwrap();
     let cwd = project.path().to_str().unwrap();
@@ -433,11 +599,15 @@ fn trusted_execution_is_shared_by_other_interpreters_and_separate_from_prefixes(
 
     rule.as_object_mut().unwrap().remove("trust_execution");
     rule["agents"] = json!({"codex":{"prefixes":[["python3","-I","-m","unittest"]]}});
-    let engine = pack(&rule, true, "recommended", &json!({}), None);
-    assert_eq!(
-        analyze(source, Dialect::Bash, cwd, cwd, &engine).unwrap()["decision"],
-        "ask"
-    );
+    let pwd = json!({"id":"pwd","decision":"allow","conditions":{"domain":"argv",
+        "executable":"pwd","arguments":{"kind":"exact","values":[]}}});
+    let engine = pack(&rule, true, "recommended", &json!({}), Some(pwd));
+    for source in [source, "python3 -I -m unittest && pwd"] {
+        assert_eq!(
+            analyze(source, Dialect::Bash, cwd, cwd, &engine).unwrap()["decision"],
+            "ask"
+        );
+    }
     assert_eq!(engine.codex_prefixes().len(), 1);
 
     rule.as_object_mut().unwrap().remove("agents");

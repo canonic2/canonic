@@ -1077,7 +1077,7 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
         evaluator: &evaluator,
         working_files: None,
         direct_node: None,
-        standalone_argv: None,
+        root_argv: None,
         trusted_container_script: false,
         checkpoint: &|| Ok(()),
         context: request.clone(),

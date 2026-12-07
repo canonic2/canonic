@@ -19,6 +19,8 @@ pub(super) struct State {
     /// only adds real directories: no link, rename or removal.
     pub(super) directories_only: bool,
     pub(super) environment_unknown: bool,
+    /// A directory operation may have changed inherited PWD or OLDPWD.
+    pub(super) directory_environment_unknown: bool,
     pub(super) functions: BTreeMap<String, Vec<FunctionBinding>>,
     pub(super) defined_functions: std::collections::BTreeSet<String>,
     // None is unknown, not an empty argument list. Individual unknown operands
@@ -97,6 +99,7 @@ impl State {
         self.filesystem_unknown |= other.filesystem_unknown;
         self.directories_only &= self.filesystem_unknown;
         self.environment_unknown |= other.environment_unknown;
+        self.directory_environment_unknown |= other.directory_environment_unknown;
         if self.brace_expansion != other.brace_expansion {
             self.brace_expansion = None;
         }

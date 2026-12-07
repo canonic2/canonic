@@ -213,7 +213,14 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         evaluator,
         working_files,
         direct_node,
-        standalone_argv: direct_execution.map(StandaloneArgv::Literal),
+        root_argv: if matches!(dialect, Dialect::Bash | Dialect::Posix)
+            && matches!(tree, Node::Sequence { .. } | Node::Binary { .. })
+            && direct_command_list(&tree)
+        {
+            Some(RootArgv::DirectList)
+        } else {
+            direct_execution.map(RootArgv::StandaloneLiteral)
+        },
         trusted_container_script: false,
         checkpoint,
         context,
@@ -327,9 +334,10 @@ pub fn opaque_native(analysis: &Value) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StandaloneArgv {
-    Literal(structure::Span),
+enum RootArgv {
+    StandaloneLiteral(structure::Span),
     ReaderGlob,
+    DirectList,
 }
 
 #[expect(
@@ -340,7 +348,7 @@ struct Analysis<'a> {
     evaluator: &'a Evaluator,
     working_files: Option<&'a crate::location::WorkingFiles>,
     direct_node: Option<structure::Span>,
-    standalone_argv: Option<StandaloneArgv>,
+    root_argv: Option<RootArgv>,
     trusted_container_script: bool,
     checkpoint: &'a dyn Fn() -> Result<(), Error>,
     context: Request,
@@ -437,7 +445,7 @@ impl Analysis<'_> {
         else {
             return self.visit(tree, state, 0);
         };
-        self.standalone_argv = Some(StandaloneArgv::ReaderGlob);
+        self.root_argv = Some(RootArgv::ReaderGlob);
         let mut decision = self.literal_command(
             arguments.span,
             &arguments.words,
@@ -577,8 +585,21 @@ impl Analysis<'_> {
                 .max(assignment_decision));
         }
         state.stdin_pipe = piped;
+        let direct_list_command = self.root_argv == Some(RootArgv::DirectList)
+            && self.source_unit == 0
+            && redirections.is_empty()
+            && words.iter().all(|word| word.literal.is_some());
         Ok(self
-            .command(span, words, state, depth, CommandContext::default())?
+            .command(
+                span,
+                words,
+                state,
+                depth,
+                CommandContext {
+                    direct_list_command,
+                    ..Default::default()
+                },
+            )?
             .max(redirects))
     }
 
@@ -1062,6 +1083,7 @@ impl Analysis<'_> {
                     piped,
                     env_wrapper,
                     assignments,
+                    list_execution_candidate: context.direct_list_command && wrapper.is_none(),
                 },
             )?
             .max(expansions))
@@ -1263,16 +1285,15 @@ impl Analysis<'_> {
             && !loop_transfer)
             || bindings::printf_mutates(words);
         let executable_name = words[0].rsplit('/').next().unwrap_or_default();
+        let interpreter = bindings::script_interpreter(executable_name);
+        launch.list_execution_candidate &= opaque && interpreter;
+        let environment_known = launch.environment_known(state);
         let effects = crate::effects::classify(&request);
         // Cwd determines contextual rule eligibility. Submitted constructs and
         // unresolved operands have their own coverage checks.
         let unknown_context = state.cwd_unknown;
-        let (mut evaluation, policy_request) = self.contextual_evaluation(
-            &request,
-            state,
-            launch.assignments.as_deref(),
-            launch.piped,
-        )?;
+        let (mut evaluation, policy_request) =
+            self.contextual_evaluation(&request, state, &launch)?;
         if let Some(review) = launch.assignments.as_deref_mut() {
             review.allowed = evaluation.evaluation().allows_command_environment();
             review.evaluated = true;
@@ -1298,17 +1319,17 @@ impl Analysis<'_> {
             && !unknown_context
             && !state.environment_unknown
             && node::allowed(&request, &evaluation, self.evaluator.codex_prefixes());
-        let trusted_execution = self.standalone_argv == Some(StandaloneArgv::Literal(span))
+        let trusted_execution = (self.root_argv == Some(RootArgv::StandaloneLiteral(span))
+            || launch.list_execution_candidate)
             && !unknown_context
-            && !state.environment_unknown
+            && environment_known
             && policy_request.is_none()
-            && bindings::script_interpreter(executable_name)
+            && interpreter
             && evaluation.evaluation().allows_trusted_execution();
         let needs_review =
             opaque && !trusted_node && !trusted_execution && launch.env_wrapper.is_none();
-        let interpreter_needs_review = needs_review
-            && evaluation.decision == Decision::Allow
-            && bindings::script_interpreter(executable_name);
+        let interpreter_needs_review =
+            needs_review && evaluation.decision == Decision::Allow && interpreter;
         let indirect = self.tool_nested(effects.as_ref(), span, state, depth, Some(&evaluation))?;
         budget::measure(
             &evaluation,
@@ -1384,8 +1405,7 @@ impl Analysis<'_> {
                     } else {
                         "literal-argv"
                     },
-                    context: ReportFacts::cwd(!state.cwd_unknown)
-                        .environment(!state.environment_unknown),
+                    context: ReportFacts::cwd(!state.cwd_unknown).environment(environment_known),
                     policy_request: policy_request.map(Box::new),
                     transition,
                     stdin: launch.piped.then_some("pipe"),
@@ -1455,24 +1475,28 @@ impl Analysis<'_> {
         &self,
         request: &Request,
         state: &State,
-        assignments: Option<&AssignmentReview<'_>>,
-        piped: bool,
+        launch: &LiteralLaunch<'_, '_>,
     ) -> Result<CandidateEvaluation, Error> {
-        let changed = (state.filesystem_unknown || state.environment_unknown || piped).then(|| {
+        let piped = launch.piped;
+        let environment_known = launch.environment_known(state);
+        let changed = (state.filesystem_unknown || !environment_known || piped).then(|| {
             let mut scope = self.working_files.cloned().unwrap_or_default();
             scope.filesystem_unknown |= state.filesystem_unknown;
             if piped {
                 scope.stdin = crate::location::StdinSource::Pipe;
             }
-            if state.environment_unknown {
+            if !environment_known {
                 scope.nonempty_environment = None;
             }
             scope
         });
         let environment = self.clients.reported.filter(|_| {
             matches!(self.dialect, Dialect::Bash | Dialect::Posix)
-                && self.standalone_argv.is_some()
-                && !state.environment_unknown
+                && (matches!(
+                    self.root_argv,
+                    Some(RootArgv::StandaloneLiteral(_) | RootArgv::ReaderGlob)
+                ) || launch.list_execution_candidate)
+                && environment_known
         });
         self.evaluator.evaluate_shell_argv(
             request,
@@ -1480,7 +1504,9 @@ impl Analysis<'_> {
             !state.cwd_unknown,
             changed.as_ref().or(self.working_files),
             environment,
-            assignments
+            launch
+                .assignments
+                .as_deref()
                 .filter(|review| !review.values.is_empty())
                 .map(
                     |review| crate::policy::rules::command_environment::Assignments {
@@ -1495,8 +1521,7 @@ impl Analysis<'_> {
         &self,
         request: &Request,
         state: &State,
-        assignments: Option<&AssignmentReview<'_>>,
-        piped: bool,
+        launch: &LiteralLaunch<'_, '_>,
     ) -> Result<Evaluated, Error> {
         if self.trusted_container_script {
             return self.container_evaluation(
@@ -1507,7 +1532,7 @@ impl Analysis<'_> {
                 },
             );
         }
-        let evaluation = self.contextual_argv(request, state, assignments, piped)?;
+        let evaluation = self.contextual_argv(request, state, launch)?;
         // The evaluator matched the command as run from the folder its declared
         // directory option chose; report that request beside the written one.
         if let Some(normalized) = evaluation.directory_request() {
@@ -2518,6 +2543,7 @@ impl<'a> AssignmentReview<'a> {
 #[derive(Default)]
 struct CommandContext<'a, 'b> {
     bypass_functions: bool,
+    direct_list_command: bool,
     operand_state: Option<&'a State>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
 }
@@ -2525,9 +2551,20 @@ struct CommandContext<'a, 'b> {
 #[derive(Default)]
 struct LiteralLaunch<'a, 'b> {
     piped: bool,
+    list_execution_candidate: bool,
     /// The reason an env launcher yields to this command, when it does.
     env_wrapper: Option<&'static str>,
     assignments: Option<&'a mut AssignmentReview<'b>>,
+}
+
+impl LiteralLaunch<'_, '_> {
+    fn environment_known(&self, state: &State) -> bool {
+        // The resolver accepts complete environment evidence. After cd, using
+        // the original PWD/OLDPWD or presenting them as absent can change a rule's
+        // decision. Keep interpreter review when the launch environment is uncertain.
+        !(state.environment_unknown
+            || self.list_execution_candidate && state.directory_environment_unknown)
+    }
 }
 
 fn wrapper_offset(words: &[structure::Word]) -> Option<Wrapper> {
@@ -2592,6 +2629,21 @@ fn positional_words(
         }
     }
     Ok(result)
+}
+
+/// Only descend through sequential and success-gated parts of the source list.
+/// Individual commands still need literal words and a direct launch.
+fn direct_command_list(tree: &Node) -> bool {
+    match tree {
+        Node::Command { .. } => true,
+        Node::Sequence { children } => children.iter().all(direct_command_list),
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } if operator == "&&" => direct_command_list(left) && direct_command_list(right),
+        _ => false,
+    }
 }
 
 fn literal_command_span(tree: &Node) -> Option<structure::Span> {
