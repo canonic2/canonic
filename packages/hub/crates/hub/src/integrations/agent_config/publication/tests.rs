@@ -3888,6 +3888,73 @@ fn unowned_entries_are_matched_adopted_or_preserved() {
     assert_eq!(other.sync().unwrap_err().code(), "ownership_conflict");
 }
 
+fn mcp_action(review: &Value) -> String {
+    actions(review)
+        .into_iter()
+        .find(|(_, entry)| entry == ".mcp.json:acme-docs")
+        .expect("the .mcp.json entry is reviewed")
+        .0
+}
+
+#[test]
+fn a_differing_entry_hub_did_not_write_is_resolved_by_deleting_it() {
+    let foreign = "{\"mcpServers\":{\"acme-docs\":{\"command\":\"someone-else\"}}}";
+    let project = Project::new(&[CONFIG, NATIVE, (".mcp.json", foreign)]).choosing(&["claude"]);
+    for adopt in [false, true] {
+        let Err(Error::OwnershipConflict(message)) = project.plan(&Selection::default(), adopt)
+        else {
+            panic!("expected an ownership conflict");
+        };
+        assert!(message.contains("acme-docs in .mcp.json"), "{message}");
+        assert!(message.contains("Hub did not write"), "{message}");
+        assert!(message.contains("Delete it and rerun setup"), "{message}");
+        assert!(!message.contains("--adopt"), "{message}");
+    }
+    assert_eq!(project.read(".mcp.json"), foreign);
+
+    project.edit(".mcp.json", "{\"mcpServers\":{}}");
+    assert_eq!(mcp_action(&project.sync().unwrap()), "add");
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
+        "https://docs.example.com/mcp"
+    );
+}
+
+#[test]
+fn an_owned_entry_edited_outside_hub_is_restored_by_deleting_it_and_adopting() {
+    let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude"]);
+    project.sync().unwrap();
+    let mut claude = project.json(".mcp.json");
+    claude["mcpServers"]["acme-docs"]["url"] = json!("https://edited.example.com/mcp");
+    project.edit(".mcp.json", &claude.to_string());
+    // --adopt alone does not replace the edit.
+    for adopt in [false, true] {
+        let Err(Error::OwnershipConflict(message)) = project.plan(&Selection::default(), adopt)
+        else {
+            panic!("expected an ownership conflict");
+        };
+        assert!(message.contains("acme-docs in .mcp.json"), "{message}");
+        assert!(message.contains("edited after Hub wrote it"), "{message}");
+        assert!(
+            message.contains("Delete it and rerun setup with --adopt"),
+            "{message}"
+        );
+    }
+
+    project.edit(".mcp.json", "{\"mcpServers\":{}}");
+    assert_eq!(project.sync().unwrap_err().code(), "ownership_conflict");
+    let review = project
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&project.environment())
+        .unwrap();
+    assert_eq!(mcp_action(&review), "add");
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["url"],
+        "https://docs.example.com/mcp"
+    );
+}
+
 #[test]
 fn unsupported_hosts_refuse_the_whole_candidate() {
     let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude", "cursor"]);
@@ -4108,7 +4175,12 @@ fn bridge_identity_explicit_source_reconciles_receipt_drift_only_on_adoption() {
             BRIDGED.1
         ),
     );
-    assert_eq!(project.sync().unwrap_err().code(), "ownership_conflict");
+    let message = project.sync().unwrap_err().to_string();
+    assert!(
+        message.contains("another project's credential identity"),
+        "{message}"
+    );
+    assert!(message.contains("Rerun setup with --adopt"), "{message}");
     project
         .plan(&Selection::default(), true)
         .unwrap()

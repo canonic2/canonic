@@ -746,12 +746,28 @@ still leaves the workspace for review.
 
 Publication stops without writing when:
 
-- an entry under the same name holds a different value Hub did not write, or
-  you edited an entry Hub wrote (`ownership_conflict`);
+- an entry under the same name holds a different value (`ownership_conflict`).
+  The message names the entry, its file and which case applies, as listed
+  below;
 - a chosen agent cannot represent the server, for example a remote server on
   an agent without verified remote support (`capability_unavailable`). Choose
   other agents with `hub setup --agent`, or limit the server's `agents` list;
 - a file changed after the review (`candidate_stale`). Review again.
+
+To resolve an `ownership_conflict` entry:
+
+- **Hub did not write the value**, for example because the file is tracked in
+  the repository. Delete the entry and run setup again; Hub adds its own. To
+  keep both MCP server entries, give Hub's server another name for that agent
+  with `targets.<agent>.alias` in its definition.
+- **You edited an entry Hub wrote.** Delete the entry and run setup again with
+  `--adopt` to restore Hub's value. `--adopt` alone does not replace an edited
+  value.
+- **The entry holds another project's credential identity**, for example after
+  you copied native agent files from another project while the server's
+  definition declares a
+  [credential ID](mcp-sessions.md#use-a-project-definition). Run setup again with `--adopt` to replace it with Hub's
+  value.
 
 ## Override settings for yourself
 
