@@ -83,3 +83,40 @@ jobs:
           path: release-output/*
           if-no-files-found: error
           compression-level: 0
+
+  build-macos-arm64:
+    if: >-
+      github.repository == 'canonic2/canonic' &&
+      github.ref == 'refs/heads/release/shield-0.73.0-macos' &&
+      inputs.commit == '58b823a88793632b7def19a05be03edf54f6b6ea' &&
+      inputs.version == '0.73.0'
+    name: aarch64-apple-darwin on macOS 26
+    runs-on: macos-26
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    defaults:
+      run:
+        working-directory: packages/shield
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Check release packaging
+        run: cargo test --locked --package xtask
+      - name: Build and verify the Apple silicon archive
+        run: cargo xtask release-build 0.73.0 aarch64-apple-darwin --output ../../release-output
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-output/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shield-aarch64-apple-darwin
+          path: release-output/*
+          if-no-files-found: error
+          compression-level: 0
