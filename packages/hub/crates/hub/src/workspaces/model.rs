@@ -533,6 +533,11 @@ pub(crate) struct Operation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) checkout_agent_setup:
         Option<crate::integrations::agent_config::publication::checkout::Outcome>,
+    /// Why setup withheld the checkout's publication at creation. Records from
+    /// state formats before 21 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) checkout_agent_setup_reason:
+        Option<crate::integrations::agent_config::publication::checkout::Reason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) runtime_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

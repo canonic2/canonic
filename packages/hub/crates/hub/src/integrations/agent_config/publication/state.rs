@@ -6,6 +6,7 @@ use super::super::{
     Error, Result,
     layout::{Layer, Root, Scope},
 };
+use super::checkout::Reason;
 use crate::integrations::hosts::Format;
 use crate::integrations::mcp_project;
 use serde::{Deserialize, Serialize};
@@ -243,6 +244,167 @@ impl Receipts {
             }
         }
         published.next().is_none()
+    }
+
+    /// The first difference that makes [`Receipts::matches_checkout`] refuse
+    /// `checkout`, for display only: it decides nothing. A tool permission
+    /// whose mode changed pairs the approved rule with the proposed one.
+    pub(super) fn checkout_difference(&self, checkout: &Self) -> Reason {
+        fn included(receipts: &Receipts) -> impl Iterator<Item = (&String, &Receipt)> {
+            receipts
+                .entries
+                .iter()
+                .filter(|(_, receipt)| !receipt.is_attribution())
+        }
+        if self.agents != checkout.agents {
+            return Reason::AgentsDiffer {
+                approved: self.agents.clone(),
+                proposed: checkout.agents.clone(),
+            };
+        }
+        for (id, approved) in included(self) {
+            let proposed = checkout.entries.get(id);
+            if proposed.is_none_or(|proposed| !approved.same_reviewed(proposed)) {
+                let proposed = proposed.or_else(|| counterpart(checkout, approved));
+                return entry_difference(Some(approved), proposed);
+            }
+        }
+        for (id, proposed) in included(checkout) {
+            if !self.entries.contains_key(id) {
+                return entry_difference(counterpart(self, proposed), Some(proposed));
+            }
+        }
+        Reason::ConfigurationDiffers
+    }
+}
+
+/// The tool permission rule in `receipts` for the same tool as `receipt`,
+/// under another mode.
+fn counterpart<'a>(receipts: &'a Receipts, receipt: &Receipt) -> Option<&'a Receipt> {
+    permission_mode(receipt)?;
+    receipts.entries.values().find(|other| {
+        other.destination == receipt.destination
+            && other.server == receipt.server
+            && other.alias == receipt.alias
+            && permission_mode(other).is_some()
+    })
+}
+
+/// The mode of a Claude Code permission rule receipt, such as `ask`.
+fn permission_mode(receipt: &Receipt) -> Option<&str> {
+    match receipt.key.as_slice() {
+        [permissions, mode]
+            if receipt.list
+                && permissions == "permissions"
+                && matches!(mode.as_str(), "allow" | "ask" | "deny") =>
+        {
+            Some(mode)
+        }
+        _ => None,
+    }
+}
+
+/// Codex's approval mode in Hub's words. Only the modes Hub writes are named;
+/// anything else is not repeated into a reason.
+fn codex_mode(value: &Value) -> Option<&'static str> {
+    match value.as_str()? {
+        "prompt" => Some("ask"),
+        "approve" => Some("allow"),
+        _ => None,
+    }
+}
+
+/// Whether `list` in a Codex entry names `tool`.
+fn codex_lists(value: &Value, list: &str, tool: &str) -> bool {
+    value[list]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(tool)))
+}
+
+/// A Codex tool's decision as Hub projects it (`permissions.rs`): a denied
+/// tool is listed in `disabled_tools` and has no mode of its own; a tool
+/// left out of `enabled_tools` may be denied by default or only hidden, so
+/// it has no nameable mode; otherwise its own mode, or the default.
+fn codex_tool_mode(value: Option<&Value>, tool: &str) -> Option<&'static str> {
+    let value = value?;
+    if codex_lists(value, "disabled_tools", tool) {
+        return Some("deny");
+    }
+    if value["enabled_tools"].is_array() && !codex_lists(value, "enabled_tools", tool) {
+        return None;
+    }
+    codex_mode(&value["tools"][tool]["approval_mode"])
+        .or_else(|| codex_mode(&value["default_tools_approval_mode"]))
+}
+
+/// The first tool, or the default (`None`), whose Codex decision differs
+/// between two entry values, with both modes.
+fn codex_modes<'a>(
+    approved: Option<&'a Value>,
+    proposed: Option<&'a Value>,
+) -> Option<(Option<&'a str>, Option<&'static str>, Option<&'static str>)> {
+    let mut tools = BTreeSet::new();
+    for value in [approved, proposed].into_iter().flatten() {
+        let own = value["tools"]
+            .as_object()
+            .into_iter()
+            .flat_map(|t| t.keys());
+        tools.extend(own.map(String::as_str));
+        for list in ["disabled_tools", "enabled_tools"] {
+            let names = value[list].as_array().into_iter().flatten();
+            tools.extend(names.filter_map(Value::as_str));
+        }
+    }
+    for tool in tools {
+        let modes = (
+            codex_tool_mode(approved, tool),
+            codex_tool_mode(proposed, tool),
+        );
+        if modes.0 != modes.1 {
+            return Some((Some(tool), modes.0, modes.1));
+        }
+    }
+    let default = |value: Option<&Value>| codex_mode(&value?["default_tools_approval_mode"]);
+    let modes = (default(approved), default(proposed));
+    (modes.0 != modes.1).then_some((None, modes.0, modes.1))
+}
+
+/// Whether a tool name may be repeated in a reason: MCP's tool name
+/// characters only. Hub accepts other names in configuration, and a reason is
+/// stored and shown, so a name that could carry an address or key is left out.
+fn displayable_tool(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// An entry difference naming the integration, its agents, the file and,
+/// for a tool permission, both modes. It never carries the entry's value.
+fn entry_difference(approved: Option<&Receipt>, proposed: Option<&Receipt>) -> Reason {
+    let receipt = approved.or(proposed).expect("an entry on one side");
+    let (tool, approved_mode, proposed_mode) = if permission_mode(receipt).is_some() {
+        (
+            Some(receipt.alias.as_str()),
+            approved.and_then(permission_mode),
+            proposed.and_then(permission_mode),
+        )
+    } else {
+        codex_modes(
+            approved.map(|receipt| &receipt.value),
+            proposed.map(|receipt| &receipt.value),
+        )
+        .unwrap_or_default()
+    };
+    Reason::EntryDiffers {
+        integration: receipt.server.clone(),
+        agents: receipt.surfaces.clone(),
+        path: receipt.destination.clone(),
+        tool: tool
+            .filter(|tool| displayable_tool(tool))
+            .map(str::to_owned),
+        approved_mode: approved_mode.map(str::to_owned),
+        proposed_mode: proposed_mode.map(str::to_owned),
     }
 }
 
@@ -745,6 +907,133 @@ mod tests {
             assert!(receipts.approves_workspaces().unwrap(), "{approval}");
             assert_eq!(serde_json::to_string(&receipts).unwrap(), file);
         }
+    }
+
+    fn with_value(value: serde_json::Value) -> Receipts {
+        let mut receipts = receipts("a", "acme");
+        receipts.entries.get_mut("entry").unwrap().value = value;
+        receipts
+    }
+
+    type Modes = (Option<String>, Option<String>, Option<String>);
+
+    fn modes(reason: super::super::checkout::Reason) -> Modes {
+        match reason {
+            super::super::checkout::Reason::EntryDiffers {
+                tool,
+                approved_mode,
+                proposed_mode,
+                ..
+            } => (tool, approved_mode, proposed_mode),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The difference names the first refused entry without its value: a
+    /// Codex tool that follows the project's Ask default and that the checkout
+    /// allows, an added or missing entry, and other agents.
+    #[test]
+    fn checkout_difference_names_tools_modes_and_agents_without_values() {
+        use super::super::checkout::Reason;
+        let project = with_value(serde_json::json!({"url":"https://mcp.example.com/mcp",
+            "default_tools_approval_mode":"prompt","tools":{"list":{"approval_mode":"approve"}}}));
+        let checkout = with_value(serde_json::json!({"url":"https://mcp.example.com/mcp",
+            "default_tools_approval_mode":"prompt","tools":{"list":{"approval_mode":"approve"},
+            "describe":{"approval_mode":"approve"}}}));
+        assert!(!project.matches_checkout(&checkout));
+        let reason = project.checkout_difference(&checkout);
+        assert_eq!(
+            reason,
+            Reason::EntryDiffers {
+                integration: "acme".into(),
+                agents: vec!["codex".into()],
+                path: ".codex/config.toml".into(),
+                tool: Some("describe".into()),
+                approved_mode: Some("ask".into()),
+                proposed_mode: Some("allow".into()),
+            }
+        );
+        assert!(
+            !serde_json::to_string(&reason)
+                .unwrap()
+                .contains("example.com")
+        );
+
+        // A changed value with no permission difference names no modes.
+        let reason = receipts("a", "acme").checkout_difference(&receipts("a", "other"));
+        assert!(
+            matches!(
+                &reason,
+                Reason::EntryDiffers {
+                    tool: None,
+                    approved_mode: None,
+                    proposed_mode: None,
+                    ..
+                }
+            ),
+            "{reason:?}"
+        );
+        // An entry the project didn't approve.
+        let mut empty = receipts("a", "acme");
+        empty.entries.clear();
+        assert!(matches!(
+            empty.checkout_difference(&receipts("a", "acme")),
+            Reason::EntryDiffers { .. }
+        ));
+        let mut other_agents = receipts("a", "acme");
+        other_agents.agents.push("claude".into());
+        assert_eq!(
+            receipts("a", "acme").checkout_difference(&other_agents),
+            Reason::AgentsDiffer {
+                approved: vec!["codex".into()],
+                proposed: vec!["codex".into(), "claude".into()],
+            }
+        );
+    }
+
+    /// A Codex tool's mode follows `disabled_tools` and `enabled_tools`, and a
+    /// reason repeats only known modes and plain tool names.
+    #[test]
+    fn checkout_difference_reads_codex_tool_lists_and_omits_unsafe_text() {
+        let some = |text: &str| Some(text.to_owned());
+        // Codex keeps denied tools in `disabled_tools`, outside `tools`.
+        let allow = with_value(serde_json::json!({"default_tools_approval_mode":"prompt",
+            "tools":{"delete":{"approval_mode":"approve"}}}));
+        let deny = with_value(serde_json::json!({"default_tools_approval_mode":"prompt",
+            "disabled_tools":["delete"]}));
+        assert_eq!(
+            modes(allow.checkout_difference(&deny)),
+            (some("delete"), some("allow"), some("deny"))
+        );
+        assert_eq!(
+            modes(deny.checkout_difference(&allow)),
+            (some("delete"), some("deny"), some("allow"))
+        );
+        // A tool left out of an `enabled_tools` list may be denied or only
+        // hidden, so its mode is not named; an unknown mode is not echoed.
+        let hidden = with_value(serde_json::json!({"default_tools_approval_mode":"prompt",
+            "enabled_tools":["list"],"tools":{"list":{"approval_mode":"approve"}}}));
+        let shown = with_value(serde_json::json!({"default_tools_approval_mode":"prompt",
+            "enabled_tools":["list","delete"],"tools":{"list":{"approval_mode":"approve"}}}));
+        assert_eq!(
+            modes(hidden.checkout_difference(&shown)),
+            (some("delete"), None, some("ask"))
+        );
+        let odd = with_value(serde_json::json!({"default_tools_approval_mode":"sample-token"}));
+        let ask = with_value(serde_json::json!({"default_tools_approval_mode":"prompt"}));
+        assert_eq!(
+            modes(odd.checkout_difference(&ask)),
+            (None, None, some("ask"))
+        );
+        // A tool name outside MCP's name characters is not repeated.
+        let url = "https://mcp.example.com/tool?key=sample";
+        let named = |mode: &str| {
+            with_value(serde_json::json!({"default_tools_approval_mode":"prompt",
+                "tools":{url:{"approval_mode":mode}}}))
+        };
+        let reason = named("prompt").checkout_difference(&named("approve"));
+        assert!(!format!("{reason:?}").contains("example.com"), "{reason:?}");
+        assert_eq!(modes(reason), (None, some("ask"), some("allow")));
     }
 
     /// Checkout comparison requires the same agents and reviewed entries; the

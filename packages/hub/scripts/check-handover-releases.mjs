@@ -36,7 +36,7 @@ async function cargo(directory, args, env = {}) {
 
 export async function buildReleases(purpose = 'handover-releases', { sourceState } = {}) {
 const stateUpgrade = sourceState !== undefined;
-if (stateUpgrade && ![17, 18, 19].includes(sourceState)) throw new Error('Unsupported source state fixture');
+if (stateUpgrade && ![17, 18, 19, 20].includes(sourceState)) throw new Error('Unsupported source state fixture');
 if (!/^[a-z][a-z0-9-]{0,48}$/.test(purpose)) throw new Error('Invalid fixture cache name');
 const cache = path.join(hub, 'target', purpose);
 const source = path.join(cache, 'source');

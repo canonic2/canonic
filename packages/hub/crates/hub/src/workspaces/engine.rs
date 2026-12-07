@@ -1536,7 +1536,7 @@ impl Engine {
         operation: &str,
         generation: &str,
         receipt: Option<Identity>,
-        agent_setup: Option<crate::integrations::agent_config::publication::checkout::Outcome>,
+        agent_setup: Option<crate::integrations::agent_config::publication::checkout::Setup>,
     ) -> Result<()> {
         Store::commit_released(lock(&self.store)?, |state| {
             let op = state
@@ -1573,7 +1573,8 @@ impl Engine {
             op.detail = None;
             op.message = None;
             op.failure_context.clear();
-            op.checkout_agent_setup = agent_setup;
+            op.checkout_agent_setup = agent_setup.as_ref().map(|setup| setup.outcome);
+            op.checkout_agent_setup_reason = agent_setup.and_then(|setup| setup.reason);
             workspace.state = RuntimeState::Stopped;
             workspace.data_receipt = receipt;
             Ok(())
@@ -2581,6 +2582,7 @@ pub(crate) fn insert_registration(
         failure_context: BTreeMap::new(),
         checkout_hooks: None,
         checkout_agent_setup: None,
+        checkout_agent_setup_reason: None,
         runtime_id: None,
         runtime_command: None,
         root_workspace: None,

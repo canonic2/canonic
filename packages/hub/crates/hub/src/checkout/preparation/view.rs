@@ -209,6 +209,9 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
     ) {
         write!(text, "\n{message} with `{command}`").expect("writing to a string");
     }
+    if let Some(reason) = setup["reason"]["message"].as_str() {
+        write!(text, "\nWhy: {reason}").expect("writing to a string");
+    }
     if let Some(command) = setup["project_review"]["command"].as_str() {
         write!(
             text,
