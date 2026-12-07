@@ -42,14 +42,15 @@ def send(data,text):
     os.write(master,data);wait_for(text)
 try:
     wait_for('and bump the app version')
-    send(b'\x18i','Status');send(b'\x1b','enter send')
+    # Wait for the panel's footer so the stale composer footer cannot satisfy the Esc wait.
+    send(b'\x18i','Status');wait_for('esc back /');send(b'\x1b','enter send')
     send(b'!','and bump the app versio!n');send(b'\x1a','and bump the app version')
     send(b'\x18n','Notices');send(b'\r','waiting for host')
     send(b'\x1b[17~','Host could not reconnect');send(b'\r','waiting for host')
     send(b'\x1b[15~','Context nearing limit');send(b'\x1b','enter send')
     fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',20,40,0,0));os.kill(child.pid,signal.SIGWINCH)
     wait_for('! 0 42%')
-    send(b'\x18i','Context');send(b'\x1b','enter send')
+    send(b'\x18i','Context');wait_for('esc back /');send(b'\x1b','enter send')
     send(b'\x1b[21~','status-panels-and-notices');os.write(master,b'\x03')
     deadline=time.monotonic()+5
     while child.poll() is None:

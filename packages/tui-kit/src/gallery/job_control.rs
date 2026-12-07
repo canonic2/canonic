@@ -27,6 +27,13 @@ pub(super) struct Suspension {
     registration: Option<signal_hook::SigId>,
 }
 impl Suspension {
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "Unix registration can fail; both platforms share one signature"
+        )
+    )]
     pub(super) fn install() -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -52,6 +59,13 @@ impl Suspension {
             Ok(Self {})
         }
     }
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::unused_self,
+            reason = "Unix reads the pending flag; both platforms share one signature"
+        )
+    )]
     pub(super) fn requested(&self) -> bool {
         #[cfg(unix)]
         {
