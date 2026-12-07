@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1
 
 - `Lease::acquire` creates a persistent `liveness.lock` anchor and holds a shared lock on it for the life of the lease. `Root::leased()` probes that anchor instead of `manager.lock`, so this release's inspection during startup cannot make a concurrent acquisition return `AlreadyRunning`. A root whose `manager.lock` predates this release is still probed through `manager.lock` until an owner from this release takes it over. Clients built on an earlier release still probe `manager.lock`, so while they run beside a manager from this release they can still make its zero-wait acquisition return `AlreadyRunning`. After winning exclusion, acquisition waits for any in-flight probe of `liveness.lock`, outside its `wait` budget.
 
