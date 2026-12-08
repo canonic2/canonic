@@ -12,7 +12,7 @@ toolchain. Add the dependency to your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-canonic-registry-kit = "0.7.0"
+canonic-registry-kit = "0.7.1"
 ```
 
 The optional `test-support` feature provides signed registry and HTTPS fixtures
