@@ -1001,9 +1001,8 @@ fn legacy_close_from_inside(root: &Path, selector: &str) -> Result<Option<serde_
     Ok(None)
 }
 
-/// Before a confirmed removal, stops the workspace's running executions as
-/// `hub process stop -w WORKSPACE` does and waits for them, so the removal can be admitted.
-/// A workspace that runs nothing, or one already removed, stops nothing.
+/// Rechecks the review before stopping the workspace's running executions and
+/// waits for them to stop before removal admission.
 #[cfg(unix)]
 fn stop_before_removal(
     root: &Path,
@@ -1014,9 +1013,8 @@ fn stop_before_removal(
     bounded: bool,
 ) -> Result<()> {
     // Stop only the exact workspace the removal resolves, and only while this
-    // confirmation still matches its review. A stale digest, an ambiguous name
-    // or any other refusal stops nothing; the confirmed removal reports it.
-    let Ok(preview) = request(
+    // confirmation still matches its review.
+    let preview = request(
         root,
         Action::Cleanup {
             workspace: selector.into(),
@@ -1025,9 +1023,7 @@ fn stop_before_removal(
             request_id: model::id()?,
         },
         false,
-    ) else {
-        return Ok(());
-    };
+    )?;
     let (Some(digest), Some(workspace)) =
         (preview["digest"].as_str(), preview["workspace_id"].as_str())
     else {
@@ -1035,9 +1031,6 @@ fn stop_before_removal(
     };
     // The manager lists the running work in the same read that computed the
     // digest; nothing to stop needs no second registry read.
-    if digest != confirm {
-        return Ok(());
-    }
     let running = preview["stops"]
         .as_array()
         .into_iter()
@@ -1045,9 +1038,29 @@ fn stop_before_removal(
         .filter_map(serde_json::Value::as_str)
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    removal::validate_reviewed_stops(&running, reviewed_stops)?;
+    let project = project::root_of(root);
+    // Every refusal names the running work and repeats exactly this removal,
+    // never a broader one, as its retry.
+    let retry = removal::retry_action(project, workspace, "remove", Some(selection));
+    if let Err(changed) = removal::validate_reviewed_stops(&running, reviewed_stops) {
+        return Err(removal::running_work_error(
+            &changed.code,
+            changed.message,
+            &running,
+            [removal::stop_action(project, workspace), retry],
+        ));
+    }
     if running.is_empty() {
+        // The confirmed removal reports a changed inventory itself.
         return Ok(());
+    }
+    if digest != confirm {
+        return Err(removal::running_work_error(
+            "inventory_changed",
+            "the workspace's files changed after the removal review, so nothing was stopped or removed; review the removal again. If its running work keeps writing them, stop it with process_stop first",
+            &running,
+            [removal::stop_action(project, workspace), retry],
+        ));
     }
     let result = caller::stop(
         root,
@@ -1058,18 +1071,51 @@ fn stop_before_removal(
         },
         false,
     )?;
-    let stopped = wait_for_stopped_executions(root, result, bounded)?;
-    if stopped["stop_outcome"] == "stopped" {
-        return Ok(());
+    // The stop is accepted: a refusal from here on must point at it.
+    let operation = result["operation"]["id"].as_str().map(str::to_owned);
+    let follow = |prerequisites: &str| {
+        operation.as_deref().map_or_else(
+            || removal::stop_action(project, workspace),
+            |operation| removal::stop_operation_action(project, operation, prerequisites),
+        )
+    };
+    let stopped = match wait_for_stopped_executions(root, result, bounded) {
+        Ok(stopped) => stopped,
+        Err(error) => {
+            return Err(removal::running_work_error(
+                "runtime_active",
+                format!(
+                    "the workspace's stop was accepted but could not be observed ({}: {}), so nothing was removed; follow the stop, then review the removal again",
+                    error.code, error.message
+                ),
+                &running,
+                [follow("Wait until the stop succeeds."), retry],
+            ));
+        }
+    };
+    match stopped["stop_outcome"].as_str() {
+        Some("stopped") => Ok(()),
+        Some("recovery_required") => Err(removal::running_work_error(
+            "runtime_active",
+            "the workspace's stop needs recovery, so nothing was removed; inspect the stop and recover its executions, then review the removal again",
+            &running,
+            [
+                follow(
+                    "The stop settles as recovery_required; resolve the blockers it reports before retrying.",
+                ),
+                retry,
+            ],
+        )),
+        outcome => Err(removal::running_work_error(
+            "runtime_active",
+            format!(
+                "the workspace's running work did not stop in time ({}), so nothing was removed; wait for the stop to finish, then review the removal again",
+                outcome.unwrap_or("unknown"),
+            ),
+            &running,
+            [follow("Wait until the stop succeeds."), retry],
+        )),
     }
-    Err(Error::new(
-        "runtime_active",
-        format!(
-            "the workspace's running work did not stop ({}); inspect hub workspace show -w {} and retry the removal",
-            stopped["stop_outcome"].as_str().unwrap_or("unknown"),
-            workspace
-        ),
-    ))
 }
 
 #[cfg(not(unix))]

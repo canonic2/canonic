@@ -495,7 +495,17 @@ The review says when running services and commands will stop. Confirming stops
 them first, as `hub process stop -w WORKSPACE` does, then removes the workspace. If
 stopping changed what would be deleted, such as temporary files, nothing is
 deleted: the terminal shows the new review and asks again, and scripts preview
-again. A `hub shell` or `hub process exec` session still running in the workspace refuses
+again. If the files or the running work changed while you read the review, for
+example because a running database wrote its data, Hub stops nothing: the
+terminal shows the new review and asks again, and scripts and MCP callers get
+`inventory_changed`. When the service keeps writing, stop it first with
+`hub process stop -w WORKSPACE`. With `--json` or through MCP, Hub waits up to
+five seconds for the stop. Work still stopping after that, or a stop that needs
+recovery, refuses with `runtime_active`; follow the stop with
+`hub operation show`, then remove the workspace again. These refusals list the
+running executions under `executions`, and `next_actions` repeats the same
+removal with the same `--keep`, `--discard-changes` and `--forget` choices.
+A `hub shell` or `hub process exec` session still running in the workspace refuses
 the removal until it exits, and a record whose cleanup is
 [blocked](#blocked-cleanup) refuses with `recovery_required` until you remove
 its cause.

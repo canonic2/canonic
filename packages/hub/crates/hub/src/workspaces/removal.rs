@@ -1849,16 +1849,25 @@ fn admissible_while(
             "recover the workspace's unresolved generations first",
         ));
     }
+    let mut blocking = executions
+        .iter()
+        .filter(|execution| !execution.phase.terminal() || !execution.references_released)
+        .peekable();
     if !running
         && ((workspace.state != RuntimeState::Stopped && !abandonment)
             || runs.iter().any(|run| run.state != RuntimeState::Stopped)
-            || executions
-                .iter()
-                .any(|execution| !execution.phase.terminal() || !execution.references_released))
+            || blocking.peek().is_some())
     {
-        return Err(Error::new(
+        let blocking: Vec<_> = blocking.map(|execution| execution.id.clone()).collect();
+        let project = &state.projects[&workspace.project_id].source.path;
+        return Err(running_work_error(
             "runtime_active",
-            "stop the workspace's runtime and commands first",
+            "the workspace's runtime and commands still run; stop them with process_stop, wait for the stop to finish, then review the request again",
+            &blocking,
+            [
+                stop_action(project, id),
+                retry_action(project, id, kind, None),
+            ],
         ));
     }
     // A closure's own removal, of either kind, is not blocked by that closure.
@@ -1879,6 +1888,101 @@ fn admissible_while(
         ));
     }
     Ok(())
+}
+
+/// A cleanup refused by the workspace's running work, naming the blocking
+/// `executions` and the `next_actions` that unblock it.
+pub(crate) fn running_work_error(
+    code: &str,
+    message: impl Into<String>,
+    executions: &[String],
+    next_actions: [Value; 2],
+) -> Error {
+    let mut error = Error::new(code, message);
+    error.context.insert("executions".into(), json!(executions));
+    error
+        .context
+        .insert("next_actions".into(), Value::Array(next_actions.into()));
+    error
+}
+
+/// Stopping every execution of `workspace`.
+pub(crate) fn stop_action(project: &Path, workspace: &str) -> Value {
+    json!({
+        "tool":"process_stop","arguments":{"workspace":workspace,"project":project},
+        "command":super::project::command(project, &format!("process stop -w {workspace}")),
+        "prerequisites":"Stops the listed executions; wait until the stop succeeds."
+    })
+}
+
+/// Following the accepted stop `operation`.
+pub(crate) fn stop_operation_action(project: &Path, operation: &str, prerequisites: &str) -> Value {
+    json!({
+        "tool":"operation_show","arguments":{"id":operation,"project":project},
+        "command":super::project::command(project, &format!("operation show {operation}")),
+        "prerequisites":prerequisites
+    })
+}
+
+/// Reviewing the refused cleanup again. It must repeat the same kind of
+/// request with the same resources: a data reset never turns into a removal,
+/// and a removal never deletes what its `selection` kept. Without a known
+/// selection the prerequisites say to repeat the refused choices.
+pub(crate) fn retry_action(
+    project: &Path,
+    workspace: &str,
+    kind: &str,
+    selection: Option<&super::model::CleanupSelection>,
+) -> Value {
+    if kind == "reset" {
+        return json!({
+            "tool":"workspace_data_reset","arguments":{"workspace":workspace,"project":project},
+            "command":super::project::command(project, &format!("workspace data-reset -w {workspace}")),
+            "confirmation_required":true,
+            "prerequisites":"Review the data reset again once the stop succeeded."
+        });
+    }
+    let mut arguments = json!({"workspace":workspace,"project":project});
+    let mut flags = String::new();
+    let prerequisites = if let Some(selection) = selection {
+        let keep: Vec<_> = [
+            (!selection.worktree, "checkout"),
+            (!selection.branches, "branches"),
+            (!selection.data, "data"),
+        ]
+        .into_iter()
+        .filter_map(|(kept, resource)| kept.then_some(resource))
+        .collect();
+        for resource in &keep {
+            flags.push_str(" --keep ");
+            flags.push_str(resource);
+        }
+        if !keep.is_empty() {
+            arguments["keep"] = json!(keep);
+        }
+        for (set, name, flag) in [
+            (
+                selection.discard_changes,
+                "discard_changes",
+                " --discard-changes",
+            ),
+            (selection.history, "forget", " --forget"),
+        ] {
+            if set {
+                arguments[name] = json!(true);
+                flags.push_str(flag);
+            }
+        }
+        "Review the removal again once the stop succeeded."
+    } else {
+        "Review the removal again once the stop succeeded, with the same keep, discard_changes and forget choices as the refused request."
+    };
+    json!({
+        "tool":"workspace_remove","arguments":arguments,
+        "command":super::project::command(project, &format!("workspace remove -w {workspace}{flags}")),
+        "confirmation_required":true,
+        "prerequisites":prerequisites
+    })
 }
 
 /// Registration must settle, except for an explicitly deleted abandoned checkout.
