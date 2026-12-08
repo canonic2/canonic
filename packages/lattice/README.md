@@ -105,8 +105,8 @@ in `package.json` and `pnpm-lock.yaml`.
 
 Oxlint's JavaScript plugin API is currently alpha. Tooling fixtures verify the
 pinned combination against missing module/function/private-method documentation,
-incorrect parameter names and a JSDoc type mismatch. TypeScript 6.0.3 is pinned
-to satisfy the JSDoc plugin's current TypeScript compatibility range.
+incorrect parameter names and a JSDoc type mismatch. The tooling uses the
+TypeScript version pinned in `package.json`.
 
 ## License
 

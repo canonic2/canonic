@@ -6,8 +6,9 @@ if (process.argv[2] === 'unhandled-control') {
 } else {
   let caught = 0;
   for (const callback of ['initial', 'read', 'add', 'remove', 'equals']) {
-    const payload = {},
-      fulfilled = Promise.resolve(payload);
+    /** @type {{ readonly then?: never }} */
+    const payload = {};
+    const fulfilled = Promise.resolve(payload);
     Object.defineProperty(payload, 'then', {
       get() {
         throw new Error('discarded fulfillment must not be assimilated');

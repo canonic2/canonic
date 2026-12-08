@@ -95,7 +95,10 @@ test('the pure type-check program contains only runtime files, platform declarat
   expect(listed.status, listed.stdout + listed.stderr).toBe(0);
   const files = listed.stdout.trim().split('\n');
   const unexpected = files.filter((file) => {
-    const library = /\/typescript\/lib\/lib\.(es\d{4}|es5|decorators)[\w.]*\.d\.ts$/.test(file);
+    const library =
+      /\/node_modules\/@typescript\/typescript-[\w-]+\/lib\/lib\.(es\d{4}|es5|decorators)[\w.]*\.d\.ts$/.test(
+        file,
+      );
     const runtime =
       file.startsWith(join(root, 'src')) && !/\.(browser\.)?test\.js$|\.bench\.js$/.test(file);
     return !library && !runtime && file !== join(root, 'types', 'shared-platform.d.ts');
@@ -141,7 +144,7 @@ test('the pure configuration rejects DOM and Node globals', () => {
       }),
     );
     const result = run('node_modules/typescript/bin/tsc', ['--project', config]);
-    expect(result.status).toBe(2);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(result.stdout).toContain("Cannot find name 'document'");
     expect(result.stdout).toContain("Cannot find name 'process'");
   });
@@ -167,7 +170,7 @@ test('TypeScript checks JavaScript calls against their JSDoc types without emitt
 
     writeFileSync(path, documented + "\nresize('wide');");
     const invalid = run('node_modules/typescript/bin/tsc', args);
-    expect(invalid.status).toBe(2);
+    expect(invalid.status, invalid.stdout + invalid.stderr).toBe(1);
     expect(invalid.stdout + invalid.stderr).toContain('TS2345');
   });
 }, 20000);
