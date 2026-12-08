@@ -129,12 +129,14 @@ fn run_internal(
             println!("{value}");
             return std::process::ExitCode::from(code);
         }
-        cli::Command::Validate(selection) => {
-            application::validate(selection).map(|value| (value, 0))
+        cli::Command::Validate(selection) => application::validate(selection)
+            .map(|value| (value, 0))
+            .map_err(|error| (error.code(), error.to_string())),
+        cli::Command::TestPack(input) => {
+            application::test_pack(input).map_err(|error| (error.code(), error.to_string()))
         }
-        cli::Command::TestPack(input) => application::test_pack(input),
     };
-    let (value, code) = result.unwrap_or_else(|error| (serde_json::json!({"schema_version":1,"mode":"preview","decision":"deny","error":{"code":error.code(),"message":error.to_string()}}), 2));
+    let (value, code) = result.unwrap_or_else(|(code, message)| (serde_json::json!({"schema_version":1,"mode":"preview","decision":"deny","error":{"code":code,"message":message}}), 2));
     println!("{value}");
     std::process::ExitCode::from(code)
 }

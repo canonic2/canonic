@@ -96,6 +96,31 @@ The second case checks that an extra option misses the exact allowance. Change
 its expectation to `allow` to see a failure, then restore `ask`. Add allowed,
 denied, and near-miss cases for your own pack.
 
+### Run several fixture files together
+
+Repeat `--cases` once for each file, up to 16 files per invocation. Batch file
+paths must be UTF-8.
+
+```sh
+shield __internal test-pack --pack pack.yml --cases cases.json --cases more-cases.json
+```
+
+With several files the report has a `files` array in argument order. Each
+entry has the supplied `path`, a `passed` flag, and a `cases` array in document
+order. The top-level `passed` is true when every file passes. With one file,
+the report has a top-level `cases` array.
+
+Each file uses schema version 1 and has 1–1,024 uniquely named cases. The
+same name can appear in different files. Companion packs, `--details`, and
+`--request-path` apply to the whole invocation. Shield reuses the prepared
+evaluator when the profile, variable bindings and MCP connection map match.
+
+The combined fixture source and the batch JSON report are each capped at
+256 MiB. A batch supports up to 1,024 distinct evaluator configurations.
+Exit status is 0 if every case matches and 1 if any case mismatches. An invalid
+fixture or a resource limit exits 2 with a JSON error. When a batch fails on a
+fixture file, the error names that file.
+
 ### Validate your own artifacts
 
 `validate` accepts repeated `--pack` paths and an optional `--rules` document.

@@ -169,9 +169,9 @@ pub struct PackTest {
     /// Companion packs composed under the same fixture profile; repeat as needed.
     #[arg(long)]
     pub with_pack: Vec<PathBuf>,
-    /// Versioned YAML or JSON decision fixtures.
-    #[arg(long)]
-    pub cases: PathBuf,
+    /// Versioned YAML or JSON decision fixtures; repeat for multiple files.
+    #[arg(long, required = true)]
+    pub cases: Vec<PathBuf>,
     /// Report this PATH in normalized fixtures, independently of the runner's environment.
     #[arg(long)]
     pub request_path: Option<String>,
