@@ -177,7 +177,7 @@ pub(crate) fn progress(bytes: &[u8]) -> Option<bool> {
 pub(crate) const PROGRESS_REPORT: &[u8] = b"\x1b]9;4;";
 /// The longest complete progress report `progress` reads, so a report split
 /// across output chunks can be found again: prefix, state, `;100` and ST.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) const PROGRESS_REPORT_MAX: usize = PROGRESS_REPORT.len() + 7;
 
 /// Where the latest screen update starts in `output`: after the last

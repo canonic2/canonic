@@ -228,10 +228,6 @@ fn default_require_health() -> bool {
 /// Who verifies the recorded engine with `docker info`, which decides its retry
 /// and how a failure is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(unix),
-    expect(dead_code, reason = "Only the Unix guard starts and monitors groups")
-)]
 enum EngineCheck {
     /// Guard startup through the first healthy observation: one retry.
     Startup,

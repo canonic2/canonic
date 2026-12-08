@@ -1912,6 +1912,7 @@ pub(crate) fn stop_action(project: &Path, workspace: &str) -> Value {
 }
 
 /// Following the accepted stop `operation`.
+#[cfg(unix)]
 pub(crate) fn stop_operation_action(project: &Path, operation: &str, prerequisites: &str) -> Value {
     json!({
         "tool":"operation_show","arguments":{"id":operation,"project":project},

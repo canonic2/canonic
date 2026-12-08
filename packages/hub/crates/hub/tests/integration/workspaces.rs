@@ -386,6 +386,7 @@ impl Manager {
         Self::create_with(isolate_home, &[])
     }
 
+    #[cfg(target_os = "macos")]
     fn with_environment(environment: &'static [(&'static str, &'static str)]) -> Self {
         Self::create_with(false, environment)
     }
