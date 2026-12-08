@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-testrun"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
