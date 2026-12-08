@@ -45,6 +45,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::Receiver,
 };
+#[cfg(unix)]
+use std::time::Instant;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -223,6 +225,23 @@ fn default_require_health() -> bool {
     true
 }
 
+/// Who verifies the recorded engine with `docker info`, which decides its retry
+/// and how a failure is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "Only the Unix guard starts and monitors groups")
+)]
+enum EngineCheck {
+    /// Guard startup through the first healthy observation: one retry.
+    Startup,
+    /// A ready group's steady observation: only an unanswered probe is
+    /// `compose_engine_unavailable`.
+    Monitoring,
+    /// Cleanup, diagnostics, maintenance and every other single check.
+    Other,
+}
+
 impl Plan {
     #[cfg(unix)]
     pub(crate) fn check_managed_file(&self, member: &str, path: &str) -> Result<()> {
@@ -272,7 +291,7 @@ impl Plan {
     }
 
     fn engine_with_timeout(&self, command: &Command, timeout: Duration) -> Result<()> {
-        self.verify_engine(command, timeout, &|| false, false)
+        self.verify_engine(command, timeout, &|| false, EngineCheck::Other)
     }
 
     fn verify_engine(
@@ -280,8 +299,9 @@ impl Plan {
         command: &Command,
         timeout: Duration,
         cancelled: &impl Fn() -> bool,
-        startup: bool,
+        check: EngineCheck,
     ) -> Result<()> {
+        let startup = check == EngineCheck::Startup;
         if self.source.is_some() || self.engine.is_empty() || !self.endpoint.starts_with("unix:///")
         {
             return Err(Error::new(
@@ -298,7 +318,14 @@ impl Plan {
             )
         };
         let unavailable = |error: Error| {
-            if startup && error.code == "compose_cancelled" {
+            let unanswered = matches!(error.code.as_str(), "compose_timeout" | "compose_failed");
+            // Steady monitoring tolerates `compose_engine_unavailable` for a
+            // while, so it reports only an engine that did not answer under that
+            // code. A local refusal, such as a replaced Docker executable or
+            // invalid output, keeps its own code and still ends the group at once.
+            if (startup && error.code == "compose_cancelled")
+                || (check == EngineCheck::Monitoring && !unanswered)
+            {
                 error
             } else {
                 Error::new(
@@ -308,8 +335,7 @@ impl Plan {
             }
         };
         let info = probe().or_else(|first| {
-            if !startup || !matches!(first.code.as_str(), "compose_timeout" | "compose_failed") {
-                return Err(unavailable(first));
+            if !startup || !matches!(first.code.as_str(), "compose_timeout" | "compose_failed") {                return Err(unavailable(first));
             }
             pause(POLL_FAST, cancelled);
             probe().map_err(|retry| {
@@ -591,6 +617,8 @@ pub(crate) fn run(
     let mut stopping = !report.issues.is_empty();
     let mut interval = POLL_FAST;
     let mut startup = true;
+    // Start of the current run of transient engine failures.
+    let mut engine_lost = None;
     loop {
         stopping |= stopped();
         if stopping {
@@ -661,7 +689,7 @@ pub(crate) fn run(
                     save(report)
                 })
             } else {
-                resources::inspect(plan, command)
+                resources::monitor(plan, command)
             }
         }) {
             Ok((mut receipt, healthy)) => {
@@ -672,6 +700,7 @@ pub(crate) fn run(
                 report.compose = Some(receipt);
                 report.healthy = Some(healthy);
                 startup &= !healthy;
+                engine_lost = None;
                 changed
             }
             Err(error) if error.code == "compose_cancelled" && stopped() => {
@@ -679,26 +708,77 @@ pub(crate) fn run(
                 false
             }
             Err(error) => {
-                report.phase = "running".into();
+                let (phase, issue) = if startup {
+                    ("startup", Some(error))
+                } else {
+                    (
+                        "monitoring",
+                        monitoring_issue(error, &mut engine_lost, Instant::now()),
+                    )
+                };
+                // Member routes publish on the receipt's `healthy_services`, so
+                // an unverified observation must not keep the last verified set:
+                // a stale set would keep routing to members Hub cannot check.
+                // The next successful observation rebuilds it.
+                let receipt = report.compose.as_mut().expect("creation receipt");
+                let changed = report.healthy != Some(false) || !receipt.healthy_services.is_empty();
+                receipt.healthy_services.clear();
                 report.healthy = Some(false);
-                let phase = if startup { "startup" } else { "monitoring" };
-                record_issue(report, phase, error);
-                stopping = true;
-                true
+                if let Some(error) = issue {
+                    report.phase = "running".into();
+                    record_issue(report, phase, error);
+                    stopping = true;
+                }
+                changed || stopping
             }
         };
         if changed {
             save(report)?;
         }
+        // A lost engine is re-probed with the same backoff as a ready group.
         interval = next_poll(
             interval,
-            report.healthy == Some(true) || report.compose.as_ref().is_some_and(Receipt::paused),
+            report.healthy == Some(true)
+                || engine_lost.is_some()
+                || report.compose.as_ref().is_some_and(Receipt::paused),
             changed,
         );
         pause(interval, &|| {
             stopped() || directory.join(OBSERVE_REQUEST).exists()
         });
     }
+}
+
+/// Longest continuous run of transient Docker engine failures that steady
+/// monitoring tolerates, measured from the first failed observation. Docker
+/// Desktop can stall `docker info` past its ten-second call deadline for a few
+/// observations; a minute keeps a ready group through such stalls while an
+/// engine that stays unreachable still ends the group with scoped cleanup.
+#[cfg(unix)]
+const ENGINE_LOSS_TOLERANCE: Duration = Duration::from_mins(1);
+
+/// Returns the terminal issue, or records the start of a tolerated engine loss.
+#[cfg(unix)]
+fn monitoring_issue(error: Error, lost: &mut Option<Instant>, now: Instant) -> Option<Error> {
+    if !matches!(
+        error.code.as_str(),
+        "compose_timeout" | "compose_engine_unavailable"
+    ) {
+        return Some(error);
+    }
+
+    let elapsed = now.duration_since(*lost.get_or_insert(now));
+    if elapsed < ENGINE_LOSS_TOLERANCE {
+        return None;
+    }
+    Some(Error::new(
+        &error.code,
+        format!(
+            "{} (Docker engine unavailable for {} s)",
+            error.message,
+            elapsed.as_secs()
+        ),
+    ))
 }
 
 #[cfg(unix)]

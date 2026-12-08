@@ -39,7 +39,12 @@ pub(super) fn images(
             && service.get("build").is_none()
             && service["pull_policy"] != "never"
         {
-            plan.verify_engine(command, Duration::from_secs(10), stopped, true)?;
+            plan.verify_engine(
+                command,
+                Duration::from_secs(10),
+                stopped,
+                super::EngineCheck::Startup,
+            )?;
             process::logged(
                 command,
                 &plan.endpoint,

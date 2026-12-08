@@ -104,8 +104,7 @@ group budget, including engine verification, before removing containers.
 Readiness loss suspends routes for the group. If it lasts the whole
 `ready.timeout_ms` window, the group is reported `unhealthy` and the workspace
 `degraded`, but its containers and executions keep running until the group is
-healthy again or you stop it. Ownership and Docker inspection failures still
-trigger cleanup.
+healthy again or you stop it.
 
 Image builds have a fifteen-minute deadline and image pulls have a five-minute
 deadline. Compose `up` defaults to fifteen minutes, including time spent waiting
@@ -123,8 +122,19 @@ probe and the outcome of each attempt. The target's `recovery_required` phase
 and `cleanup_errors` indicate whether cleanup still needs to finish.
 
 During steady monitoring, Docker engine, inventory and object-inspection calls
-have ten-second deadlines. An inspection failure ends the group and triggers
-scoped cleanup.
+have ten-second deadlines. If a call times out or `docker info` gets no answer
+from the recorded daemon, Hub treats it as readiness loss and keeps the group
+running: the group's routes, including routes to individual Compose services,
+are suspended until Docker answers. The check interval starts at half a second
+and doubles while the report is unchanged, up to five seconds. Readiness and
+routes return when a check confirms the group is healthy. The first check that
+still fails one minute after the first failure ends the group with scoped
+cleanup and reports the last error and outage duration; a check already in
+progress at the one-minute mark can add up to its own call deadlines. A
+different daemon at the recorded endpoint (`compose_engine_changed`), a
+replaced Docker CLI (`compose_executable_changed`), invalid Docker output, a
+changed or foreign resource and other inspection failures end the group at
+once.
 
 ## Build and restart one application
 
@@ -612,7 +622,9 @@ plan that cannot be verified.
   in the generation, which can differ from the current CLI context. A successful
   `docker info` against your default context verifies only that context.
   Once the saved endpoint responds, check the next recovery result for any
-  remaining process or resource ownership error.
+  remaining process or resource ownership error. A running group reports this
+  failure only after Docker was unavailable for a whole minute; shorter stalls
+  suspend its routes until Docker answers.
 - **`compose_engine_changed`.** The daemon at the recorded endpoint returned
   a different engine ID. Restore the recorded engine at that endpoint.
 - **`compose_executable_changed`.** Review the installed Docker CLI in the

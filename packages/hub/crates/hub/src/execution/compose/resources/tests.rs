@@ -896,6 +896,165 @@ fn compose_guard_reports_a_stalled_readiness_probe_until_stopped() {
     ));
 }
 
+/// Waits for the guard's saved report to satisfy `ready`, failing after ten seconds.
+#[cfg(target_os = "macos")]
+fn await_report(
+    path: &Path,
+    ready: impl Fn(&super::super::Report) -> bool,
+) -> super::super::Report {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = None;
+    loop {
+        if let Ok(bytes) = std::fs::read(path) {
+            let report: super::super::Report = super::super::storage::decode(&bytes).unwrap();
+            if ready(&report) {
+                return report;
+            }
+            last = Some(report);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "guard report never matched: {last:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Tool {
+    /// Runs a ready group's guard while `drive` acts on its saved reports from
+    /// another thread with the guard's stop channel. When the guard is still
+    /// running ten seconds after `drive` returns or panics, a watchdog stops it,
+    /// so a regression fails its assertions instead of hanging. Returns the
+    /// final report and whether the watchdog stopped the guard.
+    fn run_ready_guard(
+        &mut self,
+        drive: impl FnOnce(&Path, &std::sync::mpsc::Sender<String>) + Send,
+    ) -> (super::super::Report, bool) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        self.prepare_startup();
+        self.write("succeed", &Value::Null);
+        let (directory, _, _) = self.snapshot_recovery();
+        let report_path = directory.join("report.json");
+        let (stop, requests) = std::sync::mpsc::channel();
+        let finished = AtomicBool::new(false);
+        let this = &*self;
+        std::thread::scope(|scope| {
+            let watchdog = scope.spawn(|| {
+                let driven = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    await_report(&report_path, |report| report.healthy == Some(true));
+                    drive(&report_path, &stop);
+                }));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let fired = !finished.load(Ordering::SeqCst);
+                if fired {
+                    stop.send("STOP".into()).unwrap();
+                }
+                (driven, fired)
+            });
+            let report = this.run_guard_in(&directory, &requests);
+            finished.store(true, Ordering::SeqCst);
+            let (driven, fired) = watchdog.join().unwrap();
+            if let Err(panic) = driven {
+                std::panic::resume_unwind(panic);
+            }
+            (report, fired)
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn compose_guard_keeps_a_ready_group_through_a_monitoring_engine_failure() {
+    let mut fixture = Tool::new();
+    let failure = fixture.root.join("engine-fails-once");
+    let (report, watchdog) = fixture.run_ready_guard(|report_path, stop| {
+        let ready = await_report(report_path, |report| report.healthy == Some(true));
+        assert!(ready.compose.unwrap().healthy_services.contains("db"));
+        std::fs::write(&failure, "").unwrap();
+        // The failed steady observation leaves the group running and
+        // unhealthy, without a recorded issue the manager treats as fatal,
+        // and withdraws member readiness so member routes suspend.
+        let degraded = await_report(report_path, |report| report.healthy == Some(false));
+        assert!(!failure.exists());
+        assert_eq!(degraded.phase, "running");
+        assert_eq!(degraded.issues, Vec::<String>::new());
+        let receipt = degraded.compose.unwrap();
+        assert!(receipt.containers.contains_key("container-id"));
+        assert!(receipt.healthy_services.is_empty());
+        // The next observation restores health and member readiness.
+        let recovered = await_report(report_path, |report| report.healthy == Some(true));
+        assert_eq!(recovered.phase, "running");
+        assert_eq!(recovered.issues, Vec::<String>::new());
+        assert!(recovered.compose.unwrap().healthy_services.contains("db"));
+        stop.send("STOP".into()).unwrap();
+    });
+
+    assert!(!watchdog);
+    assert_eq!(report.phase, "cleaned", "{:?}", report.issues);
+    assert!(report.cleaned);
+    assert_eq!(report.issues, Vec::<String>::new());
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("effects")).unwrap(),
+        "container stop\ncontainer rm\nnetwork rm\n"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn compose_guard_ends_the_group_when_monitoring_observes_a_changed_engine() {
+    let mut fixture = Tool::new();
+    let engine = fixture.root.join("engine");
+    let (report, watchdog) = fixture.run_ready_guard(|_, _| {
+        std::fs::write(&engine, r#"{"ID":"replacement-engine"}"#).unwrap();
+    });
+
+    // The guard ends on its own. Cleanup refuses to touch resources on an
+    // engine other than the recorded one.
+    assert!(!watchdog, "{:?}", report.issues);
+    assert_eq!(report.phase, "recovery_required", "{:?}", report.issues);
+    assert!(!report.cleaned);
+    assert_eq!(report.healthy, Some(false));
+    assert_eq!(report.issues[0], "compose_engine_changed");
+    assert!(
+        report.issues[1].starts_with("compose_engine_changed: Compose monitoring: "),
+        "{:?}",
+        report.issues
+    );
+    assert!(!fixture.root.join("effects").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn compose_guard_ends_the_group_when_monitoring_finds_a_replaced_docker_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Tool::new();
+    let tool = fixture.root.join("tool");
+    let replacement = fixture.root.join("tool.replacement");
+    let (report, watchdog) = fixture.run_ready_guard(|_, _| {
+        // Replace the pinned executable the way an installer does: same
+        // path and bytes, new file identity.
+        std::fs::write(&replacement, TOOL_SCRIPT).unwrap();
+        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(&replacement, &tool).unwrap();
+    });
+
+    // A local refusal is not an unresponsive engine: the first steady
+    // observation ends the group under its own code, without the grace run.
+    assert!(!watchdog, "{:?}", report.issues);
+    assert_eq!(report.issues[0], "compose_executable_changed");
+    assert!(
+        report.issues[1].starts_with("compose_executable_changed: Compose monitoring: "),
+        "{:?}",
+        report.issues
+    );
+    assert_eq!(report.phase, "recovery_required", "{:?}", report.issues);
+    assert!(!fixture.root.join("effects").exists());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn compose_guard_seals_inventory_during_cleanup_after_startup_probe_failure() {
@@ -1024,13 +1183,13 @@ case "$3 $4" in
       printf 'DOCKER_TOKEN=private fixture output\n' >&2
       exit 7
     fi
+    if [ -e "$FIXTURE/engine-fails-once" ]; then
+      rm "$FIXTURE/engine-fails-once"
+      exit 7
+    fi
     if [ -e "$FIXTURE/created" ]; then
-      if [ -e "$FIXTURE/engine-retry-fails" ]; then
-        rm "$FIXTURE/engine-retry-fails"
-        exit 7
-      fi
       if [ -e "$FIXTURE/engine-fails-after-up" ]; then
-        mv "$FIXTURE/engine-fails-after-up" "$FIXTURE/engine-retry-fails"
+        mv "$FIXTURE/engine-fails-after-up" "$FIXTURE/engine-fails-once"
         exit 7
       fi
     fi

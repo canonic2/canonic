@@ -2,7 +2,7 @@
 
 use super::{Command, Error, Object, Plan, Result, Value};
 #[cfg(unix)]
-use super::{GENERATION, OWNER, PROJECT_LABEL, Receipt};
+use super::{EngineCheck, GENERATION, OWNER, PROJECT_LABEL, Receipt};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -28,7 +28,7 @@ pub(super) struct Budget<'a> {
     call: Duration,
     cancelled: &'a dyn Fn() -> bool,
     #[cfg(unix)]
-    startup: bool,
+    check: EngineCheck,
 }
 
 #[cfg(unix)]
@@ -36,7 +36,7 @@ impl<'a> Budget<'a> {
     fn startup(cancelled: &'a dyn Fn() -> bool) -> Self {
         Self {
             cancelled,
-            startup: true,
+            check: EngineCheck::Startup,
             ..Self::OBSERVATION
         }
     }
@@ -56,7 +56,7 @@ impl Budget<'_> {
         call: OBSERVATION_CALL,
         cancelled: &|| false,
         #[cfg(unix)]
-        startup: false,
+        check: EngineCheck::Other,
     };
 
     #[cfg(unix)]
@@ -89,10 +89,10 @@ impl Budget<'_> {
     #[cfg(unix)]
     fn verify_engine(self, plan: &Plan, command: &Command) -> Result<()> {
         let mut timeout = self.remaining()?;
-        if self.startup {
+        if self.check == EngineCheck::Startup {
             timeout = timeout.min(OBSERVATION_CALL);
         }
-        plan.verify_engine(command, timeout, &self.cancelled, self.startup)
+        plan.verify_engine(command, timeout, &self.cancelled, self.check)
     }
 }
 
@@ -279,6 +279,17 @@ fn owned(plan: &Plan, object: &Object, persistent: bool) -> Result<()> {
 #[cfg(unix)]
 pub(super) fn inspect(plan: &Plan, command: &Command) -> Result<(Receipt, bool)> {
     inspect_inner(plan, command, Budget::OBSERVATION, Inspection::Readiness)
+}
+
+/// A ready group's steady observation, whose engine check reports only an
+/// unanswered `docker info` as `compose_engine_unavailable`.
+#[cfg(unix)]
+pub(super) fn monitor(plan: &Plan, command: &Command) -> Result<(Receipt, bool)> {
+    let budget = Budget {
+        check: EngineCheck::Monitoring,
+        ..Budget::OBSERVATION
+    };
+    inspect_inner(plan, command, budget, Inspection::Readiness)
 }
 
 #[cfg(unix)]
@@ -864,7 +875,7 @@ pub(super) fn preflight(
         command,
         Budget {
             cancelled,
-            startup: true,
+            check: EngineCheck::Startup,
             ..Budget::cleanup()
         },
     )
