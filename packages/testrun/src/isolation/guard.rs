@@ -17,17 +17,11 @@ use std::sync::OnceLock;
 
 /// The guard implementation a host provides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    allow(dead_code, reason = "Landlock and bubblewrap are Linux guards")
-)]
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "Seatbelt is the macOS guard")
-)]
 pub(crate) enum GuardKind {
     Seatbelt,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux guard"))]
     Landlock,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux guard"))]
     Bubblewrap,
     None,
 }

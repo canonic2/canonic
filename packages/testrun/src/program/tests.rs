@@ -22,10 +22,12 @@ while IFS= read -r line; do
 done
 "#;
 
+#[cfg(unix)]
 fn root() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+#[cfg(unix)]
 async fn connect(owners: &Owners, args: Value) -> Value {
     owners.call("program_connect", args).await.unwrap()
 }

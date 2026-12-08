@@ -345,6 +345,13 @@ impl Fixture {
             .pool()
             .is_some_and(|pool| pool.holds(target))
     }
+    fn start_maintenance(&self) -> tokio::task::JoinHandle<()> {
+        let gate = Gate::new();
+        self.service.host(gate.clone());
+        gate.ready();
+        let service = self.service.clone();
+        tokio::spawn(async move { service.keep_alive().await })
+    }
     async fn until(&self, condition: impl Fn(&Self) -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !condition(self) {
@@ -1368,8 +1375,7 @@ async fn failed_browser_close_retries_automatically_and_shares_the_receipt() {
         .unwrap();
     assert_eq!(active["browsers"], json!([]));
 
-    let service = fixture.service.clone();
-    let lifetime = tokio::spawn(async move { service.keep_alive().await });
+    let lifetime = fixture.start_maintenance();
     let proceed = tokio::time::timeout(Duration::from_secs(5), admitted)
         .await
         .unwrap()
@@ -1408,8 +1414,7 @@ async fn draining_manager_releases_browser_through_target_owner() {
     let browser = crate::browser::runtime::target(connection);
     fixture.service.claim(&browser).unwrap();
     let (_, directory) = fixture.service.browser_identity().unwrap();
-    let service = fixture.service.clone();
-    let lifetime = tokio::spawn(async move { service.keep_alive().await });
+    let lifetime = fixture.start_maintenance();
     fixture.service.drain();
     fixture.until(|fixture| !fixture.pooled(&browser)).await;
     assert!(fixture.service.browsers.connections(&id).is_empty());
