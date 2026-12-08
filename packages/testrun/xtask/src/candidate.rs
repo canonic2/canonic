@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::archive::{self, digest, lower_hex};
 use crate::process::{output, run_with_input, run_within};
-use crate::{Result, linux, package_root, publish, stage_package};
+use crate::{Result, linux, notices, package_root, publish, stage_package, workspace_root};
 
 pub const TARGETS: &[&str] = &[
     "x86_64-unknown-linux-gnu",
@@ -215,6 +215,63 @@ fn download(url: &str, destination: &Path) -> Result<()> {
         .map_err(|error| format!("cannot download {url}: {error}"))
 }
 
+fn publisher_mappings(target_dir: &Path, sysroot: &Path) -> Result<Vec<(PathBuf, &'static str)>> {
+    let home = home()?;
+    let cargo = std::env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), PathBuf::from);
+    let mut mappings = Vec::new();
+    for (path, neutral) in [
+        (home, "/publisher"),
+        (workspace_root()?, "/src"),
+        (cargo, "/cargo"),
+        (target_dir.to_owned(), "/build"),
+        (sysroot.to_owned(), "/toolchain"),
+    ] {
+        // Cargo and rustc may use either spelling, including verbatim paths on Windows.
+        if let Ok(canonical) = path.canonicalize()
+            && canonical != path
+        {
+            mappings.push((canonical, neutral));
+        }
+        mappings.push((path, neutral));
+    }
+    Ok(mappings)
+}
+
+fn release_rustflags(target: &str, mappings: &[(PathBuf, &str)]) -> String {
+    let mut flags = vec!["-Zthreads=8".to_owned()];
+    flags.extend(
+        mappings
+            .iter()
+            .map(|(source, neutral)| format!("--remap-path-prefix={}={neutral}", source.display())),
+    );
+    if target.ends_with("-msvc") {
+        flags.push("-Ctarget-feature=+crt-static".to_owned());
+    }
+    flags.join("\x1f")
+}
+
+fn verify_remapping(binary: &Path, mappings: &[(PathBuf, &str)]) -> Result<()> {
+    let bytes = fs::read(binary)
+        .map_err(|error| format!("cannot inspect {}: {error}", binary.display()))?;
+    for (path, neutral) in mappings {
+        let path = path.to_string_lossy();
+        let native = format!("{path}{}", std::path::MAIN_SEPARATOR);
+        let slash = format!("{}/", path.replace('\\', "/"));
+        let prefixes = std::iter::once(&native).chain((slash != native).then_some(&slash));
+        for prefix in prefixes {
+            if bytes
+                .windows(prefix.len())
+                .any(|part| part == prefix.as_bytes())
+            {
+                return Err(format!(
+                    "The executable contains an unremapped publisher path for {neutral}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compiles Testrun for `target` on this host, stages it with its resources
 /// and notices, archives it and checks the extracted executable.
 fn native(
@@ -231,39 +288,63 @@ fn native(
         return Err(format!("Select the native Rust toolchain for {target}"));
     }
     let windows = target.ends_with("-msvc");
+    let on_linux = target.ends_with("-linux-gnu");
     let target_directory = work.join("target");
-    let mut build = Command::new("cargo");
-    build
-        .args([
-            "build",
-            "--locked",
-            "--release",
-            "--bin",
-            "testrun",
-            "--target",
-            target,
-        ])
-        .arg("--target-dir")
-        .arg(&target_directory)
-        .env("ANDROID_HOME", sdk)
-        .current_dir(&package);
-    if windows {
-        let key = target.to_uppercase().replace('-', "_");
-        build.env(
-            format!("CARGO_TARGET_{key}_RUSTFLAGS"),
-            "-C target-feature=+crt-static",
-        );
-    }
-    run_within(&mut build, Duration::from_mins(120))?;
-    let name = if windows { "testrun.exe" } else { "testrun" };
-    let binary = target_directory.join(target).join("release").join(name);
-    let root = format!("testrun-{version}-{target}");
-    let staged = work.join(&root);
+    fs::create_dir(&target_directory)
+        .map_err(|error| format!("cannot create {}: {error}", target_directory.display()))?;
     let sysroot = PathBuf::from(output(
         Command::new("rustc")
             .args(["--print", "sysroot"])
             .current_dir(&package),
     )?);
+    let mappings = publisher_mappings(&target_directory, &sysroot)?;
+    let flags = release_rustflags(target, &mappings);
+    run_within(
+        Command::new("cargo")
+            .args(["fetch", "--locked", "--target", target])
+            .current_dir(&package),
+        Duration::from_mins(10),
+    )?;
+    let build = || {
+        let mut cargo = Command::new("cargo");
+        cargo
+            .args([
+                "build",
+                "--locked",
+                "--release",
+                "--bin",
+                "testrun",
+                "--target",
+                target,
+            ])
+            .arg("--target-dir")
+            .arg(&target_directory)
+            .env("ANDROID_HOME", sdk)
+            .env("CARGO_ENCODED_RUSTFLAGS", &flags)
+            .current_dir(&package);
+        cargo
+    };
+    let crates = notices::metadata(&mut build(), target)?;
+    run_within(
+        build().args(on_linux.then_some("--timings")),
+        Duration::from_mins(120),
+    )?;
+    if on_linux {
+        let cache = std::env::var_os("CARGO_TARGET_DIR")
+            .ok_or("The Linux builder must set CARGO_TARGET_DIR")?;
+        let timings = PathBuf::from(cache).join("cargo-timings");
+        fs::create_dir_all(&timings)
+            .map_err(|error| format!("cannot create {}: {error}", timings.display()))?;
+        copy(
+            &target_directory.join("cargo-timings/cargo-timing.html"),
+            &timings.join("cargo-timing.html"),
+        )?;
+    }
+    let name = if windows { "testrun.exe" } else { "testrun" };
+    let binary = target_directory.join(target).join("release").join(name);
+    verify_remapping(&binary, &mappings)?;
+    let root = format!("testrun-{version}-{target}");
+    let staged = work.join(&root);
     let mut record = json!({
         "product": "testrun", "version": version, "target": target, "commit": commit,
         "cargo_lock_sha256": digest(&package.join("Cargo.lock"))?,
@@ -272,7 +353,7 @@ fn native(
         record["builder_image"] = json!(builder);
         record["base_image"] = json!(linux::BASE_IMAGE);
     }
-    stage(&package, &staged, &binary, name, record, &sysroot)?;
+    stage(&package, &staged, &binary, name, record, &sysroot, &crates)?;
     let pending = work.join("artifacts");
     fs::create_dir(&pending)
         .map_err(|error| format!("cannot create {}: {error}", pending.display()))?;
@@ -298,6 +379,7 @@ fn stage(
     name: &str,
     mut record: Value,
     sysroot: &Path,
+    crates: &[Value],
 ) -> Result<()> {
     stage_package(binary, staged, name)?;
     let share = staged.join("share/testrun");
@@ -310,6 +392,9 @@ fn stage(
         &share.join("COPYRIGHT-rust-library.html"),
     )?;
     record["binary_sha256"] = json!(digest(&staged.join("bin").join(name))?);
+    let notice_index = notices::stage_notices(package, staged, crates)?;
+    record["first_party"] = notice_index["first_party"].clone();
+    record["dependencies"] = notice_index["dependencies"].clone();
     write_json(&staged.join("BUILD.json"), &record)
 }
 
@@ -384,6 +469,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refuses_publisher_paths_in_the_built_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("testrun");
+        let publisher = root.path().join("publisher sources");
+        let mappings = [(publisher.clone(), "/src")];
+        fs::write(&binary, b"\0/src/packages/testrun/src/lib.rs\0").unwrap();
+        verify_remapping(&binary, &mappings).unwrap();
+        fs::write(&binary, format!("\0{}/src/lib.rs\0", publisher.display())).unwrap();
+        assert!(
+            verify_remapping(&binary, &mappings)
+                .unwrap_err()
+                .contains("/src")
+        );
+        let windows_mappings = [(PathBuf::from(r"C:\publisher\sources"), "/src")];
+        fs::write(&binary, b"\0C:/publisher/sources/src/lib.rs\0").unwrap();
+        assert!(
+            verify_remapping(&binary, &windows_mappings)
+                .unwrap_err()
+                .contains("/src")
+        );
+        let flags = release_rustflags("aarch64-pc-windows-msvc", &mappings);
+        assert!(
+            flags
+                .split('\x1f')
+                .any(|flag| flag == "-Ctarget-feature=+crt-static")
+        );
+    }
+
+    #[test]
     fn archives_are_unique_and_use_zip_only_for_windows() {
         let names: std::collections::BTreeSet<String> = TARGETS
             .iter()
@@ -429,7 +543,13 @@ mod tests {
             let staged = root.path().join(target).join(&folder);
             let record = json!({"product": "testrun", "version": "1.2.3", "target": target,
                 "commit": "b".repeat(40)});
-            stage(&package, &staged, &binary, name, record, &sysroot).unwrap();
+            let crate_root = root.path().join("fixture-dependency");
+            fs::create_dir_all(&crate_root).unwrap();
+            fs::write(crate_root.join("LICENSE"), "Dependency notice").unwrap();
+            let crates = [json!({"name": "acme-runtime", "version": "1.0.0",
+                "source": "registry+https://example.com/index", "license": "MIT",
+                "manifest_path": crate_root.join("Cargo.toml")})];
+            stage(&package, &staged, &binary, name, record, &sysroot, &crates).unwrap();
             let archive = root.path().join(target).join(archive_name("1.2.3", target));
             let executable = package_candidate(
                 &staged,
@@ -447,6 +567,7 @@ mod tests {
                 "share/testrun/browser/QUICKJS-LICENSE",
                 "share/testrun/browser/PLAYWRIGHT-LICENSE",
                 "share/testrun/COPYRIGHT-rust-library.html",
+                "licenses/acme-runtime-1.0.0/LICENSE",
             ] {
                 assert!(installed.join(notice).is_file(), "{target}: {notice}");
             }
@@ -455,6 +576,10 @@ mod tests {
                     .unwrap();
             assert_eq!(build["binary_sha256"], json!(digest(&binary).unwrap()));
             assert_eq!(build["commit"], json!("b".repeat(40)));
+            assert_eq!(
+                build["dependencies"][0]["notices"][0],
+                "licenses/acme-runtime-1.0.0/LICENSE"
+            );
             let file = archive.file_name().unwrap().to_string_lossy().into_owned();
             assert_eq!(
                 fs::read_to_string(archive.with_file_name(format!("{file}.sha256"))).unwrap(),

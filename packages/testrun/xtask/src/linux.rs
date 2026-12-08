@@ -29,6 +29,7 @@ const RECIPE_FILES: &[&str] = &[
 ];
 /// The builder stops and is removed if a build runs longer than this.
 const BUILD_TIMEOUT: Duration = Duration::from_mins(70);
+const CHECKOUT: &str = "/testrun-build-source";
 
 /// One supported architecture: its name, Docker platform and Rust target.
 #[derive(Clone, Copy)]
@@ -160,7 +161,7 @@ fn compiler_environment(target: Target) -> Vec<(String, String)> {
 }
 
 /// `docker create` arguments for a builder run of `command` as `user`, with
-/// the checkout at /canonic, outputs at /out, Cargo state in /cache and the
+/// the checkout at CHECKOUT, outputs at /out, Cargo state in /cache and the
 /// Android SDK at /android-sdk.
 fn create_arguments(
     identifier: &str,
@@ -175,7 +176,7 @@ fn create_arguments(
         "--user",
         user,
         "--workdir",
-        "/canonic",
+        CHECKOUT,
         "-e",
         "HOME=/cache/home",
     ]
@@ -302,7 +303,7 @@ pub fn release_build(
     .map(str::to_owned)
     .into();
     let mounts = vec![
-        mount(&workspace_root()?, "/canonic", false)?,
+        mount(&workspace_root()?, CHECKOUT, false)?,
         mount(&results, "/out", false)?,
         mount(&cache, "/cache", false)?,
         mount(sdk, "/android-sdk", true)?,

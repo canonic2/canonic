@@ -276,7 +276,7 @@ impl ControlLease {
 
 #[cfg(windows)]
 fn windows_paths(directory: &Path, target: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let digest = format!("{:x}", Sha256::digest(target.as_bytes()));
+    let digest = crate::hex::encode(&Sha256::digest(target.as_bytes()));
     (
         directory.join(format!("{digest}.lock")),
         directory.join(format!("{digest}.owner.json")),

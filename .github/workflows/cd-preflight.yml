@@ -57,7 +57,7 @@ jobs:
                    "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"]
                 else
                   ["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging"]
-                  + (if $product == "shield" then [] else ["Tests (macOS arm64)"] end)
+                  + (if $product == "shield" or $product == "testrun" then [] else ["Tests (macOS arm64)"] end)
                   | map("check / \($product) • \(.)")
                 end)
                 + (["x86_64", "aarch64"] | map("windows / \($product) on \(.)-pc-windows-msvc"))

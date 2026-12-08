@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 mod archive;
 mod candidate;
 mod linux;
+mod notices;
 mod process;
 mod publish;
 mod signing;
@@ -69,9 +70,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
-        Some("release") => {
-            Options::parse(rest, &["only", "run-id"]).and_then(|options| publish::main(&options))
-        }
+        Some("release") => Options::parse(rest, &["only", "run-id", "artifacts", "commit"])
+            .and_then(|options| publish::main(&options)),
         Some("release-build") => release_build(rest),
         Some("linux-sign") => Options::parse(rest, &["sha256"])
             .and_then(|options| signing::main(&options.positional, &options)),
