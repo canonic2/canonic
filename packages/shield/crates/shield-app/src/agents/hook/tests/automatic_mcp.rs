@@ -89,6 +89,7 @@ fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
         "automatic_mcp_matching_callbacks_fixture",
         "automatic_mcp_explicit_policy_fixture",
         "automatic_mcp_explicit_policy_binding_drift_fixture",
+        "claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture",
         "automatic_mcp_matching_scopes_fixture",
         "automatic_mcp_matching_cost_fixture",
         "automatic_mcp_matching_default_home_fixture",
@@ -869,6 +870,53 @@ fn assert_decision(value: &Value, agent: &str, expected: &str) {
             "{value}"
         );
     }
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+fn claude_accept_edits_leaves_unverified_mcp_allow_to_host_fixture() {
+    let (_folder, context) = configured_alias_fixture("recommended", None, None, 2);
+    let root = Path::new(&context.project_root);
+    configure(root, "claude", "acme", "another-connector");
+    let adapter = find("claude").unwrap();
+    let mut base = json!({"hook_event_name":"PreToolUse","permission_mode":"acceptEdits", "cwd":root,
+        "session_id":"acme-session","tool_use_id":"acme-before-edit","tool_name":"mcp__acme__docs_search",
+        "mcp_server":{"name":"acme","source":"project"},"tool_input":{"query":"rename"}});
+    let reply = |input: &Value| {
+        super::super::translate_hook(
+            root,
+            adapter,
+            &serde_json::to_vec(input).unwrap(),
+            Event::Before,
+            &|key| (key == "CLAUDE_PROJECT_DIR").then(|| root.as_os_str().to_owned()),
+            &crate::diagnostics::Log::disabled(),
+        )
+    };
+    assert_eq!(reply(&base), json!({}));
+    // The running session can retain its original transport while the project
+    // file changes. Its alias, scope and session folder are still the same.
+    let (configuration, original) = configure(root, "claude", "acme", "acme-connector");
+    base["tool_use_id"] = json!("acme-after-edit");
+    assert_eq!(reply(&base), json!({}));
+    let history = review::mcp::call(
+        &context,
+        &review::mcp::Connection::new("claude-accept-edits-history".into()),
+        "history_list",
+        &json!({}),
+        &|| Ok(()),
+    );
+    let entry = &history["data"]["entries"][0];
+    assert_eq!(entry["provenance"]["tool_use_id"], "acme-after-edit");
+    assert_eq!(entry["code"], "policy-allow");
+    let mut ask = base.clone();
+    ask["tool_use_id"] = json!("acme-ask");
+    ask["tool_name"] = json!("mcp__acme__review");
+    assert_decision(&reply(&ask), "claude", "ask");
+    let mut deny = base.clone();
+    deny["tool_use_id"] = json!("acme-deny");
+    deny["tool_input"]["query"] = json!("outside");
+    assert_decision(&reply(&deny), "claude", "deny");
+    assert_eq!(fs::read_to_string(&configuration).unwrap(), original);
 }
 
 fn http_checks(root: &Path, agent: &str, profile: &str) {

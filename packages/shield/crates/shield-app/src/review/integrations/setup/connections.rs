@@ -7,33 +7,57 @@ pub(super) fn prepare_connections(
     root: &Path,
     shared: &str,
     previous: Option<&Registration>,
-    desired: Option<&mut Registration>,
+    mut desired: Option<&mut Registration>,
     changes: &mut Vec<files::Change>,
     targets: &[String],
-) -> Result<(String, Option<String>), Error> {
+) -> Result<
+    (
+        String,
+        Option<String>,
+        super::super::claude_permissions::Bindings,
+    ),
+    Error,
+> {
+    use super::super::claude_permissions as permissions;
     // The connections are the policy files' connections. An enrolled
     // project's plan records their revision so applying it can refuse files
     // changed since review; init writes the files itself after planning.
-    let (configured, policy_revision) = if crate::layout::configured(root) {
-        let policy = crate::review::files::load(root)?;
-        let enrolled = crate::layout::enrolled(root);
-        (
-            policy.evaluator.effective().mcp_connections().clone(),
-            enrolled.then(|| policy.evaluator.revision().to_owned()),
-        )
+    let policy = if crate::layout::configured(root) {
+        Some(crate::review::files::load(root)?)
     } else {
-        (BTreeMap::new(), None)
+        None
     };
+    let empty = BTreeMap::new();
+    let configured = policy.as_ref().map_or(&empty, |policy| {
+        policy.evaluator.effective().mcp_connections()
+    });
     let shared = prepare_configured(
         root,
         shared,
         previous,
-        desired,
+        desired.as_deref_mut(),
         changes,
         targets,
-        &configured,
+        configured,
     )?;
-    Ok((shared, policy_revision))
+    let claude = agents::find("claude").expect("Claude adapter");
+    let bindings = if selected(targets, claude) {
+        let owned = permissions::owned(previous)?;
+        let rules = policy
+            .as_ref()
+            .map(|policy| {
+                permissions::selected(root, previous, desired.as_deref(), &policy.evaluator, true)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        permissions::prepare(root, changes, &owned, desired, &rules, &shared)?
+    } else {
+        permissions::Bindings::new()
+    };
+    let policy_revision = policy
+        .filter(|_| !bindings.is_empty() || crate::layout::enrolled(root))
+        .map(|policy| policy.evaluator.revision().to_owned());
+    Ok((shared, policy_revision, bindings))
 }
 
 pub(in crate::review::integrations) fn prepare_configured(

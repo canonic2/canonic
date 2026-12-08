@@ -157,6 +157,26 @@ pub(super) fn validate_plan_recovery(root: &Path, plan: &super::Plan) -> Result<
     validate_recovery_with(root, &plan.files, true)
 }
 
+pub(super) fn validate_native_publication(
+    root: &Path,
+    plan: &super::Plan,
+    started: bool,
+    finished: bool,
+) -> Result<(), Error> {
+    use super::claude_permissions::{SETTINGS, same_settings};
+    if let Some(change) = plan.files.iter().find(|change| change.path == SETTINGS) {
+        let current = read_with(root, SETTINGS, true)?;
+        let before = !finished && same_settings(current.as_deref(), change.before.as_deref())?;
+        let after = started && same_settings(current.as_deref(), change.after.as_deref())?;
+        if !before && !after {
+            return Err(Error::Invalid(
+                "Claude permissions changed during publication. Review the pending setup to preserve user entries",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_recovery_with(root: &Path, files: &[Change], legacy: bool) -> Result<(), Error> {
     for f in files {
         let value = read_with(root, &f.path, legacy)?;
@@ -257,18 +277,30 @@ fn restrict_private(path: &Path) -> Result<(), Error> {
 }
 
 pub(in crate::review) fn publish(root: &Path, files: &[Change]) -> Result<(), Error> {
-    publish_with(root, files, false)
+    publish_with(root, files, false, false)
 }
 
 pub(super) fn publish_plan(root: &Path, plan: &super::Plan) -> Result<(), Error> {
     super::legacy::validate_plan(plan)?;
-    publish_with(root, &plan.files, true)
+    publish_with(
+        root,
+        &plan.files,
+        true,
+        super::claude_permissions::publishes_permissions(plan),
+    )
 }
 
-fn publish_with(root: &Path, files: &[Change], legacy: bool) -> Result<(), Error> {
+fn publish_with(root: &Path, files: &[Change], legacy: bool, native: bool) -> Result<(), Error> {
     validate_recovery_with(root, files, legacy)?;
     for f in files {
         let current = read_with(root, &f.path, legacy)?;
+        if native
+            && f.path == super::claude_permissions::SETTINGS
+            && !super::claude_permissions::same_settings(current.as_deref(), f.before.as_deref())?
+            && !super::claude_permissions::same_settings(current.as_deref(), f.after.as_deref())?
+        {
+            return Err(Error::StaleSnapshot);
+        }
         let after = super::reconcile::reconcile(
             &f.path,
             f.before.as_deref(),

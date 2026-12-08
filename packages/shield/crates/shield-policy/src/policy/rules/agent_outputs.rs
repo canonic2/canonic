@@ -3,9 +3,57 @@
 use crate::policy::{Decision, Error, Profile, rules::Rule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 use super::selectors;
+
+pub(crate) const CLAUDE_MCP_PERMISSIONS: &str = "claude-mcp-permissions-v1";
+
+/// Whole-tool outputs belong to an MCP integration, separate from call rules.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpAgents {
+    claude: Claude,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Claude {
+    permissions: BTreeMap<String, super::Decisions>,
+}
+
+impl McpAgents {
+    pub(crate) fn claude_permissions(&self) -> &BTreeMap<String, super::Decisions> {
+        &self.claude.permissions
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if !(1..=64).contains(&self.claude.permissions.len()) {
+            return Err(Error::Contract(
+                "Claude MCP permissions must name 1 to 64 tools",
+            ));
+        }
+        for (tool, decision) in &self.claude.permissions {
+            if !valid_claude_mcp_tool(tool) {
+                return Err(Error::Contract(
+                    "Claude MCP permission requires an exact unqualified tool name",
+                ));
+            }
+            decision.validate(true, false)?;
+        }
+        Ok(())
+    }
+}
+
+/// Names that can be emitted literally as a Claude MCP permission rule.
+#[must_use]
+pub fn valid_claude_mcp_tool(tool: &str) -> bool {
+    (1..=128).contains(&tool.len())
+        && tool
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        && !tool.contains("__")
+}
 
 /// Most prefixes one rule can declare.
 pub(in crate::policy) const MAX_PREFIXES: usize = 16;

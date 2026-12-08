@@ -53,8 +53,16 @@ permission by similarity.
 Run `shield status` or `shield doctor` to inspect discovered aliases, matched
 packs/profiles and unsupported or ambiguous configuration. Shield's native hooks
 must be installed and loaded for decisions to reach the agent. Codex uses its
-PermissionRequest hook to allow a call that otherwise needs a generic tool prompt;
-Claude uses its native permission reply. Shell prefix rules do not decide MCP calls.
+PermissionRequest hook to allow a call that otherwise needs a generic tool prompt.
+Shell prefix rules do not decide MCP calls.
+
+With policy schema version 2, a policy Allow for a third-party MCP call in
+Claude Code's Accept Edits mode leaves approval to Claude Code. An active pack
+can [declare a native permission](#declare-native-claude-permissions) for an
+exact tool. Shield's PreToolUse hook still returns applicable policy Ask and
+Deny decisions. Claude reports the server name and configuration scope. A session
+can keep using its startup connection after the project file changes.
+[Claude Code's MCP setup guide](https://code.claude.com/docs/en/mcp-quickstart#troubleshooting)
 
 Discovery supports ordinary stdio settings and endpoint-only HTTP entries.
 Unsupported headers/authentication fields or connection formats cannot establish
@@ -337,3 +345,43 @@ general script tools need their own execution policy.
 Pack decision fixtures can supply an `mcp` connection map alongside `input`.
 This exercises explicit association and resolved settings through the same
 candidate evaluator as runtime policy; the fixture starts no connector.
+
+## Declare native Claude permissions
+
+A pack can add `agents.claude.permissions` to an MCP integration. Include
+`claude-mcp-permissions-v1` and `mcp-integrations-v1` in the pack's capabilities.
+
+```yaml
+mcp_integrations:
+  images:
+    transport: stdio
+    fields:
+      /command: {exact: acme-images}
+    agents:
+      claude:
+        permissions:
+          image_edit: allow
+          image_review: ask
+          image_delete: deny
+```
+
+An integration can declare up to 64 tools. Each name is exact and unqualified,
+with up to 128 ASCII letters, digits, underscores or hyphens. The `__` separator
+is reserved. A tool can use a single decision or a `loose`, `recommended`, and
+`strict` decision map. Shield uses the active profile and the configured alias of
+a matching server. For the alias `images`, the example writes
+`mcp__images__image_edit` to `permissions.allow` in `.claude/settings.local.json`.
+
+Shield publishes these entries during reviewed setup and policy activation.
+When Hub manages the integration, Hub publishes the configured connections and
+hooks, and Shield publishes the pack's native permissions. Run reviewed
+`shield mcp setup` to reconcile entries after changing a server in Claude or
+Hub directly. Shield preserves existing user entries and updates or removes its
+own entries when the active declarations or bindings change. The existing pack
+review lists changes to whole-tool declarations. For conflicting declarations,
+Shield emits the most restrictive decision. Claude applies Deny before Ask and
+Ask before Allow across its settings.
+
+A native permission applies to the entire named tool. For a call the Shield hook
+receives, Shield still checks the arguments and returns applicable per-call Ask
+or Deny. Claude can apply native permissions independently of hook loading.

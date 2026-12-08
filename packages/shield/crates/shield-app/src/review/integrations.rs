@@ -83,6 +83,7 @@ mod choice;
 pub(crate) mod host_definition;
 pub(crate) use choice::IntegrationChoice;
 pub(in crate::review) mod activation;
+mod claude_permissions;
 mod connections;
 pub(crate) use activation::resume_launch as resume_mcp_launch;
 mod legacy;
@@ -137,6 +138,10 @@ pub(in crate::review) struct Registration {
     pub(in crate::review) approved_tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(in crate::review) connections: std::collections::BTreeMap<String, Value>,
+    /// Exact permission occurrences Shield published. Older ownership readers
+    /// refuse the new field rather than discarding it while editing a registration.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    claude_mcp_permissions: crate::agents::claude_permissions::Rules,
     /// The exact publisher definition files Shield wrote, when one is set up.
     /// The record key predates Hub and stays `box_definition`.
     #[serde(
@@ -168,6 +173,8 @@ pub(in crate::review) struct Plan {
     /// files stay in place for the publisher to adopt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::review) handed_over: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    claude_mcp_bindings: claude_permissions::Bindings,
 }
 
 pub(in crate::review) fn registration(meta: &Value) -> Result<Option<Registration>, Error> {
@@ -527,6 +534,10 @@ pub(in crate::review) fn apply_owned(
     )
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the ordered stage, file writes and ownership receipt share one lease"
+)]
 pub(in crate::review) fn apply_owned_guarded(
     context: &Context,
     expected: &Value,
@@ -538,8 +549,13 @@ pub(in crate::review) fn apply_owned_guarded(
     publication.check(context)?;
     checkpoint()?;
     maintenance::validate(plan)?;
-    privacy::validate(Path::new(&context.project_root), plan)?;
     let root = Path::new(&context.project_root);
+    privacy::validate(root, plan)?;
+    let native_key = claude_permissions::publication_key(plan)?;
+    let native_authority = native_key.is_some()
+        && plan.scope_reason.as_deref() != Some(claude_permissions::CANCEL_REASON);
+    let activation = activation::publication_owner(expected, activation, native_authority)?;
+    claude_permissions::validate(root, plan)?;
     // The connections reviewed came from the policy files; refuse files that
     // changed since. Without files there are no connections to compare.
     let files_revision = if crate::layout::configured(root) {
@@ -552,7 +568,9 @@ pub(in crate::review) fn apply_owned_guarded(
         activation::check_owner(state, expected, activation)?;
         let current = crate::review::project::metadata(state);
         validate_pending_ownership(&current)?;
-        if pending(&current)?.is_none()
+        let initial = pending(&current)?.is_none();
+        if activation.is_none()
+            && (native_authority || initial)
             && plan.policy_revision.is_some()
             && plan.policy_revision != files_revision
         {
@@ -567,25 +585,12 @@ pub(in crate::review) fn apply_owned_guarded(
                 "integration changed during confirmation; review again",
             ));
         }
-        files::validate_plan_recovery(Path::new(&context.project_root), plan)?;
-        if plan.touches_shared() {
-            reconcile::reconcile(
-                ".mcp.json",
-                plan.before.as_deref(),
-                shared_after(plan),
-                read_file(Path::new(&context.project_root))?.as_deref(),
-            )?;
-        }
-        if pending(&current)?.is_none() {
-            files::validate_plan_before(Path::new(&context.project_root), plan)?;
-        }
-        if plan.touches_shared()
-            && read_file(Path::new(&context.project_root))? != plan.before
-            && pending(&current)?.is_none()
-        {
-            return Err(Error::Invalid(
-                "MCP file changed during confirmation; review again",
-            ));
+        let native_started = native_key
+            .as_ref()
+            .map(|key| current[claude_permissions::PUBLICATION] == key.as_str());
+        validate_reviewed_agent_files(root, plan, initial, native_started)?;
+        if let Some(key) = &native_key {
+            state.operator[claude_permissions::PUBLICATION] = json!(key);
         }
         state.operator["integration_pending"] = json!(plan);
         // Revocations take effect before publication, so an interrupted
@@ -595,20 +600,30 @@ pub(in crate::review) fn apply_owned_guarded(
         write_modes(context, state, revoked)?;
         Ok(json!({}))
     })?;
-    privacy::validate(Path::new(&context.project_root), plan)?;
+    privacy::validate(root, plan)?;
     // The committed repair plan owns these bytes. All competing output
     // publishers wait on the projection lease, leaving request authority free.
     let current = store.read_following_files()?;
     current.check(context)?;
     activation::check_owner(&current, expected, activation)?;
+    if activation.is_none()
+        && native_authority
+        && plan
+            .policy_revision
+            .as_ref()
+            .is_some_and(|reviewed| reviewed != &current.policy_revision)
+    {
+        return Err(Error::StaleSnapshot);
+    }
     if current.operator["integration_pending"] != json!(plan)
         || current.operator["integration"] != expected["integration"]
     {
         return Err(Error::StaleSnapshot);
     }
-    files::validate_plan_recovery(Path::new(&context.project_root), plan)?;
-    publish(Path::new(&context.project_root), plan)?;
-    files::publish_plan(Path::new(&context.project_root), plan)?;
+    files::validate_plan_recovery(root, plan)?;
+    publish(root, plan)?;
+    claude_permissions::validate(root, plan)?;
+    files::publish_plan(root, plan)?;
     store.update_checkpoint(context, &|| Ok(()), |state| {
         activation::check_owner(state, expected, activation)?;
         if state.operator["integration_pending"] != json!(plan)
@@ -617,7 +632,10 @@ pub(in crate::review) fn apply_owned_guarded(
             return Err(Error::Invalid("integration repair plan changed"));
         }
         validate_pending_ownership(&crate::review::project::metadata(state))?;
-        files::validate_plan_recovery(Path::new(&context.project_root), plan)?;
+        files::validate_plan_recovery(root, plan)?;
+        if native_key.is_some() {
+            files::validate_native_publication(root, plan, true, true)?;
+        }
         let previous = registration(&state.operator)?;
         super::session_grants::preserve_integration(
             state,
@@ -627,12 +645,43 @@ pub(in crate::review) fn apply_owned_guarded(
         if let Some(metadata) = state.operator.as_object_mut() {
             metadata.remove("integration_verification");
             metadata.remove("integration_publication");
+            metadata.remove(claude_permissions::PUBLICATION);
         }
         state.operator["integration"] = json!(plan.desired);
         state.operator["integration_pending"] = Value::Null;
         write_modes(context, state, mode_changes(plan, &state.settings))?;
         Ok(json!({}))
     })?;
+    Ok(())
+}
+
+fn validate_reviewed_agent_files(
+    root: &Path,
+    plan: &Plan,
+    initial: bool,
+    native_started: Option<bool>,
+) -> Result<(), Error> {
+    files::validate_plan_recovery(root, plan)?;
+    if let Some(started) = native_started {
+        files::validate_native_publication(root, plan, started, false)?;
+    }
+    if plan.touches_shared() {
+        let current = read_file(root)?;
+        reconcile::reconcile(
+            ".mcp.json",
+            plan.before.as_deref(),
+            shared_after(plan),
+            current.as_deref(),
+        )?;
+        if initial && current != plan.before {
+            return Err(Error::Invalid(
+                "MCP file changed during confirmation; review again",
+            ));
+        }
+    }
+    if initial {
+        files::validate_plan_before(root, plan)?;
+    }
     Ok(())
 }
 

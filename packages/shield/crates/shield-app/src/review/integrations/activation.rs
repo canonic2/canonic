@@ -1,6 +1,9 @@
 //! Connection projection publication belongs to the same confirmed policy activation.
-use super::{Context, Error, Plan, Value, agents, files, json, pending, registration, setup};
-use crate::{mcp_connections::Connections, review::storage::Store};
+use super::{
+    Context, Error, Plan, Value, agents, claude_permissions, files, json, pending, registration,
+    setup,
+};
+use crate::{configuration::Evaluator, mcp_connections::Connections, review::storage::Store};
 use std::path::Path;
 #[cfg(test)]
 mod tests;
@@ -11,23 +14,33 @@ pub(in crate::review) fn prepare(
     before: &Connections,
     after: &Connections,
     revision: &str,
+    evaluator: &Evaluator,
 ) -> Result<Option<Plan>, Error> {
     let Some(previous) = registration(metadata)? else {
         return Ok(None);
     };
-    let targets: Vec<String> = agents::ADAPTERS
+    let connection_targets: Vec<String> = agents::ADAPTERS
         .iter()
         .map(|a| a.spec().id)
         .filter(|agent| previous.covers(agent) && affected(before, after, agent))
         .map(str::to_owned)
         .collect();
+    let claude_connections = connection_targets.iter().any(|agent| agent == "claude");
+    let owned = claude_permissions::owned(Some(&previous))?;
+    let rules = claude_permissions::selected(
+        root,
+        Some(&previous),
+        Some(&previous),
+        evaluator,
+        claude_connections,
+    )?;
+    let reconcile_claude = claude_connections || rules.rules != owned;
+    let mut targets = connection_targets.clone();
+    if reconcile_claude && !claude_connections {
+        targets.push("claude".into());
+    }
     if targets.is_empty() {
         return Ok(None);
-    }
-    if pending(metadata)?.is_some() {
-        return Err(Error::Invalid(
-            "confirmed agent setup is pending; continue or review it in this session before changing connections",
-        ));
     }
     let shared = targets
         .iter()
@@ -45,9 +58,25 @@ pub(in crate::review) fn prepare(
         Some(&previous),
         Some(&mut desired),
         &mut files,
-        &targets,
+        &connection_targets,
         after,
     )?;
+    let claude_mcp_bindings = if reconcile_claude {
+        claude_permissions::prepare(root, &mut files, &owned, Some(&mut desired), &rules, &after)?
+    } else {
+        claude_permissions::Bindings::new()
+    };
+    if connection_targets.is_empty()
+        && previous == desired
+        && files.iter().all(|change| change.before == change.after)
+    {
+        return Ok(None);
+    }
+    if pending(metadata)?.is_some() {
+        return Err(Error::Invalid(
+            "confirmed agent setup is pending; continue or review it in this session before changing connections",
+        ));
+    }
     let plan = Plan {
         targets: Some(targets),
         scope_reason: None,
@@ -59,6 +88,7 @@ pub(in crate::review) fn prepare(
         desired: Some(desired),
         files,
         handed_over: Vec::new(),
+        claude_mcp_bindings,
     };
     super::maintenance::validate(&plan)?;
     super::privacy::validate(root, &plan)?;
@@ -168,6 +198,22 @@ pub(super) fn check_owner(
         return Err(Error::StaleSnapshot);
     }
     Ok(())
+}
+
+/// Generic setup resume must honor the same owner as activation resume.
+pub(super) fn publication_owner<'a>(
+    expected: &'a Value,
+    activation: Option<&'a str>,
+    native: bool,
+) -> Result<Option<&'a str>, Error> {
+    let marker = &expected["integration_publication"];
+    if activation.is_none() && native && marker.is_object() {
+        return marker["policy_revision"]
+            .as_str()
+            .map(Some)
+            .ok_or(Error::StaleSnapshot);
+    }
+    Ok(activation)
 }
 
 /// A cached launcher can finish its own confirmed publication before resolving

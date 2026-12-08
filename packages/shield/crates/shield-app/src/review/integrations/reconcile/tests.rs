@@ -1,4 +1,27 @@
 use super::*;
+
+#[test]
+fn claude_mcp_permission_recovery_preserves_duplicate_occurrences() {
+    let rule = "mcp__acme__image_edit";
+    for count in [1, 2] {
+        let before = json!({"permissions":{"deny":vec![rule; count]}}).to_string();
+        let after = json!({"permissions":{"deny":vec![rule; count - 1]}}).to_string();
+        let current = json!({"permissions":{"deny":[rule, rule]},"userSetting":true}).to_string();
+        let merged = reconcile(
+            ".claude/settings.local.json",
+            Some(&before),
+            Some(&after),
+            Some(&current),
+        )
+        .unwrap()
+        .unwrap();
+        let merged: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            merged,
+            json!({"permissions":{"deny":[rule]},"userSetting":true})
+        );
+    }
+}
 use serde_json::json;
 
 fn text(value: impl Into<Value>) -> String {

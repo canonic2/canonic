@@ -2,7 +2,7 @@
 use super::Plan;
 use crate::{
     mcp_connections::{Connection, Connections},
-    policy::{Error, selectors},
+    policy::{Decision, Error, selectors},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -59,6 +59,46 @@ impl ResolvedMcp {
 }
 
 impl Plan {
+    pub(crate) fn has_claude_mcp_permissions(&self) -> bool {
+        self.metadata.packs.iter().any(|pack| {
+            pack.document
+                .mcp_integrations
+                .values()
+                .any(|integration| integration.agents.is_some())
+        })
+    }
+
+    pub(crate) fn claude_mcp_permissions(
+        &self,
+        connection: &Connection,
+    ) -> Result<BTreeMap<String, Decision>, Error> {
+        let mut decisions = BTreeMap::<String, Decision>::new();
+        if !connection.enabled || !connection.agents.contains_key("claude") {
+            return Ok(decisions);
+        }
+        for pack in &self.metadata.packs {
+            let association = connection.packs.get(&pack.document.id);
+            for (name, integration) in &pack.document.mcp_integrations {
+                let Some(outputs) = &integration.agents else {
+                    continue;
+                };
+                if association.is_some_and(|selected| selected != name)
+                    || !integration.matches(connection)?
+                {
+                    continue;
+                }
+                for (tool, decision) in outputs.claude_permissions() {
+                    let decision = decision.selected(pack.profile);
+                    decisions
+                        .entry(tool.clone())
+                        .and_modify(|current| *current = (*current).max(decision))
+                        .or_insert(decision);
+                }
+            }
+        }
+        Ok(decisions)
+    }
+
     pub(crate) fn has_mcp_integrations(&self) -> bool {
         self.metadata
             .packs

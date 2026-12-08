@@ -243,7 +243,7 @@ pub struct Rule {
     #[serde(skip)]
     pub(super) matcher: Option<Matcher>,
 }
-pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     input: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(input).map(Some)

@@ -256,7 +256,7 @@ pub(in crate::review) fn write_controlled(
     if let Some(reviewed) = reviewed {
         renders_as_reviewed(&files, reviewed)?;
     }
-    let plan = connection_plan(root, before, &candidate, evaluator, prefix_review)?;
+    let plan = connection_plan(root, before, evaluator, prefix_review)?;
     if let Some(plan) = &plan {
         integrations::activation::stage(&mut meta, plan, proposal)?;
         integrations::activation::own(&mut meta, &revision);
@@ -437,30 +437,26 @@ fn applied(state: &mut State, context: &Context, id: &str, mechanism: &str) -> R
     Ok(())
 }
 
-/// The rewrite of registered agents' MCP entries this edit's connection
-/// changes need, when Shield is registered with any agent.
+/// Reconcile registered agents' MCP connections and whole-tool permissions.
 fn connection_plan(
     root: &Path,
     before: &State,
-    candidate: &Value,
     evaluator: &Evaluator,
     prefix_review: Option<&str>,
 ) -> Result<Option<integrations::Plan>, Error> {
-    let lock = |candidate: &Value| candidate["lock"].get("mcp").cloned();
-    if before.operator["integration"].is_null()
-        || lock(&before.candidates["project"]) == lock(candidate)
-    {
+    if before.operator["integration"].is_null() {
         return Ok(None);
     }
-    let previous =
-        serde_json::from_value(lock(&before.candidates["project"]).unwrap_or_else(|| json!({})))
-            .map_err(|_| Error::Invalid("invalid retained MCP connection settings"))?;
+    let lock = before.candidates["project"]["lock"].get("mcp").cloned();
+    let previous = serde_json::from_value(lock.unwrap_or_else(|| json!({})))
+        .map_err(|_| Error::Invalid("invalid retained MCP connection settings"))?;
     let mut plan = integrations::activation::prepare(
         root,
         &before.operator,
         &previous,
         evaluator.effective().mcp_connections(),
         evaluator.revision(),
+        evaluator,
     )?;
     if let Some(plan) = &mut plan {
         plan.prefix_review = prefix_review.map(str::to_owned);

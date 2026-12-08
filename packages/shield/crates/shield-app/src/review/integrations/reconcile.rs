@@ -1,7 +1,7 @@
 //! Apply a confirmed file delta without claiming unrelated host configuration.
 use super::{Error, MAX_CONFIG};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod callbacks;
 mod ordered;
@@ -41,7 +41,10 @@ pub(super) fn resolve(
     {
         return Err(Error::Invalid("integration configuration exceeds limit"));
     }
-    let mut output = if current == after {
+    let mut output = if current == after
+        || (path == super::claude_permissions::SETTINGS
+            && super::claude_permissions::same_settings(current, after).is_ok_and(|same| same))
+    {
         (current.map(str::to_owned), false)
     } else if current == before {
         (after.map(str::to_owned), false)
@@ -262,10 +265,18 @@ fn value(
         let old: BTreeSet<_> = rows(before).iter().filter_map(Value::as_str).collect();
         let new: BTreeSet<_> = rows(after).iter().filter_map(Value::as_str).collect();
         let mut actual = rows(current).to_vec();
+        let claude_permissions = path.first() == Some(&"permissions");
+        if claude_permissions
+            && !merge_native_occurrences(rows(before), rows(after), &mut actual, conflict)
+        {
+            return choose(after, current, conflict, kept).map(Option::<&Value>::cloned);
+        }
         actual.retain(|entry| {
-            entry
-                .as_str()
-                .is_none_or(|value| !old.contains(value) || new.contains(value))
+            entry.as_str().is_none_or(|value| {
+                (claude_permissions && pack_permission(value))
+                    || !old.contains(value)
+                    || new.contains(value)
+            })
         });
         let mut present: BTreeSet<_> = actual
             .iter()
@@ -281,6 +292,75 @@ fn value(
         return Ok((!actual.is_empty() || after.is_some()).then_some(Value::Array(actual)));
     }
     atom(before, after, current, conflict, kept)
+}
+
+fn pack_permission(rule: &str) -> bool {
+    rule.strip_prefix("mcp__")
+        .and_then(|name| name.split_once("__"))
+        .is_some_and(|(alias, tool)| {
+            alias != "shield" && crate::policy::rules::agent_outputs::valid_claude_mcp_tool(tool)
+        })
+}
+
+fn permission_counts(entries: &[Value]) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    for entry in entries
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| pack_permission(name))
+    {
+        *counts.entry(entry).or_default() += 1;
+    }
+    counts
+}
+
+fn merge_native_occurrences(
+    before: &[Value],
+    after: &[Value],
+    current: &mut Vec<Value>,
+    conflict: Conflict,
+) -> bool {
+    let old = permission_counts(before);
+    let new = permission_counts(after);
+    let actual = permission_counts(current);
+    let count =
+        |counts: &BTreeMap<&str, usize>, entry| counts.get(entry).copied().unwrap_or_default();
+    // An identical entry added by someone else while publication was pending
+    // cannot be adopted as Shield-owned by an automatic retry.
+    if conflict != Conflict::ReplaceOwned
+        && new.iter().any(|(entry, desired)| {
+            let previous = count(&old, entry);
+            *desired > previous && count(&actual, entry) > previous
+        })
+    {
+        return false;
+    }
+    // Apply removals by occurrence, retaining the user copies present when
+    // the plan was reviewed and removing at most the planned delta on retry.
+    let mut remove: BTreeMap<_, _> = old
+        .iter()
+        .filter_map(|(entry, previous)| {
+            let desired = count(&new, entry);
+            let delta = previous
+                .saturating_sub(desired)
+                .min(count(&actual, entry).saturating_sub(desired));
+            (delta != 0).then_some((*entry, delta))
+        })
+        .collect();
+    current.reverse();
+    current.retain(|entry| {
+        let Some(count) = entry
+            .as_str()
+            .and_then(|text| remove.get_mut(text))
+            .filter(|count| **count != 0)
+        else {
+            return true;
+        };
+        *count -= 1;
+        false
+    });
+    current.reverse();
+    true
 }
 
 fn atomic(path: &[&str], before: Option<&Value>, after: Option<&Value>) -> bool {

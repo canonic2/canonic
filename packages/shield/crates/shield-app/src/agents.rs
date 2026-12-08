@@ -5,6 +5,7 @@ use std::path::Path;
 
 mod antigravity;
 mod claude_code;
+pub(crate) use claude_code::permissions as claude_permissions;
 mod codex;
 mod copilot;
 pub(crate) mod detection;

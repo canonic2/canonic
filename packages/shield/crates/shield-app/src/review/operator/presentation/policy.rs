@@ -336,6 +336,9 @@ fn changes(changes: &Value, candidate: &Value) -> Vec<String> {
                     format!("~ access paths: {}", access_paths(&change["after"]))
                 }
                 (Some("policy_contract"), _) => "~ explicit access policy".into(),
+                (Some("claude_mcp_permissions"), _) => {
+                    crate::review::changes::diff::claude_mcp_lines(change, label).join("\n")
+                }
                 (Some("mcp"), _)
                     if change.get("before").is_none() && change.get("after").is_none() =>
                 {
