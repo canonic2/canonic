@@ -6,7 +6,7 @@ use crate::review::observations::{self, Host};
 use crate::{agents::Event, policy, runtime::Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, io::Read, path::Path, process::ExitCode};
+use std::{fs, io::Read, path::Path, process::ExitCode, sync::Arc};
 
 const MAX_INPUT: usize = 65_536;
 
@@ -315,16 +315,21 @@ impl PendingNativeHistory {
 pub(crate) struct Prepared {
     project: Project,
     snapshot: crate::runtime::Snapshot,
-    mcp: Option<PreparedMcp>,
+    mcp: Option<Arc<PreparedMcp>>,
 }
 
 pub(crate) type PreparedResult = Result<Prepared, crate::runtime::Error>;
 
-struct PreparedMcp {
+pub(crate) struct PreparedMcp {
     namespace: String,
     alias: String,
-    resolved: std::sync::Arc<policy::resolution::compiled::ResolvedMcp>,
-    observation: Option<crate::agents::McpObservation>,
+    resolved: Arc<policy::resolution::compiled::ResolvedMcp>,
+    binding: McpBinding,
+}
+
+enum McpBinding {
+    Managed(crate::mcp_connections::Transport),
+    Observed(crate::agents::McpObservation),
 }
 
 impl Prepared {
@@ -1267,10 +1272,8 @@ fn evaluate_mcp_policy(
     let Ok(evidence) = snapshot.evaluate_resource(request, resource) else {
         return (failure(Some(&input.request_id), "invalid-input"), 2);
     };
-    if prepared
-        .observation
-        .as_ref()
-        .is_some_and(|o| o.verify().is_err())
+    if let McpBinding::Observed(observation) = &prepared.binding
+        && observation.verify().is_err()
     {
         return (failure(Some(&input.request_id), "mcp-binding-changed"), 2);
     }
