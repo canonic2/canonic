@@ -48,6 +48,17 @@ fn birth_alive(saved: &Value) -> bool {
         })
 }
 
+/// The native birth of the service that wrote its pid to `service.pid`.
+fn service_birth(runtime: &Runtime) -> Value {
+    let pid: i32 = fs::read_to_string(runtime.manager.checkout.join("service.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let info = libproc::proc_pid::pidinfo::<libproc::bsd_info::BSDInfo>(pid, 0).unwrap();
+    json!({"pid":pid,"birth_seconds":info.pbi_start_tvsec,"birth_micros":info.pbi_start_tvusec})
+}
+
 fn ready(value: &Value) -> bool {
     value["execution"]["phase"] == "running"
         && value["operation"]["phase"] == "succeeded"
@@ -888,13 +899,7 @@ fn removal_only_stops_running_work_for_a_fresh_review() {
         json!({"command":"run_targets","workspace":"acme","targets":["worker"],"request_id":execution,"detach":true,"environment":{}}),
     );
     wait_execution(&runtime, &execution, ready);
-    let pid: i32 = fs::read_to_string(runtime.manager.checkout.join("service.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let info = libproc::proc_pid::pidinfo::<libproc::bsd_info::BSDInfo>(pid, 0).unwrap();
-    let birth = json!({"pid":pid,"birth_seconds":info.pbi_start_tvsec,"birth_micros":info.pbi_start_tvusec});
+    let birth = service_birth(&runtime);
     let preview = runtime.call(&["workspace", "remove", "-w", "acme", "--dry-run"]);
     let plan = &preview["removal"]["plan"];
     assert_eq!(plan["stops"], json!([execution]), "{preview}");
@@ -943,6 +948,21 @@ fn removal_only_stops_running_work_for_a_fresh_review() {
             .contains("running work differs"),
         "{refused}"
     );
+    // The refusal names the current running work and retries exactly the
+    // reviewed removal, which kept the workspace data.
+    let context = &refused["error"]["context"];
+    assert_eq!(
+        context["executions"],
+        json!([execution, second]),
+        "{refused}"
+    );
+    assert_eq!(context["next_actions"][0]["tool"], "process_stop");
+    assert_eq!(context["next_actions"][1]["tool"], "workspace_remove");
+    assert_eq!(
+        context["next_actions"][1]["arguments"]["keep"],
+        json!(["data"]),
+        "{refused}"
+    );
     assert_execution_ready(&runtime, &execution);
     assert_execution_ready(&runtime, &second);
 
@@ -969,6 +989,77 @@ fn removal_only_stops_running_work_for_a_fresh_review() {
     assert!(!birth_alive(&birth));
     assert!(!added.exists());
     assert!(runtime.manager.checkout.join("service.pid").exists());
+    assert!(client.close().success());
+}
+
+#[test]
+fn confirmed_removal_of_a_never_ready_service_stops_it_or_refuses_with_its_execution() {
+    let runtime = Runtime::new(json!({"version":2,"services":{"worker":{"kind":"process",
+            "command":["/bin/sh","-c","echo $$ > service.pid; exec /bin/sleep 300"],
+            "ready":{"exec":{"command":["/usr/bin/false"]}}}}}));
+    let execution = format!("{:032x}", 921);
+    invoke(
+        &runtime,
+        json!({"command":"run_targets","workspace":"acme","targets":["worker"],"request_id":execution,"detach":true,"environment":{}}),
+    );
+    let waiting = wait_execution(&runtime, &execution, |value| {
+        runtime.manager.checkout.join("service.pid").exists()
+            && value["execution"]["phase"] == "waiting"
+    });
+    assert_eq!(waiting["instances"][0]["phase"], "starting", "{waiting}");
+    let birth = service_birth(&runtime);
+    let preview = runtime.call(&["workspace", "remove", "-w", "acme", "--dry-run"]);
+    let data = Path::new(preview["workspace"]["data_path"].as_str().unwrap());
+    let mut client = crate::workspaces::mcp::Client::start(
+        &runtime.manager.root,
+        &runtime.manager.project,
+        json!({"elicitation":{"form":{}}}),
+    );
+    // Running work writes workspace data while the person reads the review:
+    // the confirmation no longer matches it, so nothing is stopped or removed.
+    let id = client.request("workspace_remove", json!({"workspace":"acme"}));
+    let form = client.recv();
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    fs::write(data.join("written-during-review"), "acme").unwrap();
+    let accepted = Instant::now();
+    client.answer(&form, "accept");
+    let refused = client.result(id);
+    assert!(accepted.elapsed() < Duration::from_secs(10), "{refused}");
+    let error = &refused["error"];
+    assert_eq!(error["code"], "inventory_changed", "{refused}");
+    assert_eq!(
+        error["context"]["executions"],
+        json!([execution]),
+        "{refused}"
+    );
+    let next = &error["context"]["next_actions"];
+    assert_eq!(next[0]["tool"], "process_stop", "{refused}");
+    assert_eq!(
+        next[0]["arguments"]["workspace"],
+        preview["workspace"]["id"]
+    );
+    assert_eq!(next[1]["tool"], "workspace_remove", "{refused}");
+    let still = invoke(
+        &runtime,
+        json!({"command":"execution","execution":execution}),
+    );
+    assert_eq!(still["execution"]["phase"], "waiting", "{still}");
+    assert!(birth_alive(&birth));
+
+    // A fresh review stops the work it lists and removes the workspace.
+    let id = client.request("workspace_remove", json!({"workspace":"acme"}));
+    let form = client.recv();
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    let accepted = Instant::now();
+    client.answer(&form, "accept");
+    let removed = client.result(id);
+    assert!(accepted.elapsed() < Duration::from_secs(10), "{removed}");
+    assert_eq!(
+        removed["data"]["operation"]["phase"], "succeeded",
+        "{removed}"
+    );
+    assert!(!data.join("written-during-review").exists());
+    assert!(!birth_alive(&birth));
     assert!(client.close().success());
 }
 

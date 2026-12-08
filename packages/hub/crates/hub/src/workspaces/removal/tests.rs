@@ -2421,6 +2421,43 @@ fn workers_and_recovery_requests_respect_generations_owners_and_outcomes() {
 }
 
 #[test]
+fn a_refused_removal_is_retried_with_the_resources_it_kept() {
+    let project = Path::new("/acme/project");
+    let selection = crate::workspaces::model::CleanupSelection {
+        discard_changes: false,
+        worktree: false,
+        branches: true,
+        data: false,
+        history: false,
+    };
+    let retry = super::retry_action(project, "acme", "remove", Some(&selection));
+    assert_eq!(retry["tool"], "workspace_remove");
+    assert_eq!(
+        retry["arguments"]["keep"],
+        serde_json::json!(["checkout", "data"])
+    );
+    assert!(retry["arguments"].get("forget").is_none());
+    assert!(
+        retry["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("workspace remove -w acme --keep checkout --keep data"),
+        "{retry}"
+    );
+    let everything = crate::workspaces::model::CleanupSelection {
+        discard_changes: true,
+        worktree: true,
+        branches: true,
+        data: true,
+        history: true,
+    };
+    let retry = super::retry_action(project, "acme", "remove", Some(&everything));
+    assert!(retry["arguments"].get("keep").is_none(), "{retry}");
+    assert_eq!(retry["arguments"]["discard_changes"], true);
+    assert_eq!(retry["arguments"]["forget"], true);
+}
+
+#[test]
 fn a_remove_before_stopping_refuses_only_what_stopping_cannot_fix() {
     let f = Fixture::new();
     let a = f.attach("acme", &f.checkout("a"));
@@ -2429,9 +2466,21 @@ fn a_remove_before_stopping_refuses_only_what_stopping_cannot_fix() {
     active.workspaces.get_mut(&a).unwrap().state = RuntimeState::Running;
     // Running work is for the stop to end, and checked again afterwards.
     super::removable_once_stopped(&active, &a, false).unwrap();
+    let refused = super::removable(&active, &a).unwrap_err();
+    assert_eq!(refused.code, "runtime_active");
+    // The refusal names what blocks it and how to unblock it.
+    assert_eq!(refused.context["executions"], serde_json::json!([]));
+    let next = &refused.context["next_actions"];
+    assert_eq!(next[0]["tool"], "process_stop");
+    assert_eq!(next[0]["arguments"]["workspace"], a.as_str());
+    assert_eq!(next[1]["tool"], "workspace_remove");
+    assert_eq!(next[1]["confirmation_required"], true);
+    // A refused data reset is retried as a data reset, never as a removal.
+    let reset = super::admissible(&active, "", &a, None, "reset", true).unwrap_err();
+    assert_eq!(reset.code, "runtime_active");
     assert_eq!(
-        super::removable(&active, &a).unwrap_err().code,
-        "runtime_active"
+        reset.context["next_actions"][1]["tool"],
+        "workspace_data_reset"
     );
     let registration = active.workspaces[&a].operation_id.clone();
     active.operations.get_mut(&registration).unwrap().phase = Phase::RecoveryRequired;
