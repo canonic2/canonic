@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.81.0
 
+- The Hub MCP tool `agent_run_relay` is now `agent_run`. Finish pending relayed turns and Codex follow-ups, update callers and per-tool permissions, then reconnect the Hub MCP client.
+- Run a command across a project's registered workspaces with `hub process exec --all-workspaces`. Use `--dry-run` to preview the selection or `--jobs` to run commands in parallel.
+- See why agent setup was withheld or which configuration needs repair in `hub workspace show`. The command reflects the checkout's current setup after a repair.
+- When `hub setup` encounters an ownership conflict, it identifies the entry and file and gives recovery instructions for that conflict.
 - Hub keeps Claude Code relay helpers supervised when they move to another process group during startup.
-- `agent_message` to a Claude Code terminal that is running a turn now refuses with state `working` instead of `unknown`, and the refusal says to wait for it to be idle with `agent_wait` or leave a task note with `task_note_add`. `hub agent watch` and `agent_wait` report such a turn as working instead of an unrecognized screen.
-- The Hub MCP tool `agent_run_relay` is now `agent_run`. Update callers and per-tool permissions, then reconnect the Hub MCP client. Finish pending relayed turns and Codex follow-ups before reconnecting.
+- `agent_message`, `hub agent watch`, and `agent_wait` recognize a busy Claude Code terminal as `working`. Wait for the terminal to become idle with `agent_wait` or leave a task note with `task_note_add`.
+- On macOS, non-PTY `hub process exec` follows descendants across process groups and sessions, so runners such as `cargo nextest` can finish and return their own exit status. Hub stops any remaining descendants when the command ends.
+- Compose groups keep running through brief Docker engine stalls. Routes pause during the outage and resume once Hub confirms the group is healthy.
+- Workspace removal rechecks its reviewed inventory before stopping work. Removal and data reset report blocking executions and how to proceed.
+- Remove a workspace whose checkout preparation failed or was refused to free its name and destination. The removal review lists only resources Hub can verify it created.
 
 ## 0.80.0
 
