@@ -1097,6 +1097,9 @@ pub(super) fn failure(context: &Context, error: &Error) -> Value {
             }
         }
         Error::StaleSnapshot => Some("policy_propose"),
+        // Its message names the replacing proposal; the next call is
+        // policy_show, not corrected arguments.
+        Error::Superseded { .. } => Some("policy_show"),
         Error::Io(_)
         | Error::PolicyFiles(_)
         | Error::PolicyFileConflict(_)
@@ -1300,7 +1303,7 @@ fn policy_unavailable(problem: impl std::fmt::Display) -> (&'static str, String)
 fn capacity_message(kind: CapacityKind, pending: usize, retained: usize, limit: usize) -> String {
     let next = match kind {
         CapacityKind::Proposals => {
-            "other live interactions hold the project capacity. Finish or withdraw your own interaction in this session, or wait for those interactions to finish or expire"
+            "withdraw your own pending proposals you no longer need with policy_withdraw, or wait for other interactions to finish or expire"
         }
         CapacityKind::RetainedProposals => {
             "the retained outcome recovery window is full. Continue without proposing and retry after older closed outcomes leave their 24-hour recovery window; do not ask the user to clear a queue"
@@ -1319,6 +1322,8 @@ fn capacity_message(kind: CapacityKind, pending: usize, retained: usize, limit: 
 fn invalid_input_message(error: &Error) -> String {
     match error {
         Error::HookOwnership(reason) => (*reason).to_owned(),
+        // A Shield-issued proposal ID and a fixed next step.
+        Error::Superseded { .. } => format!("Invalid input: {error}"),
         Error::CommandCoverage { .. } | Error::StateFormat { .. } | Error::StateCorrupt { .. } => {
             error.to_string()
         }

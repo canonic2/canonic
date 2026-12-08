@@ -172,26 +172,170 @@ fn prepared_changes_close_on_disconnect_without_losing_outcomes() {
     assert!(!result["error"].is_null(), "{result}");
 }
 
+/// Propose rule `rule_id` matching `acme <value>` under its own key, with
+/// any `extra` proposal fields.
+fn prepare_rule(
+    context: &Context,
+    connection: &Connection,
+    rule_id: &str,
+    value: &str,
+    extra: &Value,
+) -> Value {
+    let mut arguments = json!({"change":{"kind":"rule_add","rule":{
+        "id":rule_id,"decision":"allow","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":[value]}}
+    }},"idempotency_key":format!("{rule_id}-{value}")});
+    for (key, field) in extra.as_object().into_iter().flatten() {
+        arguments[key] = field.clone();
+    }
+    let result = mcp::call(
+        context,
+        connection,
+        "policy_propose",
+        &arguments,
+        &|| Ok(()),
+    );
+    assert!(result["error"].is_null(), "{result}");
+    result["data"].clone()
+}
+fn apply(context: &Context, connection: &Connection, proposed: &Value) -> Value {
+    mcp::call_with_confirmation(
+        context,
+        connection,
+        "policy_apply",
+        &proposed["apply_arguments"],
+        &|| Ok(()),
+        true,
+    )
+}
+
 #[test]
-fn a_new_preparation_closes_the_previous_owned_attempt() {
+fn an_unrelated_preparation_keeps_the_earlier_attempt_applicable() {
     let (_root, context, connection) = fixture();
     let first = prepare(&context, &connection, "first");
     let second = prepare(&context, &connection, "second");
     let outcome = receipt(&context, &connection, &first["proposal_id"]);
+    assert_eq!(outcome["status"], "pending", "{outcome}");
+    assert!(outcome["closed_reason"].is_null(), "{outcome}");
+    assert_eq!(
+        receipt(&context, &connection, &second["proposal_id"])["status"],
+        "pending"
+    );
+    let applied = apply(&context, &connection, &first);
+    assert!(applied["error"].is_null(), "{applied}");
+    assert_eq!(
+        receipt(&context, &connection, &first["proposal_id"])["status"],
+        "applied"
+    );
+}
+
+#[test]
+fn a_preparation_for_the_same_rule_supersedes_and_names_itself() {
+    let (_root, context, connection) = fixture();
+    let first = prepare_rule(&context, &connection, "acme-tool", "one", &json!({}));
+    let second = prepare_rule(&context, &connection, "acme-tool", "two", &json!({}));
+    let replacement = second["proposal_id"].as_str().unwrap();
+    let outcome = receipt(&context, &connection, &first["proposal_id"]);
     assert_eq!(outcome["status"], "withdrawn");
     assert_eq!(outcome["closed_reason"], "superseded");
-    let replay = prepare(&context, &connection, "first");
-    assert_eq!(replay["proposal_id"], first["proposal_id"]);
-    assert!(replay.get("apply_arguments").is_none());
-    let applied = mcp::call_with_confirmation(
+
+    // Inspection shows the replacement; apply refuses and routes to it.
+    let shown = mcp::call(
         &context,
         &connection,
-        "policy_apply",
-        &second["apply_arguments"],
+        "policy_show",
+        &json!({"proposal_id":first["proposal_id"]}),
         &|| Ok(()),
-        true,
     );
+    assert_eq!(
+        shown["data"]["links"]["superseded_by"], replacement,
+        "{shown}"
+    );
+    let refused = apply(&context, &connection, &first);
+    assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains(replacement), "{message}");
+    assert!(message.contains("policy_show"), "{message}");
+    // The route keeps the text summary on policy_show instead of the generic
+    // "correct the arguments" advice for invalid input.
+    assert_eq!(
+        refused["error"]["operator_route"], "policy_show",
+        "{refused}"
+    );
+
+    // A replay of the earlier input keeps its closed outcome.
+    let replay = prepare_rule(&context, &connection, "acme-tool", "one", &json!({}));
+    assert_eq!(replay["proposal_id"], first["proposal_id"]);
+    assert!(replay.get("apply_arguments").is_none());
+
+    // Withdrawing the closed proposal says nothing changed and why it closed.
+    let withdrawn = mcp::call(
+        &context,
+        &connection,
+        "policy_withdraw",
+        &json!({"proposal_id":first["proposal_id"]}),
+        &|| Ok(()),
+    );
+    assert_eq!(withdrawn["data"]["already_closed"], true, "{withdrawn}");
+    assert_eq!(withdrawn["data"]["closed_reason"], "superseded");
+
+    let applied = apply(&context, &connection, &second);
     assert!(applied["error"].is_null(), "{applied}");
+}
+
+#[test]
+fn a_named_earlier_attempt_is_superseded_whatever_it_changes() {
+    let (_root, context, connection) = fixture();
+    let first = prepare(&context, &connection, "first");
+    let second = prepare_rule(
+        &context,
+        &connection,
+        "other",
+        "one",
+        &json!({"supersedes_proposal_id":first["proposal_id"]}),
+    );
+    let outcome = receipt(&context, &connection, &first["proposal_id"]);
+    assert_eq!(outcome["closed_reason"], "superseded", "{outcome}");
+    let state = Store::open(Path::new(&context.project_root))
+        .unwrap()
+        .read_checkpoint()
+        .unwrap();
+    let row = state
+        .proposals
+        .iter()
+        .find(|row| row.id == first["proposal_id"])
+        .unwrap();
+    assert_eq!(row.superseded_by(), second["proposal_id"].as_str());
+}
+
+#[test]
+fn an_earlier_release_proposal_is_matched_by_its_rule_and_refused_without_a_replacement() {
+    let (root, context, connection) = fixture();
+    let first = prepare_rule(&context, &connection, "acme-tool", "one", &json!({}));
+    // An earlier release stored no targets; its rule ID still identifies it.
+    let store = Store::open(root.path()).unwrap();
+    store
+        .update(&context, &|| Ok(()), |state| {
+            let links = state.proposals[0].links.as_object_mut().unwrap();
+            assert!(links.remove("targets").is_some());
+            Ok(json!({}))
+        })
+        .unwrap();
+    prepare_rule(&context, &connection, "acme-tool", "two", &json!({}));
+    assert_eq!(
+        receipt(&context, &connection, &first["proposal_id"])["closed_reason"],
+        "superseded"
+    );
+    // An earlier release recorded no replacement; the refusal still routes on.
+    store
+        .update(&context, &|| Ok(()), |state| {
+            let links = state.proposals[0].links.as_object_mut().unwrap();
+            assert!(links.remove("superseded_by").is_some());
+            Ok(json!({}))
+        })
+        .unwrap();
+    let refused = apply(&context, &connection, &first);
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("policy_show"), "{message}");
 }
 
 #[test]
@@ -472,9 +616,10 @@ fn reclamation_preserves_live_work_current_receipts_and_the_recovery_window() {
         true,
     );
     assert!(result["error"].is_null(), "{result}");
-    let old = prepare(&context, &connection, "old");
-    let recent = prepare(&context, &connection, "recent");
-    let live = prepare(&context, &connection, "live");
+    // Each later attempt changes the same rule, so it supersedes the one before.
+    let old = prepare_rule(&context, &connection, "acme-tool", "old", &json!({}));
+    let recent = prepare_rule(&context, &connection, "acme-tool", "recent", &json!({}));
+    let live = prepare_rule(&context, &connection, "acme-tool", "live", &json!({}));
     let store = Store::open(root.path()).unwrap();
     store
         .update_checkpoint(&context, &|| Ok(()), |state| {
@@ -760,4 +905,23 @@ fn ordinary_authority_callbacks_do_not_read_proposal_payloads_or_unlink_orphans(
         assert_eq!(trace.recorded_count("proposal.capture_file_reads"), 1);
     }
     trace.finish("success");
+}
+
+#[test]
+fn a_withdrawal_that_finds_its_proposal_closed_returns_that_outcome() {
+    let (root, context, connection) = fixture();
+    let proposed = prepare(&context, &connection, "acme-rejected");
+    let id = proposed["proposal_id"].as_str().unwrap();
+    // The operator rejects it after the withdrawal's unlocked read.
+    Store::open(root.path())
+        .unwrap()
+        .update(&context, &|| Ok(()), |state| {
+            close(&mut state.proposals[0], "rejected", "rejected");
+            Ok(json!({}))
+        })
+        .unwrap();
+    let outcome = crate::review::transition(&context, id, "withdraw", &|| Ok(())).unwrap();
+    assert_eq!(outcome["already_closed"], true, "{outcome}");
+    assert_eq!(outcome["status"], "rejected", "{outcome}");
+    assert_eq!(outcome["closed_reason"], "rejected", "{outcome}");
 }

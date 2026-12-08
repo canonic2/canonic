@@ -124,7 +124,9 @@ fn classify(command: &PublicCommand, error: &Error) -> Report {
         ),
         Error::Cancelled => Report::new("Cancelled", "The pending change was not confirmed.", &[]),
         Error::Invalid(reason) | Error::HookOwnership(reason) => invalid(command, reason),
-        Error::CommandCoverage { .. } => invalid(command, &error.to_string()),
+        Error::CommandCoverage { .. } | Error::Superseded { .. } => {
+            invalid(command, &error.to_string())
+        }
         Error::WebReviewOffered => Report::new(
             "Site save review already offered",
             "This domain's save review was already offered in this session.",

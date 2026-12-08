@@ -83,6 +83,7 @@ impl From<Error> for RuntimeError {
             Error::CommandCoverage { .. } => {
                 Self::Invalid("proposed command coverage did not match")
             }
+            Error::Superseded { .. } => Self::Invalid("a newer proposal replaced this one"),
             Error::ApprovalFormTooLong { .. } => Self::Invalid("approval form is too long"),
             Error::StateFormat { .. } => {
                 Self::Invalid("unsupported Shield checkpoint format; original bytes preserved")

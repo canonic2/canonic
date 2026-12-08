@@ -284,13 +284,14 @@ fn superseded_questions_free_slots_and_duplicates_keep_the_original_confirmation
     let (transport, project, mut args) = prepared(Some("claude"), &capabilities(FORM));
     let before = project.revision();
     let mut latest = Value::Null;
-    // Each new proposal supersedes the last; the host drops the old forms.
+    // Each new proposal changes the same rule, so it supersedes the last; the
+    // host drops the old forms.
     for round in 0..10 {
         if round > 0 {
             args = propose(
                 &transport,
                 json!(100 + round),
-                &rule(&format!("acme-read-{round}"), "acme"),
+                &rule("acme-read", &format!("acme-{round}")),
             );
         }
         latest = transport.request(&modern_apply(200 + round, &args, None, None, true));

@@ -345,6 +345,19 @@ fn selection(
         )),
     }
 }
+/// The `publisher/name` of the one installed pack `reference` selects, by the
+/// same lookup preparation uses, so every reference form for an installed pack
+/// (bare name, alias, `pack:` selector) gets one supersession target. `None`
+/// when it selects no single installed pack.
+pub(super) fn installed_id(
+    before: &crate::review::model::State,
+    reference: &str,
+) -> Option<String> {
+    let meta = state::metadata(before);
+    let rows = meta["installed"].as_array()?;
+    let index = selection(rows, &current_aliases(&before.settings), reference).ok()?;
+    rows[index]["id"].as_str().map(str::to_owned)
+}
 /// Locate an added pack within the source its acquisition reference resolves to.
 /// Installed selectors retain their source-independent lookup behavior.
 pub(super) fn addition_selection(

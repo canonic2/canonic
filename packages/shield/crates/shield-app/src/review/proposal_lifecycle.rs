@@ -260,6 +260,19 @@ pub(super) fn close(row: &mut Proposal, status: &str, reason: &str) {
         }
     }
 }
+/// Close a pending review that proposal `by` replaced and record `by` in its
+/// links, where every release reads and keeps it.
+pub(super) fn supersede(row: &mut Proposal, by: &str) {
+    if row.status == "pending" {
+        close(row, "withdrawn", "superseded");
+        if row.links.is_null() {
+            row.links = json!({});
+        }
+        if let Some(links) = row.links.as_object_mut() {
+            links.insert("superseded_by".into(), json!(by));
+        }
+    }
+}
 /// Start the recovery window when a review is applied.
 pub(super) fn applied(row: &mut Proposal) {
     row.status = "applied".into();

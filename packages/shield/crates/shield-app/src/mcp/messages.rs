@@ -167,12 +167,28 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
         "docs_list" => "Bundled guides listed.".into(),
         "docs_search" => "Matching guide lines returned; next_cursor continues the search.".into(),
         "docs_read" => "Guide text returned; next_cursor continues this page.".into(),
+        "policy_withdraw" if data["already_closed"] == true => already_closed_summary(data),
         "policy_withdraw" => "Policy proposal withdrawn. The policy files are unchanged.".into(),
         "policy_compare" => "Policy comparison returned. Check coverage and unknowns; this preview grants no execution permission.".into(),
         "status" | "doctor" => diagnostic_summary(data),
         _ => data["next_action"].as_str().filter(|text| !text.is_empty())
             .map_or_else(|| format!("Shield {} complete.", name.replace('_', " ")), str::to_owned),
     }
+}
+
+/// A withdrawal that found its proposal already closed: nothing changed now,
+/// with how it closed and any replacement. An applied proposal has no reason.
+fn already_closed_summary(data: &Value) -> String {
+    let reason = data["closed_reason"]
+        .as_str()
+        .map_or_default(|reason| format!(" ({reason})"));
+    let replaced = data["links"]["superseded_by"]
+        .as_str()
+        .map_or_default(|id| format!(" Proposal {id} replaced it."));
+    format!(
+        "Policy proposal was already {}{reason}; this call changed nothing.{replaced}",
+        data["status"].as_str().unwrap_or("closed")
+    )
 }
 
 fn error_summary(error: &Value) -> String {
@@ -399,6 +415,8 @@ pub(super) fn text_data<'a>(name: &str, value: &'a Value) -> TextData<'a> {
                     "policy_revision",
                     "proposal_id",
                     "status",
+                    "closed_reason",
+                    "already_closed",
                     "unchanged",
                     "committed",
                     "report_resources",

@@ -60,8 +60,15 @@ fn checkpoint_growth(log: &Arc<Log>) {
         .into_iter()
         .enumerate()
     {
+        // Every attempt adds the same rule under its own key, so each one
+        // supersedes the last and only the newest stays pending.
         for index in proposals..retained {
-            let reply = proposal(&context, &connection, &format!("acme-{index:03}"));
+            let reply = invoke(
+                &context,
+                &connection,
+                "policy_propose",
+                json!({"change":{"kind":"rule_add","rule":rule("acme-growth","allow")},"idempotency_key":format!("acme-{index:03}")}),
+            );
             assert!(reply["error"].is_null(), "{reply}");
         }
         proposals = retained;
