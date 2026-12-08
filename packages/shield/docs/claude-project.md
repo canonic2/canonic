@@ -336,7 +336,11 @@ shell preview contract.
 and physical `-L`/`-P` behavior follows observed symlinks. Unknown environment,
 directory shortcuts and preceding unclassified filesystem changes retain
 conservative handling; returning to a path after an unresolved change does not
-restore known context. Explanations show the cwd used for each operation.
+restore known context. A folder that `cd` has already reached stays known
+after later commands that may change files, as the starting folder does, so
+`cd packages/ui && acme build && git -C ../.. status` resolves `../..` from
+`packages/ui`. A `cd` after such a command stays unresolved, `cd .` included,
+unless the only change was a plain `mkdir`. Explanations show the cwd used for each operation.
 Heredocs and here-strings supply inline data without an extra approval requirement.
 The command, output destinations, substitutions and shell interpreter bodies
 still follow their own policy checks, so writing a quoted heredoc to an approved

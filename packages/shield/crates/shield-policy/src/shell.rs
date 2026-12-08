@@ -242,7 +242,6 @@ pub(crate) fn analyze_versioned_report_with_working_files(
         }],
         frames: Vec::new(),
         suppressed: false,
-        pipeline_writer: false,
         exit_bytes: 0,
     };
     let mut state = State::for_request(cwd, environment, dialect);
@@ -364,9 +363,6 @@ struct Analysis<'a> {
     source_units: Vec<SourceUnit>,
     frames: Vec<control::Frame>,
     suppressed: bool,
-    /// Set only while visiting the left side of a pipe when that side is
-    /// itself a pipeline and a stage outside it may change the filesystem.
-    pipeline_writer: bool,
     exit_bytes: usize,
 }
 
@@ -1250,12 +1246,10 @@ impl Analysis<'_> {
         // one launched with a changed environment, may link or rename paths.
         let creates_directories =
             words[0] == "mkdir" && launch.assignments.is_none() && !state.environment_unknown;
-        let same_directory = !state.cwd_unknown
-            && same_directory(words, &request.cwd)
-            && (!state.filesystem_unknown
-                || words
-                    .last()
-                    .is_some_and(|target| matches!(target.as_str(), "." | "./")));
+        // Logical `cd .` changes to `$PWD` by name, so after a possible
+        // mutation it is a fresh target like any other.
+        let same_directory =
+            !state.cwd_unknown && !state.filesystem_unknown && same_directory(words, &request.cwd);
         let directory_change = words[0] == "cd" && !same_directory;
         let target_directory = if directory_change && !self.trusted_container_script {
             cwd::resolve(

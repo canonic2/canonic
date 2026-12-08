@@ -28,7 +28,7 @@ mod targets;
 pub(crate) use targets::find_launch_action;
 pub use targets::rg_lists_names;
 pub use targets::search_paths;
-pub(crate) use targets::{container_grep_read, container_read, fixed_reader, stdin_reader};
+pub(crate) use targets::{container_grep_read, container_read};
 mod text;
 pub(crate) use text::read_sources as text_read_sources;
 pub mod touch;

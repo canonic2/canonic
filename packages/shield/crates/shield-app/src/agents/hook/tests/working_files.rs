@@ -1518,3 +1518,54 @@ fn relative_writes_after_cd_into_a_new_folder_use_that_folder() {
     }
     assert!(!sub.exists(), "evaluation must not run the command");
 }
+
+#[cfg(unix)]
+#[test]
+fn relative_writes_after_a_later_mutation_keep_the_cd_folder() {
+    let fixture = assert_fs::TempDir::new().unwrap();
+    let parent = fixture.path().canonicalize().unwrap();
+    let project = parent.join("project");
+    let scratch = parent.join("temporary");
+    let config = scratch.join("acme-agent/configuration");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let context = scoped_project(&project);
+    let scope = WorkingFiles {
+        write: vec![scratch.clone()],
+        protected: vec![config.clone()],
+        ..WorkingFiles::default()
+    };
+    for agent in ["claude", "codex"] {
+        // A command after the `cd` that may change files keeps the folder
+        // known, so a later relative write still reaches protected state.
+        let source = format!(
+            "cd '{}' && mkdir -p cache && printf acme > settings.json",
+            config.display()
+        );
+        let reply = protocol::evaluate_native(
+            &project,
+            &serde_json::to_vec(
+                &json!({"protocol_version":1,"request_id":"cd-later-mutation-acme",
+                "expected_project_id":context.project_id,"cwd":project,
+                "operation":{"kind":"shell","source":source,"dialect":"bash"},
+                "host":null,"approval_request_id":null}),
+            )
+            .unwrap(),
+            &json!({}),
+            NativeContext {
+                integration: agent,
+                event: Event::Before,
+                approval: NativeApproval::Prompt,
+                session_mode: crate::review::session_modes::Mode::Default,
+                context_complete: true,
+                working_files: Some(&scope),
+            },
+            None,
+            &|_| {},
+        )
+        .0;
+        assert_eq!(reply["decision"], "deny", "{agent}: {reply}");
+        assert_eq!(reply["code"], "protected-access", "{agent}: {reply}");
+    }
+    assert!(!config.join("cache").exists(), "evaluation must not run");
+}

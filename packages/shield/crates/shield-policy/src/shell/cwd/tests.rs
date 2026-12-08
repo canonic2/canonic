@@ -219,7 +219,7 @@ fn previous_directory_failure_scope_and_mutation_do_not_reuse_unproved_bookkeepi
     for source in [
         "cd -P -- ./sub; cd -P -- - && acme read",
         "cd -P -- ./sub && cd -P -- - > ./missing/out || cd -P -- - && acme read",
-        "cd -P -- ./sub && mkdir new && cd -P -- - && acme read",
+        "cd -P -- ./sub && ln -s .. new && cd -P -- - && acme read",
         "cd -P -- ./sub && OLDPWD=/unverified; cd -P -- - && acme read",
     ] {
         let result = run(source);
@@ -230,6 +230,10 @@ fn previous_directory_failure_scope_and_mutation_do_not_reuse_unproved_bookkeepi
             "{source}: {result}"
         );
     }
+    // A plain `mkdir` cannot redirect the previous folder.
+    let result = run("cd -P -- ./sub && mkdir new && cd -P -- - && acme read");
+    assert_eq!(commands(&result, "acme")[0]["cwd"], base.to_str().unwrap());
+    assert_eq!(commands(&result, "acme")[0]["context"]["cwd_known"], true);
     let result = run("cd -P -- ./sub && (cd -P -- ..) && cd -P -- - && acme read");
     assert_eq!(commands(&result, "acme")[0]["cwd"], base.to_str().unwrap());
 }
@@ -481,7 +485,7 @@ fn implicit_cd_does_not_infer_the_hosts_logical_shell_mode() {
 }
 
 #[test]
-fn derived_directories_apply_to_typed_reads_redirections_and_mutation_invalidation() {
+fn derived_directories_apply_to_typed_reads_redirections_and_survive_later_mutations() {
     let root = fixture();
     let base = root.path().canonicalize().unwrap();
     let value = analyze(
@@ -515,10 +519,12 @@ fn derived_directories_apply_to_typed_reads_redirections_and_mutation_invalidati
         "{ cd -P -- ./sub && acme read; } | mkdir existing",
         "{ cd -P -- ./sub && acme read; } & mkdir existing",
         "coproc { cd -P -- ./sub && acme read; }; mkdir existing",
-        "cd ./sub && mkdir existing && acme read",
         "printf '%s' \"$(mkdir existing)\"; cd -P -- ./sub && acme read",
         "command --unknown mkdir existing; cd -P -- ./sub && acme read",
         "builtin --unknown eval 'mkdir existing'; cd -P -- ./sub && acme read",
+        // A later `cd` after a possible mutation stays unresolved too.
+        "cd -P -- ./sub && ln -s . inner && cd -P -- ./inner && acme read",
+        "cd -P -- ./sub && command --unknown mkdir inner; cd -P -- . && acme read",
     ] {
         let value = analyze(source, root.path());
         assert_ne!(value["decision"], "allow", "{source}: {value}");
@@ -528,15 +534,63 @@ fn derived_directories_apply_to_typed_reads_redirections_and_mutation_invalidati
             "{source}: {value}"
         );
     }
+    // Once `cd` has run, the shell is bound to that folder. A later possible
+    // mutation leaves it known, as it leaves the starting folder known.
+    let sub = base.join("sub");
+    for source in [
+        "cd ./sub && mkdir existing && acme read",
+        "cd -P -- ./sub && ln -s .. existing && acme read",
+        "cd -P -- ./sub && command --unknown mkdir existing && acme read",
+        "cd -P -- ./sub && printf '%s' \"$(mkdir existing)\" && acme read",
+        "cd -P -- ./sub || exit; mkdir existing & acme read",
+        "cd -P -- ./sub || exit; mkdir existing | echo x; acme read",
+        "cd -P -- ./sub || exit; coproc mkdir existing; acme read",
+    ] {
+        let value = analyze(source, root.path());
+        let acme = commands(&value, "acme");
+        assert_eq!(acme[0]["decision"], "allow", "{source}: {value}");
+        assert_eq!(acme[0]["cwd"], sub.to_str().unwrap(), "{source}: {value}");
+        assert_eq!(acme[0]["context"]["cwd_known"], true, "{source}: {value}");
+    }
+    // A plain `mkdir` after `cd` still lets a later `cd` resolve.
+    let value = analyze(
+        "cd -P -- ./sub && mkdir inner && cd -P -- ./inner && acme read",
+        root.path(),
+    );
+    let acme = commands(&value, "acme");
+    assert_eq!(
+        acme[0]["cwd"],
+        sub.join("inner").to_str().unwrap(),
+        "{value}"
+    );
+    assert_eq!(acme[0]["context"]["cwd_known"], true, "{value}");
 }
 
 #[test]
-fn derived_directories_reach_pipeline_stages_when_no_sibling_may_change_the_filesystem() {
+fn relative_paths_after_an_unclassified_command_resolve_in_the_cd_folder() {
+    let root = fixture();
+    let sub = root.path().canonicalize().unwrap().join("sub");
+    let value = analyze(
+        "cd ./sub && acme-tool diff -r public && sed -n 1p note.txt",
+        root.path(),
+    );
+    let sed = commands(&value, "sed");
+    assert_eq!(sed[0]["cwd"], sub.to_str().unwrap(), "{value}");
+    assert_eq!(sed[0]["context"]["cwd_known"], true, "{value}");
+    assert_eq!(sed[0]["policy_request"]["kind"], "file", "{value}");
+    assert_eq!(sed[0]["decision"], "allow", "{value}");
+}
+
+#[test]
+fn derived_directories_reach_every_pipeline_stage() {
     let root = fixture();
     let base = root.path().canonicalize().unwrap();
     let sub = base.join("sub");
     let sequential = analyze("cd -P -- ./sub && acme read", root.path());
     assert_eq!(sequential["decision"], "allow", "{sequential}");
+    // A sibling stage that may change files cannot move a stage's folder,
+    // so the checked command keeps the derived directory beside any of them,
+    // and so does a command after the pipeline.
     for source in [
         "cd -P -- ./sub && acme read | tail -1",
         "cd -P -- ./sub && acme read | jq -r .name",
@@ -544,6 +598,17 @@ fn derived_directories_reach_pipeline_stages_when_no_sibling_may_change_the_file
         "cd -P -- ./sub && acme read |& tail -1",
         "cd -P -- ./sub && acme read 2>&1 | grep -v x | tail -1",
         "cd -P -- ./sub && tail -1 < note.txt | acme read",
+        "cd -P -- ./sub && acme read | mkdir existing",
+        "cd -P -- ./sub && mkdir existing | acme read",
+        "cd -P -- ./sub && acme read | tail -1 > out.txt",
+        "cd -P -- ./sub && acme read | echo \"$(mkdir existing)\"",
+        "cd -P -- ./sub && acme read | tail -1 | mkdir existing",
+        "cd -P -- ./sub && acme read | { tail -1; }",
+        "f() { mkdir existing; }; cd -P -- ./sub && acme read | f",
+        "cd -P -- ./sub && echo x | mkdir existing && acme read",
+        "cd -P -- ./sub && acme read | ./tail -1",
+        "cd -P -- ./sub && acme read |& mkdir existing",
+        "cd -P -- ./sub && acme read | mkdir existing | tail -1",
     ] {
         let value = analyze(source, root.path());
         let acme = commands(&value, "acme");
@@ -558,78 +623,40 @@ fn derived_directories_reach_pipeline_stages_when_no_sibling_may_change_the_file
         assert_eq!(acme[0]["cwd"], sub.to_str().unwrap(), "{source}: {value}");
         assert_eq!(acme[0]["context"]["cwd_known"], true, "{source}: {value}");
     }
-    // The read-only stages themselves also keep the derived directory when
-    // their only sibling cannot change the filesystem.
-    let value = analyze("cd -P -- ./sub && tail -1 note.txt | jq -r .", root.path());
-    for executable in ["tail", "jq"] {
-        let stage = commands(&value, executable);
-        assert_eq!(stage[0]["cwd"], sub.to_str().unwrap(), "{value}");
-        assert_eq!(stage[0]["context"]["cwd_known"], true, "{value}");
-    }
-    // A sibling that may change the filesystem still invalidates the others,
-    // and nothing after the pipeline reuses the derived directory.
-    for source in [
-        "cd -P -- ./sub && acme read | mkdir existing",
-        "cd -P -- ./sub && mkdir existing | acme read",
-        "cd -P -- ./sub && acme read | tail -1 > out.txt",
-        "cd -P -- ./sub && acme read | tail -1 >& out.txt",
-        "cd -P -- ./sub && acme read | echo \"$(mkdir existing)\"",
-        "cd -P -- ./sub && acme read | tail -1 | mkdir existing",
-        "cd -P -- ./sub && acme read | { tail -1; }",
-        "f() { mkdir existing; }; cd -P -- ./sub && acme read | f",
-        "cd -P -- ./sub && echo x | tail -1; acme read",
-        "cd -P -- ./sub && acme read | tail -f note.txt",
-        "cd -P -- ./sub && acme read | ./tail -1",
-        "cd -P -- ./sub && acme read |& mkdir existing",
-        "cd -P -- ./sub && acme read | mkdir existing | tail -1",
-        "cd -P -- ./sub && acme read | tail -1 | grep -v x | mkdir existing",
-        // `cd` inside a stage still derives nothing new.
-        "cd -P -- ./sub && echo x | (cd -P -- .. && acme read)",
-    ] {
-        let value = analyze(source, root.path());
-        let acme = commands(&value, "acme");
-        assert_ne!(acme[0]["decision"], "allow", "{source}: {value}");
-        assert_eq!(acme[0]["context"]["cwd_known"], false, "{source}: {value}");
-    }
-    // `cd .` in a stage that kept the directory changes nothing.
-    let value = analyze(
-        "cd -P -- ./sub && echo x | (cd . && acme read)",
-        root.path(),
-    );
-    let acme = commands(&value, "acme");
-    assert_eq!(acme[0]["cwd"], sub.to_str().unwrap(), "{value}");
-    assert_eq!(acme[0]["context"]["cwd_known"], true, "{value}");
-}
-
-#[test]
-fn stdin_only_pipeline_stages_keep_derived_directories_beside_writers() {
-    let root = fixture();
-    let sub = root.path().canonicalize().unwrap().join("sub");
-    // A stage that reads only its standard input opens no path, so it keeps
-    // the derived directory even beside a sibling that may change files.
+    // The other stages keep it too, whether they read standard input or name
+    // a path, and wherever the possible writer sits.
     for (source, executables) in [
-        ("cd -P -- ./sub && acme read 2>&1 | tail -20", &["tail"][..]),
-        ("cd -P -- ./sub && acme read | jq -r .name", &["jq"][..]),
         (
-            "cd -P -- ./sub && acme read 2>&1 | grep -v x | tail -20",
-            &["grep", "tail"][..],
+            "cd -P -- ./sub && tail -1 note.txt | jq -r .",
+            &["tail", "jq"][..],
         ),
         ("cd -P -- ./sub && head -c 10 | acme read", &["head"][..]),
-        ("cd -P -- ./sub && acme read | tail -1 2>&1", &["tail"][..]),
         ("cd -P -- ./sub && acme read | tail -1 <&0", &["tail"][..]),
-        ("cd -P -- ./sub && acme read |& tail -1", &["tail"][..]),
         (
-            "cd -P -- ./sub && acme read | mkdir existing | tail -1",
+            "cd -P -- ./sub && acme read | tail -1 note.txt",
             &["tail"][..],
         ),
-        // The exemption is per stage, whatever the writer's position.
         (
-            "cd -P -- ./sub && acme read 2>&1 | tail -20 | mkdir existing",
+            "cd -P -- ./sub && acme read | tail -1 < note.txt",
             &["tail"][..],
         ),
+        ("cd -P -- ./sub && acme read | grep -r x", &["grep"][..]),
+        (
+            "cd -P -- ./sub && acme read | jq -r . note.txt",
+            &["jq"][..],
+        ),
+        ("cd -P -- ./sub && acme read | ls", &["ls"][..]),
         (
             "cd -P -- ./sub && head -c 10 | grep -v x | mkdir existing",
             &["head", "grep"][..],
+        ),
+        (
+            "cd -P -- ./sub && tail -1 note.txt | grep -v x | mkdir existing",
+            &["tail", "grep"][..],
+        ),
+        (
+            "cd -P -- ./sub && mkdir existing | tail -1 note.txt | grep -v x",
+            &["tail", "grep"][..],
         ),
     ] {
         let value = analyze(source, root.path());
@@ -639,27 +666,51 @@ fn stdin_only_pipeline_stages_keep_derived_directories_beside_writers() {
             assert_eq!(stage[0]["context"]["cwd_known"], true, "{source}: {value}");
         }
     }
-    // A stage that names a path still loses it beside such a sibling.
-    for (source, executable) in [
-        ("cd -P -- ./sub && acme read | tail -1 note.txt", "tail"),
-        ("cd -P -- ./sub && acme read | tail -1 < note.txt", "tail"),
-        ("cd -P -- ./sub && acme read | grep -r x", "grep"),
-        ("cd -P -- ./sub && acme read | jq -r . note.txt", "jq"),
-        ("cd -P -- ./sub && acme read | ls", "ls"),
-        ("cd -P -- ./sub && acme read | grep -d recurse x", "grep"),
-        ("cd -P -- ./sub && acme read | grep -f patterns x", "grep"),
-        (
-            "cd -P -- ./sub && tail -1 note.txt | grep -v x | mkdir existing",
-            "tail",
-        ),
-        (
-            "cd -P -- ./sub && mkdir existing | tail -1 note.txt | grep -v x",
-            "tail",
-        ),
+    // A `cd` inside a stage, or after a stage that may change files, still
+    // derives nothing new. That includes logical `cd .`: Bash changes to
+    // `$PWD` by name, which a sibling may have swapped.
+    for source in [
+        "cd -P -- ./sub && echo x | (cd -P -- .. && acme read)",
+        "cd -P -- ./sub && echo x | mkdir existing && cd -P -- .. && acme read",
+        "cd -P -- ./sub && echo x | (cd . && acme read)",
+        "cd -P -- ./sub && mkdir existing | (cd ./ && acme read)",
     ] {
         let value = analyze(source, root.path());
-        let stage = commands(&value, executable);
-        assert_eq!(stage[0]["context"]["cwd_known"], false, "{source}: {value}");
+        let acme = commands(&value, "acme");
+        assert_ne!(acme[0]["decision"], "allow", "{source}: {value}");
+        assert_eq!(acme[0]["context"]["cwd_known"], false, "{source}: {value}");
+    }
+}
+
+#[test]
+fn logical_dot_cd_after_a_possible_mutation_stays_unresolved() {
+    let root = fixture();
+    let base = root.path().canonicalize().unwrap();
+    // Logical `cd .` changes to `$PWD` by name, so after a command that may
+    // have swapped a component of that name it is a fresh target.
+    for source in [
+        "cd ./sub && ln -s .. other && cd . && acme read",
+        "cd ./sub && command --unknown mkdir x && cd -- ./ && acme read",
+        "ln -s .. other; cd . && acme read",
+    ] {
+        let value = analyze(source, root.path());
+        let acme = commands(&value, "acme");
+        assert_ne!(acme[0]["decision"], "allow", "{source}: {value}");
+        assert_eq!(acme[0]["context"]["cwd_known"], false, "{source}: {value}");
+    }
+    // Before any mutation, or when only `mkdir` ran, it still resolves.
+    for source in [
+        "cd ./sub && cd . && acme read",
+        "cd ./sub && mkdir x && cd . && acme read",
+    ] {
+        let value = analyze(source, root.path());
+        let acme = commands(&value, "acme");
+        assert_eq!(
+            acme[0]["cwd"],
+            base.join("sub").to_str().unwrap(),
+            "{source}: {value}"
+        );
+        assert_eq!(acme[0]["context"]["cwd_known"], true, "{source}: {value}");
     }
 }
 
@@ -867,10 +918,11 @@ fn filtered_build_output_keeps_cwd_conditioned_allow_rules() {
         ),
         // The rule's directory condition still decides.
         ("cargo build --release --locked 2>&1 | tail -20", "ask"),
-        // A sibling that may change files, or a filter that writes one, asks.
+        // A sibling that may change files keeps the folder; a filter that
+        // writes a file asks for that write.
         (
             "cd sub && cargo build --release --locked 2>&1 | mkdir x",
-            "ask",
+            "allow",
         ),
         (
             "cd sub && cargo build --release --locked 2>&1 | tail -20 > out.txt",

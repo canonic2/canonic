@@ -1177,7 +1177,6 @@ fn curl_container_fetch_keeps_hostname_resolution_review() {
         source_units: Vec::new(),
         frames: Vec::new(),
         suppressed: false,
-        pipeline_writer: false,
         exit_bytes: 0,
     };
     let url = "http://localhost:3200/ready";

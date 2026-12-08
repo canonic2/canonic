@@ -56,7 +56,6 @@ impl State {
                 .and_then(|environment| environment.get("PWD"))
                 .filter(|reported| reported.as_str() == cwd)
                 .cloned(),
-            derived: false,
         });
         // Shells set IFS at startup rather than importing it from the environment.
         state
