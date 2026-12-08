@@ -307,6 +307,12 @@ impl NativeAuthority {
         self.explicit_access
     }
 
+    pub(crate) fn retain_session_reference(&mut self, reference: &str) {
+        if let Some(session) = &mut self.session {
+            session.retain_reference(reference);
+        }
+    }
+
     pub(crate) fn same_source(&self, other: &Self) -> bool {
         self.identity == other.identity
             && self.expiration == other.expiration

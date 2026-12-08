@@ -152,6 +152,28 @@ fn find_exec_applies_child_policy_and_preserves_launcher_scope() {
 }
 
 #[test]
+fn find_exec_checks_read_target_rules_without_requiring_write_targets() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a.rs"), "a\n").unwrap();
+    fs::write(root.join("src/b.rs"), "b\n").unwrap();
+    let wc = json!({"id":"allow-wc","decision":"allow","conditions":{
+        "domain":"argv","executable":"wc","arguments":{"kind":"any"}}});
+    for (action, expected) in [("write", "allow"), ("remove", "allow"), ("read", "deny")] {
+        let policy = policy(&[
+            wc.clone(),
+            json!({"id":"review-target","decision":"ask","conditions":{
+                "domain":"argv","executable":"wc","arguments":{"kind":"any"},
+                "targets":{"action":action,"any":{"reaches":{"root":"project","path":"src/a.rs"}}}
+            }}),
+        ]);
+        let report = evaluate(&policy, &root, BATCH);
+        assert_eq!(report["decision"], expected, "{action}: {report:#}");
+    }
+}
+
+#[test]
 fn shell_derived_reads_do_not_inherit_exact_argv_allow() {
     let project = assert_fs::TempDir::new().unwrap();
     let root = project.path().canonicalize().unwrap();

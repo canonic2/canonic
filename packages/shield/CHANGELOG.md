@@ -1,5 +1,15 @@
 # Shield changelog
 
+## 0.79.0
+
+- Review and approve temporary rules, folder access, and pack changes for one conversation in projects using explicit policy. The underlying project policy applies again when the grant expires, the conversation ends, or the reviewed policy changes.
+- Choose how an explicit-policy conversation handles Asks and Denies. Shield asks for confirmation before loosening the mode. To load the session tools in an existing integration, run `shield mcp setup`, review the tool permissions, and restart the agent.
+- The first explicit-policy session proposal or mode change upgrades the local checkpoint and saves a recovery copy. Use Shield 0.79.0 or later to open the upgraded checkpoint.
+- Publish pack-declared Allow, Ask, and Deny permissions for exact MCP tools in Claude Code during reviewed setup or policy activation. Shield uses the active pack profile, preserves user settings, and still checks each call it receives.
+- Honor an explicit Shield Allow in Codex's `PermissionRequest` hook for a current MCP connection, so eligible calls can proceed without a separate generic tool prompt.
+- Validate multiple pack fixture files in one invocation by repeating `--cases`. The batch report groups results by file in argument order, and existing single-file reports keep their format.
+- Keep checked `find -exec wc` file counts working with Baseline 0.21.12 and later while retaining approval for changes to Shield policy files.
+
 ## 0.78.0
 
 - Apply project command rules in verified Hub workspace checkouts on macOS and Linux, including rules that use `root: project`. The project's exclusions still apply.

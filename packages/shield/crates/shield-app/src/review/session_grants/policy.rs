@@ -538,6 +538,12 @@ impl NativeSession {
         self.reference.as_deref()
     }
 
+    /// A first hook can create the advisory reference after evaluating policy.
+    /// Retain it for the final check without replacing any decision evidence.
+    pub(crate) fn retain_reference(&mut self, reference: &str) {
+        self.reference.get_or_insert_with(|| reference.to_owned());
+    }
+
     pub(crate) fn from_host(
         state: &State,
         agent: &str,

@@ -520,6 +520,14 @@ impl Plan {
         checkpoint: &dyn Fn() -> Result<(), Error>,
     ) -> Result<bool, Error> {
         self.argv_batch_invariant(executable, checkpoint, |rule, reviewed, profile| {
+            // Every checked wc batch has only read targets. Rules requiring
+            // at least one write or remove target cannot match any subset.
+            if let Some(targets) = rule.conditions.get("targets")
+                && matches!(targets["action"].as_str(), Some("write" | "remove"))
+                && targets["any"].is_object()
+            {
+                return true;
+            }
             if reviewed.contains(Behaviors::FIND_EXEC) {
                 match rule.id.as_str() {
                     // Every possible invocation includes explicit file operands:

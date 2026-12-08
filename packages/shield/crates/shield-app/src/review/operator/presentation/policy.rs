@@ -962,7 +962,7 @@ mod tests {
             "codex allow-asks (shared)",
             "codex block (local only)",
             "argv grants",
-            "conversation policy batches and Ask modes",
+            "conversation policy batches and session modes",
             "Restart Codex after migration to refresh cached permission rules.",
         ]
         .into_iter()

@@ -418,7 +418,7 @@ fn evaluate_with_original(
     if native.is_some() && code == 0 {
         reach_native_boundary(NativeBoundaryPoint::BeforeAuthority);
     }
-    let authority = if native.is_some()
+    let mut authority = if native.is_some()
         && code == 0
         && value["policy_unavailable"] != true
         && input
@@ -460,11 +460,11 @@ fn evaluate_with_original(
         code = 2;
     }
     stage("native_handoff_ready");
-    if native.is_some()
-        && code == 0
+    if code == 0
         && let Some(input) = &input
+        && let Some(authority) = &mut authority
     {
-        capture_explicit_session(root, input, source.as_ref(), &mut value);
+        capture_explicit_session(root, input, source.as_ref(), authority, &mut value);
     }
     if let (Some(_), Some(input)) = (native, input.as_ref())
         && matches!(input.operation, Operation::Shell { .. })
@@ -505,6 +505,7 @@ fn capture_explicit_session(
     root: &Path,
     input: &Input,
     source: Option<&crate::review::runtime::consumer::NativeSource>,
+    authority: &mut crate::review::runtime::consumer::NativeAuthority,
     value: &mut Value,
 ) {
     if let Some(source) = source.filter(|source| source.explicit_access())
@@ -522,6 +523,7 @@ fn capture_explicit_session(
                 .flatten()
         })
     {
+        authority.retain_session_reference(&reference);
         value["session_context"] = json!({
             "session_ref": reference, "consumer": host.agent,
             "offer_hint": false, "policy_grant": true,
