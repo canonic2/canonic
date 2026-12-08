@@ -22,7 +22,7 @@ to build your own task control.
 
 ## Use the library
 
-When a version is available on npm, run the install command from your application directory.
+Install Lattice from npm in your application directory.
 
 ```sh
 npm install @canonic2/lattice

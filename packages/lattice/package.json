@@ -1,6 +1,6 @@
 {
   "name": "@canonic2/lattice",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Native JavaScript primitives for state and Web Component bindings.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
