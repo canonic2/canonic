@@ -184,6 +184,52 @@ fn docker_observation_backs_off_only_while_a_ready_group_stays_unchanged() {
     assert_eq!(next_poll(POLL_FAST, true, true), POLL_FAST);
 }
 
+#[cfg(unix)]
+#[test]
+fn monitoring_tolerates_transient_engine_loss_only_for_a_bounded_run() {
+    let start = Instant::now();
+    let timeout = Error::new("compose_timeout", "Docker call deadline exceeded");
+    let unavailable = Error::new("compose_engine_unavailable", "`docker info` failed");
+    let mut lost = None;
+    // The first failure starts the run; failures inside it keep the group.
+    assert_eq!(
+        monitoring_issue(unavailable.clone(), &mut lost, start),
+        None
+    );
+    assert_eq!(lost, Some(start));
+    let later = start + Duration::from_secs(59);
+    assert_eq!(monitoring_issue(timeout.clone(), &mut lost, later), None);
+    assert_eq!(lost, Some(start), "a later failure keeps the run's start");
+    // A run that lasts the tolerance ends the group.
+    let end = start + Duration::from_secs(60);
+    assert_eq!(
+        monitoring_issue(unavailable, &mut lost, end),
+        Some(Error::new(
+            "compose_engine_unavailable",
+            "`docker info` failed (Docker engine unavailable for 60 s)"
+        ))
+    );
+    // After a successful observation clears the run, a failure starts anew.
+    lost = None;
+    assert_eq!(monitoring_issue(timeout, &mut lost, end), None);
+    assert_eq!(lost, Some(end));
+    // Changed engines, drift and other failures are never tolerated, and do
+    // not start a run.
+    for code in [
+        "compose_engine_changed",
+        "compose_foreign_resource",
+        "compose_failed",
+    ] {
+        let mut lost = None;
+        let error = Error::new(code, "fatal");
+        assert_eq!(
+            monitoring_issue(error.clone(), &mut lost, start),
+            Some(error)
+        );
+        assert_eq!(lost, None, "{code}");
+    }
+}
+
 #[test]
 fn backed_off_pause_returns_as_soon_as_stop_is_requested() {
     let checks = std::cell::Cell::new(0);
