@@ -509,14 +509,16 @@ mod tests {
     /// prompt depends on timing: while recording, the agent resizes at the
     /// prompt; on replay the batched steps resize during the pause.
     #[cfg(unix)]
-    const PROMPT: &str = r#"trap 'w=1; s=$(stty size); printf "size %sx%s\n" "${s#* }" "${s% *}"' WINCH
+    const PROMPT: &str = r#"# Keep PTY input echo from interleaving with the program's echoed lines.
+stty -echo || exit 1
+trap 'w=1; s=$(stty size); printf "size %sx%s\n" "${s#* }" "${s% *}"' WINCH
 while :; do
   sleep 0.3
   printf '> '
   # dash's `read` fails after a trapped signal as at end of input.
   w=
   IFS= read -r line || { [ -n "$w" ] && continue; exit 0; }
-  printf '%s\n' "$line"
+  printf '\r\033[K%s\n' "$line"
 done"#;
 
     /// Observes until `screen` holds, as an agent polls; observations are
