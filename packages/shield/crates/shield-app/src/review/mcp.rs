@@ -11,6 +11,8 @@ mod elicitation;
 mod inspection;
 mod operator;
 mod pack_info;
+#[cfg(unix)]
+mod patch_prepare;
 mod schemas;
 pub(in crate::review) mod suggestions;
 #[cfg(test)]
@@ -700,6 +702,12 @@ pub(crate) fn call_with_bound_confirmation(
             return documentation::call(name, args, checkpoint)
                 .map(ToolData::Raw)
                 .map_err(Failure::Documentation);
+        }
+        #[cfg(unix)]
+        if name == patch_prepare::TOOL {
+            return Ok(ToolData::Raw(patch_prepare::call(
+                context, args, checkpoint,
+            )?));
         }
         if schemas::mutates(name) {
             connection.ensure_owner(context)?;

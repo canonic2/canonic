@@ -18,6 +18,8 @@ mod agent_isolation;
 mod confirmation;
 mod elicitation;
 mod pack_discovery;
+#[cfg(unix)]
+mod patch_prepare;
 pub(crate) mod progress;
 mod prompts;
 mod recovery;
