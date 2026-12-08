@@ -302,7 +302,13 @@ impl Engine {
             storage::verify(&intent.source)?;
             return crate::checkout::gate::branch_targets(receipt, removing.is_some(), deleted);
         }
-        if matches!(workspace.provider.as_str(), "git" | "gate") {
+        // A finished managed checkout without a receipt is inconsistent, but an
+        // unfinished preparation is abandoned without one: no receipt proves
+        // that a branch is Hub's, so none is listed. Gate's preparation cleanup
+        // removes what Gate created; a branch Git created before failing stays.
+        if registration.phase == Phase::Succeeded
+            && matches!(workspace.provider.as_str(), "git" | "gate")
+        {
             return Err(Error::new(
                 "branch_unreceipted",
                 "finish or reconcile checkout preparation before selecting branch cleanup",

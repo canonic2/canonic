@@ -1969,6 +1969,79 @@ mod git {
     }
 
     #[test]
+    fn removal_abandons_a_failed_git_preparation_deleting_only_its_proven_directory() {
+        for (forget, new_branch) in [(false, false), (true, false), (false, true)] {
+            let f = Fixture::new();
+            let repository = Repository::new();
+            let destination = repository.path("alpha");
+            if !new_branch {
+                git(&repository.source, &["branch", "alpha"]);
+            }
+            let reserve = |new_branch: bool| {
+                f.engine().reserve_git(
+                    "alpha".into(),
+                    &repository.source,
+                    &destination,
+                    "alpha",
+                    new_branch,
+                    None,
+                    &id().unwrap(),
+                )
+            };
+            let (op, _) = reserve(new_branch).unwrap();
+            // Git refuses the worktree after Hub reserved its destination folder.
+            let intent = op.attach().git.clone().unwrap();
+            let blocker = intent.common.path.join("worktrees");
+            fs::write(&blocker, "owned fixture blocker").unwrap();
+            let failure = f
+                .engine()
+                .work(&op.id, &op.generation_id, false)
+                .unwrap_err();
+            f.engine()
+                .record_failure(&op.id, &op.generation_id, &failure)
+                .unwrap();
+            fs::remove_file(&blocker).unwrap();
+            let refused = f
+                .call(Action::Operation {
+                    operation: op.id.clone(),
+                })
+                .unwrap();
+            assert_ne!(refused["operation"]["phase"], "succeeded", "{refused}");
+            let selection = CleanupSelection {
+                history: forget,
+                ..all()
+            };
+            let plan = clean(&f, "alpha", selection.clone(), None).unwrap();
+            assert_eq!(plan["targets"]["checkout"]["preparation"], true, "{plan}");
+            assert_eq!(plan["targets"]["branches"], serde_json::json!([]));
+            let started = clean(&f, "alpha", selection, plan["digest"].as_str()).unwrap();
+            let done = f.settle(started["operation"]["id"].as_str().unwrap());
+            assert_eq!(done["operation"]["phase"], "succeeded", "{done}");
+            assert!(done["operation"]["detail"].is_null(), "{done}");
+            assert!(!destination.exists());
+            // Neither the user's branch nor one Git created before failing has a
+            // receipt proving it is Hub's, so both stay.
+            assert_eq!(
+                git(&repository.source, &["branch", "--list", "alpha"]),
+                "  alpha"
+            );
+            if forget {
+                f.call(Action::Forget {
+                    workspace: op.workspace_id.clone(),
+                })
+                .unwrap();
+            }
+            // The name and destination are free for a new workspace on that branch.
+            let (again, _) = reserve(false).unwrap();
+            assert_ne!(again.workspace_id, op.workspace_id);
+            f.engine()
+                .work(&again.id, &again.generation_id, false)
+                .unwrap();
+            assert!(destination.join("tracked").exists());
+        }
+    }
+
+    #[test]
     fn a_cancellation_after_cleanup_starts_keeps_the_abandoned_preparation() {
         let f = Fixture::new();
         let repository = Repository::new();
