@@ -14,7 +14,6 @@ pub(super) struct Directory {
     pub(super) logical: Option<String>,
     /// Only established shell bookkeeping, never ambient OLDPWD.
     pub(super) previous: Option<String>,
-    pub(super) derived: bool,
 }
 
 #[derive(Clone, Default)]
@@ -31,38 +30,27 @@ impl Set {
             return;
         }
         for path in &other.paths {
-            let mut path = path.clone();
-            let first = self
-                .paths
-                .iter()
-                .position(|existing| existing.physical == path.physical);
             if path.logical.is_none()
                 || self.paths.iter().any(|existing| {
                     existing.physical == path.physical && existing.logical.is_none()
                 })
             {
-                path.logical = None;
-                path.previous = None;
-                self.paths.retain(|existing| {
-                    if existing.physical == path.physical {
-                        path.derived |= existing.derived;
-                        false
-                    } else {
-                        true
-                    }
-                });
+                let first = self
+                    .paths
+                    .iter()
+                    .position(|existing| existing.physical == path.physical);
+                self.paths
+                    .retain(|existing| existing.physical != path.physical);
                 self.paths.insert(
-                    first.unwrap_or(self.paths.len()).min(self.paths.len()),
-                    path,
+                    first.unwrap_or(self.paths.len()),
+                    Directory {
+                        physical: path.physical.clone(),
+                        logical: None,
+                        previous: None,
+                    },
                 );
-            } else if let Some(existing) = self.paths.iter_mut().find(|existing| {
-                existing.physical == path.physical
-                    && existing.logical == path.logical
-                    && existing.previous == path.previous
-            }) {
-                existing.derived |= path.derived;
-            } else {
-                self.paths.push(path);
+            } else if !self.paths.contains(path) {
+                self.paths.push(path.clone());
             }
         }
         // Widen the finite context abstraction; ordinary operation/evidence
@@ -140,13 +128,12 @@ impl State {
         state
     }
 
+    /// Invalidate observations for later `cd` targets. The shell remains
+    /// bound to its current directory, with the same rename exposure as the
+    /// starting directory.
     pub(super) fn filesystem_mutation(&mut self) {
         self.filesystem_unknown = true;
         self.directories_only = false;
-        if self.cwd_paths.iter().any(|path| path.derived) {
-            self.cwd_unknown = true;
-            self.command_outcomes();
-        }
     }
 
     /// A literal `mkdir`: later `cd` targets may exist only once it runs, but
@@ -279,7 +266,6 @@ pub(super) fn resolve(
         physical: destination,
         logical,
         previous: current_logical.cloned(),
-        derived: true,
     }))
 }
 

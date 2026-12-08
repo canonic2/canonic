@@ -5,95 +5,6 @@ use super::{
     control, positional_words, structure, taint,
 };
 
-/// The literal words and redirections of a simple command that runs a named
-/// program or builtin: no substitution, opaque executable or known function.
-fn literal_simple_command<'a>(
-    node: &'a Node,
-    state: &State,
-) -> Option<(Vec<String>, &'a [structure::Redirection])> {
-    let Node::Command {
-        words,
-        redirections,
-        ..
-    } = node
-    else {
-        return None;
-    };
-    let words = words
-        .iter()
-        .map(|word| {
-            word.literal
-                .clone()
-                .filter(|_| word.substitutions.is_empty())
-        })
-        .collect::<Option<Vec<_>>>()?;
-    words
-        .first()
-        .is_some_and(|name| !super::opaque_executable(name) && !state.functions.contains_key(name))
-        .then_some((words, redirections.as_slice()))
-}
-
-/// Whether a pipeline stage may change the filesystem while its siblings run.
-/// Only literal simple commands are excluded: those that sequential tracking
-/// treats as read-only, and fixed readers whose arguments are fully modeled.
-/// They may use only descriptor duplication or literal input redirections.
-/// The concern is a sibling renaming, removing or replacing a derived
-/// directory. Scratch files a filter creates inside a directory, such as
-/// `sort` spilling under a relative `TMPDIR`, cannot do that. Sequential
-/// tracking ignores them too.
-fn may_change_filesystem(node: &Node, state: &State) -> bool {
-    match node {
-        Node::Command { .. } => {
-            literal_simple_command(node, state).is_none_or(|(words, redirections)| {
-                !redirections.iter().all(read_only_redirection)
-                    || (super::filesystem_may_change(&words, false)
-                        && !crate::location::fixed_reader(&words[0], &words[1..]))
-            })
-        }
-        Node::Redirected { body, redirections } => {
-            !redirections.iter().all(read_only_redirection) || may_change_filesystem(body, state)
-        }
-        Node::Binary {
-            operator,
-            left,
-            right,
-        } if matches!(operator.as_str(), "|" | "|&") => {
-            may_change_filesystem(left, state) || may_change_filesystem(right, state)
-        }
-        _ => true,
-    }
-}
-
-/// Whether a pipeline stage opens no path: a fully modeled reader or text
-/// filter that reads only its standard input, with descriptor duplication as
-/// its only redirection. A sibling that renames or removes the stage's
-/// directory cannot change what such a stage does.
-fn reads_only_stdin(node: &Node, state: &State) -> bool {
-    literal_simple_command(node, state).is_some_and(|(words, redirections)| {
-        redirections.iter().all(descriptor_duplication)
-            && crate::location::stdin_reader(&words[0], &words[1..])
-    })
-}
-
-fn read_only_redirection(redirect: &structure::Redirection) -> bool {
-    descriptor_duplication(redirect)
-        || (redirect.operator == "<"
-            && redirect.heredoc.is_none()
-            && redirect.target.substitutions.is_empty()
-            && redirect.target.literal.is_some())
-}
-
-/// `<&` or `>&` with a literal descriptor; `>&` with any other word opens a
-/// file for writing.
-fn descriptor_duplication(redirect: &structure::Redirection) -> bool {
-    redirect.heredoc.is_none()
-        && redirect.target.substitutions.is_empty()
-        && matches!(
-            super::inert_redirection(redirect),
-            Some(Coverage::DescriptorDuplication)
-        )
-}
-
 impl Analysis<'_> {
     pub(super) fn visit(
         &mut self,
@@ -241,9 +152,7 @@ impl Analysis<'_> {
                 let mut launch = state.clone();
                 launch.filesystem_mutation();
                 let decision = self.isolated(body, &mut launch, depth + 1)?;
-                if launch.filesystem_unknown {
-                    state.filesystem_mutation();
-                }
+                state.filesystem_mutation();
                 state.command_outcomes();
                 state.variables.clear();
                 state.environment_unknown = true;
@@ -307,55 +216,24 @@ impl Analysis<'_> {
         depth: usize,
     ) -> Result<Decision, Error> {
         if matches!(operator, "|" | "|&") {
-            // Both branches receive the same input. Bash lastpipe may
-            // propagate the last command's state, so taint the successor.
+            // Either side may change paths concurrently, so neither can
+            // derive a fresh directory.
             let mut lhs = state.clone();
-            let mut rhs = state.clone();
-            // Either side may mutate paths concurrently. There is no
-            // serialization proof allowing fresh directory derivation here.
-            lhs.filesystem_unknown = true;
-            rhs.filesystem_unknown = true;
-            lhs.directories_only = false;
-            rhs.directories_only = false;
-            // A derived directory survives in a stage only while no sibling
-            // stage may rename or remove it, or when the stage opens no path.
-            // Pipelines nest to the left, so a stage of an enclosing pipeline
-            // that may change the filesystem is a sibling of both sides here.
-            // Without carrying it down, a later writer would erase the
-            // stdin-only exemption of every earlier stage.
-            let outer_writer = std::mem::take(&mut self.pipeline_writer);
-            let nested = matches!(
-                left,
-                Node::Binary { operator, .. } if matches!(operator.as_str(), "|" | "|&")
-            );
-            let right_writer = outer_writer || may_change_filesystem(right, state);
-            // A nested left pipeline decides per stage with `pipeline_writer`.
-            if right_writer && !nested && !reads_only_stdin(left, state) {
-                lhs.filesystem_mutation();
-            }
-            if (outer_writer || may_change_filesystem(left, state))
-                && !reads_only_stdin(right, state)
-            {
-                rhs.filesystem_mutation();
-            }
+            lhs.filesystem_mutation();
+            let mut rhs = lhs.clone();
             // Only a simple command directly after the pipe is known
             // to read it; groups and subshells are not modeled.
             rhs.stdin_pipe = matches!(right, Node::Command { .. });
-            // The nested pipeline's own pipe branch takes the flag before it
-            // visits anything else; clear it even if the visit fails early.
-            self.pipeline_writer = nested && right_writer;
-            let a = self.isolated(left, &mut lhs, depth + 1);
-            self.pipeline_writer = false;
-            let a = a?;
+            let a = self.isolated(left, &mut lhs, depth + 1)?;
             let b = self.isolated(right, &mut rhs, depth + 1)?;
             if rhs.stopped && self.dialect == Dialect::Bash {
                 state.variables.clear();
                 state.environment_unknown = true;
             }
+            // Bash lastpipe may propagate the last command's state. The
+            // filesystem uncertainty carries over even if that command stopped.
             state.join(&rhs);
-            if lhs.filesystem_unknown || rhs.filesystem_unknown {
-                state.filesystem_mutation();
-            }
+            state.filesystem_mutation();
             state.command_outcomes();
             Ok(a.max(b))
         } else {
@@ -395,9 +273,7 @@ impl Analysis<'_> {
         let mut launch_state = state.clone();
         launch_state.filesystem_mutation();
         let decision = self.isolated(body, &mut launch_state, depth + 1)?;
-        if launch_state.filesystem_unknown {
-            state.filesystem_mutation();
-        }
+        state.filesystem_mutation();
         state.command_outcomes();
         state.variables.remove("!");
         if let Node::Command { span, .. } = body {

@@ -132,7 +132,10 @@ have moved or linked folders. Use an absolute literal path, or create the folder
 in an earlier command. A `cd` into a folder that only an earlier `mkdir` in the
 same command creates, such as
 `mkdir -p /tmp/acme && cd /tmp/acme && echo hi > t.sh`, resolves and is checked
-like any other write.
+like any other write. A folder that `cd` has already reached stays known after
+later commands that may change files, so
+`cd /tmp/acme && acme build && echo hi > t.sh` writes to `/tmp/acme/t.sh`
+and is checked there.
 
 ### `sensitive-read`
 
