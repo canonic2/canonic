@@ -79,6 +79,7 @@ appear. `--skills-only` remains static discovery and cannot initialize a project
 | Session grants | `session_grant_list`, `session_grant_show`, `session_grant_propose`, `session_grant_reconsider`, `session_grant_approve`, `session_grant_revoke` |
 | Administration | `setup`, `enable`, `disable`, `protection_set`, `mcp_setup` |
 | Diagnostics | `policy_evaluate`, `policy_compare` |
+| Patch preparation | `patch_prepare` |
 | Documentation | `docs_list`, `docs_search`, `docs_read` |
 
 Packs, rules, policy, approvals and history support list/show through optional
@@ -116,6 +117,51 @@ CLI callers use `shield rule list --section shared` and
 the event route uses `section: "authorization_events"`. CLI callers can also
 page suggestions with `shield suggestion list` and deferred intent with
 `shield policy-draft list`.
+
+## Prepare a Git diff for Codex
+
+Read the saved patch through the host's normal file-read controls. Pass the
+resulting text inline to `patch_prepare` in `patch`. Omit `checkout` to select
+the enrolled project root. To use a Hub-managed checkout of that project, pass
+its absolute root in `checkout`. Shield verifies the live Hub registration and
+checks that every destination is an existing regular file without links.
+
+```json
+{"patch":"diff --git a/note.txt b/note.txt\n--- a/note.txt\n+++ b/note.txt\n@@ -1 +1 @@\n-draft\n+ready\n"}
+```
+
+The result's `data.target_root` identifies the selected root.
+`data.apply_patch` holds the `{ "command": "..." }` input seen by the Codex
+hook. If Codex presents `apply_patch` as a text tool, use the `command` value
+as its patch text. Submit the whole patch in one native `apply_patch` call in
+the same local environment. The absolute file headers bind the payload to the
+selected checkout. Shield's existing native hook checks every file as one
+batch. Codex matches the old text and performs the edit using its own tool and
+sandbox rules. Codex has a separate MCP result budget. If it truncates the
+result, prepare a smaller Git diff and submit only a complete command.
+
+Preparation reads file metadata and project registration evidence. It opens
+neither the saved patch nor the target file contents, grants no permission and
+makes no edits. Numeric Git hunk locations are checked for consistency and
+omitted from the Codex payload. Codex matches hunks by text, so repeated or
+changed text can affect where a hunk matches. Inspect the resulting edits.
+The separate approval workflow for direct `git apply` still applies to that
+command.
+
+The tool accepts LF-terminated UTF-8 `git diff` sections with `a/` and `b/`
+prefixes, up to 128 KiB, 32 files and 256 hunks. Use unquoted paths made from
+ASCII letters, digits, `.`, `_`, `-` and `/`, with no empty, `.` or `..`
+components. Each hunk needs old text to match, which can include unchanged
+context. A malformed or unsupported section refuses the whole patch. This
+includes creations, deletions of files, renames, copies, mode changes, binary
+or combined diffs, missing-final-newline markers, and paths used for project
+or Hub registration. Shield also refuses a payload that its result redaction
+would change.
+
+Patch preparation is available on macOS and Linux in Shield builds that list
+`patch_prepare`. Use a Codex host with hooks enabled and the native
+`apply_patch` hook input used by Codex CLI 0.166.0. Windows and hosts with a
+different patch or hook format are outside this workflow.
 
 ## Administration and recovery
 

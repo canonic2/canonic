@@ -231,6 +231,13 @@ pub(super) fn tools(agent: Option<&str>) -> Value {
         if ["policy_propose","rule_add","rule_edit","session_grant_propose"].contains(&name) { let mut definitions = crate::policy::model::schema::definitions(); definitions["normalized_input"] = input(); schema["$defs"] = definitions; }
         let mutation=mutates(name);
         let mut result_schema = output.clone();
+        #[cfg(unix)]
+        if name == super::patch_prepare::TOOL {
+            result_schema["properties"]["data"] = nullable(object(json!({
+                "target_root":string(),
+                "apply_patch":object(json!({"command":{"type":"string","minLength":1}}), &["command"])
+            }), &["target_root", "apply_patch"]));
+        }
         if super::super::admin::supports(name) {
             result_schema["properties"]["error"]["anyOf"][0]["properties"]["operator_action"] = object(json!({"command":{"const":"shield"},"argv":strings(),"choices":arbitrary()}), &["command","argv"]);
         }
@@ -388,6 +395,13 @@ fn inventory() -> Vec<Definition> {
     ]
     .concat();
     inventory.push(("mcp_setup_preview", "Inspect agent registration changes without approval or publication; use mcp_setup to apply.", setup_preview_schema));
+    #[cfg(unix)]
+    inventory.push((super::patch_prepare::TOOL,
+        "Prepare one guarded native Codex apply_patch payload from an inline Git diff. This read-only tool is for local Codex sessions.",
+        || object(json!({
+            "patch":{"type":"string","minLength":1,"maxLength":super::patch_prepare::MAX_BYTES,"description":"Inline Git diff text, at most 128 KiB of UTF-8."},
+            "checkout":{"type":"string","minLength":1,"maxLength":4096,"description":"Absolute verified Hub checkout root. Omit to use the enrolled project root."}
+        }), &["patch"])));
     inventory
 }
 

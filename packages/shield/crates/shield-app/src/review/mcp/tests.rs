@@ -1679,6 +1679,8 @@ fn inventory_has_only_canonical_tools_and_no_operator_or_completion_authority() 
             "policy_evaluate",
             "policy_compare",
             "mcp_setup_preview",
+            #[cfg(unix)]
+            "patch_prepare",
             "docs_list",
             "docs_search",
             "docs_read"

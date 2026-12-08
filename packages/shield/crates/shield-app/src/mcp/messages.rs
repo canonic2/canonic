@@ -87,6 +87,8 @@ fn primary_summary(name: &str, agent: Option<&str>, value: &Value) -> String {
         return "Already up to date; no proposal or approval is needed.".into();
     }
     match name {
+        #[cfg(unix)]
+        "patch_prepare" => "Prepared the patch for guarded native Codex apply_patch. Submit the complete data.apply_patch.command as patch text in one call in the same local environment.".into(),
         "setup" => {
             if data["setup_error"].is_string() {
                 return with_guidance("Shield setup needs attention.", data);

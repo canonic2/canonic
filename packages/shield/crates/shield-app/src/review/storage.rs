@@ -731,19 +731,33 @@ impl Store {
     pub(in crate::review) fn read_diagnostic_checkpoint(&self) -> Result<(State, bool), Error> {
         let _trace = crate::diagnostics::trace::span("state.checkpoint");
         crate::diagnostics::trace::count("state.checkpoint_reads", 1);
-        let bytes = self.checkpoint_bytes()?;
-        // An earlier format converts in memory only; nothing is written.
-        let (state, pending) = match self.decode(&bytes) {
-            Ok(state) => {
-                let pending = self.convertible(&state);
-                (state, pending)
-            }
-            Err(_) => (upgrades::inspect(self, &bytes)?, true),
-        };
+        let (state, pending) = self.decode_diagnostic_checkpoint(&self.checkpoint_bytes()?)?;
         let mut state = admit(state);
         super::settings::load(Path::new(&self.root), &mut state);
         Self::validate_checkpoint(&state)?;
         super::proposal_lifecycle::refresh_inspection(&mut state);
+        Ok((state, pending))
+    }
+
+    /// Verify the connection's enrollment without loading current policy files.
+    #[cfg(unix)]
+    pub(in crate::review) fn verify_enrollment(&self, context: &Context) -> Result<(), Error> {
+        if self.root != context.project_root {
+            return Err(Error::Invalid("project folder changed; reconnect Shield"));
+        }
+        let (state, _) = self.decode_diagnostic_checkpoint(&self.checkpoint_bytes()?)?;
+        state.check(context)
+    }
+
+    fn decode_diagnostic_checkpoint(&self, bytes: &[u8]) -> Result<(State, bool), Error> {
+        // An earlier format converts in memory only; nothing is written.
+        let (state, pending) = match self.decode(bytes) {
+            Ok(state) => {
+                let pending = self.convertible(&state);
+                (state, pending)
+            }
+            Err(_) => (upgrades::inspect(self, bytes)?, true),
+        };
         Ok((state, pending))
     }
 
