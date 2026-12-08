@@ -3,8 +3,7 @@
 This page covers contributing to the library itself. Run the commands below
 from `packages/mcp-kit`.
 
-This is one unpublished Cargo library package with a test-only worker fixture
-executable and no product CLI. It uses
+MCP Kit is a Cargo library with a test-only worker fixture executable. It uses
 Rust nightly-2026-11-09 (rustc 1.102), Rust 2024, a committed `Cargo.lock`, rustfmt, strict Clippy,
 nextest, doctests, rustdoc and cargo-deny.
 
