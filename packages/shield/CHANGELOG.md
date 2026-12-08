@@ -1,5 +1,16 @@
 # Shield changelog
 
+## 0.78.0
+
+- Apply project command rules in verified Hub workspace checkouts on macOS and Linux, including rules that use `root: project`. The project's exclusions still apply.
+- Check `jq --slurpfile` and `--rawfile` bindings against read policy when used with a supported inline filter.
+- Honor bounded `trust_execution` rules for direct literal invocations in Bash and POSIX command lists. Shield still checks each operation and requires current working-directory and environment evidence.
+- Resolve `cd` into a folder created by an earlier literal `mkdir` in the same command. Keep using a folder already reached by `cd` after later commands that may change files. A redirect with an unresolved working directory reports `cwd-unresolved`.
+- Explain which path and location requirement caused a command refusal when Shield can verify and safely display them. When an interpreter command needs review only because it is chained, suggest a separate invocation if policy allows it on its own.
+- Keep unrelated policy proposals pending on the same MCP connection. A proposal can replace one for the same rule, pack, or access path, or name a proposal to replace. Shield identifies the replacement and reports when a withdrawal finds an already closed proposal.
+- Name the pack, required version, and running version when a permission pack needs a different Shield version. Diagnostics explain when to restart, reconnect, or update Shield.
+- Compare published asset digests with verified build artifacts when resuming a release with a saved workflow run.
+
 ## 0.77.2
 
 - Fix false `codex-prefix-unverified` refusals in projects enrolled before 0.77. A missing `.codex/rules/shield.rules` file grants no prefixes, and projects that already recorded this migration state recover on their next request without another setup.

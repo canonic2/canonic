@@ -295,7 +295,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "canonic-mcp-kit"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "canonic-process-kit",
  "iri-string",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-process-kit"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "getrandom 0.4.3",
  "nix 0.32.0",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "canonic-shield"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "assert_cmd",
  "assert_fs",
@@ -2248,7 +2248,7 @@ checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shield-app"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "assert_fs",
  "atomicwrites",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "shield-policy"
-version = "0.77.2"
+version = "0.78.0"
 dependencies = [
  "assert_fs",
  "canonic-mcp-kit",
