@@ -1,9 +1,17 @@
 //! One request's explicit or discovered connection, shared through handoff.
-use super::{Prepared, PreparedMcp};
+use super::{McpBinding, Prepared, PreparedMcp};
 use crate::review::{Error, integrations};
 use std::{path::Path, sync::Arc};
 
 impl Prepared {
+    pub(crate) fn explicit_mcp_binding(&self) -> Option<Arc<PreparedMcp>> {
+        if self.explicit_access() {
+            self.mcp.clone()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn prepare_mcp(
         &mut self,
         root: &Path,
@@ -40,12 +48,12 @@ impl Prepared {
                 .snapshot
                 .resolve_mcp(server, &active, "project")
                 .map_err(|_| Error::Invalid("MCP policy matching failed"))?;
-            self.mcp = Some(PreparedMcp {
+            self.mcp = Some(Arc::new(PreparedMcp {
                 namespace: alias.into(),
                 alias: configured.into(),
                 resolved: Arc::new(resolved),
-                observation: None,
-            });
+                binding: McpBinding::Managed(transport),
+            }));
             return Ok(true);
         }
         if connections.values().any(|c| {
@@ -71,12 +79,23 @@ impl Prepared {
         if resolved.matches.is_empty() {
             return Ok(false);
         }
-        self.mcp = Some(PreparedMcp {
+        self.mcp = Some(Arc::new(PreparedMcp {
             namespace: alias.into(),
             alias: host.alias,
             resolved: Arc::new(resolved),
-            observation: Some(host.observation),
-        });
+            binding: McpBinding::Observed(host.observation),
+        }));
         Ok(true)
+    }
+}
+
+impl PreparedMcp {
+    pub(crate) fn verify_binding(&self, root: &Path, cwd: &Path, agent: &str) -> Result<(), Error> {
+        match &self.binding {
+            McpBinding::Managed(transport) => {
+                integrations::verify_mcp_connection_at(root, cwd, agent, &self.alias, transport)
+            }
+            McpBinding::Observed(observation) => observation.verify(),
+        }
     }
 }

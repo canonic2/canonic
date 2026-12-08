@@ -4,7 +4,7 @@ use super::{AgentAdapter, Decision, Event, Reply, Request, feedback, find};
 use crate::runtime::Project;
 use crate::{cli::NativeHook, enforcement::protocol};
 use serde_json::{Value, json};
-use std::{io::Read, path::Path, process::ExitCode};
+use std::{io::Read, path::Path, process::ExitCode, sync::Arc};
 
 mod approval;
 pub(super) use approval::OFFER;
@@ -406,7 +406,7 @@ fn decide_operations(
 ) -> Option<Value> {
     let root = Path::new(&context.project_root);
     let local_id = observation_id(request);
-    let mut strictest: Option<Reply> = None;
+    let mut strictest: Option<(Reply, Option<Arc<protocol::PreparedMcp>>)> = None;
     let mut refusals = Vec::new();
     let mut authorities: Vec<crate::review::runtime::consumer::NativeAuthority> = Vec::new();
     let mut pending = Vec::new();
@@ -427,6 +427,7 @@ fn decide_operations(
         };
         let Some(NativeDecision {
             reply,
+            mcp_allow_binding,
             refusal,
             authority,
             pending_history,
@@ -478,9 +479,9 @@ fn decide_operations(
         }
         if strictest
             .as_ref()
-            .is_none_or(|r| reply.decision > r.decision)
+            .is_none_or(|(current, _)| reply.decision > current.decision)
         {
-            strictest = Some(reply);
+            strictest = Some((reply, mcp_allow_binding));
         }
     }
     let mut blocked = None;
@@ -488,7 +489,7 @@ fn decide_operations(
         if request.event.post() {
             Some(completion_reply(root, adapter, request, unmodeled))
         } else {
-            let mut reply = strictest?;
+            let (mut reply, mcp_allow_binding) = strictest?;
             #[cfg(test)]
             protocol::reach_native_boundary(protocol::NativeBoundaryPoint::BeforeDisposition);
             if blocks(request.approval, &reply)
@@ -506,16 +507,28 @@ fn decide_operations(
                     _ => notice.to_owned(),
                 });
             }
-            let disposition = || {
-                if reply.decision == Decision::Allow
-                    && (unmodeled
-                        || authority.is_some_and(
-                            crate::review::runtime::consumer::NativeAuthority::is_passive,
-                        ))
-                {
-                    // A reply covers the whole call; leave unmodeled actions under
-                    // host permissions even when every modeled operation may proceed.
-                    return json!({});
+            let mut disposition = || {
+                if reply.decision == Decision::Allow {
+                    // The reply authorizes the whole call.
+                    if unmodeled {
+                        return json!({});
+                    }
+                    if authority
+                        .is_some_and(crate::review::runtime::consumer::NativeAuthority::is_passive)
+                    {
+                        let Some(binding) = &mcp_allow_binding else {
+                            return json!({});
+                        };
+                        // Configuration can drift independently of Shield's policy.
+                        if let Err(error) = binding.verify_binding(
+                            root,
+                            Path::new(request.cwd.as_ref()),
+                            adapter.spec().id,
+                        ) {
+                            blocked = Some("mcp-binding-changed");
+                            return mcp_binding_changed(adapter, request.event, &error);
+                        }
+                    }
                 }
                 adapter.reply(request.event, &reply)
             };
@@ -698,14 +711,20 @@ fn prepare_mcp(
             );
             Err(json!({}))
         }
-        Err(error) => {
-            let mut reply = feedback::deny("mcp-binding-changed");
-            reply.reason = format!(
-                "Shield: refused. {error}. Inspect the MCP configuration with the doctor tool before retrying."
-            );
-            Err(adapter.reply(request.event, &reply))
-        }
+        Err(error) => Err(mcp_binding_changed(adapter, request.event, &error)),
     }
+}
+
+fn mcp_binding_changed(
+    adapter: &dyn AgentAdapter,
+    event: Event,
+    error: &crate::review::Error,
+) -> Value {
+    let mut reply = feedback::deny("mcp-binding-changed");
+    reply.reason = format!(
+        "Shield: refused. {error}. Inspect the MCP configuration with the doctor tool before retrying."
+    );
+    adapter.reply(event, &reply)
 }
 
 fn observation_id(request: &Request<'_>) -> String {
@@ -735,6 +754,7 @@ fn invocation_id() -> String {
 
 struct NativeDecision {
     reply: Reply,
+    mcp_allow_binding: Option<Arc<protocol::PreparedMcp>>,
     refusal: Value,
     authority: Option<crate::review::runtime::consumer::NativeAuthority>,
     pending_history: Option<protocol::PendingNativeHistory>,
@@ -765,6 +785,14 @@ fn decide(
         context_complete: request.context_complete,
         working_files: request.working_files.as_ref(),
     };
+    let mcp_binding = if request.event == Event::Permission && adapter.spec().id == "codex" {
+        prepared
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(protocol::Prepared::explicit_mcp_binding)
+    } else {
+        None
+    };
     let protocol::NativeOutcome {
         receipt,
         code: exit,
@@ -788,6 +816,7 @@ fn decide(
             };
             NativeDecision {
                 reply,
+                mcp_allow_binding: None,
                 refusal: Value::Null,
                 authority,
                 pending_history,
@@ -814,6 +843,7 @@ fn decide(
         };
         return Some(NativeDecision {
             reply,
+            mcp_allow_binding: None,
             refusal,
             authority,
             pending_history,
@@ -832,8 +862,13 @@ fn decide(
     if request.tool == "apply_patch" {
         feedback::name_patch_target(root, &decided, &receipt, &mut reply);
     }
+    // An unmatched tool can produce an Allow reply that defers to host policy.
+    // Only a policy Allow for a bound MCP call can answer the Codex prompt.
+    let mcp_allow_binding = mcp_binding
+        .filter(|_| receipt["code"] == "policy-allow" && reply.decision == Decision::Allow);
     Some(NativeDecision {
         reply,
+        mcp_allow_binding,
         refusal,
         authority,
         pending_history,

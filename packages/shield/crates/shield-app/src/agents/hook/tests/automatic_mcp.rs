@@ -87,6 +87,8 @@ fn automatic_mcp_matching_large_admin_fixture() {
 fn automatic_mcp_matching_callbacks_and_configuration_freshness() {
     for fixture in [
         "automatic_mcp_matching_callbacks_fixture",
+        "automatic_mcp_explicit_policy_fixture",
+        "automatic_mcp_explicit_policy_binding_drift_fixture",
         "automatic_mcp_matching_scopes_fixture",
         "automatic_mcp_matching_cost_fixture",
         "automatic_mcp_matching_default_home_fixture",
@@ -491,7 +493,7 @@ fn automatic_mcp_matching_preview_fixture() {
             "conditions":{"domain":"mcp","server":"host:acme","tool":"custom_status"}}
     ]});
     let (_root, mut context) =
-        configured_alias_fixture("recommended", None, Some(&custom.to_string()));
+        configured_alias_fixture("recommended", None, Some(&custom.to_string()), 1);
     let root = Path::new(&context.project_root).to_path_buf();
     let preview = |context: &review::Context, server: &str, tool: &str, query: &str| {
         let args = json!({"input":{"kind":"mcp","server":server,"tool":tool,
@@ -761,17 +763,18 @@ fn fixture(profile: &str) -> (assert_fs::TempDir, review::Context) {
 }
 
 fn configured_fixture(profile: &str, managed: bool) -> (assert_fs::TempDir, review::Context) {
-    configured_alias_fixture(profile, managed.then_some("acme"), None)
+    configured_alias_fixture(profile, managed.then_some("acme"), None, 1)
 }
 
 fn configured_alias_fixture(
     profile: &str,
     managed: Option<&str>,
     custom: Option<&str>,
+    schema_version: u8,
 ) -> (assert_fs::TempDir, review::Context) {
     let root = assert_fs::TempDir::new().unwrap();
     fs::create_dir_all(root.path().join(".codex")).unwrap();
-    let mut config = json!({"schema_version":1,"packs":[{"id":"acme/connector","version":"1.0.0","profile":profile,"path":"pack.yml"}]});
+    let mut config = json!({"schema_version":schema_version,"packs":[{"id":"acme/connector","version":"1.0.0","profile":profile,"path":"pack.yml"}]});
     if let Some(alias) = managed {
         config["mcp"] = json!({"stable":{"transport":{"type":"stdio","command":"acme-connector","args":["mcp","serve"]},"agents":{"codex":alias},"packs":{"acme/connector":"connector"}}});
     }
@@ -996,6 +999,80 @@ fn automatic_mcp_matching_callbacks_fixture() {
                 assert_eq!(call(root, agent, alias, "docs_search", "rename"), json!({}));
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+fn automatic_mcp_explicit_policy_fixture() {
+    let (_root, context) = configured_alias_fixture("recommended", None, None, 2);
+    let root = Path::new(&context.project_root);
+    assert!(review::uses_explicit_policy(root));
+    let agent = "codex";
+    let alias = "acme";
+    configure(root, agent, alias, "acme-connector");
+    configure(root, "claude", alias, "acme-connector");
+    fs::write(root.join("acme.png"), []).unwrap();
+    assert_eq!(
+        super::permission(root, "view_image", json!({"path":"acme.png"})),
+        json!({}),
+    );
+    assert_eq!(
+        super::tool(
+            root,
+            agent,
+            "mcp__acme__docs_search",
+            &json!({"query":"rename"})
+        ),
+        json!({}),
+    );
+    assert_eq!(
+        call(root, "claude", alias, "docs_search", "rename"),
+        json!({})
+    );
+    assert_eq!(
+        call(root, agent, alias, "docs_search", "rename"),
+        json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}),
+    );
+    for (tool, decision) in [
+        ("review", "ask"),
+        ("delete", "deny"),
+        ("unknown_tool", "ask"),
+    ] {
+        assert_decision(&call(root, agent, alias, tool, "rename"), agent, decision);
+    }
+    configure(root, agent, alias, "another-connector");
+    assert_eq!(call(root, agent, alias, "docs_search", "rename"), json!({}));
+}
+
+#[test]
+#[ignore = "run by parent with isolated agent configuration homes"]
+fn automatic_mcp_explicit_policy_binding_drift_fixture() {
+    for managed in [None, Some("acme")] {
+        let (_root, context) = configured_alias_fixture("recommended", managed, None, 2);
+        let root = Path::new(&context.project_root);
+        configure(root, "codex", "acme", "acme-connector");
+        assert_decision(
+            &call(root, "codex", "acme", "docs_search", "rename"),
+            "codex",
+            "allow",
+        );
+
+        let project = root.to_owned();
+        let _boundary = protocol::at_native_boundary(
+            protocol::NativeBoundaryPoint::BeforeDisposition,
+            move || {
+                configure(&project, "codex", "acme", "another-connector");
+            },
+        );
+        let reply = call(root, "codex", "acme", "docs_search", "rename");
+        assert_decision(&reply, "codex", "deny");
+        assert!(
+            reply["hookSpecificOutput"]["decision"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("MCP configuration")),
+            "{reply}"
+        );
     }
 }
 
