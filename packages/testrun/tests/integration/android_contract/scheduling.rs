@@ -169,14 +169,7 @@ async fn assert_discovery_stopped(mcp: &Mcp) {
     for pid in pids.lines() {
         assert!(pid.parse::<u32>().unwrap() > 1, "invalid discovery PID");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while Command::new("kill")
-            .args(["-0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .unwrap()
-            .success()
-        {
+        while process_alive(pid).await {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "discovery process survived: {pid}"

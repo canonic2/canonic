@@ -116,9 +116,7 @@ impl Service {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if let Some(_maintenance) = self.maintenance() {
-                self.release_idle();
-            }
+            self.release_idle();
             if self.programs_active()
                 && let Some(maintenance) = self.maintenance()
             {
@@ -142,7 +140,11 @@ impl Service {
     /// Start releases of idle targets, at once while draining, and of
     /// failed releases whose retry is due.
     fn release_idle(self: &Arc<Self>) {
-        if self.registry().draining {
+        // A cleanup permit restarts the idle grace, so only take one for work.
+        if self.registry().draining
+            && self.diagnostics.active()
+            && let Some(_maintenance) = self.maintenance()
+        {
             self.diagnostics.stop_all(None, "manager_draining");
         }
         let (idle, due) = {

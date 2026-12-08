@@ -240,14 +240,7 @@ async fn cancelled_doctor_disposes_its_probes_and_preserves_status_under_saturat
     mcp.cancellation_barrier().await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     for pid in pids.lines() {
-        while Command::new("kill")
-            .args(["-0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .unwrap()
-            .success()
-        {
+        while process_alive(pid).await {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "doctor probe survived cancellation"
