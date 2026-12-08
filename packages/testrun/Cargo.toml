@@ -33,7 +33,7 @@ acceptance-browser-public = []
 [dependencies]
 canonic-agent-kit = { path = "../agent-kit", version = "0.9.0" }
 canonic-process-kit = { path = "../process-kit", version = "0.10.0" }
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.29.0" }
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.30.0" }
 canonic-tui-kit = { path = "../tui-kit", version = "0.6.0" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7.0"
@@ -72,7 +72,7 @@ portable-pty = "0.9"
 vt100 = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.29.0", features = ["worker-process"] }
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.30.0", features = ["worker-process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell"] }
@@ -82,7 +82,7 @@ tokio = { version = "1.53.3", features = ["test-util"] }
 tempfile = "3.27"
 
 [build-dependencies]
-canonic-mcp-kit = { path = "../mcp-kit", version = "0.29.0", features = ["docs-build"] }
+canonic-mcp-kit = { path = "../mcp-kit", version = "0.30.0", features = ["docs-build"] }
 cc = "1.2"
 sha2 = "0.11"
 

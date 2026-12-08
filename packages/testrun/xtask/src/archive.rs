@@ -60,7 +60,7 @@ pub fn slash_path(path: &Path) -> String {
 }
 
 /// Every file and folder below `stage`, sorted, as paths relative to it.
-fn entries(stage: &Path) -> Result<Vec<PathBuf>> {
+pub fn entries(stage: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
