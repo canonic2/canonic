@@ -1,13 +1,24 @@
 # Choose how one session handles Asks
 
-Session modes apply to projects that still use legacy policy. Projects using
-[explicit access policy](policy-files.md#migrate-a-legacy-project) use named
-rules and exact approval requests.
-
 A session mode decides what happens when policy asks about, or denies, a
 request in one agent conversation. Use it to keep an unattended agent from
-waiting at prompts, or to let a session you are watching run without them. A
-mode never changes the project's policy files, and it ends with the session.
+waiting at prompts, or to let a session you are watching run without them.
+Shield evaluates the policy first, then applies the conversation's mode.
+
+In an [explicit-access project](policy-files.md#migrate-a-legacy-project),
+use `session_mode_show` to inspect the conversation's mode and
+`session_mode_set` to request `default`, `deny-asks`, `allow-asks`, or `allow-all`.
+Pass the reference from a Shield hook as `session_ref` when the host cannot
+identify the conversation. Tightening takes effect immediately. Loosening,
+including returning to `default` from `deny-asks`, asks the user to confirm
+the conversation and the decisions it would permit.
+
+`allow-asks` lets a modeled policy Ask proceed without a Shield prompt.
+`allow-all` also lets a modeled policy Deny proceed. Unclassified requests keep
+following host permissions. Unmet requirements, fixed protections, existing
+host approval prompts and the host sandbox still apply.
+Use a [temporary policy grant](session-grants.md) to review a specific policy
+change for the conversation.
 
 ## Terms
 
@@ -24,7 +35,7 @@ mode never changes the project's policy files, and it ends with the session.
 
 | Mode | Allow | Ask | Deny | Switching into it |
 | --- | --- | --- | --- | --- |
-| `default` | runs | follows the integration's approval flow | refused | immediate; your confirmation from `deny-asks` |
+| `default` | runs | follows the integration's approval flow | refused | immediate, except from `deny-asks` |
 | `deny-asks` | runs | refused with guidance | refused | immediate |
 | `allow-asks` | runs | runs | refused | your confirmation |
 | `allow-all` | runs | runs | runs | your confirmation |
@@ -36,7 +47,7 @@ mode never changes the project's policy files, and it ends with the session.
   blocks pending Asks in auto mode and offers
   [in-session approval](project-review.md#allowing-one-blocked-request) when
   eligible. Shield's own protections are blocked in auto mode either way.
-  Codex follows `default_mode.codex`, `deny-asks` or `allow-asks`.
+  With legacy policy, Codex follows `default_mode.codex`, `deny-asks` or `allow-asks`.
 - **`deny-asks`** holds an agent to policy. An Ask is refused with Shield's
   guidance, so the agent revises the request or reports what it needed. Nobody
   is there to answer a form, so the refusal starts "Shield: refused; this
@@ -80,9 +91,8 @@ in their feedback. The agent uses it with Shield's MCP tools:
 - `session_mode_show` returns the session's mode and what it does.
 - `session_mode_set` with `mode` changes it. A switch to a stricter mode
   applies at once. A looser one opens Shield's confirmation form in the
-  session: `allow-asks` and `allow-all`, and `default` from `deny-asks`, since
-  `default` reopens approval routes and may follow `default_mode.codex:
-  allow-asks`. Declining the form, or a host that cannot show it, leaves the
+  session. Returning to `default` from `deny-asks` reopens approval routes and
+  requires confirmation. Declining the form, or a host that cannot show it, leaves the
   mode unchanged. An agent can never approve its own switch.
 
 From a terminal, pass the same reference:
@@ -98,7 +108,7 @@ The CLI asks you to confirm the same looser switches in the terminal, as
 parent's session, so they follow its mode. A mode set in one session never
 affects another session, in this checkout or any other.
 
-## Start a new session in a mode
+## Start a new legacy session in a mode
 
 `shield session token create` issues a launch token for an agent's next
 session:
@@ -132,21 +142,25 @@ with its session reference after the agent starts.
 
 ## Where modes are kept
 
-Modes and launch tokens live in a private file in your home folder
-(`~/.shield/session-modes.json`, or `%LOCALAPPDATA%\.shield` on Windows), never
-in `.shield/`, so copying a project does not copy a session's mode.
-`deny-asks` lasts until the session ends or you confirm a looser mode. Other
-modes also expire after 30 days and can be reclaimed first when storage is
-full. When Shield cannot check the ledger or record a launch claim, it holds
-Asks in `deny-asks` and reports the problem.
+Explicit-policy modes live in the project's protected checkpoint. They end
+when the conversation ends or its Shield session reference expires after
+24 hours. Copies of the checkpoint include its retained mode records.
+
+Legacy modes and launch tokens live in a private per-user file
+(`~/.shield/session-modes.json`, or under `%LOCALAPPDATA%\.shield` on Windows).
+In a legacy session, `deny-asks` lasts until the session ends or you confirm a
+looser mode. Other modes also expire after 30 days and can be reclaimed first
+when storage is full. When Shield cannot check the ledger or record a launch
+claim, it holds Asks in `deny-asks` and reports the problem.
 
 ## History and status
 
 Every [history](project-review.md) entry records the `mode` its decision was
 made under, beside the policy decision and the outcome the mode produced. For a
-Codex session in `default`, that is its default mode. When a Codex prefix rule
-keeps a mode from running an Ask, the entry also records
-`mode_reason: codex-prefix-rules`. `shield status` and `doctor` report the mode
+legacy Codex session in `default`, that is its default mode. A reviewed
+explicit-policy override records `mode_reason` as `session-allow-asks` or
+`session-allow-all`. When a Codex prefix rule keeps a legacy mode from running
+an Ask, history records `mode_reason: codex-prefix-rules`. `shield status` and `doctor` report the mode
 a new session starts in, whether modes are active in the checkout and, for an
 MCP connection whose host identifies its session, that session's mode. With
 `--json`, status reports these under `session_mode`, whose `active` and

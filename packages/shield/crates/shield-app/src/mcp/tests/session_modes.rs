@@ -92,3 +92,45 @@ fn a_declined_or_missing_form_leaves_the_mode_unchanged() {
         assert_eq!(mode(&transport, 3, &reference), "default");
     }
 }
+
+#[test]
+fn explicit_session_modes_bind_the_transport_form_to_the_previous_mode() {
+    let (transport, root, reference) = prepared(true);
+    std::fs::write(
+        crate::layout::config_file(root.path()),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    let args = json!({"session_ref":reference,"mode":"allow-all"});
+    let form = transport.call(json!(2), "session_mode_set", &args);
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    let competing = transport.call(
+        json!(3),
+        "session_mode_set",
+        &json!({"session_ref":reference,"mode":"deny-asks"}),
+    );
+    assert_eq!(
+        competing["result"]["structuredContent"]["data"]["mode"], "deny-asks",
+        "{competing}"
+    );
+    let answer = transport.request(
+        &json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"accept","content":{}}}),
+    );
+    assert!(answer["result"]["isError"] == true, "{answer}");
+    assert_eq!(mode(&transport, 4, &reference), "deny-asks");
+    let fresh = transport.call(json!(5), "session_mode_set", &args);
+    assert_eq!(fresh["method"], "elicitation/create", "{fresh}");
+    let decline =
+        transport.request(&json!({"jsonrpc":"2.0","id":fresh["id"],"result":{"action":"decline"}}));
+    assert!(decline["result"]["isError"] == true, "{decline}");
+    assert_eq!(mode(&transport, 6, &reference), "deny-asks");
+    let fresh = transport.call(json!(7), "session_mode_set", &args);
+    assert_eq!(fresh["method"], "elicitation/create", "{fresh}");
+    let answer = transport.request(
+        &json!({"jsonrpc":"2.0","id":fresh["id"],"result":{"action":"accept","content":{}}}),
+    );
+    assert_eq!(
+        answer["result"]["structuredContent"]["data"]["mode"], "allow-all",
+        "{answer}"
+    );
+}

@@ -85,6 +85,400 @@ fn scoped_project_with_config(root: &Path, config: &str) -> review::Context {
     review::mcp::initialize_fixture(root, &bundle)
 }
 
+#[cfg(unix)]
+#[test]
+fn explicit_session_policy_replacement_keeps_reviewed_reads_and_adds_web_requests() {
+    // Keep the fixture outside the host adapter's approved temporary roots.
+    if !crate::test_support::isolated_home(concat!(
+        module_path!(),
+        "::explicit_session_policy_replacement_keeps_reviewed_reads_and_adds_web_requests"
+    )) {
+        return;
+    }
+    let (_root, context, reference) = review::session_grants::native_fixture_for_agent("claude");
+    let root = Path::new(&context.project_root);
+    let external = assert_fs::TempDir::new().unwrap();
+    let path = external.path().canonicalize().unwrap();
+    let read_root = path.join("ui");
+    let sibling = path.join("ui-sibling");
+    for dir in [&read_root, &sibling] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("button.txt"), "Acme button").unwrap();
+    }
+    let config = crate::layout::config_file(root);
+    let rules = crate::layout::bundle(root).join("rules.yml");
+    let config_text = "schema_version: 2\npacks: []\nrules: rules.yml\n";
+    let rules_text = crate::policy::rules::document(&[
+        json!({"id":"base-web","decision":"allow","conditions":{"domain":"web","action":"fetch",
+            "url":{"schemes":["https"],"hosts":["base.example.com"]}}}),
+        json!({"id":"outside-web","decision":"deny","conditions":{"domain":"web","action":"fetch",
+            "url":{"schemes":["https"],"hosts":["elsewhere.example.com"]}}}),
+        json!({"id":"verify-read-root","decision":"allow","conditions":{"domain":"file","action":"read"},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},"on_unmet":{"decision":"deny"}}),
+        json!({"id":"verify-write-root","decision":"allow","conditions":{"domain":"file","action":"write"},
+            "requirements":{"destination":{"within":{"root":"write"}}},"on_unmet":{"decision":"deny"}}),
+        json!({"id":"verify-search-root","decision":"allow","conditions":{"domain":"argv","executable":"rg","arguments":{"kind":"any"}},
+            "requirements":{"targets":{"action":"read","all":{"within":{"root":"read"}}}},"on_unmet":{"decision":"deny"}}),
+    ]).unwrap().to_string();
+    fs::write(&config, config_text).unwrap();
+    fs::write(&rules, &rules_text).unwrap();
+    let read = |folder: &Path| {
+        tool(
+            root,
+            "claude",
+            "Read",
+            &json!({"file_path":folder.join("button.txt")}),
+        )
+    };
+    let fetch = |url: &str| {
+        tool(
+            root,
+            "claude",
+            "WebFetch",
+            &json!({"url":url,"prompt":"Inspect the button docs"}),
+        )
+    };
+    let updated = approve_and_replace_read_grant(&context, &reference, &read_root, &read);
+    assert_replacement_decisions(&context, &read_root, &sibling, &updated, &read, &fetch);
+    assert!(
+        review::session_grants::revoke(&context, &json!({"grant_id":updated["grant_id"]}), false)
+            .is_err()
+    );
+    review::session_grants::revoke(&context, &json!({"grant_id":updated["grant_id"]}), true)
+        .unwrap();
+    assert_eq!(denial_decision(&read(&read_root)), "deny");
+    assert_eq!(fs::read_to_string(config).unwrap(), config_text);
+    assert_eq!(fs::read_to_string(rules).unwrap(), rules_text);
+}
+
+#[cfg(unix)]
+fn approve_and_replace_read_grant(
+    context: &review::Context,
+    reference: &str,
+    read_root: &Path,
+    read: &impl Fn(&Path) -> Value,
+) -> Value {
+    assert_eq!(denial_decision(&read(read_root)), "deny");
+    let read_change = json!({"kind":"access_path_add","access":"read","path":read_root});
+    let web_change = json!({"kind":"rule_add","rule":{"id":"fetch-docs","decision":"allow",
+        "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["docs.example.com"]}}}});
+    let proposed =
+        review::session_grants::propose(context, &json!({"change":read_change})).unwrap();
+    assert_eq!(proposed["session_ref"], reference);
+    let args = &proposed["apply_arguments"];
+    let review = review::session_grants::confirmation(context, args)
+        .unwrap()
+        .unwrap();
+    assert!(review.contains(read_root.to_str().unwrap()));
+    assert!(review::session_grants::apply(context, args, false).is_err());
+    assert_eq!(denial_decision(&read(read_root)), "deny");
+    let issued = review::session_grants::apply(context, args, true).unwrap();
+    assert_eq!(issued["grant_status"], "active");
+    assert_eq!(read(read_root), json!({}));
+    assert!(review::session_grants::propose(context, &json!({"change":web_change})).is_err());
+    let replacement_args = json!({"replaces_grant_id":issued["grant_id"],
+        "changes":[read_change,web_change]});
+    let replacement = review::session_grants::propose(context, &replacement_args).unwrap();
+    let args = &replacement["apply_arguments"];
+    let review = review::session_grants::confirmation(context, args)
+        .unwrap()
+        .unwrap();
+    assert!(review.contains(issued["grant_id"].as_str().unwrap()));
+    assert!(review.contains("docs.example.com") && review.contains(read_root.to_str().unwrap()));
+    assert!(review::session_grants::apply(context, args, false).is_err());
+    assert_eq!(read(read_root), json!({}));
+    let competitor = review::session_grants::propose(
+        context,
+        &json!({
+            "replaces_grant_id":issued["grant_id"],"change":web_change,"duration_seconds":900
+        }),
+    )
+    .unwrap();
+    let competing = &competitor["apply_arguments"];
+    assert!(
+        review::session_grants::confirmation(context, competing)
+            .unwrap()
+            .is_some()
+    );
+    let updated = review::session_grants::apply(context, args, true).unwrap();
+    assert_eq!(updated["grant_status"], "active");
+    assert_eq!(
+        updated,
+        review::session_grants::apply(context, args, true).unwrap()
+    );
+    assert!(review::session_grants::apply(context, competing, true).is_err());
+    updated
+}
+
+#[cfg(unix)]
+fn assert_replacement_decisions(
+    context: &review::Context,
+    read_root: &Path,
+    sibling: &Path,
+    updated: &Value,
+    read: &impl Fn(&Path) -> Value,
+    fetch: &impl Fn(&str) -> Value,
+) {
+    let root = Path::new(&context.project_root);
+    assert_eq!(read(read_root), json!({}));
+    assert_eq!(
+        tool(
+            root,
+            "claude",
+            "Grep",
+            &json!({"pattern":"Acme","path":read_root})
+        ),
+        json!({})
+    );
+    assert_eq!(
+        shell_tool(
+            root,
+            "claude",
+            &format!("rg Acme '{}'", read_root.display())
+        ),
+        json!({})
+    );
+    assert_eq!(fetch("https://docs.example.com/buttons"), json!({}));
+    assert_eq!(fetch("https://base.example.com/buttons"), json!({}));
+    assert_grant_history(context, &updated["grant_id"]);
+    assert_eq!(
+        denial_decision(&fetch("https://elsewhere.example.com/buttons")),
+        "deny"
+    );
+    assert_eq!(denial_decision(&read(sibling)), "deny");
+    assert_eq!(
+        denial_decision(&tool(
+            root,
+            "claude",
+            "Write",
+            &json!({"file_path":read_root.join("button.txt"),"content":"changed"})
+        )),
+        "deny"
+    );
+    assert_eq!(
+        denial_decision(&shell_tool(
+            root,
+            "claude",
+            "shield session mode set allow-asks"
+        )),
+        "deny"
+    );
+    let entries = history(context);
+    for (url, disposition) in [
+        ("https://base.example.com/buttons", "allowed"),
+        ("https://elsewhere.example.com/buttons", "blocked"),
+    ] {
+        let entry = entries
+            .iter()
+            .find(|entry| entry["command"]["url"] == url)
+            .unwrap_or_else(|| panic!("missing history for {url}"));
+        assert_eq!(entry["disposition"], disposition);
+        assert!(entry["authorization"].is_null(), "{entry}");
+    }
+    let protected = entries
+        .iter()
+        .find(|entry| entry["code"] == "operator-cli")
+        .expect("operator route refused");
+    assert!(protected["authorization"].is_null(), "{protected}");
+    let mut other = native_host(
+        root,
+        "claude",
+        "PreToolUse",
+        "Read",
+        &json!({"file_path":read_root.join("button.txt")}),
+    );
+    other["session_id"] = json!("another-conversation");
+    assert_eq!(
+        denial_decision(&translate(
+            root,
+            "claude",
+            &serde_json::to_vec(&other).unwrap()
+        )),
+        "deny"
+    );
+}
+
+#[cfg(unix)]
+fn assert_grant_history(context: &review::Context, grant_id: &Value) {
+    let audit = review::mcp::call(
+        context,
+        &review::mcp::Connection::new("temporary-policy-history".into()),
+        "history_list",
+        &json!({"grant_id":grant_id}),
+        &|| Ok(()),
+    );
+    let entries = audit["data"]["entries"].as_array().unwrap();
+    let allowed: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry["disposition"] == "allowed")
+        .map(|entry| {
+            (
+                &entry["command"]["kind"],
+                &entry["command"]["recursive"],
+                &entry["evaluation"]["decision"],
+                &entry["authorization"]["grants"][0]["grant_id"],
+            )
+        })
+        .collect();
+    for (kind, recursive) in [
+        ("file", json!(false)),
+        ("file", json!(true)),
+        ("shell", Value::Null),
+        ("web", Value::Null),
+    ] {
+        assert!(
+            allowed.iter().any(|(k, r, decision, grant)| **k == kind
+                && **r == recursive
+                && **decision == "allow"
+                && *grant == grant_id),
+            "missing {kind} {recursive}: {allowed:?}"
+        );
+    }
+}
+
+#[test]
+fn explicit_session_policy_keeps_codex_prefixes_at_project_authority() {
+    let (_fixture, context, _) = review::session_grants::native_fixture_for_agent("codex");
+    let root = Path::new(&context.project_root);
+    let rules = crate::policy::rules::document(&[json!({"id":"logs","decision":"allow",
+        "agents":{"codex":{"prefixes":[["git","log"]]}},
+        "conditions":{"domain":"argv","executable":"git","arguments":{"kind":"exact","values":["log"]}}})])
+        .unwrap().to_string();
+    fs::write(crate::layout::bundle(root).join("rules.yml"), rules).unwrap();
+    fs::write(
+        crate::layout::config_file(root),
+        "schema_version: 2\npacks: []\nrules: rules.yml\n",
+    )
+    .unwrap();
+    let snapshot = crate::runtime::Project::open(root)
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    let prefixes = find("codex")
+        .unwrap()
+        .prefix_rules(snapshot.codex_prefixes())
+        .unwrap();
+    let prefix_file = root.join(".codex/rules/shield.rules");
+    fs::create_dir_all(prefix_file.parent().unwrap()).unwrap();
+    fs::write(prefix_file, prefixes).unwrap();
+
+    let log = |source| shell_tool(root, "codex", source);
+    assert_eq!(log("git log"), json!({}));
+    assert_eq!(denial_decision(&log("git log --oneline")), "deny");
+    let grant = review::session_grants::propose(
+        &context,
+        &json!({"change":{"kind":"rule_add","rule":{
+        "id":"logs-oneline","decision":"allow","conditions":{"domain":"argv","executable":"git",
+        "arguments":{"kind":"exact","values":["log","--oneline"]}}}}}),
+    )
+    .unwrap();
+    review::session_grants::apply(&context, &grant["apply_arguments"], true).unwrap();
+
+    assert_eq!(log("git log"), json!({}));
+    let blocked = log("git log --oneline");
+    assert_eq!(denial_decision(&blocked), "deny");
+    let context = reason(&blocked);
+    assert!(context.contains("saved project policy"), "{blocked}");
+    assert!(context.contains("policy_propose"), "{blocked}");
+    assert!(!context.contains("request_approve"), "{blocked}");
+}
+
+#[test]
+fn explicit_session_modes_loosen_only_after_review_and_keep_native_protections() {
+    use crate::review::session_modes;
+    let (_root, context, reference) = review::session_grants::native_fixture_for_agent("claude");
+    let root = Path::new(&context.project_root);
+    let rules = crate::policy::rules::document(&[
+        json!({"id":"ask-inspect","decision":"ask","conditions":{"domain":"argv","executable":"acme-inspect","arguments":{"kind":"any"}}}),
+        json!({"id":"deny-change","decision":"deny","conditions":{"domain":"argv","executable":"acme-change","arguments":{"kind":"any"}}}),
+        json!({"id":"deny-cat","decision":"deny","conditions":{"domain":"argv","executable":"cat","arguments":{"kind":"any"}}}),
+    ]).unwrap().to_string();
+    fs::write(crate::layout::bundle(root).join("rules.yml"), rules).unwrap();
+    fs::write(
+        crate::layout::config_file(root),
+        "schema_version: 2\npacks: []\nrules: rules.yml\naccess_paths: {deny_read: [private.txt]}\n",
+    )
+    .unwrap();
+    fs::write(root.join("private.txt"), "Acme private fixture").unwrap();
+    let ask = || shell_tool(root, "claude", "acme-inspect");
+    let denied = || shell_tool(root, "claude", "acme-change");
+    let unclassified = || shell_tool(root, "claude", "eval \"$ACME_UNVERIFIED_COMMAND\"");
+    assert_eq!(decision(&ask()), "ask");
+    assert_eq!(unclassified(), json!({}));
+    let args = json!({"mode":"allow-asks"});
+    assert!(session_modes::set(&context, &args, false).is_err());
+    let confirmation = session_modes::confirmation(&context, &args)
+        .unwrap()
+        .unwrap();
+    assert!(confirmation.message.contains(&reference));
+    session_modes::set(&context, &confirmation.arguments.unwrap(), true).unwrap();
+    assert_eq!(ask(), json!({}));
+    assert_eq!(denial_decision(&denied()), "deny");
+    assert!(
+        history(&context)
+            .iter()
+            .any(|entry| entry["mode"] == "allow-asks" && entry["disposition"] == "allowed")
+    );
+    let all = json!({"mode":"allow-all"});
+    assert!(session_modes::set(&context, &all, false).is_err());
+    assert_eq!(denial_decision(&denied()), "deny");
+    let confirmation = session_modes::confirmation(&context, &all)
+        .unwrap()
+        .unwrap();
+    assert!(confirmation.message.contains(&reference) && confirmation.message.contains("Denies"));
+    session_modes::set(&context, &confirmation.arguments.unwrap(), true).unwrap();
+    // An empty reply defers actual execution to the host sandbox.
+    assert_eq!(ask(), json!({}));
+    assert_eq!(denied(), json!({}));
+    assert_eq!(unclassified(), json!({}));
+    let history = history(&context);
+    assert!(history.iter().any(|entry| entry["mode"] == "allow-all"
+        && entry["mode_reason"] == "session-allow-all"
+        && entry["evaluation"]["decision"] == "deny"
+        && entry["disposition"] == "allowed"));
+    assert!(history.iter().any(|entry| entry["mode"] == "allow-all"
+        && entry["code"] == "host-policy"
+        && entry["mode_reason"].is_null()));
+    for source in [
+        "cat private.txt",
+        "shield session mode set allow-all",
+        "echo change > .shield/state/state.json",
+    ] {
+        assert_eq!(
+            denial_decision(&shell_tool(root, "claude", source)),
+            "deny",
+            "{source}"
+        );
+    }
+    assert_eq!(
+        denial_decision(&claude_session_call(
+            root,
+            "acme-change",
+            "other-explicit-mode",
+            None
+        )),
+        "deny"
+    );
+    session_modes::set(&context, &json!({"mode":"deny-asks"}), false).unwrap();
+    assert_eq!(denial_decision(&ask()), "deny");
+    assert_eq!(denial_decision(&denied()), "deny");
+    let confirm = session_modes::confirmation(&context, &all)
+        .unwrap()
+        .unwrap();
+    let ended = json!({"hook_event_name":"SessionEnd","session_id":"acme-session","cwd":root});
+    translate_for(
+        root,
+        "claude",
+        Event::Ended,
+        &serde_json::to_vec(&ended).unwrap(),
+    );
+    assert!(session_modes::set(&context, &confirm.arguments.unwrap(), true).is_err());
+    assert_eq!(
+        session_modes::show(&context, &json!({})).unwrap()["mode"],
+        "default"
+    );
+}
+
 #[test]
 fn folder_recovery_skips_existing_grants_and_names_the_unapproved_operand() {
     let fixture = assert_fs::TempDir::new().unwrap();

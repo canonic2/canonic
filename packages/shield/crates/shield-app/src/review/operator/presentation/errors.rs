@@ -246,7 +246,7 @@ fn ambiguous(command: &PublicCommand) -> Report {
 fn state_format(path: &std::path::Path, observed: &str) -> Report {
     let mut report = Report::new(
         "Shield cannot read this checkpoint format",
-        "This CLI supports schema 1 and retained historical formats.",
+        "This CLI supports schemas 1 and 2 and retained historical formats.",
         &[
             "Keep the checkpoint unchanged; do not delete it or re-enroll the project.",
             "Use a Shield version that supports this format.",

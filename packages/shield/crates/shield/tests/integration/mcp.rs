@@ -396,22 +396,43 @@ fn historical_cli_inspection_is_read_only_without_manual_setup() {
 #[test]
 fn historical_mcp_refuses_future_state_with_format_details_and_preserves_bytes() {
     let root = assert_fs::TempDir::new().unwrap();
-    enroll(&root);
+    let home = super::fixture_home(root.path());
+    root.child(".shield").create_dir_all().unwrap();
+    root.child(".shield/config.yml")
+        .write_str("schema_version: 2\npacks: []\n")
+        .unwrap();
+    cargo_bin_cmd!("shield")
+        .args([
+            "init",
+            "--no-baseline",
+            "--no-setup",
+            "--no-debug-log",
+            "--project",
+        ])
+        .arg(root.path())
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
+        .assert()
+        .success();
     let path = root.path().join(".shield/state/state.json");
     let mut future: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    future["schema_version"] = json!(2);
+    future["schema_version"] = json!(3);
     let bytes = serde_json::to_vec(&future).unwrap();
     std::fs::write(&path, &bytes).unwrap();
     let output = cargo_bin_cmd!("shield")
         .current_dir(root.path())
-        .args(["__internal", "mcp", "--project"])
+        .args(["__internal", "mcp", "--no-debug-log", "--project"])
         .arg(root.path())
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
         .assert()
         .code(1);
     assert_eq!(output.get_output().stdout, [] as [u8; 0]);
     let message = String::from_utf8_lossy(&output.get_output().stderr);
-    assert!(message.contains("observed schema 2"), "{message}");
-    assert!(message.contains("supported schema 1"), "{message}");
+    assert!(message.contains("observed schema 3"), "{message}");
+    assert!(message.contains("supported schemas 1 and 2"), "{message}");
     assert!(message.contains("state.json"), "{message}");
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }

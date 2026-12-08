@@ -308,7 +308,7 @@ fn tightening_applies_at_once_and_loosening_needs_confirmation() {
     assert_eq!(set_result["previous_mode"], "default");
 
     let loosen = json!({"mode":"allow-asks"});
-    let message = confirmation(&context, &loosen).unwrap().unwrap();
+    let message = confirmation(&context, &loosen).unwrap().unwrap().message;
     assert!(message.contains("allow-asks"), "{message}");
     // Without the person's answer the mode is unchanged.
     assert!(matches!(

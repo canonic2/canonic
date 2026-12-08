@@ -246,7 +246,7 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 impl Input {
     /// The submitted changes in order: exactly one of `change` or a nonempty,
     /// bounded `changes`.
-    fn changes(&self) -> Result<Vec<&Change>, Error> {
+    pub(super) fn changes(&self) -> Result<Vec<&Change>, Error> {
         match (&self.change, &self.changes) {
             (Some(change), None) => Ok(vec![change]),
             (None, Some(changes)) if (1..=MAX_BATCH).contains(&changes.len()) => {
@@ -687,7 +687,7 @@ pub(super) fn compare_prefixes(
 /// The candidate after every change in order, each prepared against the
 /// candidate and pack state the previous one produced, so a batch commits as
 /// one generation.
-fn prepare_all(
+pub(super) fn prepare_all(
     context: &Context,
     state: &mut super::model::State,
     changes: &[&Change],

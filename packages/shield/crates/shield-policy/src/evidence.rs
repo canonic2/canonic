@@ -118,8 +118,11 @@ fn session_authorization(value: &Value) -> bool {
     };
     if fields
         .keys()
-        .any(|k| !["kind", "grants", "truncated", "missing"].contains(&k.as_str()))
+        .any(|k| !["kind", "grants", "truncated", "missing", "coverage"].contains(&k.as_str()))
         || value["kind"] != "session_grant"
+        || fields
+            .get("coverage")
+            .is_some_and(|coverage| coverage != "session_policy")
     {
         return false;
     }
@@ -235,10 +238,19 @@ mod tests {
         assert!(redact_with_receipts(&mut value, &["/authorization".into()]));
         assert_eq!(value["authorization"], receipt);
         assert_eq!(value["headers"]["Authorization"], "[REDACTED]");
-        let mut fake =
-            json!({"authorization":{"kind":"session_grant","grants":[],"password":"private"}});
-        redact(&mut fake);
-        assert_eq!(fake["authorization"], "[REDACTED]");
+        for extra in [
+            json!({"password":"private"}),
+            json!({"coverage":"Bearer private"}),
+        ] {
+            let mut malformed = receipt.clone();
+            malformed
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let mut fake = json!({"authorization":malformed});
+            assert!(redact_with_receipts(&mut fake, &["/authorization".into()]));
+            assert_eq!(fake["authorization"], "[REDACTED]");
+        }
         let mut submitted = json!({"original_input":{"authorization":receipt}});
         assert!(redact_with_receipts(
             &mut submitted,

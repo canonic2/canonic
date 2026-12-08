@@ -377,7 +377,7 @@ fn a_future_checkpoint_keeps_its_bytes_and_names_the_formats() {
     let root = install("0.29.0");
     let path = root.path().join(".shield/review/state.json");
     let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    raw["schema_version"] = json!(2);
+    raw["schema_version"] = json!(3);
     let bytes = serde_json::to_vec(&raw).unwrap();
     fs::write(&path, &bytes).unwrap();
     let error = Store::open(root.path())

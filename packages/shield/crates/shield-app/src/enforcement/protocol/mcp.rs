@@ -52,6 +52,10 @@ impl Prepared {
                 namespace: alias.into(),
                 alias: configured.into(),
                 resolved: Arc::new(resolved),
+                project_resolved: self
+                    .snapshot
+                    .project_policy()
+                    .and_then(|base| base.resolve_mcp(server, &active, "project").ok()),
                 binding: McpBinding::Managed(transport),
             }));
             return Ok(true);
@@ -70,9 +74,10 @@ impl Prepared {
         else {
             return Ok(false);
         };
+        let server = host.server();
         let resolved = self
             .snapshot
-            .resolve_mcp(&host.server(), &host.connections, host.source)
+            .resolve_mcp(&server, &host.connections, host.source)
             .map_err(|_| {
                 Error::Invalid("MCP integration predicates or connector mappings conflict")
             })?;
@@ -83,6 +88,10 @@ impl Prepared {
             namespace: alias.into(),
             alias: host.alias,
             resolved: Arc::new(resolved),
+            project_resolved: self.snapshot.project_policy().and_then(|base| {
+                base.resolve_mcp(&server, &host.connections, host.source)
+                    .ok()
+            }),
             binding: McpBinding::Observed(host.observation),
         }));
         Ok(true)

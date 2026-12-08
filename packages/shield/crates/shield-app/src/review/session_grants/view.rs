@@ -22,19 +22,31 @@ fn timestamp(ms: u64) -> String {
 }
 
 pub(super) fn public(row: &Record, state: &State, now: u64) -> Value {
-    let status = row.effective(state, now);
+    public_with(row, state, &super::Authority::capture(state), now)
+}
+
+fn public_with(row: &Record, state: &State, authority: &super::Authority, now: u64) -> Value {
+    let status = row.effective_with(authority, now);
     let grant = row.grant.as_ref();
     let limited = row
         .scope_checks
         .iter()
         .any(|check| check["status"] != "clear_at_preparation");
     let ask_only = row.overrides.as_array().is_none_or(Vec::is_empty);
-    let coverage = if ask_only {
+    let coverage = if row.policy.is_some() {
+        "session_policy"
+    } else if ask_only {
         "ask_only"
     } else {
         "named_deny_overrides"
     };
     let next_action = match status {
+        "pending" if row.policy.is_some() => {
+            "Pass apply_arguments unchanged to session_grant_approve for the user's review of the temporary policy batch."
+        }
+        "active" if row.policy.is_some() => {
+            "The temporary policy applies to supported native requests in this conversation."
+        }
         "pending" if limited => {
             "Inspect scope_checks and review before session_grant_approve: some exact Git alternatives have protected-file or context limitations that this grant cannot override."
         }
@@ -45,6 +57,9 @@ pub(super) fn public(row: &Record, state: &State, now: u64) -> Value {
             "This proposal explicitly overrides the named Deny rules within its scope. Pass apply_arguments unchanged to session_grant_approve for the user's review."
         }
         "active" => "Use covered native commands; project policy is unchanged.",
+        "declined" if row.policy.is_some() => {
+            "The person declined this batch. Keep the underlying policy and do not repeat the offer."
+        }
         "declined" => {
             "Do not offer this scope again automatically. Only if the person explicitly asks to reconsider, call session_grant_reconsider with this proposal_id, candidate_digest and a fresh idempotency_key; then obtain fresh human confirmation."
         }
@@ -55,6 +70,8 @@ pub(super) fn public(row: &Record, state: &State, now: u64) -> Value {
     json!({"proposal_id":row.id,"reconsiders_proposal_id":row.reconsiders,"reconsiders_candidate_digest":row.reconsiders_digest,"grant_id":grant.map(|g|&g.id),"session_ref":row.session.reference,
         "target":{"project":state.project_root,"agent":row.session.agent,"session_id":row.session.session_id},
         "candidate_digest":row.digest,"scope":row.scope,"scope_checks":row.scope_checks,"override_denies":row.overrides,"coverage":coverage,"duration_seconds":row.duration,
+        "policy_changes":row.policy.as_ref().map(|policy|&policy.changes),
+        "replaces_grant_id":row.policy.as_ref().and_then(super::policy::Candidate::replaces_grant_id),
         "provenance":row.provenance,"created_at_ms":row.created,
         "proposal_status":if grant.is_some(){"issued"}else{status},"grant_status":grant.map(|_|status),
         "issued_at_ms":grant.map(|g|g.issued),"expires_at_ms":grant.map(|g|g.expires),
@@ -71,6 +88,9 @@ pub(super) fn public(row: &Record, state: &State, now: u64) -> Value {
 }
 
 pub(super) fn message(row: &Record, project_root: &str, now: u64) -> Result<String, Error> {
+    if let Some(policy) = &row.policy {
+        return super::policy::message(row, policy, project_root);
+    }
     let mut lines=vec!["Allow repeated operations for one conversation?".into(),
         format!("Project: {}",quote(project_root)),
         format!("Agent: {}; recorded conversation: {}",quote(&row.session.agent),quote(&row.session.session_id)),
@@ -131,7 +151,7 @@ pub(super) fn message(row: &Record, project_root: &str, now: u64) -> Result<Stri
     Ok(message)
 }
 
-fn quote(text: &str) -> String {
+pub(super) fn quote(text: &str) -> String {
     let text=text.chars().map(|c|if matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {c.escape_unicode().to_string()}else{c.to_string()}).collect::<String>();
     serde_json::to_string(&text).unwrap_or_default()
 }
@@ -169,16 +189,30 @@ pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Str
     let now = super::super::clock::now_ms()?;
     store(context)?.inspect_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
-        super::super::session_modes::require_legacy(context)?;
         let row = state.session_grants.records.get(id).ok_or(Error::Missing)?;
+        let authority = super::Authority::capture(state);
+        if row.policy.is_some() {
+            super::policy::check_target(state, context, &authority, row)?;
+        } else {
+            super::super::session_modes::require_legacy(context)?;
+        }
         if row.digest != digest {
             return Err(Error::Invalid("candidate digest differs"));
         }
         if row.status == "issued" {
             return Ok(None);
         }
-        if row.effective(state, now) != "pending" {
+        if row.effective_with(&authority, now) != "pending" {
             return Err(Error::StaleSnapshot);
+        }
+        if let Some(candidate) = &row.policy {
+            super::policy::check_slot(
+                state,
+                &authority,
+                &row.session_key,
+                now,
+                candidate.replaces_grant_id(),
+            )?;
         }
         message(row, &context.project_root, now).map(Some)
     })
@@ -190,40 +224,55 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
         .ok_or(Error::Invalid("invalid session grant selection"))?;
     if args.keys().any(|k| {
         !["session_ref", "proposal_id", "grant_id", "cursor", "limit"].contains(&k.as_str())
-    }) || ["session_ref", "proposal_id", "grant_id"]
+    }) || ["proposal_id", "grant_id"]
         .iter()
         .filter(|k| args.contains_key(**k))
         .count()
         > 1
     {
-        return Err(Error::Invalid(
-            "select one session_ref, proposal_id or grant_id",
-        ));
+        return Err(Error::Invalid("select at most one proposal_id or grant_id"));
+    }
+    let selection = args.get("session_ref").and_then(Value::as_str);
+    if args.get("session_ref").is_some() && selection.is_none() {
+        return Err(Error::Invalid("session_ref must be a string"));
     }
     let now = super::super::clock::now_ms()?;
-    let reason = super::super::uses_explicit_policy(std::path::Path::new(&context.project_root))
-        .then_some("Explicit project policy uses reviewed rules and exact approvals.");
+    let version = super::super::configuration_version(std::path::Path::new(&context.project_root));
+    let explicit = version == Some(2);
     store(context)?.inspect_checkpoint(context,&||Ok(()),|state| {
+        let authority = super::Authority::capture(state);
+        let visible = |row: &Record| {
+            // A fallback reference names a conversation and is only shown to
+            // its operator, a bound host, or a caller who already has it.
+            selection.is_none_or(|reference| row.session.reference == reference)
+                && (context.surface == "cli"
+                    || version == Some(1) && row.policy.is_none()
+                    || (selection.is_some() || context.session_id.is_some())
+                        && super::check_binding(&authority, context, &row.session_key, &row.session).is_ok())
+        };
         let render = |row| {
-            let mut record = public(row,state,now);
-            if let Some(reason) = reason {
+            let mut record = public_with(row,state,&authority,now);
+            if row.policy.is_some() != explicit {
                 record["apply_arguments"] = Value::Null;
                 record["review"] = Value::Null;
                 record["active_in_policy"] = json!(false);
-                record["next_action"] = json!(reason);
+                record["next_action"] = json!("This grant belongs to a different policy contract.");
             }
             record
         };
         if let Some(id)=args.get("proposal_id").or_else(||args.get("grant_id")) {
-            if args.len()!=1 || !id.is_string() {return Err(Error::Invalid("ID selection cannot include pagination"));}
-            let row=state.session_grants.records.values().find(|r|json!(r.id)==*id || r.grant.as_ref().is_some_and(|g|json!(g.id)==*id)).ok_or(Error::Missing)?;
+            if args.contains_key("limit") || args.contains_key("cursor") || !id.is_string() {
+                return Err(Error::Invalid("ID selection cannot include pagination"));
+            }
+            let row=state.session_grants.records.values().filter(|r|visible(r)).find(|r|json!(r.id)==*id || r.grant.as_ref().is_some_and(|g|json!(g.id)==*id)).ok_or(Error::Missing)?;
             return Ok(render(row));
         }
-        let selection=args.get("session_ref").and_then(Value::as_str);
-        if args.get("session_ref").is_some() && selection.is_none() {return Err(Error::Invalid("session_ref must be a string"));}
         let mut query=Value::Object(args.clone());
         query["project_id"]=json!(state.project_id);
-        let rows:Vec<_>=state.session_grants.records.values().filter(|r|selection.is_none_or(|s|r.session.reference==s)).collect();
+        if context.surface != "cli" && version != Some(1) {
+            query["viewer"]=json!([context.agent,context.session_id]);
+        }
+        let rows:Vec<_>=state.session_grants.records.values().filter(|r|visible(r)).collect();
         let total=rows.len();
         let request=canonic_mcp_kit::page::Request::from_mcp(&query,canonic_mcp_kit::page::Limits::STANDARD).map_err(crate::review::page::error)?;
         let scope=crate::review::page::scope("session_grant_list",&query);
@@ -231,12 +280,28 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
         let page=crate::review::page::collect("session_grant_list",&query,
             rows.into_iter().filter(|r|after.as_ref().is_none_or(|last|r.id.as_bytes()>last.as_slice())).map(|r|(r.id.as_bytes().to_vec(),render(r))),
             "session_grant_show")?;
-        let supported=reason.is_none() && context.agent.as_deref().is_some_and(|a|super::registration(state,a).is_ok());
-        let reason=reason.or((!supported).then_some("A registered native Claude Code or Codex integration is required."));
+        let supported=context.surface == "cli" || context.agent.as_deref().is_some_and(|a|super::registration(state,a).is_ok());
+        let reason=(!supported).then_some("A registered native integration is required.");
         Ok(json!({"supported":supported,"consumer":context.agent,"session_binding":"native host context required",
             "confirmation_available":Value::Null,"reason":reason,
             "records":page.items,"total":total,
             "next_cursor":page.next_cursor}))
+    })
+}
+
+pub(crate) fn revoke_confirmation(
+    context: &Context,
+    args: &Value,
+) -> Result<Option<String>, Error> {
+    let id = super::revoke_id(args)?;
+    let now = super::super::clock::now_ms()?;
+    store(context)?.inspect_checkpoint(context, &|| Ok(()), |state| {
+        let row = super::revoke_target(state, context, id)?;
+        Ok(row.revocation_needs_review(row.effective(state, now))
+            .then(|| format!(
+                "End the temporary Shield policy grant {} for {} conversation {}?\n\nThe underlying project policy will apply again, including where this grant added restrictions.",
+                quote(id), quote(&row.session.agent), quote(&row.session.session_id),
+            )))
     })
 }
 

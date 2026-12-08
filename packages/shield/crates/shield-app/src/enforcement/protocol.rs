@@ -324,6 +324,7 @@ pub(crate) struct PreparedMcp {
     namespace: String,
     alias: String,
     resolved: Arc<policy::resolution::compiled::ResolvedMcp>,
+    project_resolved: Option<policy::resolution::compiled::ResolvedMcp>,
     binding: McpBinding,
 }
 
@@ -335,6 +336,14 @@ enum McpBinding {
 impl Prepared {
     pub(crate) fn explicit_access(&self) -> bool {
         self.snapshot.explicit_access()
+    }
+
+    pub(crate) fn apply_native_session(
+        &mut self,
+        agent: &str,
+        session: &str,
+    ) -> Result<(), crate::review::Error> {
+        self.snapshot.apply_native_session(agent, session)
     }
 
     pub(crate) fn load(root: &Path, stage: &dyn Fn(&'static str)) -> PreparedResult {
@@ -451,6 +460,12 @@ fn evaluate_with_original(
         code = 2;
     }
     stage("native_handoff_ready");
+    if native.is_some()
+        && code == 0
+        && let Some(input) = &input
+    {
+        capture_explicit_session(root, input, source.as_ref(), &mut value);
+    }
     if let (Some(_), Some(input)) = (native, input.as_ref())
         && matches!(input.operation, Operation::Shell { .. })
         && code == 0
@@ -486,6 +501,55 @@ fn evaluate_with_original(
     }
 }
 
+fn capture_explicit_session(
+    root: &Path,
+    input: &Input,
+    source: Option<&crate::review::runtime::consumer::NativeSource>,
+    value: &mut Value,
+) {
+    if let Some(source) = source.filter(|source| source.explicit_access())
+        && let Some(host) = &input.host
+        && let Some(reference) = source.session_reference().map(str::to_owned).or_else(|| {
+            let context = observations::context(
+                root,
+                input.expected_project_id.as_deref().unwrap_or_default(),
+                &input.cwd,
+                host,
+            )
+            .ok()?;
+            crate::review::session_grants::capture_reference(&context)
+                .ok()
+                .flatten()
+        })
+    {
+        value["session_context"] = json!({
+            "session_ref": reference, "consumer": host.agent,
+            "offer_hint": false, "policy_grant": true,
+        });
+    }
+}
+
+fn take_observation(value: &mut Value, native: bool) -> Value {
+    let Some(fields) = value.as_object_mut() else {
+        return Value::Null;
+    };
+    for field in [
+        "_shell_analysis",
+        "_project_policy_decision",
+        "_codex_covered",
+        "_outside_grant_boundary",
+        "_file_targets",
+        "_file_access",
+        "_file_search",
+    ] {
+        fields.remove(field);
+    }
+    if !native {
+        fields.remove("_mcp_binding");
+    }
+    fields.remove("_observation").unwrap_or(Value::Null)
+}
+
 /// Protocol disposition is fixed before optional evidence and wire projection.
 /// The native owner retains trust through its later exact-grant/vendor callback.
 fn finish_response(
@@ -497,21 +561,7 @@ fn finish_response(
     code: u8,
     stage: &dyn Fn(&'static str),
 ) -> (Value, Option<PendingNativeHistory>) {
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("_shell_analysis");
-        fields.remove("_codex_covered");
-        fields.remove("_outside_grant_boundary");
-        fields.remove("_file_targets");
-        fields.remove("_file_access");
-        fields.remove("_file_search");
-        if native.is_none() {
-            fields.remove("_mcp_binding");
-        }
-    }
-    let observed = value
-        .as_object_mut()
-        .and_then(|v| v.remove("_observation"))
-        .unwrap_or(Value::Null);
+    let observed = take_observation(&mut value, native.is_some());
     let explanation = observed["evaluation"]
         .get("explanation")
         .unwrap_or(&observed["evaluation"]["evaluation"]);
@@ -788,6 +838,13 @@ fn evaluate_inner(
     {
         return (failure(id, "project-changed"), 2);
     }
+    if let (Some(native), Some(host)) = (native, input.host.as_ref())
+        && native.integration == host.agent
+        && let Some(session) = host.session_id.as_deref()
+        && let Err(error) = prepared.apply_native_session(native.integration, session)
+    {
+        return (native_authority_failure(error).receipt(id), 2);
+    }
     if let (Operation::Mcp { alias, .. }, Some(native)) = (&input.operation, native)
         && prepared.mcp.is_none()
     {
@@ -847,13 +904,7 @@ fn evaluate_inner(
             Operation::Shell { .. } | Operation::File { .. } | Operation::Web { .. }
         )
         && !cwd.starts_with(root)
-        && crate::location::Observer::approved_roots(
-            root,
-            &cwd,
-            snapshot.access_paths(),
-            !matches!(&input.operation, Operation::Shell { .. }),
-        )
-        .is_some_and(|roots| roots.iter().any(|path| cwd.starts_with(path)));
+        && snapshot.allows_external_cwd(&cwd, !matches!(&input.operation, Operation::Shell { .. }));
     if !cwd.is_dir() || !(valid_scope || approved_external_cwd) || cwd.to_str().is_none() {
         return (failure(id, "invalid-context"), 2);
     }
@@ -1036,6 +1087,8 @@ fn evaluate_shell(
         Some("ask") => ("ask", "approval-required"),
         _ => return (failure(Some(&input.request_id), "invalid-decision"), 2),
     };
+    let project_decision =
+        snapshot.project_shell_decision(source, dialect, dialect_version, cwd, original);
     // Codex runs a command its Shield prefix rule covers without asking. A
     // prefix rules file that differs from this policy may cover any command.
     let codex_covered = !snapshot.explicit_access()
@@ -1048,7 +1101,7 @@ fn evaluate_shell(
     (
         json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,
         "identity":snapshot.identity(),"operation":null,"_shell_analysis":analysis["analysis_coverage"],
-        "_codex_covered":codex_covered,
+        "_codex_covered":codex_covered,"_project_policy_decision":project_decision,
         "_observation":{"request":evidence.request(),"evaluation":{"decision":analysis["decision"],"coverage":analysis["analysis_coverage"]["coverage"],"explanation":analysis["explanation"],"policy_revision":snapshot.identity().policy_revision()}}}),
         0,
     )
@@ -1111,6 +1164,7 @@ fn evaluate_file(
         return (failure(id, "invalid-input"), 2);
     };
     let observation = json!({"request":evidence.request(),"evaluation":evidence.evaluation()});
+    let project_decision = evidence.project_decision(None);
     let (decision, code) = match handoff(project, AgentAccess::Ordinary, evidence, |_, _| ()) {
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
@@ -1131,6 +1185,7 @@ fn evaluate_file(
         };
     }
     value["_observation"] = observation;
+    value["_project_policy_decision"] = json!(project_decision);
     (value, 0)
 }
 
@@ -1191,6 +1246,7 @@ fn evaluate_web(
         return (failure(id, "invalid-input"), 2);
     };
     let observation = json!({"request":evidence.request(),"evaluation":evidence.evaluation()});
+    let project_decision = evidence.project_decision(None);
     let (decision, code) = match handoff(project, AgentAccess::Ordinary, evidence, |_, _| ()) {
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
@@ -1200,6 +1256,7 @@ fn evaluate_web(
     let mut value = json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,
         "code":code,"identity":identity,"operation":null});
     value["_observation"] = observation;
+    value["_project_policy_decision"] = json!(project_decision);
     (value, 0)
 }
 
@@ -1278,6 +1335,15 @@ fn evaluate_mcp_policy(
         return (failure(Some(&input.request_id), "mcp-binding-changed"), 2);
     }
     let evaluation = evidence.evaluation();
+    let project_decision = prepared.project_resolved.as_ref().and_then(|resolved| {
+        if matches!(&prepared.binding, McpBinding::Observed(_)) && resolved.matches.is_empty() {
+            // A host-observed connector without a project policy mapping has
+            // no evaluable native route under project policy.
+            Some(policy::Decision::Deny)
+        } else {
+            evidence.project_decision(Some(resolved))
+        }
+    });
     let observation = if crate::evidence::private_mcp_arguments(tool) {
         // A mapped command or requirement can echo arguments in translated
         // evidence. Apply the evaluator's privacy marks before recording it.
@@ -1306,7 +1372,7 @@ fn evaluate_mcp_policy(
     (
         json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,
         "identity":snapshot.identity(),"operation":null,"_observation":observation,
-        "_mcp_binding":prepared.resolved.connection_digest,
+        "_mcp_binding":prepared.resolved.connection_digest,"_project_policy_decision":project_decision,
         "mcp_match":{"alias":prepared.alias,"source":prepared.resolved.source,"matches":prepared.resolved.matches,"effective_connection_identity":"unverified"}}),
         0,
     )

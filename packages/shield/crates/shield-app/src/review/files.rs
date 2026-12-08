@@ -88,6 +88,18 @@ pub(in crate::review) fn plan_key(root: &Path) -> Result<String, Error> {
     Ok(key(&sources))
 }
 
+/// Bind a proposal's captured files and matching runtime plan to the same read.
+pub(in crate::review) fn captured_plan_key(
+    root: &Path,
+    captured: Option<&str>,
+) -> Result<String, Error> {
+    let sources = project_sources::read(&crate::layout::config_file(root)).map_err(error)?;
+    if captured != Some(bytes_key(&sources).as_str()) {
+        return Err(Error::StaleSnapshot);
+    }
+    Ok(key(&sources))
+}
+
 /// Make the review state's copy of the policy follow the policy files, so CLI
 /// and MCP workflows read, compare and publish against the files as they are.
 /// Runs under the writer lock, or in memory for readers. Returns whether the

@@ -193,9 +193,9 @@ pub(super) fn status_from(context: &Context, state: &State) -> Value {
     value["pending_approvals"] = json!(super::approvals::pending_count(state));
     let explicit = super::uses_explicit_policy(Path::new(&context.project_root));
     value["policy_contract"] = json!(if explicit { "explicit" } else { "legacy" });
+    value["session_grants"] = super::session_grants::summary(state, explicit);
+    value["session_mode"] = super::session_modes::summary(context, state, explicit);
     if !explicit {
-        value["session_grants"] = super::session_grants::summary(state);
-        value["session_mode"] = super::session_modes::summary(context, state.settings.enabled());
         value["policy_migration"] = json!({"preview":"shield policy migrate --dry-run --json", "review":"shield policy migrate"});
     }
     let settings = &state.settings;

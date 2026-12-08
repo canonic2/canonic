@@ -1,5 +1,6 @@
 //! Private reusable conversation authorization, distinct from policy and exact grants.
 mod native;
+mod policy;
 mod reconsider;
 mod registration;
 mod scope;
@@ -17,10 +18,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
-pub(crate) use native::handoff;
+pub(crate) use native::{capture_reference, handoff};
+pub(crate) use policy::{Candidate as PolicyCandidate, NativeSession};
+pub(super) use policy::{
+    ModeRecord, mode_record, reference as policy_reference, target as policy_target,
+};
 pub(crate) use reconsider::reconsider;
 pub(super) use registration::preserve_integration;
-pub(crate) use view::{confirmation, show};
+pub(crate) use view::{confirmation, revoke_confirmation, show};
 
 /// How long a closed record and an idle conversation context stay readable.
 /// A pending offer waits for its answer without a deadline.
@@ -36,15 +41,17 @@ pub(crate) struct Registry {
     sessions: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "registration::Compatibility::is_empty")]
     compatibility: registration::Compatibility,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) modes: BTreeMap<String, policy::ModeRecord>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Conversation {
-    reference: String,
-    agent: String,
-    session_id: String,
-    registration: String,
+pub(super) struct Conversation {
+    pub(super) reference: String,
+    pub(super) agent: String,
+    pub(super) session_id: String,
+    pub(super) registration: String,
     created: u64,
 }
 
@@ -63,6 +70,8 @@ struct Record {
     created: u64,
     duration: u64,
     scope: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy: Option<policy::Candidate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scope_checks: Vec<Value>,
     overrides: Value,
@@ -91,11 +100,15 @@ struct Grant {
     revoked: Option<u64>,
 }
 
-fn store(context: &Context) -> Result<Store, Error> {
+pub(super) fn session_key(agent: &str, session: &str) -> String {
+    hash(&json!([agent, session]))
+}
+
+pub(super) fn store(context: &Context) -> Result<Store, Error> {
     Store::open(Path::new(&context.project_root))
 }
 
-fn registration(state: &State, agent: &str) -> Result<String, Error> {
+pub(super) fn registration(state: &State, agent: &str) -> Result<String, Error> {
     if crate::agents::find(agent).is_none() {
         return Err(Error::Invalid(
             "session_unavailable: registered native agent required",
@@ -119,14 +132,26 @@ fn protection(state: &State) -> Value {
 }
 
 /// Shared authority is stable throughout one inspection/compaction pass.
-struct Authority {
+pub(super) struct Authority {
     protection: Value,
     registrations: BTreeMap<String, String>,
     legacy_registration: Option<String>,
     compatibility: registration::Compatibility,
+    base: Option<String>,
 }
 impl Authority {
-    fn capture(state: &State) -> Self {
+    pub(super) fn capture(state: &State) -> Self {
+        let base = state
+            .session_grants
+            .records
+            .values()
+            .any(|row| row.policy.is_some() && row.terminal.is_none())
+            .then(|| super::files::plan_key(Path::new(&state.project_root)).ok())
+            .flatten();
+        Self::with_base(state, base)
+    }
+
+    pub(super) fn with_base(state: &State, base: Option<String>) -> Self {
         let registration = super::integrations::registration(&state.operator)
             .ok()
             .flatten();
@@ -135,6 +160,7 @@ impl Authority {
             protection: protection(state),
             legacy_registration: fingerprint,
             compatibility: state.session_grants.compatibility.clone(),
+            base,
             registrations: crate::agents::ADAPTERS
                 .iter()
                 .filter_map(|adapter| {
@@ -190,6 +216,9 @@ impl Record {
         if !self.scope_checks.is_empty() {
             original = json!(["scope-checks-v1", original, self.scope_checks]);
         }
+        if let Some(policy) = &self.policy {
+            original = json!(["session-policy-v1", original, policy]);
+        }
         if let Some(digest) = &self.reconsiders_digest {
             return hash(&json!([
                 "reconsideration",
@@ -206,31 +235,52 @@ impl Record {
     /// A grant binds its approved scope and the protection choice, not a
     /// policy version: a change to the policy files does not revoke it.
     fn current_with(&self, authority: &Authority) -> bool {
+        self.binding_current(authority)
+            && self
+                .policy
+                .as_ref()
+                .is_none_or(|policy| authority.base.as_deref() == Some(policy.base.as_str()))
+    }
+    fn binding_current(&self, authority: &Authority) -> bool {
         authority.protection == self.protection && authority.matches(self)
     }
     fn effective(&self, state: &State, now: u64) -> &'static str {
         self.effective_with(&Authority::capture(state), now)
     }
+    /// Revoking an issued policy batch restores the underlying policy, which
+    /// can remove restrictions the batch added, so the person confirms it.
+    fn revocation_needs_review(&self, status: &str) -> bool {
+        self.policy.is_some() && self.grant.is_some() && matches!(status, "active" | "suspended")
+    }
     fn effective_with(&self, authority: &Authority, now: u64) -> &'static str {
         if let Some(reason) = &self.terminal_reason {
             return match reason.as_str() {
-                "expired" => "expired",
-                "revoked" => "revoked",
+                "expired" | "session_ended" => "expired",
+                "revoked" | "superseded" => "revoked",
                 "declined" => "declined",
                 "withdrawn" => "withdrawn",
                 _ => "stale",
             };
         }
+        // An unreadable policy cannot authorize a request, but it is not
+        // evidence that the reviewed policy changed. Keep it until rechecked.
+        let unavailable = self.policy.is_some() && authority.base.is_none();
+        let stale = if unavailable {
+            !self.binding_current(authority)
+        } else {
+            !self.current_with(authority)
+        };
         if let Some(grant) = &self.grant {
             if grant.revoked.is_some() {
                 "revoked"
-            } else if !self.current_with(authority) {
+            } else if stale {
                 "stale"
             } else {
                 match grant.clock.valid(self.duration * 1000) {
                     Err(_) => "suspended",
                     Ok(false) => "expired",
                     Ok(true) if now >= grant.expires => "expired",
+                    Ok(true) if unavailable => "suspended",
                     Ok(true) => "active",
                 }
             }
@@ -240,8 +290,10 @@ impl Record {
                 "withdrawn" => "withdrawn",
                 _ => "stale",
             }
-        } else if !self.current_with(authority) {
+        } else if stale {
             "stale"
+        } else if unavailable {
+            "unavailable"
         } else {
             "pending"
         }
@@ -249,9 +301,20 @@ impl Record {
 }
 
 impl Registry {
+    pub(super) fn has_explicit_policy(&self) -> bool {
+        !self.modes.is_empty() || self.records.values().any(|row| row.policy.is_some())
+    }
+
     fn compact(&mut self, now: u64) {
         self.contexts
             .retain(|_, c| now < c.created.saturating_add(RETAIN));
+        // A new context reserves room for its mode. Reclaim both together so
+        // an abandoned conversation cannot fill the mode table indefinitely.
+        self.modes.retain(|key, mode| {
+            self.contexts
+                .get(key)
+                .is_some_and(|session| session.reference == mode.session.reference)
+        });
         // An open offer has no end yet; it stays until it is answered or closed.
         self.records.retain(|_, r| {
             r.terminal
@@ -287,7 +350,7 @@ pub(super) fn validate(state: &State) -> Result<(), Error> {
         return Err(Error::Invalid("session grant authorization exceeds bounds"));
     }
     for (key, session) in &registry.contexts {
-        if key != &hash(&json!([session.agent, session.session_id]))
+        if key != &session_key(&session.agent, &session.session_id)
             || session.reference.len() > 128
             || session.reference.is_empty()
             || session.session_id.is_empty()
@@ -311,7 +374,7 @@ pub(super) fn validate(state: &State) -> Result<(), Error> {
             || !(60..=28_800).contains(&row.duration)
             || !["pending", "issued", "declined", "withdrawn"].contains(&row.status.as_str())
             || (row.status == "issued") != row.grant.is_some()
-            || row.session_key != hash(&json!([row.session.agent, row.session.session_id]))
+            || row.session_key != session_key(&row.session.agent, &row.session.session_id)
         {
             return Err(Error::Invalid("session grant candidate binding differs"));
         }
@@ -344,6 +407,7 @@ pub(super) fn validate(state: &State) -> Result<(), Error> {
             return Err(Error::Invalid("session grant index differs"));
         }
     }
+    policy::validate_registry(registry)?;
     Ok(())
 }
 
@@ -368,6 +432,9 @@ fn empty_array() -> Value {
 
 /// Capture an immutable candidate. Neither persistence nor a reference is approval.
 pub(crate) fn propose(context: &Context, args: &Value) -> Result<Value, Error> {
+    if args.get("change").is_some() || args.get("changes").is_some() {
+        return policy::propose(context, args);
+    }
     let input = proposal_input(args)?;
     propose_input(context, &input)
 }
@@ -404,7 +471,8 @@ fn equivalent_offer<'a>(
         .records
         .values()
         .filter(|r| {
-            r.session.reference == input.session_ref
+            r.policy.is_none()
+                && r.session.reference == input.session_ref
                 && r.scope == input.scope
                 && r.duration == input.duration_seconds
                 && r.overrides == input.override_denies
@@ -436,7 +504,8 @@ fn prepare_scope(context: &Context, input: &ProposalInput) -> Result<(bool, Vec<
                     .is_none_or(|end| observed < end.saturating_add(RETAIN))
         };
         Ok(state.session_grants.records.values().any(|row| {
-            row.reconsiders.is_none()
+            row.policy.is_none()
+                && row.reconsiders.is_none()
                 && row.owner == retry_owner
                 && row.session.reference == input.session_ref
                 && row.key == input.idempotency_key
@@ -476,7 +545,8 @@ fn propose_input(context: &Context, input: &ProposalInput) -> Result<Value, Erro
         check_binding(&authority, context, &session_key, &session)?;
         let owner = context.retry_owner();
         if let Some(row) = state.session_grants.records.values().find(|r| {
-            r.reconsiders.is_none()
+            r.policy.is_none()
+                && r.reconsiders.is_none()
                 && r.owner == owner
                 && r.session.reference == input.session_ref
                 && r.key == input.idempotency_key
@@ -515,6 +585,7 @@ fn propose_input(context: &Context, input: &ProposalInput) -> Result<Value, Erro
             created: now,
             duration: input.duration_seconds,
             scope: input.scope.clone(),
+            policy: None,
             scope_checks: scope_checks.clone(),
             overrides: input.override_denies.clone(),
             override_evidence: override_evidence.clone(),
@@ -606,40 +677,63 @@ fn transition(
     decline: bool,
 ) -> Result<Value, Error> {
     let (id, digest) = view::apply_fields(args)?;
-    let now = super::clock::now_ms()?;
-    store(context)?.update_checkpoint(context, &|| Ok(()), |state| {
+    let store = store(context)?;
+    let registry = if confirmed && !decline {
+        let state = store.read_checkpoint()?;
+        state.check(context)?;
+        let row = proposal_with_digest(&state, id, digest)?;
+        row.policy
+            .as_ref()
+            .filter(|_| row.status == "pending")
+            .map(|candidate| candidate.check_for_approval(Path::new(&context.project_root)))
+            .transpose()?
+    } else {
+        None
+    };
+    store.update_checkpoint(context, &|| Ok(()), |state| {
         state.check_operations()?;
-        // An offer or form opened under legacy policy cannot issue a grant
-        // once the reviewed contract changes. Retained offers can be closed.
-        if !decline {
-            super::session_modes::require_legacy(context)?;
-        }
+        let now = super::clock::now_ms()?;
         let authority = Authority::capture(state);
-        let row = state.session_grants.records.get(id).ok_or(Error::Missing)?;
-        if row.digest != digest {
-            return Err(Error::Invalid(
-                "candidate digest differs; inspect session_grant_show",
-            ));
+        let row = proposal_with_digest(state, id, digest)?;
+        if row.policy.is_some() {
+            policy::check_target(state, context, &authority, row)?;
+        } else if !decline {
+            super::session_modes::require_legacy(context)?;
         }
         if row.status == "issued" {
             return Ok(view::public(row, state, now));
         }
-        if row.effective(state, now) != "pending" {
+        if row.effective_with(&authority, now) != "pending" {
             return Err(Error::StaleSnapshot);
         }
         if !confirmed {
             return Err(Error::ApprovalRequired);
         }
+        let previous = if let Some(candidate) = row.policy.as_ref().filter(|_| !decline) {
+            if registry.is_none() {
+                return Err(Error::StaleSnapshot);
+            }
+            policy::check_slot(
+                state,
+                &authority,
+                &row.session_key,
+                now,
+                candidate.replaces_grant_id(),
+            )?
+            .cloned()
+        } else {
+            None
+        };
         let mut row = row.clone();
         if decline {
             row.status = "declined".into();
             row.terminal = Some(now);
             row.terminal_reason = Some("declined".into());
         } else {
-            let active =
-                state.session_grants.records.values().filter(|r| {
-                    ["active", "suspended"].contains(&r.effective_with(&authority, now))
-                });
+            let active = state.session_grants.records.values().filter(|r| {
+                previous.as_ref().is_none_or(|prior| prior.id != r.id)
+                    && matches!(r.effective_with(&authority, now), "active" | "suspended")
+            });
             if active.clone().count() >= 64
                 || active.filter(|r| r.session_key == row.session_key).count() >= 16
             {
@@ -647,34 +741,15 @@ fn transition(
                     "capacity_exceeded: revoke an unused session grant",
                 ));
             }
-            let mut grant = Grant {
-                id: state.id("session-grant"),
-                approval: state.id("approval"),
-                issued: now,
-                expires: now
-                    .checked_add(row.duration * 1000)
-                    .ok_or(Error::Invalid("clock out of range"))?,
-                clock: time::Stamp::capture()?,
-                mechanism: if context.surface == "cli" {
-                    "operator-terminal"
-                } else {
-                    "host-elicitation"
-                }
-                .into(),
-                binding: String::new(),
-                revoked: None,
-            };
-            grant.binding = hash(&json!([
-                row.digest,
-                grant.id,
-                grant.approval,
-                grant.issued,
-                grant.expires,
-                grant.clock,
-                grant.mechanism
-            ]));
-            row.grant = Some(grant);
+            row.grant = Some(issue_grant(state, context, &row, now)?);
             row.status = "issued".into();
+        }
+        if let Some(mut prior) = previous {
+            prior.terminal = Some(now);
+            prior.terminal_reason = Some("superseded".into());
+            prior.grant.as_mut().ok_or(Error::StaleSnapshot)?.revoked = Some(now);
+            event(state, context, "session_grant_revoked", &prior);
+            state.session_grants.records.insert(prior.id.clone(), prior);
         }
         event(
             state,
@@ -695,38 +770,97 @@ fn transition(
     })
 }
 
+// Preparation and the locked transition both verify the exact reviewed batch.
+fn proposal_with_digest<'a>(state: &'a State, id: &str, digest: &str) -> Result<&'a Record, Error> {
+    let row = state.session_grants.records.get(id).ok_or(Error::Missing)?;
+    if row.digest != digest {
+        return Err(Error::Invalid(
+            "candidate digest differs; inspect session_grant_show",
+        ));
+    }
+    Ok(row)
+}
+
+fn issue_grant(
+    state: &mut State,
+    context: &Context,
+    row: &Record,
+    now: u64,
+) -> Result<Grant, Error> {
+    let mut grant = Grant {
+        id: state.id("session-grant"),
+        approval: state.id("approval"),
+        issued: now,
+        expires: now
+            .checked_add(row.duration * 1000)
+            .ok_or(Error::Invalid("clock out of range"))?,
+        clock: time::Stamp::capture()?,
+        mechanism: if context.surface == "cli" {
+            "operator-terminal"
+        } else {
+            "host-elicitation"
+        }
+        .into(),
+        binding: String::new(),
+        revoked: None,
+    };
+    grant.binding = hash(&json!([
+        row.digest,
+        grant.id,
+        grant.approval,
+        grant.issued,
+        grant.expires,
+        grant.clock,
+        grant.mechanism
+    ]));
+    Ok(grant)
+}
+
 /// A caller may reduce only its own authority; the operator can revoke any record.
-pub(crate) fn revoke(context: &Context, args: &Value) -> Result<Value, Error> {
+fn revoke_id(args: &Value) -> Result<&str, Error> {
     let fields = args
         .as_object()
         .ok_or(Error::Invalid("invalid session revoke arguments"))?;
     if fields.len() != 1 {
         return Err(Error::Invalid("select exactly one grant_id or proposal_id"));
     }
-    let id = fields
+    fields
         .get("grant_id")
         .or_else(|| fields.get("proposal_id"))
         .and_then(Value::as_str)
-        .ok_or(Error::Invalid("select grant_id or proposal_id"))?;
+        .ok_or(Error::Invalid("select grant_id or proposal_id"))
+}
+
+fn revoke_target<'a>(state: &'a State, context: &Context, id: &str) -> Result<&'a Record, Error> {
+    let row = state
+        .session_grants
+        .records
+        .values()
+        .find(|r| r.id == id || r.grant.as_ref().is_some_and(|g| g.id == id))
+        .ok_or(Error::Missing)?;
+    if context.surface != "cli"
+        && row.owner != context.retry_owner()
+        && !(context.agent.as_ref() == Some(&row.session.agent)
+            && context.session_id.as_ref() == Some(&row.session.session_id))
+    {
+        return Err(Error::Invalid(
+            "operator_review_required: ask the user to revoke this grant in their terminal",
+        ));
+    }
+    Ok(row)
+}
+
+pub(crate) fn revoke(context: &Context, args: &Value, confirmed: bool) -> Result<Value, Error> {
+    let id = revoke_id(args)?;
     let now = super::clock::now_ms()?;
     store(context)?.update_checkpoint(context, &|| Ok(()), |state| {
-        let row = state
-            .session_grants
-            .records
-            .values()
-            .find(|r| r.id == id || r.grant.as_ref().is_some_and(|g| g.id == id))
-            .ok_or(Error::Missing)?;
-        if context.surface != "cli"
-            && row.owner != context.retry_owner()
-            && !(context.agent.as_ref() == Some(&row.session.agent)
-                && context.session_id.as_ref() == Some(&row.session.session_id))
-        {
-            return Err(Error::Invalid(
-                "operator_review_required: ask the user to revoke this grant in their terminal",
-            ));
-        }
-        if !["active", "pending", "suspended"].contains(&row.effective(state, now)) {
+        let row = revoke_target(state, context, id)?;
+        let status = row.effective(state, now);
+        if !["active", "pending", "suspended"].contains(&status) {
             return Ok(view::public(row, state, now));
+        }
+        if !confirmed && row.revocation_needs_review(status) {
+            return Err(Error::ApprovalRequired);
         }
         let mut row = row.clone();
         row.terminal = Some(now);
@@ -832,26 +966,56 @@ fn check_binding(
     Ok(())
 }
 
-/// Withdraw the unanswered offers of an agent session that ended. Issued
-/// grants keep their lifetime; a resumed conversation can still use them.
-pub(super) fn end_session(state: &mut State, agent: &str, session: &str, now: u64) -> bool {
-    let mut changed = false;
+/// Withdraw unanswered offers and end explicit-policy authorization. Legacy
+/// issued argv grants keep their existing resume behavior.
+pub(super) fn end_session(
+    state: &mut State,
+    agent: &str,
+    session: &str,
+    explicit: bool,
+    now: u64,
+) -> bool {
+    let key = session_key(agent, session);
+    let mut changed = state.session_grants.modes.remove(&key).is_some();
+    let context_has_policy = state
+        .session_grants
+        .contexts
+        .get(&key)
+        .is_some_and(|context| {
+            state
+                .session_grants
+                .records
+                .values()
+                .any(|row| row.policy.is_some() && row.session.reference == context.reference)
+        });
+    if explicit || changed || context_has_policy {
+        changed |= state.session_grants.contexts.remove(&key).is_some();
+    }
     for row in state.session_grants.records.values_mut() {
-        if row.status == "pending"
+        if (row.status == "pending" || row.policy.is_some() && row.status == "issued")
             && row.terminal.is_none()
             && row.session.agent == agent
             && row.session.session_id == session
         {
-            row.status = "withdrawn".into();
+            if row.status == "pending" {
+                row.status = "withdrawn".into();
+            }
             row.terminal = Some(now);
-            row.terminal_reason = Some("withdrawn".into());
+            row.terminal_reason = Some(
+                if row.policy.is_some() {
+                    "session_ended"
+                } else {
+                    "withdrawn"
+                }
+                .into(),
+            );
             changed = true;
         }
     }
     changed
 }
 
-pub(super) fn summary(state: &State) -> Value {
+pub(super) fn summary(state: &State, explicit: bool) -> Value {
     let now = super::clock::best_effort_ms();
     let authority = Authority::capture(state);
     let count = |status: &str| {
@@ -859,7 +1023,9 @@ pub(super) fn summary(state: &State) -> Value {
             .session_grants
             .records
             .values()
-            .filter(|r| r.effective_with(&authority, now) == status)
+            .filter(|r| {
+                r.policy.is_some() == explicit && r.effective_with(&authority, now) == status
+            })
             .count()
     };
     json!({"active":count("active"),"pending":count("pending"),"inspect":"session_grant_show"})

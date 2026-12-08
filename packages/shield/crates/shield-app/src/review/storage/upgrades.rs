@@ -18,8 +18,13 @@ mod tests;
 pub(super) fn checkpoint(bytes: &[u8]) -> Result<State, Error> {
     let state: State = serde_json::from_slice(bytes)
         .map_err(|_| Error::Invalid("corrupt review state; preserve it for recovery"))?;
-    if state.schema_version != 1 {
+    if !matches!(state.schema_version, 1 | 2) {
         return Err(Error::Invalid("unsupported review schema"));
+    }
+    if state.schema_version == 1 && state.session_grants.has_explicit_policy() {
+        return Err(Error::Invalid(
+            "temporary session policy requires checkpoint schema 2",
+        ));
     }
     if state.operator.is_null() {
         return Err(Error::Invalid(
@@ -62,7 +67,7 @@ fn historical(bytes: &[u8]) -> Result<(Value, State), Error> {
         .ok_or(Error::Invalid("invalid historical checkpoint"))?;
     if raw["schema_version"]
         .as_u64()
-        .is_some_and(|version| version != 1)
+        .is_some_and(|version| !matches!(version, 1 | 2))
         || object.keys().any(|key| {
             ![
                 "schema_version",
@@ -212,24 +217,7 @@ pub(super) fn convert(store: &Store, original: &[u8]) -> Result<State, Error> {
             owned.release()?;
             return Ok(state);
         }
-        let current = crate::policy::fingerprint(&bytes);
-        let mut keep = previous.clone();
-        if !keep.contains(&current) {
-            keep.push(current.clone());
-        }
-        retain(store, &bytes, &keep)?;
-        // Commit the recovery references atomically with the upgraded checkpoint.
-        // Before that commit all previously pinned evidence remains retained.
-        let mut committed = vec![current];
-        for digest in previous {
-            if committed.len() == 2 {
-                break;
-            }
-            if !committed.contains(&digest) {
-                committed.push(digest);
-            }
-        }
-        state.operator["upgrade_recovery"] = json!(committed);
+        let committed = pin_recovery(store, &mut state, &bytes, previous)?;
         if historical {
             super::history::upgrade(store, &raw, &mut state)?;
         }
@@ -255,6 +243,32 @@ pub(super) fn convert(store: &Store, original: &[u8]) -> Result<State, Error> {
         owned.release()?;
         return Ok(state);
     }
+}
+
+/// Called by the first writer of extended session records. The previous
+/// checkpoint is still authoritative until the new schema commits atomically.
+pub(super) fn retain_version_one(store: &Store, state: &mut State) -> Result<Vec<String>, Error> {
+    let original = store.checkpoint_bytes()?;
+    let previous = recovery_sources(store, &state.operator)?;
+    pin_recovery(store, state, &original, previous)
+}
+
+fn pin_recovery(
+    store: &Store,
+    state: &mut State,
+    original: &[u8],
+    previous: Vec<String>,
+) -> Result<Vec<String>, Error> {
+    let current = crate::policy::fingerprint(original);
+    let mut keep = previous.clone();
+    if !keep.contains(&current) {
+        keep.push(current.clone());
+    }
+    retain(store, original, &keep)?;
+    let previous = previous.into_iter().find(|digest| *digest != current);
+    let committed: Vec<_> = std::iter::once(current).chain(previous).collect();
+    state.operator["upgrade_recovery"] = json!(committed);
+    Ok(committed)
 }
 
 /// Diagnostics verify the historical record proof, without preparing its policy.
@@ -435,7 +449,7 @@ fn clear_temporaries(store: &Store) -> Result<(), Error> {
 
 /// Delete only private, exact-hash owned sources outside the pinned set.
 /// At most two committed sources and one pending conversion source are kept.
-fn cleanup(store: &Store, keep: &[String]) -> Result<(), Error> {
+pub(super) fn cleanup(store: &Store, keep: &[String]) -> Result<(), Error> {
     // Stream names with constant memory. Unrelated directory entries cannot
     // force an otherwise valid upgrade into a permanent capacity refusal.
     for entry in fs::read_dir(&store.directory)? {

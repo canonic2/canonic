@@ -171,7 +171,7 @@ fn upgrade_dispatch_keeps_current_policy_and_approval_state_read_only() {
     assert!(before.get("candidates").is_none());
     assert_eq!(state.policy_revision, "");
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    for version in [0, 2] {
+    for version in [0, 3] {
         let mut raw = before.clone();
         raw["schema_version"] = json!(version);
         let bytes = save(root.path(), &raw);
@@ -184,9 +184,85 @@ fn upgrade_dispatch_keeps_current_policy_and_approval_state_read_only() {
             message.contains(&format!("observed schema {version}")),
             "{message}"
         );
-        assert!(message.contains("supported schema 1"));
+        assert!(message.contains("supported schemas 1 and 2"));
         assert!(message.contains("state.json"));
         assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn explicit_session_policy_checkpoint_retains_version_one() {
+    let (root, context, reference) = review::session_grants::native_fixture();
+    let store = Store::open(root.path()).unwrap();
+    let previous = store.checkpoint_bytes().unwrap();
+    assert_eq!(checkpoint(&previous).unwrap().schema_version, 1);
+    assert_eq!(store.read_checkpoint().unwrap().schema_version, 1);
+    assert_eq!(store.checkpoint_bytes().unwrap(), previous);
+    let prior_binary = std::env::var_os("SHIELD_PREVIOUS_BINARY");
+    let home = assert_fs::TempDir::new().unwrap();
+    let previous_cli = |binary: &std::ffi::OsStr, args: &[&str]| {
+        Command::new(binary)
+            .args(args)
+            .args(["--json", "--no-debug-log", "--project"])
+            .arg(root.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .output()
+            .unwrap()
+    };
+    if let Some(binary) = &prior_binary {
+        let read = previous_cli(binary, &["session", "grant", "list"]);
+        assert!(
+            read.status.success(),
+            "{}",
+            String::from_utf8_lossy(&read.stderr)
+        );
+        assert_eq!(store.checkpoint_bytes().unwrap(), previous);
+    }
+
+    fs::write(
+        crate::layout::config_file(root.path()),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    let proposed = review::session_grants::propose(
+        &context,
+        &json!({
+            "session_ref":reference,
+            "change":{"kind":"rule_add","rule":{"id":"docs-search","decision":"allow",
+                "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}}
+        }),
+    )
+    .unwrap();
+    let updated = store.checkpoint_bytes().unwrap();
+    let value: Value = serde_json::from_slice(&updated).unwrap();
+    assert_eq!(value["schema_version"], 2);
+    assert_eq!(retained(&store, &source_name(&previous)).unwrap(), previous);
+    assert_eq!(
+        value["operator"]["upgrade_recovery"][0],
+        crate::policy::fingerprint(&previous)
+    );
+    assert!(review::session_grants::confirmation(&context, &proposed["apply_arguments"]).is_ok());
+
+    if let Some(binary) = &prior_binary {
+        let request = root.path().join("grant.json");
+        fs::write(&request, br#"{"scope":[]}"#).unwrap();
+        for args in [
+            ["session", "grant", "list"].as_slice(),
+            ["session", "grant", "propose", request.to_str().unwrap()].as_slice(),
+        ] {
+            let output = previous_cli(binary, args);
+            assert!(!output.status.success());
+            let message = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(message.contains("observed schema 2"), "{message}");
+            assert!(message.contains("Use a Shield version"), "{message}");
+            assert_eq!(store.checkpoint_bytes().unwrap(), updated);
+        }
     }
 }
 
@@ -401,7 +477,7 @@ fn upgrade_refuses_corrupt_unknown_and_modern_incomplete_state() {
     for fault in ["future", "unknown", "modern"] {
         let mut broken = raw.clone();
         match fault {
-            "future" => broken["schema_version"] = json!(2),
+            "future" => broken["schema_version"] = json!(3),
             "unknown" => broken["unrecognized"] = json!(true),
             _ => broken["session_grants"] = json!({}),
         }

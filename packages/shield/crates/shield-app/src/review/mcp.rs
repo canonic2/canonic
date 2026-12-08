@@ -340,6 +340,14 @@ const SESSION_CONFIRMATION: Refusal = Refusal {
     route: None,
 };
 
+pub(crate) const SESSION_REVOCATION_UNAVAILABLE: &str = "Revocation confirmation is unavailable. The current grant terms still apply. The user can run shield session grant revoke with the grant or proposal ID in a terminal.";
+
+const SESSION_REVOCATION_CONFIRMATION: Refusal = Refusal {
+    code: "operator_review_required",
+    message: SESSION_REVOCATION_UNAVAILABLE,
+    route: None,
+};
+
 /// A loosening `session_mode_set` reached without the person's answer.
 const MODE_CONFIRMATION: Refusal = Refusal {
     code: "operator_review_required",
@@ -1083,6 +1091,17 @@ pub(crate) fn admin_error(context: &Context, name: &str, error: &Error) -> Value
     value
 }
 
+pub(crate) fn session_mode_refusal(context: &Context, code: &str) -> Value {
+    let mut result = failure(context, &Error::ApprovalRequired);
+    let message = if code == "approval_declined" {
+        "The mode change was declined. The session keeps its current mode. Ask again only if the user requests it."
+    } else {
+        "Mode confirmation is unavailable and the mode is unchanged. The user can run shield session mode set with this session_ref in a terminal."
+    };
+    result["error"] = json!({"code":code,"message":message,"operator_route":null});
+    result
+}
+
 pub(super) fn failure(context: &Context, error: &Error) -> Value {
     let (code, mut message) = error_fields(error);
     let route = match error {
@@ -1549,7 +1568,12 @@ fn dispatch(
         }
         "session_grant_propose" => Ok(super::session_grants::propose(context, args)?),
         "session_grant_reconsider" => Ok(super::session_grants::reconsider(context, args)?),
-        "session_grant_revoke" => Ok(super::session_grants::revoke(context, args)?),
+        "session_grant_revoke" => {
+            super::session_grants::revoke(context, args, confirmed).map_err(|error| match error {
+                Error::ApprovalRequired => Failure::Refused(&SESSION_REVOCATION_CONFIRMATION),
+                error => error.into(),
+            })
+        }
         "session_grant_approve" => {
             super::session_grants::apply(context, args, confirmed).map_err(|error| match error {
                 Error::ApprovalRequired => Failure::Refused(&SESSION_CONFIRMATION),

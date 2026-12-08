@@ -39,6 +39,7 @@ pub(super) fn denial(mut reply: Reply, receipt: &Value) -> Reply {
         "git-stash-paths-unverified" => "Git reads the stash path list when it runs. Shield could not verify a narrower scope than the whole worktree.".into(),
         "git-stash-index-unverified" => "Git records the full index in a stash. Shield could not verify that protected index entries are unchanged.".into(),
         "cwd-unresolved" => "A redirect uses a relative path after a `cd` or other command left the working folder unknown. The agent has instructions to revise it.".into(),
+        "codex-prefix-project-policy-required" => "A Codex prefix rule covers this request. It requires an Allow in the saved project policy.".into(),
         "protected-access" if receipt["protected_path"].as_str().is_none() => "This request reaches protected files or directories.".into(),
         "protected-access" => {
             let path = receipt["protected_path"]

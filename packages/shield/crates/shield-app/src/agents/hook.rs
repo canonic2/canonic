@@ -313,7 +313,19 @@ fn handle(
         return Some(disabled_reply(adapter, request, &disabled));
     }
     if let Some(name) = request.shield_tool {
-        let notice = legacy_mode(root, adapter, request, token, None, log);
+        let mut notice = legacy_mode(root, adapter, request, token, None, log);
+        if !request.event.post()
+            && matches!(name, "status" | "session_grant_show" | "session_mode_show")
+            && crate::review::uses_explicit_policy(root)
+        {
+            let mut bound = context.clone();
+            bound.surface = "hook".into();
+            bound.agent = Some(adapter.spec().id.into());
+            bound.session_id = Some(request.session.into());
+            if let Ok(Some(reference)) = crate::review::session_grants::capture_reference(&bound) {
+                notice = Some(format!("Shield conversation reference: {reference}."));
+            }
+        }
         return Some(shield_tool_reply(
             &context,
             adapter,
@@ -697,6 +709,13 @@ fn prepare_mcp(
             reply.agent_context = Some("Shield could not determine whether this MCP server is bound to project policy. Call doctor or status, then use its in-session repair route and obtain any required user confirmation before retrying.".into());
             adapter.reply(request.event, &reply)
         })?;
+    if prepared
+        .apply_native_session(adapter.spec().id, request.session)
+        .is_err()
+    {
+        let reply = feedback::failure("protection-failure", None);
+        return Err(adapter.reply(request.event, &reply));
+    }
     match prepared.prepare_mcp(
         root,
         Path::new(request.cwd.as_ref()),

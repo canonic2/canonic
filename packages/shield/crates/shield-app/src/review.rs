@@ -101,7 +101,7 @@ pub(crate) enum Error {
         digest: String,
     },
     #[error(
-        "unsupported Shield checkpoint at {path:?}: observed schema {observed}; supported schema 1 with retained historical codecs. Original bytes are unchanged. Use a Shield version that supports this format; do not delete or re-enroll the project"
+        "unsupported Shield checkpoint at {path:?}: observed schema {observed}; supported schemas 1 and 2 with retained historical codecs. Original bytes are unchanged. Use a Shield version that supports this format; do not delete or re-enroll the project"
     )]
     StateFormat {
         path: std::path::PathBuf,

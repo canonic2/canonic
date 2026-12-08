@@ -319,10 +319,11 @@ pub(crate) fn settle(
 }
 /// Close every question an ended agent session left unanswered: its reviews,
 /// native requests and session-grant offers. Another session's questions,
-/// issued grants and committed receipts are untouched. It reads no policy
-/// files, so a session can end while they are invalid.
+/// committed receipts are untouched. A best-effort contract read identifies
+/// explicit-policy references; invalid policy files cannot prevent teardown.
 pub(crate) fn end_session(root: &Path, agent: &str, session: &str) -> Result<(), Error> {
     let context = super::open(root)?;
+    let explicit = super::uses_explicit_policy(root);
     Store::open(root)?.update_authorization_if_changed(&context, |state| {
         state.check_operations()?;
         let mut changed = false;
@@ -338,8 +339,13 @@ pub(crate) fn end_session(root: &Path, agent: &str, session: &str) -> Result<(),
         changed |= super::read_approval::end_session(state, agent, session);
         changed |= super::run_approval::end_session(state, agent, session);
         changed |= super::hook_approval::end_session(state, agent, session);
-        changed |=
-            super::session_grants::end_session(state, agent, session, clock::best_effort_ms());
+        changed |= super::session_grants::end_session(
+            state,
+            agent,
+            session,
+            explicit,
+            clock::best_effort_ms(),
+        );
         Ok(changed)
     })
 }

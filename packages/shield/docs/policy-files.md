@@ -113,7 +113,9 @@ explicit rules still apply and the host handles the remaining permissions.
 `shield policy migrate` to review and confirm the exact candidate. Migration
 keeps selected packs and profiles, authored rules, and shared and local
 ownership. Existing configured roots become explicit grants. Session and
-default modes and batch session grants stop applying to the project. Pack
+default modes and legacy argv grants stop applying to the project. Explicit
+policy supports [temporary policy batches](session-grants.md) and
+[conversation Ask modes](session-modes.md). Pack
 and custom rules that test read or write roots keep the project, verified Hub
 worktrees and agent working folders, plus your declared grants. Review the
 roots the migration lists and any effects your host will decide before

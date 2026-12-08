@@ -1,8 +1,60 @@
 # Approve a batch for one conversation
 
-Batch session grants apply to legacy project policy. With
-[explicit access policy](policy-files.md#migrate-a-legacy-project), review
-exact requests or create an explicit rule for recurring operations.
+With [explicit access policy](policy-files.md#migrate-a-legacy-project), approve
+a temporary policy change for one conversation. With legacy policy, approve a
+bounded batch of argv operations. Both workflows keep the project's policy
+files unchanged.
+
+## Temporary policy for an explicit-access conversation
+
+Call `session_grant_propose` with one `change` or up to 16 `changes`, using
+the same change objects as `policy_propose`. A batch can change access roots,
+custom rules in any supported domain, or selected packs, their settings and
+rule overrides. Use the `session_ref` from the Shield hook when the host does
+not identify the conversation in MCP.
+
+For example, request read-only access to a folder for a design comparison:
+
+```js
+session_grant_propose({
+  change: {
+    kind: "access_path_add",
+    access: "read",
+    path: "/opt/acme/reference/packages/ui"
+  }
+})
+```
+
+Pass the returned `apply_arguments` unchanged to `session_grant_approve`.
+The user reviews the conversation, time limit and the whole policy change,
+including any restrictions it could relax. A pending or declined proposal
+has no effect. If the host cannot show the confirmation form, the user can
+review a pending proposal with `shield session grant approve PROPOSAL_ID`.
+
+Once approved, later supported reads and searches under that root use the
+temporary policy. Writes and sibling paths keep their existing policy.
+Fixed Shield protections and host sandbox checks still apply.
+A Codex command covered by a Shield-written prefix still needs an Allow from
+project policy, because Codex would run it outside its sandbox.
+
+A conversation can use one approved policy batch at a time. To add a rule
+while keeping an approved folder, look up the active grant with
+`session_grant_show`. Pass its ID as `replaces_grant_id` to
+`session_grant_propose` and include both the original folder change and the new
+rule in `changes`. The confirmation shows the current and proposed batches.
+The approved batch keeps running while the user reviews the proposal. Accepting
+the replacement switches the whole batch at once and starts a new lifetime.
+Include every change you want to keep. If the active grant changes or expires
+before acceptance, prepare a fresh proposal from the current policy.
+
+The underlying policy applies again when the conversation ends, the reviewed
+policy changes, the grant expires or the user revokes it. The default lifetime
+is two hours from acceptance. Use `duration_seconds` for a limit between 60
+and 28,800 seconds. Use `session_grant_revoke` with the active grant ID to open
+the user's confirmation for revocation. Request history includes the grant and
+approval IDs.
+
+## Legacy argv grants
 
 Session grants let you approve repeated operations during one Claude Code or
 Codex conversation. Your project's packs and policy stay unchanged. Other
@@ -12,7 +64,7 @@ For example, while reviewing dependency PRs you can approve a fixed set of
 squash merges, or a constrained merge family when PR numbers will be discovered
 during the task. Prefer the fixed set when the batch is already known.
 
-## Agent workflow
+### Agent workflow
 
 Before a known batch of privileged commands, inspect `session_grant_show`.
 Shield's native hook supplies a `session_ref` after an ordinary shell request;
@@ -173,14 +225,21 @@ shield history list --grant-id GRANT_ID
 ```
 
 Approval and operator revocation require the controlling terminal. JSON mode is
-read-only. Agents inspect through `session_grant_show` and can reduce their own
-authority through `session_grant_revoke`; another connection's grant may require
-operator revocation. History is optional and does not own live permission.
+read-only. Agents inspect through `session_grant_show`. For explicit policy, the
+host's conversation or its hook-issued `session_ref` scopes the results. An agent
+can call `session_grant_revoke` for the user to confirm ending an issued policy
+grant. If the host cannot show the form, the user can use the terminal command
+above. History is optional and does not own live permission.
 
 List inspection accepts `session_ref`, `cursor` and `limit` (1–64, default 16).
-Selecting a `proposal_id` or `grant_id` returns one record and cannot be combined
-with paging. Restart pagination when state changes and its cursor becomes stale.
+Selecting a `proposal_id` or `grant_id` returns one record. Include `session_ref`
+if the MCP host does not identify the conversation. ID selection excludes paging.
+Restart pagination when state changes and its cursor becomes stale.
 Terminal receipts remain available for up to 24 hours before reclamation.
+
+Recording the first explicit-policy proposal or mode change upgrades the local
+checkpoint and keeps a private recovery copy. Use a Shield version that
+supports explicit-policy session controls when opening that checkpoint.
 
 Existing installations retain saved MCP tool permissions. After installing a
 build with these tools, rerun `shield mcp setup` for the selected agent, review

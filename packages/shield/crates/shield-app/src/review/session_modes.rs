@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod explicit;
 #[cfg(test)]
 mod tests;
 
@@ -601,7 +602,7 @@ fn view(context: &Context, agent: &str, reference: Option<&str>, entry: Option<&
 pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
     fields(args, &["session_ref"])?;
     if super::uses_explicit_policy(Path::new(&context.project_root)) {
-        return Ok(json!({"state":"retired","next_action":"policy_show"}));
+        return explicit::show(context, args);
     }
     let (agent, session, reference) = target(context, args)?;
     let entry = stored(&agent, &session)?;
@@ -610,9 +611,16 @@ pub(crate) fn show(context: &Context, args: &Value) -> Result<Value, Error> {
 
 /// The confirmation a switch needs: `Some` only when it loosens the
 /// session's current mode. Tightening and unchanged switches need none.
-pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<String>, Error> {
-    require_legacy(context)?;
+pub(crate) struct Confirmation {
+    pub(crate) message: String,
+    pub(crate) arguments: Option<Value>,
+}
+
+pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Confirmation>, Error> {
     fields(args, &["session_ref", "mode"])?;
+    if super::uses_explicit_policy(Path::new(&context.project_root)) {
+        return explicit::confirmation(context, args);
+    }
     let mode = requested(args)?;
     let (agent, session, reference) = target(context, args)?;
     let current = stored(&agent, &session)?.map_or(Mode::Default, |entry| entry.mode);
@@ -620,12 +628,15 @@ pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Str
         return Ok(None);
     }
     let host = crate::agents::find(&agent).map_or(agent.as_str(), |a| a.spec().label);
-    Ok(Some(format!(
-        "Switch this {host} session to Shield's {mode} mode?\n\nSession: {}\n{}\n\nThe mode applies to this conversation only and ends when it ends. Agents cannot approve this change.",
-        reference.as_deref().unwrap_or(session.as_str()),
-        mode.effect(),
-        mode = mode.as_str(),
-    )))
+    Ok(Some(Confirmation {
+        arguments: None,
+        message: format!(
+            "Switch this {host} session to Shield's {mode} mode?\n\nSession: {}\n{}\n\nThe mode applies to this conversation only and ends when it ends. Agents cannot approve this change.",
+            reference.as_deref().unwrap_or(session.as_str()),
+            mode.effect(),
+            mode = mode.as_str(),
+        ),
+    }))
 }
 
 /// `session_mode_set`: switch a session's mode. A switch that loosens it
@@ -635,7 +646,9 @@ pub(crate) fn confirmation(context: &Context, args: &Value) -> Result<Option<Str
 /// # Errors
 /// [`Error::ApprovalRequired`] for an unconfirmed loosening switch.
 pub(crate) fn set(context: &Context, args: &Value, confirmed: bool) -> Result<Value, Error> {
-    require_legacy(context)?;
+    if super::uses_explicit_policy(Path::new(&context.project_root)) {
+        return explicit::set(context, args, confirmed);
+    }
     fields(args, &["session_ref", "mode"])?;
     let mode = requested(args)?;
     let (agent, session, reference) = target(context, args)?;
@@ -679,8 +692,12 @@ pub(crate) fn require_legacy(context: &Context) -> Result<(), Error> {
 /// What `status` and `doctor` report: the connection's session mode when the
 /// host identified its session, the mode a new session starts in, and whether
 /// modes take effect while enforcement is `enabled`.
-pub(crate) fn summary(context: &Context, enabled: bool) -> Value {
+pub(super) fn summary(context: &Context, state: &super::model::State, explicit: bool) -> Value {
+    let enabled = state.settings.enabled();
     let current = match (context.agent.as_deref(), context.session_id.as_deref()) {
+        (Some(agent), Some(session)) if explicit => {
+            json!(explicit::current(state, agent, session).as_str())
+        }
         (Some(agent), Some(session)) => match stored(agent, session) {
             Ok(entry) => json!(entry.map_or(Mode::Default, |e| e.mode).as_str()),
             Err(_) => json!("unavailable"),
