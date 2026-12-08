@@ -34,19 +34,24 @@ fn installed(prompt_hook: Option<Value>) -> (tempfile::TempDir, Context, Options
         writeln!(yaml, "  other{i}:\n    cmd: other").unwrap();
     }
     let rules: Vec<_> = (0..64).map(|i| format!("Bash(tool{i}:*)")).collect();
+    let goose_path = agents::destination(&context, "goose", Scope::User)
+        .unwrap()
+        .path;
     let files = [
-        (".claude.json", json!({"projects":projects}).to_string()),
-        (".codex/config.toml", toml),
-        (".config/goose/config.yaml", yaml),
         (
-            ".claude/settings.json",
+            context.home.join(".claude.json"),
+            json!({"projects":projects}).to_string(),
+        ),
+        (context.home.join(".codex/config.toml"), toml),
+        (goose_path, yaml),
+        (
+            context.home.join(".claude/settings.json"),
             json!({"permissions":{"allow":rules}}).to_string(),
         ),
     ];
     let paths: Vec<_> = files
         .into_iter()
-        .map(|(relative, text)| {
-            let path = context.home.join(relative);
+        .map(|(path, text)| {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, text).unwrap();
             path

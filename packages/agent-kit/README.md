@@ -12,7 +12,7 @@ same reviewed setup, directly or through a Hub server definition.
 ## Add the library
 
 Consumers require Rust 1.102 or newer. Add the crates.io dependency with
-`cargo add canonic-agent-kit@0.8`.
+`cargo add canonic-agent-kit@0.9`.
 
 To use Agent Kit from a sibling checkout, add this to `Cargo.toml`:
 
