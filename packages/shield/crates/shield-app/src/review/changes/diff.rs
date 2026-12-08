@@ -5,6 +5,7 @@
 //! Changes to the uncommitted local layer carry `"layer":"local"`. Reviews and
 //! receipts carry them.
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One proposal-wide composition result. Entry flags do not establish causality
 /// in a batch, and an incomplete comparison cannot prove absence of widening.
@@ -69,6 +70,9 @@ pub(in crate::review) fn between(
     let config =
         |candidate: &Value| crate::configuration::layers::merged(candidate).unwrap_or_default();
     let (old, new) = (config(before_candidate), config(after_candidate));
+    if let Some(native) = claude_mcp_changes(before_candidate, &old, after_candidate, &new) {
+        changes.insert(0, native);
+    }
     if old["schema_version"] == 1 && new["schema_version"] == 2 {
         let local: Value = before_candidate["local_config"]
             .as_str()
@@ -125,6 +129,112 @@ pub(in crate::review) fn between(
         }
     }
     json!(changes)
+}
+
+#[derive(PartialEq, Eq)]
+struct ClaudeMcpDeclaration {
+    decision: String,
+    matcher: String,
+}
+
+fn claude_mcp_declarations(
+    candidate: &Value,
+    config: &Value,
+) -> BTreeMap<(String, String, String), ClaudeMcpDeclaration> {
+    let mut declarations = BTreeMap::new();
+    for (selection, artifact) in config["packs"].as_array().into_iter().flatten().zip(
+        candidate["packs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    ) {
+        if !artifact.contains("claude-mcp-permissions-v1") {
+            continue;
+        }
+        let Ok(pack) = crate::policy::parse::<Value>(artifact) else {
+            continue;
+        };
+        let Some(id) = selection["id"].as_str() else {
+            continue;
+        };
+        let id = selection["registry_identity"]
+            .as_str()
+            .map_or_else(|| id.to_owned(), |registry| format!("{registry}/{id}"));
+        let profile = selection["profile"].as_str().unwrap_or("recommended");
+        for (integration, definition) in pack["mcp_integrations"].as_object().into_iter().flatten()
+        {
+            let matcher = json!([definition["transport"], definition["fields"]]).to_string();
+            for (tool, decision) in definition["agents"]["claude"]["permissions"]
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(decision) = decision.as_str().or_else(|| decision[profile].as_str()) {
+                    declarations.insert(
+                        (id.clone(), integration.clone(), tool.clone()),
+                        ClaudeMcpDeclaration {
+                            decision: decision.to_owned(),
+                            matcher: matcher.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    declarations
+}
+
+fn claude_mcp_changes(before: &Value, old: &Value, after: &Value, new: &Value) -> Option<Value> {
+    let old = claude_mcp_declarations(before, old);
+    let new = claude_mcp_declarations(after, new);
+    let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
+    let rows: Vec<_> = keys.into_iter().filter_map(|key| {
+        let before = old.get(key);
+        let after = new.get(key);
+        (before != after).then(|| {
+            let mut row = json!({"pack":key.0,"integration":key.1,"tool":key.2,
+                "before":before.map(|entry| &entry.decision),"after":after.map(|entry| &entry.decision)});
+            if before.zip(after).is_some_and(|(old, new)| old.matcher != new.matcher) {
+                row["matching_changed"] = json!(true);
+            }
+            row
+        })
+    }).collect();
+    (!rows.is_empty()).then(|| json!({"kind":"claude_mcp_permissions","entries": rows}))
+}
+
+pub(in crate::review) fn claude_mcp_lines(
+    change: &Value,
+    render: impl Fn(&Value) -> String,
+) -> Vec<String> {
+    let rows = change["entries"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut lines = vec![format!(
+        "Change {} whole-tool Claude MCP permissions for matching aliases.",
+        rows.len()
+    )];
+    for row in rows.iter().take(6) {
+        let previous = row["before"].as_str().unwrap_or("none");
+        let next = row["after"].as_str().unwrap_or("none");
+        let matching = if row["matching_changed"] == true {
+            " Matching connections may change."
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "{} / {} / {} ({previous} → {next}).{matching}",
+            render(&row["pack"]),
+            render(&row["integration"]),
+            render(&row["tool"])
+        ));
+    }
+    if rows.len() > 6 {
+        lines.push(format!(
+            "Plus {} more Claude MCP permission changes.",
+            rows.len() - 6
+        ));
+    }
+    lines
 }
 
 /// Describe the material decision changes before the operator confirms migration.
@@ -435,6 +545,31 @@ mod tests {
             migration["legacy_session_modes_and_argv_grants_retired"],
             true
         );
+    }
+
+    #[test]
+    fn claude_mcp_review_shows_profile_changes_and_removals() {
+        let source = json!({"capabilities":["claude-mcp-permissions-v1"],"mcp_integrations":{"images":{
+            "agents":{"claude":{"permissions":{"image_edit":{"loose":"allow","recommended":"ask","strict":"deny"}}}}}}});
+        let with_pack = json!({"packs":[source.to_string()]});
+        let config = |profile| json!({"packs":[{"id":"acme/images","profile":profile}]});
+        let recommended = config("recommended");
+        let strict = config("strict");
+        let changed = claude_mcp_changes(&with_pack, &recommended, &with_pack, &strict).unwrap();
+        assert_eq!(
+            changed["entries"][0],
+            json!({"pack":"acme/images","integration":"images","tool":"image_edit","before":"ask","after":"deny"})
+        );
+        let removed = claude_mcp_changes(&with_pack, &strict, &Value::Null, &Value::Null).unwrap();
+        assert_eq!(removed["entries"][0]["before"], "deny");
+        assert!(removed["entries"][0]["after"].is_null());
+        let mut retargeted = source;
+        retargeted["mcp_integrations"]["images"]["fields"] =
+            json!({"/command":{"exact":"acme-images"}});
+        let retargeted = json!({"packs":[retargeted.to_string()]});
+        let matching = claude_mcp_changes(&with_pack, &strict, &retargeted, &strict).unwrap();
+        assert_eq!(matching["entries"][0]["matching_changed"], true);
+        assert_eq!(matching["entries"][0]["after"], "deny");
     }
 
     #[test]

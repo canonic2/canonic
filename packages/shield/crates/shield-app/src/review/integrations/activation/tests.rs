@@ -6,6 +6,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod claude_permissions;
 mod portability;
 
 fn bundle(local: bool, operation: &str) -> Bundle {
@@ -196,9 +197,12 @@ fn connection_publication_removal_disable_and_alias_change_revoke_old_locators()
 }
 
 fn interrupted(context: &Context) -> (Plan, String) {
+    stage_fixture(context, json!(bundle(true, "after")))
+}
+
+fn stage_fixture(context: &Context, candidate: Value) -> (Plan, String) {
     let before = state(context);
-    let candidate = json!(bundle(true, "after"));
-    let source = BTreeMap::from([("project".into(), candidate.clone())]);
+    let source = BTreeMap::from([("project".into(), candidate)]);
     let evaluator =
         crate::configuration::Evaluator::new(review::snapshots(&source).unwrap()).unwrap();
     let plan = prepare(
@@ -207,17 +211,22 @@ fn interrupted(context: &Context) -> (Plan, String) {
         &connections(&before),
         evaluator.effective().mcp_connections(),
         evaluator.revision(),
+        &evaluator,
     )
     .unwrap()
     .unwrap();
-    let revision = evaluator.revision().to_owned();
     let mut metadata = before.operator.clone();
     stage(&mut metadata, &plan, None).unwrap();
-    own(&mut metadata, &revision);
     // The new policy is its files; the staged publication is review state.
     let files = crate::review::publication::projections::projections(&source["project"], &metadata)
         .unwrap();
     crate::review::publication::projections::materialize(context, &files).unwrap();
+    let revision = review::files::load(Path::new(&context.project_root))
+        .unwrap()
+        .evaluator
+        .revision()
+        .to_owned();
+    own(&mut metadata, &revision);
     Store::open(Path::new(&context.project_root))
         .unwrap()
         .update_checkpoint(context, &|| Ok(()), |state| {
@@ -325,6 +334,8 @@ fn connection_publication_revalidates_policy_revision_inside_the_host_publicatio
 fn connection_publication_scopes_alias_updates_and_skips_permission_only_mapping_changes() {
     let (root, context) = fixture(true);
     let before = state(&context);
+    let policy = review::files::load(root.path()).unwrap();
+    let evaluator = &policy.evaluator;
     let configured = connections(&before);
     let mut changed = configured.clone();
     changed
@@ -338,6 +349,7 @@ fn connection_publication_scopes_alias_updates_and_skips_permission_only_mapping
         &configured,
         &changed,
         "reviewed-next",
+        evaluator,
     )
     .unwrap()
     .unwrap();
@@ -358,7 +370,8 @@ fn connection_publication_scopes_alias_updates_and_skips_permission_only_mapping
             &before.operator,
             &configured,
             &changed,
-            "reviewed-next"
+            "reviewed-next",
+            evaluator,
         )
         .unwrap()
         .is_none()

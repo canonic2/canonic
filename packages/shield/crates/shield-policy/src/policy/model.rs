@@ -342,6 +342,9 @@ impl PackDocument {
             if !integration.effective_fields.is_empty() {
                 expected.insert("mcp-effective-fields-v1".into());
             }
+            if integration.agents.is_some() {
+                expected.insert(super::rules::agent_outputs::CLAUDE_MCP_PERMISSIONS.into());
+            }
             super::rules::capabilities(
                 &serde_json::json!({"fields":integration.fields}),
                 "mcp",

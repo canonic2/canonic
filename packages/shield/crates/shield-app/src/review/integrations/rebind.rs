@@ -339,6 +339,7 @@ fn prepare(
         desired: Some(desired),
         files: changes,
         handed_over: Vec::new(),
+        claude_mcp_bindings: BTreeMap::new(),
     };
     super::maintenance::validate(&plan)?;
     super::privacy::validate(root, &plan)?;

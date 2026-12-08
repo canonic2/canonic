@@ -1,6 +1,7 @@
 //! Exact human reviews for conflicting or cancelled confirmed setup publication.
 use super::{
-    Plan, Registration, files, legacy, pending, read_file, reconcile, registration, setup,
+    Plan, Registration, claude_permissions, files, legacy, pending, read_file, reconcile,
+    registration, setup,
 };
 use crate::review::{Checkpoint, Context, Error, project, storage::Store};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,21 @@ pub(in crate::review) fn prepare(
         "there is no interrupted setup to review or cancel",
     ))?;
     let committed = registration(metadata)?;
+    let native_key = claude_permissions::publication_key(&original)?;
+    let native_started = native_key
+        .as_ref()
+        .map(|key| metadata[claude_permissions::PUBLICATION] == key.as_str());
+    if action == Action::Review && native_key.is_some() {
+        let revision = metadata["integration_publication"]["policy_revision"]
+            .as_str()
+            .or(original.policy_revision.as_deref());
+        if let Some(revision) = revision
+            && crate::review::files::load(root)?.evaluator.revision() != revision
+        {
+            return Err(Error::StaleSnapshot);
+        }
+        claude_permissions::validate(root, &original)?;
+    }
     let ownership = super::validate_pending_ownership(metadata);
     if action == Action::Review {
         ownership.as_ref().map_err(|_| Error::StaleSnapshot)?;
@@ -41,7 +57,7 @@ pub(in crate::review) fn prepare(
     let rebased = if ownership.is_err() {
         Err(Error::StaleSnapshot)
     } else {
-        rebase(root, &original, action)
+        rebase(root, &original, action, native_started)
     };
     let (plan, preserved) = match (action, rebased) {
         (_, Ok((plan, preserved))) if preserved.is_empty() => (Some(plan), preserved),
@@ -211,6 +227,7 @@ impl Prepared {
                 state.operator["integration_pending"] = Value::Null;
                 if let Some(metadata) = state.operator.as_object_mut() {
                     metadata.remove("integration_publication");
+                    metadata.remove(claude_permissions::PUBLICATION);
                 }
                 let digest = crate::json::fingerprint(&json!(self.original))
                     .map_err(|_| Error::Invalid("cancelled setup encoding"))?;
@@ -251,7 +268,12 @@ pub(in crate::review) fn record_review(state: &mut crate::review::model::State, 
     state.record(event);
 }
 
-fn rebase(root: &Path, original: &Plan, action: Action) -> Result<(Plan, Vec<String>), Error> {
+fn rebase(
+    root: &Path,
+    original: &Plan,
+    action: Action,
+    native_started: Option<bool>,
+) -> Result<(Plan, Vec<String>), Error> {
     let current = if original.touches_shared() {
         read_file(root)?
     } else {
@@ -276,6 +298,56 @@ fn rebase(root: &Path, original: &Plan, action: Action) -> Result<(Plan, Vec<Str
     } else {
         vec![]
     };
+    let changes = rebase_files(root, original, action, mode, native_started, &mut preserved)?;
+    let after = merged.unwrap_or_else(|| {
+        if current.is_some() {
+            "{}\n".into()
+        } else {
+            String::new()
+        }
+    });
+    Ok((
+        Plan {
+            targets: original.targets.clone(),
+            scope_reason: if action == Action::Cancel && native_started.is_some() {
+                Some(claude_permissions::CANCEL_REASON.into())
+            } else {
+                original.scope_reason.clone()
+            },
+            policy_revision: original.policy_revision.clone(),
+            prefix_review: original.prefix_review.clone(),
+            before: current,
+            after,
+            previous: original.previous.clone(),
+            desired: if action == Action::Review {
+                original.desired.clone()
+            } else {
+                original.previous.clone()
+            },
+            files: changes,
+            handed_over: if action == Action::Review {
+                original.handed_over.clone()
+            } else {
+                vec![]
+            },
+            claude_mcp_bindings: if action == Action::Review {
+                original.claude_mcp_bindings.clone()
+            } else {
+                claude_permissions::Bindings::new()
+            },
+        },
+        preserved,
+    ))
+}
+
+fn rebase_files(
+    root: &Path,
+    original: &Plan,
+    action: Action,
+    mode: reconcile::Conflict,
+    native_started: Option<bool>,
+    preserved: &mut Vec<String>,
+) -> Result<Vec<files::Change>, Error> {
     let mut changes = vec![];
     for file in &original.files {
         let current = if legacy::asset_path(&file.path) {
@@ -283,6 +355,39 @@ fn rebase(root: &Path, original: &Plan, action: Action) -> Result<(Plan, Vec<Str
         } else {
             files::read(root, &file.path)?
         };
+        if let Some(started) = native_started.filter(|_| file.path == claude_permissions::SETTINGS)
+        {
+            let at_before =
+                claude_permissions::same_settings(current.as_deref(), file.before.as_deref())?;
+            let at_after =
+                claude_permissions::same_settings(current.as_deref(), file.after.as_deref())?;
+            if action == Action::Cancel {
+                let after = claude_permissions::cancel_settings(
+                    original,
+                    current.as_deref(),
+                    started && at_after,
+                )?;
+                if after != current {
+                    changes.push(files::Change {
+                        path: file.path.clone(),
+                        before: current,
+                        after,
+                    });
+                }
+                continue;
+            }
+            if !at_before && started != at_after {
+                return Err(Error::Invalid(
+                    "native permission ownership is ambiguous. Cancel the pending setup and review the current settings",
+                ));
+            }
+            reconcile::reconcile(
+                &file.path,
+                file.before.as_deref(),
+                file.after.as_deref(),
+                current.as_deref(),
+            )?;
+        }
         if action == Action::Cancel && legacy::asset_path(&file.path) && file.before != file.after {
             preserved.push(file.path.clone());
             continue;
@@ -305,36 +410,7 @@ fn rebase(root: &Path, original: &Plan, action: Action) -> Result<(Plan, Vec<Str
             });
         }
     }
-    let after = merged.unwrap_or_else(|| {
-        if current.is_some() {
-            "{}\n".into()
-        } else {
-            String::new()
-        }
-    });
-    Ok((
-        Plan {
-            targets: original.targets.clone(),
-            scope_reason: original.scope_reason.clone(),
-            policy_revision: original.policy_revision.clone(),
-            prefix_review: original.prefix_review.clone(),
-            before: current,
-            after,
-            previous: original.previous.clone(),
-            desired: if action == Action::Review {
-                original.desired.clone()
-            } else {
-                original.previous.clone()
-            },
-            files: changes,
-            handed_over: if action == Action::Review {
-                original.handed_over.clone()
-            } else {
-                vec![]
-            },
-        },
-        preserved,
-    ))
+    Ok(changes)
 }
 
 fn affected_paths(plan: &Plan) -> Vec<String> {
@@ -365,6 +441,9 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
             registered.agents.remove(spec.id);
             registered.connections.remove(spec.id);
             registered.default_mode.remove(spec.id);
+            if spec.id == "claude" {
+                registered.claude_mcp_permissions.clear();
+            }
         }
     }
     if paths.iter().any(|path| legacy::asset_path(path)) {
@@ -390,6 +469,9 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
                 || crate::agents::find(agent)
                     .is_none_or(|adapter| !adapter.supports_published_hooks())
         });
+        if !registered.native_covers("claude") {
+            registered.claude_mcp_permissions.clear();
+        }
     }
     if registered.agents.is_empty()
         && registered.interceptor.is_none()

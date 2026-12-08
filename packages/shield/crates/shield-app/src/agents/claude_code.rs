@@ -7,6 +7,7 @@ use std::path::Path;
 mod artifacts;
 mod connections;
 mod mcp_scopes;
+pub(crate) mod permissions;
 mod review;
 mod setup;
 

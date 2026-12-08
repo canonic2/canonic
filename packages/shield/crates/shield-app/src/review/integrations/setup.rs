@@ -89,6 +89,7 @@ pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
         default_mode: std::collections::BTreeMap::new(),
         approved_tools: None,
         connections: std::collections::BTreeMap::new(),
+        claude_mcp_permissions: std::collections::BTreeMap::new(),
         definition: None,
     })
 }
@@ -216,7 +217,7 @@ pub(in crate::review) fn prepare_with(
     } else {
         String::new()
     };
-    let (after, policy_revision) = prepare_connections(
+    let (after, policy_revision, claude_mcp_bindings) = prepare_connections(
         root,
         &after,
         planned.as_ref(),
@@ -238,6 +239,7 @@ pub(in crate::review) fn prepare_with(
         desired,
         files,
         handed_over,
+        claude_mcp_bindings,
     };
     super::maintenance::validate(&plan)?;
     Ok(Some(plan))
@@ -738,12 +740,6 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
             Some((id.to_owned(), json!({"before":before,"after":after})))
         })
         .collect::<serde_json::Map<String, Value>>();
-    // Publication leaves an absent shared MCP file absent when nothing goes in it.
-    let mut files: Vec<_> = (p.before.is_some() || !p.after.is_empty())
-        .then(|| json!({"path":".mcp.json","before":p.before,"after":p.after}))
-        .into_iter()
-        .collect();
-    files.extend(p.files.iter().map(|change| json!(change)));
     let (tool_approvals, approval_changes) = tool_approval_preview(p);
     let binary_changed =
         p.previous
@@ -769,10 +765,20 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
         "host":host_next,
         "connections":p.desired.as_ref().map_or_default(|r|r.connections.iter().filter(|(agent,_)|p.affects(agent)).flat_map(|(agent,value)|value["review"].as_array().into_iter().flatten().map(move |row| {let mut row=row.clone();row["agent"]=json!(agent);row})).collect::<Vec<_>>()),
         "connection_changes":connection_changes(p),
+        "claude_mcp_permission_changes":super::claude_permissions::changes(p),
         "default_modes":modes,
         "adopt_existing_entries":p.previous.is_some() && !crate::layout::enrolled(root),
-        "files":files,
+        "files":preview_files(p),
     })
+}
+
+fn preview_files(plan: &Plan) -> Vec<Value> {
+    // Publication leaves an absent shared MCP file absent when nothing goes in it.
+    (plan.before.is_some() || !plan.after.is_empty())
+        .then(|| json!({"path":".mcp.json","before":plan.before,"after":plan.after}))
+        .into_iter()
+        .chain(plan.files.iter().map(|change| json!(change)))
+        .collect()
 }
 
 fn tool_approval_preview(p: &Plan) -> (Option<Value>, Value) {

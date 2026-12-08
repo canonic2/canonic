@@ -176,6 +176,12 @@ pub(crate) struct Integration {
     pub(crate) command_fields: BTreeMap<String, CommandField>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) effective_fields: BTreeMap<String, EffectiveField>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "policy::rules::present"
+    )]
+    pub(crate) agents: Option<policy::rules::agent_outputs::McpAgents>,
 }
 
 /// Reviewed mapping semantics: an explicit argument overrides a connection
@@ -513,6 +519,9 @@ impl Integration {
     pub(crate) fn validate(&self, name: &str) -> Result<(), Error> {
         validate_commands(&self.command_fields)?;
         validate_effective(&self.effective_fields)?;
+        if let Some(agents) = &self.agents {
+            agents.validate()?;
+        }
         if !["stdio", "http"].contains(&self.transport.as_str()) {
             return Err(Error::Contract("invalid pack MCP transport"));
         }

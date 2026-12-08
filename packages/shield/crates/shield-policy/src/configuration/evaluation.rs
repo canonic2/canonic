@@ -319,6 +319,22 @@ impl Evaluator {
         self.plan.has_mcp_integrations()
     }
 
+    #[must_use]
+    pub fn has_claude_mcp_permissions(&self) -> bool {
+        self.plan.has_claude_mcp_permissions()
+    }
+
+    /// Select whole-tool Claude permissions explicitly declared by matching active pack integrations.
+    ///
+    /// # Errors
+    /// Returns an error if the transport or its matching predicates are invalid.
+    pub fn claude_mcp_permissions(
+        &self,
+        connection: &crate::mcp_connections::Connection,
+    ) -> Result<std::collections::BTreeMap<String, policy::Decision>, Error> {
+        self.plan.claude_mcp_permissions(connection)
+    }
+
     ///
     /// # Errors
     /// Returns an error if the connection or its compiled matching predicates are invalid.

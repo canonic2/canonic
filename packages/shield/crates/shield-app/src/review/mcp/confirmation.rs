@@ -267,6 +267,9 @@ fn feedback_lines(comparison: &Value) -> Vec<String> {
 }
 
 fn change_lines(change: &Value) -> Vec<String> {
+    if change["kind"] == "claude_mcp_permissions" {
+        return crate::review::changes::diff::claude_mcp_lines(change, text);
+    }
     let local = if change["layer"] == "local" {
         " (local only)"
     } else {
@@ -515,6 +518,7 @@ fn brief(change: &Value) -> String {
         Some("access_paths") => access_path_brief(change),
         Some("policy_contract") => "switch to explicit access policy".into(),
         Some("mcp") => format!("change MCP connection {}", text(&change["id"])),
+        Some("claude_mcp_permissions") => "change whole-tool Claude MCP permissions".into(),
         _ => "change pack settings".into(),
     }
 }

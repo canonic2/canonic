@@ -74,6 +74,7 @@ fn pending(context: &Context, previous: &Registration, desired: &Registration) {
         desired: Some(desired.clone()),
         files: vec![],
         handed_over: vec![],
+        claude_mcp_bindings: std::collections::BTreeMap::new(),
     };
     Store::open(Path::new(&context.project_root))
         .expect("store")

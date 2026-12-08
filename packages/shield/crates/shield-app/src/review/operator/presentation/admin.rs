@@ -272,6 +272,16 @@ fn dropped_ownership(out: &mut String, value: &Value) {
 
 fn connection_details(out: &mut String, value: &Value) -> bool {
     let mut requires_details = value["unclassified_recovery"] == true;
+    for change in rows(&value["claude_mcp_permission_changes"]) {
+        let action = if change["added"] == true {
+            "Add"
+        } else {
+            "Remove"
+        };
+        let decision = label(&change["decision"]);
+        let tool = label(&change["tool"]);
+        let _ = writeln!(out, "{action} Claude native {decision} for {tool}.");
+    }
     for connection in rows(&value["connection_changes"]) {
         let action = label(&connection["change"]);
         let _ = writeln!(
