@@ -190,10 +190,14 @@ pub(in crate::policy) fn source_pack(document: &PackDocument) -> Option<SourceId
         directory_options,
         mcp_integrations,
         code_variables,
+        codex_executable_prefixes,
     } = document;
     let mut hash = Hash::new(WORK_BYTES);
     // Hashed only when present, so documents without them keep their identity.
     if !code_variables.is_empty() && !hash.value(code_variables) {
+        return capture(hash, false);
+    }
+    if !codex_executable_prefixes.is_empty() && !hash.value(codex_executable_prefixes) {
         return capture(hash, false);
     }
     let mut ok = hash.value(&(

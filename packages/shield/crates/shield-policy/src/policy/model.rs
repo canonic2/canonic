@@ -56,6 +56,8 @@ pub(super) struct PackDocument {
     pub(crate) mcp_integrations: BTreeMap<String, crate::mcp_connections::Integration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) code_variables: Vec<CodeVariable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) codex_executable_prefixes: Vec<[String; 1]>,
 }
 
 /// The program versions a pack requires, keyed by program name. Shield is the
@@ -94,6 +96,7 @@ impl PackDocument {
             directory_options: self.directory_options.clone(),
             mcp_integrations: self.mcp_integrations.clone(),
             code_variables: self.code_variables.clone(),
+            codex_executable_prefixes: self.codex_executable_prefixes.clone(),
         }
     }
     pub(super) fn templates_enabled(&self) -> bool {
@@ -328,6 +331,10 @@ impl PackDocument {
             return Err(Error::Limit);
         }
         let mut expected = validate_rules(&mut self.rules, true)?;
+        super::rules::agent_outputs::validate_executable_prefixes(&self.codex_executable_prefixes)?;
+        if !self.codex_executable_prefixes.is_empty() {
+            expected.insert(super::rules::agent_outputs::CODEX_EXECUTABLE_PREFIXES.into());
+        }
         if self.mcp_integrations.len() > 64 {
             return Err(Error::Limit);
         }

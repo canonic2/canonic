@@ -736,6 +736,9 @@ impl Evaluator {
     ) -> Self {
         if effective.explicit_access() {
             plan.disable_legacy_node_prefix_trust();
+            plan.remove_covered_codex_prefixes();
+        } else {
+            plan.disable_executable_prefixes();
         }
         Self {
             plan: Box::new(plan),
@@ -760,7 +763,7 @@ impl Evaluator {
         policy::rules::code_variables::classify(name, self.plan.code_variables())
     }
 
-    /// Codex prefixes to publish for the active rules that allow.
+    /// Codex prefixes to publish for the active packs and rules.
     #[must_use]
     pub fn codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
         if self.effective.publishes_codex_prefixes() {

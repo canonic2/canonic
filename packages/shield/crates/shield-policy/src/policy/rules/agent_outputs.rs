@@ -8,6 +8,33 @@ use std::{borrow::Cow, collections::BTreeMap, path::Path};
 use super::selectors;
 
 pub(crate) const CLAUDE_MCP_PERMISSIONS: &str = "claude-mcp-permissions-v1";
+pub(crate) const CODEX_EXECUTABLE_PREFIXES: &str = "codex-executable-prefixes-v1";
+
+pub(in crate::policy) fn validate_executable_prefixes(
+    prefixes: &[[String; 1]],
+) -> Result<(), Error> {
+    if prefixes.len() > MAX_PREFIXES {
+        return Err(Error::Limit);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for [executable] in prefixes {
+        if !executable
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            || executable.len() > 128
+            || !executable
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+            || !seen.insert(executable)
+        {
+            return Err(Error::Contract(
+                "Codex executable prefixes must be unique literal executable basenames",
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Whole-tool outputs belong to an MCP integration, separate from call rules.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -109,6 +136,16 @@ pub struct CodexPrefix {
 }
 
 impl CodexPrefix {
+    pub(in crate::policy) fn executable(owner: &str, executable: &str) -> Self {
+        Self {
+            owner: owner.into(),
+            rule: "codex_executable_prefixes".into(),
+            pattern: vec![vec![executable.into()]],
+            trust_project_node_tests: false,
+            trust_project_node_scripts: false,
+        }
+    }
+
     #[must_use]
     pub fn has_home_executable(&self) -> bool {
         self.pattern

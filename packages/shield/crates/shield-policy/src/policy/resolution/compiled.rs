@@ -17,13 +17,13 @@ pub use mcp::ResolvedMcp;
 use regex_automata::nfa::thompson::pikevm::PikeVM;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 /// The plan format this engine writes and loads. Change it whenever compiled
 /// bytes would decide differently, such as how patterns are prepared, so
 /// plans written before the change are rebuilt instead of loaded.
-pub const FORMAT: &str = "SHPLAN20";
+pub const FORMAT: &str = "SHPLAN21";
 const MAGIC: &[u8] = FORMAT.as_bytes();
 const HEADER: usize = 16;
 const ENTRY: usize = 16;
@@ -124,13 +124,20 @@ pub(crate) struct Plan {
     /// Directory options declared by the selected packs and custom rules.
     directory_options: Vec<crate::policy::rules::directories::DirectoryOption>,
 }
-/// Codex prefixes of every pack rule under its profile, then of custom rules,
-/// which select as Recommended.
+/// Executable prefixes from selected packs and rule prefixes under the active profiles.
 fn codex_prefixes(
     packs: &[(Pack, Profile)],
     custom: Option<&CustomRules>,
 ) -> Vec<crate::policy::rules::agent_outputs::CodexPrefix> {
-    let packs = packs.iter().flat_map(|(pack, profile)| {
+    use crate::policy::rules::agent_outputs::{CodexPrefix, codex_prefixes};
+
+    let executables = packs.iter().flat_map(|(pack, _)| {
+        pack.document
+            .codex_executable_prefixes
+            .iter()
+            .map(|[executable]| CodexPrefix::executable(pack.id(), executable))
+    });
+    let rules = packs.iter().flat_map(|(pack, profile)| {
         pack.document
             .rules
             .iter()
@@ -143,11 +150,12 @@ fn codex_prefixes(
             .iter()
             .map(|rule| (rule, "custom", Profile::Recommended))
     });
-    packs
-        .chain(custom)
-        .flat_map(|(rule, owner, profile)| {
-            crate::policy::rules::agent_outputs::codex_prefixes(rule, owner, profile)
-        })
+    executables
+        .chain(
+            rules
+                .chain(custom)
+                .flat_map(|(rule, owner, profile)| codex_prefixes(rule, owner, profile)),
+        )
         .collect()
 }
 #[derive(Default)]
@@ -466,6 +474,34 @@ impl Plan {
             prefix.trust_project_node_scripts = false;
             prefix.trust_project_node_tests = false;
         }
+    }
+
+    pub(crate) fn disable_executable_prefixes(&mut self) {
+        self.metadata
+            .codex_prefixes
+            .retain(|prefix| prefix.pattern.len() > 1);
+    }
+
+    /// Keep narrow rules for legacy policy and exact alternate spellings.
+    /// A selected executable prefix replaces narrower patterns in this view.
+    pub(crate) fn remove_covered_codex_prefixes(&mut self) {
+        let executables: BTreeSet<_> = self
+            .metadata
+            .codex_prefixes
+            .iter()
+            .filter(|prefix| prefix.pattern.len() == 1)
+            .flat_map(|prefix| prefix.pattern[0].iter().cloned())
+            .collect();
+        if executables.is_empty() {
+            return;
+        }
+        self.metadata.codex_prefixes.retain_mut(|prefix| {
+            let [head, _, ..] = prefix.pattern.as_mut_slice() else {
+                return true;
+            };
+            head.retain(|name| !executables.contains(name));
+            !head.is_empty()
+        });
     }
     pub(crate) fn directory_options(
         &self,

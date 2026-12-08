@@ -1020,6 +1020,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn explicit_codex_executable_prefix_preserves_command_decisions() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/git","version":"1.0.0",
+        "description":"Decide Git invocations","license":"MIT","maintainers":["Acme"],
+        "engines":{"shield":env!("CARGO_PKG_VERSION")},
+        "capabilities":["agent-outputs-v1","argument-rules-v1","codex-executable-prefixes-v1","structured-rules-v1"],
+        "codex_executable_prefixes":[["git"]],
+        "rules":[
+            {"id":"commit","decision":"allow",
+                "agents":{"codex":{"prefixes":[["git","-C",".","commit","-m","acme"]]}},
+                "conditions":{"domain":"argv","executable":"git",
+                "arguments":{"kind":"exact","values":["-C",".","commit","-m","acme"]}}},
+            {"id":"publish","decision":"ask","conditions":{"domain":"argv","executable":"git",
+                "arguments":{"kind":"exact","values":["push"]}}},
+            {"id":"private-log","decision":"deny","conditions":{"domain":"argv","executable":"git",
+                "arguments":{"kind":"exact","values":["log","private"]}}}
+        ]});
+        let config = json!({"schema_version":2,"packs":[{"id":"acme/git","version":"1.0.0",
+            "path":"git.yml","profile":"recommended"}],"access_paths":{"write":["."]}});
+        let bundle =
+            configuration::Bundle::capture(&config.to_string(), &[pack.to_string()], None).unwrap();
+        let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
+        let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
+        let preview = setup_preview(root.path(), plan.as_mut()).unwrap();
+        let path = root.path().join(PREFIX_FILE);
+        assert!(!path.exists());
+        assert_eq!(preview["codex_prefixes"].as_array().unwrap().len(), 1);
+        assert_eq!(preview["codex_prefixes"][0]["pattern"], json!([["git"]]));
+        let receipt = finish(&context, &meta, plan.as_ref(), None).unwrap();
+        assert!(receipt["setup_error"].is_null(), "{receipt}");
+        let file = std::fs::read_to_string(path).unwrap();
+        assert_eq!(file.matches("prefix_rule(").count(), 1, "{file}");
+        assert!(file.contains(r#"pattern = ["git"]"#), "{file}");
+        for (source, disposition, code) in [
+            ("git -C . commit -m acme", "allowed", "policy-allow"),
+            ("git push", "blocked", "approval-required"),
+            ("git log private", "blocked", "policy-deny"),
+            ("other unclassified", "allowed", "host-policy"),
+        ] {
+            let receipt = native_receipt(&context, root.path(), source, false);
+            assert_eq!(receipt["disposition"], disposition, "{source}: {receipt}");
+            assert_eq!(receipt["code"], code, "{source}: {receipt}");
+        }
+        for source in ["git unclassified", "git -C $UNKNOWN commit -m acme"] {
+            let receipt = native_receipt(&context, root.path(), source, false);
+            assert_eq!(receipt["disposition"], "blocked", "{source}: {receipt}");
+        }
+    }
+
     /// Codex's hook input omits the command's workdir. Commands a published
     /// prefix covers are decided by policy in the reported session cwd.
     #[test]

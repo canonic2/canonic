@@ -83,19 +83,26 @@ fn matches_executable(pattern: &[Vec<String>], executable: &str) -> bool {
 }
 
 fn shell_launcher_prefix(pattern: &[Vec<String>]) -> bool {
-    let [executables, options, ..] = pattern else {
+    let Some((executables, tail)) = pattern.split_first() else {
         return false;
     };
     executables.iter().any(|name| {
         let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-        options.iter().any(|option| match name {
-            "sh" | "bash" | "zsh" => matches!(option.as_str(), "-c" | "-lc"),
+        let covers = |flags: &[&str]| {
+            tail.first().is_none_or(|options| {
+                options
+                    .iter()
+                    .any(|option| flags.contains(&option.as_str()))
+            })
+        };
+        match name {
+            "sh" | "bash" | "zsh" => covers(&["-c", "-lc"]),
             "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => {
-                matches!(option.as_str(), "-Command" | "-NoProfile")
+                covers(&["-Command", "-NoProfile"])
             }
-            "cmd" | "cmd.exe" => option == "/c",
+            "cmd" | "cmd.exe" => covers(&["/c"]),
             _ => false,
-        })
+        }
     })
 }
 
@@ -118,5 +125,7 @@ mod tests {
             vec!["bash".into()],
             vec!["--version".into()]
         ]));
+        assert!(shell_launcher_prefix(&[vec!["bash".into()]]));
+        assert!(!shell_launcher_prefix(&[vec!["git".into()]]));
     }
 }

@@ -1,5 +1,9 @@
 # Shield changelog
 
+## 0.80.0
+
+- Let selected permission packs publish executable-wide Codex prefixes in explicit-policy projects. Shield still checks the full command, including leading options such as `git -C`. Published rules omit narrower prefixes covered by the same executable.
+
 ## 0.79.0
 
 - Review and approve temporary rules, folder access, and pack changes for one conversation in projects using explicit policy. The underlying project policy applies again when the grant expires, the conversation ends, or the reviewed policy changes.

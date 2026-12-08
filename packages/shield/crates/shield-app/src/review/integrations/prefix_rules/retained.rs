@@ -193,7 +193,7 @@ fn generated_patterns(source: &str) -> Option<BTreeSet<Vec<Vec<String>>>> {
                 Position::Alternatives(tokens) => tokens,
             })
             .collect();
-        if pattern.len() < 2 || pattern.iter().any(Vec::is_empty) {
+        if pattern.is_empty() || pattern.iter().any(Vec::is_empty) {
             return None;
         }
         patterns.insert(pattern);

@@ -1303,6 +1303,21 @@ may add tokens after it. A rule matching `aws logs` can list
 `[aws, logs, tail]` but not `[aws]` or `[aws, s3]`. The rule's executable and
 argument prefix must be literals or a `one_of` of literals.
 
+In explicit-policy projects, a selected pack can declare a prefix containing
+only the executable. This uses the `codex-executable-prefixes-v1` capability.
+
+```yaml
+codex_executable_prefixes:
+  - [git]
+```
+
+This matches CLI invocations with leading options, such as `git -C repo log`.
+Shield reviews publication with the pack change and checks the complete
+invocation at runtime. Policy rules supply the Allow, Ask or Deny decision.
+MCP calls use the connection and tool approval hooks.
+The published rules omit narrower prefixes for the same executable spelling.
+Legacy-policy projects retain their existing rule-level prefixes.
+
 Use `~/` in both the rule's executable and its Codex prefix for a tool
 installed under each person's home folder.
 
