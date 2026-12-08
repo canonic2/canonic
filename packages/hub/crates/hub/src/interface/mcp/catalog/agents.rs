@@ -32,7 +32,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         "agent_message",
-        "Send an agent the exact explicit prompt, only on an explicit user request; the result says whether it started a turn or reached the active one, and an unknown outcome is never resent.",
+        "Send an agent the exact explicit prompt, only on an explicit user request; a host-thread agent starts a turn or, where its host supports it, joins the active one, a terminal agent receives it only while waiting for input, and an unknown outcome is never resent.",
         &[
             "workspace",
             "agent",

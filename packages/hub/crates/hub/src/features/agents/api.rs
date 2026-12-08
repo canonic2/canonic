@@ -90,7 +90,7 @@ pub enum Command {
         #[arg(long)]
         refresh: bool,
     },
-    /// Send an agent the exact explicit prompt, starting a turn or reaching its active one.
+    /// Send a host-thread agent the exact explicit prompt; its host starts a turn or, where supported, joins the active one.
     Message {
         /// Agent ID.
         agent: String,
