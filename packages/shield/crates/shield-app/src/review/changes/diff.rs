@@ -79,7 +79,8 @@ pub(in crate::review) fn between(
             "shared_access":new["access_paths"], "local_access":new["local_access_paths"],
             "configured_roots_become_grants":true,
             "unmatched_requests_use_host_permissions":true,
-            "session_modes_and_batch_grants_retired":true,
+            "session_modes_and_batch_grants_retired":false,
+            "legacy_session_modes_and_argv_grants_retired":true,
             "codex_restart":"Restart Codex after migration to refresh cached permission rules.",
             "shared_default_mode":old["default_mode"], "shared_ask_fallback":old["ask_fallback"],
             "local_default_mode":local["default_mode"], "local_ask_fallback":local["ask_fallback"],
@@ -136,7 +137,7 @@ pub(in crate::review) fn migration_lines(
         "Switch this project to explicit access policy with shared schema version 2.".into(),
         "Configured roots become grants for verified effects. Effects without a verified grant or applicable rule use host permissions.".into(),
         "Read and write roots keep the project, managed workspaces and agent working folders; configured roots add to them.".into(),
-        "Policy source edits follow the declared grants, exclusions and rules. Session presets, default modes and batch grants stop deciding requests.".into(),
+        "Policy source edits follow the declared grants, exclusions and rules. Legacy launch presets, agent default modes and argv grants stop deciding requests. Use conversation policy batches and session modes with explicit policy.".into(),
     ];
     lines.extend(change["codex_restart"].as_str().map(str::to_owned));
     for (layer, suffix) in [("shared", "shared"), ("local", "local only")] {
@@ -290,8 +291,8 @@ fn packs(before: &Value, after: &Value) -> Vec<Value> {
     changes
 }
 
-/// Variable values and overrides of selections present in both candidates;
-/// an override that loosens its entry is flagged as widening.
+/// Variable values and overrides of retained and newly selected packs.
+/// A newly selected pack's overrides are compared with its selected profile.
 fn settings(before: &Value, after: &Value) -> Vec<Value> {
     let selections = |candidate: &Value| {
         crate::configuration::layers::merged(candidate)
@@ -303,19 +304,26 @@ fn settings(before: &Value, after: &Value) -> Vec<Value> {
     let old_rows = selections(before);
     let mut changes = Vec::new();
     for (index, row) in selections(after).iter().enumerate() {
-        let Some((old_index, old)) = old_rows
+        let previous = old_rows
             .iter()
             .enumerate()
-            .find(|(_, old)| key(old) == key(row))
-        else {
-            continue;
-        };
-        let old_artifact = before["packs"][old_index].as_str().unwrap_or_default();
+            .find(|(_, old)| key(old) == key(row));
         let artifact = after["packs"][index].as_str().unwrap_or_default();
         let profile = |selection: &Value| {
             serde_json::from_value::<crate::policy::Profile>(selection["profile"].clone())
                 .unwrap_or_default()
         };
+        let selected_profile = profile(row);
+        let (old, old_artifact, old_profile) = previous.map_or(
+            (&Value::Null, artifact, selected_profile),
+            |(old_index, old)| {
+                (
+                    old,
+                    before["packs"][old_index].as_str().unwrap_or_default(),
+                    profile(old),
+                )
+            },
+        );
         let (old_effective, new_effective) = (effective_overrides(old), effective_overrides(row));
         for (field, kind) in [("variables", "variable"), ("overrides", "override")] {
             let (old_shared, old_local) = layered(old, field);
@@ -351,11 +359,25 @@ fn settings(before: &Value, after: &Value) -> Vec<Value> {
                             old_artifact,
                             artifact,
                             name,
-                            profile(old),
-                            profile(row),
+                            old_profile,
+                            selected_profile,
                             parse(&old_effective[name]).as_ref(),
                             parse(&new_effective[name]).as_ref()
                         ));
+                        // Show the restriction being overridden even when the
+                        // pack has no existing project assignment to display.
+                        if previous.is_none()
+                            && let Ok(Some(rule)) = crate::policy::inspect_pack_rule(artifact, name)
+                        {
+                            let profile = row["profile"].as_str().unwrap_or("recommended");
+                            let selected = |decision: &Value| {
+                                decision.get(profile).unwrap_or(decision).clone()
+                            };
+                            entry["profile_default"] = json!({
+                                "decision":selected(&rule["decision"]),
+                                "on_unmet":selected(&rule["on_unmet"]["decision"])
+                            });
+                        }
                     }
                     changes.push(entry);
                 }
@@ -396,6 +418,24 @@ fn rules(before: &Value, after: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_metadata_preserves_explicit_session_controls() {
+        let candidate =
+            |schema| json!({"config": json!({"schema_version":schema,"packs":[]}).to_string()});
+        let changes = between(&json!({}), &candidate(1), &json!({}), &candidate(2));
+        let migration = changes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|change| change["kind"] == "policy_contract")
+            .unwrap();
+        assert_eq!(migration["session_modes_and_batch_grants_retired"], false);
+        assert_eq!(
+            migration["legacy_session_modes_and_argv_grants_retired"],
+            true
+        );
+    }
 
     #[test]
     fn override_composition_summary_preserves_unknown_and_witness_scope() {

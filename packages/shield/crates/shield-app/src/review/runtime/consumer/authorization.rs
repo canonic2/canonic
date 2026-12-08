@@ -1,5 +1,5 @@
 //! Final authenticated request validation, shared by atomic approval consumers.
-use super::{EvaluatedRequest, SnapshotIdentity};
+use super::{EvaluatedRequest, SnapshotIdentity, guard_policy};
 use crate::review::{Checkpoint, Context, Error, storage::Store};
 use serde_json::Value;
 use std::path::Path;
@@ -11,6 +11,7 @@ pub(crate) struct EvaluatedAuthority {
     modes: Value,
     installed: Value,
     _registry: crate::review::registry_trust::Guard,
+    _grant_registry: Option<crate::review::registry_trust::Guard>,
 }
 
 impl EvaluatedRequest {
@@ -29,20 +30,20 @@ impl EvaluatedRequest {
         state.check(context)?;
         self.identity.check_project(&state)?;
         // Global trust precedes the consumer's project authority transaction.
-        let registry = crate::review::registry_trust::guard_effective(
-            &state.operator,
-            self.evaluator.effective(),
+        let (registry, grant_registry) = guard_policy(
+            &self.identity,
+            &self.evaluator,
+            self.session.as_deref(),
+            &state,
             checkpoint,
         )?;
-        if registry.revision != self.identity.registry_revision {
-            return Err(Error::StaleSnapshot);
-        }
         checkpoint()?;
         Ok(EvaluatedAuthority {
             identity: self.identity.clone(),
             modes: state.operator["registry_trust"].clone(),
             installed: state.operator["installed"].clone(),
             _registry: registry,
+            _grant_registry: grant_registry,
         })
     }
 }
@@ -64,6 +65,11 @@ impl EvaluatedAuthority {
             return Err(Error::StaleSnapshot);
         }
         self.identity.check_project(state)?;
+        if let Some(session) = &evaluated.session {
+            session
+                .binding
+                .check(state, &self.identity.candidate_digest)?;
+        }
         if evaluated.evaluator.time_sensitive() {
             let current = if let Some(resource) = &evaluated.resource {
                 evaluated.evaluator.evaluate_resource_mcp(

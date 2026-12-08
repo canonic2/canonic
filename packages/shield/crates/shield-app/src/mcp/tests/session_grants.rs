@@ -33,6 +33,110 @@ fn scope() -> Value {
 }
 
 #[test]
+fn explicit_session_policy_transport_accepts_only_the_users_answer() {
+    for (forms, action) in [(false, "accept"), (true, "decline"), (true, "accept")] {
+        let (transport, root, _, reference) = prepared("claude", forms);
+        let config = crate::layout::config_file(root.path());
+        let initial = "schema_version: 2\npacks: []\n";
+        std::fs::write(&config, initial).unwrap();
+        let proposed = transport.call(json!(2), "session_grant_propose", &json!({
+            "session_ref":reference,
+            "change":{"kind":"rule_add","rule":{"id":"review-docs","decision":"allow",
+                "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["docs.example.com"]}}}}
+        }));
+        let envelope = &proposed["result"]["structuredContent"];
+        assert!(envelope["error"].is_null(), "{proposed}");
+        let args = &envelope["data"]["apply_arguments"];
+        let result = transport.call(json!(3), "session_grant_approve", args);
+        let result = if forms {
+            assert_eq!(result["method"], "elicitation/create", "{result}");
+            assert!(
+                result["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("docs.example.com")
+            );
+            transport.request(
+                &json!({"jsonrpc":"2.0","id":result["id"],"result":{"action":action,"content":{}}}),
+            )
+        } else {
+            result
+        };
+        let accepted = forms && action == "accept";
+        assert_eq!(result["result"]["isError"] == true, !accepted, "{result}");
+        let shown = transport.call(
+            json!(4),
+            "session_grant_show",
+            &json!({"proposal_id":args["proposal_id"]}),
+        );
+        let data = &shown["result"]["structuredContent"]["data"];
+        assert_eq!(data["grant_status"] == "active", accepted, "{shown}");
+        if accepted {
+            let form = transport.call(
+                json!(5),
+                "session_grant_revoke",
+                &json!({"grant_id":data["grant_id"]}),
+            );
+            assert_eq!(form["method"], "elicitation/create", "{form}");
+            let result = transport.request(
+                &json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"accept","content":{}}}),
+            );
+            assert_eq!(
+                result["result"]["structuredContent"]["data"]["grant_status"], "revoked",
+                "{result}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(config).unwrap(), initial);
+    }
+}
+
+#[test]
+fn explicit_session_policy_revocation_refusals_keep_the_grant() {
+    for forms in [false, true] {
+        let (transport, root, context, reference) = prepared("claude", forms);
+        std::fs::write(
+            crate::layout::config_file(root.path()),
+            "schema_version: 2\npacks: []\n",
+        )
+        .unwrap();
+        let proposal = crate::review::session_grants::propose(&context, &json!({
+            "session_ref":reference,
+            "change":{"kind":"rule_add","rule":{"id":"review-docs","decision":"deny",
+                "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["docs.example.com"]}}}}
+        })).unwrap();
+        let issued =
+            crate::review::session_grants::apply(&context, &proposal["apply_arguments"], true)
+                .unwrap();
+        let select = json!({"grant_id":issued["grant_id"]});
+        let result = transport.call(json!(2), "session_grant_revoke", &select);
+        let (result, code, guidance) = if forms {
+            assert_eq!(result["method"], "elicitation/create", "{result}");
+            (
+                transport.request(
+                    &json!({"jsonrpc":"2.0","id":result["id"],"result":{"action":"decline"}}),
+                ),
+                "approval_declined",
+                "The current grant terms still apply.",
+            )
+        } else {
+            (
+                result,
+                "approval_unavailable",
+                "shield session grant revoke",
+            )
+        };
+        let error = &result["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], code, "{result}");
+        assert!(
+            error["message"].as_str().unwrap().contains(guidance),
+            "{result}"
+        );
+        let row = crate::review::session_grants::show(&context, &select).unwrap();
+        assert_eq!(row["grant_status"], "active");
+    }
+}
+
+#[test]
 fn session_grants_unknown_hosts_never_receive_approval_forms() {
     for agent in [None, Some("unknown-agent")] {
         let (_root, mut context, reference) = crate::review::session_grants::native_fixture();

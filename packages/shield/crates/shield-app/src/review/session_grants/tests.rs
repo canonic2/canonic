@@ -71,6 +71,91 @@ fn fixture_with_rules(rules: Option<&str>) -> (assert_fs::TempDir, Context, Stri
     (root, context, reference)
 }
 
+#[test]
+fn explicit_mode_store_reclaims_abandoned_conversations() {
+    use super::super::session_modes::{self, Mode};
+
+    let (root, context, _) = fixture();
+    std::fs::write(
+        crate::layout::config_file(root.path()),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    let store = store(&context).unwrap();
+    let key = session_key("codex", context.session_id.as_deref().unwrap());
+    store
+        .update_checkpoint(&context, &|| Ok(()), |state| {
+            let mut abandoned = state.session_grants.contexts.remove(&key).unwrap();
+            abandoned.created = super::super::clock::now_ms()? - RETAIN;
+            for index in 0..256 {
+                abandoned.session_id = format!("acme-abandoned-{index}");
+                abandoned.reference = format!("session-abandoned-{index}");
+                let key = session_key(&abandoned.agent, &abandoned.session_id);
+                state
+                    .session_grants
+                    .contexts
+                    .insert(key.clone(), abandoned.clone());
+                state.session_grants.modes.insert(
+                    key,
+                    ModeRecord {
+                        session: abandoned.clone(),
+                        mode: Mode::DenyAsks,
+                        revision: format!("session-mode-{index}"),
+                    },
+                );
+            }
+            Ok(Value::Null)
+        })
+        .unwrap();
+
+    let reference = capture_reference(&context).unwrap().unwrap();
+    let applied = session_modes::set(
+        &context,
+        &json!({"session_ref": reference, "mode": "deny-asks"}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(applied["mode"], "deny-asks");
+    let checkpoint = store.read_checkpoint().unwrap();
+    assert_eq!(checkpoint.session_grants.modes.len(), 1);
+    assert_eq!(checkpoint.session_grants.modes[&key].mode, Mode::DenyAsks);
+}
+
+#[test]
+fn explicit_mode_is_valid_only_for_its_live_conversation_reference() {
+    use super::super::session_modes::Mode;
+
+    let (_root, context, _) = fixture();
+    let mut state = store(&context).unwrap().read_checkpoint().unwrap();
+    let session_id = context.session_id.as_deref().unwrap();
+    let key = session_key("codex", session_id);
+    let session = state.session_grants.contexts[&key].clone();
+    state.session_grants.modes.insert(
+        key.clone(),
+        ModeRecord {
+            session,
+            mode: Mode::AllowAsks,
+            revision: "session-mode-original".into(),
+        },
+    );
+    let read_mode = |state: &State| {
+        NativeSession::from_host(state, "codex", session_id, "fixture-base")
+            .unwrap()
+            .0
+            .mode()
+    };
+    assert_eq!(read_mode(&state), Mode::AllowAsks);
+    state.session_grants.contexts.get_mut(&key).unwrap().created =
+        super::super::clock::now_ms().unwrap() - RETAIN;
+    assert_eq!(read_mode(&state), Mode::Default);
+
+    // Capturing the same host ID after its reference expired starts a new binding.
+    let session = state.session_grants.contexts.get_mut(&key).unwrap();
+    session.created = super::super::clock::now_ms().unwrap();
+    session.reference = "session-recaptured".into();
+    assert_eq!(read_mode(&state), Mode::Default);
+}
+
 fn scope() -> Value {
     json!([{"conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"options","prefix":["merge"],"flags":["--squash"],"values":[{"name":"--repo","match":{"exact":"github.example.com/acme/app"},"repeat":"forbid"},{"name":"--head","match":{"regex":"[a-f0-9]{40}"},"repeat":"forbid"}],"require_all":["--squash","--repo","--head"],"operands":{"min":1,"max":1,"match":{"regex":"[1-9][0-9]*"}}},"cwd":{"within":{"root":"project"}}}}])
 }
@@ -99,7 +184,234 @@ fn explicit_policy_retires_pending_reusable_grants_and_new_offers() {
     let record = show(&context, &json!({"proposal_id":pending["proposal_id"]})).unwrap();
     assert_eq!(record["proposal_status"], "pending");
     assert_eq!(record["apply_arguments"], Value::Null);
-    assert_eq!(show(&context, &json!({})).unwrap()["supported"], false);
+    assert_eq!(show(&context, &json!({})).unwrap()["supported"], true);
+}
+
+#[test]
+fn explicit_session_policy_refuses_conflicting_batches_and_stale_or_foreign_acceptance() {
+    let (root, context, reference) = fixture();
+    let config = crate::layout::config_file(root.path());
+    std::fs::write(&config, "schema_version: 2\npacks: []\n").unwrap();
+    let change = json!({"kind":"rule_add","rule":{"id":"local-web","decision":"allow",
+        "conditions":{"domain":"web","action":"fetch","url":{"schemes":["https"],"hosts":["docs.example.com"]}}}});
+    let without_host = Context {
+        session_id: None,
+        ..context.clone()
+    };
+    assert!(propose(&without_host, &json!({"change":change})).is_err());
+    for args in [
+        json!({"change":change,"changes":[change]}),
+        json!({"changes":[]}),
+        json!({"change":change,"scope":scope()}),
+        json!({"change":change,"override_denies":[]}),
+        json!({"change":change,"duration_seconds":59}),
+        json!({"changes":[change,change]}),
+    ] {
+        assert!(propose(&context, &args).is_err(), "{args}");
+    }
+    assert_eq!(show(&context, &json!({})).unwrap()["total"], 0);
+    let proposed = propose(
+        &without_host,
+        &json!({"change":change,"session_ref":reference}),
+    )
+    .unwrap();
+    let args = &proposed["apply_arguments"];
+    let foreign = Context {
+        session_id: Some("other-session".into()),
+        ..context.clone()
+    };
+    assert!(confirmation(&foreign, args).is_err());
+    assert!(apply(&foreign, args, true).is_err());
+    assert!(
+        apply(
+            &context,
+            &json!({"proposal_id":proposed["proposal_id"],"candidate_digest":"different"}),
+            true
+        )
+        .is_err()
+    );
+    decline(&context, args).unwrap();
+    assert!(apply(&context, args, true).is_err());
+    assert_eq!(
+        propose(&context, &json!({"change":change})).unwrap()["proposal_status"],
+        "declined"
+    );
+    let new = json!({"kind":"rule_add","rule":{"id":"other-web","decision":"allow","conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}});
+    let proposal = propose(&context, &json!({"change":new})).unwrap();
+    std::fs::write(
+        &config,
+        "schema_version: 2\npacks: []\naccess_paths: {read: [.] }\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        apply(&context, &proposal["apply_arguments"], true),
+        Err(Error::StaleSnapshot)
+    ));
+    assert_eq!(
+        show(&context, &json!({"proposal_id":proposal["proposal_id"]})).unwrap()["proposal_status"],
+        "stale"
+    );
+}
+
+#[test]
+fn explicit_session_policy_expiry_and_end_clear_effective_authority() {
+    let (root, context, reference) = fixture();
+    let root = root.path();
+    std::fs::write(
+        crate::layout::config_file(root),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    let change = json!({"kind":"rule_add","rule":{"id":"web-search","decision":"allow",
+        "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}});
+    let first = propose(&context, &json!({"change":change})).unwrap();
+    let first_issued = apply(&context, &first["apply_arguments"], true).unwrap();
+    let store = store(&context).unwrap();
+    let mut state = store.read_checkpoint().unwrap();
+    let base = crate::review::files::plan_key(root).unwrap();
+    let key = hash(&json!(["codex", "acme-session"]));
+    assert!(
+        policy::check_slot(
+            &state,
+            &Authority::with_base(&state, Some(base.clone())),
+            &key,
+            first_issued["issued_at_ms"].as_u64().unwrap(),
+            None,
+        )
+        .is_err()
+    );
+    let expiry = first_issued["expires_at_ms"].as_u64().unwrap();
+    compact(&mut state, expiry);
+    assert_eq!(
+        state.session_grants.records[first["proposal_id"].as_str().unwrap()]
+            .terminal_reason
+            .as_deref(),
+        Some("expired")
+    );
+    assert!(
+        policy::check_slot(
+            &state,
+            &Authority::with_base(&state, Some(base)),
+            &key,
+            expiry,
+            None,
+        )
+        .is_ok()
+    );
+    crate::review::proposal_lifecycle::end_session(root, "codex", "acme-session").unwrap();
+    assert_eq!(
+        show(&context, &json!({"grant_id":first_issued["grant_id"]})).unwrap()["grant_terminal_reason"],
+        "session_ended"
+    );
+    assert!(propose(&context, &json!({"change":change,"session_ref":reference})).is_err());
+}
+
+#[test]
+fn explicit_grant_inspection_requires_a_conversation_binding() {
+    let (root, context, reference) = fixture();
+    std::fs::write(
+        crate::layout::config_file(root.path()),
+        "schema_version: 2\npacks: []\n",
+    )
+    .unwrap();
+    let change = json!({"kind":"rule_add","rule":{"id":"docs-search","decision":"allow",
+        "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}});
+    let offered = propose(&context, &json!({"change":change})).unwrap();
+    let issued = apply(&context, &offered["apply_arguments"], true).unwrap();
+    let unbound = Context {
+        session_id: None,
+        ..context.clone()
+    };
+    let other = Context {
+        session_id: Some("other-session".into()),
+        ..context.clone()
+    };
+    let operator = Context {
+        surface: "cli".into(),
+        ..unbound.clone()
+    };
+    let by_id = json!({"grant_id":issued["grant_id"]});
+
+    for caller in [&unbound, &other] {
+        assert_eq!(show(caller, &json!({})).unwrap()["total"], 0);
+        assert!(matches!(show(caller, &by_id), Err(Error::Missing)));
+    }
+    assert_eq!(
+        show(&operator, &by_id).unwrap()["grant_id"],
+        issued["grant_id"]
+    );
+    assert_eq!(
+        show(&context, &by_id).unwrap()["grant_id"],
+        issued["grant_id"]
+    );
+    let known_reference = json!({"session_ref":reference,"grant_id":issued["grant_id"]});
+    assert_eq!(
+        show(&unbound, &known_reference).unwrap()["grant_id"],
+        issued["grant_id"]
+    );
+    assert!(matches!(
+        show(&other, &known_reference),
+        Err(Error::Missing)
+    ));
+}
+
+#[test]
+fn explicit_grant_survives_temporarily_unavailable_policy_files() {
+    let (root, context, _) = fixture();
+    let config = crate::layout::config_file(root.path());
+    let valid = "schema_version: 2\npacks: []\n";
+    std::fs::write(&config, valid).unwrap();
+    let change = json!({"kind":"rule_add","rule":{"id":"docs-search","decision":"allow",
+        "conditions":{"domain":"web","action":"search","query":{"exact":"Acme"}}}});
+    let offered = propose(&context, &json!({"change":change})).unwrap();
+    let issued = apply(&context, &offered["apply_arguments"], true).unwrap();
+    let by_id = json!({"grant_id":issued["grant_id"]});
+    let store = store(&context).unwrap();
+
+    std::fs::write(&config, "schema_version: [\n").unwrap();
+    assert_eq!(show(&context, &by_id).unwrap()["grant_status"], "suspended");
+    store
+        .update_authorization(&context, |_| Ok(Value::Null))
+        .unwrap();
+
+    std::fs::write(&config, valid).unwrap();
+    assert_eq!(show(&context, &by_id).unwrap()["grant_status"], "active");
+
+    std::fs::write(
+        &config,
+        "schema_version: 2\npacks: []\naccess_paths: {read: [.] }\n",
+    )
+    .unwrap();
+    store
+        .update_authorization(&context, |_| Ok(Value::Null))
+        .unwrap();
+    std::fs::write(&config, valid).unwrap();
+    assert_eq!(
+        show(&context, &by_id).unwrap()["grant_terminal_reason"],
+        "stale"
+    );
+}
+
+#[test]
+fn legacy_session_end_keeps_the_reference_for_resume() {
+    let (root, context, reference) = fixture();
+    let declined = proposal(&context, &reference);
+    decline(&context, &declined["apply_arguments"]).unwrap();
+    crate::review::proposal_lifecycle::end_session(root.path(), "codex", "acme-session").unwrap();
+
+    assert_eq!(
+        conversation(&context, &reference).unwrap(),
+        ("codex".into(), "acme-session".into())
+    );
+    let reconsidered = reconsider(
+        &context,
+        &json!({
+            "proposal_id":declined["proposal_id"], "candidate_digest":declined["candidate_digest"],
+            "idempotency_key":"resume-declined"
+        }),
+    )
+    .unwrap();
+    assert_eq!(reconsidered["session_ref"], reference);
 }
 
 fn proposal(context: &Context, reference: &str) -> Value {
@@ -240,7 +552,7 @@ fn a_copied_session_grant_serves_the_same_conversation_and_each_folder_revokes_i
         request["authorization"]["grants"][0]["grant_id"],
         granted["grant_id"]
     );
-    revoke(&child, &json!({"grant_id":granted["grant_id"]})).unwrap();
+    revoke(&child, &json!({"grant_id":granted["grant_id"]}), false).unwrap();
     let mut revoked = receipt(&child, arguments("42"));
     handoff(&child, &mut revoked, Some(&json!({"command":"acme merge"}))).unwrap();
     assert!(revoked["authorization"].is_null());
@@ -456,7 +768,7 @@ fn revocation_replay_and_decline_never_restore_authority() {
     let proposed = proposal(&context, &reference);
     let args = &proposed["apply_arguments"];
     let granted = apply(&context, args, true).unwrap();
-    revoke(&context, &json!({"grant_id":granted["grant_id"]})).unwrap();
+    revoke(&context, &json!({"grant_id":granted["grant_id"]}), false).unwrap();
     assert_eq!(
         apply(&context, args, true).unwrap()["grant_status"],
         "revoked"
@@ -538,7 +850,7 @@ fn idempotency_scope_validation_and_foreign_revocation_are_enforced() {
     let mut other = context.clone();
     other.connection_id = Some("other-connection".into());
     other.session_id = None;
-    assert!(revoke(&other, &json!({"proposal_id":first["proposal_id"]})).is_err());
+    assert!(revoke(&other, &json!({"proposal_id":first["proposal_id"]}), false).is_err());
     other.session_id = Some("foreign-session".into());
     assert!(
         propose(

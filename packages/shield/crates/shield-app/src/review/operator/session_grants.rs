@@ -56,7 +56,7 @@ pub(super) fn run(
             let args = selection(id);
             let row = session_grants::show(context, &args)?;
             tty.confirm(&json!({"session_grant_review":format!("Revoke this session grant?\n{}\nGrant: {}\nProposal: {}",row["review"].as_str().unwrap_or_default(),row["grant_id"],row["proposal_id"])}))?;
-            session_grants::revoke(context, &args)
+            session_grants::revoke(context, &args, true)
         }
     }
 }

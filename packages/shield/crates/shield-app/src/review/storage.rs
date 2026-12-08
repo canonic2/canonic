@@ -1132,6 +1132,16 @@ impl Store {
     }
     fn write_inner(&self, state: &mut State, migrate_settings: bool) -> Result<(), Error> {
         let _trace = crate::diagnostics::trace::span("state.write");
+        // Older strict readers must refuse the new format before they can
+        // overwrite authority they cannot represent. Keep their last image.
+        let checkpoint_upgrade =
+            if state.schema_version == 1 && state.session_grants.has_explicit_policy() {
+                state.schema_version = 2;
+                Self::validate_checkpoint(state)?;
+                Some(upgrades::retain_version_one(self, state)?)
+            } else {
+                None
+            };
         // Settings an earlier checkpoint held move into the policy files with
         // the first write that can; until then the checkpoint keeps them.
         if migrate_settings && super::settings::pending(state) {
@@ -1197,6 +1207,9 @@ impl Store {
         sync(&fs::File::open(&self.directory)?)?;
         #[cfg(test)]
         tests::observe(tests::Stage::Complete);
+        if let Some(keep) = checkpoint_upgrade {
+            let _ = upgrades::cleanup(self, &keep);
+        }
         // Every state writer holds the writer lock, so no other `.state-*.tmp`
         // is still being written.
         remove_temporaries(&self.directory, |name| state_temporary(name).is_some());

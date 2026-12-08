@@ -1,97 +1,89 @@
 //! Native session-context capture and revision-locked reusable grant handoff.
-use super::{Context, Conversation, Error, Record, Value, hash, json, registration, scope, store};
+use super::{
+    Context, Conversation, Error, Record, Value, hash, json, registration, scope, session_key,
+    store,
+};
 use crate::policy::Request;
 
 /// Observational capture: existing contexts need neither a lock nor a write.
-fn capture(context: &Context, receipt: &mut Value, offer_ordinary: bool) -> Result<(), Error> {
+fn capture(context: &Context) -> Result<Option<(String, bool)>, Error> {
     let Some(agent) = context
         .agent
         .as_deref()
         .filter(|a| crate::agents::find(a).is_some())
     else {
-        return Ok(());
+        return Ok(None);
     };
-    let Some(session) = context.session_id.as_deref().filter(|s| !s.is_empty()) else {
-        return Ok(());
+    let Some(session) = context
+        .session_id
+        .as_deref()
+        .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains('\0'))
+    else {
+        return Ok(None);
     };
     let now = super::super::clock::now_ms()?;
-    let key = hash(&json!([agent, session]));
+    let key = session_key(agent, session);
     let store = store(context)?;
     let state = store.read_checkpoint()?;
     state.check(context)?;
     state.check_operations()?;
     if registration(&state, agent).is_err() {
-        return Ok(());
+        return Ok(None);
     }
-    let existing = state
-        .session_grants
-        .contexts
-        .get(&key)
-        .filter(|s| {
-            super::Authority::capture(&state).context_matches(&key, s)
-                && now < s.created.saturating_add(super::RETAIN)
-        })
-        .cloned();
-    let first = existing.is_none();
-    let captured = if existing.is_some() {
-        existing
-    } else {
-        let mut captured = None;
-        // Context is advisory metadata, not a policy mutation. Use the
-        // checkpoint-only transaction: the general update path captures all
-        // policy artifacts while holding the writer, delaying other hooks.
-        store.transition_handoff(
-            context,
-            |state| {
-                state.check_operations()?;
-                let Ok(reg) = registration(state, agent) else {
-                    return Ok((Value::Null, false));
-                };
-                // Another hook may have captured the same tuple since our read.
-                if let Some(record) = state.session_grants.contexts.get(&key).filter(|s| {
-                    super::Authority::capture(state).context_matches(&key, s)
-                        && now < s.created.saturating_add(super::RETAIN)
-                }) {
-                    captured = Some(record.clone());
-                    return Ok((Value::Null, false));
-                }
-                state.session_grants.compact(now);
-                if state.session_grants.contexts.len() >= 256 {
-                    return Ok((Value::Null, false));
-                }
-                let record = Conversation {
-                    reference: format!(
-                        "session-{}",
-                        hash(&json!([state.project_id, key, now, state.sequence]))
-                    ),
-                    agent: agent.into(),
-                    session_id: session.into(),
-                    registration: reg,
-                    created: now,
-                };
-                state
-                    .session_grants
-                    .contexts
-                    .insert(key.clone(), record.clone());
-                captured = Some(record);
-                Ok((Value::Null, true))
-            },
-            |_| (),
-        )?;
-        captured
+    let existing = |state: &super::State, key: &str| {
+        state
+            .session_grants
+            .contexts
+            .get(key)
+            .filter(|session| {
+                now < session.created.saturating_add(super::RETAIN)
+                    && super::Authority::with_base(state, None).context_matches(key, session)
+            })
+            .map(|session| session.reference.clone())
     };
-    let Some(captured) = captured else {
-        return Ok(());
-    };
-    let offer_hint = offer_ordinary && (first || receipt["decision"] == "ask");
-    receipt["session_context"] =
-        json!({"session_ref":captured.reference,"consumer":agent,"offer_hint":offer_hint});
-    if offer_hint {
-        receipt["session_context"]["next_action"] = json!(
-            "For repeated eligible Ask decisions, inspect session_grant_show and propose a bounded batch or argv family. An ordinary grant covers Ask only. The user confirms session_grant_approve."
-        );
+    if let Some(reference) = existing(&state, &key) {
+        return Ok(Some((reference, false)));
     }
-    Ok(())
+    let mut captured = None;
+    // Context capture uses the checkpoint-only writer, so it can reuse a
+    // reference captured by another hook without preparing policy.
+    store.transition_handoff(
+        context,
+        |state| {
+            state.check_operations()?;
+            let Ok(registration) = registration(state, agent) else {
+                return Ok((Value::Null, false));
+            };
+            if let Some(reference) = existing(state, &key) {
+                captured = Some(reference);
+                return Ok((Value::Null, false));
+            }
+            state.session_grants.compact(now);
+            if state.session_grants.contexts.len() >= 256 {
+                return Ok((Value::Null, false));
+            }
+            let record = Conversation {
+                reference: format!(
+                    "session-{}",
+                    hash(&json!([state.project_id, key, now, state.sequence]))
+                ),
+                agent: agent.into(),
+                session_id: session.into(),
+                registration,
+                created: now,
+            };
+            captured = Some(record.reference.clone());
+            state.session_grants.contexts.insert(key, record);
+            Ok((Value::Null, true))
+        },
+        |_| (),
+    )?;
+    Ok(captured.map(|reference| (reference, true)))
+}
+
+/// Capture a reference from trusted native or enrolled MCP host context.
+pub(crate) fn capture_reference(context: &Context) -> Result<Option<String>, Error> {
+    Ok(capture(context)?.map(|(reference, _)| reference))
 }
 
 /// Called only by the registered native transport, after ordinary protection checks.
@@ -104,7 +96,16 @@ pub(crate) fn handoff(
     let offer_ordinary = eligible && ordinary_offer(receipt);
     // Capture the reference for inspection even when this request cannot use
     // an ordinary grant. A Deny has its own recovery and is never an Ask offer.
-    let _ = capture(context, receipt, offer_ordinary);
+    if let Ok(Some((reference, first_lookup_missed))) = capture(context) {
+        let offer_hint = offer_ordinary && (first_lookup_missed || receipt["decision"] == "ask");
+        receipt["session_context"] =
+            json!({"session_ref":reference,"consumer":context.agent,"offer_hint":offer_hint});
+        if offer_hint {
+            receipt["session_context"]["next_action"] = json!(
+                "For repeated eligible Ask decisions, inspect session_grant_show and propose a bounded batch or argv family. An ordinary grant covers Ask only. The user confirms session_grant_approve."
+            );
+        }
+    }
     if receipt["decision"] == "allow" {
         return Ok(());
     }
@@ -195,7 +196,7 @@ fn handoff_session(
     session: &str,
 ) -> Result<(), Error> {
     let now = super::super::clock::now_ms()?;
-    let key = hash(&json!([agent, session]));
+    let key = session_key(agent, session);
     let store = store(context)?;
     let Some(operations) = literal_operations(receipt) else {
         return Ok(());
@@ -218,7 +219,7 @@ fn handoff_session(
         let authority=super::Authority::capture(state);
         let ids=state.session_grants.sessions.get(&key).map_or(&[][..],Vec::as_slice);
         let mut candidates:Vec<&Record>=ids.iter().filter_map(|id|state.session_grants.records.get(id))
-            .filter(|r|r.effective_with(&authority,now)=="active").collect();
+            .filter(|r|r.policy.is_none() && r.effective_with(&authority,now)=="active").collect();
         candidates.sort_by_key(|r|(!r.overrides.as_array().is_none_or(Vec::is_empty),r.grant.as_ref().map(|g|g.expires),&r.id));
         let prepared=candidates.iter().map(|r|scope::prepare(&r.scope)).collect::<Result<Vec<_>,_>>()?;
         let mut selected=std::collections::BTreeMap::<String,Value>::new();

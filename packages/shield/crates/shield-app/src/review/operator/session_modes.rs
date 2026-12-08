@@ -21,15 +21,13 @@ pub(super) fn mode(
         }
         SessionModeCommand::Set { mode, session_ref } => {
             let args = json!({"session_ref":session_ref,"mode":parse(mode)?.as_str()});
-            let confirmed = match session_modes::confirmation(context, &args)? {
-                Some(message) => {
-                    terminal::Terminal::required(json_mode)?
-                        .confirm(&json!({"session_grant_review":message}))?;
-                    true
-                }
-                None => false,
-            };
-            session_modes::set(context, &args, confirmed)
+            let review = session_modes::confirmation(context, &args)?;
+            if let Some(review) = &review {
+                terminal::Terminal::required(json_mode)?
+                    .confirm(&json!({"session_grant_review":review.message}))?;
+            }
+            let approved = review.as_ref().and_then(|review| review.arguments.as_ref());
+            session_modes::set(context, approved.unwrap_or(&args), review.is_some())
         }
     }
 }

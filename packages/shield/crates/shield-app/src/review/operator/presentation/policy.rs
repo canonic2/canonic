@@ -958,7 +958,8 @@ mod tests {
             "acme/tools 1.0.0 with profile strict (shared)",
             "codex allow-asks (shared)",
             "codex block (local only)",
-            "batch grants",
+            "argv grants",
+            "conversation policy batches and Ask modes",
             "Restart Codex after migration to refresh cached permission rules.",
         ]
         .into_iter()

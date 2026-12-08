@@ -3,7 +3,12 @@ use super::{
     NativeApproval, NativeContext, Path, Refusal, Stage, Value, json, review_failure,
     state_unavailable,
 };
-use crate::review::{integrations::DefaultMode, path_access, session_modes::Mode};
+use crate::review::{
+    integrations::DefaultMode,
+    path_access,
+    runtime::consumer::{NativeAuthority, NativeSource},
+    session_modes::Mode,
+};
 mod paths;
 mod prefixes;
 mod recovery;
@@ -12,6 +17,8 @@ pub(crate) use paths::read_allowed as mandatory_read_allowed;
 pub(super) use recovery::inspect as recovery;
 #[cfg(test)]
 mod tests;
+
+const PROJECT_PREFIX_AUTHORITY: &str = "codex-prefix-project-policy-required";
 
 /// Retain the ordinary native path and operator checks without consulting the
 /// project's policy, grants, default modes, or compiled cache. An empty policy
@@ -145,13 +152,12 @@ fn disabled_shell(
 pub(super) fn resolve(
     root: &Path,
     native: NativeContext<'_>,
-    source: Option<&crate::review::runtime::consumer::NativeSource>,
-    authority: Option<&crate::review::runtime::consumer::NativeAuthority>,
+    source: Option<&NativeSource>,
+    authority: Option<&NativeAuthority>,
     value: &mut Value,
 ) -> Result<(), Refusal> {
-    let access_paths = source.map(crate::review::runtime::consumer::NativeSource::access_paths);
-    let explicit_access =
-        source.is_some_and(crate::review::runtime::consumer::NativeSource::explicit_access);
+    let access_paths = source.map(NativeSource::access_paths);
+    let explicit_access = source.is_some_and(NativeSource::explicit_access);
     let owner = value["identity"]["project_root"]
         .as_str()
         .map_or(root, Path::new)
@@ -184,7 +190,7 @@ pub(super) fn resolve(
     // native Ask. No host fallback stands in for a review of unavailable policy.
     let native = if explicit_access {
         NativeContext {
-            session_mode: Mode::Default,
+            session_mode: source.map_or(Mode::Default, NativeSource::session_mode),
             ..native
         }
     } else if value["policy_unavailable"] == true {
@@ -197,13 +203,17 @@ pub(super) fn resolve(
     };
     // History records the mode each decision was made under; a default
     // session on a host that cannot prompt records its agent's default mode.
-    value["mode"] = if explicit_access {
+    value["mode"] = if explicit_access && native.session_mode == Mode::Default {
         Value::Null
     } else {
         json!(native.session_mode.as_str())
     };
     // The session's own mode, which decides the routes the agent is offered.
     value["_session_mode"] = json!(native.session_mode.as_str());
+    if explicit_access {
+        value["integration"] = json!(native.integration);
+        value["host_context_complete"] = json!(native.context_complete);
+    }
     let result = gate(
         &mut settings,
         native,
@@ -213,6 +223,9 @@ pub(super) fn resolve(
         guard,
         source.zip(authority),
     );
+    if result.is_ok() {
+        attribute_session_policy(source, value);
+    }
     // A refused request records whether it touches state no approval may open,
     // so in-session approval is offered only for the groups a person can open.
     if result.is_ok() && value["disposition"] != "allowed" {
@@ -221,7 +234,9 @@ pub(super) fn resolve(
                 || explicit_access && value["code"] == "policy-deny"
                 || matches!(
                     value["code"].as_str(),
-                    Some("codex-prefix-drift" | "codex-prefix-unverified")
+                    Some(
+                        "codex-prefix-drift" | "codex-prefix-unverified" | PROJECT_PREFIX_AUTHORITY
+                    )
                 )
                 || fixed(value, owner, cwd, guard)
         );
@@ -247,6 +262,28 @@ pub(super) fn resolve(
         }
     }
     result
+}
+
+fn attribute_session_policy(source: Option<&NativeSource>, value: &mut Value) {
+    // A fixed native refusal takes precedence even when evaluation found a
+    // session rule. Attribute only the policy decisions that actually changed.
+    if value["_project_policy_decision"].is_string()
+        && value["_project_policy_decision"] != value["decision"]
+        && matches!(
+            value["code"].as_str(),
+            Some(
+                "policy-allow"
+                    | "policy-deny"
+                    | "approval-required"
+                    | "host-policy"
+                    | "project-read-denied"
+                    | "project-write-denied"
+            )
+        )
+        && let Some(evidence) = source.and_then(NativeSource::session_evidence)
+    {
+        value["authorization"] = evidence.clone();
+    }
 }
 
 /// Whether every applied Deny came from a fallback rule, which refuses forms
@@ -420,10 +457,7 @@ fn gate(
     owner: &Path,
     cwd: &Path,
     guard: paths::Guard<'_>,
-    source: Option<(
-        &crate::review::runtime::consumer::NativeSource,
-        &crate::review::runtime::consumer::NativeAuthority,
-    )>,
+    source: Option<(&NativeSource, &NativeAuthority)>,
 ) -> Result<(), Refusal> {
     let allow = guard.allow;
     // No native resource protection can be inferred from an opaque grammar.
@@ -501,9 +535,21 @@ fn gate(
         paths::Protection::Sensitive => Some("sensitive-read"),
         _ => None,
     };
-    if let Some(code) = approval
-        && value["decision"] != "deny"
-    {
+    let approval = approval.filter(|_| value["decision"] != "deny");
+    let covered = match explicit_codex_prefix(
+        native,
+        value,
+        owner,
+        source.filter(|_| guard.explicit_access()),
+        approval.is_some(),
+    ) {
+        Ok(covered) => covered,
+        Err(code) => {
+            block(value, code);
+            return Ok(());
+        }
+    };
+    if let Some(code) = approval {
         value["decision"] = json!("ask");
         value["code"] = json!(code);
         // A deny-asks session refuses these prompts as a host that cannot
@@ -518,15 +564,13 @@ fn gate(
         });
         return Ok(());
     }
-    if guard.explicit_access() {
-        let native = auto_mode_approval(settings, native, allow, false, value)?;
-        resolve_explicit(native, value, owner, source);
-        return Ok(());
-    }
-    // The allow modes never reach past the floor a disabled checkout keeps;
-    // other modes never consult it, so only they pay for the check.
+    // The allow modes never reach past the floor a disabled checkout keeps.
     let floored = native.session_mode.loosens() && floor(value, owner, cwd, guard).is_err();
     let native = auto_mode_approval(settings, native, allow, floored, value)?;
+    if guard.explicit_access() {
+        resolve_explicit(native, value, covered, floored);
+        return Ok(());
+    }
     resolve_mode(settings, native, allow, floored, value)
 }
 
@@ -561,40 +605,86 @@ fn auto_mode_approval<'a>(
     })
 }
 
-fn resolve_explicit(
+fn explicit_codex_prefix(
     native: NativeContext<'_>,
-    value: &mut Value,
+    value: &Value,
     owner: &Path,
-    source: Option<(
-        &crate::review::runtime::consumer::NativeSource,
-        &crate::review::runtime::consumer::NativeAuthority,
-    )>,
-) {
-    value["integration"] = json!(native.integration);
-    value["host_context_complete"] = json!(native.context_complete);
-    let defer = value["decision"] == "ask"
+    source: Option<(&NativeSource, &NativeAuthority)>,
+    early_approval: bool,
+) -> Result<bool, &'static str> {
+    let Some((source, authority)) = source.filter(|(source, _)| {
+        native.integration == "codex"
+            && value["_shell_analysis"].is_object()
+            && (value["decision"] != "deny" || native.session_mode.allows_denies())
+            && (!early_approval || source.session_evidence().is_some())
+    }) else {
+        return Ok(false);
+    };
+    let covered = prefixes::check(
+        value,
+        owner,
+        source,
+        authority.retained_prefixes(),
+        defers_to_host(value),
+    )?;
+    // Commands released under retained Codex prefixes need an independent
+    // Allow before a temporary batch can offer any approval route.
+    if covered
+        && source.session_evidence().is_some()
+        && value["_project_policy_decision"] != "allow"
+    {
+        return Err(PROJECT_PREFIX_AUTHORITY);
+    }
+    Ok(covered)
+}
+
+fn defers_to_host(value: &Value) -> bool {
+    value["decision"] == "ask"
         && value["code"] == "approval-required"
         && !explanation(value)["matches"]
             .as_array()
-            .is_some_and(|matches| matches.iter().any(|item| item["applied"] != false));
-    let mut covered = false;
-    if native.integration == "codex"
-        && value["decision"] != "deny"
-        && value["_shell_analysis"].is_object()
-        && let Some((source, authority)) = source
-    {
-        match prefixes::check(value, owner, source, authority.retained_prefixes(), defer) {
-            Ok(found) => covered = found,
-            Err(code) => {
-                block(value, code);
-                return;
-            }
-        }
-    }
+            .is_some_and(|matches| matches.iter().any(|item| item["applied"] != false))
+}
+
+fn resolve_explicit(native: NativeContext<'_>, value: &mut Value, covered: bool, floored: bool) {
+    let defer = defers_to_host(value);
+    let overrides_deny = native.session_mode.allows_denies() && value["code"] == "policy-deny";
+    let mode_can_allow = || {
+        native.approval != NativeApproval::ExistingPrompt
+            && !covered
+            && !floored
+            && value["policy_change"] != true
+            && requirement_checks(value)
+                .iter()
+                .all(|check| check["status"] == "met" || check["applied"] == false)
+            && crate::agent_message::rewrite_detail(explanation(value)).is_none()
+    };
     let disposition = match value["decision"].as_str() {
         Some("allow") => "allowed",
         Some("ask") if defer => {
             value["code"] = json!("host-policy");
+            "allowed"
+        }
+        Some("ask")
+            if native.session_mode == Mode::DenyAsks
+                && native.approval != NativeApproval::ExistingPrompt =>
+        {
+            "blocked"
+        }
+        Some("ask")
+            if native.session_mode.allows_asks()
+                && value["code"] == "approval-required"
+                && mode_can_allow() =>
+        {
+            value["mode_reason"] = json!(if native.session_mode.allows_denies() {
+                "session-allow-all"
+            } else {
+                "session-allow-asks"
+            });
+            "allowed"
+        }
+        Some("deny") if overrides_deny && mode_can_allow() => {
+            value["mode_reason"] = json!("session-allow-all");
             "allowed"
         }
         Some("ask")

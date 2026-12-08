@@ -701,14 +701,14 @@ fn request_inventory() -> Vec<Definition> {
         ),
         (
             "session_grant_list",
-            "List retained session grants and candidates",
+            "List retained session grants and candidates. For explicit policy, inspection uses the host's conversation or its hook-issued session_ref.",
             || object(paging(json!({"session_ref":id()})), &[]),
         ),
         session_grant_show(),
         session_grant_propose(),
         (
             "session_grant_reconsider",
-            "Only when the person explicitly asks to reconsider a declined session grant: prepare a fresh candidate with unchanged scope, duration and Deny overrides. Copy the declined proposal_id and candidate_digest and supply a fresh idempotency_key. This issues no permission; use the returned apply_arguments with session_grant_approve for a fresh human form. Never invoke automatically or to bypass a decline.",
+            "Only when the person explicitly asks to reconsider a declined legacy argv grant: prepare a fresh candidate with unchanged scope, duration and Deny overrides. Copy the declined proposal_id and candidate_digest and supply a fresh idempotency_key. The returned apply_arguments open a fresh human form in session_grant_approve. Never invoke automatically or to bypass a decline.",
             || {
                 object(
                     json!({"proposal_id":id(),"candidate_digest":string(),"idempotency_key":id()}),
@@ -733,7 +733,7 @@ fn request_inventory() -> Vec<Definition> {
         ),
         (
             "session_mode_set",
-            "Change this session's Shield mode; a stricter mode applies at once, a looser one (allow-asks, allow-all, or default from deny-asks) opens the user's confirmation form.",
+            "Change this conversation's Shield mode. A stricter mode applies at once. A looser one opens the user's confirmation form. Fixed protections and host restrictions still apply.",
             || {
                 object(
                     json!({"session_ref":session_ref(),"mode":{"enum":["default","deny-asks","allow-asks","allow-all"],"description":"default prompts on Asks; deny-asks refuses them; allow-asks runs them; allow-all also runs Denies."}}),
@@ -786,7 +786,7 @@ fn rule_inventory() -> Vec<Definition> {
         ),
         (
             "session_grant_revoke",
-            "Revoke your session grant or withdraw its pending proposal. Reduces authority only; another connection's grant needs the operator route.",
+            "Revoke your session grant or withdraw its pending proposal. Revoking an issued temporary policy batch asks for human confirmation before restoring the underlying policy. Another connection's grant needs the operator route.",
             || {
                 let mut schema = object(json!({"grant_id":id(),"proposal_id":id()}), &[]);
                 schema["minProperties"] = json!(1);
@@ -850,7 +850,7 @@ fn pack_add() -> Definition {
 fn session_grant_show() -> Definition {
     (
         "session_grant_show",
-        "Inspect reusable session grants, pending proposals, expiry and capability. A native hook supplies session_ref; a supplied conversation name grants no authority.",
+        "Inspect reusable session grants, pending proposals, expiry and capability. For explicit policy, inspection uses the host's conversation or its hook-issued session_ref. Include that reference with an ID when the host does not identify the conversation.",
         || {
             let mut schema = object(
                 paging(json!({"session_ref":id(),"proposal_id":id(),"grant_id":id()})),
@@ -858,7 +858,7 @@ fn session_grant_show() -> Definition {
             );
             schema["if"] =
                 json!({"anyOf":[{"required":["proposal_id"]},{"required":["grant_id"]}]});
-            schema["then"] = json!({"maxProperties":1});
+            schema["then"] = json!({"maxProperties":2,"not":{"anyOf":[{"required":["cursor"]},{"required":["limit"]},{"required":["proposal_id","grant_id"]}]}});
             schema
         },
     )
@@ -867,7 +867,7 @@ fn session_grant_show() -> Definition {
 fn session_grant_propose() -> Definition {
     (
         "session_grant_propose",
-        "Prepare temporary permission for a bounded argv batch or family. The default grant covers eligible Ask decisions only. A supported met policy Deny requires an explicit override_denies entry for every applied Deny. Follow the denial's recovery for failed checks or other ineligible requests. Inspect session_grant_show first. Default duration is two hours. Project policy stays unchanged. The user confirms session_grant_approve. Do not repeat declined offers.",
+        "Prepare temporary policy for one explicit-policy conversation with change or changes, using the same changes as policy_propose. To update an active batch, pass its ID as replaces_grant_id and include every change to keep. Supply the hook's session_ref if the host did not identify the conversation. Legacy policy accepts scope, session_ref, idempotency_key and optional override_denies for an argv grant. Default duration is two hours. Pass apply_arguments unchanged to session_grant_approve for human confirmation. Do not repeat declined offers.",
         || {
             let definitions = crate::policy::model::schema::definitions();
             let conditions = definitions["conditions"].clone();
@@ -876,12 +876,19 @@ fn session_grant_propose() -> Definition {
                 json!({"conditions":{"allOf":[conditions,{"type":"object","properties":{"domain":{"const":"argv"}}}]},"requirements":requirements}),
                 &["conditions"],
             );
-            object(
+            let mut schema = object(
                 json!({"session_ref":id(),"idempotency_key":id(),"scope":{"type":"array","minItems":1,"maxItems":32,"items":selector},
+            "change":change(),"changes":{"type":"array","minItems":1,"maxItems":16,"items":change()},"replaces_grant_id":id(),
             "duration_seconds":{"type":"integer","minimum":60,"maximum":28800,"default":7200},"reason":{"type":"string","maxLength":1024},
             "override_denies":{"type":"array","maxItems":32,"uniqueItems":true,"items":object(json!({"rule_ref":rule_ref(),"branch":{"const":"met"},"rule_digest":string()}),&["rule_ref","branch","rule_digest"])}}),
-                &["session_ref", "idempotency_key", "scope"],
-            )
+                &[],
+            );
+            schema["if"] = json!({"required":["scope"]});
+            schema["then"] = json!({"required":["session_ref","idempotency_key"],
+                "not":{"anyOf":[{"required":["change"]},{"required":["changes"]},{"required":["replaces_grant_id"]}]}});
+            schema["else"] = json!({"not":{"required":["override_denies"]},
+                "oneOf":[{"required":["change"]},{"required":["changes"]}]});
+            schema
         },
     )
 }

@@ -1,6 +1,10 @@
 //! Owns prepared policy-file snapshots, exact request evidence and locked revision handoff.
 use super::{Context, Error};
-use crate::review::{Checkpoint, storage::Store};
+use crate::review::{
+    Checkpoint, registry_trust,
+    session_grants::{NativeSession, PolicyCandidate},
+    storage::Store,
+};
 use crate::{
     configuration::{CandidateEvaluation, Evaluator},
     policy,
@@ -242,6 +246,33 @@ pub struct Snapshot {
     identity: SnapshotIdentity,
     evaluator: Arc<Evaluator>,
     working_files: Option<crate::location::WorkingFiles>,
+    session: Option<Arc<SessionPolicy>>,
+}
+
+struct SessionPolicy {
+    binding: NativeSession,
+    base: Arc<Evaluator>,
+    candidate: Option<PolicyCandidate>,
+    evidence: Option<serde_json::Value>,
+}
+
+fn guard_policy(
+    identity: &SnapshotIdentity,
+    evaluator: &Evaluator,
+    session: Option<&SessionPolicy>,
+    state: &super::State,
+    checkpoint: Checkpoint<'_>,
+) -> Result<(registry_trust::Guard, Option<registry_trust::Guard>), Error> {
+    let base = session.map_or(evaluator, |session| session.base.as_ref());
+    let registry = registry_trust::guard_effective(&state.operator, base.effective(), checkpoint)?;
+    if registry.revision != identity.registry_revision {
+        return Err(Error::StaleSnapshot);
+    }
+    let grant = session
+        .and_then(|session| session.candidate.as_ref())
+        .map(|candidate| candidate.guard(evaluator))
+        .transpose()?;
+    Ok((registry, grant))
 }
 
 /// Exact authenticated source retained across the native adapter's final
@@ -250,19 +281,22 @@ pub struct Snapshot {
 pub(crate) struct NativeSource {
     identity: SnapshotIdentity,
     evaluator: Arc<Evaluator>,
-    expiration: Option<ExpirationWindow>,
+    expiration: [Option<ExpirationWindow>; 2],
+    session: Option<Arc<SessionPolicy>>,
 }
 
 /// Keeps acknowledged registry authority stable until vendor disposition is
 /// finalized. It does not hold project authority or cover external host work.
 pub(crate) struct NativeAuthority {
     identity: SnapshotIdentity,
-    expiration: Option<ExpirationWindow>,
+    expiration: [Option<ExpirationWindow>; 2],
     modes: serde_json::Value,
     installed: serde_json::Value,
     explicit_access: bool,
     retained_prefixes: crate::review::integrations::RetainedCodexPrefixes,
     _registry: crate::review::registry_trust::Guard,
+    _grant_registry: Option<crate::review::registry_trust::Guard>,
+    session: Option<NativeSession>,
 }
 impl NativeAuthority {
     pub(crate) fn retained_prefixes(&self) -> &crate::review::integrations::RetainedCodexPrefixes {
@@ -274,7 +308,9 @@ impl NativeAuthority {
     }
 
     pub(crate) fn same_source(&self, other: &Self) -> bool {
-        self.identity == other.identity && self.expiration == other.expiration
+        self.identity == other.identity
+            && self.expiration == other.expiration
+            && self.session == other.session
     }
 
     /// Recheck after queueing for an exact grant or the final vendor reply.
@@ -297,10 +333,13 @@ impl NativeAuthority {
         if crate::review::files::plan_key(root)? != self.identity.candidate_digest {
             return Err(Error::StaleSnapshot);
         }
-        if let Some(expiration) = &self.expiration
-            && !expiration.contains_now()?
-        {
-            return Err(Error::StaleSnapshot);
+        if let Some(session) = &self.session {
+            session.check(state, &self.identity.candidate_digest)?;
+        }
+        for expiration in self.expiration.iter().flatten() {
+            if !expiration.contains_now()? {
+                return Err(Error::StaleSnapshot);
+            }
         }
         Ok(())
     }
@@ -319,20 +358,39 @@ impl NativeAuthority {
     }
 }
 impl NativeSource {
+    fn base(&self) -> &Evaluator {
+        self.session
+            .as_ref()
+            .map_or(&self.evaluator, |session| &session.base)
+    }
+
     pub(crate) fn codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
-        self.evaluator.codex_prefixes()
+        self.base().codex_prefixes()
     }
 
     pub(crate) fn declared_codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
-        self.evaluator.declared_codex_prefixes()
+        self.base().declared_codex_prefixes()
     }
 
     pub(crate) fn access_paths(&self) -> &crate::configuration::AccessPaths {
         self.evaluator.effective().access_paths()
     }
-
     pub(crate) fn explicit_access(&self) -> bool {
         self.evaluator.effective().explicit_access()
+    }
+
+    pub(crate) fn session_mode(&self) -> crate::review::session_modes::Mode {
+        self.session
+            .as_ref()
+            .map_or_default(|session| session.binding.mode())
+    }
+
+    pub(crate) fn session_evidence(&self) -> Option<&serde_json::Value> {
+        self.session.as_ref()?.evidence.as_ref()
+    }
+
+    pub(crate) fn session_reference(&self) -> Option<&str> {
+        self.session.as_ref()?.binding.reference()
     }
 
     /// Acquire shared registry trust. The native handoff revalidates source
@@ -345,14 +403,13 @@ impl NativeSource {
         let store = Store::open(&root)?;
         let state = store.read_checkpoint()?;
         self.identity.check_project(&state)?;
-        let registry = crate::review::registry_trust::guard_effective(
-            &state.operator,
-            self.evaluator.effective(),
+        let (registry, grant_registry) = guard_policy(
+            &self.identity,
+            &self.evaluator,
+            self.session.as_deref(),
+            &state,
             &|| Ok(()),
         )?;
-        if registry.revision != self.identity.registry_revision {
-            return Err(Error::StaleSnapshot);
-        }
         Ok(NativeAuthority {
             expiration: self.expiration,
             modes: state.operator["registry_trust"].clone(),
@@ -365,6 +422,8 @@ impl NativeSource {
             },
             identity: self.identity.clone(),
             _registry: registry,
+            _grant_registry: grant_registry,
+            session: self.session.as_ref().map(|session| session.binding.clone()),
         })
     }
 }
@@ -415,11 +474,42 @@ pub(crate) fn codex_prefix_matches(
 }
 
 impl Snapshot {
+    pub(crate) fn apply_native_session(&mut self, agent: &str, session: &str) -> Result<(), Error> {
+        if !self.explicit_access() || self.session.is_some() || session.is_empty() {
+            return Ok(());
+        }
+        let state = Store::open(self.identity.project_root())?.read_checkpoint()?;
+        self.identity.check_project(&state)?;
+        let (binding, overlay) =
+            NativeSession::from_host(&state, agent, session, &self.identity.candidate_digest)?;
+        let base = Arc::clone(&self.evaluator);
+        let (candidate, evidence) = overlay.map_or((None, None), |overlay| {
+            self.evaluator = Arc::new(overlay.evaluator);
+            (Some(overlay.candidate), Some(overlay.evidence))
+        });
+        self.session = Some(Arc::new(SessionPolicy {
+            binding,
+            base,
+            candidate,
+            evidence,
+        }));
+        Ok(())
+    }
+
     pub(crate) fn native_source(&self) -> Result<NativeSource, policy::Error> {
         Ok(NativeSource {
             identity: self.identity.clone(),
             evaluator: Arc::clone(&self.evaluator),
-            expiration: self.evaluator.expiration_window()?,
+            expiration: [
+                self.evaluator.expiration_window()?,
+                self.session
+                    .as_ref()
+                    .filter(|session| session.candidate.is_some())
+                    .map(|session| session.base.expiration_window())
+                    .transpose()?
+                    .flatten(),
+            ],
+            session: self.session.clone(),
         })
     }
     pub(crate) fn has_mcp_integrations(&self) -> bool {
@@ -461,9 +551,31 @@ impl Snapshot {
     pub(crate) fn observe_working_files(&mut self, root: Option<&crate::location::WorkingFiles>) {
         self.working_files = root.cloned();
     }
+
+    /// Compare a request against project policy only when a temporary batch
+    /// changed the evaluator. Working-file observations are shared by both sides.
+    pub(crate) fn project_policy(&self) -> Option<Self> {
+        let session = self.session.as_ref()?;
+        session.candidate.as_ref()?;
+        Some(Self {
+            identity: self.identity.clone(),
+            evaluator: Arc::clone(&session.base),
+            working_files: self.working_files.clone(),
+            session: None,
+        })
+    }
     pub(crate) fn access_paths(&self) -> &crate::configuration::AccessPaths {
         self.evaluator.effective().access_paths()
     }
+    pub(crate) fn allows_external_cwd(&self, cwd: &Path, reads_only: bool) -> bool {
+        in_access_root(
+            self.identity.project_root(),
+            cwd,
+            self.access_paths(),
+            reads_only,
+        )
+    }
+
     pub(crate) fn explicit_access(&self) -> bool {
         self.evaluator.effective().explicit_access()
     }
@@ -531,6 +643,25 @@ impl Snapshot {
             )
             .map_err(RuntimeError::Policy)
     }
+
+    pub(crate) fn project_shell_decision(
+        &self,
+        source: &str,
+        dialect: crate::shell::Dialect,
+        dialect_version: Option<&str>,
+        cwd: &Path,
+        original: Option<&serde_json::Value>,
+    ) -> Option<serde_json::Value> {
+        let base = self.project_policy()?;
+        if !cwd.starts_with(self.identity.project_root()) && !base.allows_external_cwd(cwd, false) {
+            return Some(serde_json::json!("deny"));
+        }
+        base.analyze_shell(source, dialect, dialect_version, cwd.to_str()?, original)
+            .ok()?
+            .get("decision")
+            .cloned()
+    }
+
     /// Identity of the files this snapshot read; it does not assert they are unchanged.
     #[must_use]
     pub fn identity(&self) -> &SnapshotIdentity {
@@ -610,6 +741,7 @@ impl Snapshot {
             evaluation,
             evaluator: Arc::clone(&self.evaluator),
             resource: Some(resource),
+            session: self.session.clone(),
         })
     }
 
@@ -627,6 +759,7 @@ impl Snapshot {
             request,
             evaluation,
             evaluator: Arc::clone(&self.evaluator),
+            session: self.session.clone(),
             resource: None,
         })
     }
@@ -650,6 +783,7 @@ pub struct EvaluatedRequest {
     request: policy::Request,
     evaluation: CandidateEvaluation,
     evaluator: Arc<Evaluator>,
+    session: Option<Arc<SessionPolicy>>,
     resource: Option<ResourceRequest>,
 }
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -662,6 +796,37 @@ pub(crate) struct ResourceRequest {
     pub(crate) mcp: Option<Arc<policy::resolution::compiled::ResolvedMcp>>,
 }
 impl EvaluatedRequest {
+    pub(crate) fn project_decision(
+        &self,
+        mcp: Option<&policy::resolution::compiled::ResolvedMcp>,
+    ) -> Option<policy::Decision> {
+        let session = self.session.as_ref()?;
+        session.candidate.as_ref()?;
+        let resource = self.resource.as_ref()?;
+        let cwd = Path::new(&self.request.cwd);
+        if !cwd.starts_with(self.identity.project_root())
+            && !in_access_root(
+                self.identity.project_root(),
+                cwd,
+                session.base.effective().access_paths(),
+                true,
+            )
+        {
+            return Some(policy::Decision::Deny);
+        }
+        session
+            .base
+            .evaluate_resource_mcp(
+                &self.request,
+                &resource.input,
+                &resource.context,
+                mcp,
+                &|| Ok(()),
+            )
+            .ok()
+            .map(|evaluation| evaluation.decision)
+    }
+
     pub(crate) fn resource(&self) -> Option<&ResourceRequest> {
         self.resource.as_ref()
     }
@@ -680,6 +845,16 @@ impl EvaluatedRequest {
     pub fn evaluation(&self) -> &CandidateEvaluation {
         &self.evaluation
     }
+}
+
+fn in_access_root(
+    root: &Path,
+    cwd: &Path,
+    paths: &crate::configuration::AccessPaths,
+    reads_only: bool,
+) -> bool {
+    crate::location::Observer::approved_roots(root, cwd, paths, reads_only)
+        .is_some_and(|roots| roots.iter().any(|path| cwd.starts_with(path)))
 }
 
 /// Load the policy the project's files say now. The review state supplies only
@@ -706,6 +881,7 @@ pub(in crate::review) fn load(
     checkpoint()?;
     Ok(Snapshot {
         working_files: None,
+        session: None,
         identity: SnapshotIdentity {
             project_id: state.project_id.clone(),
             project_root: state.project_root.clone(),

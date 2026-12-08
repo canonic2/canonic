@@ -263,12 +263,32 @@ impl Server {
         {
             return self.confirm_apply(review, call, context, message);
         }
-        // Only a loosening switch asks; its form is the only way to confirm it.
-        if call.name == "session_mode_set"
+        if call.name == "session_grant_revoke"
             && let Ok(Some(message)) =
-                crate::review::session_modes::confirmation(&review, &call.arguments)
+                crate::review::session_grants::revoke_confirmation(&review, &call.arguments)
         {
             return self.confirm_apply(review, call, context, message);
+        }
+        // Only a loosening switch asks; its form is the only way to confirm it.
+        if call.name == "session_mode_set"
+            && let Ok(Some(confirmation)) =
+                crate::review::session_modes::confirmation(&review, &call.arguments)
+        {
+            let action = confirmation.arguments.map(|arguments| ToolCall {
+                arguments,
+                ..call.clone()
+            });
+            return self.confirm_operation(
+                review,
+                ReviewedCall {
+                    request: call,
+                    action,
+                },
+                context,
+                confirmation.message,
+                None,
+                None,
+            );
         }
         // Connection edits always show their private settings in a form;
         // ordinary policy retains the adapter's existing approval mechanism.
@@ -1046,6 +1066,14 @@ fn reply(
     if declined {
         let _ = crate::review::session_grants::decline(review, &call.arguments);
     }
+    if call.name == "session_mode_set"
+        && let Answer::Failed(code) = answer
+    {
+        let value = crate::review::mcp::session_mode_refusal(review, code);
+        return response::tool_result(&call.name, review.agent.as_deref(), value, true, &|| {
+            context.check()
+        });
+    }
     let checkpoint = || {
         context
             .check()
@@ -1094,10 +1122,15 @@ fn reply(
                 messages::request_unavailable(review.agent.as_deref())
                     .replace("request_approve", &call.name)
             }
+        } else if call.name == "session_grant_revoke" {
+            if code == "approval_declined" {
+                "The revocation form was declined or cancelled. The current grant terms still apply."
+                    .to_owned()
+            } else {
+                crate::review::mcp::SESSION_REVOCATION_UNAVAILABLE.to_owned()
+            }
         } else {
             match (code, request) {
-            ("approval_declined", _) if call.name == "session_mode_set" => "The mode change was declined. The session keeps its current mode; do not repeat the request unless the user asks.",
-            (_, _) if call.name == "session_mode_set" => "Mode confirmation is unavailable in this session, so the mode is unchanged. Ask the user to enable confirmation prompts, or to run `shield session mode set` with this session_ref in a terminal.",
             (_, _) if call.name == "session_grant_approve" && matches!(review.agent.as_deref(), Some("gemini" | "agy")) => "This host did not provide session-grant confirmation. Report the missing in-session capability; no permission was issued.",
             (_, _) if matches!(call.name.as_str(), "session_grant_approve") => "Session-grant confirmation is unavailable. Enable host confirmation forms in this session or report the missing capability; no permission was issued.",
             ("approval_declined", true) => messages::REQUEST_DECLINED,

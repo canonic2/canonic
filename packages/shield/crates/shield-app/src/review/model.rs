@@ -457,7 +457,7 @@ impl State {
         }) {
             return Err(Error::Invalid("incomplete proposal capture"));
         }
-        if self.schema_version != 1
+        if !matches!(self.schema_version, 1 | 2)
             || self.operator.get("policy_lineage").is_some_and(|lineage| {
                 lineage.as_str().is_none_or(|lineage| {
                     lineage.len() != 64 || !lineage.bytes().all(|byte| byte.is_ascii_hexdigit())

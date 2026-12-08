@@ -2560,6 +2560,99 @@ fn decide(root: &Path, executable: &str) -> crate::policy::Decision {
 }
 
 #[test]
+fn explicit_session_policy_resolves_pack_selection_settings_and_overrides_without_publication() {
+    let (root, context, _) = crate::review::session_grants::native_fixture();
+    let root = root.path();
+    let config = crate::layout::config_file(root);
+    let original = "schema_version: 2\npacks: []\n";
+    std::fs::write(&config, original).unwrap();
+    let source = assert_fs::TempDir::new().unwrap();
+    let directory = source.path().canonicalize().unwrap();
+    let build = json!({"id":"build","decision":"allow","conditions":{"domain":"argv","executable":{"var":"tool"},"arguments":{"kind":"any"}}});
+    let lint = json!({"id":"lint","decision":"deny","conditions":{"domain":"argv","executable":"lint","arguments":{"kind":"any"}}});
+    tools_release(&directory, "1.0.0", &json!([build, lint]));
+    let store = Store::open(root).unwrap();
+    store.update_checkpoint(&context, &|| Ok(()), |state| {
+        state.operator["sources"]["acme-tools"] = json!({"identity":crate::policy::fingerprint(directory.to_str().unwrap().as_bytes()),"location":directory,"key":null});
+        Ok(json!({}))
+    }).unwrap();
+    let proposal = crate::review::session_grants::propose(&context, &json!({"changes":[
+        {"kind":"pack_add","reference":"acme-tools/acme/tools","profile":"recommended"},
+        {"kind":"pack_configure","reference":"acme/tools","set":{"tool":"make"},"override":{"lint":"ask"}}
+    ]})).unwrap();
+    let transport = crate::mcp::tests::Transport::start(
+        crate::mcp::Server::for_review(context.clone()).unwrap(),
+    );
+    for message in crate::mcp::tests::initialize(&json!({"elicitation":{"form":{}}}), "codex") {
+        transport.send(&message);
+    }
+    assert!(transport.receive()["result"].is_object());
+    let form = transport.call(
+        json!(2),
+        "session_grant_approve",
+        &proposal["apply_arguments"],
+    );
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    let entries: Vec<Value> = form["params"]["message"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<String>(line).ok())
+        .filter_map(|entry| serde_json::from_str(&entry).ok())
+        .collect();
+    assert!(
+        entries.iter().any(|entry| {
+            entry["kind"] == "variable" && entry["name"] == "tool" && entry["after"] == "make"
+        }),
+        "{entries:?}"
+    );
+    assert!(
+        entries.iter().any(|entry| {
+            entry["kind"] == "override"
+                && entry["name"] == "lint"
+                && entry["profile_default"]["decision"] == "deny"
+                && entry["after"] == "ask"
+                && entry["widens"] == true
+        }),
+        "{entries:?}"
+    );
+    let result = transport.request(
+        &json!({"jsonrpc":"2.0","id":form["id"],"result":{"action":"accept","content":{}}}),
+    );
+    let issued = &result["result"]["structuredContent"]["data"];
+    assert_eq!(issued["grant_status"], "active");
+    let state = store.read_checkpoint().unwrap();
+    let base = crate::review::files::plan_key(root).unwrap();
+    let (_, overlay) = crate::review::session_grants::NativeSession::from_host(
+        &state,
+        "codex",
+        "acme-session",
+        &base,
+    )
+    .unwrap();
+    let evaluator = overlay.unwrap().evaluator;
+    let decide = |tool: &str| {
+        evaluator
+            .evaluate(&crate::policy::Request {
+                executable: tool.into(),
+                arguments: vec![],
+                cwd: context.project_root.clone(),
+                project: context.project_root.clone(),
+            })
+            .unwrap()
+            .decision
+    };
+    assert_eq!(decide("make"), crate::policy::Decision::Allow);
+    assert_eq!(decide("lint"), crate::policy::Decision::Ask);
+    assert!(
+        state.operator["installed"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(std::fs::read_to_string(config).unwrap(), original);
+}
+
+#[test]
 fn pack_configure_binds_values_and_overrides_that_survive_updates_until_stale() {
     let (root, context, connection) = fixture();
     let source = assert_fs::TempDir::new().unwrap();
