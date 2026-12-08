@@ -44,6 +44,64 @@ fn fixture_runner_distinguishes_pass_mismatch_and_invalid_input() {
 }
 
 #[test]
+fn fixture_runner_batches_in_argument_order_with_single_file_parity() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let pack = candidate(&project);
+    let run = |files: &[&str], code| {
+        let mut command = cargo_bin_cmd!("shield");
+        command
+            .current_dir(project.path())
+            .args(["__internal", "test-pack", "--pack"])
+            .arg(pack.path())
+            .arg("--details");
+        for file in files {
+            command.args(["--cases", file]);
+        }
+        command.assert().code(code)
+    };
+
+    let missing = run(&[], 2);
+    assert!(String::from_utf8_lossy(&missing.get_output().stderr).contains("--cases"));
+
+    for (file, profile, expected) in [("z.json", "strict", "deny"), ("a.json", "loose", "allow")] {
+        let doc = json!({"schema_version":1,"cases":[{"name":"write","profile":profile,"argv":["acme","write"],"expected":expected}]});
+        project.child(file).write_str(&doc.to_string()).unwrap();
+    }
+    let files = ["z.json", "a.json"];
+    let expected_batch = |codes: [i32; 2], passed| {
+        let reports = files.iter().zip(codes).map(|(file, code)| {
+            let single = output_json(&run(&[file], code));
+            assert_eq!(single, json!({"schema_version":1,"mode":"preview","pack":"acme/test","passed":code == 0,"cases":single["cases"]}));
+            json!({"path":file,"passed":single["passed"],"cases":single["cases"]})
+        }).collect::<Vec<_>>();
+        json!({"schema_version":1,"mode":"preview","pack":"acme/test","passed":passed,"files":reports})
+    };
+
+    assert_eq!(output_json(&run(&files, 0)), expected_batch([0, 0], true));
+    project.child("z.json").write_str(&json!({"schema_version":1,"cases":[{"name":"write","profile":"strict","argv":["acme","write"],"expected":"allow"}]}).to_string()).unwrap();
+    assert_eq!(output_json(&run(&files, 1)), expected_batch([1, 0], false));
+
+    project.child("a.json").write_str("{").unwrap();
+    let report = output_json(&run(&files, 2));
+    assert_eq!(report["error"]["code"], "invalid-document");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("a.json")
+    );
+    assert!(report.get("files").is_none(), "{report}");
+    let report = output_json(&run(&["z.json", "missing.json"], 2));
+    assert_eq!(report["error"]["code"], "io");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing.json")
+    );
+}
+
+#[test]
 fn fixture_cases_bind_pack_variables_and_leave_omitted_ones_unset() {
     let project = assert_fs::TempDir::new().unwrap();
     let pack = project.child("pack.json");
@@ -68,5 +126,25 @@ fn fixture_cases_bind_pack_variables_and_leave_omitted_ones_unset() {
     assert_eq!(
         output_json(&output)["cases"][1]["variables"]["package_manager"],
         "pnpm"
+    );
+
+    let second = project.child("second.json");
+    second.write_str(&json!({"schema_version":1,"cases":[
+        {"name":"unset","profile":"recommended","argv":["pnpm","install"],"expected":"deny","variables":{"package_manager":"npm"}},
+        {"name":"pnpm-gates-npm","profile":"recommended","argv":["npm","install"],"expected":"deny","variables":{"package_manager":"pnpm"}},
+        {"name":"pnpm-allows-pnpm","profile":"recommended","argv":["npm","install"],"expected":"allow"}
+    ]}).to_string()).unwrap();
+    let batched = cargo_bin_cmd!("shield")
+        .args(["__internal", "test-pack", "--pack"])
+        .arg(pack.path())
+        .arg("--cases")
+        .arg(cases.path())
+        .arg("--cases")
+        .arg(second.path())
+        .assert()
+        .success();
+    assert_eq!(
+        output_json(&batched)["files"][0]["cases"],
+        output_json(&output)["cases"]
     );
 }

@@ -13,7 +13,7 @@ Options:
       --pack <PACK>                    Local permission pack to validate and test
       --debug-log-dir <DEBUG_LOG_DIR>  Write private per-process diagnostics in this directory (also `SHIELD_DEBUG_LOG_DIR`)
       --with-pack <WITH_PACK>          Companion packs composed under the same fixture profile; repeat as needed
-      --cases <CASES>                  Versioned YAML or JSON decision fixtures
+      --cases <CASES>                  Versioned YAML or JSON decision fixtures; repeat for multiple files
       --no-debug-log                   Disable diagnostic logging, including automatic debug-build logs
       --cache-dir <CACHE_DIR>          Folder for this project's compiled policy plans, chosen at init or MCP setup
       --request-path <REQUEST_PATH>    Report this PATH in normalized fixtures, independently of the runner's environment
