@@ -484,8 +484,17 @@ remove -w ID` again deletes what its earlier removal kept, and reports the earli
 removal when nothing is left. Attached directories and their branches always
 stay yours; Hub deletes only its own data for them.
 
-Checkout deletion also abandons failed preparation using its saved ownership
-evidence; it does not finish creation. For checkout details, see
+Removing a workspace whose checkout preparation failed or was refused abandons
+that preparation; it does not finish creation. The review lists only what the
+provider proves Hub created, such as a partly prepared folder. Branches are not
+listed: neither one you already had nor one Git created before the failure is
+proven to be Hub's, so both stay, and a new workspace can use such a branch
+with `--existing-branch`. When the provider refused before creating anything,
+the review deletes nothing; confirming retires the record and frees the
+workspace name and destination for a new `hub workspace create`. `--forget`
+works the same way. Keeping the checkout, branches and data at once cannot abandon an
+unfinished preparation, so that removal refuses with `recovery_required` and
+names `hub workspace remove -w ID`. For checkout details, see
 [checkout deletion](checkouts.md#delete-a-managed-checkout) and
 [Gate worktrees](checkouts.md#gate-worktrees).
 

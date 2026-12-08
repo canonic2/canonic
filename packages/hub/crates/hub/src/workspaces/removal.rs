@@ -1422,6 +1422,9 @@ impl Engine {
             )
         };
         let directory = root.join("workspaces").join(&workspace.data_id);
+        if never_provisioned(workspace, &directory)? {
+            return Ok(data_set(workspace, BTreeMap::new(), Vec::new()));
+        }
         if !storage::matches_identity(&directory, workspace.data_receipt.as_ref())? {
             return Err(Error::new(
                 "path_replaced",
@@ -1500,14 +1503,7 @@ impl Engine {
                 present,
             });
         }
-        Ok(Inventory {
-            version: VERSION,
-            workspace_id: workspace.id.clone(),
-            kind: "reset".into(),
-            before_remove: None,
-            roots,
-            items,
-        })
+        Ok(data_set(workspace, roots, items))
     }
 
     fn checkout_inventory(
@@ -1881,7 +1877,7 @@ fn admissible_while(
     if pending_cleanup(state, id, own) {
         return Err(Error::new("cleanup_pending", pending_message(state, id)));
     }
-    if destructive && workspace.data_receipt.is_none() && kind != "remove" {
+    if destructive && workspace.data_receipt.is_none() && kind != "remove" && !abandonment {
         return Err(Error::new(
             "runtime_state",
             "workspace registration must finish first",
@@ -1985,7 +1981,8 @@ pub(crate) fn retry_action(
     })
 }
 
-/// Registration must settle, except for an explicitly deleted abandoned checkout.
+/// Registration must settle, except when a confirmed removal abandons it: its
+/// inventory holds only the preparation resources the provider proves Hub created.
 fn cleanup_registration(
     state: &Registry,
     workspace: &Workspace,
@@ -1993,8 +1990,11 @@ fn cleanup_registration(
     kind: &str,
     destructive: bool,
 ) -> Result<bool> {
+    use crate::checkout::preparation::view;
     let registration = &state.operations[&workspace.operation_id];
-    let abandonment = kind == "remove" && destructive && registration.phase != Phase::Succeeded;
+    let abandonment = matches!(kind, "remove" | "cleanup")
+        && destructive
+        && registration.phase != Phase::Succeeded;
     if abandonment
         && manager.is_none_or(|owner| registration.manager_id == owner)
         && registration.phase == Phase::EffectPending
@@ -2005,11 +2005,33 @@ fn cleanup_registration(
         ));
     }
     if !matches!(registration.phase, Phase::Succeeded | Phase::Cancelled) && !abandonment {
+        let project = &state.projects[&workspace.project_id].source.path;
+        let command = |verb: &str| {
+            super::project::command(project, &format!("workspace {verb} -w {}", workspace.id))
+        };
         let mut error = Error::new(
             "recovery_required",
-            "registration is unfinished; inspect its exact operation: unchanged recovery replays its recorded selection, workspace prepare revises a safe selection, and explicit checkout deletion abandons proven preparation resources after confirmation",
+            format!(
+                "checkout preparation is unfinished; retry or revise it with {}, or abandon it with {}, which previews the preparation resources it deletes",
+                command("prepare"),
+                command("remove")
+            ),
         );
-        error.context.insert("next_actions".into(), serde_json::json!([{"tool":"operation_show","arguments":{"id":registration.id,"project":state.projects[&workspace.project_id].source.path},"actor":"agent","prerequisites":"Inspect the blocker before choosing recovery, revised selection or confirmed abandonment."}]));
+        error.context.insert(
+            "next_actions".into(),
+            json!([
+                view::action(
+                    project,
+                    "operation_show",
+                    json!({"id":registration.id}),
+                    &format!("operation show {}", registration.id),
+                    "agent",
+                    "Read-only inspection of the blocker and its retry choices.",
+                    false,
+                ),
+                view::abandon_action(project, &workspace.id),
+            ]),
+        );
         return Err(error);
     }
     Ok(abandonment)
@@ -2424,6 +2446,36 @@ fn remove_entry(root: &Path, name: &str, identity: &Identity, directory: bool) -
         fs::remove_file(&path)?;
     }
     Ok(true)
+}
+
+/// A workspace's private data inventory over the given roots and items.
+fn data_set(
+    workspace: &Workspace,
+    roots: BTreeMap<String, Binding>,
+    items: Vec<Item>,
+) -> Inventory {
+    Inventory {
+        version: VERSION,
+        workspace_id: workspace.id.clone(),
+        kind: "reset".into(),
+        before_remove: None,
+        roots,
+        items,
+    }
+}
+
+/// Whether a workspace's preparation never provisioned private data: no
+/// receipt and no folder. Only a proven absence counts, so any other I/O
+/// error propagates instead of previewing an empty inventory.
+fn never_provisioned(workspace: &Workspace, directory: &Path) -> Result<bool> {
+    if workspace.data_receipt.is_some() {
+        return Ok(false);
+    }
+    match fs::symlink_metadata(directory) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+    }
 }
 
 type VolumeReceipt = (String, String, String, compose::Object);

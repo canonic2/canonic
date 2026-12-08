@@ -668,6 +668,113 @@ fn blocked_preparation_keeps_the_task_and_surfaces_a_second_failure_before_readi
 }
 
 #[test]
+fn removing_a_refused_preparation_abandons_it_and_frees_its_name_and_destination() {
+    for forget in [false, true] {
+        let f = Fixture::new();
+        f.state(|state| state["require_selection"] = json!(true));
+        let engine = Arc::new(Engine::open(&f.profile).unwrap());
+        let reserve = || {
+            engine.reserve_gate(
+                "review".into(),
+                &f.source,
+                &f.target,
+                "review",
+                &id().unwrap(),
+            )
+        };
+        let (op, _) = reserve().unwrap();
+        let failure = engine.work(&op.id, &op.generation_id, false).unwrap_err();
+        engine
+            .record_failure(&op.id, &op.generation_id, &failure)
+            .unwrap();
+        let refused = engine.operation(&op.id).unwrap();
+        assert_eq!(refused["preparation"]["outcome"], "blocked");
+        assert_eq!(refused["workspace"]["checkout_observation"], "not_created");
+        // Its reserved destination names the removal that abandons it.
+        let reserved = engine
+            .reserve_gate(
+                "other".into(),
+                &f.source,
+                &f.target,
+                "other",
+                &id().unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(reserved.code, "checkout_bound");
+        assert!(
+            reserved
+                .message
+                .contains(&format!("workspace remove -w {}", op.workspace_id)),
+            "{reserved:?}"
+        );
+        // Keeping every resource cannot abandon it; the refusal names the removal that can.
+        let kept = engine
+            .dispatch(Action::Remove {
+                workspace: "review".into(),
+                delete_checkout: false,
+                discard_changes: false,
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap_err();
+        assert_eq!(kept.code, "recovery_required");
+        let routes = kept.context["next_actions"].as_array().unwrap();
+        assert!(
+            routes
+                .iter()
+                .any(|action| action["tool"] == "workspace_remove"
+                    && action["arguments"]["workspace"] == op.workspace_id
+                    && action["arguments"].get("keep").is_none()
+                    && action["confirmation_required"] == true),
+            "{routes:?}"
+        );
+        let removed = confirmed_cleanup(
+            &engine,
+            "review",
+            CleanupSelection {
+                discard_changes: false,
+                worktree: true,
+                branches: true,
+                data: true,
+                history: forget,
+            },
+        );
+        assert_eq!(removed["operation"]["phase"], "succeeded", "{removed}");
+        assert!(removed["operation"]["detail"].is_null(), "{removed}");
+        assert!(!f.target.exists());
+        if forget {
+            engine
+                .dispatch(Action::Forget {
+                    workspace: op.workspace_id.clone(),
+                })
+                .unwrap();
+        }
+        // The name and destination are free for a new workspace.
+        f.state(|state| state["require_selection"] = json!(false));
+        let (again, _) = reserve().unwrap();
+        assert_ne!(again.workspace_id, op.workspace_id);
+        engine.work(&again.id, &again.generation_id, false).unwrap();
+        assert!(f.target.exists());
+        // A ready workspace's destination is in use, not a preparation to abandon.
+        let taken = engine
+            .reserve_gate(
+                "other".into(),
+                &f.source,
+                &f.target,
+                "other",
+                &id().unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(taken.code, "checkout_bound");
+        assert!(!taken.message.contains("workspace remove"), "{taken:?}");
+        assert_eq!(
+            fs::read_to_string(f.source.join("tracked")).unwrap(),
+            "source work\n"
+        );
+    }
+}
+
+#[test]
 fn blocked_preparation_refuses_unknown_or_partial_effects_and_stale_selections() {
     use crate::workspaces::model::PreparationRequest;
     let f = Fixture::new();

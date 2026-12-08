@@ -6,7 +6,7 @@ use crate::workspaces::{
 use serde_json::{Value, json};
 use std::{fmt::Write, path::Path};
 
-fn action(
+pub(crate) fn action(
     root: &Path,
     tool: &str,
     arguments: Value,
@@ -140,10 +140,23 @@ pub(crate) fn decorate(
             );
             next.push(action(root, "workspace_prepare", json!({"workspace":workspace.id,"operation":operation.id,"generation":operation.generation_id}), &command, "agent", "Resolve the reported prerequisite first; this retries the same recorded selection.", false));
         }
-        next.push(action(root, "workspace_remove", json!({"workspace":workspace.id}), &format!("workspace remove -w {}", workspace.id), "user", "Only when explicitly abandoning this preparation; preview and exact host confirmation still apply.", true));
+        next.push(abandon_action(root, &workspace.id));
     }
     value["preparation"] = json!({"outcome":outcome,"workspace_id":workspace.id,"operation_id":operation.id,"generation_id":operation.generation_id,
         "current_operation_id":workspace.operation_id,"blocker":blocker,"next_actions":next});
+}
+
+/// The user-confirmed removal that abandons an unfinished preparation.
+pub(crate) fn abandon_action(root: &Path, workspace: &str) -> Value {
+    action(
+        root,
+        "workspace_remove",
+        json!({"workspace":workspace}),
+        &format!("workspace remove -w {workspace}"),
+        "user",
+        "Abandons the preparation, deleting only what its preview proves Hub created and freeing the workspace name and destination.",
+        true,
+    )
 }
 
 /// A copyable command bound to the project that retries a blocked creation

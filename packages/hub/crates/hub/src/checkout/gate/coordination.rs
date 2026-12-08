@@ -280,29 +280,38 @@ impl Engine {
         if let Some(workspace) = store.state.workspaces.values().find(|workspace| {
             workspace.removal.is_none() && workspace.checkout.path == intent.destination
         }) {
+            let registration = store.state.operations.get(&workspace.operation_id);
             // A recorded source choice must be usable before suggesting retry.
-            let retry = store
-                .state
-                .operations
-                .get(&workspace.operation_id)
+            let retry = registration
                 .filter(|operation| crate::checkout::preparation::retryable(workspace, operation))
                 .map(|_| {
                     crate::checkout::preparation::view::retry_command(&store.root, &workspace.id)
                 });
-            let mut error = Error::new(
-                "checkout_bound",
-                if let Some(retry) = &retry {
-                    format!(
-                        "destination already reserved by workspace {}; after resolving its failure, run {retry}",
-                        workspace.id,
+            // Only an unfinished preparation is offered for abandonment: removing
+            // a ready workspace would delete working checkout, branches and data.
+            let abandon = registration
+                .is_some_and(|operation| operation.phase != Phase::Succeeded)
+                .then(|| {
+                    crate::workspaces::project::command(
+                        &store.root,
+                        &format!("workspace remove -w {}", workspace.id),
                     )
-                } else {
-                    format!(
-                        "destination already reserved by workspace {}; inspect its preparation outcome before choosing a retry or confirmed abandonment",
-                        workspace.id
-                    )
-                },
-            );
+                });
+            let message = match (&retry, &abandon) {
+                (Some(retry), Some(abandon)) => format!(
+                    "destination already reserved by workspace {}; after resolving its failure, run {retry}, or abandon it with {abandon}",
+                    workspace.id
+                ),
+                (_, Some(abandon)) => format!(
+                    "destination already reserved by workspace {}; abandon its preparation with {abandon}, which previews what it deletes",
+                    workspace.id
+                ),
+                _ => format!(
+                    "destination already used by workspace {}; choose another destination",
+                    workspace.id
+                ),
+            };
+            let mut error = Error::new("checkout_bound", message);
             error
                 .context
                 .insert("category".into(), serde_json::json!("resource_conflict"));
