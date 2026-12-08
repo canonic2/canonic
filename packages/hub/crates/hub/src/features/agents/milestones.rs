@@ -343,6 +343,10 @@ pub(crate) enum Screen {
     Attention { kind: &'static str, excerpt: String },
     /// A turn is running or the screen is still changing.
     Working,
+    /// A turn is running by the terminal's progress report alone. It shows
+    /// nothing about a prompt drawn earlier in the turn, so a pending prompt
+    /// stays pending.
+    Running,
     /// Hub cannot read the screen; the reason says why.
     Unknown(&'static str),
 }
@@ -375,7 +379,7 @@ impl ScreenWatch {
                     ));
                 }
             }
-            Screen::Working => {
+            Screen::Working | Screen::Running => {
                 self.unknown = None;
                 self.working = true;
             }
@@ -601,6 +605,9 @@ mod tests {
             )]
         );
         assert_eq!(watch.update(prompt()), Vec::new());
+        // A turn known only from its progress report, such as a redraw of
+        // the prompt without its controls, leaves the prompt pending.
+        assert_eq!(watch.update(Screen::Running), Vec::new());
         // An attached person answering is unknown to Hub until the screen
         // settles again.
         let attached = watch.update(Screen::Unknown("operator_attached"));

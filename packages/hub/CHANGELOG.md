@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Hub keeps Claude Code relay helpers supervised when they move to another process group during startup.
+- `agent_message` to a Claude Code terminal that is running a turn now refuses with state `working` instead of `unknown`, and the refusal says to wait for it to be idle with `agent_wait` or leave a task note with `task_note_add`. `hub agent watch` and `agent_wait` report such a turn as working instead of an unrecognized screen.
 - The Hub MCP tool `agent_run_relay` is now `agent_run`. Update callers and per-tool permissions, then reconnect the Hub MCP client. Finish pending relayed turns and Codex follow-ups before reconnecting.
 
 ## 0.80.0

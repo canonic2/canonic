@@ -66,8 +66,12 @@ impl AgentAdapter for Claude {
 pub(crate) enum Busy {
     /// A permission, confirmation or choice prompt is on screen.
     Prompt,
-    /// A turn is running.
+    /// The latest screen update shows a running turn.
     Working,
+    /// The latest screen update shows no marker, while the terminal's
+    /// progress report says a turn runs. This cannot show that a prompt
+    /// drawn earlier in the turn was answered.
+    Running,
     /// The latest screen update shows no recognizable input prompt.
     Unknown,
 }
@@ -77,7 +81,7 @@ impl Busy {
     pub(crate) fn state(self) -> &'static str {
         match self {
             Self::Prompt => "waiting_prompt",
-            Self::Working => "working",
+            Self::Working | Self::Running => "working",
             Self::Unknown => "unknown",
         }
     }
@@ -85,7 +89,7 @@ impl Busy {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Prompt => "the agent is waiting on a prompt that only its user answers",
-            Self::Working => "the agent is running a turn",
+            Self::Working | Self::Running => "the agent is running a turn",
             Self::Unknown => "the terminal output does not show the agent waiting for input",
         }
     }
@@ -119,8 +123,14 @@ const IDLE_MARKERS: &[&str] = &["? for shortcuts", "shift+tab to cycle"];
 /// A new turn is allowed only when that update positively shows the idle
 /// input prompt and nothing that asks for a decision or shows a running turn.
 /// Anything else, including output Hub cannot recognize, refuses.
+///
+/// `running` is the terminal's latest [`progress`] report. Claude Code
+/// 2.1.339 redraws only the spinner cell on each tick of a running turn, so
+/// the latest update rarely shows the footer's "esc to interrupt"; an update
+/// without any recognized marker is [`Busy::Running`] while that report says
+/// one runs. It never makes a screen count as idle.
 #[cfg(any(test, target_os = "macos"))]
-pub(crate) fn input_ready(output: &[u8]) -> Result<(), Busy> {
+pub(crate) fn input_ready(output: &[u8], running: bool) -> Result<(), Busy> {
     let text = visible_text(&output[frame_start(output)..]).to_lowercase();
     if PROMPT_MARKERS.iter().any(|marker| text.contains(marker)) {
         return Err(Busy::Prompt);
@@ -130,10 +140,45 @@ pub(crate) fn input_ready(output: &[u8]) -> Result<(), Busy> {
     }
     if IDLE_MARKERS.iter().any(|marker| text.contains(marker)) {
         Ok(())
+    } else if running {
+        Err(Busy::Running)
     } else {
         Err(Busy::Unknown)
     }
 }
+
+/// The state of the last complete terminal progress report
+/// (`OSC 9;4;STATE[;PROGRESS]`, ended by BEL or ST) in `bytes`: `Some(true)`
+/// for the indeterminate state 3, which Claude Code 2.1.339 sets when a turn
+/// starts, and `Some(false)` for another state, such as the 0 it sets when
+/// the turn ends. Unterminated and malformed reports are skipped.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn progress(bytes: &[u8]) -> Option<bool> {
+    memchr::memmem::rfind_iter(bytes, PROGRESS_REPORT).find_map(|start| {
+        let rest = &bytes[start + PROGRESS_REPORT.len()..];
+        let end = memchr::memchr2(b'\x07', b'\x1b', rest)?;
+        if rest[end] == b'\x1b' && rest.get(end + 1) != Some(&b'\\') {
+            return None;
+        }
+        match &rest[..end] {
+            [state @ b'0'..=b'4', tail @ ..]
+                if matches!(tail, [] | [b';', ..])
+                    && tail.iter().skip(1).all(u8::is_ascii_digit) =>
+            {
+                Some(*state == b'3')
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The prefix of a terminal progress report, before its state.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) const PROGRESS_REPORT: &[u8] = b"\x1b]9;4;";
+/// The longest complete progress report `progress` reads, so a report split
+/// across output chunks can be found again: prefix, state, `;100` and ST.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) const PROGRESS_REPORT_MAX: usize = PROGRESS_REPORT.len() + 7;
 
 /// Where the latest screen update starts in `output`: after the last
 /// full-line or full-screen erase, or the last synchronized-update start,
@@ -282,14 +327,16 @@ mod tests {
 
     const IDLE: &[u8] = b"\x1b[2K\x1b[1A\x1b[2K\x1b[G\xe2\x95\xad\xe2\x94\x80\xe2\x95\xae\r\n\xe2\x94\x82 > \x1b[7m \x1b[27m \xe2\x94\x82\r\n  \x1b[2m? for shortcuts\x1b[22m";
 
+    const PERMISSION: &[u8] = b"\x1b[2K\x1b[G Bash command\r\n rm -rf build\r\n Do you want to proceed?\r\n \x1b[36m\xe2\x9d\xaf 1. Yes\x1b[39m\r\n   2. No\r\n Esc to cancel";
+
     #[test]
     fn only_a_recognized_idle_prompt_accepts_a_turn() {
-        assert_eq!(input_ready(IDLE), Ok(()));
+        assert_eq!(input_ready(IDLE, false), Ok(()));
         // An earlier running turn does not affect the latest redraw.
         let mut after_turn =
             b"\x1b[2K\xe2\x9c\xbb Thinking\xe2\x80\xa6 (esc to interrupt)".to_vec();
         after_turn.extend_from_slice(IDLE);
-        assert_eq!(input_ready(&after_turn), Ok(()));
+        assert_eq!(input_ready(&after_turn, false), Ok(()));
     }
 
     #[test]
@@ -297,25 +344,81 @@ mod tests {
         // The settled screen after a turn in auto mode, as Claude Code
         // 2.1.337 drew it: no spaces between words, only column moves.
         let idle = "\u{2500}\u{2500}\u{2500}\x1b[39m\r\r\n\u{276f} \r\r\n\x1b[3G\x1b[38;2;255;193;7m\u{23f5}\u{23f5}\x1b[6Gauto\x1b[11Gmode\x1b[16Gon\x1b[38;2;153;153;153m (shift+tab\x1b[30Gto\x1b[33Gcycle)\x1b[39m\r\r\n\x1b[2C\x1b[3A\x1b[?25h";
-        assert_eq!(input_ready(idle.as_bytes()), Ok(()));
+        assert_eq!(input_ready(idle.as_bytes(), false), Ok(()));
         let working = "\x1b[3G\u{23f5}\u{23f5}\x1b[6Gauto\x1b[11Gmode\x1b[16Gon (shift+tab\x1b[30Gto\x1b[33Gcycle) \u{b7}\x1b[41Gesc\x1b[45Gto\x1b[48Ginterrupt";
-        assert_eq!(input_ready(working.as_bytes()), Err(Busy::Working));
+        assert_eq!(input_ready(working.as_bytes(), false), Err(Busy::Working));
         // It opens every redraw with a synchronized update and doesn't erase,
         // so the finished turn's frame starts there, after the running one.
         let finished = format!("\x1b[?2026h{working}\x1b[?2026l\x1b[?2026h{idle}\x1b[?2026l");
-        assert_eq!(input_ready(finished.as_bytes()), Ok(()));
+        assert_eq!(input_ready(finished.as_bytes(), false), Ok(()));
         // It then redraws only what changes: a later update that draws no
         // text leaves the idle prompt on screen, while a draft still decides.
         let trimmed =
             format!("{finished}\x1b[?2026h\x1b[3B\r\x1b[60C\x1b[1A\x1b[K\x1b[2C\x1b[3A\x1b[?2026l");
-        assert_eq!(input_ready(trimmed.as_bytes()), Ok(()));
+        assert_eq!(input_ready(trimmed.as_bytes(), false), Ok(()));
         let drafted = format!("{trimmed}\x1b[?2026h\x1b[3G> draft\x1b[?2026l");
-        assert_eq!(input_ready(drafted.as_bytes()), Err(Busy::Unknown));
+        assert_eq!(input_ready(drafted.as_bytes(), false), Err(Busy::Unknown));
         // The default mode's hint, drawn the same way.
         assert_eq!(
-            input_ready(b"\x1b[2K\x1b[3G?\x1b[5Gfor\x1b[9Gshortcuts"),
+            input_ready(b"\x1b[2K\x1b[3G?\x1b[5Gfor\x1b[9Gshortcuts", false),
             Ok(())
         );
+    }
+
+    #[test]
+    fn claude_code_2_1_339_spinner_ticks_during_a_turn_are_working() {
+        // As Claude Code 2.1.339 drew a turn: one full frame whose footer
+        // shows "esc to interrupt", a progress report, then one partial
+        // update per spinner tick that redraws only the spinner and counters.
+        let footer = "\x1b[?2026h\x1b[3G\u{23f5}\u{23f5}\x1b[6Gauto\x1b[11Gmode\x1b[16Gon (shift+tab\x1b[30Gto\x1b[33Gcycle)\x1b[40G\u{b7}\x1b[42Gesc\x1b[46Gto\x1b[49Ginterrupt\x1b[?2026l";
+        let start = "\x1b]0;\u{25d0} Acme task\x07\x1b]9;4;3;\x07";
+        let tick = "\x1b[?2026h\x1b[?25l\x1b[2D\x1b[4B\r\x1b[7A\x1b[38;2;215;119;87m\u{2736}\x1b[25G\x1b[38;2;153;153;153m7\x1b[39m\r\r\n\r\n\r\n\x1b[2C\x1b[4A\x1b[?25h\x1b[?2026l";
+        let running = format!("{footer}{start}{}", tick.repeat(3));
+        assert_eq!(progress(running.as_bytes()), Some(true));
+        // The latest update alone shows no marker; the report decides.
+        assert_eq!(input_ready(running.as_bytes(), false), Err(Busy::Unknown));
+        assert_eq!(input_ready(running.as_bytes(), true), Err(Busy::Running));
+        // The turn ends with a summary line and a cleared report. This screen
+        // shows no idle marker, so it stays unrecognized, never idle.
+        let end = "\x1b[?2026h\x1b[2K\x1b[G\x1b[1A\r\x1b[6A\u{273b}\x1b[3GBaked for 2s\x1b[K\r\x1b[3B\u{276f} \x1b[?2026l\x1b]0;\u{2733} Acme task\x07\x1b]9;4;0;\x07";
+        let finished = format!("{running}{end}");
+        assert_eq!(progress(finished.as_bytes()), Some(false));
+        assert_eq!(input_ready(finished.as_bytes(), false), Err(Busy::Unknown));
+        // A running report never hides a prompt.
+        assert_eq!(input_ready(PERMISSION, true), Err(Busy::Prompt));
+    }
+
+    #[test]
+    fn progress_reads_the_last_complete_report() {
+        assert_eq!(progress(b""), None);
+        assert_eq!(
+            progress(b"\x1b]9;Claude is waiting for your input\x07"),
+            None
+        );
+        // A report split before its state is incomplete until the rest arrives.
+        assert_eq!(progress(b"\x1b]9;4;"), None);
+        assert_eq!(progress(b"\x1b]9;4;0;\x07 \x1b]9;4;3;\x07"), Some(true));
+        assert_eq!(progress(b"\x1b]9;4;3;\x07 \x1b]9;4;0;\x07"), Some(false));
+        assert_eq!(progress(b"\x1b]9;4;3;\x07 \x1b]9;4;2;100\x07"), Some(false));
+        assert_eq!(
+            progress(b"\x1b]9;4;3;\x07 \x1b]9;4;x\x07 \x1b]9;4;"),
+            Some(true)
+        );
+        assert_eq!(progress(b"\x1b]9;4;3;\x1b\\"), Some(true));
+        // A state before its terminator, a cut terminator or a malformed
+        // payload does not replace the last complete report.
+        for pending in [
+            &b"\x1b]9;4;0"[..],
+            b"\x1b]9;4;0;",
+            b"\x1b]9;4;0;\x1b",
+            b"\x1b]9;4;0x\x07",
+            b"\x1b]9;4;0;1a\x07",
+            b"\x1b]9;4;0\x1b[?2026h",
+        ] {
+            let mut bytes = b"\x1b]9;4;3;\x07".to_vec();
+            bytes.extend_from_slice(pending);
+            assert_eq!(progress(&bytes), Some(true), "{pending:?}");
+        }
     }
 
     #[test]
@@ -324,26 +427,25 @@ mod tests {
         // answer text is redrawn above the idle input prompt.
         let mut asked = b"\x1b[2K\x1b[G Do you want me to also update the docs? Would you like option 1. Yes?\r\n".to_vec();
         asked.extend_from_slice(b"\xe2\x94\x82 > \xe2\x94\x82\r\n ? for shortcuts");
-        assert_eq!(input_ready(&asked), Ok(()));
+        assert_eq!(input_ready(&asked, false), Ok(()));
     }
 
     #[test]
     fn prompts_running_turns_and_unrecognized_output_refuse() {
-        let permission = b"\x1b[2K\x1b[G Bash command\r\n rm -rf build\r\n Do you want to proceed?\r\n \x1b[36m\xe2\x9d\xaf 1. Yes\x1b[39m\r\n   2. No\r\n Esc to cancel";
-        assert_eq!(input_ready(permission), Err(Busy::Prompt));
+        assert_eq!(input_ready(PERMISSION, false), Err(Busy::Prompt));
         // A prompt that still shows the shortcut hint is still a prompt.
-        let mut both = permission.to_vec();
+        let mut both = PERMISSION.to_vec();
         both.extend_from_slice(b"\r\n ? for shortcuts");
-        assert_eq!(input_ready(&both), Err(Busy::Prompt));
+        assert_eq!(input_ready(&both, false), Err(Busy::Prompt));
         let working =
             b"\x1b[2K\x1b[G\xe2\x9c\xbb Thinking\xe2\x80\xa6 (esc to interrupt)\r\n ? for shortcuts";
-        assert_eq!(input_ready(working), Err(Busy::Working));
-        assert_eq!(input_ready(b""), Err(Busy::Unknown));
-        assert_eq!(input_ready(b"\x1b[2Kloading"), Err(Busy::Unknown));
+        assert_eq!(input_ready(working, false), Err(Busy::Working));
+        assert_eq!(input_ready(b"", false), Err(Busy::Unknown));
+        assert_eq!(input_ready(b"\x1b[2Kloading", false), Err(Busy::Unknown));
         // A partial redraw after the idle screen is unrecognized, not idle.
         let mut partial = IDLE.to_vec();
         partial.extend_from_slice(b"\x1b[2K\x1b[G> draft");
-        assert_eq!(input_ready(&partial), Err(Busy::Unknown));
+        assert_eq!(input_ready(&partial, false), Err(Busy::Unknown));
     }
 
     #[test]

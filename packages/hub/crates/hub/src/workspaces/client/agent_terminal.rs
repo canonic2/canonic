@@ -497,12 +497,25 @@ struct State {
     /// The first retained byte written after the last private attachment;
     /// earlier bytes no longer show the current screen.
     observed_from: u64,
+    /// Whether the latest observed terminal progress report shows a running
+    /// turn; it outlives the retained bytes during a long turn.
+    running: bool,
 }
 
 impl State {
     fn append(&mut self, bytes: &[u8]) {
         self.changed = Some(Instant::now());
+        // Rescan the observed bytes that could start a report split across
+        // the chunk boundary.
+        let rescan = self
+            .output
+            .len()
+            .saturating_sub(claude::PROGRESS_REPORT_MAX)
+            .max(self.observed_offset());
         self.output.extend_from_slice(bytes);
+        if let Some(running) = claude::progress(&self.output[rescan..]) {
+            self.running = running;
+        }
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
         self.start += discard as u64;
@@ -510,10 +523,13 @@ impl State {
 
     /// The retained bytes written since the last private attachment.
     fn observed(&self) -> &[u8] {
-        let observed = usize::try_from(self.observed_from.saturating_sub(self.start))
+        &self.output[self.observed_offset()..]
+    }
+
+    fn observed_offset(&self) -> usize {
+        usize::try_from(self.observed_from.saturating_sub(self.start))
             .unwrap_or(usize::MAX)
-            .min(self.output.len());
-        &self.output[observed..]
+            .min(self.output.len())
     }
 
     fn available_bytes(&self) -> usize {
@@ -596,21 +612,15 @@ impl Terminal {
             Ok(()) => Screen::Idle {
                 interrupted: claude::interrupted(observed),
             },
-            Err(("waiting_prompt", _)) => Screen::Attention {
+            Err(NotReady::Screen(claude::Busy::Prompt)) => Screen::Attention {
                 kind: claude::prompt_kind(observed),
                 excerpt: claude::excerpt(observed),
             },
-            Err(("working", _)) => Screen::Working,
-            // Claude Code redraws its spinner while a turn runs, so the
-            // screen rarely settles then; its running-turn text is enough.
-            Err(("output_active", _))
-                if claude::input_ready(observed).is_err_and(|busy| busy.state() == "working") =>
-            {
-                Screen::Working
-            }
-            Err(("output_active", _)) => return None,
-            Err(("unknown", _)) => Screen::Unknown("unrecognized_screen"),
-            Err((name, _)) => Screen::Unknown(name),
+            Err(NotReady::Screen(claude::Busy::Working)) => Screen::Working,
+            Err(NotReady::Screen(claude::Busy::Running)) => Screen::Running,
+            Err(NotReady::Changing(_)) => return None,
+            Err(NotReady::Screen(claude::Busy::Unknown)) => Screen::Unknown("unrecognized_screen"),
+            Err(NotReady::Terminal(name, _)) => Screen::Unknown(name),
         })
     }
 
@@ -627,7 +637,7 @@ impl Terminal {
             (true, _) => (None, None, None),
             (false, None) => (Some("working"), Some("output_active"), None),
             (false, Some(Screen::Idle { .. })) => (Some("idle"), None, None),
-            (false, Some(Screen::Working)) => (Some("working"), None, None),
+            (false, Some(Screen::Working | Screen::Running)) => (Some("working"), None, None),
             (false, Some(Screen::Attention { excerpt, .. })) => {
                 (Some("attention"), None, Some(excerpt))
             }
@@ -907,48 +917,82 @@ fn execution_exit_status(root: &Path, execution: &str) -> Option<u8> {
     super::terminal_phase(&view["execution"]).then(|| super::exit_status(&view))
 }
 
-/// Why a live terminal's observed output does not show it idle and settled:
-/// a state name and its explanation.
-type NotReady = (&'static str, &'static str);
+/// Why a live terminal's observed output does not show it idle and settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotReady {
+    /// The terminal itself is not observable now: a state name and its
+    /// explanation.
+    Terminal(&'static str, &'static str),
+    /// Output arrived, or a message was delivered, within `QUIET`.
+    Changing(&'static str),
+    /// The settled screen shows the agent busy.
+    Screen(claude::Busy),
+}
+
+impl NotReady {
+    fn state(self) -> &'static str {
+        match self {
+            Self::Terminal(state, _) => state,
+            Self::Changing(_) => "output_active",
+            Self::Screen(busy) => busy.state(),
+        }
+    }
+}
 
 /// Judges a live Claude terminal's latest observed screen.
 fn screen(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
     if state.operator.is_some() {
-        Err((
+        Err(NotReady::Terminal(
             "operator_attached",
             "a local user is attached with exclusive input",
         ))
     } else if state.capture_paused {
-        Err((
+        Err(NotReady::Terminal(
             "capture_paused",
             "output after a private attachment is not observed; resume capture first",
         ))
     } else if state.delivering {
-        Err(("output_active", "a message is still being delivered"))
-    } else if state
-        .changed
-        .is_some_and(|changed| now.duration_since(changed) < QUIET)
-    {
-        Err(("output_active", "the terminal screen is still changing"))
+        Err(NotReady::Changing("a message is still being delivered"))
     } else {
-        crate::features::agents::claude::input_ready(state.observed())
-            .map_err(|busy| (busy.state(), busy.message()))
+        let ready = claude::input_ready(state.observed(), state.running);
+        // Claude Code redraws its spinner while a turn runs, so the screen
+        // rarely settles then; its running turn is enough.
+        if !matches!(ready, Err(claude::Busy::Working | claude::Busy::Running))
+            && state
+                .changed
+                .is_some_and(|changed| now.duration_since(changed) < QUIET)
+        {
+            Err(NotReady::Changing("the terminal screen is still changing"))
+        } else {
+            ready.map_err(NotReady::Screen)
+        }
     }
 }
 
 /// Refuses unless the terminal's observed output shows it idle and settled.
 fn busy(state: &State, now: Instant) -> Result<()> {
+    const READ: &str = "Read it with agent_terminal_read and retry later";
+    const WAIT: &str = "To reach it, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
+    const READ_OR_WAIT: &str = "Read it with agent_terminal_read. If a turn is running, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
     if state.closed {
         return Err(Error::new("agent_stopped", "the agent terminal has ended"));
     }
-    let Err((state_name, message)) = screen(state, now) else {
+    let Err(reason) = screen(state, now) else {
         return Ok(());
     };
-    let mut error = Error::new(
-        "agent_busy",
-        format!("{message}; nothing was sent. Read it with agent_terminal_read and retry later"),
-    );
-    error.context.insert("state".into(), json!(state_name));
+    let (message, next) = match reason {
+        NotReady::Terminal(_, message) | NotReady::Changing(message) => (message, READ),
+        NotReady::Screen(busy) => (
+            busy.message(),
+            match busy {
+                claude::Busy::Prompt => READ,
+                claude::Busy::Working | claude::Busy::Running => WAIT,
+                claude::Busy::Unknown => READ_OR_WAIT,
+            },
+        ),
+    };
+    let mut error = Error::new("agent_busy", format!("{message}; nothing was sent. {next}"));
+    error.context.insert("state".into(), json!(reason.state()));
     Err(error)
 }
 
@@ -1234,6 +1278,8 @@ fn handshake(
     if !state.output.is_empty() {
         write_frame(stream.as_ref(), DATA, &state.output)?;
     }
+    // Reports the attachment receives are not observed.
+    state.running = false;
     state.operator = Some(Arc::clone(&stream));
     Ok(Some(stream))
 }
@@ -1502,6 +1548,12 @@ mod tests {
             let error = sessions.message(root, "agent", "Continue").unwrap_err();
             assert_eq!(error.code, "agent_busy", "{error:?}");
             assert_eq!(error.context["state"], expected);
+            if matches!(expected, "working" | "unknown") {
+                assert!(
+                    error.message.contains("agent_wait") && error.message.contains("task_note_add"),
+                    "{error:?}"
+                );
+            }
         };
         refusal("unknown");
         terminal
@@ -1546,6 +1598,22 @@ mod tests {
             state.start + state.output.len() as u64
         };
         terminal.state().observed_from = end;
+        refusal("unknown");
+        // A turn whose progress report says it runs is working while its
+        // spinner redraws, without waiting for the screen to settle; a report
+        // split across output chunks still counts.
+        terminal.state().append(b"\x1b]9;4");
+        terminal.state().append(b";3;\x07");
+        terminal
+            .state()
+            .append(b"\x1b[?2026h\x1b[7A\xe2\x9c\xb6\x1b[25G7\x1b[?2026l");
+        refusal("working");
+        // A report counts only once its terminator arrives; the cleared
+        // report then leaves an unrecognized screen unknown, not idle.
+        terminal.state().append(b"\x1b]9;4;0");
+        refusal("working");
+        terminal.state().append(b";\x07");
+        settle();
         refusal("unknown");
         terminal.state().closed = true;
         assert_eq!(
@@ -1734,6 +1802,13 @@ mod tests {
         state.append(b"\x1b[2K Do you want to proceed?\r\n Esc to cancel");
         state.changed = Some(Instant::now());
         assert_eq!(terminal.read_screen(&state, Instant::now()), None);
+        // A turn known only from its progress report reads as running while
+        // its spinner redraws, distinct from a screen that shows the turn.
+        state.append(b"\x1b]9;4;3;\x07\x1b[?2026h\xe2\x9c\xb6 7\x1b[?2026l");
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Running)
+        );
     }
 
     #[test]

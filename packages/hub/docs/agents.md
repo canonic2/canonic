@@ -376,14 +376,15 @@ nothing and refuses with `agent_busy`, whose `state` says why:
 | `state` | What to do |
 | --- | --- |
 | `waiting_prompt` | Claude Code is asking a permission or confirmation question. The user answers it through `hub agent attach`; a message can never answer it. |
-| `working` | A turn is running. Retry after it finishes. |
+| `working` | A turn is running. Wait with `agent_wait` and `states: ["idle"]` (or follow `hub agent watch`) and retry once the terminal is idle, or add a task note with `task_note_add`: an agent that follows its task with `hub agent watch` sees the note during its turn. |
 | `output_active` | Another message is being delivered or the screen changed in the last second. Retry shortly. |
 | `operator_attached` | Someone is attached with `hub agent attach`. Retry after they detach. |
 | `capture_paused` | Run `hub agent attach EXECUTION --resume-capture` first. |
-| `unknown` | Hub does not recognize the screen as waiting for input. |
+| `unknown` | Hub does not recognize the screen as waiting for input. Read it with `agent_terminal_read`. If a turn is running, wait or leave a task note as for `working`; if the screen stays unrecognized, type into the terminal with `hub agent attach`. |
 
 Hub recognizes Claude Code's screens from the terminal output, by its
-"? for shortcuts" hint and its prompt text. If a Claude Code update changes
+"? for shortcuts" hint, its prompt text, its "esc to interrupt" footer and
+the terminal progress report Claude Code sets while a turn runs. If a Claude Code update changes
 that text, messages refuse with `unknown` instead of guessing; type into the
 terminal with `hub agent attach` meanwhile. Prompts are at most 32 KiB and
 can't contain control characters other than newlines and tabs. Only the session
