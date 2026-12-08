@@ -729,35 +729,66 @@ fn native_download_outputs_keep_protected_paths_blocked_in_attached_options() {
 }
 
 #[test]
-fn native_download_output_refusals_propose_the_writable_folder() {
-    let (root, context) = fixture();
+fn native_download_output_refusals_respect_the_rule_root() {
     let outside = assert_fs::TempDir::new().unwrap();
     let folder = outside.path().join("downloads");
     fs::create_dir(&folder).unwrap();
     let folder = folder.canonicalize().unwrap();
     let output = folder.join("catalog.json");
-    for agent in ["claude", "codex"] {
-        for option in [
-            "curl -fsSo",
-            "curl -fsS -o ",
-            "wget --no-hsts --no-netrc -qO",
-            "wget --no-hsts --no-netrc --output-document=",
-        ] {
-            let source = format!(
-                "{option}'{}' https://docs.example.com/catalog.json",
-                output.display()
-            );
-            let value = unscoped_shell(root.path(), agent, &source);
-            assert_eq!(
-                value["hookSpecificOutput"]["permissionDecision"], "deny",
-                "{value}"
-            );
-            let arguments = propose_offered(&context, reason(&value));
-            assert_eq!(
-                arguments["change"],
-                json!({"kind":"access_path_add","access":"write","path":folder}),
-                "{source}: {value}"
-            );
+    for scope in ["project", "write"] {
+        let root = assert_fs::TempDir::new().unwrap();
+        let rules = crate::policy::rules::document(&[
+            json!({"id":"write","decision":"allow",
+                "conditions":{"domain":"file","action":"write"},
+                "requirements":{"destination":{"within":{"root":scope}}},
+                "on_unmet":{"decision":"deny"}}),
+            json!({"id":"fetch-docs","decision":"allow",
+                "conditions":{"domain":"web","action":"fetch"},
+                "requirements":{"url":{"schemes":["https"],"hosts":["docs.example.com"]}},
+                "on_unmet":{"decision":"deny"}}),
+        ])
+        .unwrap()
+        .to_string();
+        let bundle = Bundle::capture(
+            "schema_version: 1\npacks: []\nrules: rules.yml\n",
+            &[],
+            Some(&rules),
+        )
+        .unwrap();
+        let context = review::mcp::initialize_fixture(root.path(), &bundle);
+        for agent in ["claude", "codex"] {
+            for option in [
+                "curl -fsSo",
+                "curl -fsS -o ",
+                "wget --no-hsts --no-netrc -qO",
+                "wget --no-hsts --no-netrc --output-document=",
+            ] {
+                let source = format!(
+                    "{option}'{}' https://docs.example.com/catalog.json",
+                    output.display()
+                );
+                let value = unscoped_shell(root.path(), agent, &source);
+                assert_eq!(
+                    denial_decision(&value),
+                    "deny",
+                    "{scope}: {source}: {value}"
+                );
+                let message = reason(&value);
+                if scope == "write" {
+                    let arguments = propose_offered(&context, message);
+                    assert_eq!(
+                        arguments["change"],
+                        json!({"kind":"access_path_add","access":"write","path":folder}),
+                        "{source}: {value}"
+                    );
+                } else {
+                    assert!(
+                        message.contains("outside the location required by the rule"),
+                        "{value}"
+                    );
+                    assert!(!message.contains("access_path_add"), "{value}");
+                }
+            }
         }
     }
     assert!(!output.exists());
@@ -6575,7 +6606,7 @@ fn interpreter_review_explains_why_an_allowed_argv_still_asks() {
 #[test]
 fn compound_interpreter_guidance_matches_native_hooks_and_policy_evaluate() {
     let script = "node scripts/check.mjs";
-    let compound = "node scripts/check.mjs && git status --short";
+    let compound = "node scripts/check.mjs || git status --short";
     for trust in [true, false] {
         let root = assert_fs::TempDir::new().unwrap();
         let mut script_rule = json!({"id":"fixture-script","decision":"allow",

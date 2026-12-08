@@ -110,12 +110,15 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
         working_files: None,
     };
     let script = "node scripts/check.mjs";
-    let compound = "node scripts/check.mjs && git status --short";
+    // The interpreter on the left of `||` still requires compound review.
+    let compound = "node scripts/check.mjs || git status --short";
     let trusted = json!({"id":"fixture-script","decision":"allow","trust_execution":true,
         "conditions":{"domain":"argv","executable":"node","cwd":{"within":{"root":"project"}},
             "arguments":{"kind":"exact","values":["scripts/check.mjs"]}}});
     let status = json!({"id":"fixture-status","decision":"allow","conditions":{"domain":"argv",
         "executable":"git","arguments":{"kind":"exact","values":["status","--short"]}}});
+    let diff = json!({"id":"fixture-diff","decision":"ask","conditions":{"domain":"argv",
+        "executable":"git","arguments":{"kind":"exact","values":["diff"]}}});
     let shell_rule = |source: &str, decision: &str| {
         json!({"id":"whole-request","decision":decision,
         "conditions":{"domain":"shell","dialect":"bash","source":source}})
@@ -145,7 +148,7 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
         (Some(environment_deny), Decision::Deny, false),
         (Some(shell_rule(compound, "ask")), Decision::Allow, false),
     ] {
-        let rules: Vec<_> = [trusted.clone(), status.clone()]
+        let rules: Vec<_> = [trusted.clone(), status.clone(), diff.clone()]
             .into_iter()
             .chain(extra)
             .collect();
@@ -156,7 +159,7 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
         assert_eq!(report.decision, Decision::Ask);
         assert_eq!(report.standalone_interpreter_next_action().is_some(), split);
         if split {
-            let spaced = evaluate(&engine, "node  scripts/check.mjs && git status --short");
+            let spaced = evaluate(&engine, "node  scripts/check.mjs || git status --short");
             assert!(
                 spaced
                     .standalone_interpreter_next_action()
@@ -166,11 +169,11 @@ fn compound_interpreter_guidance_requires_a_standalone_allow_and_no_other_ask() 
         }
 
         for source in [
-            "node scripts/check.mjs && fixture-unreviewed",
+            "node scripts/check.mjs || git diff",
             "node scripts/check.mjs | git status --short",
             "node scripts/check.mjs 2>&1 && git status --short",
-            "node scripts/check.mjs && >/dev/null",
-            "node\tscripts/check.mjs && git status --short",
+            "node scripts/check.mjs || >/dev/null",
+            "node\tscripts/check.mjs || git status --short",
             "cd . && node scripts/check.mjs",
         ] {
             let report = evaluate(&engine, source);
@@ -206,7 +209,7 @@ fn compound_interpreter_guidance_keeps_conditions_and_cancellation() {
     .unwrap()
     .to_string();
     let engine = Evaluator::new(vec![(Scope::Project, snapshot(&[], Some(&rules)))]).unwrap();
-    let guarded = "git status --short || node scripts/check.mjs";
+    let guarded = "node scripts/check.mjs || git status --short";
     let call_count = Cell::new(0);
     let report = evaluate_shell(&engine, guarded, &context, &|| {
         call_count.set(call_count.get() + 1);
@@ -232,7 +235,7 @@ fn compound_interpreter_guidance_keeps_conditions_and_cancellation() {
     });
     assert!(matches!(interrupted, Err(Error::Interrupted)));
 
-    let long_source = format!("node {long_path} && git status --short");
+    let long_source = format!("node {long_path} || git status --short");
     let report = evaluate_shell(&engine, &long_source, &context, &|| Ok(())).unwrap();
     assert_eq!(report.decision, Decision::Ask);
     assert!(report.standalone_interpreter_next_action().is_none());
