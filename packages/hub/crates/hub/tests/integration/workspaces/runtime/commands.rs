@@ -957,6 +957,128 @@ fn ctrl_c_timeouts_and_left_descendants_are_owned_and_independent_of_services() 
     assert_eq!(runtime.stop()["state"], "stopped");
 }
 
+/// Moves itself into a new session or process group, as test runners and Git
+/// maintenance do, records its PID in a file and sleeps.
+const DETACH: &str = r#"import os, sys, time
+os.setsid() if sys.argv[1] == "session" else os.setpgid(0, 0)
+open(sys.argv[2], "w").write(str(os.getpid()))
+time.sleep(float(sys.argv[3]))"#;
+
+fn exec_detaching(runtime: &Runtime, options: &[&str], script: &str) -> std::process::Output {
+    let mut args = vec!["process", "exec", "--workspace", "acme"];
+    args.extend_from_slice(options);
+    args.extend(["--", "/bin/sh", "-c", script, "sh", DETACH]);
+    run_hub(runtime, &args)
+}
+
+#[test]
+fn execs_follow_descendants_that_start_their_own_session_or_process_group() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let checkout = &runtime.manager.checkout;
+    let completes = "python3 -c \"$1\" session /dev/null 0.5 && python3 -c \"$1\" group /dev/null 0.5 && echo finished";
+    // The recorded route, as MCP process_exec uses, completes with the exit status.
+    let recorded = exec_detaching(&runtime, &["--json"], completes);
+    let envelope = json_output(&recorded);
+    assert_eq!(recorded.status.code(), Some(0), "{envelope}");
+    assert_eq!(envelope["data"]["command"]["exit_code"], 0, "{envelope}");
+    assert_eq!(
+        envelope["data"]["command"]["failure"],
+        Value::Null,
+        "{envelope}"
+    );
+    // The piped route streams output and returns the program's own status.
+    let piped = exec_detaching(&runtime, &[], &format!("{completes} && exit 5"));
+    assert_eq!(
+        piped.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&piped.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&piped.stdout), "finished\n");
+
+    // A timeout still stops a descendant in its own session.
+    let timed = exec_detaching(
+        &runtime,
+        &["--json", "--timeout-ms", "2000"],
+        "python3 -c \"$1\" session timed 300 & wait",
+    );
+    let envelope = json_output(&timed);
+    assert_eq!(timed.status.code(), Some(124), "{envelope}");
+    assert_eq!(envelope["data"]["command"]["failure"], "timeout");
+    assert!(!alive(&fs::read_to_string(checkout.join("timed")).unwrap()));
+
+    // A program that exits leaving one behind ends the exec, and Hub stops it.
+    // The subshell keeps its own group while it waits, so its detached child
+    // stays a verified descendant however late the guard first observes it.
+    let leave = |file: &str| {
+        format!(
+            "(python3 -c \"$1\" group {file} 300 & wait) & while [ ! -s {file} ]; do sleep 0.05; done; exit 0"
+        )
+    };
+    let left = exec_detaching(&runtime, &["--json"], &leave("left"));
+    let envelope = json_output(&left);
+    assert_eq!(envelope["data"]["command"]["exit_code"], 0, "{envelope}");
+    assert_eq!(
+        envelope["data"]["command"]["failure"],
+        "command: job_descendants"
+    );
+    assert_eq!(envelope["data"]["command"]["state"], "stopped");
+    assert!(!alive(&fs::read_to_string(checkout.join("left")).unwrap()));
+    // The piped route returns the program's status and stops it too.
+    let piped_left = exec_detaching(&runtime, &[], &leave("piped_left"));
+    assert_eq!(
+        piped_left.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&piped_left.stderr)
+    );
+    assert!(!alive(
+        &fs::read_to_string(checkout.join("piped_left")).unwrap()
+    ));
+}
+
+#[test]
+fn cancelling_an_exec_stops_descendants_in_their_own_session() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    let runtime = Runtime::new(json!({"version":2}));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hub"))
+        .envs(scope_env(&runtime.manager.root))
+        .args(project_args(&runtime.manager.root))
+        .args([
+            "process",
+            "exec",
+            "--workspace",
+            "acme",
+            "--request-id",
+            "000000000000000000000000000c7a1d",
+            "--",
+            "/bin/sh",
+            "-c",
+            "python3 -c \"$1\" session cancelled 300 & wait",
+            "sh",
+            DETACH,
+        ])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = runtime.manager.checkout.join("cancelled");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&pid).map_or(true, |text| text.is_empty()) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    kill(
+        Pid::from_raw(i32::try_from(command.id()).unwrap()),
+        Signal::SIGINT,
+    )
+    .unwrap();
+    assert_eq!(command.wait().unwrap().code(), Some(130));
+    assert!(!alive(&fs::read_to_string(&pid).unwrap()));
+}
+
 #[test]
 fn session_execs_start_an_owner_forward_signals_time_out_and_block_cleanup() {
     use nix::sys::signal::Signal;

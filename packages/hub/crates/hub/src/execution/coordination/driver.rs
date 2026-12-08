@@ -451,7 +451,10 @@ impl Engine {
     )]
     fn drive_services(&self, generation: &str, plan: &Plan, mut run: Run) -> Result<bool> {
         let mut guards: BTreeMap<String, Guard> = BTreeMap::new();
-        let root = lock(&self.store)?.root.clone();
+        let (root, ad_hoc) = {
+            let store = lock(&self.store)?;
+            (store.root.clone(), ad_hoc_command(&store.state, generation))
+        };
         for (name, observation) in &run.services {
             if let Some(birth) = &observation.guard {
                 let controller = process::controller::load(&run, name)?;
@@ -565,7 +568,7 @@ impl Engine {
             if stopping {
                 observe_cleanup(&mut run, &mut guards)?;
             } else {
-                observe(plan, &mut run, &mut guards, was_running)?;
+                observe(plan, &mut run, &mut guards, was_running, ad_hoc)?;
                 let mut refresh_after_ready = false;
                 // A cleanup receipt for a finite command precedes the result
                 // that releases its dependencies and wakes its caller.
@@ -593,7 +596,7 @@ impl Engine {
                     }
                 }
                 if refresh_after_ready {
-                    observe(plan, &mut run, &mut guards, was_running)?;
+                    observe(plan, &mut run, &mut guards, was_running, ad_hoc)?;
                 }
             }
             if run.failure.is_some() && !was_running {
@@ -1715,6 +1718,19 @@ fn startup_readiness_failure(
     })
 }
 
+/// Whether a generation runs an ad hoc exec or shell, as its creating
+/// execution recorded at admission. Such a program ends its execution: it
+/// never waits for descendants it followed into other process groups.
+fn ad_hoc_command(state: &Registry, generation: &str) -> bool {
+    state
+        .executions
+        .instances
+        .get(generation)
+        .and_then(|instance| state.executions.executions.get(&instance.creator_execution))
+        .is_some_and(|execution| execution.command_kind.is_some())
+}
+
+/// `ad_hoc` ends a followed job at program exit (see [`ad_hoc_command`]).
 #[expect(
     clippy::too_many_lines,
     reason = "one observation combines process, endpoint and readiness evidence before choosing its phase"
@@ -1724,6 +1740,7 @@ fn observe(
     run: &mut Run,
     guards: &mut BTreeMap<String, Guard>,
     was_running: bool,
+    ad_hoc: bool,
 ) -> Result<()> {
     let single_target = run.services.len() == 1;
     for (name, guard) in guards {
@@ -1921,7 +1938,7 @@ fn observe(
             } else if report.exit_code.is_some()
                 && !report.members.is_empty()
                 && service.terminal.is_none()
-                && !service.follow_process_groups
+                && (!service.follow_process_groups || ad_hoc)
             {
                 failure = Some(format!("{name}: job_descendants"));
                 "failed"

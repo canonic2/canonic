@@ -160,6 +160,14 @@ Hub stops owned background children and verifies cleanup before releasing the
 workspace. `hub status` reports the hosting execution, and workspace stop
 includes it, with the usual safeguard against stopping your own session.
 
+Without a PTY, host exec follows verified descendants across process groups and
+sessions, so a test runner such as `cargo nextest`, whose test processes finish
+before it does, completes with its own exit status. The exec ends when its
+program exits, and Hub stops descendants still running then, such as Git's
+detached background maintenance. A piped exec returns the program's exit status;
+a recorded-output exec, including MCP `process_exec`, reports
+`job_descendants`. Cancellation and `--timeout-ms` also stop followed descendants.
+
 ### Exec across one project
 
 ```sh

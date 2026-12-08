@@ -379,9 +379,12 @@ fn prepare_command(
         process::plan::CommandSpec {
             // Codex treats TMPDIR as a writable root and rejects symlinks there.
             use_storage_temp: agent_kind == Some("codex"),
-            // Native relays can start helpers in their own process groups.
-            follow_process_groups: matches!(agent_kind, Some("claude" | "codex"))
-                && input.terminal.is_some_and(|terminal| terminal.pipe),
+            // Test runners and native relays start descendants in their own
+            // process groups or sessions; the program's exit still ends the
+            // exec. A PTY keeps its terminal job control; Compose maintenance
+            // stays contained.
+            follow_process_groups: maintenance.is_none()
+                && input.terminal.is_none_or(|terminal| terminal.pipe),
             command: if maintenance.is_some() {
                 vec!["docker".into()]
             } else {
