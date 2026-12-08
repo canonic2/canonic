@@ -76,6 +76,10 @@ pub(crate) enum Error {
     UnsupportedReleases(String),
     #[error("invalid review input or state: {0}")]
     Invalid(&'static str),
+    /// A newer proposal from the same interaction replaced this one; earlier
+    /// releases did not record which.
+    #[error("{}", superseded_text(.by.as_deref()))]
+    Superseded { by: Option<String> },
     #[error(
         "command check {index} expected {expected:?}, but the proposed policy returns {actual:?}. {evidence} Revise the rule or its stated scope before asking for approval"
     )]
@@ -254,6 +258,7 @@ impl Error {
             Self::Dependency(_)
             | Self::Policy(_)
             | Self::Invalid(_)
+            | Self::Superseded { .. }
             | Self::CommandCoverage { .. }
             | Self::HookOwnership(_)
             | Self::StateFormat { .. }
@@ -306,6 +311,17 @@ fn alternatives_text(alternatives: &[String], total: usize) -> String {
         let _ = write!(text, " and {} more", total - alternatives.len());
     }
     text
+}
+
+/// The superseded refusal and its next call: inspect the replacement, which
+/// returns its `apply_arguments` while the caller's interaction owns it.
+fn superseded_text(by: Option<&str>) -> String {
+    match by {
+        Some(id) => format!(
+            "proposal {id} from this interaction replaced this one. Call policy_show with proposal_id {id} and apply its apply_arguments if it is still pending"
+        ),
+        None => "a newer proposal from this interaction replaced this one. Find it with policy_show and apply its apply_arguments if it is still pending".into(),
+    }
 }
 
 /// Resolver refusals in Shield's terms: dependency levels are protection profiles.
@@ -619,12 +635,16 @@ pub(crate) fn transition(
     }
     store.update_checkpoint(context, checkpoint, |state| {
         let index = state.proposals.iter().position(|p| p.id == id).ok_or(Error::Missing)?;
+        if context.surface == "mcp" {
+            let proposal = &state.proposals[index];
+            if !proposal_lifecycle::owns(proposal, context) { return Err(Error::ApprovalRequired); }
+            // Closed in any way after the caller's read (superseded, rejected,
+            // applied): return that outcome, the same shape as an unlocked
+            // read, and say nothing changed now.
+            if proposal.status != "pending" { let mut outcome = proposal.summary(); outcome["already_closed"] = json!(true); return Ok(outcome); }
+        }
         store.hydrate_proposal(&mut state.proposals[index])?;
         let proposal = &state.proposals[index];
-        if context.surface == "mcp" {
-            if !proposal_lifecycle::owns(proposal, context) { return Err(Error::ApprovalRequired); }
-            if proposal.status == "withdrawn" { return Ok(proposal.public()); }
-        }
         if proposal.status != "pending" { return Err(Error::Invalid("proposal is terminal or stale")); }
         if proposal.policy_revision != state.policy_revision {
             proposal_lifecycle::close(&mut state.proposals[index], "stale", "base_changed");

@@ -181,3 +181,37 @@ fn installed_pack_selectors_survive_changes_but_are_not_reused_after_removal() {
         ));
     }
 }
+
+#[test]
+fn a_proposal_naming_an_installed_pack_another_way_supersedes_the_earlier_one() {
+    let (root, context, connection) = fixture();
+    let _source = dependency_registry(&root, &context, &json!([]), false);
+    commit_pack_change(
+        &context,
+        &connection,
+        json!({"kind":"pack_add","reference":"acme-dependencies/acme/parent"}),
+        "install",
+    );
+    let selector = selectors(&root)["acme/parent"].clone();
+    let propose = |reference: &Value, key: &str| {
+        let reply = invoke(
+            &context,
+            &connection,
+            "policy_propose",
+            json!({"change":{"kind":"pack_remove","reference":reference},"idempotency_key":key}),
+        );
+        assert!(reply["error"].is_null(), "{reply}");
+        reply["data"]["proposal_id"].as_str().unwrap().to_owned()
+    };
+    let by_selector = propose(&selector, "by-selector");
+    let by_name = propose(&json!("acme/parent"), "by-name");
+    let outcome = review::proposal_outcome(root.path(), &by_selector);
+    assert_eq!(outcome["closed_reason"], "superseded", "{outcome}");
+    let state = Store::open(root.path()).unwrap().read().unwrap();
+    let row = state
+        .proposals
+        .iter()
+        .find(|p| p.id == by_selector)
+        .unwrap();
+    assert_eq!(row.superseded_by(), Some(by_name.as_str()));
+}

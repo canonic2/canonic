@@ -710,7 +710,7 @@ State belongs to one connection, stays usable however long the user takes, and
 is consumed by one retry. Changed arguments, consumed state or missing
 capabilities cannot apply policy. At most eight modern confirmations can wait
 per connection; a confirmation whose proposal has closed, for example because a
-newer proposal superseded it, frees its place. When all eight are open, the call
+newer proposal [superseded](#replay-and-withdrawal) it, frees its place. When all eight are open, the call
 returns an error and the proposal stays pending; answer or cancel one, then retry.
 Disconnect revokes them. Cancelling a completed interim RPC ID does not revoke a later retry;
 the host must discard the state or submit a decline/cancel response.
@@ -731,11 +731,30 @@ when the hook cannot verify their authorization.
 ### Replay and withdrawal
 
 Without an idempotency key, identical arguments return the same proposal;
-changed arguments create another and close the prior live attempt. With a key,
-the same input recovers its saved identity or closed outcome; changed input is
-refused. Reconnect cannot take over a candidate. Closed attempts return no apply
-arguments. To try again while still authorized, prepare with a new
-`idempotency_key` or `supersedes_proposal_id` and obtain a fresh decision.
+changed arguments create another. With a key, the same input recovers its saved
+identity or closed outcome; changed input is refused. Reconnect cannot take over
+a candidate. Closed attempts return no apply arguments. To try again while still
+authorized, prepare with a new `idempotency_key` or `supersedes_proposal_id` and
+obtain a fresh decision.
+
+A connection can hold several pending proposals, for example one from a
+Claude Code session and one from its subagent. A new proposal closes an earlier
+one from the same connection as `superseded` only when it names it in
+`supersedes_proposal_id` or changes the same thing: the same rule ID, the same
+pack or the same access path. Any reference to an installed pack (its name,
+`publisher/name`, an alias or its `pack:` selector) counts as that pack; a pack
+that is not installed yet is matched by `publisher/name`, and `pack_update`
+without a reference counts as every pack. Proposals for other rules, packs and
+paths stay pending. Applying one of them changes the policy revision, so the
+others then refuse with `stale_revision` and need preparing again.
+
+Each proposal lists what it changes in `links.targets`. The superseded proposal
+records the replacement in `links.superseded_by`; `policy_show` shows both.
+Applying it refuses with `invalid_input` and `operator_route` `policy_show`,
+naming that proposal; call `policy_show` with that `proposal_id` and, while it is still
+pending, apply the `apply_arguments` it returns. `policy_withdraw` on a proposal
+that is already closed changes nothing and says so: its result keeps the
+recorded `status` and `closed_reason` and adds `already_closed: true`.
 
 If the reply to `policy_propose` is lost, its proposal may already be saved.
 Retry the identical arguments on the same connection to recover its
@@ -749,8 +768,11 @@ Only the original registered proposer can withdraw a proposal. Repeating an
 owned withdrawal makes no further change. Unrecognized hosts can inspect and
 propose, but advertising form support does not grant authority to change policy or
 install native hooks. A prepared review stays pending while the connection
-that prepared it is live, however long the user takes. Preparing again in the
-same interaction replaces it, and a change to the policy files makes it stale.
+that prepared it is live, however long the user takes. A later proposal on the
+same connection replaces it only when it names it in `supersedes_proposal_id` or
+changes the same rule, pack or access path (see
+[Replay and withdrawal](#replay-and-withdrawal)), and a change to the policy files
+makes it stale.
 Disconnect or process death closes its candidates, and the agent session ending
 (its SessionEnd hook) closes unapplied reviews associated with that session.
 The end of a turn leaves them open, so the user can answer in the next turn.

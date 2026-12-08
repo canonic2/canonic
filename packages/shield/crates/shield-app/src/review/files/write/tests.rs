@@ -339,3 +339,17 @@ fn files_an_edit_no_longer_produces_are_removed() {
     // A stale local layer would otherwise keep applying.
     assert!(!local.path().exists());
 }
+
+#[test]
+fn a_proposal_superseded_before_the_write_names_its_replacement() {
+    let (root, context) = crate::review::tests::enrolled();
+    let (id, _) = proposed(&context, "acme-read");
+    let mut state = Store::open(root.path()).unwrap().read_checkpoint().unwrap();
+    let row = state.proposals.iter_mut().find(|row| row.id == id).unwrap();
+    crate::review::proposal_lifecycle::supersede(row, "acme-replacement");
+    let refused = applied(&mut state, &context, &id, "operator-cli").unwrap_err();
+    assert!(
+        matches!(&refused, Error::Superseded { by } if by.as_deref() == Some("acme-replacement")),
+        "{refused:?}"
+    );
+}

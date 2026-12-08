@@ -209,6 +209,10 @@ pub(crate) struct Proposal {
     pub(super) reviewed_paths: Option<BTreeMap<String, Option<String>>>,
 }
 impl Proposal {
+    /// The proposal that replaced this one, when it closed as superseded.
+    pub(crate) fn superseded_by(&self) -> Option<&str> {
+        self.links["superseded_by"].as_str()
+    }
     /// The exact arguments applying this proposal takes. The proposal must be
     /// hydrated; the digest binds the files it writes.
     pub(crate) fn apply_arguments(&self) -> Value {

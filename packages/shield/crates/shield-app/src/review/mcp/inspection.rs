@@ -231,7 +231,10 @@ pub(super) fn withdraw(
         return Err(Failure::Refused(&FOREIGN_WITHDRAWAL));
     }
     if row.status != "pending" {
-        return Ok(row.summary());
+        // Nothing changes now; the summary keeps why it closed.
+        let mut outcome = row.summary();
+        outcome["already_closed"] = json!(true);
+        return Ok(outcome);
     }
     drop(state);
     match crate::review::transition(context, id, "withdraw", checkpoint) {

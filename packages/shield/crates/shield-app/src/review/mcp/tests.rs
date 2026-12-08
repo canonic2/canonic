@@ -2287,8 +2287,9 @@ fn full_retained_proposals_refuse_without_a_review_and_retry_route() {
     assert_eq!(error["code"], "capacity_reached", "{refused}");
     assert!(error["operator_route"].is_null(), "{refused}");
     let message = error["message"].as_str().unwrap();
+    // The seed changes another rule, so it stays pending.
     for expected in [
-        "0 pending",
+        "1 pending",
         "1024 retained",
         "limit 1024",
         "24-hour recovery window",

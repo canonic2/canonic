@@ -107,6 +107,68 @@ pub(super) enum Change {
     },
 }
 
+impl Change {
+    /// What the change writes, as keys that a later change to the same thing
+    /// shares: a rule ID, a pack's `publisher/name` (`pack:*` for every pack)
+    /// or an access path. The layer is ignored. `installed` names the
+    /// installed pack a reference selects; a pack that is not installed is
+    /// keyed by the reference's last two segments, without its version.
+    fn targets(&self, installed: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+        let pack = |reference: &str| {
+            if let Some(id) = installed(reference) {
+                return format!("pack:{id}");
+            }
+            let unversioned = reference.split('@').next().unwrap_or_default();
+            let mut parts = unversioned.rsplit('/');
+            let name = parts.next().unwrap_or_default();
+            match parts.next() {
+                Some(publisher) => format!("pack:{publisher}/{name}"),
+                None => format!("pack:{name}"),
+            }
+        };
+        match self {
+            Self::RuleAdd { rule, .. } => vec![format!("rule:{}", rule.id)],
+            Self::RuleEdit { rule_id, rule, .. } => {
+                vec![format!("rule:{rule_id}"), format!("rule:{}", rule.id)]
+            }
+            Self::RuleRemove { rule_id, .. } => vec![format!("rule:{rule_id}")],
+            Self::PackAdd { reference, .. }
+            | Self::PackRemove { reference, .. }
+            | Self::PackConfigure { reference, .. }
+            | Self::PackUpdate {
+                reference: Some(reference),
+            } => vec![pack(reference)],
+            Self::PackUpdate { reference: None } => vec!["pack:*".into()],
+            Self::AccessPathAdd { path, .. } | Self::AccessPathRemove { path, .. } => {
+                vec![format!("access_path:{path}")]
+            }
+        }
+    }
+}
+
+/// Whether a new proposal with `targets` replaces the retained `row`: the
+/// caller named it, or both change a common target.
+fn supersedes(row: &Proposal, named: Option<&str>, targets: &[String]) -> bool {
+    if named == Some(row.id.as_str()) {
+        return true;
+    }
+    let all_packs = |a: &str, b: &str| a == "pack:*" && b.starts_with("pack:");
+    match row.links["targets"].as_array() {
+        Some(previous) => previous.iter().filter_map(Value::as_str).any(|old| {
+            targets
+                .iter()
+                .any(|new| new.as_str() == old || all_packs(new, old) || all_packs(old, new))
+        }),
+        // Earlier releases only recorded a target for single-rule proposals.
+        None => {
+            !row.rule_id.is_empty()
+                && targets
+                    .iter()
+                    .any(|new| new.strip_prefix("rule:") == Some(row.rule_id.as_str()))
+        }
+    }
+}
+
 /// The configuration layer a change writes: shared project files, or the
 /// developer's uncommitted local configuration.
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -506,6 +568,13 @@ pub(super) fn propose(
     .ok()
     .flatten()
     .unwrap_or(Value::Null);
+    let installed = |reference: &str| super::packs::installed_id(&before, reference);
+    let mut targets: Vec<String> = changes
+        .iter()
+        .flat_map(|change| change.targets(&installed))
+        .collect();
+    targets.sort();
+    targets.dedup();
     store.update_checkpoint(context, checkpoint, |state| {
         state.check_operations()?;
         if state.policy_revision != before.policy_revision
@@ -527,14 +596,17 @@ pub(super) fn propose(
         }
         if input.supersedes_proposal_id.as_ref().is_some_and(|id| !state.proposals.iter().any(|p| p.id == *id)) { return Err(Error::Missing); }
         super::web_reviews::check_proposal(state, context, &input.review_ids)?;
+        let id = state.id("proposal");
         for previous in &mut state.proposals {
-            if super::proposal_lifecycle::owns(previous, context) {
-                super::proposal_lifecycle::close(previous, "withdrawn", "superseded");
+            if previous.status == "pending"
+                && super::proposal_lifecycle::owns(previous, context)
+                && supersedes(previous, input.supersedes_proposal_id.as_deref(), &targets)
+            {
+                super::proposal_lifecycle::supersede(previous, &id);
             }
         }
         super::proposal_lifecycle::reclaim(state);
         capacity(&state.proposals)?;
-        let id = state.id("proposal");
         super::web_reviews::attach(state, context, &input.review_ids, &id)?;
         let (kind, rule_id) = match changes.as_slice() {
             [change] => (json!(change)["kind"].as_str().unwrap_or_default().to_owned(), match change { Change::RuleAdd { rule, .. } | Change::RuleEdit { rule, .. } => rule.id.clone(), Change::RuleRemove { rule_id, .. } => rule_id.clone(), _ => String::new() }),
@@ -543,11 +615,14 @@ pub(super) fn propose(
         let event = state.event("proposal_created", context, json!({"proposal_id":id,"source_entry_id":input.source_entry_id,"supersedes_proposal_id":input.supersedes_proposal_id}),json!({"agent_reason":input.agent_reason}),json!({"operation":kind,"policy_revision":state.policy_revision}));
         let mut event = event;
         event["links"]["review_ids"] = json!(input.review_ids);
+        // The row alone keeps its targets, to find what a later proposal replaces.
+        let mut links = event["links"].clone();
+        links["targets"] = json!(targets);
         event["details"]["presentation"] =
             super::model::presentation::digest(&presentation_ref);
         event["details"]["before_candidate"] = json!(presentation_before);
         event["details"]["after_candidate"] = json!(presentation_after);
-        let row = Proposal { id, created_at:event["recorded_at"].as_str().ok_or(Error::Invalid("timestamp unavailable"))?.into(), status:"pending".into(), provenance:context.provenance(), links:event["links"].clone(), reasons:event["reasons"].clone(), policy_revision:state.policy_revision.clone(),target_scope:"project".into(),operation:kind,rule_id,candidate_digest:presentation_after.clone(),base_digest:presentation_before.clone(),files:files.clone(),candidate,base_candidate:base_candidate.clone(),retired_candidate:None,retired_base_candidate:None,base_metadata:before.operator.clone(),candidate_metadata:meta,receipt:Value::Null,comparison,presentation:presentation_ref,operator:None,retry_key:retry_key.clone(),retry_owner:context.retry_owner(),signature,reviewed_files:None, reviewed_paths, interaction:Some(super::proposal_lifecycle::Interaction::new(context)?), closed_reason:None };
+        let row = Proposal { id, created_at:event["recorded_at"].as_str().ok_or(Error::Invalid("timestamp unavailable"))?.into(), status:"pending".into(), provenance:context.provenance(), links, reasons:event["reasons"].clone(), policy_revision:state.policy_revision.clone(),target_scope:"project".into(),operation:kind,rule_id,candidate_digest:presentation_after.clone(),base_digest:presentation_before.clone(),files:files.clone(),candidate,base_candidate:base_candidate.clone(),retired_candidate:None,retired_base_candidate:None,base_metadata:before.operator.clone(),candidate_metadata:meta,receipt:Value::Null,comparison,presentation:presentation_ref,operator:None,retry_key:retry_key.clone(),retry_owner:context.retry_owner(),signature,reviewed_files:None, reviewed_paths, interaction:Some(super::proposal_lifecycle::Interaction::new(context)?), closed_reason:None };
         let result = {
             let _trace = crate::diagnostics::trace::span("proposal.present");
             present(&row)?
@@ -1216,5 +1291,62 @@ mod prepared_binding_tests {
         hydrated.candidates.get_mut("project").unwrap()["config"] =
             json!("schema_version: 1\npacks: []\n\n");
         assert_ne!(binding, prepared_binding(&hydrated));
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn targets(change: &Value) -> Vec<String> {
+        serde_json::from_value::<Change>(change.clone())
+            .unwrap()
+            .targets(&|_| None)
+    }
+
+    #[test]
+    fn an_installed_pack_has_one_target_whatever_reference_selects_it() {
+        let installed = |reference: &str| {
+            ["git", "team/git", "acme/git", "pack:0b5c"]
+                .contains(&reference)
+                .then(|| "acme/git".to_owned())
+        };
+        let keys: std::collections::BTreeSet<_> = ["git", "team/git", "pack:0b5c"]
+            .into_iter()
+            .flat_map(|reference| {
+                serde_json::from_value::<Change>(
+                    json!({"kind":"pack_configure","reference":reference,"set":{"mode":"strict"}}),
+                )
+                .unwrap()
+                .targets(&installed)
+            })
+            .collect();
+        assert_eq!(keys, ["pack:acme/git".to_owned()].into());
+    }
+
+    #[test]
+    fn changes_to_one_pack_or_path_share_a_target_whatever_their_form() {
+        assert_eq!(
+            targets(&json!({"kind":"pack_add","reference":"acme-tools/acme/git@1.2.0"})),
+            targets(&json!({"kind":"pack_remove","reference":"acme/git"})),
+        );
+        assert_eq!(
+            targets(&json!({"kind":"pack_update"})),
+            vec!["pack:*".to_owned()]
+        );
+        assert_eq!(
+            targets(&json!({"kind":"access_path_add","access":"read","path":"docs/"})),
+            targets(
+                &json!({"kind":"access_path_remove","access":"deny_read","path":"docs/","layer":"local"})
+            ),
+        );
+        assert_ne!(
+            targets(&json!({"kind":"access_path_add","access":"read","path":"docs/"})),
+            targets(&json!({"kind":"access_path_add","access":"read","path":"src/"})),
+        );
+        assert_eq!(
+            targets(&json!({"kind":"rule_remove","rule_id":"acme-tool"})),
+            vec!["rule:acme-tool".to_owned()]
+        );
     }
 }

@@ -256,3 +256,37 @@ fn pack_updates_notice_reaches_structured_and_text_results_without_proposing() {
             .is_dir()
     );
 }
+
+#[test]
+fn withdrawing_a_closed_proposal_says_nothing_changed_and_why() {
+    let summary = |data: Value| {
+        crate::mcp::messages::summary(
+            "policy_withdraw",
+            None,
+            &json!({"data":data,"error":null,"missing":[],"truncated":false}),
+        )
+    };
+    let superseded = summary(json!({"status":"withdrawn","closed_reason":"superseded",
+        "links":{"superseded_by":"acme-replacement"},"already_closed":true}));
+    assert!(
+        superseded.contains("already withdrawn (superseded)"),
+        "{superseded}"
+    );
+    assert!(superseded.contains("acme-replacement"), "{superseded}");
+    let applied = summary(json!({"status":"applied","closed_reason":null,"already_closed":true}));
+    assert!(applied.contains("already applied;"), "{applied}");
+    assert!(!applied.contains('('), "{applied}");
+}
+
+#[test]
+fn a_superseded_refusal_routes_to_policy_show_without_generic_retry_advice() {
+    let message = "proposal acme-replacement from this interaction replaced this one. Call policy_show with proposal_id acme-replacement and apply its apply_arguments if it is still pending";
+    let summary = crate::mcp::messages::summary(
+        "policy_apply",
+        None,
+        &json!({"data":null,"missing":[],"truncated":false,"error":{"code":"invalid_input",
+            "message":message,"operator_route":"policy_show"}}),
+    );
+    assert!(summary.contains("acme-replacement"), "{summary}");
+    assert!(!summary.contains("Correct the arguments"), "{summary}");
+}

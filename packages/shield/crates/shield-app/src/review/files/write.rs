@@ -422,7 +422,15 @@ fn applied(state: &mut State, context: &Context, id: &str, mechanism: &str) -> R
         return Err(Error::ApprovalRequired);
     }
     if row.status != "pending" {
-        return Err(Error::StaleSnapshot);
+        // A proposal superseded after the caller's first check still routes
+        // to its replacement; any other closure reads as a changed base.
+        return Err(if row.closed_reason.as_deref() == Some("superseded") {
+            Error::Superseded {
+                by: row.superseded_by().map(str::to_owned),
+            }
+        } else {
+            Error::StaleSnapshot
+        });
     }
     crate::review::proposal_lifecycle::applied(row);
     row.operator = Some(json!({"operator_id":null,"display_name":null,"mechanism":mechanism}));
