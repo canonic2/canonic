@@ -246,10 +246,13 @@ pub(super) fn changes(plan: &Plan) -> Vec<Value> {
         .collect()
 }
 
+/// Whether the plan writes or withdraws native tool permissions for Claude or
+/// Codex, which binds its publication to the reviewed policy revision.
 pub(super) fn publishes_permissions(plan: &Plan) -> bool {
     plan.scope_reason.as_deref() == Some(CANCEL_REASON)
         || !plan.claude_mcp_bindings.is_empty()
         || owned(plan.previous.as_ref()).ok() != owned(plan.desired.as_ref()).ok()
+        || super::codex_permissions::publishes(plan)
 }
 
 pub(super) const SETTINGS: &str = ".claude/settings.local.json";

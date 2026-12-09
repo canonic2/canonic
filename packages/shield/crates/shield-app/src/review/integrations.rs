@@ -84,6 +84,7 @@ pub(crate) mod host_definition;
 pub(crate) use choice::IntegrationChoice;
 pub(in crate::review) mod activation;
 mod claude_permissions;
+mod codex_permissions;
 mod connections;
 pub(crate) use activation::resume_launch as resume_mcp_launch;
 mod legacy;
@@ -142,6 +143,10 @@ pub(in crate::review) struct Registration {
     /// refuse the new field rather than discarding it while editing a registration.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     claude_mcp_permissions: crate::agents::claude_permissions::Rules,
+    /// Exact Codex tool settings Shield wrote into project server tables it
+    /// does not own, such as Hub's, by alias and tool.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    codex_mcp_permissions: crate::agents::codex_permissions::Tools,
     /// The exact publisher definition files Shield wrote, when one is set up.
     /// The record key predates Hub and stays `box_definition`.
     #[serde(
@@ -175,6 +180,8 @@ pub(in crate::review) struct Plan {
     pub(in crate::review) handed_over: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     claude_mcp_bindings: claude_permissions::Bindings,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    codex_mcp_bindings: codex_permissions::Bindings,
 }
 
 pub(in crate::review) fn registration(meta: &Value) -> Result<Option<Registration>, Error> {
@@ -556,6 +563,7 @@ pub(in crate::review) fn apply_owned_guarded(
         && plan.scope_reason.as_deref() != Some(claude_permissions::CANCEL_REASON);
     let activation = activation::publication_owner(expected, activation, native_authority)?;
     claude_permissions::validate(root, plan)?;
+    codex_permissions::validate(root, plan)?;
     // The connections reviewed came from the policy files; refuse files that
     // changed since. Without files there are no connections to compare.
     let files_revision = if crate::layout::configured(root) {
@@ -623,6 +631,7 @@ pub(in crate::review) fn apply_owned_guarded(
     files::validate_plan_recovery(root, plan)?;
     publish(root, plan)?;
     claude_permissions::validate(root, plan)?;
+    codex_permissions::validate(root, plan)?;
     files::publish_plan(root, plan)?;
     store.update_checkpoint(context, &|| Ok(()), |state| {
         activation::check_owner(state, expected, activation)?;

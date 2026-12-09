@@ -7,6 +7,7 @@ mod antigravity;
 mod claude_code;
 pub(crate) use claude_code::permissions as claude_permissions;
 mod codex;
+pub(crate) use codex::permissions as codex_permissions;
 mod copilot;
 pub(crate) mod detection;
 mod feedback;

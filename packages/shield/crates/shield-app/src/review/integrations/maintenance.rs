@@ -90,6 +90,11 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
             "maintenance captured omitted Claude MCP permissions",
         ));
     }
+    if !plan.affects("codex") && !plan.codex_mcp_bindings.is_empty() {
+        return Err(Error::Invalid(
+            "maintenance captured omitted Codex MCP permissions",
+        ));
+    }
     for adapter in agents::ADAPTERS {
         let id = adapter.spec().id;
         if plan.affects(id) {
@@ -109,6 +114,12 @@ pub(super) fn validate(plan: &Plan) -> Result<(), Error> {
                     .into_iter()
                     .flatten()
                     .any(|r| !r.claude_mcp_permissions.is_empty()))
+            || (id == "codex"
+                && old.map(|r| &r.codex_mcp_permissions) != new.map(|r| &r.codex_mcp_permissions)
+                && [old, new]
+                    .into_iter()
+                    .flatten()
+                    .any(|r| !r.codex_mcp_permissions.is_empty()))
         {
             return Err(Error::Invalid(
                 "maintenance changed an omitted agent's ownership",
@@ -219,6 +230,7 @@ mod tests {
             files: Vec::new(),
             handed_over: Vec::new(),
             claude_mcp_bindings: std::collections::BTreeMap::new(),
+            codex_mcp_bindings: std::collections::BTreeMap::new(),
             targets: Some(vec!["codex".into()]),
             scope_reason: None,
         }

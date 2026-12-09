@@ -282,6 +282,20 @@ fn connection_details(out: &mut String, value: &Value) -> bool {
         let tool = label(&change["tool"]);
         let _ = writeln!(out, "{action} Claude native {decision} for {tool}.");
     }
+    for change in rows(&value["codex_mcp_permission_changes"]) {
+        let action = if change["added"] == true {
+            "Add"
+        } else {
+            "Remove"
+        };
+        let _ = writeln!(
+            out,
+            "{action} Codex native {} for {} on {}.",
+            label(&change["decision"]),
+            label(&change["tool"]),
+            label(&change["server"])
+        );
+    }
     for connection in rows(&value["connection_changes"]) {
         let action = label(&connection["change"]);
         let _ = writeln!(
