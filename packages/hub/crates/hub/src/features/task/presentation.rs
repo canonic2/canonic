@@ -79,6 +79,32 @@ pub(crate) fn render(data: &Value) -> String {
             out.push_str(&format!("Runtime: {state} ({observation})\n"));
         }
         let next = data.get("next").unwrap_or(data);
+        let reports = &data["reports"];
+        if let Some(items) = reports["items"].as_array() {
+            if let Some(total) = reports["total"].as_u64() {
+                out.push_str(&format!("Reports: {total}\n"));
+            } else {
+                out.push_str("Latest reports:\n");
+            }
+            for report in items {
+                out.push_str(&format!(
+                    "  {} ({})\n",
+                    text(&report["id"]),
+                    text(&report["outcome"])
+                ));
+            }
+            if let Some(unavailable) = reports["unavailable_total"]
+                .as_u64()
+                .filter(|total| *total > 0)
+            {
+                out.push_str(&format!("Unreadable reports in this scan: {unavailable}\n"));
+            }
+        } else if reports["status"] == "unavailable" {
+            out.push_str(&format!(
+                "Reports unavailable ({})\n",
+                text(&reports["code"])
+            ));
+        }
         for group in ["steps", "parent_steps", "obstructed"] {
             for object in next[group].as_array().into_iter().flatten() {
                 record(&mut out, object);

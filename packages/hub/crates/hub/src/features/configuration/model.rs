@@ -35,6 +35,30 @@ pub(crate) struct Recipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Sandbox")]
     pub(crate) sandbox: Option<Sandbox>,
+    /// Foreground agent run reporting for this project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Reporting")]
+    pub(crate) reporting: Option<Reporting>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reporting {
+    /// Measure foreground agent runs when the call does not choose explicitly.
+    #[serde(default)]
+    pub(crate) measure_by_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Retention")]
+    pub(crate) retention: Option<Retention>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Retention {
+    /// Maximum inactivity in days for reports when pruning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "std::num::NonZeroU32")]
+    pub(crate) max_age_days: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]

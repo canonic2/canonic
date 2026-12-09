@@ -190,6 +190,64 @@ the client handles the interim response and repeats the same call with its
 `requestState` and your `inputResponses`. Closing the connection stops its
 relay runs. Hub offers no tool arguments for entering approvals or form answers.
 
+#### Save and compare run measurements
+
+Set `"measure": true` on `agent_run` to save the foreground turn as a
+project report. The result includes its `report_id`. While the turn is
+waiting for input, you can find it with `report_list` and inspect its
+incomplete record with `report_show`. An explicit `false` disables capture.
+With the field omitted, Hub inherits the decision from a verified calling
+relay or uses the project's default. [Reporting configuration](configuration.md#configure-run-reporting)
+
+If Hub cannot resolve inherited or default capture, the turn can still run
+with `report_status: "unavailable"` and a structured `report_error`. An
+explicit request to measure can fail before launch if Hub cannot save its
+report. If a report reaches 128 execution records, further measured children
+can still run. The report counts the omitted executions.
+
+You can include an `evidence` object with `category`, `role`, `skill` and
+`step`. Use short public identifiers for categories, roles and skills, such
+as `"category": "implementation"` and `"skill": "write-tests"`. Specify a
+step by its ID in the selected workspace task. Hub leaves unknown evidence
+empty. It associates nested executions only when it can verify process
+ownership of the calling relay. A call from another coordinator in the same
+workspace starts its own report.
+
+```sh
+hub report list --category implementation --agent codex --limit 10 --json
+hub report show REPORT_ID --json
+hub task show --section summary --json
+```
+
+Reports contain timestamps, the root's elapsed wall time, each execution's
+elapsed time and time awaiting relayed input, and the counters that Hub could
+verify. Child durations can overlap, so read wall time from
+`wall_elapsed_ms`. Token coverage is `complete`, `partial` or `unknown`.
+Missing counters are null. Codex resumed turns need a cumulative baseline
+from the preceding turn. Hub verifies the preceding turn before launch and
+checks adjacency when the new turn ends. Claude's result supplies turn
+counters.
+Model names appear when the native evidence supports the attribution.
+Provider cache counters follow their respective provider's definitions.
+Each execution carries its own counters so overlapping provider aggregates
+stay separate.
+
+The originating task links to its latest reports. You can still list reports
+by task ID after workspace removal or task forgetting. Reports contain
+structured outcomes, identifiers, timings and counters. Prompt text,
+responses, approval payloads and native session IDs are excluded. Capture
+applies to foreground `agent_run` on macOS.
+
+A search can return an `unavailable` list with the IDs and error codes for
+unreadable records encountered on that page. Other reports remain searchable.
+If `report_show` reports an unsupported version, use a Hub build that
+supports that report format.
+
+Use `hub report delete REPORT_ID` to preview deletion and add `--yes` to
+delete. Set a retention age and use `hub report prune` to preview expiry.
+Add `--yes` to delete the eligible records. Both operations preserve active
+reports. [Retention settings](configuration.md#configure-run-reporting)
+
 ### From the command line
 
 Name the kind. `-w` selects the workspace; without it, Hub uses the workspace

@@ -443,6 +443,11 @@ pub enum Command {
     McpInstallation { executable: PathBuf },
     #[command(flatten)]
     Planning(crate::features::task::api::Commands),
+    /// Inspect or remove measured foreground agent runs for this project.
+    Report {
+        #[command(subcommand)]
+        command: crate::features::reporting::Command,
+    },
     /// Start, inspect, message or stop the agents working in a workspace.
     Agent {
         #[command(subcommand)]

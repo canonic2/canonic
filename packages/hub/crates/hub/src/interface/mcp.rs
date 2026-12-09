@@ -625,7 +625,16 @@ impl Server {
             },
             _ => {
                 let Some(command) = commands::command(name, arguments) else {
-                    return Outcome::Tool(envelopes::result(unknown(name)));
+                    let envelope = if name == "report_list" {
+                        envelopes::failure(
+                            envelopes::version(name),
+                            "invalid_arguments",
+                            "Report timestamps and limits must be whole numbers within their documented ranges",
+                        )
+                    } else {
+                        unknown(name)
+                    };
+                    return Outcome::Tool(envelopes::result(envelope));
                 };
                 match confirmation::step(Cli { command, ..base }) {
                     Step::Run(cli) => {

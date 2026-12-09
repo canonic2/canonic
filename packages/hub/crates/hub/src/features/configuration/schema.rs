@@ -25,6 +25,7 @@ fn build(local: bool) -> Value {
     schema["properties"]["services"]["maxProperties"] = json!(128);
     schema["properties"]["commands"]["maxProperties"] = json!(128);
     let defs = &mut schema["$defs"];
+    defs["Retention"]["properties"]["max_age_days"]["maximum"] = json!(u32::MAX);
     defs["Compose"]["properties"]["project_prefix"]["maxLength"] =
         json!(MAX_COMPOSE_PROJECT_PREFIX);
     for field in ["lifecycle", "timeout_ms"] {

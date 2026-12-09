@@ -1,6 +1,6 @@
 //! JSON lines over a managed workspace pipe, with bounded frames and foreground ownership.
 
-use super::{error, native::Kind, request_cancelled};
+use super::{error, native::Kind, request_cancelled, usage::CodexSnapshots};
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
     workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
@@ -16,16 +16,21 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const FRAME_BYTES: usize = 1024 * 1024;
 
 pub(super) struct Connection {
     session: ProtocolSession,
-    frames: Option<Receiver<Result<Value>>>,
+    frames: Option<Receiver<Result<Received>>>,
     reader: Option<JoinHandle<()>>,
     observation: Observation,
+}
+
+pub(super) struct Received {
+    pub(super) frame: Value,
+    pub(super) at: Instant,
 }
 
 #[derive(Clone, Default)]
@@ -36,6 +41,51 @@ struct Watchers {
     closed: bool,
     question: Option<QuestionWatch>,
     retire: Option<Box<dyn FnOnce() + Send>>,
+    codex: Option<CodexCapture>,
+}
+
+struct CodexCapture {
+    thread: String,
+    turn: Option<String>,
+    completed: bool,
+    rerouted: bool,
+    snapshots: CodexSnapshots,
+}
+
+impl CodexCapture {
+    fn record(&mut self, frame: &Value) {
+        if self.completed {
+            return;
+        }
+        if self.turn.is_none() && frame["id"] == 3 && frame.get("method").is_none() {
+            self.turn = frame["result"]["turn"]["id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 512)
+                .map(str::to_owned);
+            return;
+        }
+        let params = &frame["params"];
+        if params["threadId"] != self.thread {
+            return;
+        }
+        let completed = frame["method"] == "turn/completed";
+        let turn = if completed {
+            &params["turn"]["id"]
+        } else {
+            &params["turnId"]
+        };
+        if self.turn.as_deref().is_none_or(|id| turn != id) {
+            return;
+        }
+        match frame["method"].as_str() {
+            Some("thread/tokenUsage/updated") => {
+                self.snapshots.record(&params["tokenUsage"]["total"]);
+            }
+            Some("model/rerouted") => self.rerouted = true,
+            Some("turn/completed") => self.completed = true,
+            _ => {}
+        }
+    }
 }
 
 struct QuestionWatch {
@@ -73,13 +123,52 @@ impl Observation {
         }
     }
 
-    fn publish(&self, send: &SyncSender<Result<Value>>, frame: Result<Value>) -> bool {
-        let watchers = self.watchers();
+    pub(super) fn bind_codex(&self, thread: &str) {
+        self.watchers().codex = Some(CodexCapture {
+            thread: thread.to_owned(),
+            turn: None,
+            completed: false,
+            rerouted: false,
+            snapshots: CodexSnapshots::default(),
+        });
+    }
+
+    pub(super) fn codex_usage(&self, turn: Option<&str>) -> (CodexSnapshots, bool) {
+        self.watchers()
+            .codex
+            .as_ref()
+            .filter(|capture| turn.is_some() && capture.turn.as_deref() == turn)
+            .map_or_else(Default::default, |capture| {
+                (capture.snapshots, capture.rerouted)
+            })
+    }
+
+    fn publish(
+        &self,
+        send: &SyncSender<Result<Received>>,
+        frame: Result<Value>,
+        protocol: bool,
+    ) -> bool {
+        let at = Instant::now();
+        let mut watchers = self.watchers();
+        if let Ok(frame) = &frame {
+            if let Some(codex) = watchers.codex.as_mut() {
+                codex.record(frame);
+            }
+            // Telemetry never takes a slot needed by an approval, withdrawal
+            // or completion, even while the caller is parked for input.
+            if !protocol {
+                return true;
+            }
+        }
         let changed = watchers
             .question
             .as_ref()
             .filter(|question| frame.as_ref().is_ok_and(|frame| (question.matches)(frame)));
-        if send.try_send(frame).is_err() {
+        if send
+            .try_send(frame.map(|frame| Received { frame, at }))
+            .is_err()
+        {
             return false;
         }
         // Arm and publish under one lock. A newly armed caller can drain everything
@@ -106,7 +195,7 @@ impl Observation {
 }
 
 impl Connection {
-    pub(super) fn new(session: ProtocolSession, kind: Kind) -> Result<Self> {
+    pub(super) fn new(session: ProtocolSession, kind: Kind, measure: bool) -> Result<Self> {
         session
             .stream
             .set_write_timeout(Some(Duration::from_millis(500)))?;
@@ -115,7 +204,7 @@ impl Connection {
         let observation = Observation::default();
         let source = observation.clone();
         let reader = thread::Builder::new().spawn(move || {
-            read(&stream, &send, &source, kind);
+            read(&stream, &send, &source, kind, measure);
             drop(send);
             source.finish();
         })?;
@@ -161,7 +250,7 @@ impl Connection {
         Ok(())
     }
 
-    pub(super) fn receive(&self, timeout: Duration) -> Result<Option<Value>> {
+    pub(super) fn receive(&self, timeout: Duration) -> Result<Option<Received>> {
         match self
             .frames
             .as_ref()
@@ -176,12 +265,18 @@ impl Connection {
             )),
         }
     }
+
+    /// Release native execution ownership without waiting for reporting or the
+    /// reader's close callback, which may itself be dropping the pending run.
+    pub(super) fn shutdown(&self) {
+        let _ = self.session.stream.shutdown(Shutdown::Both);
+        let _ = self.session.owner.shutdown(Shutdown::Both);
+    }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let _ = self.session.stream.shutdown(Shutdown::Both);
-        let _ = self.session.owner.shutdown(Shutdown::Both);
+        self.shutdown();
         self.frames.take();
         // Transport-driven retirement can drop the run on this reader itself.
         if let Some(reader) = self.reader.take()
@@ -194,9 +289,10 @@ impl Drop for Connection {
 
 fn read(
     stream: &std::os::unix::net::UnixStream,
-    send: &SyncSender<Result<Value>>,
+    send: &SyncSender<Result<Received>>,
     source: &Observation,
     host: Kind,
+    measure: bool,
 ) {
     let mut line = Vec::new();
     while let Ok(Some((kind, bytes))) = read_frame(stream) {
@@ -211,6 +307,7 @@ fn read(
                         "agent_protocol",
                         "Native protocol output exceeds the frame limit",
                     )),
+                    true,
                 );
                 return;
             }
@@ -223,13 +320,22 @@ fn read(
                     )
                 });
                 line.clear();
-                if frame.as_ref().is_ok_and(|frame| !host.relevant(frame)) {
+                let protocol = frame.as_ref().map_or(true, |frame| host.relevant(frame));
+                let telemetry = measure
+                    && host == Kind::Codex
+                    && frame.as_ref().is_ok_and(|frame| {
+                        matches!(
+                            frame["method"].as_str(),
+                            Some("thread/tokenUsage/updated" | "model/rerouted")
+                        )
+                    });
+                if !protocol && !telemetry {
                     continue;
                 }
                 let failed = frame.is_err();
                 // A parked caller cannot drain the bounded queue. Overflow closes
                 // the transport instead of blocking the reader before EOF.
-                if !source.publish(send, frame) || failed {
+                if !source.publish(send, frame, protocol) || failed {
                     return;
                 }
             }

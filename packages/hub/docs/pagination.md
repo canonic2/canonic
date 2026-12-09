@@ -33,6 +33,7 @@ continuation fields as MCP.
 | --- | --- | --- |
 | Workspaces, including optional tombstones | `workspace list` / `workspace_list` | Workspace ID |
 | Agents | `agent list` / `agent_list` | Agent ID |
+| Foreground run reports | `report list` / `report_list` | Start time descending, then report ID |
 | Processes and executions | `process list` / `process_list` | Record kind, then ID |
 | Operations | `operation list` / `operation_list` | Operation ID |
 | Manager blockers | `manager blocker list` / `manager_blocker_list` | Record kind, then ID |
@@ -47,6 +48,8 @@ continuation fields as MCP.
 | Managed MCP logins | `mcp auth list` (CLI only) | Session ID |
 
 Task listing order is independent of the authored plan order retained by exports.
+Report searches that inspect a full batch of candidates can return an empty
+page with a continuation. Follow that cursor to keep searching.
 Workspace filters run before page views are built. Project actionable steps
 load task bodies only as needed to reach the next page, rather than loading
 every workspace first.

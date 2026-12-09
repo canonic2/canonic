@@ -34,6 +34,63 @@ def start_child_in_own_group():
     time.sleep(0.5)
 
 
+def codex_usage(thread, turn, input_tokens, output_tokens):
+    send({"method": "thread/tokenUsage/updated", "params": {
+        "threadId": thread, "turnId": turn, "tokenUsage": {"total": {
+            "inputTokens": input_tokens, "outputTokens": output_tokens,
+            "cachedInputTokens": input_tokens // 2, "reasoningOutputTokens": 0,
+        }},
+    }})
+
+def codex_reroute(thread, turn):
+    send({"method": "model/rerouted", "params": {
+        "threadId": thread, "turnId": turn, "fromModel": "fixture-codex",
+        "toModel": "fixture-other-model", "reason": "fixture-reroute",
+    }})
+
+
+def codex_history(request, *ids):
+    assert request["params"]["threadId"] == "fixture-thread"
+    assert request["params"]["limit"] <= 2
+    assert request["params"]["itemsView"] == "notLoaded"
+    assert request["params"]["sortDirection"] == "desc"
+    send({"id": request["id"], "result": {"data": [
+        {"id": turn_id, "status": "completed", "items": []} for turn_id in ids
+    ], "nextCursor": None, "backwardsCursor": None}})
+
+
+def nested_call():
+    tools = pathlib.Path(sys.argv[0]).parent
+    project = (tools / "project").read_text()
+    environment = os.environ.copy()
+    environment["PATH"] = f"{tools}:/usr/bin:/bin"
+    environment["HUB_TEST_USER_DIR"] = (tools / "user-dir").read_text()
+    with subprocess.Popen(
+        [tools / "hub", "--project", project, "mcp", "serve"], env=environment,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as process:
+        calls = [
+            {"id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "fixture", "version": "1"},
+            }},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/call", "params": {"name": "agent_run", "arguments": {
+                "kind": "codex", "workspace": os.environ["HUB_WORKSPACE_ID"],
+                "prompt": "Nested child", "evidence": {"role": "reviewer"},
+            }}},
+        ]
+        for call in calls:
+            process.stdin.write(json.dumps({"jsonrpc": "2.0", **call}) + "\n")
+            process.stdin.flush()
+        for line in process.stdout:
+            reply = json.loads(line)
+            if reply.get("id") == 2:
+                process.stdin.close()
+                return json.dumps(reply["result"]["structuredContent"])
+    raise AssertionError("nested client returned no result")
+
+
 schema = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]}
 message = "Give the fixture a label"
 kind = pathlib.Path(sys.argv[0]).name
@@ -63,18 +120,47 @@ if kind == "codex":
     returned_thread = "fixture-thread"
     if model == "fixture-mismatch":
         returned_thread = "wrong-thread"
-    send({"id": thread["id"], "result": {"thread": {"id": returned_thread}}})
+    send({"id": thread["id"], "result": {"thread": {"id": returned_thread}, "model": "fixture-codex"}})
     turn = receive()
+    previous = None
+    if turn["method"] == "thread/turns/list":
+        assert follow_up
+        previous = "external-turn" if model == "fixture-history-advanced" else "fixture-turn"
+        codex_history(turn, previous)
+        turn = receive()
     assert turn["method"] == "turn/start"
     assert turn["params"]["threadId"] == "fixture-thread"
     prompt = turn["params"]["input"][0]["text"]
     assert (prompt == "Ask again") == follow_up
-    send({"id": turn["id"], "result": {"turn": {"id": "fixture-turn"}}})
+    turn_id = "fixture-resumed-turn" if follow_up else "fixture-turn"
+    send({"id": turn["id"], "result": {"turn": {"id": turn_id}}})
+    if prompt == "Nested child":
+        codex_usage("fixture-thread", "fixture-turn", 12, 4)
+        send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+             "turn": {"id": "fixture-turn", "status": "completed"}}})
+        sys.exit(0)
     question = {"id": "source-question", "method": "mcpServer/elicitation/request", "params": {
-        "threadId": "fixture-thread", "turnId": "fixture-turn", "serverName": "fixture-server",
+        "threadId": "fixture-thread", "turnId": turn_id, "serverName": "fixture-server",
         "message": message, "mode": "form", "requestedSchema": schema,
     }}
     send(question)
+    if model == "fixture-usage-burst":
+        for counter in range(1, 65):
+            codex_usage("fixture-thread", turn_id, counter, 1)
+            codex_usage("fixture-thread", "foreign-turn", 99000 + counter, 99000)
+        pathlib.Path("relay-usage-sent").touch()
+    if prompt == "Withdraw while parked":
+        wait_for_operator("withdraw-ready")
+        send({"method": "serverRequest/resolved", "params": {
+            "threadId": "fixture-thread", "requestId": question["id"],
+        }})
+        pathlib.Path("relay-withdrawn").touch()
+        wait_for_operator("withdraw-complete")
+        send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+             "turn": {"id": turn_id, "status": "completed"}}})
+        # Keep the native pipe open until the parked MCP round is drained.
+        sys.stdin.readline()
+        sys.exit(0)
     if prompt in ("Withdraw first", "Exit while waiting"):
         wait_for_operator(kind)
         for _ in range(24):
@@ -89,10 +175,23 @@ if kind == "codex":
     reply = receive()
     assert reply["id"] == question["id"] and reply["result"]["action"] == "accept"
     label = reply["result"]["content"]["label"]
-    send({"method": "item/completed", "params": {"threadId": "fixture-thread", "turnId": "fixture-turn",
+    if model != "fixture-usage-burst":
+        codex_usage("fixture-thread", turn_id, 100 if follow_up else 20, 4 if follow_up else 2)
+    codex_usage("fixture-thread", turn_id, 120 if follow_up else 100, 9 if follow_up else 4)
+    codex_usage("foreign-thread", turn_id, 88888, 88888)
+    codex_usage("fixture-thread", "foreign-turn", 99999, 99999)
+    codex_reroute("fixture-thread", "foreign-turn")
+    if model == "fixture-model-reroute":
+        codex_reroute("fixture-thread", turn_id)
+    send({"method": "item/completed", "params": {"threadId": "fixture-thread", "turnId": turn_id,
          "item": {"type": "agentMessage", "text": label}}})
     send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
-         "turn": {"id": "fixture-turn", "status": "completed"}}})
+         "turn": {"id": turn_id, "status": "completed"}}})
+    if previous == "fixture-turn":
+        history = receive()
+        assert history["method"] == "thread/turns/list"
+        tail = "external-turn" if model == "fixture-history-race" else previous
+        codex_history(history, turn_id, tail)
 else:
     assert start["request"]["subtype"] == "initialize"
     if "--model" in sys.argv and sys.argv[sys.argv.index("--model") + 1] == "fixture-process-group":
@@ -103,6 +202,15 @@ else:
     assert user["type"] == "user"
     prompt = user["message"]["content"]
     send({"type": "system", "subtype": "init", "session_id": "fixture-session"})
+    usage = {"input_tokens": 3, "output_tokens": 7, "cache_read_input_tokens": 11,
+             "cache_creation_input_tokens": 13}
+    model_usage = {"fixture-claude": {"inputTokens": 3, "outputTokens": 7, "cacheReadInputTokens": 11,
+                                     "cacheCreationInputTokens": 13}}
+    if prompt == "Nest one":
+        send({"type": "result", "subtype": "success", "is_error": False,
+              "session_id": "fixture-session", "result": nested_call(),
+              "usage": usage, "modelUsage": model_usage})
+        sys.exit(0)
     question = {"type": "control_request", "request_id": "source-question", "request": {
         "subtype": "elicitation", "mcp_server_name": "fixture-server", "message": message,
         "mode": "form", "requested_schema": schema,
@@ -116,4 +224,5 @@ else:
     reply = receive()["response"]
     assert reply["request_id"] == question["request_id"] and reply["response"]["action"] == "accept"
     send({"type": "result", "subtype": "success", "is_error": False,
-          "session_id": "fixture-session", "result": reply["response"]["content"]["label"]})
+          "session_id": "fixture-session", "result": reply["response"]["content"]["label"],
+          "usage": usage, "modelUsage": model_usage})

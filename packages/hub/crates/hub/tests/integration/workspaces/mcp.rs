@@ -9,6 +9,103 @@ mod task_context;
 /// Bounds every wait for the server.
 const WAIT: Duration = Duration::from_secs(30);
 
+#[test]
+fn mcp_report_list_accepts_whole_json_numbers_and_refuses_overflow() {
+    let project = tempfile::tempdir().unwrap();
+    let mut client = Client::start(&project.path().join("state"), project.path(), json!({}));
+    let call = |client: &mut Client, arguments| client.call("report_list", arguments);
+    let floating = call(
+        &mut client,
+        json!({"project":project.path(),"since":1.0,"before":2.0,"limit":1.0}),
+    );
+    assert_eq!(floating["ok"], true, "{floating}");
+    assert_eq!(floating["data"]["items"], json!([]), "{floating}");
+    let overflow = call(&mut client, json!({"project":project.path(),"since":1e30}));
+    assert_eq!(overflow["error"]["code"], "invalid_arguments", "{overflow}");
+    assert_eq!(
+        call(&mut client, json!({"project":project.path()}))["ok"],
+        true
+    );
+    assert!(client.close().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mcp_report_links_use_task_project_and_admission_keeps_resume() {
+    let target = Manager::new();
+    target.attach();
+    let tools = target.temp().join("report-fixtures");
+    fs::create_dir(&tools).unwrap();
+    let codex = tools.join("codex");
+    fs::write(&codex, include_str!("../../fixtures/agent-relay-host.py")).unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let mut caller = Client::start_with_env(&target.root, &target.checkout, &[("PATH", &path)]);
+    let answer = |caller: &mut Client, mut call: Value| {
+        let reply = caller.modern("tools/call", call.clone());
+        let interim = &reply["result"];
+        assert_eq!(interim["resultType"], "input_required", "{reply}");
+        let key = interim["inputRequests"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap();
+        call["requestState"] = interim["requestState"].clone();
+        call["inputResponses"][key] =
+            json!({"action":"accept","content":{"label":"fixture answer"}});
+        let settled = caller.modern("tools/call", call);
+        let result = &settled["result"]["structuredContent"]["data"];
+        assert_eq!(result["outcome"], "completed", "{settled}");
+        result.clone()
+    };
+    let first = answer(
+        &mut caller,
+        json!({"name":"agent_run","arguments":{
+            "kind":"codex","prompt":"Ask for the fixture label","measure":true
+        }}),
+    );
+    let unrelated = tempfile::tempdir().unwrap();
+    let mut inspector = Client::start(&unrelated.path().join("state"), unrelated.path(), json!({}));
+    let task = inspector.call(
+        "task_show",
+        json!({
+            "project":target.project, "workspace":first["workspace_id"], "section":"summary"
+        }),
+    );
+    let links = &task["data"]["reports"];
+    assert_eq!(links["tool"], "report_list", "{task}");
+    let page = inspector.call("report_list", links["arguments"].clone());
+    assert_eq!(page["data"]["items"][0]["id"], first["report_id"], "{page}");
+    assert!(inspector.close().success());
+
+    fs::write(
+        target.project.join("hub.yml"),
+        "version: 2\nreporting:\n  measure_by_default: true\n",
+    )
+    .unwrap();
+    let reports = target.root.join("run-reports");
+    fs::rename(&reports, target.root.join("retained-reports")).unwrap();
+    fs::write(reports, "This fixture cannot be opened as a directory.").unwrap();
+    let mut follow_up = json!({"name":"agent_run","arguments":{
+        "kind":"codex","prompt":"Ask again","resume":first["resume"],"measure":true
+    }});
+    let refused = caller.modern("tools/call", follow_up.clone());
+    let error = &refused["result"]["structuredContent"]["error"]["code"];
+    assert!(
+        error.is_string() && error != "agent_relay_resume",
+        "{refused}"
+    );
+    follow_up["arguments"]
+        .as_object_mut()
+        .unwrap()
+        .remove("measure");
+    let degraded = answer(&mut caller, follow_up);
+    assert_eq!(degraded["report_status"], "unavailable", "{degraded}");
+    assert_eq!(degraded["report_error"], error.clone(), "{degraded}");
+    assert!(caller.close().success());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_agent_start_on_linux_returns_a_terminal_handoff() {
