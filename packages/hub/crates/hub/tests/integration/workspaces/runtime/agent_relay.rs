@@ -535,7 +535,21 @@ fn agent_relay_mcp_turns_are_bound_to_the_starting_connection_and_call() {
 
         if kind == "claude" {
             assert!(final_result.get("resume").is_none(), "{final_reply}");
+            // Without Shield as the permission authority, the relay keeps
+            // Claude Code's own default mode and says why.
+            assert_eq!(
+                final_result["permission_mode"], "host_default",
+                "{final_reply}"
+            );
+            assert_eq!(
+                final_result["permission_mode_reason"], "shield_not_authority",
+                "{final_reply}"
+            );
         } else {
+            assert!(
+                final_result.get("permission_mode").is_none(),
+                "{final_reply}"
+            );
             assert_codex_follow_up(&mut parent, &mut other, final_result);
         }
 

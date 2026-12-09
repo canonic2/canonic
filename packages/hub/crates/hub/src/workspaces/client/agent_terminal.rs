@@ -17,6 +17,7 @@ use crate::{
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
         claude,
         milestones::{Event, Journal, Screen, ScreenWatch, Source, TaskWatch},
+        permission_mode::Selection,
         terminal_turn_observable,
     },
     workspaces::{manager, project, storage},
@@ -144,7 +145,9 @@ impl<'a> Launch<'a> {
         })
     }
 
-    fn result(&self) -> Value {
+    /// The start result, with the permission mode the terminal launched with
+    /// when that is known.
+    fn result(&self, permission_mode: Option<Selection>) -> Value {
         let mut result = json!({
             "outcome": "terminal_started",
             "kind": self.kind,
@@ -155,10 +158,34 @@ impl<'a> Launch<'a> {
         if let Some(prompt) = self.pending_prompt {
             result["pending_prompt"] = json!(prompt);
         }
+        if let Some(mode) = permission_mode {
+            mode.extend(&mut result);
+        }
         result
     }
 
-    fn prepare(&self, state: &model::Registry) -> Result<TerminalSetup> {
+    /// The start result for a replay of the terminal another process owns,
+    /// with the permission mode that owner launched with. An owner from an
+    /// earlier Hub doesn't report one.
+    fn replayed_result(&self) -> Value {
+        let mut result = self.result(None);
+        if let Ok(observed) = observe_at(
+            &self.path,
+            &json!({"permission_mode": true}),
+            HANDSHAKE_TIMEOUT,
+        ) {
+            for field in ["permission_mode", "permission_mode_reason"] {
+                if let Some(value) = observed.get(field) {
+                    result[field] = value.clone();
+                }
+            }
+        }
+        result
+    }
+
+    /// The launch setup, with the permission mode Hub selected for a Claude
+    /// Code launch already among its arguments.
+    fn prepare(&self, state: &model::Registry) -> Result<(TerminalSetup, Option<Selection>)> {
         use crate::features::agents::{capabilities, claude, require_published};
         let registered = state.workspaces.get(self.workspace).ok_or_else(|| {
             Error::new(
@@ -169,23 +196,30 @@ impl<'a> Launch<'a> {
         let checkout = &registered.checkout.path;
         require_published(self.root, checkout, self.kind)?;
         let program = installed_program(&self.argv[0])?;
-        if self.kind == "claude"
-            && let Some(setup) = claude::profile::prepare(self.root, state, registered, &program)?
-        {
-            return Ok(setup);
-        }
-        let codex_hook_review =
-            self.kind == "codex" && matches!(registered.provider.as_str(), "gate" | "git");
-        Ok(TerminalSetup {
-            program,
-            arguments: if codex_hook_review {
-                Vec::new()
-            } else {
-                capabilities::checkout_arguments(self.kind, self.root, checkout)
-            },
-            codex_hook_review,
-            launch_files: None,
-        })
+        let profile = if self.kind == "claude" {
+            claude::profile::prepare(self.root, state, registered, &program)?
+        } else {
+            None
+        };
+        let mut setup = profile.unwrap_or_else(|| {
+            let codex_hook_review =
+                self.kind == "codex" && matches!(registered.provider.as_str(), "gate" | "git");
+            TerminalSetup {
+                program,
+                arguments: if codex_hook_review {
+                    Vec::new()
+                } else {
+                    capabilities::checkout_arguments(self.kind, self.root, checkout)
+                },
+                codex_hook_review,
+                launch_files: None,
+            }
+        });
+        let mode = Selection::for_launch(self.kind, checkout);
+        setup
+            .arguments
+            .extend(mode.into_iter().flat_map(Selection::arguments));
+        Ok((setup, mode))
     }
 
     fn open(&self, cancelled: impl Fn() -> bool + Sync) -> Result<(Session, Operator)> {
@@ -207,12 +241,15 @@ impl<'a> Launch<'a> {
                 "The previous terminal is unavailable. Use a new request ID to start another.",
             ));
         }
-        let TerminalSetup {
-            program,
-            arguments,
-            codex_hook_review,
-            launch_files,
-        } = self.prepare(&state)?;
+        let (
+            TerminalSetup {
+                program,
+                arguments,
+                codex_hook_review,
+                launch_files,
+            },
+            permission_mode,
+        ) = self.prepare(&state)?;
         // Task changes count from the terminal's start.
         let task =
             load_task(self.root, &state, self.workspace).map(|document| TaskWatch::new(&document));
@@ -258,6 +295,7 @@ impl<'a> Launch<'a> {
             output_scope,
             workspace: self.workspace.to_owned(),
             kind: self.kind.to_owned(),
+            permission_mode,
         });
         let session = Session {
             terminal: Arc::clone(&terminal),
@@ -289,6 +327,8 @@ pub(crate) struct ProtocolSession {
     pub(crate) execution: String,
     pub(crate) stream: UnixStream,
     pub(crate) owner: UnixStream,
+    /// The permission mode Hub selected for a Claude Code launch.
+    pub(crate) permission_mode: Option<Selection>,
     _launch_files: Option<tempfile::TempDir>,
 }
 
@@ -376,6 +416,7 @@ impl ProtocolSession {
             execution: "fixture-execution".into(),
             stream,
             owner,
+            permission_mode: None,
             _launch_files: None,
         }
     }
@@ -390,7 +431,7 @@ pub(crate) fn open_protocol(
     let launch = Launch::new(root, input)?;
     let state = storage::Store::snapshot(root)?;
     check_terminal_cancellation(Some(cancelled))?;
-    let setup = launch.prepare(&state)?;
+    let (setup, permission_mode) = launch.prepare(&state)?;
     let argv = std::iter::once(setup.program)
         .chain(setup.arguments)
         .chain(arguments)
@@ -416,6 +457,7 @@ pub(crate) fn open_protocol(
         execution,
         stream,
         owner,
+        permission_mode,
         _launch_files: setup.launch_files,
     })
 }
@@ -474,6 +516,8 @@ struct Terminal {
     output_scope: Scope,
     workspace: String,
     kind: String,
+    /// The permission mode Hub launched Claude Code with; replays report it.
+    permission_mode: Option<Selection>,
 }
 
 #[derive(Default)]
@@ -660,6 +704,12 @@ impl Terminal {
         if let Some(excerpt) = excerpt {
             observation["excerpt"] = json!(excerpt);
         }
+        // Only a replayed start asks; owners from an earlier Hub ignore it.
+        if request["permission_mode"] == true
+            && let Some(mode) = self.permission_mode
+        {
+            mode.extend(&mut observation);
+        }
         let invalid = |message: &str| Error::new("invalid_cursor", message);
         let since = if let Some(id) = request["since_id"].as_str() {
             journal.position(id).ok_or_else(|| {
@@ -752,12 +802,22 @@ impl Sessions {
     ) -> Result<Value> {
         let launch = Launch::new(root, input)?;
         let key = (root.to_path_buf(), launch.id.clone());
-        if let Some(reservation) = self.reserve(key, &launch.digest)? {
-            let (session, operator) = launch.open(cancelled)?;
-            thread::Builder::new().spawn(move || operator.serve(None))?;
-            reservation.publish(session);
-        }
-        Ok(launch.result())
+        let permission_mode =
+            if let Some(reservation) = self.reserve(key.clone(), &launch.digest)? {
+                let (session, operator) = launch.open(cancelled)?;
+                thread::Builder::new().spawn(move || operator.serve(None))?;
+                // Read before publishing: a sweep may retire a slot whose
+                // terminal has already closed.
+                let mode = session.terminal.permission_mode;
+                reservation.publish(session);
+                mode
+            } else {
+                // A replay reports the selection its live terminal launched with.
+                self.sessions()
+                    .get(&key)
+                    .and_then(|slot| slot.session.as_ref()?.terminal.permission_mode)
+            };
+        Ok(launch.result(permission_mode))
     }
 
     fn terminal(&self, root: &Path, id: &str) -> Result<Arc<Terminal>> {
@@ -1495,6 +1555,7 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
+            permission_mode: None,
         });
         terminal.state().append(b"existing output");
         sessions
@@ -1534,6 +1595,7 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            permission_mode: None,
         });
         sessions
             .reserve((root.into(), "agent".into()), "agent")
@@ -1641,6 +1703,7 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            permission_mode: None,
         });
         {
             let mut state = terminal.state();
@@ -1710,6 +1773,7 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            permission_mode: Some(Selection::Auto),
         };
         let settle = |bytes: &[u8]| {
             let mut state = terminal.state();
@@ -1723,6 +1787,11 @@ mod tests {
             let observed = observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT).unwrap();
             assert_eq!(observed["screen"], "idle", "{observed}");
             assert_eq!(observed["workspace_id"], "workspace", "{observed}");
+            // Only a replayed start asks for the launch's permission mode.
+            assert!(observed.get("permission_mode").is_none(), "{observed}");
+            let observed =
+                observe_at(&path, &json!({"permission_mode":true}), HANDSHAKE_TIMEOUT).unwrap();
+            assert_eq!(observed["permission_mode"], "auto", "{observed}");
             let attach = || {
                 let operator = connect_operator(&path, "missing").unwrap();
                 operator.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).unwrap();
@@ -1790,6 +1859,7 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
+            permission_mode: None,
         };
         let mut state = terminal.state();
         // The spinner never leaves the screen quiet for a second.
@@ -1823,6 +1893,7 @@ mod tests {
                 .unwrap(),
             workspace: String::new(),
             kind: "claude".into(),
+            permission_mode: None,
         };
         let (wake, closed) = UnixStream::pair().unwrap();
         let (done, wait) = std::sync::mpsc::channel();

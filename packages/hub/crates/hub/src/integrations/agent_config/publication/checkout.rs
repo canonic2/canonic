@@ -704,6 +704,74 @@ pub(crate) fn codex_launch_reviewed(_: &Path, _: &Path) -> bool {
     false
 }
 
+/// The server ID of Shield's agent configuration, as `shield mcp setup`
+/// writes it for Hub.
+#[cfg(target_os = "macos")]
+const SHIELD_SERVER: &str = "shield";
+
+/// What Hub's agent configuration in a checkout says about Shield enforcing
+/// an agent's tool calls there. Only macOS launches agents that read it.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShieldPublication {
+    /// The checkout's configuration doesn't select Shield as the permission
+    /// authority, the checkout has no agent configuration, or Hub can't read
+    /// it.
+    NotAuthority,
+    /// Shield is the authority, but Hub's publication there has no Shield
+    /// pre-tool hook for the agent, or one of Shield's hooks is no longer in
+    /// place.
+    HooksMissing,
+    /// Shield is the authority, its pre-tool hook is published for the agent
+    /// and every Shield hook Hub published there for the agent is in place.
+    Published,
+}
+
+/// Whether `checkout`'s agent configuration requests Shield as its permission
+/// authority and Hub's publication there holds Shield's hooks for `kind`,
+/// including the pre-tool hook that decides each tool call, each unchanged in
+/// its native file. Reads the checkout's sources and receipts once; runs
+/// nothing.
+#[cfg(target_os = "macos")]
+pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPublication> {
+    use crate::integrations::agent_config::model::{Authority, HookEvent};
+    let Some(root) = discovery::classify(checkout)?.project_root(checkout) else {
+        return Ok(ShieldPublication::NotAuthority);
+    };
+    let effective = resolve::resolve(Snapshot::capture(&root)?.with_hub())?;
+    if effective.authority.requested != Authority::Shield {
+        return Ok(ShieldPublication::NotAuthority);
+    }
+    let (_, receipts) = state::receipts(&root)?;
+    let mut texts = BTreeMap::new();
+    let hooks: Vec<_> = receipts
+        .owned()
+        .filter(|receipt| {
+            receipt.server == SHIELD_SERVER
+                && receipt.list
+                && receipt.key.first().is_some_and(|key| key == "hooks")
+                && receipt.surfaces.iter().any(|surface| surface == kind)
+        })
+        .collect();
+    // Only the pre-tool hook decides tool calls; other Shield hooks, such as
+    // completion records, don't make auto mode safe on their own.
+    let decides =
+        super::projection::native_event(kind, HookEvent::PreToolUse).is_some_and(|pre_tool| {
+            hooks
+                .iter()
+                .any(|receipt| receipt.key.get(1).is_some_and(|event| event == pre_tool))
+        });
+    let published = decides
+        && hooks
+            .iter()
+            .all(|receipt| super::drift(&root, receipt, &mut texts) == "in_sync");
+    Ok(if published {
+        ShieldPublication::Published
+    } else {
+        ShieldPublication::HooksMissing
+    })
+}
+
 /// Native Codex hook identities, keyed by the published receipt ID.
 /// Each identity names the actual slot in the current native file.
 #[cfg(target_os = "macos")]

@@ -462,7 +462,7 @@ fn hook_command(
 }
 
 /// The host's name for a portable hook event, if it has one.
-fn native_event(host: &str, event: HookEvent) -> Option<&'static str> {
+pub(super) fn native_event(host: &str, event: HookEvent) -> Option<&'static str> {
     if host == "gemini" {
         return match event {
             HookEvent::PreToolUse => Some("BeforeTool"),

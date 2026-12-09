@@ -356,6 +356,40 @@ checkout to review a switch to explicit project policy.
 hub agent start claude -w feature-a
 ```
 
+On macOS, when Shield enforces tool calls in the checkout, Hub starts Claude
+Code in auto mode (`--permission-mode auto`), so calls Shield allows run
+without asking you. This applies to `agent_start`, `hub agent start` and
+`agent_run`. Hub uses auto mode when all of these hold for the checkout:
+
+- Its agent configuration in `.hub/` sets `permissions.authority: shield`.
+- `hub setup` published Shield's hooks for Claude Code there, including the
+  `PreToolUse` hook that decides each tool call, and they are still in place.
+- `shield --json status`, run there, reports enforcement enabled, no repair
+  needed and policy files without errors, within five seconds.
+
+Otherwise Hub passes no mode, and Claude Code starts in the default mode from
+your own settings. The start result says which mode Hub chose:
+
+```json
+{"outcome": "terminal_started", "permission_mode": "host_default",
+ "permission_mode_reason": "shield_not_working"}
+```
+
+| `permission_mode_reason` | What to check |
+| --- | --- |
+| `shield_not_authority` | The checkout's agent configuration doesn't select Shield, or Hub can't read it; `hub setup --dry-run` shows why. |
+| `shield_hooks_missing` | Run `hub setup` in the checkout to publish Shield's hooks again. |
+| `shield_unavailable` | Install Shield, or put it on the `PATH` Hub runs with. |
+| `shield_not_working` | Run `shield doctor` in the checkout and follow its repair. |
+
+With auto mode on, the result has `"permission_mode": "auto"` and no reason.
+Repeating a start with the same request ID reports the mode the running
+terminal started with. Codex starts with its own approval settings.
+
+Hub checks its own publication, not what Claude Code loads. If your Claude
+Code settings allow only managed hooks, Shield's project hook doesn't run,
+and Hub still starts Claude Code in auto mode.
+
 ## See the agents in a workspace
 
 ```sh
