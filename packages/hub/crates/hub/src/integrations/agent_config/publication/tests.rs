@@ -2727,6 +2727,60 @@ fn tool_approvals_reach_each_agent_and_are_withdrawn_with_their_decision() {
 }
 
 #[test]
+fn shield_authority_keeps_the_codex_tool_approvals_shield_writes() {
+    const CODEX: &str = ".codex/config.toml";
+    const SOURCE: &str = ".hub/mcp/acme-search.yml";
+    let hub = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\npermissions:\n  tools:\n    search: allow\n";
+    let shield_config = "schema_version: 1\npermissions:\n  authority: shield\n";
+    let project = Project::new(&[(".hub/config.yml", "schema_version: 1\n"), (SOURCE, hub)])
+        .choosing(&["codex"]);
+    project.sync().unwrap();
+    assert!(project.read(CODEX).contains("approval_mode"));
+
+    // Handing approvals to Shield withdraws the ones Hub wrote.
+    project.edit(".hub/config.yml", shield_config);
+    project.sync().unwrap();
+    let published = project.read(CODEX);
+    assert!(!published.contains("approval"), "{published}");
+
+    // Shield then writes its own per-tool settings into the table Hub owns.
+    let mut codex: toml_edit::DocumentMut = published.parse().unwrap();
+    let server = &mut codex["mcp_servers"]["acme-search"];
+    server["default_tools_approval_mode"] = toml_edit::value("prompt");
+    server["disabled_tools"] = toml_edit::value(toml_edit::Array::from_iter(["delete"]));
+    server["tools"]["search"]["approval_mode"] = toml_edit::value("approve");
+    let shield = codex.to_string();
+    project.edit(CODEX, &shield);
+
+    // Repeating setup neither reports a conflict nor touches them.
+    project.sync().unwrap();
+    assert_eq!(project.read(CODEX), shield);
+    let report = status(&project.root()).unwrap();
+    assert_eq!(report["owned_entries"][0]["drift"], "in_sync", "{report}");
+
+    // A change Hub publishes to the server keeps Shield's settings.
+    project.edit(SOURCE, &hub.replace("acme-mcp", "acme-mcp-next"));
+    project.sync().unwrap();
+    let codex: toml_edit::DocumentMut = project.read(CODEX).parse().unwrap();
+    let server = &codex["mcp_servers"]["acme-search"];
+    assert_eq!(server["command"].as_str(), Some("acme-mcp-next"));
+    assert_eq!(
+        server["default_tools_approval_mode"].as_str(),
+        Some("prompt")
+    );
+    assert_eq!(server["disabled_tools"][0].as_str(), Some("delete"));
+    assert_eq!(
+        server["tools"]["search"]["approval_mode"].as_str(),
+        Some("approve")
+    );
+
+    // Under Hub authority the same settings are Hub's again to compare.
+    project.edit(".hub/config.yml", "schema_version: 1\n");
+    let error = project.sync().err().unwrap();
+    assert_eq!(error.code(), "ownership_conflict", "{error}");
+}
+
+#[test]
 fn dotted_tool_names_reach_codex_exactly_and_refuse_claude_rules() {
     let source = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\npermissions:\n  tools:\n    ios.act: allow\n    ios.observe: ask\n";
     // Claude Code rewrites such names, so an exact rule could never match.
