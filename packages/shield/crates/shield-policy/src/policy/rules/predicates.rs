@@ -481,6 +481,11 @@ fn argument_paths(
     let mut unknown = false;
     let mut check = |path: Option<&str>, selection: Option<&Value>| -> Result<_, Error> {
         let failure = match (path, selection) {
+            (Some(path), Some(selection))
+                if selection["accept"] == super::VERIFIED_MAIN_CHECKOUT =>
+            {
+                locations.git_dir_argument(path, &selection["path"], patterns)?
+            }
             (Some(path), Some(selection)) => locations.argument_path(
                 path,
                 &selection["path"],

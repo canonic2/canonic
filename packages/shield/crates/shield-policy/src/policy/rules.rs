@@ -47,6 +47,9 @@ pub(crate) const FIELD_NEGATION: &str = "field-negation-v1";
 /// `field_paths` selections that accept a verified Gate main checkout.
 pub(crate) const FIELD_PATH_MAIN_CHECKOUT: &str = "field-path-main-checkout-v1";
 pub(crate) const VERIFIED_MAIN_CHECKOUT: &str = "verified_main_checkout";
+/// `argument_paths` selections that resolve a linked worktree's Git file and
+/// accept repository folders in a verified main checkout.
+pub(crate) const ARGUMENT_PATH_GIT_FILE: &str = "argument-path-git-file-v1";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -788,11 +791,8 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
                 if key == "argument_paths" || key == "field_paths" {
                     result.insert("location-v1".into());
                 }
-                if key == "argument_paths"
-                    && (v["operands"].get("kind").is_some()
-                        || any_child_has_key(&v["options"], "kind"))
-                {
-                    result.insert("argument-path-file-kind-v1".into());
+                if key == "argument_paths" {
+                    argument_path_capabilities(v, result);
                 }
                 if key == "field_paths" {
                     field_path_capabilities(v, result);
@@ -853,6 +853,18 @@ pub(super) fn capabilities(value: &Value, domain: &str, result: &mut BTreeSet<St
             }
         }
         _ => {}
+    }
+}
+
+/// The capabilities an `argument_paths` predicate's operand and option
+/// selections need beyond `argument-paths-v1`.
+fn argument_path_capabilities(value: &Value, result: &mut BTreeSet<String>) {
+    let (operands, options) = (&value["operands"], &value["options"]);
+    if operands.get("kind").is_some() || any_child_has_key(options, "kind") {
+        result.insert("argument-path-file-kind-v1".into());
+    }
+    if operands.get("accept").is_some() || any_child_has_key(options, "accept") {
+        result.insert(ARGUMENT_PATH_GIT_FILE.into());
     }
 }
 

@@ -46,14 +46,29 @@ fn hidden(path: &Path) -> bool {
     )
 }
 
-/// Whether `path` is an existing folder inside `base` after following links,
-/// and outside Shield's own files in `project`, together with every folder it
-/// reads repository data from. A selector directory option, such as
-/// `git --git-dir`, names such a folder, so a link, a Git file, a `commondir`
-/// or an `objects/info/alternates` entry pointing elsewhere does not pass.
-pub(crate) fn folder_within(base: &Path, path: &Path, project: &Path) -> bool {
-    /// Folders one check follows, bounding `commondir` and alternates chains.
-    const MAX_FOLDERS: usize = 16;
+/// Whether a selector directory option, such as `git --git-dir`, may name
+/// `path` from the working folder `base`: every folder Git reads repository
+/// data from, after following links, a `commondir` and `objects/info/alternates`
+/// entries, must be inside `base` and outside Shield's own files in `project`.
+///
+/// `path` names that folder itself, or a linked worktree's Git file. A Git file
+/// passes only when it is inside `base`, its administrative folder links back
+/// to it, and every work tree Git can choose for it is `base`. Its repository
+/// folders may then also lie in the main checkout that `verifies(project,
+/// main)` confirms holds `project` as a Hub workspace, outside that checkout's
+/// Shield files and the request's protected roots in `scope`.
+pub(crate) fn selector_within(
+    base: &Path,
+    path: &Path,
+    project: &Path,
+    scope: Option<&WorkingFiles>,
+    verifies: &dyn Fn(&Path, &Path) -> bool,
+) -> bool {
+    // An earlier operation in the same request may change these files before
+    // Git reads them, so their current state proves nothing.
+    if scope.is_some_and(|scope| scope.filesystem_unknown) {
+        return false;
+    }
     let Ok(base) = base.canonicalize() else {
         return false;
     };
@@ -61,23 +76,147 @@ pub(crate) fn folder_within(base: &Path, path: &Path, project: &Path) -> bool {
         .canonicalize()
         .unwrap_or_else(|_| project.to_path_buf());
     let inside = |folder: &Path| {
-        folder.canonicalize().is_ok_and(|resolved| {
-            resolved.is_dir()
-                && resolved.starts_with(&base)
-                && !crate::layout::in_shield_files(&project, &resolved)
-        })
+        folder.starts_with(&base) && !crate::layout::in_shield_files(&project, folder)
     };
-    // Git reads objects and refs through these links as well as through the
-    // named folder, so checking the folder alone would let `--git-dir` select
-    // repository data outside the working folder.
+    if !path.canonicalize().is_ok_and(|resolved| resolved.is_file()) {
+        // Git uses a folder's configured `core.worktree` when no
+        // `--work-tree` is given, so one naming another folder would let the
+        // plain decision cover writes there.
+        return repository_folders_within(path, inside)
+            && path.canonicalize().is_ok_and(|folder| {
+                crate::git_file::configured_work_trees(&folder)
+                    .is_some_and(|trees| trees.iter().all(|tree| *tree == base))
+            });
+    }
+    let Some(linked) = crate::git_file::Linked::resolve(path) else {
+        return false;
+    };
+    if !inside(&linked.gitfile)
+        || linked
+            .work_trees()
+            .is_none_or(|trees| trees.iter().any(|tree| *tree != base))
+    {
+        return false;
+    }
+    // Hub's record is read only when a folder lies outside the working folder.
+    let main = OnceCell::new();
+    repository_folders_within(&linked.admin, |folder| {
+        inside(folder)
+            || main
+                .get_or_init(|| verified_main(&linked.admin, &project, scope, verifies))
+                .as_ref()
+                .is_some_and(|main: &VerifiedMain| main.holds(folder))
+    })
+}
+
+/// A Hub-verified main checkout that a linked worktree's repository folders
+/// may lie in, with the request's protected roots they must stay out of.
+struct VerifiedMain {
+    path: PathBuf,
+    protected: Vec<PathBuf>,
+}
+
+impl VerifiedMain {
+    /// Whether the resolved `folder` is in the checkout, outside its Shield
+    /// files and the protected roots.
+    fn holds(&self, folder: &Path) -> bool {
+        folder.starts_with(&self.path)
+            && !crate::layout::in_shield_files(&self.path, folder)
+            && !self.protected.iter().any(|root| folder.starts_with(root))
+    }
+}
+
+/// Whether a predicate's `match` selector accepts `path` relative to one of
+/// `roots` or, when given, relative to the verified main checkout `main`.
+fn path_matches(
+    selector: &Value,
+    roots: &[ReferenceRoot],
+    main: Option<&Path>,
+    path: &Path,
+    patterns: &dyn Provider,
+) -> Result<bool, Error> {
+    let normalized = |relative: &Path| {
+        relative
+            .to_str()
+            .map(|relative| relative.replace(std::path::MAIN_SEPARATOR, "/"))
+    };
+    for root in roots {
+        let Some(relative) = root.relative(path).and_then(normalized) else {
+            continue;
+        };
+        if selectors::matches(selector, &relative, patterns)? {
+            return Ok(true);
+        }
+        // Baseline's nonempty path selector excludes directory roots.
+        // A single-file grant can satisfy it using the file's own name.
+        if root.file_grant
+            && let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str)
+            && selectors::matches(selector, name, patterns)?
+        {
+            return Ok(true);
+        }
+    }
+    match main.and_then(|main| path.strip_prefix(main).ok().and_then(normalized)) {
+        Some(relative) => selectors::matches(selector, &relative, patterns),
+        None => Ok(false),
+    }
+}
+
+/// The main checkout holding the worktree administrative folder `admin` in
+/// its `.git` or a Gate entry's `.gate/repos/<id>/.git`, when `verifies`
+/// confirms `project` is one of its Hub workspaces. `scope` supplies the
+/// request's protected roots.
+fn verified_main(
+    admin: &Path,
+    project: &Path,
+    scope: Option<&WorkingFiles>,
+    verifies: &dyn Fn(&Path, &Path) -> bool,
+) -> Option<VerifiedMain> {
+    let worktrees = admin.parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
+    }
+    let common = worktrees.parent()?;
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    let plain = common.parent()?;
+    let gate = plain
+        .parent()
+        .filter(|repos| repos.file_name().is_some_and(|name| name == "repos"))
+        .and_then(Path::parent)
+        .filter(|gate| gate.file_name().is_some_and(|name| name == ".gate"))
+        .and_then(Path::parent);
+    [Some(plain), gate]
+        .into_iter()
+        .flatten()
+        .find(|main| *main != project && verifies(project, main))
+        .map(|main| VerifiedMain {
+            path: main.to_path_buf(),
+            protected: protected_roots(scope),
+        })
+}
+
+/// Whether the folder `path` and every folder Git reads repository data from
+/// through it are existing folders that `allowed` accepts after following
+/// links. Git reads objects and refs through `commondir` and alternates as well
+/// as through the named folder, so checking the folder alone would let
+/// `--git-dir` select repository data elsewhere.
+fn repository_folders_within(path: &Path, mut allowed: impl FnMut(&Path) -> bool) -> bool {
+    /// Folders one check follows, bounding `commondir` and alternates chains.
+    const MAX_FOLDERS: usize = 16;
     let mut pending = vec![RepositoryFolder::Git(path.to_path_buf())];
     let mut followed = 0;
     while let Some(folder) = pending.pop() {
         followed += 1;
         let (RepositoryFolder::Git(path) | RepositoryFolder::Objects(path)) = &folder;
         // Check each folder before reading its link files, so nothing outside
-        // the working folder is read.
-        if followed > MAX_FOLDERS || !inside(path) {
+        // the accepted folders is read.
+        if followed > MAX_FOLDERS
+            || !path
+                .canonicalize()
+                .is_ok_and(|resolved| resolved.is_dir() && allowed(&resolved))
+        {
             return false;
         }
         match folder {
@@ -86,17 +225,21 @@ pub(crate) fn folder_within(base: &Path, path: &Path, project: &Path) -> bool {
                 if objects.symlink_metadata().is_ok() {
                     pending.push(RepositoryFolder::Objects(objects));
                 }
-                let Some(common) = link_lines(&folder.join("commondir")) else {
-                    return false;
-                };
-                pending.extend(
-                    common
-                        .iter()
-                        .map(|line| RepositoryFolder::Git(folder.join(line))),
-                );
+                // Git reads `commondir` as one path, trimming only trailing
+                // line endings, so an embedded newline is part of the name.
+                match crate::git_file::optional(&folder.join("commondir"), MAX_LINK_BYTES) {
+                    Some(None) => {}
+                    Some(Some(text)) => {
+                        let Some(common) = crate::git_file::resolve(&folder, &text) else {
+                            return false;
+                        };
+                        pending.push(RepositoryFolder::Git(common));
+                    }
+                    None => return false,
+                }
             }
             RepositoryFolder::Objects(objects) => {
-                let Some(alternates) = link_lines(&objects.join("info/alternates")) else {
+                let Some(alternates) = alternates(&objects.join("info/alternates")) else {
                     return false;
                 };
                 pending.extend(
@@ -117,29 +260,27 @@ enum RepositoryFolder {
     Objects(PathBuf),
 }
 
-/// The entries of a Git link file, relative to the folder holding it: none
-/// when it is absent, `None` when it cannot be read within a small bound.
-fn link_lines(file: &Path) -> Option<Vec<String>> {
-    use std::io::Read;
-    const MAX_BYTES: u64 = 64 * 1024;
-    let mut text = String::new();
-    match fs::File::open(file) {
-        Ok(opened) => {
-            opened.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
-            if text.len() as u64 > MAX_BYTES {
-                return None;
-            }
+/// The most bytes read from a `commondir` or `info/alternates` file.
+const MAX_LINK_BYTES: u64 = 64 * 1024;
+
+/// The entries of an `objects/info/alternates` file, relative to the folder
+/// holding it: none when it is absent. `None` when it cannot be read within
+/// the bound, through a regular file, or holds a quoted entry. Git keeps an
+/// unquoted line exactly, spaces and carriage returns included, and decodes a
+/// line starting with `"`. Trimming or keeping the quotes would check a
+/// different folder than Git reads.
+fn alternates(file: &Path) -> Option<Vec<String>> {
+    let text = crate::git_file::optional(file, MAX_LINK_BYTES)?.unwrap_or_default();
+    let mut entries = Vec::new();
+    for line in text.split('\n') {
+        if line.starts_with('"') {
+            return None;
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
+        if !line.is_empty() && !line.starts_with('#') {
+            entries.push(line.to_owned());
+        }
     }
-    Some(
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(str::to_owned)
-            .collect(),
-    )
+    Some(entries)
 }
 
 /// The approved root a command outside the project works in, which
@@ -936,7 +1077,7 @@ impl Observer {
         patterns: &dyn Provider,
     ) -> Result<Option<&'static str>, Error> {
         Ok(self
-            .check_path(predicate, target, patterns)?
+            .check_path(predicate, target, patterns, None)?
             .map(PathCheckFailure::code))
     }
 
@@ -945,6 +1086,7 @@ impl Observer {
         predicate: &Value,
         target: &Target,
         patterns: &dyn Provider,
+        git_dir_main: Option<&VerifiedMain>,
     ) -> Result<Option<PathCheckFailure>, Error> {
         use PathCheckFailure::{Mismatch, Unavailable};
         let Some(path) = self.observed(&target.path, target.follow) else {
@@ -969,7 +1111,13 @@ impl Observer {
                 && reference["path"].as_str().unwrap_or(".") == "."
                 && *self.verified_gate_main.get_or_init(|| {
                     crate::hub_workspace::ManagedRoots::verifies_gate_main(&self.project, &path)
-                }));
+                }))
+            || git_dir_main.is_some_and(|main| {
+                matches!(kind, "within" | "outside")
+                    && matches!(reference["root"].as_str(), Some("read" | "project"))
+                    && reference["path"].as_str().unwrap_or(".") == "."
+                    && main.holds(&path)
+            });
         let matched = match kind {
             "exact" => roots.iter().any(|root| root.path == path),
             "within" => inside,
@@ -1025,27 +1173,19 @@ impl Observer {
             }
         }
         if let Some(selector) = predicate.get("match") {
-            for root in &roots {
-                let Some(relative) = root.relative(&path).and_then(Path::to_str) else {
-                    continue;
-                };
-                if selectors::matches(
-                    selector,
-                    &relative.replace(std::path::MAIN_SEPARATOR, "/"),
-                    patterns,
-                )? {
-                    return Ok(None);
-                }
-                // Baseline's nonempty path selector excludes directory roots.
-                // A single-file grant can satisfy it using the file's own name.
-                if root.file_grant
-                    && let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str)
-                    && selectors::matches(selector, name, patterns)?
-                {
-                    return Ok(None);
-                }
+            // A repository folder accepted only through the verified main
+            // checkout matches relative to that checkout, as it would from a
+            // root. A folder an ordinary root holds keeps that root's match.
+            let main = git_dir_main
+                .filter(|main| {
+                    kind == "within"
+                        && main.holds(&path)
+                        && !roots.iter().any(|root| root.relative(&path).is_some())
+                })
+                .map(|main| main.path.as_path());
+            if !path_matches(selector, &roots, main, &path, patterns)? {
+                return Ok(Some(Mismatch("predicate_mismatch")));
             }
-            return Ok(Some(Mismatch("predicate_mismatch")));
         }
         Ok(None)
     }
@@ -1355,7 +1495,7 @@ impl crate::policy::rules::resources::Resources for Observer {
         // The original predicate already observed these paths. Reuse its
         // request-local observations to identify which check failed.
         let unavailable =
-            |selector: &Value| match self.check_path(selector, target, patterns).ok()? {
+            |selector: &Value| match self.check_path(selector, target, patterns, None).ok()? {
                 Some(PathCheckFailure::Unavailable(code)) => Some(code),
                 _ => None,
             };
@@ -1419,6 +1559,75 @@ impl crate::policy::rules::resources::Resources for Observer {
             },
             patterns,
         )
+    }
+    fn git_dir_argument(
+        &self,
+        path: &str,
+        predicate: &Value,
+        patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        // An earlier operation in the same request may change the Git file or
+        // its links before Git reads them.
+        if path.is_empty() || path == "-" || path.contains('\0') || self.filesystem_unknown() {
+            return Ok(Some("evidence_unavailable"));
+        }
+        // Git resolves a relative `gitdir:` from the submitted path's folder.
+        let submitted = self.cwd.join(path);
+        let Some(path) = self.observed(Path::new(path), true) else {
+            return Ok(Some("evidence_unavailable"));
+        };
+        let check = |folder: &Path, main: Option<&VerifiedMain>| {
+            self.check_path(
+                predicate,
+                &Target {
+                    action: "read",
+                    role: "git-dir",
+                    path: folder.to_owned(),
+                    recursive: false,
+                    descendants: Descendants::All,
+                    follow: true,
+                },
+                patterns,
+                main,
+            )
+            .map(|failure| failure.map(PathCheckFailure::code))
+        };
+        let (start, main) = if fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            let Some(linked) = crate::git_file::Linked::resolve(&submitted) else {
+                return Ok(Some("evidence_unavailable"));
+            };
+            if let Some(code) = check(&linked.gitfile, None)? {
+                return Ok(Some(code));
+            }
+            let project = self
+                .project
+                .canonicalize()
+                .unwrap_or_else(|_| self.project.clone());
+            let main = verified_main(
+                &linked.admin,
+                &project,
+                self.working_files.as_ref(),
+                &crate::hub_workspace::ManagedRoots::verifies_workspace,
+            );
+            (linked.admin, main)
+        } else {
+            (path, None)
+        };
+        // The first failure: a mismatch code or an error, which ends the walk.
+        let mut failure = None;
+        let within =
+            repository_folders_within(&start, |folder| match check(folder, main.as_ref()) {
+                Ok(None) => true,
+                outcome => {
+                    failure = Some(outcome);
+                    false
+                }
+            });
+        match failure {
+            Some(outcome) => outcome,
+            None if within => Ok(None),
+            None => Ok(Some("evidence_unavailable")),
+        }
     }
     fn chains_argument_directory(&self, name: &str) -> bool {
         let Input::Argv { executable, .. } = &self.input else {
@@ -2002,6 +2211,9 @@ mod tests {
         };
         assert_eq!(command_root(&project, &shield_cwd, &dot, None), None);
     }
+
+    #[cfg(unix)]
+    mod git_dir;
 
     /// A pattern provider for predicates that use no text selectors.
     struct NoPatterns;

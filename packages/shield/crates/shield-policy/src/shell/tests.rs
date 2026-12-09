@@ -1963,6 +1963,69 @@ fn selector_options_keep_the_folder_and_need_an_existing_folder_inside_it() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hub_workspace_git_file_takes_the_plain_decision_and_opted_in_argument_paths() {
+    use crate::{configuration::Candidate, hub_workspace::fixtures, policy::Scope};
+    if !crate::test_support::isolated_home(concat!(
+        module_path!(),
+        "::a_hub_workspace_git_file_takes_the_plain_decision_and_opted_in_argument_paths"
+    )) {
+        return;
+    }
+    let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+    let root = assert_fs::TempDir::new().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let (main, checkout) = (base.join("acme"), base.join("acme-feature"));
+    std::fs::create_dir_all(main.join(".git/objects")).unwrap();
+    let entry = fixtures::checkout(&main, &checkout);
+    let project = checkout.to_str().unwrap();
+    let plain = json!({"id":"git-log","decision":"allow","reason":"Acme log",
+        "conditions":{"domain":"argv","executable":"git","arguments":{"kind":"prefix","values":["log"]},
+            "cwd":{"within":{"root":"project"}}}});
+    let grammar =
+        json!({"kind":"options","prefix":[],"flags":[],"values":["--git-dir"],"operands":true});
+    let show = json!({"id":"git-show","decision":"allow","reason":"Acme show",
+        "conditions":{"domain":"argv","executable":"git",
+            "arguments":{"kind":"exact","values":["--git-dir=.git","show","HEAD"]}},
+        "requirements":{"argument_paths":{"grammar":grammar,"options":{"--git-dir":
+            {"path":{"within":{"root":"project"}},"accept":"verified_main_checkout"}}}},
+        "on_unmet":{"decision":"ask"}});
+    let declarations = [
+        json!({"executable":"git","option":"--git-dir","paths":"selector"}),
+        json!({"executable":"git","option":"--work-tree","paths":"unchanged"}),
+    ];
+    let custom = crate::policy::rules::document_with(&[plain, show], &declarations).unwrap();
+    assert!(
+        custom["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("argument-path-git-file-v1"))
+    );
+    let captured = Candidate::from_yaml("schema_version: 1\npacks: []\nrules: rules.json\n")
+        .unwrap()
+        .capture(&[], Some(&custom.to_string()))
+        .unwrap();
+    let evaluator = Evaluator::new(vec![(Scope::Project, captured)]).unwrap();
+    let decide =
+        |source: &str| analyze(source, Dialect::Posix, project, project, &evaluator).unwrap();
+    let log = "git --git-dir=.git --work-tree=. log";
+    let show = "git --git-dir=.git show HEAD";
+    // Without Hub's record the main checkout's repository is not accepted.
+    assert_ne!(decide(log)["decision"], "allow");
+    assert_eq!(decide(show)["decision"], "ask");
+    fixtures::register(&home, &main, &[&entry]);
+    let allowed = decide(log);
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    assert_eq!(allowed["operations"][0]["policy_request"]["cwd"], project);
+    let shown = decide(show);
+    assert_eq!(shown["decision"], "allow", "{shown}");
+    // A work tree other than the Git file's folder stays as written.
+    std::fs::create_dir(checkout.join("src")).unwrap();
+    let nested = decide("git --git-dir=.git --work-tree=src log");
+    assert_ne!(nested["decision"], "allow", "{nested}");
+}
+
 fn evaluator() -> Evaluator {
     use crate::{configuration::Candidate, policy::Scope};
     let custom = json!({"schema_version":1,"rules":[{"id":"read","decision":"allow","reason":"Acme read","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["read"]}}},{"id":"write","decision":"deny","reason":"Acme write","conditions":{"domain":"argv","executable":"acme","arguments":{"kind":"exact","values":["write"]}}}],"kind":"custom","capabilities":["argument-rules-v1","structured-rules-v1"]}).to_string();

@@ -181,7 +181,12 @@ effect that covers it. It requires `path-reaches-v1` and `location-v1`.
 
 Use a cwd predicate to constrain where a command starts. Use target predicates
 to constrain its observed file effects. Use `argument_paths` to check explicit
-path operands without claiming a complete model of the tool's effects.
+path operands without claiming a complete model of the tool's effects. An
+argument path selection for a Git directory option, such as `--git-dir`, can
+set `accept: verified_main_checkout` to resolve a worktree's Git file and check
+every repository folder it reads, accepting folders in a Hub workspace's
+verified main checkout; see
+[check paths in command arguments](policy-rules.md#check-paths-in-command-arguments).
 See [path restrictions and supported operations](policy-rules.md#restrict-paths)
 and [web rules](policy-rules.md#allow-searches-and-documentation-fetches).
 
@@ -619,6 +624,7 @@ Declare exactly the capabilities used anywhere in the document, once each.
 | `field-paths-v1` | Explicit path checks on MCP JSON fields. |
 | `field-path-arrays-v1` | Path checks on all items of a bounded MCP JSON array. |
 | `field-path-main-checkout-v1` | `accept: verified_main_checkout` on a `/project` field path. |
+| `argument-path-git-file-v1` | `accept: verified_main_checkout` on an argument path selection that names a Git directory or worktree Git file. |
 | `glob-v1`, `regex-v1` | Their respective text selectors. |
 | `location-v1` | Path references/predicates, cwd, file domains, or targets. |
 | `access-paths-v1` | `read` or `write` root unions. |

@@ -8,6 +8,7 @@ pub mod configuration;
 pub mod docker;
 pub mod effects;
 pub mod evidence;
+mod git_file;
 mod graphql;
 pub mod http_client;
 pub mod hub_workspace;
