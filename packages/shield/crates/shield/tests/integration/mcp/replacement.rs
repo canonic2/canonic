@@ -3,6 +3,129 @@ use canonic_mcp_kit::worker::installation::{Image, receipt_path};
 use std::{fs, process::Command};
 
 #[test]
+fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let registry = assert_fs::TempDir::new().unwrap();
+    let installation = tempfile::tempdir().unwrap();
+    let anchor = installation.path().join("shield");
+    fs::copy(assert_cmd::cargo::cargo_bin!("shield"), &anchor).unwrap();
+    assert!(
+        Command::new(&anchor)
+            .args(["mcp", "serve", "--publish-installation"])
+            .arg(&anchor)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut releases = Vec::new();
+    let mut release = |version: &str| {
+        let path = format!("pack-{version}.json");
+        let pack = json!({"schema_version":1,"kind":"pack","id":"acme/tools","version":version,
+            "description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],
+            "engines":{"shield":"*"},"capabilities":["structured-rules-v1"],"rules":[]})
+        .to_string();
+        fs::write(registry.path().join(&path), &pack).unwrap();
+        releases.push(json!({"id":"acme/tools","version":version,"path":path,
+            "sha256":crate::operator::fixture_digest(pack.as_bytes())}));
+        fs::write(
+            registry.path().join("catalog.json"),
+            json!({"schema_version":1,"packs":releases}).to_string(),
+        )
+        .unwrap();
+    };
+    release("1.0.0");
+    enroll(&project);
+    for (args, answers) in [
+        (["mcp", "setup", "--agent", "codex"].as_slice(), "\nyes\n"),
+        (
+            &["registry", "add", "acme", registry.path().to_str().unwrap()],
+            "yes\n",
+        ),
+        (
+            &["pack", "add", "acme/acme/tools", "--profile", "strict"],
+            "yes\n",
+        ),
+    ] {
+        let result = crate::operator::interactive(&project, args, answers);
+        assert_eq!(result["code"], 0, "{result}");
+    }
+    let connect = || {
+        let mut command = Command::new(&anchor);
+        let home = crate::fixture_home(project.path());
+        command
+            .args(["mcp", "serve", "--agent", "codex", "--debug-log-dir"])
+            .arg(project.path().join("diagnostics"))
+            .current_dir(project.path())
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", &home);
+        let mut server = Server::spawn(&mut command);
+        server.initialize();
+        server
+    };
+    let disconnect = |mut server: Server| {
+        server.child.stdin.take();
+        assert!(server.child.wait().unwrap().success());
+    };
+    disconnect(connect());
+    release("1.1.0");
+
+    let mut server = connect();
+    for (id, arguments) in [(2, json!({"reference":"acme/tools"})), (3, json!({}))] {
+        server.send(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"pack_update","arguments":arguments}}));
+        let response = server.receive();
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let data = &response["result"]["structuredContent"]["data"];
+        assert!(data["proposal_id"].is_string(), "{response}");
+        assert_eq!(data["status"], "pending", "{response}");
+    }
+    let packs = crate::operator::query(&project, &["pack", "list"]);
+    assert_eq!(packs["packs"][0]["version"], "1.0.0", "{packs}");
+    assert_eq!(packs["packs"][0]["profile"], "strict", "{packs}");
+    disconnect(server);
+    let worker_plans = fs::read_dir(project.path().join("diagnostics"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .map(|path| {
+            fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter(|line| {
+                    let record: Value = serde_json::from_str(line).unwrap();
+                    record["event"] == "request_end"
+                        && record["fields"]["counts"]["pack.update.worker_plan"] == 1
+                })
+                .count()
+        })
+        .sum::<usize>();
+    assert_eq!(
+        worker_plans, 2,
+        "both preparations must receive a worker plan"
+    );
+
+    let receipt = receipt_path(&anchor.canonicalize().unwrap());
+    let image: Image = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+    fs::remove_file(image.image).unwrap();
+    let mut degraded = connect();
+    degraded.send(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"doctor","arguments":{}}}));
+    let doctor = degraded.receive();
+    let checks = doctor["result"]["structuredContent"]["data"]["checks"]
+        .as_array()
+        .unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|check| check["check"] == "mcp_worker_startup"),
+        "{doctor}"
+    );
+    disconnect(degraded);
+}
+
+#[test]
 fn installed_mcp_serves_while_incompatible_worker_requests_reconnect() {
     let project = assert_fs::TempDir::new().unwrap();
     enroll(&project);

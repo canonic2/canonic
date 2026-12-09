@@ -46,6 +46,8 @@ pub(crate) type CaptureUpdate<'a> = dyn Fn(
 /// One enrolled project connection. A pristine diagnostic connection can adopt
 /// its first runtime epoch; retained authority and later epoch changes cannot.
 pub(crate) struct Server {
+    pub(crate) pack_update_worker: crate::mcp_io::update::PackUpdateWorker,
+    pub(crate) worker_startup_issue: std::sync::OnceLock<crate::review::McpWorkerIssue>,
     review: RwLock<Arc<crate::review::Context>>,
     connection: Arc<crate::review::mcp::Connection>,
     confirmations: Mutex<confirmation::Confirmations>,
@@ -89,6 +91,8 @@ impl Server {
         let connection = Arc::new(crate::review::mcp::Connection::enrolled(&context)?);
         let preparations = Arc::new(crate::review::preparation_tasks::Runtime::new(&context));
         Ok(Self {
+            pack_update_worker: Default::default(),
+            worker_startup_issue: std::sync::OnceLock::new(),
             review: RwLock::new(Arc::new(context)),
             connection,
             confirmations: Mutex::new(confirmation::Confirmations::default()),
@@ -143,7 +147,16 @@ impl Server {
         if let Err(error) = self.check_runtime(&call.name, &call.arguments) {
             return self.runtime_refusal(&call, context, &error);
         }
-        let review = self.review_for_request(context);
+        let mut review = self.review_for_request(context);
+        if call.name == "doctor"
+            && let Some(issue) = self.worker_startup_issue.get().copied().or_else(|| {
+                self.pack_update_worker
+                    .degraded()
+                    .then_some(crate::review::McpWorkerIssue::PackUpdateFallback)
+            })
+        {
+            Arc::make_mut(&mut review).mcp_worker_issue = Some(issue);
+        }
         let input_form = elicitation::owns(self, context)
             || (context.request_context().is_none_or(|request| {
                 request.request_state.is_none() && request.input_responses.is_none()
@@ -1227,7 +1240,12 @@ pub(crate) fn serve(
     let update = match crate::mcp_io::update::Runtime::start(&server, &catalog, &options) {
         Ok(update) => update,
         Err(error) => {
-            eprintln!("Shield MCP live replacement unavailable: {error}");
+            server
+                .worker_startup_issue
+                .get_or_init(|| crate::review::McpWorkerIssue::Startup);
+            eprintln!(
+                "Shield MCP live replacement unavailable: {error}\nUse Shield doctor for diagnostics."
+            );
             None
         }
     };

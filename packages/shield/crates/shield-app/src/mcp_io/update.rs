@@ -1,6 +1,8 @@
 //! Stable Shield MCP authority with a replaceable inspection worker.
 pub(super) mod installation;
 mod worker;
+#[cfg(all(test, unix))]
+pub(crate) use worker::test_update_exchange;
 
 use crate::{mcp, review};
 use canonic_mcp_kit::{
@@ -141,8 +143,76 @@ fn receive(channel: &mut Channel) -> Result<Option<Message>> {
         .transpose()
 }
 
+/// Sends one assignment on the resident side of a worker channel and waits for
+/// its terminal message, forwarding progress and cancellation.
+fn exchange(
+    channel: &mut Channel,
+    call: wire::Call,
+    review: Option<&review::Context>,
+    context: &stdio::Context,
+) -> Result<Message> {
+    let assignment = call.assignment.clone();
+    send(
+        channel,
+        &Message::Execute {
+            call: Box::new(call),
+            project: review.map(|review| review.project_id.clone()),
+        },
+        Instant::now() + BUDGET,
+    )?;
+    let mut cleanup = None;
+    loop {
+        match receive(channel)? {
+            Some(Message::Reply(reply)) => {
+                reply.check(&assignment).map_err(wire_error)?;
+                return Ok(Message::Reply(reply));
+            }
+            Some(Message::UpdatePlan {
+                assignment: observed,
+                plan,
+            }) if observed == assignment => {
+                return Ok(Message::UpdatePlan {
+                    assignment: observed,
+                    plan,
+                });
+            }
+            Some(Message::UpdatePlanTooLarge(observed)) if observed == assignment => {
+                return Ok(Message::UpdatePlanTooLarge(observed));
+            }
+            Some(Message::Progress {
+                assignment: observed,
+                count,
+                total,
+                message,
+            }) if observed == assignment => {
+                context.progress(count, total, message.as_deref());
+            }
+            Some(Message::UpdateProgress {
+                assignment: observed,
+                stage,
+            }) if observed == assignment => {
+                review.ok_or("foreign worker reply")?.progress.stage(stage);
+            }
+            Some(_) => return Err("foreign worker reply".into()),
+            None => thread::sleep(POLL),
+        }
+        if cleanup.is_some_and(|until| Instant::now() >= until) {
+            return Err("worker operation did not settle".into());
+        }
+        if cleanup.is_none() && context.check().is_err() {
+            let until = Instant::now() + BUDGET;
+            send(channel, &Message::Cancel(assignment.clone()), until)?;
+            cleanup = Some(until);
+        }
+    }
+}
+
 pub(super) fn worker_main(path: &Path, parent: u32) -> Result<()> {
     worker::run(path, parent)
+}
+
+pub(crate) fn installation_problem() -> Option<&'static str> {
+    installation::checked_receipt(&installation::anchor().ok()?).err()
 }
 
 struct Generation {
@@ -274,64 +344,9 @@ impl Generation {
         review: Option<&review::Context>,
         context: &stdio::Context,
     ) -> Result<Message> {
-        let assignment = call.assignment.clone();
         let mut slot = self.channel.lock().map_err(|_| "worker channel lock")?;
         let channel = slot.as_mut().ok_or("worker channel closed")?;
-        send(
-            channel,
-            &Message::Execute {
-                call: Box::new(call),
-                project: review.map(|review| review.project_id.clone()),
-            },
-            Instant::now() + BUDGET,
-        )?;
-        let mut cleanup = None;
-        loop {
-            match receive(channel)? {
-                Some(Message::Reply(reply)) => {
-                    reply.check(&assignment).map_err(wire_error)?;
-                    return Ok(Message::Reply(reply));
-                }
-                Some(Message::UpdatePlan {
-                    assignment: observed,
-                    plan,
-                }) if observed == assignment => {
-                    return Ok(Message::UpdatePlan {
-                        assignment: observed,
-                        plan,
-                    });
-                }
-                Some(Message::UpdatePlanTooLarge(observed)) if observed == assignment => {
-                    return Ok(Message::UpdatePlanTooLarge(observed));
-                }
-                Some(Message::Progress {
-                    assignment: observed,
-                    count,
-                    total,
-                    message,
-                }) if observed == assignment => {
-                    context.progress(count, total, message.as_deref());
-                }
-                Some(Message::UpdateProgress {
-                    assignment: observed,
-                    stage,
-                }) if observed == assignment && review.is_some() => {
-                    if let Some(review) = review {
-                        review.progress.stage(stage);
-                    }
-                }
-                Some(_) => return Err("foreign worker reply".into()),
-                None => thread::sleep(POLL),
-            }
-            if cleanup.is_some_and(|until| Instant::now() >= until) {
-                return Err("worker operation did not settle".into());
-            }
-            if cleanup.is_none() && context.check().is_err() {
-                let until = Instant::now() + BUDGET;
-                send(channel, &Message::Cancel(assignment.clone()), until)?;
-                cleanup = Some(until);
-            }
-        }
+        exchange(channel, call, review, context)
     }
 
     fn reap(&self, until: Instant) -> process::Result<()> {
@@ -372,14 +387,39 @@ impl Generation {
         };
         wire::Call::new(assignment, request, context)
     }
+}
 
-    fn capture_update(
+/// Connection-owned because restarting a failed generation must not send the
+/// operator's next attempt back through the same broken capture path.
+#[derive(Default)]
+pub(crate) struct PackUpdateWorker(AtomicBool);
+
+impl PackUpdateWorker {
+    pub(crate) fn degraded(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn capture(
         &self,
         review: &review::Context,
         reference: Option<&str>,
         context: &stdio::Context,
-        uncertain: &std::cell::Cell<bool>,
+        exchange: impl FnOnce(Request) -> Result<Option<Message>>,
+        reap: impl FnOnce() -> bool,
     ) -> std::result::Result<review::mcp::PackUpdatePlan, serde_json::Value> {
+        let check = || {
+            context
+                .check()
+                .map_err(|_| review::mcp::question_error(review, &review::Error::Cancelled))
+        };
+        let resident = || {
+            check()?;
+            review::mcp::capture_pack_update(review, reference)
+        };
+        if self.degraded() {
+            return resident();
+        }
+        check()?;
         let request = Request::Tool(ToolCall {
             name: "pack_update".into(),
             arguments: reference.map_or_else(
@@ -388,35 +428,29 @@ impl Generation {
             ),
             progress_token: None,
         });
-        let call = self.assignment(&request, context).map_err(|_| {
-            if context.check().is_err() {
-                review::mcp::question_error(review, &review::Error::Cancelled)
-            } else {
-                review::mcp::pack_update_worker_unavailable(review)
-            }
-        })?;
-        match self.exchange(call, Some(review), context) {
-            Ok(Message::UpdatePlan { plan, .. }) => plan.map(|plan| *plan),
-            Ok(Message::UpdatePlanTooLarge(_)) => {
-                // The worker completed acquisition without publishing a review.
-                // Large native plans still fit the resident's existing limits.
-                context
-                    .check()
-                    .map_err(|_| review::mcp::question_error(review, &review::Error::Cancelled))?;
-                review::mcp::capture_pack_update(review, reference)
-            }
-            _ => {
-                uncertain.set(self.reap(Instant::now() + BUDGET).is_err());
-                if context.check().is_err() {
-                    Err(review::mcp::question_error(
-                        review,
-                        &review::Error::Cancelled,
-                    ))
-                } else {
-                    Err(review::mcp::pack_update_worker_unavailable(review))
+        let reason = match exchange(request) {
+            Ok(Some(Message::UpdatePlan { plan, .. })) => {
+                check()?;
+                if plan.is_ok() {
+                    crate::diagnostics::trace::count("pack.update.worker_plan", 1);
                 }
+                return plan.map(|plan| *plan);
             }
+            Ok(None | Some(Message::UpdatePlanTooLarge(_))) => {
+                // No assignment was sent, or the worker completed acquisition
+                // without publishing a review and reported that the plan
+                // could not fit the wire. Use the resident's existing bounds.
+                return resident();
+            }
+            Ok(Some(_)) => "Shield received an unexpected pack update worker reply.",
+            Err(_) => "Shield lost the pack update worker exchange before receiving a valid plan.",
+        };
+        let settled = reap();
+        check()?;
+        if settled {
+            self.0.store(true, Ordering::Release);
         }
+        Err(review::mcp::pack_update_worker_unavailable(review, reason))
     }
 }
 
@@ -487,12 +521,27 @@ impl Implementation for Generation {
                 request,
                 context,
                 Some(&|review, reference| {
-                    self.capture_update(review, reference, context, &uncertain)
+                    resident.pack_update_worker.capture(
+                        review,
+                        reference,
+                        context,
+                        |request| {
+                            self.assignment(&request, context)
+                                .ok()
+                                .map(|call| self.exchange(call, Some(review), context))
+                                .transpose()
+                        },
+                        || {
+                            let settled = self.reap(Instant::now() + BUDGET).is_ok();
+                            uncertain.set(!settled);
+                            settled
+                        },
+                    )
                 }),
             );
             return if uncertain.get() {
                 Err(mcp_worker::Failure::Uncertain(rpc(
-                    "Shield could not verify update worker cleanup; reconnect the Shield MCP session",
+                    "Shield could not verify pack update worker cleanup. Run shield doctor and reconnect the Shield MCP session before retrying.",
                 )))
             } else {
                 Ok(outcome)
@@ -539,16 +588,15 @@ impl Runtime {
         catalog: &Catalog,
         options: &stdio::Options,
     ) -> Result<Option<Self>> {
-        use canonic_mcp_kit::worker::installation::digest;
-
         let anchor = installation::anchor()?;
-        let Some(image) = installation::read(&anchor)? else {
+        let Some(image) = installation::checked_receipt(&anchor).inspect_err(|detail| {
+            let _ = server
+                .worker_startup_issue
+                .set(review::McpWorkerIssue::Installation(detail));
+        })?
+        else {
             return Ok(None);
         };
-        let until = Instant::now() + BUDGET;
-        if image.build != env!("CARGO_PKG_VERSION") || image.digest != digest(&anchor, until)? {
-            return Err("installation receipt differs from the running Shield build; reconnect after publishing the installation".into());
-        }
         let directory = tempfile::Builder::new().prefix("sf-").tempdir()?;
         let lease = Lease::acquire(&Root::explicit(directory.path().join("f"))?, Duration::ZERO)?;
         let review = server.review();

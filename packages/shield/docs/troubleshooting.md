@@ -174,6 +174,20 @@ Policy files, proposals, history and approvals stay in place across updates.
 Do not delete `.shield/state/` to recover; only the compiled cache is
 disposable.
 
+## MCP cannot prepare a pack update
+
+If `pack_update` reports `worker_unavailable`, retry in the same MCP connection.
+Shield can prepare the update in that connection once it has confirmed the
+worker has exited. The session's `doctor` tool reports this as
+`mcp_pack_update_worker`. Reconnect Shield MCP to use the worker again.
+
+If Shield cannot confirm cleanup or reports an installation problem, run
+`shield doctor` from the project. An `mcp_installation` check reports a problem
+with the executable or its MCP installation receipt. Follow its repair action,
+then reconnect the Shield MCP session. If the session's `doctor` tool reports
+`mcp_worker_startup`, check the agent's MCP server log for the specific startup
+error. The log also records worker replacement errors.
+
 ## A tool completed, but its history could not be recorded
 
 “Shield could not record the tool completion in history” means the completion

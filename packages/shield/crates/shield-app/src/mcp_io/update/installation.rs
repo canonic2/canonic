@@ -1,10 +1,11 @@
 //! Binds shared installation receipts to Shield's installed command.
-use super::{RESIDENT, Result};
+use super::{BUDGET, RESIDENT, Result};
 use canonic_mcp_kit::worker::installation::{self, Image};
 use canonic_process_kit::endpoint::local_path;
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 const STORE: &str = ".shield-mcp";
@@ -18,8 +19,23 @@ pub(super) fn anchor() -> Result<PathBuf> {
     Ok(local_path(std::env::current_exe()?.canonicalize()?)?)
 }
 
-pub(super) fn read(anchor: &Path) -> io::Result<Option<Image>> {
-    installation::read(anchor, STORE, EXECUTABLE)
+pub(super) fn checked_receipt(anchor: &Path) -> std::result::Result<Option<Image>, &'static str> {
+    let Some(image) = installation::read(anchor, STORE, EXECUTABLE).map_err(
+        |_| "The Shield MCP installation receipt is invalid, incompatible or unreadable.",
+    )?
+    else {
+        return Ok(None);
+    };
+    let digest = installation::digest(anchor, Instant::now() + BUDGET).map_err(
+        |_| "Shield could not verify the executable named by its MCP installation receipt.",
+    )?;
+    if image.build != env!("CARGO_PKG_VERSION") || image.digest != digest {
+        return Err("The Shield MCP installation receipt differs from the running Shield build.");
+    }
+    if image.resident != RESIDENT {
+        return Err("The Shield MCP installation receipt has a different resident contract.");
+    }
+    Ok(Some(image))
 }
 
 pub(super) fn newer(anchor: &Path, build: &str) -> io::Result<Option<Image>> {
@@ -38,4 +54,41 @@ pub(in crate::mcp_io) fn publish(installed: &Path) -> Result<()> {
         RESIDENT,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn mcp_installation_receipt_reports_running_binary_mismatch() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = local_path(directory.path().canonicalize().unwrap()).unwrap();
+        let anchor = directory.join(EXECUTABLE);
+        fs::write(&anchor, b"shield build").unwrap();
+        assert!(checked_receipt(&anchor).unwrap().is_none());
+
+        let digest = installation::digest(&anchor, Instant::now() + BUDGET).unwrap();
+        let receipt = Image {
+            format: 1,
+            anchor: anchor.clone(),
+            image: directory.join(STORE).join(&digest).join(EXECUTABLE),
+            digest,
+            build: env!("CARGO_PKG_VERSION").into(),
+            resident: RESIDENT.into(),
+            wire: super::super::WIRE,
+        };
+        fs::write(
+            installation::receipt_path(&anchor),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(checked_receipt(&anchor), Ok(Some(receipt)));
+        fs::write(&anchor, b"changed shield build").unwrap();
+        assert_eq!(
+            checked_receipt(&anchor),
+            Err("The Shield MCP installation receipt differs from the running Shield build.")
+        );
+    }
 }

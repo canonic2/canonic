@@ -220,7 +220,7 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
         }
         _ => {}
     }
-    let context = if matches!(
+    let mut context = if matches!(
         input.command,
         PublicCommand::Status(_) | PublicCommand::Doctor(_)
     ) {
@@ -339,6 +339,8 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 values["section"] = json!(section);
             }
             super::page::validate(&context, "doctor", &values)?;
+            context.mcp_worker_issue = crate::mcp_io::update::installation_problem()
+                .map(super::McpWorkerIssue::Installation);
             super::page::sections(&context, "doctor", &values, project::doctor(&context)?)
         }
         PublicCommand::Policy(policy) => match &policy.command {
