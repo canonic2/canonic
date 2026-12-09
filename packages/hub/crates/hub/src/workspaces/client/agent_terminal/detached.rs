@@ -107,15 +107,18 @@ pub(crate) fn serve(root: &Path) -> Result<()> {
         poll(&mut watched, PollTimeout::ZERO).is_ok_and(|count| count > 0)
     };
     match launch.open(cancelled) {
-        Ok((_session, operator)) => {
-            send(&mut client, &Ok(launch.result()))?;
+        Ok((session, operator)) => {
+            send(
+                &mut client,
+                &Ok(launch.result(session.terminal.permission_mode)),
+            )?;
             drop(client);
             operator.serve(Some(&launch.digest));
             Ok(())
         }
         Err(error) if error.code == "terminal_occupied" => send(
             &mut client,
-            &replay(&launch.path, &launch.digest).map(|()| launch.result()),
+            &replay(&launch.path, &launch.digest).map(|()| launch.replayed_result()),
         ),
         Err(error) => send(&mut client, &Err(error)),
     }

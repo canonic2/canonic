@@ -6,6 +6,7 @@ mod tests;
 mod transport;
 mod usage;
 
+use crate::features::agents::permission_mode::Selection;
 use crate::features::reporting::{Coverage, Measurement, Outcome, Tokens};
 use crate::workspaces::{self, Error, Result, client::agent_terminal::Start};
 use canonic_mcp_kit::{
@@ -57,6 +58,8 @@ pub(crate) struct Run {
     report_id: Option<String>,
     usage: Usage,
     preceding: Option<PrecedingTurn>,
+    /// The permission mode Hub selected for a Claude Code launch.
+    permission_mode: Option<Selection>,
 }
 
 struct PrecedingTurn {
@@ -104,15 +107,18 @@ impl Run {
         };
         let measure = measurement.is_some();
         let report_id = measurement.as_ref().map(|capture| capture.id().to_owned());
-        let io = workspaces::client::agent_terminal::open_protocol(
+        let connection = workspaces::client::agent_terminal::open_protocol(
             root,
             input,
             kind.arguments(input.model.as_deref()),
             &|| context.check().is_err(),
         )
-        .and_then(|session| Connection::new(session, kind, measure));
-        let io = match io {
-            Ok(io) => io,
+        .and_then(|session| {
+            let permission_mode = session.permission_mode;
+            Connection::new(session, kind, measure).map(|io| (io, permission_mode))
+        });
+        let (io, permission_mode) = match connection {
+            Ok(connection) => connection,
             Err(mut cause) => {
                 if let Some(measurement) = measurement {
                     let status = if cause.code == "request_cancelled" {
@@ -154,6 +160,7 @@ impl Run {
             report_id,
             usage,
             preceding: if measure { preceding } else { None },
+            permission_mode,
         };
         if let Err(cause) = run.io.send(&kind.initialize()) {
             let cause = run.io.execution_error(root, context, cause);
@@ -219,11 +226,7 @@ impl Run {
                 return Err(request_cancelled());
             }
             if let Phase::Complete(outcome) = self.phase {
-                let mut result = json!({"execution":self.io.execution(),"workspace_id":self.workspace,
-                    "outcome":outcome,"text":self.text});
-                if let Some(report_id) = &self.report_id {
-                    result["report_id"] = json!(report_id);
-                }
+                let mut result = self.result(outcome);
                 if let Err(error) = self.finish_measurement(outcome, true) {
                     result["report_status"] = json!("incomplete");
                     result["report_error"] = json!(error.code);
@@ -269,6 +272,19 @@ impl Run {
                 ));
             }
         }
+    }
+
+    /// The finished turn's result, before its measurement settles.
+    fn result(&self, outcome: Outcome) -> Value {
+        let mut result = json!({"execution":self.io.execution(),"workspace_id":self.workspace,
+            "outcome":outcome,"text":self.text});
+        if let Some(report_id) = &self.report_id {
+            result["report_id"] = json!(report_id);
+        }
+        if let Some(mode) = self.permission_mode {
+            mode.extend(&mut result);
+        }
+        result
     }
 
     pub(crate) fn settle(&mut self, key: &str, response: &Response) -> Result<()> {

@@ -181,6 +181,7 @@ fn run(kind: Kind) -> (Run, UnixStream, UnixStream) {
         report_id: None,
         usage: Usage::default(),
         preceding: None,
+        permission_mode: None,
     };
     (run, peer, parent)
 }
@@ -304,5 +305,24 @@ fn unsupported_native_inputs_fail_the_turn_and_claude_mismatched_results_refuse(
     assert_eq!(
         claude.frame(&result, Instant::now()).unwrap_err().code,
         "agent_protocol"
+    );
+}
+
+#[test]
+fn a_finished_turn_reports_the_permission_mode_hub_launched_claude_with() {
+    use crate::features::agents::permission_mode::{Reason, Selection};
+    let (mut claude, _, _) = run(Kind::Claude);
+    let result = claude.result(Outcome::Completed);
+    assert!(result.get("permission_mode").is_none(), "{result}");
+    claude.permission_mode = Some(Selection::Auto);
+    let result = claude.result(Outcome::Completed);
+    assert_eq!(result["permission_mode"], "auto", "{result}");
+    assert_eq!(result["outcome"], "completed", "{result}");
+    claude.permission_mode = Some(Selection::HostDefault(Reason::NotWorking));
+    let result = claude.result(Outcome::Failed);
+    assert_eq!(result["permission_mode"], "host_default", "{result}");
+    assert_eq!(
+        result["permission_mode_reason"], "shield_not_working",
+        "{result}"
     );
 }

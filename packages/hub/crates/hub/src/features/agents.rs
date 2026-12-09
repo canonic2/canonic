@@ -13,6 +13,9 @@ pub(crate) mod model;
 pub(crate) mod observation;
 pub(crate) mod operations;
 pub(crate) mod outbox;
+// Only macOS launches managed agent terminals and relays, which use it.
+#[cfg(target_os = "macos")]
+pub(crate) mod permission_mode;
 pub(crate) mod presentation;
 pub(crate) mod protocol;
 pub(crate) mod read;

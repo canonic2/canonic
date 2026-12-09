@@ -579,6 +579,20 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
         )
     ));
     assert!(terminal_output_contains(&page, "argument: --model=fixture"));
+    // Without Shield as the project's permission authority, Claude Code keeps
+    // its own default mode and the result says why.
+    assert_eq!(
+        started["data"]["permission_mode"], "host_default",
+        "{started}"
+    );
+    assert_eq!(
+        started["data"]["permission_mode_reason"], "shield_not_authority",
+        "{started}"
+    );
+    assert!(
+        !terminal_output_contains(&page, "argument: --permission-mode"),
+        "{page}"
+    );
     assert!(
         terminal_output_contains(&page, "agent setting: block"),
         "{page}"
@@ -609,6 +623,10 @@ fn assert_agent_terminal_start(runtime: &Runtime, client: &mut Client) -> (Strin
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one terminal's start, replay, detach and stop for each agent kind"
+)]
 fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = agent_terminal_fixture_path(&runtime);
@@ -639,6 +657,13 @@ fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping()
         assert_eq!(started["data"]["execution"], id, "{started}");
         assert_eq!(started["data"]["kind"], kind, "{started}");
         assert!(started["data"]["pending_prompt"].is_null(), "{started}");
+        // A replay below reports the same selection, read from the live owner.
+        let mode = (kind == "claude").then_some("host_default");
+        assert_eq!(
+            started["data"]["permission_mode"].as_str(),
+            mode,
+            "{started}"
+        );
         let attach = started["data"]["attach_command"].as_str().unwrap();
         assert!(attach.ends_with(&format!("agent attach {id}")), "{attach}");
         assert!(

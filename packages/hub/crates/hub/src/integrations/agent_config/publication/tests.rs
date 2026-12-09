@@ -659,6 +659,60 @@ fn shield_authority_review_reports_unverified_enforcement_without_falling_back()
     assert!(!project.root().path.join(".shield").exists());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn shield_publication_needs_shield_authority_and_its_hooks_in_place() {
+    use super::checkout::{ShieldPublication, shield_publication};
+    let shield = (
+        ".hub/mcp/shield.yml",
+        "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - agents: [claude]\n    events: [pre_tool_use]\n    command: '{command} hook --agent {agent}'\n",
+    );
+    let hub_authority = Project::new(&[CONFIG, shield]);
+    hub_authority.sync().unwrap();
+    assert_eq!(
+        shield_publication(&hub_authority.root().path, "claude").unwrap(),
+        ShieldPublication::NotAuthority
+    );
+
+    let project = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions: {authority: shield}\n",
+        ),
+        shield,
+    ]);
+    let path = project.root().path;
+    let publication = |kind| shield_publication(&path, kind).unwrap();
+    assert_eq!(publication("claude"), ShieldPublication::HooksMissing);
+    project.sync().unwrap();
+    assert_eq!(publication("claude"), ShieldPublication::Published);
+    // Shield's hooks here target Claude Code only.
+    assert_eq!(publication("codex"), ShieldPublication::HooksMissing);
+    // A published hook removed from its native file no longer counts.
+    let settings_file = super::projection::CLAUDE_PROJECT_SETTINGS;
+    let mut settings = project.json(settings_file);
+    settings["hooks"] = json!({});
+    project.edit(settings_file, &settings.to_string());
+    assert_eq!(publication("claude"), ShieldPublication::HooksMissing);
+
+    // Shield's hooks that don't decide tool calls aren't enough.
+    let records_only = Project::new(&[
+        (
+            ".hub/config.yml",
+            "schema_version: 1\npermissions: {authority: shield}\n",
+        ),
+        (
+            ".hub/mcp/shield.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - agents: [claude]\n    events: [post_tool_use]\n    command: '{command} hook --agent {agent}'\n",
+        ),
+    ]);
+    records_only.sync().unwrap();
+    assert_eq!(
+        shield_publication(&records_only.root().path, "claude").unwrap(),
+        ShieldPublication::HooksMissing
+    );
+}
+
 #[test]
 fn opencode_shield_publication_warns_that_mcp_does_not_install_enforcement() {
     let project = Project::new(&[

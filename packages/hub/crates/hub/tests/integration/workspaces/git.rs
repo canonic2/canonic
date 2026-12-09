@@ -1737,6 +1737,152 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     assert!(client.close().success());
 }
 
+/// Claude Code launches with `--permission-mode auto` only while Shield is the
+/// checkout's permission authority with its hooks published and its status
+/// reporting enforcement working. Each start reports the selection.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one checkout's launches across every Shield status"
+)]
+fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout() {
+    let manager = Manager::create(true);
+    let project = &manager.project;
+    let home = manager.home.as_ref().unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/.claude.json"), "{}").unwrap();
+    let tools = project.with_file_name("tools");
+    fs::create_dir(&tools).unwrap();
+    // Fixtures: Claude Code records each launch's arguments, and a relay
+    // launch (`-p`) then fails at startup; Shield prints whatever status the
+    // test leaves in its file, or fails without one.
+    let launches = project.with_file_name("claude-launches");
+    let status = project.with_file_name("shield-status.json");
+    for (name, script) in [
+        (
+            "claude",
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \" $* \" in *' -p '*) exit 23;; esac\nwhile IFS= read -r line; do :; done\n",
+                launches.display()
+            ),
+        ),
+        ("shield", format!("#!/bin/sh\ncat '{}'\n", status.display())),
+    ] {
+        fs::write(tools.join(name), script).unwrap();
+        fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(
+        project.join(".hub/config.yml"),
+        "schema_version: 1\npermissions: {authority: shield}\n",
+    )
+    .unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    fs::write(
+        project.join(".hub/mcp/shield.yml"),
+        "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - agents: [claude]\n    events: [pre_tool_use]\n    command: '{command} hook --agent {agent}'\n",
+    )
+    .unwrap();
+    fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+    initialize(&manager);
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let hub = || isolated_command(env!("CARGO_BIN_EXE_hub"), home, path.as_ref());
+    let setup = hub()
+        .current_dir(project)
+        .envs(scope_env(&manager.root))
+        .args(["setup", "--agent", "claude", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+
+    let mut client = super::mcp::Client::start_command(&manager.root, project, hub());
+    let checkout = project.with_file_name("shielded");
+    let created = client.call(
+        "workspace_create",
+        json!({"name":"shielded","path":checkout,"from":"HEAD","no_fetch":true}),
+    );
+    let created = settled(&manager, created);
+    assert_eq!(
+        created["data"]["preparation"]["outcome"], "ready",
+        "{created}"
+    );
+    // The arguments of the `launch`th Claude Code launch, counting from 1.
+    let arguments_of = |launch: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = fs::read_to_string(&launches).unwrap_or_default();
+            if let Some(arguments) = text.lines().nth(launch - 1) {
+                return arguments.to_owned();
+            }
+            assert!(Instant::now() < deadline, "fixture claude never launched");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let set_shield = |reply: Option<Value>| match reply {
+        Some(reply) => fs::write(&status, reply.to_string()).unwrap(),
+        None => fs::remove_file(&status).unwrap(),
+    };
+    // `shield --json status` as the CLI prints it for an enrolled project.
+    let shield = |enforcement: &str, repair_needed: bool| {
+        Some(
+            json!({"schema_version":1,"project_root":"/acme","enforcement":enforcement,
+            "integration_state":"defined-for-hub","repair_needed":repair_needed,
+            "policy_files":{"digest":"sha256:acme"}}),
+        )
+    };
+    let start = |client: &mut super::mcp::Client| {
+        let reply = client.call(
+            "agent_start",
+            json!({"kind":"claude","workspace":"shielded"}),
+        );
+        assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
+        reply["data"].clone()
+    };
+
+    set_shield(shield("enabled", false));
+    let working = start(&mut client);
+    assert_eq!(working["permission_mode"], "auto", "{working}");
+    assert!(working.get("permission_mode_reason").is_none(), "{working}");
+    let arguments = arguments_of(1);
+    assert!(arguments.contains("--permission-mode auto"), "{arguments}");
+    // The relay launch gets the same mode beside its protocol flags.
+    let relayed = client.modern(
+        "tools/call",
+        json!({"name":"agent_run","arguments":{
+            "kind":"claude","workspace":"shielded","prompt":"Report the mode"
+        }}),
+    );
+    assert_eq!(
+        relayed["result"]["structuredContent"]["error"]["code"], "agent_execution_failed",
+        "{relayed}"
+    );
+    let arguments = arguments_of(2);
+    assert!(
+        arguments.contains("--permission-mode auto") && arguments.contains(" -p "),
+        "{arguments}"
+    );
+
+    let broken_rule = shield("enabled", false).map(|mut status| {
+        status["policy_files"] = json!({"error":"rule acme is invalid","code":"invalid_rule"});
+        status
+    });
+    for (launch, reply, reason) in [
+        (3, shield("enabled", true), "shield_not_working"),
+        (4, shield("disabled", false), "shield_not_working"),
+        (5, broken_rule, "shield_not_working"),
+        (6, None, "shield_unavailable"),
+    ] {
+        set_shield(reply);
+        let fallback = start(&mut client);
+        assert_eq!(fallback["permission_mode"], "host_default", "{fallback}");
+        assert_eq!(fallback["permission_mode_reason"], reason, "{fallback}");
+        let arguments = arguments_of(launch);
+        assert!(!arguments.contains("--permission-mode"), "{arguments}");
+    }
+    assert!(client.close().success());
+}
+
 /// A workspace-routed `catalog: true` server whose `tools` Allow decisions
 /// apply to Codex. Workspace MCP connections publish only on macOS.
 #[cfg(target_os = "macos")]
