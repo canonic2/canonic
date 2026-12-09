@@ -908,9 +908,21 @@ fn editor_schema_consumers_accept_recipes_and_partial_local_overrides() {
             "{:?}",
             validator.iter_errors(&accepted).collect::<Vec<_>>()
         );
+        for reporting in [
+            json!({"measure_by_default":false}),
+            json!({"retention":{"max_age_days":u32::MAX}}),
+        ] {
+            let value = json!({"version":2,"reporting":reporting});
+            assert!(validator.is_valid(&value), "{local}: {value}");
+            assert!(Configuration::parse(&value.to_string(), None, &BTreeMap::new()).is_ok());
+        }
         for invalid in [
             json!({"version":3}),
             json!({"version":2,"unknown":true}),
+            json!({"version":2,"reporting":null}),
+            json!({"version":2,"reporting":{"retention":null}}),
+            json!({"version":2,"reporting":{"retention":{"max_age_days":0}}}),
+            json!({"version":2,"reporting":{"retention":{"max_age_days":u64::from(u32::MAX)+1}}}),
             json!({"version":2,"hooks":{"on_checkout":[]}}),
             json!({"version":2,"hooks":{"after_checkout":[{"id":"app-env","action":"secrets_sync","file":"APP_ENV"}]}}),
             json!({"version":2,"commands":{"test":{"command":[]}}}),

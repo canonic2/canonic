@@ -9,6 +9,9 @@ use crate::interface::cli::{
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// Keep integer seconds exactly representable in JSON clients using binary64.
+pub(super) const REPORT_TIME_MAX: u64 = (1 << 53) - 1;
+
 fn initial(value: &Value) -> crate::features::task::initial::Initial {
     crate::features::task::initial::Initial {
         goal: value["goal"].as_str().map(str::to_owned),
@@ -40,11 +43,45 @@ pub(super) fn command(name: &str, arguments: &Value) -> Option<Command> {
     if let Some(command) = crate::features::task::api::tool(name, arguments) {
         return Some(command);
     }
+    if let Some(command) = report(name, arguments) {
+        return Some(Command::Report { command });
+    }
     let get = Arguments(arguments);
     if let Some(command) = process(name, &get) {
         return Some(Command::Process { command });
     }
     workspaces(name, &get).or_else(|| project(name, &get))
+}
+
+fn report(name: &str, arguments: &Value) -> Option<crate::features::reporting::Command> {
+    use crate::features::reporting::Command;
+    Some(match name {
+        "report_list" => {
+            let mut arguments = arguments.clone();
+            for (name, maximum) in [
+                ("since", REPORT_TIME_MAX),
+                ("before", REPORT_TIME_MAX),
+                ("limit", canonic_mcp_kit::page::Limits::STANDARD.max),
+            ] {
+                if let Some(value) = arguments.get_mut(name) {
+                    // JSON Schema accepts mathematical integers like 1.0.
+                    let integer = value
+                        .as_u64()
+                        .or_else(|| value.as_f64()?.to_string().parse().ok())
+                        .filter(|integer| *integer <= maximum)?;
+                    *value = Value::from(integer);
+                }
+            }
+            Command::List {
+                filters: serde_json::from_value(arguments.clone()).ok()?,
+                page: crate::features::pagination::Arguments::from_json(&arguments),
+            }
+        }
+        "report_show" => Command::Show {
+            id: Arguments(arguments).required("id"),
+        },
+        _ => return None,
+    })
 }
 
 /// The `process` tools that map to one CLI command.

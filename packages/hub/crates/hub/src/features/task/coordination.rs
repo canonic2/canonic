@@ -350,6 +350,9 @@ pub(crate) fn inspect(
                 if summary {
                     add_runtime_observation(&mut value, workspace, Some(root))?;
                 }
+                if name == "task_show" && (summary || input.section.is_empty()) {
+                    add_report_links(&mut value, root, &workspace.id);
+                }
                 return Ok(value);
             }
             Err(error) => {
@@ -369,6 +372,20 @@ pub(crate) fn inspect(
 
 pub(crate) fn is_summary(name: &str, input: &task::model::Input) -> bool {
     name == "task_show" && input.section == "summary"
+}
+
+fn add_report_links(value: &mut Value, root: &std::path::Path, task: &str) {
+    let mut links = crate::features::reporting::task_links(root, task);
+    // The task can come from a project other than the starting MCP server's.
+    if let Some(arguments) = links.get_mut("arguments").and_then(Value::as_object_mut) {
+        arguments.insert(
+            "project".into(),
+            serde_json::json!(crate::workspaces::project::root_of(root)),
+        );
+    }
+    if links["total"] != 0 {
+        value["reports"] = links;
+    }
 }
 
 /// Observe execution state when a project path is supplied and work can run there.
@@ -419,6 +436,7 @@ pub(crate) fn saved_summary(
     };
     let mut value = task::read(&document, "task_show", &input)?;
     add_runtime_observation(&mut value, workspace, None)?;
+    add_report_links(&mut value, &project.state, &workspace.id);
     Ok(value)
 }
 

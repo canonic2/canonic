@@ -124,6 +124,14 @@ foreground turn, relays supported approvals and returns the result through
 that call. Keep the originating MCP connection open through the turn. Use
 `agent_start` if you need a separate live terminal milestone feed.
 
+Set `measure: true` on `agent_run` to save a foreground run report. Inspect
+the returned `report_id` with `report_show` or query the project with
+`report_list`. To filter execution facets such as agent, model, category,
+role, skill, outcome or coverage, put them in one call. A single execution
+must satisfy them all. Use `task` for the originating workspace's task ID,
+and `since` and `before` for inclusive and exclusive UTC timestamps in
+Unix seconds. [Measuring foreground runs](agents.md#save-and-compare-run-measurements)
+
 ## Installed implementation updates
 
 `cargo xtask install` publishes a verified update receipt beside the installed
@@ -211,6 +219,7 @@ The table lists common tools. Run `hub mcp serve --check` for the full catalog.
 | Connect public routes | `proxy_projects`, `proxy_status`, `proxy_deliveries`, `proxy_connect`, `proxy_disconnect` |
 | Use workflow plugins | `plugin_list`, `plugin_binding_list`, `plugin_context_show`, `plugin_workflow_list`, `plugin_workflow_show` |
 | Agents in a workspace | `agent_list`, `agent_show`, `agent_terminal_read`, `agent_wait`, `agent_report`; on an explicit user request `agent_start`, `agent_run`, `agent_message`, `agent_stop` |
+| Saved foreground run measurements | `report_list`, `report_show` |
 | Project configuration | `init`, `config_check`, `config_check_compose`, `config_plan`, `config_schema` |
 | Agent configuration | `setup`, `mcp_catalog_show`, `mcp_catalog_probe`, `mcp_app_create_preview` |
 | Project | `doctor`, `manager_status`, `manager_stop`, `manager_drain` |

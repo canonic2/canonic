@@ -4,4 +4,5 @@ pub(crate) mod agents;
 pub(crate) mod configuration;
 pub(crate) mod pagination;
 pub(crate) mod plugins;
+pub(crate) mod reporting;
 pub(crate) mod task;

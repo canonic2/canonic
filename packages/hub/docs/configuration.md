@@ -88,6 +88,30 @@ from that file. Through MCP, pass the same file as an absolute `config` path.
 [Workspace hooks](hooks.md) use the owning project's default configuration
 and its sibling local override.
 
+## Configure run reporting
+
+Add the optional `reporting` section to the owning project's `hub.yml` or its
+sibling `hub.local.yml`. The local file can override either field. The
+default is `measure_by_default: false` and reports have no maximum age.
+
+```yaml
+version: 2
+reporting:
+  measure_by_default: true
+  retention:
+    max_age_days: 30
+```
+
+An explicit `measure` on `agent_run` takes precedence. A child call from a
+verified foreground relay inherits that relay's choice when the child
+omits `measure`. Hub saves reports in private project state and keeps them
+when a workspace or task is removed. A positive integer
+`retention.max_age_days` up to 4,294,967,295 sets the cutoff for
+`hub report prune`. The prune
+command previews eligible inactive reports based on their last recorded
+activity. Apply deletion with `hub report prune --yes`.
+[Report usage and fields](agents.md#save-and-compare-run-measurements)
+
 ## Describe services and commands
 
 ```yaml

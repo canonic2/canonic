@@ -21,7 +21,15 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     (
         AGENT_RUN,
         "On explicit user request, run a foreground Codex or Claude Code turn on macOS, relay supported input requests such as approvals to this MCP client, and return the result in the same call.",
-        &["workspace", "kind", "prompt", "model", "resume"],
+        &[
+            "workspace",
+            "kind",
+            "prompt",
+            "model",
+            "resume",
+            "measure",
+            "evidence",
+        ],
         &["kind", "prompt"],
     ),
     (
@@ -144,6 +152,20 @@ fn schema(tool: &str, field: &str) -> Value {
         "resume" if tool == AGENT_RUN => text(
             "Single-use token from a completed Codex relay turn on this connection. Use the same workspace and kind with a new prompt.",
         ),
+        "measure" if tool == AGENT_RUN => json!({
+            "type":"boolean","description":"Save a project report for this foreground turn. Omit to inherit from the verified caller relay or use the project default."
+        }),
+        "evidence" if tool == AGENT_RUN => {
+            let label = json!({"type":"string","pattern":crate::features::reporting::LABEL_PATTERN,"maxLength":64});
+            json!({
+                "type":"object","additionalProperties":false,
+                "description":"Optional caller-supplied public identifiers for reporting. Give a task step ID only when it belongs to the selected task.",
+                "properties":{
+                    "category":label,"role":label,"skill":label,
+                    "step":{"type":"string","pattern":"^[0-9a-f]{32}$"}
+                }
+            })
+        }
         "prompt" => text(
             "The exact prompt, up to 128 KiB; it is never passed through a shell. A terminal launch returns it as pending_prompt if the user must enter it.",
         ),

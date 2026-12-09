@@ -143,6 +143,44 @@ impl Caller {
             .collect()
     }
 
+    /// Only direct native ancestry can identify the relay that made a call.
+    /// Shared or ambiguous ownership supplies no reporting parent.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn foreground_relay(&self, state: &Registry) -> Result<Option<String>> {
+        let (hosting, _) = self.observe_direct(state);
+        let mut direct = hosting
+            .iter()
+            .filter_map(|host| host["execution_id"].as_str());
+        let Some(id) = direct.next() else {
+            return Ok(None);
+        };
+        if direct.any(|other| other != id) {
+            return Ok(None);
+        }
+        let Some(execution) = state
+            .executions
+            .executions
+            .get(id)
+            .filter(|execution| execution.agent_kind.is_some())
+        else {
+            return Ok(None);
+        };
+        let Some(run) = execution
+            .roots
+            .get("command")
+            .and_then(|node| state.runs.get(node))
+        else {
+            return Ok(None);
+        };
+        let plan = crate::execution::process::plan::load(&run.plan_path, &run.plan_digest)?;
+        Ok(plan
+            .services
+            .get("command")
+            .and_then(|service| service.terminal.as_ref())
+            .is_some_and(|terminal| terminal.size.pipe)
+            .then(|| id.to_owned()))
+    }
+
     pub(crate) fn peer(stream: &UnixStream, hints: Hints, allow_self_stop: bool) -> Result<Self> {
         Ok(Self {
             process: peer_process(stream)?,
@@ -156,7 +194,7 @@ impl Caller {
         process.is_some_and(|process| self.process.as_ref() == Some(process))
     }
 
-    fn observe(&self, state: &Registry) -> Observation {
+    fn observe_direct(&self, state: &Registry) -> (Vec<Value>, Option<Error>) {
         // A walk stopped by an unreadable ancestor above Hub's processes, such
         // as a Terminal session's root-owned login, still verifies the caller's
         // nearer ancestors; ownership matches only processes it verified.
@@ -197,11 +235,15 @@ impl Caller {
                 hosting.push(json!({"workspace_id":execution.workspace_id,"execution_id":execution.id,"generation_id":node}));
             }
         }
+        (hosting, ancestry.stopped)
+    }
+
+    fn observe(&self, state: &Registry) -> Observation {
+        let (mut hosting, stopped) = self.observe_direct(state);
         // A nested execution is launched by the manager, not by its caller.
         // Its foreground owner's verified hosting chain preserves that boundary.
-        let direct = hosting.clone();
-        for host in direct {
-            if let Some(parents) = host["execution_id"]
+        for index in 0..hosting.len() {
+            if let Some(parents) = hosting[index]["execution_id"]
                 .as_str()
                 .and_then(|id| state.execution_hosts.get(id))
             {
@@ -218,7 +260,7 @@ impl Caller {
                 }
             }
         }
-        let reason = match ancestry.stopped {
+        let reason = match stopped {
             _ if !hosting.is_empty() => {
                 "native ancestry matches recorded execution ownership".into()
             }

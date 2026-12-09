@@ -375,6 +375,7 @@ pub(crate) fn command_waiting(
                 input: Box::new(input),
             }
         }
+        Command::Report { command } => return command.run(&root),
         Command::Planning(command) => {
             let (name, mut input) = command.input()?;
             input.project = Some(project.root.clone());

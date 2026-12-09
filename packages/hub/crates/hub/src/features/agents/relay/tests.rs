@@ -163,7 +163,7 @@ fn run(kind: Kind) -> (Run, UnixStream, UnixStream) {
     let (stream, peer) = UnixStream::pair().unwrap();
     let (owner, parent) = UnixStream::pair().unwrap();
     let run = Run {
-        io: Connection::new(ProtocolSession::fixture(stream, owner), kind).unwrap(),
+        io: Connection::new(ProtocolSession::fixture(stream, owner), kind, false).unwrap(),
         kind,
         root: "/workspace".into(),
         workspace: "workspace".into(),
@@ -177,6 +177,10 @@ fn run(kind: Kind) -> (Run, UnixStream, UnixStream) {
         seen: Vec::new(),
         questions: Relay::default(),
         text: String::new(),
+        measurement: None,
+        report_id: None,
+        usage: Usage::default(),
+        preceding: None,
     };
     (run, peer, parent)
 }
@@ -199,7 +203,7 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
                 json!({"type":"control_cancel_request","request_id":"7"})
             }
         };
-        run.frame(&first).unwrap();
+        run.frame(&first, Instant::now()).unwrap();
         let (first, answer) = run
             .questions
             .first()
@@ -210,7 +214,7 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
                 )
             })
             .unwrap();
-        run.frame(&second).unwrap();
+        run.frame(&second, Instant::now()).unwrap();
         assert_eq!(
             run.questions()
                 .unwrap()
@@ -220,7 +224,7 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
                 .len(),
             2
         );
-        run.frame(&cancel).unwrap();
+        run.frame(&cancel, Instant::now()).unwrap();
         run.settle(&first, &answer).unwrap();
         let (key, answer) = run
             .questions
@@ -249,7 +253,8 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
 #[test]
 fn dropping_a_parked_run_closes_its_child_and_foreground_owner_without_an_answer() {
     let (mut run, mut peer, parent) = run(Kind::Claude);
-    run.frame(&request_frame(Kind::Claude, false)).unwrap();
+    run.frame(&request_frame(Kind::Claude, false), Instant::now())
+        .unwrap();
     write_frame(&mut peer, DATA, b"{\"type\":\"control_response\"}\n").unwrap();
     assert!(run.io.receive(Duration::from_secs(1)).unwrap().is_some());
     drop(run);
@@ -266,7 +271,10 @@ fn codex_resume_refuses_missing_or_mismatched_identity_before_sending_a_prompt()
         let (mut run, peer, _) = run(Kind::Codex);
         run.phase = Phase::Thread;
         run.resume = Some("session".into());
-        assert_eq!(run.frame(&reply).unwrap_err().code, "agent_protocol");
+        assert_eq!(
+            run.frame(&reply, Instant::now()).unwrap_err().code,
+            "agent_protocol"
+        );
         assert!(run.resumable().is_none());
         drop(run);
         assert!(read_frame(peer).unwrap().is_none());
@@ -279,16 +287,22 @@ fn unsupported_native_inputs_fail_the_turn_and_claude_mismatched_results_refuse(
     let request = json!({"id":7,"method":"item/fileChange/requestApproval","params":{
         "threadId":"session","turnId":"turn"
     }});
-    assert_eq!(codex.frame(&request).unwrap_err().code, "agent_relay_input");
+    assert_eq!(
+        codex.frame(&request, Instant::now()).unwrap_err().code,
+        "agent_relay_input"
+    );
     let (_, reply) = read_frame(peer).unwrap().unwrap();
     let reply: Value = serde_json::from_slice(&reply).unwrap();
     assert_eq!(reply["id"], request["id"]);
     assert_eq!(reply["error"]["code"], -32000);
     assert!(codex.first_question().is_none());
-    codex.complete("interrupted");
+    codex.complete(Outcome::Interrupted, Instant::now());
     assert!(codex.resumable().is_none());
 
     let (mut claude, _, _) = run(Kind::Claude);
     let result = json!({"type":"result","subtype":"success","is_error":false,"session_id":"other"});
-    assert_eq!(claude.frame(&result).unwrap_err().code, "agent_protocol");
+    assert_eq!(
+        claude.frame(&result, Instant::now()).unwrap_err().code,
+        "agent_protocol"
+    );
 }
