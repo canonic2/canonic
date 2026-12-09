@@ -119,7 +119,8 @@ impl Caller {
                 let interrupted = storage::read::<Receipt>(&directory.join("last-action.json"))?
                     .is_some_and(|receipt| {
                         receipt.connection.epoch == previous.epoch
-                            && self.receipt_status(&receipt)["status"] == "outcome_unknown"
+                            && self.receipt_status(directory, &receipt)["status"]
+                                == "outcome_unknown"
                     });
                 if !interrupted
                     && status.as_ref().is_ok_and(|s| {
@@ -416,7 +417,7 @@ impl Caller {
             storage::directory(&requests)?;
             let path = requests.join(format!("{}.json", hash(request)));
             if let Some(captured) = storage::read::<Connection>(&path)? {
-                connection = captured;
+                connection = self.validate_saved(directory, captured)?;
             } else {
                 storage::write(&path, &connection)?;
             }

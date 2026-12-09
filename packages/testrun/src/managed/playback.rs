@@ -8,11 +8,17 @@ impl Caller {
     pub(super) fn last_media(&self, directory: &Path) -> Result<Value> {
         Ok(
             storage::read::<Receipt>(&directory.join("last-media.json"))?
-                .map(|r| self.receipt_summary(&r))
+                .map(|r| self.receipt_summary(directory, &r))
                 .unwrap_or(Value::Null),
         )
     }
-    fn recorded_media(&self, previous: Receipt, name: &str, args: &Value) -> Result<Value> {
+    fn recorded_media(
+        &self,
+        directory: &Path,
+        previous: Receipt,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value> {
         let signature = hash(
             json!({"target":previous.connection.target,"tool":name,"arguments":args}).to_string(),
         );
@@ -22,7 +28,7 @@ impl Caller {
                 "This request already has different media arguments",
             ));
         }
-        let status = self.receipt_status(&previous);
+        let status = self.receipt_status(directory, &previous);
         if status["state"] == "completed" {
             return Ok(status["result"].clone());
         }
@@ -66,7 +72,7 @@ impl Caller {
         if crate::playback::mutation(name)
             && let Some(previous) = storage::read::<Receipt>(&path)?
         {
-            return self.recorded_media(previous, name, &args);
+            return self.recorded_media(directory, previous, name, &args);
         }
         let connection = self.selected(directory).map_err(|e| {
             if e.code == "NOT_CONNECTED" {
@@ -132,7 +138,7 @@ impl Caller {
         match result {
             Ok(value)=>Ok(value),
             Err(error)=>Err(Error::new(if error.code=="TRANSPORT_IO" || error.code=="SESSION_ENDPOINT_LOST" {"MEDIA_OUTCOME_UNKNOWN"} else {&error.code},error.message.clone())
-                .details(json!({"actionId":command,"cause":error,"mediaOperation":self.receipt_status(&receipt)}))),
+                .details(json!({"actionId":command,"cause":error,"mediaOperation":self.receipt_status(directory, &receipt)}))),
         }
     }
 }

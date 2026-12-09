@@ -79,8 +79,9 @@ impl Caller {
                     "This logical request already has different actions",
                 ));
             }
-            let status = crate::qa::journal::Archive::at(&previous.connection.directory.join("s"))
-                .status(&previous.command)
+            let status = self
+                .receipt_archive(directory, &previous)
+                .and_then(|archive| archive.status(&previous.command))
                 .unwrap_or(
                     json!({"status":"outcome_unknown","reason":"No durable terminal outcome"}),
                 );

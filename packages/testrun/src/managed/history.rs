@@ -1,6 +1,9 @@
 //! Durable action lookup and target status without restoring input authority.
 use super::{Caller, Receipt, hash, presentation, storage};
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    qa::journal::Archive,
+};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
@@ -13,7 +16,7 @@ impl Caller {
         let Some(receipt) = storage::read::<Receipt>(&directory.join("last-action.json"))? else {
             return Ok(Value::Null);
         };
-        Ok(self.receipt_status(&receipt))
+        Ok(self.receipt_status(directory, &receipt))
     }
     /// The last action without its images, for replies whose own fresh
     /// observation is the current screen. Status keeps the full record.
@@ -22,22 +25,46 @@ impl Caller {
         without_images(&mut action);
         Ok(action)
     }
-    pub(super) fn receipt_status(&self, receipt: &Receipt) -> Value {
-        receipt_outcome(receipt, crate::qa::journal::Archive::status)
+    pub(super) fn receipt_status(&self, directory: &Path, receipt: &Receipt) -> Value {
+        self.receipt_outcome(directory, receipt, Archive::status)
     }
-    pub(super) fn receipt_summary(&self, receipt: &Receipt) -> Value {
-        let mut status = self.receipt_command_status(receipt);
+    pub(super) fn receipt_summary(&self, directory: &Path, receipt: &Receipt) -> Value {
+        let mut status = self.receipt_command_status(directory, receipt);
         action_summary(&mut status);
         status
     }
-    pub(super) fn receipt_command_status(&self, receipt: &Receipt) -> Value {
-        receipt_outcome(receipt, crate::qa::journal::Archive::command_status)
+    pub(super) fn receipt_command_status(&self, directory: &Path, receipt: &Receipt) -> Value {
+        self.receipt_outcome(directory, receipt, Archive::command_status)
+    }
+
+    pub(super) fn receipt_archive(&self, directory: &Path, receipt: &Receipt) -> Result<Archive> {
+        let actor = receipt.connection.saved_path(&self.root, directory)?;
+        crate::artifacts::check_private_directory(&actor)?;
+        let session = actor.join("s");
+        crate::artifacts::check_private_directory(&session)?;
+        Ok(Archive::at(&session))
+    }
+
+    fn receipt_outcome(
+        &self,
+        directory: &Path,
+        receipt: &Receipt,
+        read: impl FnOnce(&Archive, &str) -> Result<Value>,
+    ) -> Value {
+        let mut status = self
+            .receipt_archive(directory, receipt)
+            .and_then(|archive| read(&archive, &receipt.command))
+            .unwrap_or_else(|_| {
+                json!({"status":"outcome_unknown","reason":"No complete durable outcome is available"})
+            });
+        status["actionId"] = json!(receipt.command);
+        status
     }
 
     fn latest_action(&self, directory: &Path) -> Result<Value> {
         Ok(
             storage::read::<Receipt>(&directory.join("last-action.json"))?
-                .map(|receipt| self.receipt_summary(&receipt))
+                .map(|receipt| self.receipt_summary(directory, &receipt))
                 .unwrap_or(Value::Null),
         )
     }
@@ -84,7 +111,7 @@ impl Caller {
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
                 && let Some(receipt) = storage::read::<Receipt>(&root.join(&key))?
             {
-                let mut summary = self.receipt_summary(&receipt);
+                let mut summary = self.receipt_summary(directory, &receipt);
                 summary["createdAtMs"] = json!(Duration::from_nanos(receipt.created).as_millis());
                 if !builder.push(summary, &Position::Keyset(key.into_bytes()))? {
                     more = true;
@@ -185,7 +212,7 @@ impl Caller {
                     "This action record is unavailable; no replay is safe",
                 )
             })?;
-            return Ok(json!({"action":self.receipt_status(&receipt)}));
+            return Ok(json!({"action":self.receipt_status(directory, &receipt)}));
         }
         let connection = match self.selected(directory) {
             Ok(c) => c,
@@ -283,18 +310,6 @@ impl Caller {
             }
         }
     }
-}
-
-fn receipt_outcome(
-    receipt: &Receipt,
-    read: impl FnOnce(&crate::qa::journal::Archive, &str) -> Result<Value>,
-) -> Value {
-    let archive = crate::qa::journal::Archive::at(&receipt.connection.directory.join("s"));
-    let mut status = read(&archive, &receipt.command).unwrap_or_else(
-        |_| json!({"status":"outcome_unknown","reason":"No complete durable outcome is available"}),
-    );
-    status["actionId"] = json!(receipt.command);
-    status
 }
 
 pub(super) fn action_summary(value: &mut Value) {

@@ -10,14 +10,20 @@ impl Caller {
         Ok(
             storage::read::<Receipt>(&directory.join("last-network.json"))?
                 .map(|receipt| {
-                    let mut status = self.receipt_command_status(&receipt);
+                    let mut status = self.receipt_command_status(directory, &receipt);
                     compact_network_status(&mut status);
                     status
                 })
                 .unwrap_or(Value::Null),
         )
     }
-    fn recorded_network(&self, previous: Receipt, name: &str, args: &Value) -> Result<Value> {
+    fn recorded_network(
+        &self,
+        directory: &Path,
+        previous: Receipt,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value> {
         let signature = hash(
             json!({"target":previous.connection.target,"tool":name,"arguments":args}).to_string(),
         );
@@ -27,7 +33,7 @@ impl Caller {
                 "This request already has different network arguments",
             ));
         }
-        let status = self.receipt_status(&previous);
+        let status = self.receipt_status(directory, &previous);
         if status["state"] == "completed" {
             return Ok(status["result"].clone());
         }
@@ -67,7 +73,7 @@ impl Caller {
         storage::directory(&receipts)?;
         let path = receipts.join(format!("{}.json", hash(&command)));
         if let Some(previous) = storage::read::<Receipt>(&path)? {
-            return self.recorded_network(previous, name, &args);
+            return self.recorded_network(directory, previous, name, &args);
         }
         let connection = self.selected(directory).map_err(|e| {
             if e.code == "NOT_CONNECTED" {
@@ -139,7 +145,7 @@ impl Caller {
                 error.message.clone(),
             )
             .details(
-                json!({"actionId":command,"cause":error,"networkOperation":self.receipt_status(&receipt)}),
+                json!({"actionId":command,"cause":error,"networkOperation":self.receipt_status(directory, &receipt)}),
             )),
         }
     }
