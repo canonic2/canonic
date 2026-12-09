@@ -648,6 +648,29 @@ fn is_server_entry(item: &Desired, root: &Root) -> bool {
         })
 }
 
+/// Whether the tool approvals in this Codex server table belong to someone
+/// else, such as Shield: Hub's desired value and its record of what it wrote
+/// set none of them. Whenever Hub writes Codex approvals its value sets the
+/// default mode, and an earlier Hub-written approval is still Hub's to withdraw.
+fn delegates_codex_approvals(
+    key: &[String],
+    surfaces: &[String],
+    wanted: Option<&Value>,
+    owned: Option<&Value>,
+) -> bool {
+    let sets_none = |value: Option<&Value>| {
+        value.is_none_or(|value| {
+            super::permissions::split_codex_approvals(value)
+                .1
+                .is_empty()
+        })
+    };
+    key == ["mcp_servers"]
+        && surfaces.iter().any(|surface| surface == "codex")
+        && sets_none(wanted)
+        && sets_none(owned)
+}
+
 fn inherited_codex_rules(
     root: &Root,
     desired: &BTreeMap<EntryKey, Desired>,
@@ -966,7 +989,7 @@ fn prepare(
                 hosts::OPENCODE_V2_REFUSAL.into(),
             ));
         }
-        let current = observed(
+        let observed_value = observed(
             document.before.as_deref(),
             *format,
             &key.key,
@@ -981,6 +1004,26 @@ fn prepare(
             .filter(|_| !preexisting)
             .map(|receipt| &receipt.value);
         let wanted = item.map(|item| &item.value);
+        let surfaces = item.map_or_else(
+            || receipt.map_or(&[][..], |receipt| receipt.surfaces.as_slice()),
+            |item| item.surfaces.as_slice(),
+        );
+        // Tool approvals another authority wrote into a Codex server table
+        // Hub owns stay out of the comparison and survive Hub's rewrites.
+        let (current, kept) = match &observed_value {
+            Some(value) if delegates_codex_approvals(&key.key, surfaces, wanted, owned) => {
+                let (rest, kept) = super::permissions::split_codex_approvals(value);
+                (Some(rest), kept)
+            }
+            value => (value.clone(), serde_json::Map::new()),
+        };
+        let written_value = wanted.map(|wanted| {
+            if kept.is_empty() {
+                wanted.clone()
+            } else {
+                super::permissions::with_codex_approvals(wanted, &kept)
+            }
+        });
         // Attribution text the user wrote in Claude Code's settings stays
         // theirs: Hub neither replaces nor withdraws it, and forgets the
         // `""` it may have owned there.
@@ -1175,7 +1218,7 @@ fn prepare(
                     &key.key,
                     &key.alias,
                     key.list,
-                    wanted,
+                    written_value.as_ref(),
                     &key.destination,
                 )?)
             };
@@ -1190,8 +1233,8 @@ fn prepare(
                 list: key.list,
                 format: *format,
                 retired_private: state::RetiredPrivate,
-                before: current.clone(),
-                desired: wanted.cloned(),
+                before: observed_value.clone(),
+                desired: written_value.clone(),
                 done: false,
             });
         }
@@ -2213,6 +2256,16 @@ fn drift<'a>(root: &Root, receipt: &'a state::Receipt, texts: &mut Texts<'a>) ->
             &receipt.destination,
         ) {
             Ok(Some(value)) if receipt.value == value => "in_sync",
+            Ok(Some(value))
+                if delegates_codex_approvals(
+                    &receipt.key,
+                    &receipt.surfaces,
+                    None,
+                    Some(&receipt.value),
+                ) && receipt.value == super::permissions::split_codex_approvals(&value).0 =>
+            {
+                "in_sync"
+            }
             Ok(Some(_)) => "edited",
             Ok(None) => "missing",
             Err(_) => "unreadable",

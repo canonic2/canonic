@@ -184,6 +184,12 @@ Shield continues to own policy and enforcement.
 When your configuration selects Shield as the permission authority, Hub names
 it in the short setup review and leaves enforcement unverified. Use
 `shield status` and `shield doctor` in the target project to check enforcement.
+Hub writes no tool approvals then. In a Codex server entry Hub publishes, the
+approval settings Shield adds (`default_tools_approval_mode`, `disabled_tools`
+and each tool's `approval_mode`) stay as Shield wrote them: setup does not
+report them as edits, and a later change Hub publishes to that server keeps
+them. Approvals Hub wrote before you selected Shield are withdrawn by the next
+setup.
 
 For OpenCode V1, Hub publishes Shield's MCP connection and reports that this does
 not install or verify the enforcement plugin. Use Shield's `mcp_setup_preview`,
