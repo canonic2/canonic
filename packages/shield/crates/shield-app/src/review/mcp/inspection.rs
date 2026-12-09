@@ -66,6 +66,7 @@ fn proposal(context: &Context, views: &mut Views, id: &str) -> Result<Value, Err
         value["before_candidate_id"] = Value::Null;
         value["after_candidate_id"] = Value::Null;
         value["capture_availability"] = json!("historical_capture_unavailable");
+        value["rules_total"] = rules_total(&value);
         preview_events(&mut value, &state.authorization_events, id);
         return Ok(value);
     }
@@ -89,16 +90,23 @@ fn proposal(context: &Context, views: &mut Views, id: &str) -> Result<Value, Err
         let redacted = crate::review::model::redact(&mut value);
         value["redacted"] = json!(redacted || value["redacted"] == true);
     }
-    value["capture_freshness"] = json!("unchecked; apply revalidates exact reviewed files");
+    // Count before bounding can move the rules to reports.
+    let total = rules_total(&value);
     if let Some((arguments, summary)) = crate::review::model::presentation::read(&state, row) {
+        // Use the same display budget as preparation before adding inspection links.
+        super::apply::present_cached_proposal(context, row, &mut value, &arguments, &summary)?;
         value["presentation_availability"] = json!("available");
-        super::apply::present_cached_proposal(context, row, &mut value, &arguments, &summary);
     } else {
         value["presentation_availability"] = json!("unavailable");
-        value["presentation_next_action"] = json!(
-            "Use the exact apply arguments from the original policy_propose result, or prepare a fresh change in this interaction; explicit application strictly revalidates the complete source."
-        );
+        // Large pack updates can also exceed the stored presentation budget.
+        if !super::apply::offer_pack_update_form(context, row, &mut value) {
+            value["presentation_next_action"] = json!(
+                "Use the exact apply arguments from the original policy_propose result, or prepare a fresh change in this interaction; explicit application strictly revalidates the complete source."
+            );
+        }
     }
+    value["capture_freshness"] = json!("unchecked; apply revalidates exact reviewed files");
+    value["rules_total"] = total;
     let (before, after) = views.retain_recorded_pair(
         context,
         (&row.base_candidate, &row.base_metadata),
@@ -110,6 +118,10 @@ fn proposal(context: &Context, views: &mut Views, id: &str) -> Result<Value, Err
     value["after_candidate_id"] = json!(after);
     preview_events(&mut value, &state.authorization_events, id);
     Ok(value)
+}
+
+fn rules_total(value: &Value) -> Value {
+    json!(value["rules"]["rules"].as_array().map_or(0, Vec::len))
 }
 
 fn preview_events(value: &mut Value, events: &[Value], id: &str) {
@@ -165,10 +177,8 @@ pub(super) fn policy(context: &Context, views: &mut Views, args: &Value) -> Resu
             json!({"tool":"policy_show","proposal_id":id,"section":"authorization_events"}),
         );
         let candidate = value["after_candidate_id"].clone();
-        let total = value["rules"]["rules"].as_array().map_or(0, Vec::len);
         let route = json!({"tool":"rule_list","candidate_id":candidate});
         crate::review::page::preview(&mut value["rules"], "rules", route.clone());
-        value["rules_total"] = json!(total);
         value["rules_list"] = route;
         return Ok(value);
     }

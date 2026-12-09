@@ -528,10 +528,9 @@ fn store_artifact(digest: &str, text: &str) {
     let Ok(store) = crate::review::files::artifact_store() else {
         return;
     };
-    let path = store.join(format!("{digest}.yml"));
-    if !path.exists() {
+    if !store.join(format!("{digest}.yml")).exists() {
         // The store is a cache: a failed write only means a later fetch.
-        let _ = crate::review::files::write_private(&path, text.as_bytes());
+        let _ = crate::review::files::write_artifact(digest, text);
     }
 }
 

@@ -29,16 +29,17 @@ fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
             "description":"Acme tools","license":"UNLICENSED","maintainers":["Acme"],
             "engines":{"shield":"*"},"capabilities":["structured-rules-v1"],"rules":[]})
         .to_string();
+        let digest = crate::operator::fixture_digest(pack.as_bytes());
         fs::write(registry.path().join(&path), &pack).unwrap();
-        releases.push(json!({"id":"acme/tools","version":version,"path":path,
-            "sha256":crate::operator::fixture_digest(pack.as_bytes())}));
+        releases.push(json!({"id":"acme/tools","version":version,"path":path,"sha256":digest}));
         fs::write(
             registry.path().join("catalog.json"),
             json!({"schema_version":1,"packs":releases}).to_string(),
         )
         .unwrap();
+        digest
     };
-    release("1.0.0");
+    let installed_digest = release("1.0.0");
     enroll(&project);
     for (args, answers) in [
         (["mcp", "setup", "--agent", "codex"].as_slice(), "\nyes\n"),
@@ -73,10 +74,10 @@ fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
         assert!(server.child.wait().unwrap().success());
     };
     disconnect(connect());
-    release("1.1.0");
+    let update_digest = release("1.1.0");
 
     let mut server = connect();
-    for (id, arguments) in [(2, json!({"reference":"acme/tools"})), (3, json!({}))] {
+    for (id, arguments) in [(2, json!({"reference":"acme/tools"})), (4, json!({}))] {
         server.send(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
             "params":{"name":"pack_update","arguments":arguments}}));
         let response = server.receive();
@@ -84,9 +85,42 @@ fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
         let data = &response["result"]["structuredContent"]["data"];
         assert!(data["proposal_id"].is_string(), "{response}");
         assert_eq!(data["status"], "pending", "{response}");
+
+        let uri = data["report_resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|link| link["uri"].as_str())
+            .find(|uri| uri.ends_with("/changes"))
+            .expect("retained changes report");
+        server.send(
+            &json!({"jsonrpc":"2.0","id":id + 1,"method":"resources/read",
+            "params":{"uri":uri}}),
+        );
+        let report = server.receive();
+        let evidence: Value = serde_json::from_str(
+            report["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("missing retained report: {report}")),
+        )
+        .unwrap();
+        assert_eq!(evidence["proposal_id"], data["proposal_id"]);
+        let changes = evidence["data"]["changes"].as_array().unwrap();
+        assert!(
+            changes.iter().any(|change| {
+                change["kind"] == "pack"
+                    && change["change"] == "updated"
+                    && change["id"] == "acme/tools"
+                    && change["from"] == "1.0.0"
+                    && change["version"] == "1.1.0"
+                    && change["digest"] == update_digest
+            }),
+            "{evidence}"
+        );
     }
     let packs = crate::operator::query(&project, &["pack", "list"]);
     assert_eq!(packs["packs"][0]["version"], "1.0.0", "{packs}");
+    assert_eq!(packs["packs"][0]["digest"], installed_digest, "{packs}");
     assert_eq!(packs["packs"][0]["profile"], "strict", "{packs}");
     disconnect(server);
     let worker_plans = fs::read_dir(project.path().join("diagnostics"))

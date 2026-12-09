@@ -227,12 +227,21 @@ impl Proposal {
     pub(crate) fn apply_arguments(&self) -> Value {
         let mut arguments = json!({"proposal_id":self.id,
             "candidate_digest":self.candidate_digest,
-            "changes":crate::review::changes::diff::between(&self.base_metadata, &self.base_candidate, &self.candidate_metadata, &self.candidate),
+            "changes":self.changes(),
             "review":approval::summary(self)});
         // Returned and validated arguments share the public projection; the
         // digest still binds the original immutable candidate committed on apply.
         redact(&mut arguments);
         arguments
+    }
+    /// The structural diff of this proposal's hydrated sources.
+    pub(in crate::review) fn changes(&self) -> Value {
+        crate::review::changes::diff::between(
+            &self.base_metadata,
+            &self.base_candidate,
+            &self.candidate_metadata,
+            &self.candidate,
+        )
     }
     pub(crate) fn summary(&self) -> Value {
         let mut value = self.metadata_view();

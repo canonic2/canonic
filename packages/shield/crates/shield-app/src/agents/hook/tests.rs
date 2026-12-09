@@ -4346,10 +4346,17 @@ fn canonical_mcp_recovery_defers_to_host_when_hook_project_state_cannot_open() {
                         .as_str()
                         .unwrap();
                     assert!(
-                        guidance.contains("doctor") && guidance.contains("mcp_setup"),
+                        guidance.contains("could not open its project state:")
+                            && guidance.contains("Run Shield doctor")
+                            && guidance.contains("Report this to the user")
+                            && guidance
+                                .contains("do not change the .shield folder or delete files"),
                         "{reply}"
                     );
-                    assert!(!guidance.contains("terminal"));
+                    assert!(
+                        !guidance.contains("mcp_setup") && !guidance.contains("terminal"),
+                        "{reply}"
+                    );
                 }
             }
         }

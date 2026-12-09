@@ -39,6 +39,24 @@ fn executable_discovery_review_keeps_approval_arguments_below_host_output_limits
 }
 
 #[test]
+fn proposal_inspection_counts_report_links_in_its_inline_budget() {
+    let (_root, context, _connection) = fixture();
+    let action = json!({"tool":"policy_review","arguments":{"proposal_id":"proposal-acme"}});
+    let mut data = json!({"proposal_id":"proposal-acme","candidate_digest":"acme-digest",
+        "operation":"pack_update","review_action":action,"comparison":""});
+    let remaining = INLINE_POLICY_BYTES - crate::json::encoded_len(&data).unwrap();
+    data["comparison"] = json!("x".repeat(remaining));
+    assert!(crate::json::fits(&data, INLINE_POLICY_BYTES));
+    let result = result_envelope(&context, "policy_show", Ok(data));
+    assert!(result["error"].is_null(), "{result}");
+    let data = &result["data"];
+    assert!(crate::json::fits(data, INLINE_POLICY_BYTES));
+    assert_eq!(data["review_action"], action);
+    assert_eq!(data["report_resources"].as_array().unwrap().len(), 3);
+    assert_eq!(data["missing"], json!(["comparison"]));
+}
+
+#[test]
 fn an_oversized_policy_batch_leaves_the_existing_review_pending() {
     let (root, context, connection) = fixture();
     let existing = proposal(&context, &connection, "existing-review");

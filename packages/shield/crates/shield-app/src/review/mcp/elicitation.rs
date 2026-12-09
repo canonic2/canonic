@@ -289,9 +289,7 @@ impl PackQuestion {
                     .views
                     .lock()
                     .map_err(|_| Error::Invalid("connection state invalid"))?;
-                let mut data = super::propose_input(context, &mut views, input, checkpoint)?;
-                super::bound_policy_result(&mut data)?;
-                return Ok(data);
+                return super::propose_input(context, &mut views, input, checkpoint);
             }
             let mut proposal = json!({
                 "idempotency_key":key,
@@ -355,9 +353,7 @@ impl PackQuestion {
                 .views
                 .lock()
                 .map_err(|_| Error::Invalid("connection state invalid"))?;
-            let mut data = super::propose_input(context, &mut views, &input, checkpoint)?;
-            super::bound_policy_result(&mut data)?;
-            Ok(data)
+            super::propose_input(context, &mut views, &input, checkpoint)
         })();
         match result {
             Err(Error::StaleSnapshot) => super::refused(

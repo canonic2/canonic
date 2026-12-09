@@ -602,6 +602,16 @@ Omit `review` to prepare an inactive proposal, then use `policy_review` when rea
 to ask the person to approve it. Use `pack_show` with a `reference` to inspect one
 installed selection, its source and retained rules.
 
+When a pack update's approval arguments are too large for the inline result on
+a form-confirmation host, Shield retains the full proposal and uses
+`policy_review` by proposal ID. `policy_show` returns the same `review_action`
+for the proposing interaction. With `review: true`, Shield opens the form
+directly when it can. If a legacy settings form returns `review_action`, call
+that action next. The form shows a count and preview of whole-tool MCP
+permission changes and links to the full list. Shield refuses in-session
+approval if the full report exceeds the response limit. If the confirmation
+form is unavailable, Shield closes the attempt and leaves policy unchanged.
+
 ## Choose installed pack settings
 
 When settings need your input, an agent can call the `pack_configure` tool to
@@ -694,8 +704,8 @@ proposal omitted it. For a preparation task, submit the original changes with
 the new key to get a fresh task and review.
 The semantic comparison covers supported command decisions; file, web and
 pack-precondition decisions are not compared. The prompt reports incomplete
-comparison coverage, and its summary can abbreviate large changes; inspect the
-retained proposal with `policy_show` for the full structural diff. Changes to
+comparison coverage, and its summary can abbreviate large changes. Use
+`policy_show` to inspect the retained proposal and its evidence links. Changes to
 MCP connection settings use a host confirmation form on both Claude and Codex.
 The form shows captured before/after settings, keeping private local values out
 of public proposal arguments and comparisons. Approval also writes the owned
@@ -719,10 +729,11 @@ enroll sources or change trust keys. See
 
 ### Apply the reviewed proposal
 
-Copy the returned `apply_arguments` object unchanged into `policy_apply`.
-Shield compares the complete object with the saved proposal; editing its text
-or reference cannot authorize another change. A failed attempt needs fresh
-preparation. `policy_show` recovers arguments only for your current live review.
+Follow `review_action` when the proposal returns one. Otherwise, copy the
+returned `apply_arguments` object unchanged into `policy_apply`. Shield compares
+the complete object with the saved proposal. A failed attempt needs fresh
+preparation. `policy_show` recovers the approval route only for your current
+live review.
 
 Claude receives the proposal ID, digest, change list, and review summary.
 Codex receives readable `change`, optional `details`, and a short `reference`.
@@ -1263,8 +1274,9 @@ as policy admission.
 
 ### Read a proposal's full reports
 
-Proposal results and `policy_show` include `report_resources` with two addresses:
-the captured policy comparison and the retained review evidence. Exact proposal
+Proposal results and `policy_show` include `report_resources` for the captured
+policy comparison and retained review evidence. Pack updates also link to a
+changes report with the full structural diff from the retained proposal. Exact proposal
 results also include MCP `resource_link` blocks. Text-only clients can read the
 same addresses from text block 1. Use MCP `resources/read` with the returned URI:
 
@@ -1275,9 +1287,8 @@ same addresses from text block 1. Use MCP `resources/read` with the returned URI
 The JSON comparison report preserves coverage, unknowns and before/after
 evidence. The evidence report includes attribution, reasons, linked requests,
 current disposition and outcome, and any authorization events. Private
-connection settings and secrets are redacted. A report is inspection only;
-apply a change through its separate, unchanged `apply_arguments` and host
-confirmation.
+connection settings and secrets are redacted. To apply a change, follow the
+proposal's approval route and complete host confirmation.
 
 Report addresses belong to one enrolled project and exact proposal candidate.
 They can be read after reconnect while the proposal remains retained. Evidence

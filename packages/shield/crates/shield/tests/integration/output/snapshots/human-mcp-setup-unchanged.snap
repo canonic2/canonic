@@ -4,7 +4,7 @@ expression: text
 ---
 $ shield mcp setup --agent claude
 --- terminal
-Tool permissions → 56 of 57 marked
+Tool permissions → 57 of 58 marked
 Shield review for [PROJECT] (project scope)
 
 set up agent integrations.
