@@ -1304,11 +1304,15 @@ may add tokens after it. A rule matching `aws logs` can list
 argument prefix must be literals or a `one_of` of literals.
 
 In explicit-policy projects, a selected pack can declare a prefix containing
-only the executable. This uses the `codex-executable-prefixes-v1` capability.
+only the executable. List one literal basename or `~/` path per prefix.
+A pack can list up to 16 unique prefixes, each at most 128 bytes. Use
+`codex-executable-prefixes-v1` for the declaration and also declare
+`codex-home-executable-prefixes-v1` when any prefix starts with `~/`.
 
 ```yaml
 codex_executable_prefixes:
   - [git]
+  - [~/.local/bin/acme-tool]
 ```
 
 This matches CLI invocations with leading options, such as `git -C repo log`.
@@ -1318,8 +1322,10 @@ MCP calls use the connection and tool approval hooks.
 The published rules omit narrower prefixes for the same executable spelling.
 Legacy-policy projects retain their existing rule-level prefixes.
 
-Use `~/` in both the rule's executable and its Codex prefix for a tool
-installed under each person's home folder.
+Use the same `~/` path in the Shield executable selector for a tool
+installed under each person's home folder. Use slash-separated path components
+without empty segments, `.`, `..`, backslashes, colons or control characters.
+For a rule-level prefix, use the same spelling in its prefix as well.
 
 ```yaml
     conditions:
@@ -1335,8 +1341,16 @@ installed under each person's home folder.
 
 Shield matches the account's absolute executable path. It also matches shell
 tilde expansion when the shell's home is known and resolves to that path.
+Use the absolute spelling in Codex when Shield cannot verify the shell's home.
 Shield writes both spellings as Codex alternatives and adds a Git ignore entry
-for the generated rules file. Keep the portable spelling in shared policy.
+for the generated rules file. If a Git index already tracks
+`.codex/rules/shield.rules`, Shield refuses to publish the home-relative prefix.
+Remove the file from the index, then rerun `shield mcp setup`. In a Git project,
+publication requires Git 2.35 or later. If the sparse index hides the destination,
+include its directory in the checkout before running setup. With no usable
+absolute home path, Shield writes only the portable token. After the account
+home changes, run `shield mcp setup` to review and regenerate the rules, then
+restart Codex to reload them. Keep the portable spelling in shared policy.
 
 Codex matches the executable and leading arguments across the project. Its
 prefix rules express neither working-directory conditions nor an end to the

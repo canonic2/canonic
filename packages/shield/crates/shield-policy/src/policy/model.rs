@@ -331,10 +331,10 @@ impl PackDocument {
             return Err(Error::Limit);
         }
         let mut expected = validate_rules(&mut self.rules, true)?;
-        super::rules::agent_outputs::validate_executable_prefixes(&self.codex_executable_prefixes)?;
-        if !self.codex_executable_prefixes.is_empty() {
-            expected.insert(super::rules::agent_outputs::CODEX_EXECUTABLE_PREFIXES.into());
-        }
+        super::rules::agent_outputs::validate_executable_prefixes(
+            &self.codex_executable_prefixes,
+            &mut expected,
+        )?;
         if self.mcp_integrations.len() > 64 {
             return Err(Error::Limit);
         }

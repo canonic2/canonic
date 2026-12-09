@@ -3,35 +3,50 @@
 use crate::policy::{Decision, Error, Profile, rules::Rule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{borrow::Cow, collections::BTreeMap, path::Path};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use super::selectors;
 
 pub(crate) const CLAUDE_MCP_PERMISSIONS: &str = "claude-mcp-permissions-v1";
 pub(crate) const CODEX_EXECUTABLE_PREFIXES: &str = "codex-executable-prefixes-v1";
+pub(crate) const CODEX_HOME_EXECUTABLE_PREFIXES: &str = "codex-home-executable-prefixes-v1";
 
 pub(in crate::policy) fn validate_executable_prefixes(
     prefixes: &[[String; 1]],
+    expected: &mut BTreeSet<String>,
 ) -> Result<(), Error> {
     if prefixes.len() > MAX_PREFIXES {
         return Err(Error::Limit);
     }
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut uses_home_prefix = false;
     for [executable] in prefixes {
-        if !executable
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            || executable.len() > 128
-            || !executable
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-            || !seen.insert(executable)
-        {
+        let valid = executable.len() <= 128
+            && match executable.as_bytes() {
+                [first, rest @ ..] if first.is_ascii_alphanumeric() => rest
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(byte)),
+                _ => {
+                    let home_relative = selectors::home_executable_suffix(executable).is_some();
+                    uses_home_prefix |= home_relative;
+                    home_relative
+                }
+            };
+        if !valid || !seen.insert(executable) {
             return Err(Error::Contract(
-                "Codex executable prefixes must be unique literal executable basenames",
+                "Codex executable prefixes must be unique literal basenames or ~/ executable paths of at most 128 bytes",
             ));
         }
+    }
+    if !prefixes.is_empty() {
+        expected.insert(CODEX_EXECUTABLE_PREFIXES.into());
+    }
+    if uses_home_prefix {
+        expected.insert(CODEX_HOME_EXECUTABLE_PREFIXES.into());
     }
     Ok(())
 }
@@ -383,6 +398,81 @@ pub(super) fn literals(selector: &Value) -> Option<Vec<String>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pack_executable_prefixes_require_only_the_capabilities_they_use() {
+        let pack = |prefixes: Value, home_capability| {
+            let mut capabilities = vec!["structured-rules-v1", CODEX_EXECUTABLE_PREFIXES];
+            if home_capability {
+                capabilities.push(CODEX_HOME_EXECUTABLE_PREFIXES);
+            }
+            crate::policy::Pack::from_yaml(
+                &json!({
+                    "schema_version": 1, "kind": "pack", "id": "acme/tools", "version": "1.0.0",
+                    "description": "Acme commands", "license": "MIT", "maintainers": ["Acme"],
+                    "engines": {"shield": env!("CARGO_PKG_VERSION")},
+                    "capabilities": capabilities, "codex_executable_prefixes": prefixes,
+                    "rules": [],
+                })
+                .to_string(),
+            )
+        };
+        let mixed = json!([["acme"], ["~/.local/bin/acme-tool"]]);
+        assert!(crate::policy::CAPABILITIES.contains(&CODEX_HOME_EXECUTABLE_PREFIXES));
+        assert!(pack(mixed.clone(), true).is_ok());
+        assert!(pack(json!([["acme"]]), false).is_ok());
+        for (prefixes, declared) in [(mixed, false), (json!([["acme"]]), true)] {
+            assert!(matches!(
+                pack(prefixes, declared),
+                Err(Error::Contract(
+                    "capabilities must declare exactly the features used"
+                ))
+            ));
+        }
+        for token in [
+            "~/",
+            "~//bin/acme",
+            "~/bin/",
+            "~/./acme",
+            "~/bin/../acme",
+            "~/bin\\acme",
+            "~/C:/acme",
+            "~/bin/acme\n",
+            "/bin/acme",
+            "bin/acme",
+            "~other/bin/acme",
+            "$HOME/bin/acme",
+            ".acme",
+        ] {
+            assert!(
+                matches!(pack(json!([[token]]), true), Err(Error::Contract(message))
+                    if message.starts_with("Codex executable prefixes")),
+                "{token:?}"
+            );
+        }
+        let duplicate = json!([["~/bin/acme"], ["~/bin/acme"]]);
+        assert!(pack(duplicate, true).is_err());
+        let max_length = format!("~/{}", "é".repeat(63));
+        assert!(pack(json!([[format!("{max_length}a")]]), true).is_err());
+        assert!(pack(json!([[max_length]]), true).is_ok());
+        let excess = (0..=MAX_PREFIXES)
+            .map(|n| [format!("~/bin/tool{n}")])
+            .collect::<Vec<_>>();
+        assert!(matches!(pack(json!(excess), true), Err(Error::Limit)));
+        assert!(pack(json!(excess[..MAX_PREFIXES]), true).is_ok());
+    }
+
+    #[test]
+    fn home_executable_prefix_keeps_its_literal_when_home_is_unusable() {
+        let literal = "~/bin/acme";
+        let prefix = CodexPrefix::executable("acme/tools", literal);
+        let relative = Path::new("relative-home");
+        let control = crate::test_support::absolute("/acme\nhome");
+        for home in [None, Some(relative), Some(Path::new(control.as_ref()))] {
+            assert_eq!(prefix.materialized_pattern(home).as_ref(), &prefix.pattern);
+        }
+        assert_eq!(prefix.pattern, vec![vec![literal]]);
+    }
 
     fn rule(prefixes: &Value) -> Rule {
         serde_json::from_value(
