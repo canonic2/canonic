@@ -19,6 +19,12 @@ fn isolated(test: &str) -> bool {
 }
 
 fn policy(profile: &str) -> Bundle {
+    policy_with(profile, false)
+}
+
+/// `projected` also declares the server as a project connection Shield
+/// projects into Codex as `acme`.
+fn policy_with(profile: &str, projected: bool) -> Bundle {
     let pack = json!({"schema_version":1,"kind":"pack","id":"acme/fixture","version":"1.0.0",
         "description":"Acme MCP fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1","mcp-tool-permissions-v1"],"rules":[],
@@ -32,13 +38,21 @@ fn policy(profile: &str) -> Bundle {
             vec![pack.to_string()],
         )
     };
-    let config = json!({"schema_version":1,"packs":packs}).to_string();
-    Bundle::capture(&config, &artifacts, None).unwrap()
+    let mut config = json!({"schema_version":1,"packs":packs});
+    if projected {
+        config["mcp"] = json!({"acme":{"transport":{"type":"stdio","command":"acme-connector"},
+            "agents":{"codex":"acme"}}});
+    }
+    Bundle::capture(&config.to_string(), &artifacts, None).unwrap()
 }
 
 /// A project the user trusts in Codex, holding [`SERVER`], with Shield set up
 /// for Codex under the pack's recommended profile.
 fn fixture() -> (assert_fs::TempDir, Context, Plan) {
+    fixture_with(Some(SERVER), &policy("recommended"))
+}
+
+fn fixture_with(server: Option<&str>, policy: &Bundle) -> (assert_fs::TempDir, Context, Plan) {
     let root = assert_fs::TempDir::new().unwrap();
     let path = root.path().canonicalize().unwrap();
     let user = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
@@ -47,8 +61,10 @@ fn fixture() -> (assert_fs::TempDir, Context, Plan) {
     trust["projects"][path.to_str().unwrap()]["trust_level"] = toml_edit::value("trusted");
     fs::write(user.join("config.toml"), trust.to_string()).unwrap();
     fs::create_dir(path.join(".codex")).unwrap();
-    fs::write(path.join(CONFIG), SERVER).unwrap();
-    let context = review::mcp::initialize_fixture(&path, &policy("recommended"));
+    if let Some(server) = server {
+        fs::write(path.join(CONFIG), server).unwrap();
+    }
+    let context = review::mcp::initialize_fixture(&path, policy);
     let before = state(&context);
     let plan = setup::prepare(&path, &before.operator, IntegrationChoice::agent("codex"))
         .unwrap()
@@ -162,4 +178,74 @@ fn cancelling_a_published_codex_removal_cannot_restore_settings() {
     prepared.commit(&context, &|| Ok(())).unwrap();
     assert_withdrawn(&path);
     assert!(state(&context).operator["integration_pending"].is_null());
+}
+
+#[test]
+fn servers_shield_projects_take_codex_tool_settings() {
+    if !isolated(concat!(
+        module_path!(),
+        "::servers_shield_projects_take_codex_tool_settings"
+    )) {
+        return;
+    }
+    let (_root, context, plan) = fixture_with(None, &policy_with("recommended", true));
+    let path = Path::new(&context.project_root).canonicalize().unwrap();
+    assert!(plan.codex_mcp_bindings.is_empty());
+    assert_published(&path);
+    let acme = server(&path);
+    assert_eq!(acme["default_tools_approval_mode"].as_str(), Some("prompt"));
+    let published = fs::read_to_string(path.join(CONFIG)).unwrap();
+
+    // Repeating setup keeps the projected table and its settings as they are.
+    let before = state(&context);
+    if let Some(plan) =
+        setup::prepare(&path, &before.operator, IntegrationChoice::agent("codex")).unwrap()
+    {
+        integrations::apply(&context, &before.operator, &plan).unwrap();
+    }
+    assert_eq!(fs::read_to_string(path.join(CONFIG)).unwrap(), published);
+
+    // Without the pack, Shield withdraws the settings and keeps its table.
+    let before = state(&context);
+    let receipt = review::files::write::commit_fixture(
+        &context,
+        &before,
+        json!(policy_with("", true)),
+        before.operator.clone(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(receipt["connection_publication"], "published", "{receipt}");
+    let keys: Vec<_> = server(&path)
+        .as_table_like()
+        .unwrap()
+        .iter()
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    assert_eq!(keys, ["command", "args", "default_tools_approval_mode"]);
+    assert!(registered(&context).codex_mcp_permissions.is_empty());
+}
+
+#[test]
+fn activation_that_projects_a_server_adds_its_tool_settings() {
+    if !isolated(concat!(
+        module_path!(),
+        "::activation_that_projects_a_server_adds_its_tool_settings"
+    )) {
+        return;
+    }
+    let (_root, context, _) = fixture_with(None, &policy("recommended"));
+    let path = Path::new(&context.project_root).canonicalize().unwrap();
+    let before = state(&context);
+    let receipt = review::files::write::commit_fixture(
+        &context,
+        &before,
+        json!(policy_with("recommended", true)),
+        before.operator.clone(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(receipt["connection_publication"], "published", "{receipt}");
+    assert_published(&path);
+    assert_eq!(registered(&context).codex_mcp_permissions.len(), 1);
 }

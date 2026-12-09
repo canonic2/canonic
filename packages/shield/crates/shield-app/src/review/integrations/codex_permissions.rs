@@ -1,5 +1,6 @@
-//! Reconcile pack decisions into the Codex project servers others publish,
-//! such as Hub, in the reviewed native settings plan.
+//! Reconcile pack decisions into Codex project servers, both those Shield
+//! projects and those others publish, such as Hub, in the reviewed native
+//! settings plan.
 use super::{Error, Plan, Registration, agents, files, json};
 use crate::{
     agents::codex_permissions::{Tools, merge},
@@ -8,7 +9,10 @@ use crate::{
     policy::rules::agent_outputs::valid_claude_mcp_tool,
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub(super) const CONFIG: &str = ".codex/config.toml";
 
@@ -24,6 +28,8 @@ pub(super) type Bindings = BTreeMap<String, String>;
 pub(super) struct Selection {
     pub(super) tools: Tools,
     observed: Bindings,
+    /// Servers Shield projects, whose tables it owns.
+    own: BTreeSet<String>,
 }
 
 pub(super) fn owned(registration: Option<&Registration>) -> Result<Tools, Error> {
@@ -45,15 +51,12 @@ fn digest(value: &impl serde::Serialize) -> Result<String, Error> {
         .map_err(|_| Error::Invalid("Codex MCP permission binding encoding"))
 }
 
-/// Servers Shield projects itself are left out: their entries are Shield's
-/// own exact text, so they take no key-level edits.
-fn projected(registrations: [Option<&Registration>; 2], alias: &str) -> bool {
-    registrations.into_iter().flatten().any(|r| {
-        r.connections
-            .get("codex")
-            .and_then(|owned| owned["entries"].as_object())
-            .is_some_and(|entries| entries.contains_key(alias))
-    })
+/// The aliases of the Codex servers a registration projects.
+fn projected(registration: Option<&Registration>) -> BTreeSet<String> {
+    registration
+        .and_then(|r| r.connections.get("codex"))
+        .and_then(|owned| owned["entries"].as_object())
+        .map_or_else(BTreeSet::new, |entries| entries.keys().cloned().collect())
 }
 
 pub(super) fn selected(
@@ -66,13 +69,33 @@ pub(super) fn selected(
     if !desired.is_some_and(|r| r.native_covers("codex")) || !evaluator.has_mcp_tool_permissions() {
         return Ok(selection);
     }
+    let managed = evaluator.effective().mcp_connections();
+    // Shield wrote these tables from the reviewed connections, so they need
+    // no binding to the observed file.
+    selection.own = projected(desired);
+    for alias in &selection.own {
+        let Some(connection) = managed
+            .values()
+            .find(|c| c.enabled && c.agents.get("codex") == Some(alias))
+        else {
+            continue;
+        };
+        let decisions = evaluator.mcp_tool_permissions(connection, "codex")?;
+        if !decisions.is_empty() {
+            selection.tools.insert(alias.clone(), decisions);
+        }
+    }
     let codex = agents::find("codex").expect("Codex adapter");
     let Ok(Some(observed)) = codex.discover_mcp(root, root) else {
         return Ok(selection);
     };
-    let managed = evaluator.effective().mcp_connections();
+    // A table Shield projected before and withdraws now is no one else's.
+    let withdrawn = projected(previous);
     for (alias, entry) in &observed.entries {
-        if !PROJECT_SOURCES.contains(&entry.source) || projected([previous, desired], alias) {
+        if !PROJECT_SOURCES.contains(&entry.source)
+            || selection.own.contains(alias)
+            || withdrawn.contains(alias)
+        {
             continue;
         }
         let Ok(Some(Ok(Some(transport)))) = observed.get(alias).map(|e| e.map(|e| &e.transport))
@@ -110,9 +133,9 @@ pub(super) fn prepare(
         return Ok(Bindings::new());
     }
     let mut owned = Tools::new();
-    let mut added = std::collections::BTreeSet::new();
+    let mut added = BTreeSet::new();
     files::edit_optional(root, changes, CONFIG, |source| {
-        let update = merge(source, previous, &selected.tools)?;
+        let update = merge(source, previous, &selected.tools, &selected.own)?;
         owned = update.owned;
         added = update.added;
         Ok(update.source)
@@ -211,5 +234,5 @@ pub(super) fn cancel_settings(
     if withdrawn.is_empty() {
         return Ok(restored.map(str::to_owned));
     }
-    Ok(merge(restored, &withdrawn, &Tools::new())?.source)
+    Ok(merge(restored, &withdrawn, &Tools::new(), &BTreeSet::new())?.source)
 }

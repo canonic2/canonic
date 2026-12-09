@@ -297,7 +297,7 @@ pub(super) fn repair_mcp(before: Option<&str>, desired: Option<&str>) -> Result<
     merge_mcp(Some(&doc.to_string()), None, desired)
 }
 
-fn detach_positions(table: &mut Table) {
+pub(super) fn detach_positions(table: &mut Table) {
     table.set_position(None);
     for (_, item) in table.iter_mut() {
         if let Some(child) = item.as_table_mut() {

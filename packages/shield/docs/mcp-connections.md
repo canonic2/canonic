@@ -409,12 +409,13 @@ approval_mode = "approve"
 approval_mode = "prompt"
 ```
 
-Shield writes these settings into tables that Hub or you define in the project
-file, and only for servers Codex loads from that file alone. A server also
-defined in `~/.codex/config.toml` gets no settings, and neither does a server
-whose table sets `default_tools_approval_mode`, as Hub does when it manages
-tool approvals itself. Shield keeps an approval mode you set for a tool and
-removes only the settings it wrote.
+Shield writes these settings into the tables it projects from `mcp:` and into
+tables that Hub or you define in the project file, and only for servers Codex
+loads from that file alone. A server also defined in `~/.codex/config.toml`
+gets no settings, and neither does a table Shield does not project that sets
+`default_tools_approval_mode`, as Hub does when it manages tool approvals
+itself. Shield keeps an approval mode you set for a tool and removes only the
+settings it wrote.
 
 A native permission applies to the entire named tool. For a call the Shield hook
 receives, Shield still checks the arguments and returns applicable per-call Ask

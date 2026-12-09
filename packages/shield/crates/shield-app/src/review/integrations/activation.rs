@@ -37,9 +37,9 @@ pub(in crate::review) fn prepare(
     let reconcile_claude = claude_connections || rules.rules != owned;
     let codex_connections = connection_targets.iter().any(|agent| agent == "codex");
     let codex_owned = codex_permissions::owned(Some(&previous))?;
-    let codex_tools =
-        codex_permissions::selected(root, Some(&previous), Some(&previous), evaluator)?;
-    let reconcile_codex = codex_connections || codex_tools.tools != codex_owned;
+    let reconcile_codex = codex_connections
+        || codex_permissions::selected(root, Some(&previous), Some(&previous), evaluator)?.tools
+            != codex_owned;
     let mut targets = connection_targets.clone();
     if reconcile_claude && !claude_connections {
         targets.push("claude".into());
@@ -75,6 +75,9 @@ pub(in crate::review) fn prepare(
         claude_permissions::Bindings::new()
     };
     let codex_mcp_bindings = if reconcile_codex {
+        // Reprojection can add or withdraw the tables Shield owns.
+        let codex_tools =
+            codex_permissions::selected(root, Some(&previous), Some(&desired), evaluator)?;
         codex_permissions::prepare(
             root,
             &mut files,

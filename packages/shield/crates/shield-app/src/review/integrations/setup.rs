@@ -1024,6 +1024,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one publish-and-repair scenario across two account homes"
+    )]
     fn explicit_codex_executable_prefix_preserves_command_decisions() {
         const TEST: &str = concat!(
             module_path!(),
