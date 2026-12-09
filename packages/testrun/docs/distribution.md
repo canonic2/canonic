@@ -83,6 +83,14 @@ its runner resources in `~/.local/share/testrun` by default. With the
 command directory on your PATH, run `testrun --version`. See
 [Development](development.md) for build requirements and options.
 
+On macOS and Linux, add `--company-signed` to require company signing and
+verification before replacing the installed binary. Set
+`CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic Inc. Developer ID
+Application name on macOS. On Linux, configure Cosign 3.1.3 or newer, the
+Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY`, and the independently
+trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`. Runner resources
+are installed at the usual path.
+
 ## Host requirements
 
 Binary availability and target support depend on different prerequisites. Check

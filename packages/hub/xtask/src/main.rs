@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode};
 mod archive;
 mod candidate;
 mod linux;
+mod local_install;
 mod notices;
 mod process;
 mod publish;
@@ -27,12 +28,13 @@ Tasks:
       builds in the shared container of tools/docker/linux-release on a
       runner of its architecture and adds the verifier's .linux.json.
   {sign}
-  install [--prefix DIR] [--sign-identity ID] [-- CARGO_ARGS...]
+  install [--company-signed | --sign-identity ID] [--prefix DIR] [-- CARGO_ARGS...]
       Install hub into DIR/bin, default ~/.local/bin, and publish its MCP
       installation receipt. On macOS it signs with ID, or with an Apple
       Development identity from the login keychain so Keychain grants last
       across rebuilds, or ad hoc (`-`) without one. CARGO_ARGS reach
       cargo install, such as --offline.
+      --company-signed verifies the staged binary before installation.
   schema
       Regenerate config/hub.schema.json and config/hub.local.schema.json
       from the configuration model.";
@@ -189,10 +191,12 @@ fn development_identity() -> Option<String> {
 fn install(args: &[String]) -> Result<()> {
     let mut prefix = None;
     let mut identity = None;
+    let mut company_signed = false;
     let mut extra: Vec<OsString> = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--company-signed" => company_signed = true,
             "--prefix" => {
                 prefix = Some(PathBuf::from(
                     args.next().ok_or("--prefix needs a directory")?,
@@ -213,15 +217,19 @@ fn install(args: &[String]) -> Result<()> {
         Some(prefix) => prefix,
         None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),
     };
-    run(without_test_environment(&mut cargo())
-        .args(["install", "--path", "crates/hub", "--bin", "hub"])
-        .args(["--target-dir", "target", "--locked", "--force", "--root"])
-        .arg(&prefix)
-        .args(&extra))?;
-    let binary = prefix
-        .join("bin")
-        .join(if cfg!(windows) { "hub.exe" } else { "hub" });
-    if cfg!(target_os = "macos") {
+    if company_signed && identity.is_some() {
+        return Err("Use CANONIC_MACOS_SIGNING_IDENTITY with --company-signed".into());
+    }
+    let binary = local_install::install(
+        without_test_environment(&mut cargo())
+            .args(["install", "--path", "crates/hub", "--bin", "hub"])
+            .args(["--target-dir", "target", "--locked", "--force"]),
+        &prefix,
+        &format!("hub{}", std::env::consts::EXE_SUFFIX),
+        &extra,
+        company_signed,
+    )?;
+    if !company_signed && cfg!(target_os = "macos") {
         let identity = identity
             .or_else(development_identity)
             .unwrap_or_else(|| "-".to_owned());

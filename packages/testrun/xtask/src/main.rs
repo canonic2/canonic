@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 mod archive;
 mod candidate;
 mod linux;
+mod local_install;
 mod notices;
 mod process;
 mod publish;
@@ -26,10 +27,11 @@ Tasks:
       installs them. A GNU/Linux candidate builds in the shared container of
       tools/docker/linux-release and adds the verifier's .linux.json.
   {sign}
-  install [--prefix DIR] [-- CARGO_ARGS...]
+  install [--company-signed] [--prefix DIR] [-- CARGO_ARGS...]
       Install testrun into DIR/bin, default ~/.local/bin, ad-hoc signed on
       macOS, and the iOS runner sources, license and notices into
-      DIR/share/testrun. CARGO_ARGS reach cargo install, such as --offline.
+      DIR/share/testrun. --company-signed verifies the staged binary before
+      installation. CARGO_ARGS reach cargo install, such as --offline.
   stage-release BINARY PREFIX
       Copy a built executable and its resources into a new package directory.
   browser-session-checkpoint --installed PATH --cache DIR
@@ -256,10 +258,12 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 
 fn install(args: &[String]) -> Result<()> {
     let mut prefix = None;
+    let mut company_signed = false;
     let mut extra: Vec<OsString> = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--company-signed" => company_signed = true,
             "--prefix" => {
                 prefix = Some(PathBuf::from(
                     args.next().ok_or("--prefix needs a directory")?,
@@ -276,18 +280,22 @@ fn install(args: &[String]) -> Result<()> {
     let root = package_root();
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
-    run(Command::new(cargo)
-        .current_dir(&root)
-        .args(["install", "--path", ".", "--bin", "testrun"])
-        .arg("--target-dir")
-        .arg(target)
-        .args(["--locked", "--force", "--root"])
-        .arg(&prefix)
-        .args(&extra))?;
-    if cfg!(target_os = "macos") {
+    let installed = local_install::install(
+        Command::new(cargo)
+            .current_dir(&root)
+            .args(["install", "--path", ".", "--bin", "testrun"])
+            .arg("--target-dir")
+            .arg(target)
+            .args(["--locked", "--force"]),
+        &prefix,
+        &format!("testrun{}", std::env::consts::EXE_SUFFIX),
+        &extra,
+        company_signed,
+    )?;
+    if !company_signed && cfg!(target_os = "macos") {
         run(Command::new("/usr/bin/codesign")
             .args(["--sign", "-", "--force"])
-            .arg(prefix.join("bin/testrun")))?;
+            .arg(&installed))?;
     }
     let runner = prefix.join("share/testrun/runner/ios");
     if runner.exists() {
@@ -296,7 +304,7 @@ fn install(args: &[String]) -> Result<()> {
     }
     install_resources(&root, &prefix)?;
     if cfg!(target_os = "macos") {
-        run(Command::new(prefix.join("bin/testrun")).arg("managed-publish"))?;
+        run(Command::new(installed).arg("managed-publish"))?;
     }
     Ok(())
 }

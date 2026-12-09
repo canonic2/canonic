@@ -57,15 +57,23 @@ To install into a different location, run
 `cargo xtask install --prefix /path/to/prefix` and add the chosen prefix's
 `bin` directory to your `PATH`.
 
+On macOS and Linux, add `--company-signed` to require company signing and
+verification before replacing the installed binary. This mode uses the full
+Canonic Inc. Developer ID Application name in `CANONIC_MACOS_SIGNING_IDENTITY`
+on macOS. On Linux, configure Cosign 3.1.3 or newer, the Azure Key Vault URI
+in `CANONIC_LINUX_SIGNING_KEY`, and the independently trusted public PEM in
+`CANONIC_LINUX_SIGNING_PUBLIC_KEY`.
+
 ## Update a source installation
 
 Switch the Canonic checkout to the revision you want to install and rerun
-`cargo xtask install` from `packages/hub`. Use the same prefix as your
-current installation and confirm the version with `hub --version`.
+`cargo xtask install` from `packages/hub` with the same options, including
+`--company-signed` for a company-signed installation. Use the same prefix
+and confirm the version with `hub --version`.
 
-On macOS, the installer uses an available Apple Development identity to
-preserve Keychain grants across rebuilds. If signing fails, unlock or repair
-the signing key. See [Development](development.md) for selecting an
+On macOS, the default install mode uses an available Apple Development
+identity to preserve Keychain grants across rebuilds. If signing fails,
+unlock or repair the signing key. See [Development](development.md) for selecting an
 explicit identity or ad-hoc signing.
 
 ### Check which build is in use
