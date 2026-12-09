@@ -703,6 +703,15 @@ fn codex_hub_workspace() {
         bound.get("acme").unwrap().unwrap().source,
         "host-hub-workspace"
     );
+    // Tool approval settings belong to whoever writes them when Hub's value
+    // sets none, such as Shield's pack decisions; the table is still Hub's.
+    fs::write(
+        &config,
+        format!("{entry}disabled_tools = [\"erase\"]\n\n[mcp_servers.acme.tools.read]\napproval_mode = \"approve\"\n"),
+    )
+    .unwrap();
+    assert!(bound.verify().is_ok());
+    fs::write(&config, entry).unwrap();
 
     // The user's refusal of the project, or a decision for the checkout,
     // still wins.

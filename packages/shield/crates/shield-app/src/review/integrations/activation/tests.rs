@@ -7,6 +7,7 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod claude_permissions;
+mod codex_permissions;
 mod portability;
 
 fn bundle(local: bool, operation: &str) -> Bundle {
@@ -42,7 +43,11 @@ fn state(context: &Context) -> State {
 }
 
 fn connections(state: &State) -> Connections {
-    serde_json::from_value(state.candidates["project"]["lock"]["mcp"].clone()).unwrap()
+    let mcp = &state.candidates["project"]["lock"]["mcp"];
+    if mcp.is_null() {
+        return Connections::new();
+    }
+    serde_json::from_value(mcp.clone()).unwrap()
 }
 
 fn fixture(local: bool) -> (assert_fs::TempDir, Context) {

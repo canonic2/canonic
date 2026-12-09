@@ -1,7 +1,7 @@
 //! Exact human reviews for conflicting or cancelled confirmed setup publication.
 use super::{
-    Plan, Registration, claude_permissions, files, legacy, pending, read_file, reconcile,
-    registration, setup,
+    Plan, Registration, claude_permissions, codex_permissions, files, legacy, pending, read_file,
+    reconcile, registration, setup,
 };
 use crate::review::{Checkpoint, Context, Error, project, storage::Store};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,9 @@ pub(in crate::review) fn prepare(
             return Err(Error::StaleSnapshot);
         }
         claude_permissions::validate(root, &original)?;
+    }
+    if action == Action::Review {
+        codex_permissions::validate(root, &original)?;
     }
     let ownership = super::validate_pending_ownership(metadata);
     if action == Action::Review {
@@ -335,6 +338,11 @@ fn rebase(
             } else {
                 claude_permissions::Bindings::new()
             },
+            codex_mcp_bindings: if action == Action::Review {
+                original.codex_mcp_bindings.clone()
+            } else {
+                codex_permissions::Bindings::new()
+            },
         },
         preserved,
     ))
@@ -397,8 +405,11 @@ fn rebase_files(
         } else {
             (file.after.as_deref(), file.before.as_deref())
         };
-        let (after, conflict) =
+        let (mut after, conflict) =
             reconcile::resolve(&file.path, before, after, current.as_deref(), mode)?;
+        if action == Action::Cancel && file.path == codex_permissions::CONFIG {
+            after = codex_permissions::cancel_settings(original, after.as_deref())?;
+        }
         if conflict {
             preserved.push(file.path.clone());
         }
@@ -444,6 +455,9 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
             if spec.id == "claude" {
                 registered.claude_mcp_permissions.clear();
             }
+            if spec.id == "codex" {
+                registered.codex_mcp_permissions.clear();
+            }
         }
     }
     if paths.iter().any(|path| legacy::asset_path(path)) {
@@ -471,6 +485,9 @@ fn drop_affected(registration: &mut Option<Registration>, paths: &[String]) {
         });
         if !registered.native_covers("claude") {
             registered.claude_mcp_permissions.clear();
+        }
+        if !registered.native_covers("codex") {
+            registered.codex_mcp_permissions.clear();
         }
     }
     if registered.agents.is_empty()

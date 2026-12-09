@@ -1,7 +1,7 @@
 //! Connection projection publication belongs to the same confirmed policy activation.
 use super::{
-    Context, Error, Plan, Value, agents, claude_permissions, files, json, pending, registration,
-    setup,
+    Context, Error, Plan, Value, agents, claude_permissions, codex_permissions, files, json,
+    pending, registration, setup,
 };
 use crate::{configuration::Evaluator, mcp_connections::Connections, review::storage::Store};
 use std::path::Path;
@@ -35,9 +35,17 @@ pub(in crate::review) fn prepare(
         claude_connections,
     )?;
     let reconcile_claude = claude_connections || rules.rules != owned;
+    let codex_connections = connection_targets.iter().any(|agent| agent == "codex");
+    let codex_owned = codex_permissions::owned(Some(&previous))?;
+    let codex_tools =
+        codex_permissions::selected(root, Some(&previous), Some(&previous), evaluator)?;
+    let reconcile_codex = codex_connections || codex_tools.tools != codex_owned;
     let mut targets = connection_targets.clone();
     if reconcile_claude && !claude_connections {
         targets.push("claude".into());
+    }
+    if reconcile_codex && !codex_connections {
+        targets.push("codex".into());
     }
     if targets.is_empty() {
         return Ok(None);
@@ -66,6 +74,17 @@ pub(in crate::review) fn prepare(
     } else {
         claude_permissions::Bindings::new()
     };
+    let codex_mcp_bindings = if reconcile_codex {
+        codex_permissions::prepare(
+            root,
+            &mut files,
+            &codex_owned,
+            Some(&mut desired),
+            &codex_tools,
+        )?
+    } else {
+        codex_permissions::Bindings::new()
+    };
     if connection_targets.is_empty()
         && previous == desired
         && files.iter().all(|change| change.before == change.after)
@@ -89,6 +108,7 @@ pub(in crate::review) fn prepare(
         files,
         handed_over: Vec::new(),
         claude_mcp_bindings,
+        codex_mcp_bindings,
     };
     super::maintenance::validate(&plan)?;
     super::privacy::validate(root, &plan)?;

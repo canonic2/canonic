@@ -90,6 +90,7 @@ pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
         approved_tools: None,
         connections: std::collections::BTreeMap::new(),
         claude_mcp_permissions: std::collections::BTreeMap::new(),
+        codex_mcp_permissions: std::collections::BTreeMap::new(),
         definition: None,
     })
 }
@@ -217,7 +218,7 @@ pub(in crate::review) fn prepare_with(
     } else {
         String::new()
     };
-    let (after, policy_revision, claude_mcp_bindings) = prepare_connections(
+    let (after, policy_revision, claude_mcp_bindings, codex_mcp_bindings) = prepare_connections(
         root,
         &after,
         planned.as_ref(),
@@ -240,6 +241,7 @@ pub(in crate::review) fn prepare_with(
         files,
         handed_over,
         claude_mcp_bindings,
+        codex_mcp_bindings,
     };
     super::maintenance::validate(&plan)?;
     Ok(Some(plan))
@@ -766,6 +768,7 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
         "connections":p.desired.as_ref().map_or_default(|r|r.connections.iter().filter(|(agent,_)|p.affects(agent)).flat_map(|(agent,value)|value["review"].as_array().into_iter().flatten().map(move |row| {let mut row=row.clone();row["agent"]=json!(agent);row})).collect::<Vec<_>>()),
         "connection_changes":connection_changes(p),
         "claude_mcp_permission_changes":super::claude_permissions::changes(p),
+        "codex_mcp_permission_changes":super::codex_permissions::changes(p),
         "default_modes":modes,
         "adopt_existing_entries":p.previous.is_some() && !crate::layout::enrolled(root),
         "files":preview_files(p),

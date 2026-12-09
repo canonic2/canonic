@@ -95,6 +95,7 @@ pub(in crate::review) fn adopt_host(
         files: changes,
         handed_over: Vec::new(),
         claude_mcp_bindings: super::claude_permissions::Bindings::new(),
+        codex_mcp_bindings: super::codex_permissions::Bindings::new(),
     };
     super::maintenance::validate(&plan)?;
     super::privacy::validate(root, &plan)?;
@@ -214,6 +215,7 @@ pub(in crate::review) fn prepare_pin(
         files: changes,
         handed_over: Vec::new(),
         claude_mcp_bindings: super::claude_permissions::Bindings::new(),
+        codex_mcp_bindings: super::codex_permissions::Bindings::new(),
     };
     super::maintenance::validate(&plan)?;
     super::privacy::validate(root, &plan)?;
@@ -303,6 +305,7 @@ pub(super) fn prepare(root: &Path, state: &State, agent: &str) -> Result<Option<
         files: changes,
         handed_over: Vec::new(),
         claude_mcp_bindings: super::claude_permissions::Bindings::new(),
+        codex_mcp_bindings: super::codex_permissions::Bindings::new(),
     };
     super::maintenance::validate(&plan)?;
     super::privacy::validate(root, &plan)?;

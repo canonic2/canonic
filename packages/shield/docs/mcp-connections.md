@@ -366,7 +366,7 @@ mcp_integrations:
 ```
 
 The declaration names no agent. Shield publishes it as Claude Code permission
-rules, as described below.
+rules and as Codex tool settings, as described below.
 
 Packs that declare `agents.claude.permissions` with
 `claude-mcp-permissions-v1` keep working. That form applies to Claude Code
@@ -390,6 +390,31 @@ own entries when the active declarations or bindings change. The existing pack
 review lists changes to whole-tool declarations. For conflicting declarations,
 Shield emits the most restrictive decision. Claude applies Deny before Ask and
 Ask before Allow across its settings.
+
+In Codex, Shield writes the decisions into the server's table in the project's
+`.codex/config.toml`: Allow as `approval_mode = "approve"` and Ask as
+`approval_mode = "prompt"` under `[mcp_servers.<alias>.tools.<tool>]`, and Deny
+by adding the tool to `disabled_tools`. For the alias `images`, the example
+writes:
+
+```toml
+[mcp_servers.images]
+command = "acme-images"
+disabled_tools = ["image_delete"]
+
+[mcp_servers.images.tools.image_edit]
+approval_mode = "approve"
+
+[mcp_servers.images.tools.image_review]
+approval_mode = "prompt"
+```
+
+Shield writes these settings into tables that Hub or you define in the project
+file, and only for servers Codex loads from that file alone. A server also
+defined in `~/.codex/config.toml` gets no settings, and neither does a server
+whose table sets `default_tools_approval_mode`, as Hub does when it manages
+tool approvals itself. Shield keeps an approval mode you set for a tool and
+removes only the settings it wrote.
 
 A native permission applies to the entire named tool. For a call the Shield hook
 receives, Shield still checks the arguments and returns applicable per-call Ask

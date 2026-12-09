@@ -15,10 +15,11 @@ pub(super) fn prepare_connections(
         String,
         Option<String>,
         super::super::claude_permissions::Bindings,
+        super::super::codex_permissions::Bindings,
     ),
     Error,
 > {
-    use super::super::claude_permissions as permissions;
+    use super::super::{claude_permissions as permissions, codex_permissions};
     // The connections are the policy files' connections. An enrolled
     // project's plan records their revision so applying it can refuse files
     // changed since review; init writes the files itself after planning.
@@ -50,14 +51,37 @@ pub(super) fn prepare_connections(
             })
             .transpose()?
             .unwrap_or_default();
-        permissions::prepare(root, changes, &owned, desired, &rules, &shared)?
+        permissions::prepare(
+            root,
+            changes,
+            &owned,
+            desired.as_deref_mut(),
+            &rules,
+            &shared,
+        )?
     } else {
         permissions::Bindings::new()
     };
+    let codex = agents::find("codex").expect("Codex adapter");
+    let codex_bindings = if selected(targets, codex) {
+        let owned = codex_permissions::owned(previous)?;
+        let tools = policy
+            .as_ref()
+            .map(|policy| {
+                codex_permissions::selected(root, previous, desired.as_deref(), &policy.evaluator)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        codex_permissions::prepare(root, changes, &owned, desired, &tools)?
+    } else {
+        codex_permissions::Bindings::new()
+    };
     let policy_revision = policy
-        .filter(|_| !bindings.is_empty() || crate::layout::enrolled(root))
+        .filter(|_| {
+            !bindings.is_empty() || !codex_bindings.is_empty() || crate::layout::enrolled(root)
+        })
         .map(|policy| policy.evaluator.revision().to_owned());
-    Ok((shared, policy_revision, bindings))
+    Ok((shared, policy_revision, bindings, codex_bindings))
 }
 
 pub(in crate::review::integrations) fn prepare_configured(
