@@ -11,6 +11,7 @@ pub(crate) mod onboarding;
 mod progress;
 mod prompts;
 mod resources;
+pub(crate) use resources::review_report_fits;
 mod response;
 mod skills;
 mod tasks;
@@ -175,18 +176,11 @@ impl Server {
             return elicitation::call(self, review, call, context, capture);
         }
         if call.name == "policy_review" {
-            let args = crate::review::mcp::review_arguments(
-                &review,
-                call.arguments["proposal_id"].as_str().unwrap_or_default(),
-            );
-            return match args {
-                Ok(args) => self.policy_apply(
-                    review,
-                    ReviewedCall::with_action(call, "policy_apply", args),
-                    context,
-                ),
-                Err(error) => Self::policy_apply_failure(&review, &call, &error),
-            };
+            let reference = call.arguments["proposal_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            return self.review_proposal(review, call, &reference, context);
         }
         if call.name == "registry_add" && call.arguments["review_ref"].is_string() {
             return elicitation::use_registry_inputs(self, review, call, context);
@@ -547,6 +541,28 @@ impl Server {
         ))
     }
 
+    fn review_proposal(
+        &self,
+        review: Arc<crate::review::Context>,
+        mut call: ToolCall,
+        reference: &str,
+        context: &stdio::Context,
+    ) -> Outcome {
+        match crate::review::mcp::review_arguments(&review, reference) {
+            Ok(args) => self.policy_apply(
+                review,
+                ReviewedCall::with_action(call, "policy_apply", args),
+                context,
+            ),
+            Err(error) => {
+                // Guided and explicit review reconcile against the selected
+                // proposal even when its retained arguments cannot be loaded.
+                call.arguments = serde_json::json!({"proposal_id":reference});
+                Self::policy_apply_failure(&review, &call, &error)
+            }
+        }
+    }
+
     fn review_guided_result(
         &self,
         review: Arc<crate::review::Context>,
@@ -555,21 +571,33 @@ impl Server {
         context: &stdio::Context,
     ) -> Outcome {
         if value["error"].is_null() && requests_review(&call) {
-            if call.name == "registry_add" && value["data"]["status"] == "input_collected" {
+            let data = &value["data"];
+            if call.name == "registry_add" && data["status"] == "input_collected" {
                 return self.confirm_registry_source(
                     review,
                     call,
-                    value["data"]["retry_arguments"].clone(),
+                    data["retry_arguments"].clone(),
                     context,
                 );
             }
-            if value["data"]["apply_arguments"].is_object() {
+            let action = &data["review_action"];
+            if action["tool"] == "policy_review" {
+                return self.review_proposal(
+                    review,
+                    call,
+                    action["arguments"]["proposal_id"]
+                        .as_str()
+                        .unwrap_or_default(),
+                    context,
+                );
+            }
+            if data["apply_arguments"].is_object() {
                 return self.policy_apply(
                     review,
                     ReviewedCall::with_action(
                         call,
                         "policy_apply",
-                        value["data"]["apply_arguments"].clone(),
+                        data["apply_arguments"].clone(),
                     ),
                     context,
                 );

@@ -3,6 +3,34 @@ use super::*;
 use clap::Parser as _;
 
 #[test]
+fn historical_pack_update_keeps_reports_that_do_not_need_its_source() {
+    let (root, context) = crate::review::tests::enrolled();
+    let mut proposed = crate::review::tests::propose(
+        &context,
+        &crate::review::tests::input("acme-historical-pack"),
+        &|| Ok(()),
+    )
+    .unwrap();
+    let uri = Store::open(root.path())
+        .unwrap()
+        .update_checkpoint(&context, &|| Ok(()), |state| {
+            let row = &mut state.proposals[0];
+            row.operation = "pack_update".into();
+            row.reasons["historical_capture"] = json!({"available":false});
+            Ok(json!(changes_uri(&context, row)))
+        })
+        .unwrap();
+    proposed["operation"] = json!("pack_update");
+    proposed["capture_availability"] = json!("historical_capture_unavailable");
+    attach(&context, "policy_show", &mut proposed);
+    assert_eq!(proposed["report_resources"].as_array().unwrap().len(), 2);
+    assert!(matches!(
+        read(&context, uri.as_str().unwrap(), &|| Ok(())),
+        Err(Error::Missing)
+    ));
+}
+
+#[test]
 fn review_resources_recover_full_comparison_omitted_from_a_bounded_tool_summary() {
     let (root, mut context) = crate::review::tests::enrolled();
     let proposed = crate::review::tests::propose(

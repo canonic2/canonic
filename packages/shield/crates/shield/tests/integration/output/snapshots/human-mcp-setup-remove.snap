@@ -9,7 +9,7 @@ Shield review for [PROJECT] (project scope)
 remove Shield integrations.
 Claude Code — removed · hooks PostToolUse, PostToolUseFailure, PreToolUse, SessionEnd, Stop
 Shield executable [SHIELD].
-Stop skipping the host's prompt for 56 Shield tools.
+Stop skipping the host's prompt for 57 Shield tools.
 Update 2 configuration files.
 Review and confirm → Apply change
 Selected agent integrations removed.

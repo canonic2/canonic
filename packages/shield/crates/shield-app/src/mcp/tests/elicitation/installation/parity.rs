@@ -182,6 +182,191 @@ fn pack_parity_current_update_does_not_create_an_approval() {
 }
 
 #[test]
+fn oversized_pack_update_reviews_the_exact_retained_proposal() {
+    for (guided, settings_required, grants) in
+        [(false, false, 124), (true, false, 124), (true, true, 260)]
+    {
+        let (transport, project, source) = oversized_pack_update_fixture(settings_required, grants);
+        let before = project.revision();
+        let mut response = transport.call(
+            json!(12),
+            "pack_update",
+            &json!({"reference":"acme/settings","review":guided}),
+        );
+        if settings_required {
+            assert_eq!(response["method"], "elicitation/create", "{response}");
+            let key = response["params"]["requestedSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .unwrap();
+            response = transport.request(&answer(&response, "accept", json!({key:"src"})));
+        }
+        let automatic = guided && !settings_required;
+        if !automatic {
+            assert!(data(&response)["error"].is_null(), "{response}");
+        }
+        let rows = crate::review::proposals(&project.review, None).unwrap();
+        let pending = rows["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["status"] == "pending")
+            .unwrap();
+        let id = pending["proposal_id"].as_str().unwrap();
+        let retained = crate::review::proposals(&project.review, Some(id)).unwrap();
+        let canonical = &retained["apply_arguments"];
+        let changes = canonical["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|change| change["kind"] == "mcp_tool_permissions")
+            .unwrap();
+        assert_eq!(changes["entries"].as_array().unwrap().len(), grants);
+        assert!(!crate::json::fits(&changes["entries"], 16 * 1024));
+        assert_eq!(project.revision(), before);
+
+        let shown = transport.call(json!(13), "policy_show", &json!({"proposal_id":id}));
+        assert!(data(&shown)["error"].is_null(), "{shown}");
+        let availability = if grants == 124 {
+            "available"
+        } else {
+            "unavailable"
+        };
+        assert_eq!(
+            data(&shown)["data"]["presentation_availability"],
+            availability
+        );
+        let route = json!({"tool":"policy_review","arguments":{"proposal_id":id}});
+        for result in std::iter::once(&shown).chain((!automatic).then_some(&response)) {
+            let result = &data(result)["data"];
+            assert_eq!(result["review_action"], route);
+            assert!(result.get("apply_arguments").is_none());
+            assert!(crate::json::fits(result, 16 * 1024));
+            assert!(result["report_resources"].is_array());
+        }
+
+        std::fs::remove_file(source.join("catalog.json")).unwrap();
+        std::fs::remove_file(source.join("new.yml")).unwrap();
+        assert_retained_changes_report(
+            &transport,
+            &data(&shown)["data"]["report_resources"],
+            automatic.then_some(&response),
+            id,
+            &canonical["changes"],
+        );
+        let form = if automatic {
+            response
+        } else {
+            transport.call(json!(14), "policy_review", &route["arguments"])
+        };
+        assert_eq!(form["method"], "elicitation/create", "{form}");
+        let message = form["params"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&format!("Change {grants} whole-tool MCP permissions")),
+            "{message}"
+        );
+        assert_eq!(project.revision(), before);
+        let applied = transport.request(&answer(&form, "accept", json!({})));
+        assert_eq!(data(&applied)["data"]["status"], "applied", "{applied}");
+        assert_eq!(data(&applied)["data"]["proposal_id"], id);
+        let receipt = &data(&applied)["data"]["receipt"];
+        assert!(
+            receipt["changes"] == canonical["changes"],
+            "applied changes differ from the retained review"
+        );
+        let revision = project.revision();
+        assert_ne!(revision, before);
+        let replay = transport.call(json!(15), "policy_review", &route["arguments"]);
+        assert_eq!(data(&replay)["data"]["status"], "applied", "{replay}");
+        for field in ["proposal_id", "policy_revision", "mechanism", "committed"] {
+            assert_eq!(data(&replay)["data"]["receipt"][field], receipt[field]);
+        }
+        assert_eq!(project.revision(), revision);
+    }
+}
+
+fn oversized_pack_update_fixture(
+    settings_required: bool,
+    grants: usize,
+) -> (Transport, Project, std::path::PathBuf) {
+    let (transport, project, source) = fresh(false, VERSION, &json!({"elicitation":{"form":{}}}));
+    let installed = transport.call(
+        json!(10),
+        "pack_add",
+        &json!({"reference":"fixture/acme/settings"}),
+    );
+    approve(&transport, 11, &installed);
+    let mut pack: Value =
+        serde_json::from_str(&std::fs::read_to_string(source.join("pack.yml")).unwrap()).unwrap();
+    pack["version"] = json!("1.1.0");
+    pack["capabilities"].as_array_mut().unwrap().extend([
+        json!("mcp-integrations-v1"),
+        json!("claude-mcp-permissions-v1"),
+    ]);
+    let permissions: serde_json::Map<_, _> = (0..grants)
+        .map(|index| {
+            (
+                format!("read_acme_workspace_metadata_item_{index:03}"),
+                json!("allow"),
+            )
+        })
+        .collect();
+    pack["mcp_integrations"] = json!({"workspace":{
+        "transport":"stdio","fields":{"/command":{"exact":"acme-connector"}},
+        "agents":{"claude":{"permissions":permissions}}
+    }});
+    if settings_required {
+        pack["variables"]["target"] =
+            json!({"type":"string","description":"Required target","required":true});
+    }
+    publish(&source, &[("new.yml", pack.to_string())]);
+    (transport, project, source)
+}
+
+fn assert_retained_changes_report(
+    transport: &Transport,
+    reports: &Value,
+    guided_form: Option<&Value>,
+    id: &str,
+    changes: &Value,
+) {
+    let changes_uri = reports
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|link| link["uri"].as_str())
+        .find(|uri| uri.ends_with("/changes"))
+        .expect("retained change report");
+    let uri = if let Some(form) = guided_form {
+        form["params"]["message"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("Full pack update changes: "))
+            .expect("guided form links the exact changes")
+    } else {
+        changes_uri
+    };
+    assert_eq!(uri, changes_uri);
+    let report = transport.request(&json!({"jsonrpc":"2.0","id":16,
+        "method":"resources/read","params":{"uri":uri}}));
+    let evidence: Value = serde_json::from_str(
+        report["result"]["contents"][0]["text"]
+            .as_str()
+            .expect("change report"),
+    )
+    .unwrap();
+    assert_eq!(evidence["proposal_id"], id);
+    assert!(
+        &evidence["data"]["changes"] == changes,
+        "report changes differ from the retained review"
+    );
+    assert!(evidence["data"].get("apply_arguments").is_none());
+}
+
+#[test]
 fn pack_parity_explicit_update_retry_returns_applied_receipt_without_acquisition() {
     let (transport, project, source) = fresh(false, VERSION, &json!({"elicitation":{"form":{}}}));
     let proposal = transport.call(

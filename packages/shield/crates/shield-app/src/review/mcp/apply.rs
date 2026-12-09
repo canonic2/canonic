@@ -273,19 +273,21 @@ pub(super) fn present_cached_proposal(
     data: &mut Value,
     canonical: &Value,
     summary: &str,
-) {
+) -> Result<(), Error> {
     if proposal.status == "pending" && crate::review::proposal_lifecycle::owns(proposal, context) {
-        data["apply_arguments"] = present_captured_arguments(
-            crate::agents::review::for_context(context),
-            canonical,
-            summary,
-        );
+        let adapter = crate::agents::review::for_context(context);
+        data["apply_arguments"] = present_captured_arguments(adapter, canonical, summary);
+        if uses_pack_update_form(adapter, proposal) {
+            proposal_guidance(adapter, canonical, data);
+            bound_proposal_result(context, proposal, data)?;
+        }
     }
+    Ok(())
 }
 
 /// Build the response from the exact row already prepared by the workflow.
 /// Formatting before persistence avoids a full project reload after saving it.
-pub(super) fn proposal_result(context: &Context, proposal: &Proposal) -> Value {
+pub(super) fn proposal_result(context: &Context, proposal: &Proposal) -> Result<Value, Error> {
     let mut data = proposal.public();
     if proposal.status != "pending" || !crate::review::proposal_lifecycle::owns(proposal, context) {
         data.as_object_mut()
@@ -293,17 +295,74 @@ pub(super) fn proposal_result(context: &Context, proposal: &Proposal) -> Value {
         data["next_action"] = json!(
             "This review is closed or belongs to another interaction. Inspect its outcome; if still authorized, prepare fresh with a new idempotency_key or supersedes_proposal_id. Never retry a declined offer without the user's request."
         );
-        return data;
+        return Ok(data);
     }
     let canonical = data["apply_arguments"].take();
+    let adapter = crate::agents::review::for_context(context);
+    data["apply_arguments"] = present_arguments(adapter, proposal, &canonical);
+    proposal_guidance(adapter, &canonical, &mut data);
+    bound_proposal_result(context, proposal, &mut data)?;
+    Ok(data)
+}
+
+fn proposal_guidance(adapter: &dyn ReviewAdapter, canonical: &Value, data: &mut Value) {
     if let Some(headline) = confirmation::headline(&canonical["changes"]) {
         data["change_summary"] = json!(headline);
     }
-    let adapter = crate::agents::review::for_context(context);
-    data["apply_arguments"] = present_arguments(adapter, proposal, &canonical);
     // Hosts may show the model only structured data; it carries the activation route.
     data["next_action"] = json!(adapter.guidance().proposed);
-    data
+}
+
+fn uses_pack_update_form(adapter: &dyn ReviewAdapter, proposal: &Proposal) -> bool {
+    proposal.operation == "pack_update" && adapter.confirmation() == Confirmation::Form
+}
+
+pub(super) fn offer_pack_update_form(
+    context: &Context,
+    proposal: &Proposal,
+    data: &mut Value,
+) -> bool {
+    if !uses_pack_update_form(crate::agents::review::for_context(context), proposal)
+        || proposal.status != "pending"
+        || !crate::review::proposal_lifecycle::owns(proposal, context)
+    {
+        return false;
+    }
+    // The form route reconstructs and validates the exact retained arguments.
+    data.as_object_mut()
+        .map(|object| object.remove("apply_arguments"));
+    data["review_action"] = json!({"tool":"policy_review","arguments":{"proposal_id":proposal.id}});
+    data["next_action"] = json!(
+        "Inactive pack update prepared. Call policy_review with the proposal_id for human confirmation."
+    );
+    true
+}
+
+fn bound_proposal_result(
+    context: &Context,
+    proposal: &Proposal,
+    data: &mut Value,
+) -> Result<(), Error> {
+    // Leave room for candidate handles and policy_show's inspection links.
+    let limit = super::INLINE_POLICY_BYTES - 1024;
+    // An approval payload that alone exceeds the budget cannot be made to fit
+    // by dropping optional evidence. Select the form route before bounding it.
+    if uses_pack_update_form(crate::agents::review::for_context(context), proposal)
+        && !crate::json::fits(&data["apply_arguments"], limit)
+        && offer_pack_update_form(context, proposal, data)
+    {
+        return super::bound_policy_result_at(data, limit);
+    }
+    let result = super::bound_policy_result_at(data, limit);
+    if !matches!(result, Err(Error::Policy(crate::policy::Error::Limit))) {
+        return result;
+    }
+    if offer_pack_update_form(context, proposal, data) {
+        return super::bound_policy_result_at(data, limit);
+    }
+    Err(Error::Invalid(
+        "proposal_review_too_large: The approval review exceeds the response limit. Split the changes into smaller proposals and review each separately.",
+    ))
 }
 
 /// Project canonical operator results onto the requesting adapter's wire view.

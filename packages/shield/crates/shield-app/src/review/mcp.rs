@@ -130,7 +130,21 @@ pub(crate) fn prepare_policy_confirmation(
     if !force_form && !changed && confirmation != crate::agents::review::Confirmation::Form {
         return Ok(None);
     }
-    let mut message = confirmation::message(proposal, &proposal.apply_arguments());
+    let canonical = proposal.apply_arguments();
+    let mut message = confirmation::message(proposal, &canonical);
+    if proposal.operation == "pack_update" {
+        let uri = super::reports::changes_uri(context, proposal);
+        if confirmation == crate::agents::review::Confirmation::Form {
+            let report = super::reports::changes_report(context, proposal, &canonical["changes"]);
+            if !crate::mcp::review_report_fits(&uri, &report) {
+                return Err(Error::Invalid(
+                    "proposal_review_too_large: The full pack update changes exceed the review report limit. Prepare an update with fewer changes for in-session approval.",
+                ));
+            }
+        }
+        message.push_str("\n\nFull pack update changes: ");
+        message.push_str(&uri);
+    }
     if changed {
         message.push('\n');
         message.push_str(super::integrations::HOST_PATH_WARNING);
@@ -749,18 +763,6 @@ pub(crate) fn call_with_bound_confirmation(
         {
             apply::present(context, &mut data)?;
         }
-        if (name == "policy_show" && args["proposal_id"].is_string() && args["section"].is_null())
-            || [
-                "policy_propose",
-                "pack_update",
-                "pack_remove",
-                "pack_configure",
-                "policy_withdraw",
-            ]
-            .contains(&name)
-        {
-            bound_policy_result(&mut data)?;
-        }
         Ok(ToolData::Raw(data))
     })();
     if name == "policy_apply"
@@ -871,6 +873,15 @@ fn result_envelope_data(context: &Context, name: &str, result: Result<ToolData, 
                 !documentation::handles(name) && super::model::redact(&mut data)
             };
             let redacted = redacted || data["redacted"] == true;
+            // Report links are part of the response budget. Paged inspection
+            // has its own bound and does not include the candidate digest here.
+            if (prepares_review(name)
+                || name == "policy_withdraw"
+                || (name == "policy_show" && data["candidate_digest"].is_string()))
+                && let Err(error) = bound_policy_result(&mut data)
+            {
+                return failure(context, &error);
+            }
             // A reader that did not follow the files knows no revision.
             let revision = data
                 .get("policy_revision")
@@ -1183,16 +1194,16 @@ fn bound_policy_result(data: &mut Value) -> Result<(), Error> {
 
 fn bound_policy_result_at(data: &mut Value, limit: usize) -> Result<(), Error> {
     // Hosts may truncate structuredContent too, even when the compatibility
-    // text is compact. Keep approval arguments inline; reports retain detail.
+    // text is compact. Keep the approval route inline; reports retain detail.
+    if crate::json::fits(data, limit) {
+        return Ok(());
+    }
     for field in [
         "rules",
         "comparison",
         "authorization_events",
         "project_rules",
     ] {
-        if crate::json::fits(data, limit) {
-            return Ok(());
-        }
         if data
             .as_object_mut()
             .is_some_and(|fields| fields.remove(field).is_some())
@@ -1205,12 +1216,12 @@ fn bound_policy_result_at(data: &mut Value, limit: usize) -> Result<(), Error> {
                 .ok_or(Error::Invalid("missing evidence metadata"))?
                 .push(json!(field));
             data["truncated"] = json!(true);
+            if crate::json::fits(data, limit) {
+                return Ok(());
+            }
         }
     }
-    if !crate::json::fits(data, limit) {
-        return Err(crate::policy::Error::Limit.into());
-    }
-    Ok(())
+    Err(crate::policy::Error::Limit.into())
 }
 /// The code and recovery-bearing message of a shared review error.
 fn error_fields(error: &Error) -> (&'static str, String) {
@@ -1970,24 +1981,15 @@ fn propose_input(
             Ok(())
         },
         &|proposal| {
-            let mut data = apply::proposal_result(context, proposal);
+            let data = apply::proposal_result(context, proposal)?;
             if data["apply_arguments"].is_object() {
-                // policy_show adds capture and authorization-event links. Leave
-                // room for those and the candidate handles added below.
-                bound_policy_result_at(&mut data, INLINE_POLICY_BYTES - 1024).map_err(|error| {
-                    if matches!(error, Error::Policy(crate::policy::Error::Limit)) {
-                        Error::Invalid("proposal_review_too_large: The approval review exceeds the response limit. Split the changes into smaller proposals and review each separately.")
-                    } else {
-                        error
-                    }
-                })?;
+                presentation.replace(Some((
+                    apply::argument_binding(context, proposal),
+                    data["apply_arguments"].clone(),
+                    super::publication::mcp_changed(&proposal.base_candidate, &proposal.candidate)
+                        .unwrap_or(true),
+                )));
             }
-            presentation.replace(Some((
-                apply::argument_binding(context, proposal),
-                data["apply_arguments"].clone(),
-                super::publication::mcp_changed(&proposal.base_candidate, &proposal.candidate)
-                    .unwrap_or(true),
-            )));
             Ok(data)
         },
     );

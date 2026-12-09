@@ -47,16 +47,49 @@ impl Inspection {
 
 /// The per-user cache folder: compiled plans and pack artifacts.
 pub(super) fn default_directory() -> Result<PathBuf, Error> {
+    default_location().map(|(directory, _)| directory)
+}
+
+/// Prepare the platform directories above Shield's pack store on first write.
+/// The platform's home or configured cache base must already exist.
+pub(super) fn prepare_pack_store() -> Result<PathBuf, Error> {
+    let (directory, base) = default_location()?;
+    if !base.is_dir() {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    }
+    if let Some(parent) = directory
+        .parent()
+        .filter(|parent| *parent != base.as_path())
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(parent)?;
+    }
+    Ok(directory.join("packs"))
+}
+
+/// The cache directory and the existing user directory it is based on.
+fn default_location() -> Result<(PathBuf, PathBuf), Error> {
     #[cfg(test)]
-    return Ok(std::env::temp_dir()
-        .canonicalize()?
-        .join(format!("shield-unit-cache-{}", std::process::id())));
+    {
+        let base = std::env::temp_dir().canonicalize()?;
+        Ok((
+            base.join(format!("shield-unit-cache-{}", std::process::id())),
+            base,
+        ))
+    }
     #[cfg(not(test))]
     {
         #[cfg(target_os = "windows")]
         return std::env::var_os("LOCALAPPDATA")
-            .map(|home| PathBuf::from(home).join("Shield/Cache"))
+            .map(PathBuf::from)
             .filter(|p| p.is_absolute())
+            .map(|base| (base.join("Shield/Cache"), base))
             .ok_or(Error::Invalid("Local AppData unavailable; use --cache-dir"));
         #[cfg(not(target_os = "windows"))]
         {
@@ -67,13 +100,15 @@ pub(super) fn default_directory() -> Result<PathBuf, Error> {
                     "home directory unavailable; use --cache-dir",
                 ))?;
             #[cfg(target_os = "macos")]
-            return Ok(home.join("Library/Caches/Shield"));
+            return Ok((home.join("Library/Caches/Shield"), home));
             #[cfg(not(target_os = "macos"))]
             return Ok(std::env::var_os("XDG_CACHE_HOME")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .unwrap_or_else(|| home.join(".cache"))
-                .join("shield"));
+                .map_or_else(
+                    || (home.join(".cache/shield"), home),
+                    |base| (base.join("shield"), base),
+                ));
         }
     }
 }

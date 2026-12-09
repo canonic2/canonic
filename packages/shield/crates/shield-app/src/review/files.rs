@@ -247,7 +247,6 @@ pub(in crate::review) fn fetch_missing(
     checkpoint: super::Checkpoint<'_>,
 ) -> Result<Fetched, Error> {
     let shield = crate::layout::bundle(root);
-    let store = artifact_store()?;
     let mut missing: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     for lock in ["shield.lock", "shield.local.lock"] {
@@ -307,7 +306,7 @@ pub(in crate::review) fn fetch_missing(
             }
             checkpoint()?;
             let release = format!("{}@{}", attempt.1.unwrap_or("?"), attempt.2.unwrap_or("?"));
-            match fetch_release(row, &sources, client, &store, checkpoint) {
+            match fetch_release(row, &sources, client, checkpoint) {
                 Ok(()) => {
                     outcome.releases.push(release);
                     failure = None;
@@ -325,7 +324,6 @@ fn fetch_release(
     row: &serde_json::Value,
     sources: &canonic_registry_kit::registrations::Effective,
     fetcher: &canonic_registry_kit::acquisition::Fetcher,
-    store: &Path,
     checkpoint: super::Checkpoint<'_>,
 ) -> Result<(), Error> {
     let source = sources
@@ -354,7 +352,7 @@ fn fetch_release(
         ));
     }
     checkpoint()?;
-    write_private(&store.join(format!("{digest}.yml")), text.as_bytes())
+    write_artifact(&digest, &text)
 }
 
 /// The compiled plan of the policy files under `root` if one is cached in
@@ -550,6 +548,12 @@ pub(in crate::review) fn artifact_store() -> Result<PathBuf, Error> {
     Ok(super::cache::default_directory()?.join("packs"))
 }
 
+/// Store verified pack bytes under their digest, creating the store on first use.
+pub(in crate::review) fn write_artifact(digest: &str, text: &str) -> Result<(), Error> {
+    let store = super::cache::prepare_pack_store()?;
+    write_private(&store.join(format!("{digest}.yml")), text.as_bytes())
+}
+
 /// A plan file is the content key it was compiled for, the BLAKE3 digest of
 /// the plan, then the plan. A plan copied under another key is refused, so
 /// only the files' own plan can decide their requests.
@@ -627,9 +631,15 @@ pub(in crate::review) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), 
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
             }
-            builder.create(folder)?;
-            #[cfg(windows)]
-            crate::windows_security::make_private(folder)?;
+            match builder.create(folder) {
+                Ok(()) => {
+                    #[cfg(windows)]
+                    crate::windows_security::make_private(folder)?;
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     if !private(directory) {
