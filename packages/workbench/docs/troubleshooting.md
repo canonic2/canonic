@@ -51,13 +51,17 @@ workbench start --trace /path/to/acme
 From the project folder, run `workbench config show --problems` to list
 configuration problems, or `workbench config show --json` for the full space
 and page catalog. Use `--page <path>` or `--space <id>` to narrow the result.
-The running canvas server also exposes its resolved config:
+The running canvas server also exposes its resolved config. Copy the address
+of the space you're checking with **Workbench: Copy Canvas URL**, or use the
+address printed by `workbench start`. Paste it when `read` waits for input:
 
 ```sh
-curl -s http://127.0.0.1:3579/_workbench/config
+read -r CANVAS_URL
+WB=${CANVAS_URL%%/_workbench/*}
+curl -s "$WB/_workbench/config"
 ```
 
-Use **Workbench: Copy Canvas URL** for the actual port. The answer includes:
+The answer includes:
 
 - `problems`: every line Workbench couldn't use, named by collection and page,
   such as `Pages › Sign in: implementation “dev” isn’t declared under implementations.`
@@ -80,8 +84,10 @@ sidebar and in a browser window's sidebar.
 
 ### Check a Storybook title
 
+Use the same `$WB` for the space that declares the Storybook implementation.
+
 ```sh
-curl -s "http://127.0.0.1:3579/_workbench/stories?implementation=storybook&title=Components%2FButton"
+curl -s "$WB/_workbench/stories?implementation=storybook&title=Components%2FButton"
 ```
 
 | Answer | Means |
