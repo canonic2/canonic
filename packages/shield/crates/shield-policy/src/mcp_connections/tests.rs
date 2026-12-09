@@ -89,6 +89,18 @@ fn mcp_tool_permissions_require_capability_and_exact_unqualified_tools() {
             .retain(|cap| cap != capability);
         assert!(policy::Pack::from_yaml(&source.to_string()).is_err());
     }
+    let limit = policy::rules::agent_outputs::MAX_TOOL_PERMISSIONS;
+    for (count, admitted) in [(limit, true), (limit + 1, false)] {
+        let tools: serde_json::Map<String, Value> = (0..count)
+            .map(|index| (format!("tool_{index}"), json!("allow")))
+            .collect();
+        let source = pack_with_permissions(&Value::Object(tools));
+        assert_eq!(
+            policy::Pack::from_yaml(&source.to_string()).is_ok(),
+            admitted,
+            "{count} tools"
+        );
+    }
     let mut both = pack_with_permissions(&json!({"inspect":"allow"}));
     both["capabilities"]
         .as_array_mut()

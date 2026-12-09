@@ -78,11 +78,15 @@ impl McpAgents {
     }
 }
 
+/// Most tools one integration's permissions can name: high enough that a
+/// pack can allow every tool of any real server, so Shield decides each call.
+pub(crate) const MAX_TOOL_PERMISSIONS: usize = 2048;
+
 /// Refuse declarations a host cannot write as one exact per-tool setting.
 pub(crate) fn validate_tool_permissions(permissions: &ToolPermissions) -> Result<(), Error> {
-    if !(1..=64).contains(&permissions.len()) {
+    if !(1..=MAX_TOOL_PERMISSIONS).contains(&permissions.len()) {
         return Err(Error::Contract(
-            "MCP tool permissions must name 1 to 64 tools",
+            "MCP tool permissions must name 1 to 2048 tools",
         ));
     }
     for (tool, decision) in permissions {
