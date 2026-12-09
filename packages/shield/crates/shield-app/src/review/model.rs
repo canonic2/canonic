@@ -12,6 +12,13 @@ fn nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     Option::<T>::deserialize(input)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum McpWorkerIssue {
+    Installation(&'static str),
+    Startup,
+    PackUpdateFallback,
+}
+
 #[derive(Clone)]
 pub(crate) struct Context {
     pub(crate) project_id: String,
@@ -33,6 +40,7 @@ pub(crate) struct Context {
     /// The transport verified bootstrap consent or its enrollment receipt.
     /// Never accepted as a stored or tool-supplied capability boolean.
     pub(crate) confirmed_mcp_forms: bool,
+    pub(crate) mcp_worker_issue: Option<McpWorkerIssue>,
     pub(crate) cwd: Option<String>,
     pub(crate) source: String,
     pub(crate) host_event_name: Option<String>,
@@ -56,6 +64,7 @@ impl Context {
             tool_use_id: None,
             connection_id: None,
             confirmed_mcp_forms: false,
+            mcp_worker_issue: None,
             cwd: None,
             source: "caller".into(),
             host_event_name: None,

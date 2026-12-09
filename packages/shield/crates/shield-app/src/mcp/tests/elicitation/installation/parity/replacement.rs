@@ -65,6 +65,110 @@ impl Implementation for FixtureWorker {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn pack_update_worker_frames_prepare_installed_selections() {
+    use canonic_mcp_kit::{Client, RpcError, ServerInfo, stdio};
+
+    struct FrameHandler(Server, AtomicUsize);
+    impl stdio::Handler for FrameHandler {
+        fn initialize(&self, client: &Client) -> Result<ServerInfo, RpcError> {
+            stdio::Handler::initialize(&self.0, client)
+        }
+
+        fn call(&self, request: Request, context: &Context) -> Outcome {
+            self.0.call_with_update(
+                request,
+                context,
+                Some(&|review, reference| {
+                    crate::mcp_io::update::test_update_exchange(
+                        &self.0,
+                        review,
+                        context,
+                        reference,
+                        || self.1.fetch_add(1, Ordering::Relaxed) >= 2,
+                    )
+                }),
+            )
+        }
+    }
+
+    let (transport, project, source) = fresh_with_transport(
+        false,
+        VERSION,
+        &json!({"elicitation":{"form":{}}}),
+        crate::policy::MAX_DOCUMENT_BYTES,
+        |server| {
+            let catalog = Arc::new(crate::mcp::catalog(Some("claude")).unwrap());
+            let options =
+                crate::mcp::project_options(&crate::mcp::tests::test_options(), String::new())
+                    .unwrap();
+            Transport::with_runner(move |input, output| {
+                stdio::serve(
+                    Arc::new(FrameHandler(server, AtomicUsize::new(0))),
+                    catalog,
+                    input,
+                    output,
+                    &options,
+                )
+                .map_err(crate::mcp::ServeError::Transport)
+            })
+        },
+    );
+    let proposal = transport.call(
+        json!(10),
+        "pack_add",
+        &json!({"reference":"fixture/acme/settings@1.0.0","profile":"strict"}),
+    );
+    approve(&transport, 11, &proposal);
+    let mut pack: Value =
+        serde_json::from_slice(&std::fs::read(source.join("pack.yml")).unwrap()).unwrap();
+    pack["version"] = json!("1.1.0");
+    publish(&source, &[("new.yml", pack.to_string())]);
+
+    let before = project.revision();
+    for (id, arguments) in [(12, json!({"reference":"acme/settings"})), (13, json!({}))] {
+        let response = transport.call(json!(id), "pack_update", &arguments);
+        assert_eq!(data(&response)["data"]["status"], "pending", "{response}");
+        assert_eq!(project.revision(), before);
+    }
+    let pending = proposals(&project);
+    let args = json!({"reference":"acme/settings","idempotency_key":"after-disconnect"});
+    let failed = transport.call(json!(14), "pack_update", &args);
+    assert_eq!(
+        data(&failed)["error"]["code"],
+        "worker_unavailable",
+        "{failed}"
+    );
+    assert_eq!(
+        data(&failed)["error"]["operator_route"],
+        "doctor",
+        "{failed}"
+    );
+    assert_eq!(proposals(&project), pending);
+    let doctor = transport.call(json!(15), "doctor", &json!({}));
+    assert!(
+        data(&doctor)["data"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| {
+                check["check"] == "mcp_pack_update_worker" && check["blocking"] == false
+            }),
+        "{doctor}"
+    );
+    let retry = transport.call(json!(16), "pack_update", &args);
+    assert_eq!(data(&retry)["data"]["status"], "pending", "{retry}");
+    assert_eq!(project.revision(), before);
+    approve(&transport, 17, &retry);
+    let list = transport.call(json!(18), "pack_list", &json!({}));
+    let rows = data(&list)["data"]["packs"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    assert_eq!(rows[0]["version"], "1.1.0", "{list}");
+    assert_eq!(rows[0]["profile"], "strict", "{list}");
+    assert_eq!(rows[0]["pinned"], true, "{list}");
+}
+
 fn modern_update(id: i64, state: Option<Value>, answer: Option<Value>) -> Value {
     let mut request = super::super::super::modern(id, json!({}), state, answer);
     request["params"]["name"] = json!("pack_update");

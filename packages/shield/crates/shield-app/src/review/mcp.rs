@@ -35,12 +35,14 @@ pub(crate) fn capture_pack_update(
     PackUpdatePlan::update(context, reference).map_err(|error| question_error(context, &error))
 }
 
-pub(crate) fn pack_update_worker_unavailable(context: &Context) -> Value {
+pub(crate) fn pack_update_worker_unavailable(context: &Context, reason: &str) -> Value {
     refused(
         context,
         "worker_unavailable",
-        "Shield could not complete pack update preparation. Reconnect the Shield MCP session if the worker does not recover.",
-        None,
+        &format!(
+            "{reason} Retry pack_update in this connection to prepare it in the resident Shield server. Use Shield doctor for diagnostics."
+        ),
+        Some("doctor"),
     )
 }
 pub(super) use operator::list as operator_list;

@@ -19,6 +19,63 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(test, unix))]
+pub(crate) fn test_update_exchange(
+    server: &mcp::Server,
+    review: &review::Context,
+    context: &canonic_mcp_kit::stdio::Context,
+    reference: Option<&str>,
+    disconnect: impl FnOnce() -> bool,
+) -> std::result::Result<review::mcp::PackUpdatePlan, serde_json::Value> {
+    server.pack_update_worker.capture(
+        review,
+        reference,
+        context,
+        |request| test_exchange(server, review, context, &request, disconnect()).map(Some),
+        || true,
+    )
+}
+
+#[cfg(all(test, unix))]
+fn test_exchange(
+    server: &mcp::Server,
+    review: &review::Context,
+    context: &canonic_mcp_kit::stdio::Context,
+    request: &Request,
+    disconnect: bool,
+) -> Result<Message> {
+    let assignment = Assignment {
+        frontend: "test-frontend".into(),
+        worker: "test-worker".into(),
+        sequence: 1,
+    };
+    let call = Call::new(assignment, request, context).map_err(wire_error)?;
+    let catalog = mcp::catalog(super::catalog_agent(review))?;
+    let options = mcp::project_options(&mcp::options(None), String::new())?;
+    let decoder = Decoder::new(Arc::new(catalog), options.session)?;
+    let (resident, worker) = canonic_process_kit::net::Stream::pair()?;
+    let mut resident = Channel::new(resident, FRAME)?;
+    let mut worker = Channel::new(worker, FRAME)?;
+    std::thread::scope(|scope| {
+        let task = scope.spawn(move || -> Result<()> {
+            let until = Instant::now() + BUDGET;
+            let Message::Execute { call, project } = wire::receive(&mut worker, FRAME, until)?
+            else {
+                return Err("expected worker assignment".into());
+            };
+            if disconnect {
+                // Returning drops the worker's end after it took the assignment.
+                return Ok(());
+            }
+            execute(&mut worker, server, &decoder, &call, project.as_deref())
+        });
+        // The resident side is the production exchange loop.
+        let reply = super::exchange(&mut resident, call, Some(review), context);
+        task.join().unwrap()?;
+        reply
+    })
+}
+
 pub(super) fn run(path: &Path, parent: u32) -> Result<()> {
     let until = Instant::now() + BUDGET;
     let root = Root::explicit(path)?;
@@ -138,7 +195,8 @@ fn execute(
         let (finished, reply) = mpsc::sync_channel(1);
         scope.spawn(move || {
             let result = if let Some((project, reference)) = capture {
-                let mut review = (*server.review_for_request(&context)).clone();
+                let mut review = server.review_for_request(&context);
+                let review = Arc::make_mut(&mut review);
                 let progress_assignment = assignment.clone();
                 review.progress = review::progress::Progress::new(move |_, stage| {
                     let _ = stages.try_send(Message::UpdateProgress {
@@ -151,11 +209,11 @@ fn execute(
                 review.project_id = project.into();
                 let plan = if context.check().is_err() {
                     Err(review::mcp::question_error(
-                        &review,
+                        review,
                         &review::Error::Cancelled,
                     ))
                 } else {
-                    review::mcp::capture_pack_update(&review, reference.as_deref()).map(Box::new)
+                    review::mcp::capture_pack_update(review, reference.as_deref()).map(Box::new)
                 };
                 Ok(Message::UpdatePlan {
                     assignment: assignment.clone(),

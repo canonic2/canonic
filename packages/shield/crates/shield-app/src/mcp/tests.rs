@@ -40,6 +40,28 @@ fn doctor_nonblocking_storage_warnings_do_not_send_agents_to_repair() {
     assert!(messages::summary("doctor", None, &envelope).ends_with("1 check needs attention."));
 }
 
+#[test]
+fn mcp_doctor_reports_a_recorded_worker_startup_failure() {
+    let (server, _project) = fixture(Some("claude"));
+    assert!(
+        server
+            .worker_startup_issue
+            .set(crate::review::McpWorkerIssue::Startup)
+            .is_ok()
+    );
+    let mut messages = initialize(&json!({}), "claude-code").to_vec();
+    messages.push(tool(json!(2), "doctor", &json!({})));
+    let outputs = exchange(server, &messages);
+    let response = &reply(&outputs, &json!(2))["result"]["structuredContent"];
+    let checks = response["data"]["checks"].as_array().unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|check| check["check"] == "mcp_worker_startup" && check["blocking"] == false),
+        "{response}"
+    );
+}
+
 /// A fixture project. The temporary root lives as long as this value.
 pub(crate) struct Project {
     root: assert_fs::TempDir,

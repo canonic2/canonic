@@ -48,7 +48,7 @@ pub(crate) mod web_reviews;
 use crate::{configuration, policy};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(crate) use cli::context as cli_context;
-pub(crate) use model::{Context, EventInput};
+pub(crate) use model::{Context, EventInput, McpWorkerIssue};
 use serde_json::{Value, json};
 #[cfg(test)]
 pub(crate) use settings::claude_auto_mode_review_fixture;
