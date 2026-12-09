@@ -23,8 +23,14 @@ pub(super) struct Products {
     pub(super) lease: ControlLease,
 }
 
-/// Hash file names, bytes and symlink targets, without traversing linked directories.
+/// Hash a runner directory's entries without traversing linked directories.
 fn digest(path: &Path) -> Result<String> {
+    if !path.is_dir() {
+        return Err(Error::new(
+            "RUNNER_CACHE_INVALID",
+            "Cannot inspect runner inputs",
+        ));
+    }
     fn walk(root: &Path, path: &Path, hash: &mut Sha256) -> Result<()> {
         let metadata = std::fs::symlink_metadata(path)
             .map_err(|_| Error::new("RUNNER_CACHE_INVALID", "Cannot inspect runner inputs"))?;
@@ -420,6 +426,17 @@ mod tests {
         let first = digest(root.path()).unwrap();
         std::fs::write(root.path().join("runner"), b"two").unwrap();
         assert_ne!(first, digest(root.path()).unwrap());
+    }
+
+    #[test]
+    fn runner_input_root_must_be_a_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        let file = root.path().join("file");
+        std::fs::write(&file, b"runner inputs").unwrap();
+        for path in [missing, file] {
+            assert_eq!(digest(&path).unwrap_err().code, "RUNNER_CACHE_INVALID");
+        }
     }
 
     #[tokio::test]

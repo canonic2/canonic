@@ -238,7 +238,10 @@ fn publisher_mappings(target_dir: &Path, sysroot: &Path) -> Result<Vec<(PathBuf,
 }
 
 fn release_rustflags(target: &str, mappings: &[(PathBuf, &str)]) -> String {
-    let mut flags = vec!["-Zthreads=8".to_owned()];
+    let mut flags = vec![
+        "-Zthreads=8".to_owned(),
+        "--cfg=testrun_packaged".to_owned(),
+    ];
     flags.extend(
         mappings
             .iter()
@@ -489,12 +492,16 @@ mod tests {
                 .unwrap_err()
                 .contains("/src")
         );
-        let flags = release_rustflags("aarch64-pc-windows-msvc", &mappings);
-        assert!(
-            flags
-                .split('\x1f')
-                .any(|flag| flag == "-Ctarget-feature=+crt-static")
-        );
+        for target in TARGETS {
+            let flags = release_rustflags(target, &mappings);
+            let flags: Vec<_> = flags.split('\x1f').collect();
+            assert!(flags.contains(&"--cfg=testrun_packaged"), "{target}");
+            assert_eq!(
+                flags.contains(&"-Ctarget-feature=+crt-static"),
+                target.ends_with("-msvc"),
+                "{target}"
+            );
+        }
     }
 
     #[test]
@@ -562,14 +569,15 @@ mod tests {
 
             assert_eq!(fs::read(&executable).unwrap(), b"fixture executable");
             let installed = executable.parent().unwrap().parent().unwrap();
-            for notice in [
+            for resource in [
+                "share/testrun/runner/ios/TestrunRunner.xcodeproj/project.pbxproj",
                 "share/testrun/LICENSE",
                 "share/testrun/browser/QUICKJS-LICENSE",
                 "share/testrun/browser/PLAYWRIGHT-LICENSE",
                 "share/testrun/COPYRIGHT-rust-library.html",
                 "licenses/acme-runtime-1.0.0/LICENSE",
             ] {
-                assert!(installed.join(notice).is_file(), "{target}: {notice}");
+                assert!(installed.join(resource).is_file(), "{target}: {resource}");
             }
             let build: Value =
                 serde_json::from_str(&fs::read_to_string(installed.join("BUILD.json")).unwrap())

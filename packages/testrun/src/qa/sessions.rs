@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::targets::Target;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 impl Server {
@@ -184,10 +185,7 @@ impl Server {
             if input.setup {
                 let executable = std::env::current_exe()
                     .map_err(|_| Error::new("INTERNAL", "Cannot locate bundled device runner"))?;
-                let source = runner_source(
-                    &executable,
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
-                );
+                let source = runner_source(&executable);
                 runner_setup = self
                     .runners
                     .prepare(
@@ -569,17 +567,19 @@ impl Server {
     }
 }
 
-fn runner_source(executable: &std::path::Path, source: &std::path::Path) -> std::path::PathBuf {
+fn runner_source(executable: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     let installed = crate::managed::local_install_executable(executable);
     #[cfg(target_os = "macos")]
     let executable = installed.as_path();
-    executable
-        .parent()
-        .and_then(std::path::Path::parent)
-        .map(|p| p.join("share/testrun/runner/ios"))
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| source.join("runner/ios"))
+    let bin = executable.parent().unwrap_or(executable);
+    let bundled = bin.parent().unwrap_or(bin).join("share/testrun/runner/ios");
+    // Rust's path remapper does not rewrite this environment literal.
+    #[cfg(not(testrun_packaged))]
+    if !bundled.is_dir() {
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("runner/ios");
+    }
+    bundled
 }
 
 fn control_path(kind: &str, mode: &str, requested: Option<&str>) -> Result<String> {
@@ -843,18 +843,26 @@ mod tests {
         assert_eq!(server.cleanup_status()[0]["complete"], false);
     }
     #[test]
-    fn runner_resources_resolve_for_local_and_source_installs() {
+    fn runner_resources_follow_install_and_build_configuration() {
         let root = tempfile::tempdir().unwrap();
-        let prefix = root.path().join("local");
-        let source = root.path().join("checkout");
+        let prefix = root.path();
         let executable = prefix.join("bin/testrun");
+        let bundled = prefix.join("share/testrun/runner/ios");
+        #[cfg(testrun_packaged)]
+        assert_eq!(runner_source(&executable), bundled);
+        #[cfg(not(testrun_packaged))]
         assert_eq!(
-            runner_source(&executable, &source),
-            source.join("runner/ios")
+            runner_source(&executable),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("runner/ios")
         );
-        let local = prefix.join("share/testrun/runner/ios");
-        std::fs::create_dir_all(&local).unwrap();
-        assert_eq!(runner_source(&executable, &source), local);
+
+        std::fs::create_dir_all(&bundled).unwrap();
+        assert_eq!(runner_source(&executable), bundled);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            runner_source(&prefix.join("bin/.testrun-manager/image/testrun")),
+            bundled
+        );
     }
 
     #[tokio::test]
