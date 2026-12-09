@@ -23,6 +23,14 @@ export function denialReason(code, request, detail, project, interactive = false
   }
   if (code === 'approval-revoked') return 'Shield refused this read (approval-revoked): the user revoked or denied this approval. Do not retry automatically.';
   if (code === 'policy-deny') return 'Shield: denied by active policy. Stop this read; use Shield MCP to explain the matching rule.';
+  if (['handoff-failed', 'runtime-unavailable', 'runtime-busy', 'compiled-cache-unavailable'].includes(code)
+    && text(detail, 1024) && !/[\p{Cc}\p{Cf}]/u.test(detail)) {
+    if (code === 'compiled-cache-unavailable') {
+      return 'Shield could not use its compiled policy folder (compiled-cache-unavailable). Ask the user to run Shield doctor in this project and follow its cache recovery guidance before retrying.';
+    }
+    const action = code === 'runtime-unavailable' ? ' Ask the user to resolve the reported problem.' : '';
+    return `Shield refused this read (${code}). ${detail}${action}`;
+  }
   if (code === 'compiled-cache-unavailable' && text(project) && !/\p{Cc}/u.test(project)) {
     return `Shield: compiled policy folder unusable. Ask the user to run \`shield doctor --project '${project.replaceAll("'", "'\\''")}'\` and fix what it reports; retry after that.`;
   }

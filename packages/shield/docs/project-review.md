@@ -501,6 +501,10 @@ For a target outside the connection's project, connect Shield in that target
 project instead; the selector does not widen the connection's filesystem scope.
 
 Entries combine request decisions, operator decisions, and reported completion.
+The denied filter includes requests that Shield blocked during handoff, even
+when the policy evaluation allowed the request. When history is available,
+`shield history show` displays the saved refusal code and explanation.
+The MCP tools return the explanation in the entry's `refusal` field.
 An identical native retry covered by a one-time approval is shown as approved
 and allowed, with its original policy evaluation and the approval IDs retained.
 Approval alone leaves execution unobserved. Older records without an explicit

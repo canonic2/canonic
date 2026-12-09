@@ -94,6 +94,12 @@ approval or checking session grants, and its cause when known. Follow that
 cause; otherwise run `shield doctor` and resolve the reported problem before
 retrying.
 
+### `mcp-binding-changed`
+
+Shield could not verify the configuration of a bound MCP server. Use the
+`doctor` MCP tool to inspect the connection, then follow its repair guidance
+before retrying.
+
 ### `project-changed`
 
 Shield could not verify the original project context at handoff. Check

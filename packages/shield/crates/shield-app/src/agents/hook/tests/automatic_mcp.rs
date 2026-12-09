@@ -1121,6 +1121,72 @@ fn automatic_mcp_explicit_policy_binding_drift_fixture() {
                 .is_some_and(|message| message.contains("MCP configuration")),
             "{reply}"
         );
+        if managed.is_some() {
+            // The same configuration drift is also detected during binding
+            // preparation, before there is an evaluation to retain.
+            let early = call(root, "codex", "acme", "docs_search", "rename");
+            assert_decision(&early, "codex", "deny");
+            assert!(early.to_string().contains("mcp-binding-changed"), "{early}");
+        }
+        configure(root, "codex", "acme", "acme-connector");
+        assert_decision(
+            &call(root, "codex", "acme", "docs_search", "rename"),
+            "codex",
+            "allow",
+        );
+
+        let connection = review::mcp::Connection::new("acme-handoff-history".into());
+        let listed = review::mcp::call(
+            &context,
+            &connection,
+            "history_list",
+            &json!({"denied":true,"agent":"codex"}),
+            &|| Ok(()),
+        );
+        let entries = listed["data"]["entries"].as_array().unwrap();
+        assert_eq!(
+            entries.len(),
+            if managed.is_some() { 2 } else { 1 },
+            "{listed}"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry["evaluation"]["decision"] == "allow"),
+            "{listed}"
+        );
+        for entry in entries {
+            assert_eq!(entry["disposition"], "blocked", "{entry}");
+            assert_eq!(entry["code"], "mcp-binding-changed", "{entry}");
+            let message = entry["refusal"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("MCP configuration") && message.contains("doctor"),
+                "{entry}"
+            );
+            assert!(
+                !message.contains("another-connector") && !message.contains("rename"),
+                "{entry}"
+            );
+            let shown = review::mcp::call(
+                &context,
+                &connection,
+                "history_show",
+                &json!({"entry_id":entry["entry_id"]}),
+                &|| Ok(()),
+            );
+            assert_eq!(shown["data"]["refusal"], entry["refusal"], "{shown}");
+            let observations = review::mcp::call(
+                &context,
+                &connection,
+                "history_show",
+                &json!({"entry_id":entry["entry_id"],"section":"observations"}),
+                &|| Ok(()),
+            );
+            assert_eq!(
+                observations["data"]["observations"][0]["details"]["refusal"], entry["refusal"],
+                "{observations}"
+            );
+        }
     }
 }
 

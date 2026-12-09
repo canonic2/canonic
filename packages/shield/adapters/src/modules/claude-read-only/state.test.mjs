@@ -20,6 +20,19 @@ test('read denials route each code to the actor who can resolve it', () => {
   assert.doesNotMatch(context, /tool input/);
   assert.match(denialReason('invalid-read-input', null, null, '/srv/acme'), /Correct the tool input/);
   assert.match(denialReason('runtime-unavailable', null, null, '/srv/acme'), /shield doctor/);
+  const cache = denialReason('compiled-cache-unavailable', null, 'Shield could not use its compiled policy folder.', '/srv/acme');
+  assert.match(cache, /Ask the user to run Shield doctor in this project/);
+  assert.doesNotMatch(cache, /\/srv\/acme/);
+});
+
+test('runtime refusals show bounded plain-text diagnostics', () => {
+  const code = 'handoff-failed';
+  const detail = '(policy-changed) Retry the identical request against current policy.';
+  assert.ok(denialReason(code, null, detail).includes(detail));
+  for (const unusable of ['invalid\u001b[0m', 'invalid\u202e', 'é'.repeat(513)]) {
+    assert.equal(denialReason(code, null, unusable), denialReason(code, null, null));
+  }
+  assert.match(denialReason(code, 'acme-request', detail), /approval required for read acme-request/);
 });
 
 test('pending reads keep correlating after the limit by evicting the oldest', () => {

@@ -3,7 +3,12 @@ use super::{AgentAccess, Error, handoff, read_text::Binding};
 use crate::agent_message::receipt_diagnostics;
 use crate::failure_cause::{Cause, Stage};
 use crate::review::observations::{self, Host};
-use crate::{agents::Event, policy, runtime::Project};
+use crate::{
+    agents::Event,
+    policy,
+    review::Error as ReviewError,
+    runtime::{Error as RuntimeError, Project},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path, process::ExitCode, sync::Arc};
@@ -275,39 +280,58 @@ pub(crate) struct NativeOutcome {
     pub(crate) pending_history: Option<PendingNativeHistory>,
 }
 
-/// A candidate allowance is only published once the native handoff settles.
+/// A candidate allowance is published after handoff. An earlier decision can
+/// receive a final observation if authority revalidation refuses the call.
 pub(crate) struct PendingNativeHistory {
     project_id: String,
     cwd: String,
     host: Host,
     details: Value,
+    recorded_request: Option<String>,
 }
 
 impl PendingNativeHistory {
     pub(crate) fn record(
         mut self,
         root: &Path,
-        blocked: Option<&str>,
+        blocked: Option<&Refusal>,
         wait_for_history: bool,
         stage: &dyn Fn(&'static str),
-    ) -> Value {
+    ) -> Option<Value> {
+        if self.recorded_request.is_some()
+            && blocked.is_none_or(|refusal| refusal.code == "native-batch-blocked")
+        {
+            return None;
+        }
         stage("history_start");
-        if let Some(code) = blocked {
+        if let Some(refusal) = blocked {
             self.details["host_decision"] = json!("deny");
             self.details["disposition"] = json!("blocked");
-            self.details["code"] = json!(code);
+            self.details["code"] = json!(refusal.code);
             self.details["authorization"] = Value::Null;
+            if refusal.code != "native-batch-blocked" {
+                self.details["refusal"] = json!({"message":refusal.diagnostic()});
+            }
         }
         let record = if wait_for_history {
             observations::native_handoff_decision
         } else {
             observations::decision
         };
-        let result = observations::context(root, &self.project_id, &self.cwd, &self.host)
-            .and_then(|context| record(&context, self.details));
+        let result = observations::context(root, &self.project_id, &self.cwd, &self.host).and_then(
+            |context| match self.recorded_request {
+                Some(id) => observations::native_handoff_refusal(
+                    &context,
+                    &id,
+                    self.details,
+                    wait_for_history,
+                ),
+                None => record(&context, self.details),
+            },
+        );
         let receipt = history_receipt(result, stage);
         stage("history_ready");
-        receipt
+        Some(receipt)
     }
 }
 
@@ -318,7 +342,12 @@ pub(crate) struct Prepared {
     mcp: Option<Arc<PreparedMcp>>,
 }
 
-pub(crate) type PreparedResult = Result<Prepared, crate::runtime::Error>;
+pub(crate) type PreparedResult = Result<Prepared, PreparationError>;
+
+pub(crate) enum PreparationError {
+    Load(RuntimeError),
+    Refused(Refusal),
+}
 
 pub(crate) struct PreparedMcp {
     namespace: String,
@@ -348,8 +377,8 @@ impl Prepared {
 
     pub(crate) fn load(root: &Path, stage: &dyn Fn(&'static str)) -> PreparedResult {
         stage("snapshot_load_start");
-        let project = Project::open(root)?;
-        let snapshot = project.snapshot()?;
+        let project = Project::open(root).map_err(PreparationError::Load)?;
+        let snapshot = project.snapshot().map_err(PreparationError::Load)?;
         stage("snapshot_load_ready");
         Ok(Self {
             project,
@@ -384,8 +413,10 @@ pub(crate) fn evaluate_native(
     let mut outcome =
         evaluate_native_guarded(root, bytes, original, native, prepared.map(Ok), stage);
     drop(outcome.authority);
-    if let Some(history) = outcome.pending_history {
-        outcome.receipt["history"] = history.record(root, None, true, stage);
+    if let Some(history) = outcome.pending_history
+        && let Some(recorded) = history.record(root, None, true, stage)
+    {
+        outcome.receipt["history"] = recorded;
     }
     (outcome.receipt, outcome.code)
 }
@@ -398,12 +429,7 @@ fn evaluate_with_original(
     prepared: Option<PreparedResult>,
     stage: &dyn Fn(&'static str),
 ) -> NativeOutcome {
-    let limit = if native.is_some() {
-        MAX_NATIVE_INPUT
-    } else {
-        MAX_INPUT
-    };
-    let input = Input::parse(bytes, limit);
+    let input = Input::parse(bytes, native.map_or(MAX_INPUT, |_| MAX_NATIVE_INPUT));
     let mut source = None;
     stage("policy_evaluation_start");
     let (mut value, mut code) = match &input {
@@ -432,8 +458,11 @@ fn evaluate_with_original(
         match checked {
             Ok(authority) => Some(authority),
             Err(error) => {
-                value = native_authority_failure(error)
-                    .receipt(input.as_ref().map(|input| input.request_id.as_str()));
+                replace_with_failure(
+                    &mut value,
+                    native_authority_failure(error)
+                        .receipt(input.as_ref().map(|input| input.request_id.as_str())),
+                );
                 code = 2;
                 None
             }
@@ -447,7 +476,7 @@ fn evaluate_with_original(
         && let Err(refusal) =
             native_gate::resolve(root, agent, source.as_ref(), authority.as_ref(), &mut value)
     {
-        value = match value["diagnostics"]["message"].as_str() {
+        let failed = match value["diagnostics"]["message"].as_str() {
             // A brief lock can be retried; any other failure leaves the
             // invalid policy files as the problem the agent must report.
             Some(message)
@@ -457,6 +486,7 @@ fn evaluate_with_original(
             }
             _ => refusal.receipt(Some(&input.request_id)),
         };
+        replace_with_failure(&mut value, failed);
         code = 2;
     }
     stage("native_handoff_ready");
@@ -487,7 +517,10 @@ fn evaluate_with_original(
         if let Err(error) = result
             && !independently_allowed
         {
-            value = review_failure(Stage::SessionGrant, &error).receipt(Some(&input.request_id));
+            replace_with_failure(
+                &mut value,
+                review_failure(Stage::SessionGrant, &error).receipt(Some(&input.request_id)),
+            );
             code = 2;
         }
     }
@@ -499,6 +532,13 @@ fn evaluate_with_original(
         authority,
         pending_history,
     }
+}
+
+fn replace_with_failure(value: &mut Value, mut failed: Value) {
+    if let Some(observed) = value.get_mut("_observation") {
+        failed["_observation"] = observed.take();
+    }
+    *value = failed;
 }
 
 fn capture_explicit_session(
@@ -564,15 +604,19 @@ fn finish_response(
     stage: &dyn Fn(&'static str),
 ) -> (Value, Option<PendingNativeHistory>) {
     let observed = take_observation(&mut value, native.is_some());
-    let explanation = observed["evaluation"]
-        .get("explanation")
-        .unwrap_or(&observed["evaluation"]["evaluation"]);
+    let explanation = if code == 0 {
+        observed["evaluation"]
+            .get("explanation")
+            .unwrap_or(&observed["evaluation"]["evaluation"])
+    } else {
+        &Value::Null
+    };
     // A failure keeps the message it was given, such as its stage and cause,
     // even when a policy evaluation preceded it.
     let failure_message = value["diagnostics"]["message"].take();
     value["diagnostics"] = receipt_diagnostics(explanation, native.is_none());
     if (code != 0 || value["diagnostics"]["message"].is_null()) && failure_message.is_string() {
-        value["diagnostics"]["message"] = failure_message;
+        value["diagnostics"]["message"] = safe_failure_message(failure_message);
     }
     crate::evidence::redact(&mut value["diagnostics"]);
     // Finalize analyzer rewrite refusals before publication, so history records
@@ -594,7 +638,7 @@ fn finish_response(
     if value.get("approval").is_none() {
         value["approval"] = json!({"request_id":null,"status":"none","approval_id":null});
     }
-    let pending_history = input.and_then(|input| {
+    let mut pending_history = input.and_then(|input| {
         (native.is_some()
             && value["disposition"] == "allowed"
             && !matches!(
@@ -606,15 +650,13 @@ fn finish_response(
             project_id: input.expected_project_id.clone()?,
             cwd: input.cwd.clone(),
             host: input.host.clone()?,
-            details: decision_details(input, &value, &observed, original),
+            details: decision_details(input, &value, &observed, original, false),
+            recorded_request: None,
         })
     });
     if pending_history.is_none() {
         stage("history_start");
     }
-    let legacy_receipt = native.is_none()
-        && input
-            .is_some_and(|input| input.protocol_version == 1 && uses_legacy_receipt(root, input));
     value["history"] = match input {
         _ if pending_history.is_some() => {
             json!({"status":"pending","request_id":null,"event_id":null})
@@ -623,12 +665,61 @@ fn finish_response(
             let result = if matches!(input.operation, Operation::Completion { .. }) && code != 0 {
                 Err(crate::review::Error::Invalid("invalid completion"))
             } else {
-                record(root, input, &value, &observed, original, native.is_some())
+                record(root, input, native.is_some(), || {
+                    decision_details(input, &value, &observed, original, code != 0)
+                })
             };
             history_receipt(result, stage)
         }
         _ => json!({"status":"not-requested","request_id":null,"event_id":null}),
     };
+    project_wire_receipt(root, input, native.is_none(), &mut value);
+    if pending_history.is_none() {
+        stage("history_ready");
+    }
+    if pending_history.is_none()
+        && native.is_some()
+        && code == 0
+        && value["policy_unavailable"] != true
+        && let Some(request) = value["history"]["request_id"].as_str()
+        && let Some(input) = input
+        && let (Some(project_id), Some(host)) = (&input.expected_project_id, &input.host)
+        && !matches!(
+            input.operation,
+            Operation::Completion { .. } | Operation::Register
+        )
+    {
+        pending_history = Some(PendingNativeHistory {
+            project_id: project_id.clone(),
+            cwd: input.cwd.clone(),
+            host: host.clone(),
+            details: json!({}),
+            recorded_request: Some(request.into()),
+        });
+    }
+    (value, pending_history)
+}
+
+fn project_wire_receipt(root: &Path, input: Option<&Input>, sdk: bool, value: &mut Value) {
+    let legacy_receipt = sdk
+        && input
+            .is_some_and(|input| input.protocol_version == 1 && uses_legacy_receipt(root, input));
+    // The SDK's shipped receipt validators have closed code inventories.
+    // History and native feedback keep the precise code.
+    if sdk {
+        match value["code"].as_str() {
+            Some("policy-changed") => {
+                value["code"] = json!("handoff-failed");
+                value["diagnostics"]["message"] =
+                    json!(format!("(policy-changed) {}", Refusal::POLICY_CHANGED));
+            }
+            Some("policy-files-invalid") => value["code"] = json!("runtime-unavailable"),
+            Some("runtime-busy" | "compiled-cache-unavailable") if legacy_receipt => {
+                value["code"] = json!("runtime-unavailable");
+            }
+            _ => {}
+        }
+    }
     if let Some(input) = input.filter(|input| input.protocol_version == 2) {
         value["protocol_version"] = json!(2);
         let reported = match &input.operation {
@@ -641,9 +732,7 @@ fn finish_response(
             "not-applicable"
         });
         value["history"]["reported_request_id"] = json!(reported.flatten());
-    } else if native.is_none()
-        && let Some(identity) = value.get_mut("identity").and_then(Value::as_object_mut)
-    {
+    } else if sdk && let Some(identity) = value.get_mut("identity").and_then(Value::as_object_mut) {
         // SDK v1 has a closed six-field identity. Trust still participates in
         // core handoff checks; its new revision token belongs to the v2 wire.
         identity.remove("registry_revision");
@@ -653,10 +742,19 @@ fn finish_response(
         // changes only wire representation after policy, grants and history.
         fields.remove("diagnostics");
     }
-    if pending_history.is_none() {
-        stage("history_ready");
+}
+
+fn safe_failure_message(mut message: Value) -> Value {
+    crate::evidence::redact(&mut message);
+    if let Value::String(text) = &mut message {
+        *text = text.replace(char::is_control, " ");
+        let max = crate::agent_message::MAX_MESSAGE;
+        if text.len() > max {
+            text.truncate(text.floor_char_boundary(max - 3));
+            text.push_str("...");
+        }
     }
-    (value, pending_history)
+    message
 }
 
 fn history_receipt(
@@ -693,10 +791,8 @@ fn uses_legacy_receipt(root: &Path, input: &Input) -> bool {
 fn record(
     root: &Path,
     input: &Input,
-    value: &Value,
-    observed: &Value,
-    original: Option<&Value>,
     native: bool,
+    build_details: impl FnOnce() -> Value,
 ) -> Result<Value, crate::review::Error> {
     let id = input
         .expected_project_id
@@ -728,7 +824,7 @@ fn record(
             &json!(operation),
         );
     }
-    observations::decision(&context, decision_details(input, value, observed, original))
+    observations::decision(&context, build_details())
 }
 
 fn decision_details(
@@ -736,6 +832,7 @@ fn decision_details(
     value: &Value,
     observed: &Value,
     original: Option<&Value>,
+    failed: bool,
 ) -> Value {
     let policy = observed["evaluation"]["decision"].clone();
     let host_decision = match value["disposition"].as_str() {
@@ -744,10 +841,25 @@ fn decision_details(
         Some("approval_required") => json!("ask"),
         _ => value["decision"].clone(),
     };
-    json!({"operation":input.operation,"original_input":original,"request":observed["request"],
+    // An unverified binding may carry data from a server outside policy.
+    // Retain attribution and the refusal without retaining that input.
+    let (operation, original) =
+        if failed && matches!(input.operation, Operation::Mcp { .. }) && observed.is_null() {
+            (json!({"kind":"mcp"}), None)
+        } else {
+            (json!(input.operation), original)
+        };
+    let mut details = json!({"operation":operation,"original_input":original,"request":observed["request"],
         "evaluation":observed["evaluation"],"policy_revision":value["identity"]["policy_revision"],
         "activation_id":value["identity"]["activation_id"],"candidate_digest":value["identity"]["candidate_digest"],
-        "decision":policy,"host_decision":host_decision,"disposition":value["disposition"],"mode":value["mode"],"mode_reason":value["mode_reason"],"integration":value["integration"],"mcp_match":value["mcp_match"],"host_context_complete":value["host_context_complete"],"code":value["code"],"approval":value["approval"],"authorization":value["authorization"],"execution":"unobserved"})
+        "decision":policy,"host_decision":host_decision,"disposition":value["disposition"],"mode":value["mode"],"mode_reason":value["mode_reason"],"integration":value["integration"],"mcp_match":value["mcp_match"],"host_context_complete":value["host_context_complete"],"code":value["code"],"approval":value["approval"],"authorization":value["authorization"],"execution":"unobserved"});
+    if failed {
+        details["disposition"] = json!("blocked");
+    }
+    if failed || (value["policy_unavailable"] == true && value["disposition"] == "blocked") {
+        details["refusal"] = json!({"message":value["diagnostics"]["message"]});
+    }
+    details
 }
 
 fn completion_response(input: &Input, native_event: Option<Event>) -> Option<(Value, u8)> {
@@ -819,21 +931,23 @@ fn evaluate_inner(
     let id = Some(input.request_id.as_str());
     let mut prepared = match prepared.unwrap_or_else(|| Prepared::load(root, stage)) {
         Ok(prepared) => prepared,
-        Err(crate::runtime::Error::PolicyFiles(message)) => {
-            if let Some(native) = native {
-                return match native_gate::recovery(root, input, native, &message) {
+        Err(PreparationError::Load(error)) => {
+            if let (RuntimeError::PolicyFiles(message), Some(native)) = (&error, native)
+                && !matches!(input.operation, Operation::Mcp { .. })
+            {
+                return match native_gate::recovery(root, input, native, message) {
                     Ok(value) => (value, 0),
                     // Nothing can authorize this request until the files are
                     // repaired, so the refusal names them, not the later step.
-                    Err(cause) => (invalid_policy_failure(id, &message, &cause), 2),
+                    Err(cause) => (invalid_policy_failure(id, message, &cause), 2),
                 };
             }
             return (
-                invalid_policy_failure(id, &message, &"policy-files-invalid".into()),
+                runtime_failure("runtime-unavailable", Stage::RuntimeLoad, &error).receipt(id),
                 2,
             );
         }
-        Err(error) => return (runtime_failure(Stage::RuntimeLoad, &error).receipt(id), 2),
+        Err(PreparationError::Refused(refusal)) => return (refusal.receipt(id), 2),
     };
     if !matches!(input.operation, Operation::Register)
         && input.expected_project_id.as_deref() != Some(prepared.snapshot.identity().project_id())
@@ -845,7 +959,7 @@ fn evaluate_inner(
         && let Some(session) = host.session_id.as_deref()
         && let Err(error) = prepared.apply_native_session(native.integration, session)
     {
-        return (native_authority_failure(error).receipt(id), 2);
+        return (session_preparation_failure(error).receipt(id), 2);
     }
     if let (Operation::Mcp { alias, .. }, Some(native)) = (&input.operation, native)
         && prepared.mcp.is_none()
@@ -853,7 +967,7 @@ fn evaluate_inner(
         match prepared.prepare_mcp(root, Path::new(&input.cwd), native.integration, alias) {
             Ok(true) => {}
             Ok(false) => return (failure(id, "unsupported-operation"), 0),
-            Err(_) => return (failure(id, "mcp-binding-changed"), 2),
+            Err(error) => return (mcp_binding_failure(&error).receipt(id), 2),
         }
     }
     let Prepared {
@@ -1068,18 +1182,20 @@ fn evaluate_shell(
     });
     let analysis = match handed {
         Ok(Ok(analysis)) => analysis,
-        Err(error) => {
-            return (
-                handoff_failure(&Error::Runtime(error)).receipt(Some(&input.request_id)),
-                2,
-            );
-        }
-        // The shell analysis failed when repeated under the current policy.
-        Ok(Err(_)) => {
-            return (
-                Refusal::caused("handoff-failed", Stage::Handoff, None)
-                    .receipt(Some(&input.request_id)),
-                2,
+        failed => {
+            let refusal = match failed {
+                Err(error) => runtime_failure("handoff-failed", Stage::Handoff, &error),
+                // The shell analysis failed when repeated under the current policy.
+                _ => Refusal::diagnosed(
+                    "handoff-failed",
+                    Stage::Handoff,
+                    "shell analysis failed during revalidation",
+                ),
+            };
+            return observed_failure(
+                &refusal,
+                Some(&input.request_id),
+                json!({"request":evidence.request(),"evaluation":evidence.evaluation()}),
             );
         }
     };
@@ -1171,7 +1287,7 @@ fn evaluate_file(
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
         Err(Error::ApprovalRequired) => ("ask", "approval-required"),
-        Err(error) => return (handoff_failure(&error).receipt(id), 2),
+        Err(error) => return observed_failure(&handoff_failure(&error), id, observation),
     };
     let mut value = json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,
         "code":code,"identity":identity,"operation":null,"_file_targets":[path],"_file_access":name});
@@ -1253,7 +1369,7 @@ fn evaluate_web(
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
         Err(Error::ApprovalRequired) => ("ask", "approval-required"),
-        Err(error) => return (handoff_failure(&error).receipt(id), 2),
+        Err(error) => return observed_failure(&handoff_failure(&error), id, observation),
     };
     let mut value = json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,
         "code":code,"identity":identity,"operation":null});
@@ -1280,7 +1396,12 @@ fn evaluate_bound_mcp(
     };
     let id = Some(input.request_id.as_str());
     if prepared.namespace != *alias {
-        return (failure(id, "mcp-binding-changed"), 2);
+        let refusal = Refusal::diagnosed(
+            "mcp-binding-changed",
+            Stage::McpBinding,
+            "the prepared server binding does not match",
+        );
+        return (refusal.receipt(id), 2);
     }
     evaluate_mcp_policy(
         input,
@@ -1331,11 +1452,6 @@ fn evaluate_mcp_policy(
     let Ok(evidence) = snapshot.evaluate_resource(request, resource) else {
         return (failure(Some(&input.request_id), "invalid-input"), 2);
     };
-    if let McpBinding::Observed(observation) = &prepared.binding
-        && observation.verify().is_err()
-    {
-        return (failure(Some(&input.request_id), "mcp-binding-changed"), 2);
-    }
     let evaluation = evidence.evaluation();
     let project_decision = prepared.project_resolved.as_ref().and_then(|resolved| {
         if matches!(&prepared.binding, McpBinding::Observed(_)) && resolved.matches.is_empty() {
@@ -1363,13 +1479,17 @@ fn evaluate_mcp_policy(
     } else {
         json!({"request":evidence.request(),"evaluation":evaluation})
     };
+    let id = Some(input.request_id.as_str());
+    if let McpBinding::Observed(binding) = &prepared.binding
+        && let Err(error) = binding.verify()
+    {
+        return observed_failure(&mcp_binding_failure(&error), id, observation);
+    }
     let (decision, code) = match handoff(project, AgentAccess::Ordinary, evidence, |_, _| ()) {
         Ok(()) => ("allow", "policy-allow"),
         Err(Error::Denied) => ("deny", "policy-deny"),
         Err(Error::ApprovalRequired) => ("ask", "approval-required"),
-        Err(error) => {
-            return (handoff_failure(&error).receipt(Some(&input.request_id)), 2);
-        }
+        Err(error) => return observed_failure(&handoff_failure(&error), id, observation),
     };
     (
         json!({"protocol_version":1,"request_id":input.request_id,"decision":decision,"code":code,
@@ -1526,6 +1646,26 @@ impl From<&'static str> for Refusal {
 }
 
 impl Refusal {
+    const POLICY_CHANGED: &str = "Policy changed or a rule expired during the check. Retry the identical request against current policy.";
+
+    fn message(&self) -> Option<&str> {
+        self.detail.as_deref().or(match self.code {
+            "policy-changed" => Some(Self::POLICY_CHANGED),
+            "runtime-busy" => Some("Shield state is briefly locked. Retry after the writer finishes."),
+            "compiled-cache-unavailable" => Some("Shield could not use its compiled policy folder. Run Shield doctor to diagnose it, then retry after repair."),
+            "protection-failure" => Some("Shield could not verify protection for this call. Run Shield doctor before retrying."),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn feedback_detail(&self) -> Value {
+        safe_failure_message(json!(self.detail))
+    }
+
+    fn diagnostic(&self) -> Value {
+        safe_failure_message(json!(self.message()))
+    }
+
     fn caused(code: &'static str, stage: Stage, error: Option<&std::io::Error>) -> Self {
         Self {
             code,
@@ -1533,12 +1673,19 @@ impl Refusal {
         }
     }
 
+    fn diagnosed(code: &'static str, stage: Stage, reason: &str) -> Self {
+        Self {
+            code,
+            detail: Some(Cause::diagnosed(stage, reason).message()),
+        }
+    }
+
     /// The failure receipt; the detail travels as its diagnostic message,
     /// which every receipt reader accepts.
     pub(crate) fn receipt(&self, id: Option<&str>) -> Value {
         let mut value = failure(id, self.code);
-        if let Some(detail) = &self.detail {
-            value["diagnostics"] = json!({"message":detail});
+        if let Some(message) = self.message() {
+            value["diagnostics"] = json!({"message":message});
         }
         value
     }
@@ -1546,54 +1693,84 @@ impl Refusal {
 
 /// A runtime failure's refusal. A lock held by another writer is brief, so
 /// its code tells the consumer that retrying can succeed.
-fn runtime_failure(stage: Stage, error: &crate::runtime::Error) -> Refusal {
+fn runtime_failure(code: &'static str, stage: Stage, error: &RuntimeError) -> Refusal {
     match error {
-        crate::runtime::Error::Locked => "runtime-busy".into(),
-        crate::runtime::Error::CacheUnavailable => "compiled-cache-unavailable".into(),
-        error => Refusal::caused(
-            "runtime-unavailable",
-            stage,
-            crate::failure_cause::runtime_io(error),
-        ),
+        RuntimeError::Locked => "runtime-busy".into(),
+        RuntimeError::CacheUnavailable => "compiled-cache-unavailable".into(),
+        RuntimeError::StaleSnapshot => "policy-changed".into(),
+        RuntimeError::Io(error) => Refusal::caused(code, stage, Some(error)),
+        RuntimeError::Missing => Refusal::diagnosed(code, stage, "project enrollment is missing"),
+        RuntimeError::Invalid(reason) => Refusal::diagnosed(code, stage, reason),
+        RuntimeError::Policy(error) => Refusal::diagnosed(code, stage, &error.to_string()),
+        RuntimeError::RevokedPolicy { .. } => {
+            Refusal::diagnosed(code, stage, "an active policy pack has been revoked")
+        }
+        RuntimeError::PolicyFiles(message) => Refusal {
+            code: "policy-files-invalid",
+            detail: Some(message.clone()),
+        },
     }
 }
 
-pub(crate) fn native_authority_failure(error: crate::review::Error) -> Refusal {
-    match error {
-        crate::review::Error::StaleSnapshot => "policy-changed".into(),
-        error => runtime_failure(Stage::Authorization, &crate::runtime::Error::from(error)),
-    }
+pub(crate) fn native_authority_failure(error: ReviewError) -> Refusal {
+    runtime_failure("runtime-unavailable", Stage::Authorization, &error.into())
+}
+
+pub(crate) fn project_open_failure(error: ReviewError) -> Refusal {
+    runtime_failure("protection-failure", Stage::ProjectOpen, &error.into())
 }
 
 /// A failed handoff's refusal; a briefly held lock can be retried.
 fn handoff_failure(error: &Error) -> Refusal {
-    let io = match error {
-        Error::Runtime(crate::runtime::Error::Locked) => return "runtime-busy".into(),
-        Error::Runtime(error) => crate::failure_cause::runtime_io(error),
-        _ => None,
-    };
-    Refusal::caused("handoff-failed", Stage::Handoff, io)
-}
-
-/// A review-state failure at `stage`; a briefly held lock can be retried.
-fn review_failure(stage: Stage, error: &crate::review::Error) -> Refusal {
     match error {
-        crate::review::Error::Locked => "runtime-busy".into(),
-        error => Refusal::caused(
-            "handoff-failed",
-            stage,
-            crate::failure_cause::review_io(error),
-        ),
+        Error::Runtime(error) => runtime_failure("handoff-failed", Stage::Handoff, error),
+        error => Refusal::diagnosed("handoff-failed", Stage::Handoff, &error.to_string()),
     }
 }
 
+fn observed_failure(refusal: &Refusal, id: Option<&str>, observation: Value) -> (Value, u8) {
+    let mut receipt = refusal.receipt(id);
+    receipt["_observation"] = observation;
+    (receipt, 2)
+}
+
+/// A review-state failure at `stage`; a briefly held lock can be retried.
+fn review_failure(stage: Stage, error: &ReviewError) -> Refusal {
+    review_failure_with_code("handoff-failed", stage, error)
+}
+
+fn review_failure_with_code(code: &'static str, stage: Stage, error: &ReviewError) -> Refusal {
+    match error {
+        ReviewError::Locked => runtime_failure(code, stage, &RuntimeError::Locked),
+        ReviewError::CacheUnavailable => {
+            runtime_failure(code, stage, &RuntimeError::CacheUnavailable)
+        }
+        ReviewError::StaleSnapshot => runtime_failure(code, stage, &RuntimeError::StaleSnapshot),
+        ReviewError::Io(error) => Refusal::caused(code, stage, Some(error)),
+        ReviewError::Invalid(reason) => Refusal::diagnosed(code, stage, reason),
+        ReviewError::StateCorrupt { .. } => Refusal::diagnosed(
+            code,
+            stage,
+            "review state is corrupt; preserve it for recovery",
+        ),
+        ReviewError::StateFormat { .. } => {
+            Refusal::diagnosed(code, stage, "the Shield checkpoint format is unsupported")
+        }
+        error => Refusal::diagnosed(code, stage, &error.code().replace(['-', '_'], " ")),
+    }
+}
+
+pub(crate) fn mcp_binding_failure(error: &ReviewError) -> Refusal {
+    review_failure_with_code("mcp-binding-changed", Stage::McpBinding, error)
+}
+
+pub(crate) fn session_preparation_failure(error: ReviewError) -> Refusal {
+    runtime_failure("handoff-failed", Stage::SessionGrant, &error.into())
+}
+
 /// Project state that could not be opened, whatever the review failure.
-fn state_unavailable(error: &crate::review::Error) -> Refusal {
-    Refusal::caused(
-        "runtime-unavailable",
-        Stage::RuntimeLoad,
-        crate::failure_cause::review_io(error),
-    )
+fn state_unavailable(error: &ReviewError) -> Refusal {
+    review_failure_with_code("runtime-unavailable", Stage::RuntimeLoad, error)
 }
 
 /// A failed exact review of a request while the policy files are invalid. It

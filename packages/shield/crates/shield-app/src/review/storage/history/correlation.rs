@@ -4,7 +4,10 @@
 //! matches the completion's binding evidence exactly.
 use crate::review::model::retained_events;
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 /// Provenance fields a completion must share with its decision. The working
 /// folder is recorded relative to the project, so a moved project keeps links.
@@ -105,6 +108,14 @@ fn links(events: &[Value], limit: usize) -> Vec<Link> {
     let mut ordinals: HashMap<&str, usize> = HashMap::new();
     let mut decisions: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut native_calls: HashMap<String, Vec<usize>> = HashMap::new();
+    let refused = events
+        .iter()
+        .filter_map(|event| {
+            (event["kind"] == "handoff_refusal")
+                .then(|| event["links"]["request_id"].as_str())
+                .flatten()
+        })
+        .collect();
     let mut deliveries: HashMap<(&str, String), (usize, &Value)> = HashMap::new();
     let mut links: Vec<Link> = Vec::with_capacity(events.len());
     for (index, event) in events.iter().enumerate() {
@@ -141,9 +152,15 @@ fn links(events: &[Value], limit: usize) -> Vec<Link> {
                     }
                     deliveries.insert(key, (index, digest));
                 }
-                if let Some((request, decision)) =
-                    matching(events, &ordinals, &decisions, &native_calls, event, limit)
-                {
+                if let Some((request, decision)) = matching(
+                    events,
+                    &ordinals,
+                    &decisions,
+                    &native_calls,
+                    &refused,
+                    event,
+                    limit,
+                ) {
                     link.request = Some(request.into());
                     link.decision = Some(decision);
                 }
@@ -160,6 +177,7 @@ fn matching<'a>(
     ordinals: &HashMap<&str, usize>,
     decisions: &HashMap<&str, Vec<usize>>,
     native_calls: &HashMap<String, Vec<usize>>,
+    refused: &HashSet<&str>,
     completion: &Value,
     limit: usize,
 ) -> Option<(&'a str, usize)> {
@@ -174,7 +192,8 @@ fn matching<'a>(
         let mut candidates = native_calls.get(&binding)?.iter().filter_map(|index| {
             let decision = &events[*index];
             let request = decision["links"]["request_id"].as_str()?;
-            (ordinals.len() - ordinals.get(request)? <= limit).then_some(request)
+            (!refused.contains(request) && ordinals.len() - ordinals.get(request)? <= limit)
+                .then_some(request)
         });
         let request = candidates.next()?;
         // Reused host IDs with distinct retained requests are ambiguous.
@@ -189,7 +208,7 @@ fn matching<'a>(
         return None;
     }
     // A completion arriving after its command left retention stays unlinked.
-    if ordinals.len() - ordinals.get(request)? > limit {
+    if refused.contains(request) || ordinals.len() - ordinals.get(request)? > limit {
         return None;
     }
     let operation = operation_identity(completion)?;
@@ -410,7 +429,7 @@ mod tests {
     #[test]
     fn only_claude_native_prompt_decisions_accept_ask_completions() {
         for request in [Value::Null, json!("original")] {
-            for variant in ["prompt", "blocked", "codex", "sdk", "denied"] {
+            for variant in ["prompt", "blocked", "codex", "sdk", "denied", "handoff"] {
                 let mut decided = decision("original");
                 let mut completed = completion();
                 decided["provenance"]["agent"] = json!("claude");
@@ -426,9 +445,15 @@ mod tests {
                 completed["provenance"] = decided["provenance"].clone();
                 completed["provenance"]["host_event_name"] = json!("PostToolUse");
                 completed["details"]["reported_request_id"] = request.clone();
-                let result = view(vec![decided, completed], 5000);
+                let mut events = vec![decided];
+                if variant == "handoff" {
+                    events
+                        .push(json!({"kind":"handoff_refusal","links":{"request_id":"original"}}));
+                }
+                events.push(completed);
+                let result = view(events, 5000);
                 assert_eq!(
-                    result[1]["links"]["request_id"] == "original",
+                    result.last().unwrap()["links"]["request_id"] == "original",
                     variant == "prompt",
                     "{variant}: {request}"
                 );

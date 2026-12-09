@@ -542,6 +542,17 @@ pub(super) fn entry(value: &Value) -> String {
     if let Some(detail) = crate::agent_message::guidance_detail(explanation) {
         let _ = writeln!(output, "Reason: {}", label(&Value::String(detail)));
     }
+    if let Some(message) = value["refusal"]
+        .get("message")
+        .filter(|message| message.is_string())
+    {
+        let _ = writeln!(
+            output,
+            "Refusal ({}): {}",
+            label(&value["code"]),
+            label(message)
+        );
+    }
     if let Some(mode) = value["mode"].as_str().filter(|mode| *mode != "default") {
         let _ = writeln!(output, "Mode: {mode}");
     }

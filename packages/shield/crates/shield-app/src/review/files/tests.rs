@@ -57,6 +57,68 @@ fn invalid_files_are_an_error_not_an_empty_policy() {
 }
 
 #[test]
+fn external_policy_conflict_names_the_file_and_line_without_the_directory() {
+    use serde_json::json;
+
+    let (checkout, _) = crate::review::tests::enrolled();
+    let external = assert_fs::TempDir::new().unwrap();
+    let config = external.child("acme-private-policy/config.yml");
+    config.write_str(CONFIG).unwrap();
+    let rules = external.child("acme-private-policy/rules.yml");
+    rules
+        .write_str(&format!(
+            "# Acme policy\n<<<<<<< HEAD\n{RULES}=======\n{RULES}>>>>>>> acme-test\n"
+        ))
+        .unwrap();
+    crate::layout::bind_for_test(config.path(), crate::layout::Base::Invocation);
+
+    let root = checkout.path();
+    let request = json!({"hook_event_name":"PreToolUse","session_id":"acme-session",
+        "tool_use_id":"acme-tool","cwd":root,"tool_name":"mcp__acme__docs_search","tool_input":{}});
+    let refused = crate::agents::translate_event(
+        root,
+        crate::agents::find("claude").unwrap(),
+        request.to_string().as_bytes(),
+        crate::agents::Event::Before,
+        &crate::diagnostics::Log::disabled(),
+    );
+    assert_eq!(
+        refused["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{refused}"
+    );
+    let shown = refused.to_string();
+    assert!(shown.contains("rules.yml (line 2)"), "{refused}");
+    assert!(!shown.contains("acme-private-policy"), "{refused}");
+
+    rules.write_str(RULES).unwrap();
+    let history = crate::review::history_events(root).unwrap();
+    let detail = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["details"]["code"] == "policy-files-invalid")
+        .and_then(|event| event["details"]["refusal"]["message"].as_str())
+        .expect("stored policy refusal");
+    assert!(detail.contains("rules.yml (line 2)"), "{detail}");
+    assert!(!detail.contains("acme-private-policy"), "{detail}");
+}
+
+#[test]
+fn nested_policy_io_keeps_the_fixed_kind_without_the_os_message() {
+    let cause = std::io::Error::new(
+        std::io::ErrorKind::StorageFull,
+        "filesystem refused /srv/acme-private-policy/rules.yml",
+    );
+    let error = crate::runtime::Error::from(Error::PolicyFiles(Error::Io(cause).into()));
+    let crate::runtime::Error::PolicyFiles(message) = error else {
+        panic!("policy I/O must keep the policy recovery route");
+    };
+    assert!(message.contains("read the policy files: the disk is full"));
+    assert!(message.contains("Free disk space"));
+    assert!(!message.contains("acme-private-policy"), "{message}");
+}
+
+#[test]
 fn proposals_build_on_edited_files_and_keep_the_edit() {
     let (root, context) = crate::review::tests::enrolled();
     // A person adds a rule by editing the files.

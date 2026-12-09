@@ -233,7 +233,11 @@ fn shell_file_and_web_requests_without_native_context_fail_closed() {
 fn a_briefly_locked_runtime_has_its_own_retryable_code() {
     let busy = Refusal::from("runtime-busy");
     assert_eq!(
-        runtime_failure(Stage::RuntimeLoad, &crate::runtime::Error::Locked),
+        runtime_failure(
+            "runtime-unavailable",
+            Stage::RuntimeLoad,
+            &RuntimeError::Locked
+        ),
         busy
     );
     assert_eq!(
@@ -244,17 +248,132 @@ fn a_briefly_locked_runtime_has_its_own_retryable_code() {
         review_failure(Stage::PathAccess, &crate::review::Error::Locked),
         busy
     );
-    let unavailable = runtime_failure(Stage::RuntimeLoad, &crate::runtime::Error::Missing);
+    let unavailable = runtime_failure(
+        "runtime-unavailable",
+        Stage::RuntimeLoad,
+        &RuntimeError::Missing,
+    );
     assert_eq!(unavailable.code, "runtime-unavailable");
     assert_eq!(
         unavailable.detail.as_deref(),
         Some(
-            "Shield could not load its project state. Run Shield doctor to find the cause, then retry."
+            "Shield could not load its project state: project enrollment is missing. Run Shield doctor to find the cause, then retry."
         )
     );
     let failed = handoff_failure(&Error::Denied);
     assert_eq!(failed.code, "handoff-failed");
     assert!(failed.detail.unwrap().contains("hand off the request"));
+}
+
+#[test]
+fn handoff_refusal_codes_keep_their_specific_recovery() {
+    for (error, code, part) in [
+        (
+            RuntimeError::StaleSnapshot,
+            "policy-changed",
+            "Retry the identical request",
+        ),
+        (
+            RuntimeError::CacheUnavailable,
+            "compiled-cache-unavailable",
+            "Run Shield doctor",
+        ),
+        (
+            RuntimeError::Locked,
+            "runtime-busy",
+            "Retry after the writer finishes",
+        ),
+        (
+            RuntimeError::Invalid("corrupt review state"),
+            "handoff-failed",
+            "corrupt review state",
+        ),
+        (
+            RuntimeError::Policy(policy::Error::Limit),
+            "handoff-failed",
+            "exceeds a resource limit",
+        ),
+        (
+            RuntimeError::PolicyFiles(".shield/rules.yml is invalid".into()),
+            "policy-files-invalid",
+            ".shield/rules.yml is invalid",
+        ),
+    ] {
+        let refusal = handoff_failure(&Error::Runtime(error));
+        let receipt = refusal.receipt(Some("acme"));
+        assert_eq!(receipt["code"], code, "{receipt}");
+        assert_eq!(receipt["decision"], "deny", "{receipt}");
+        assert!(
+            receipt["diagnostics"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(part),
+            "{receipt}"
+        );
+    }
+}
+
+#[test]
+fn sdk_handoff_refusal_retains_its_cause_without_writing_to_another_project() {
+    let project = assert_fs::TempDir::new().unwrap();
+    let bundle =
+        crate::configuration::Bundle::capture("schema_version: 1\npacks: []\n", &[], None).unwrap();
+    let context = crate::review::mcp::initialize_fixture(project.path(), &bundle);
+    for protocol_version in [1, 2] {
+        for (project_id, status) in [
+            (context.project_id.as_str(), "recorded"),
+            ("another-project", "failed"),
+        ] {
+            let bytes = serde_json::to_vec(&json!({
+                "protocol_version":protocol_version,"request_id":"acme","expected_project_id":project_id,
+                "cwd":project.path(),"operation":{"kind":"read-text","path":"README.md","offset":null,"limit":null},
+                "host":{"agent":"claude-sdk","session_id":"acme","tool_use_id":"one","event":"PreToolUse","consumer_id":null},
+                "approval_request_id":null,
+            })).unwrap();
+            let outcome = evaluate_with_original(
+                project.path(),
+                &bytes,
+                None,
+                None,
+                Some(Err(PreparationError::Refused(handoff_failure(
+                    &Error::Runtime(RuntimeError::StaleSnapshot),
+                )))),
+                &|_| {},
+            );
+            let receipt = outcome.receipt;
+            assert_eq!(outcome.code, 2, "{receipt}");
+            assert_eq!(receipt["protocol_version"], protocol_version, "{receipt}");
+            assert_eq!(receipt["decision"], "deny", "{receipt}");
+            assert_eq!(receipt["code"], "handoff-failed", "{receipt}");
+            assert_eq!(receipt["history"]["status"], status, "{receipt}");
+            assert!(receipt["identity"].is_null(), "{receipt}");
+            assert!(
+                receipt["diagnostics"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("policy-changed"),
+                "{receipt}"
+            );
+        }
+    }
+    let history = crate::review::history_events(project.path()).unwrap();
+    let refusals: Vec<_> = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "decision")
+        .collect();
+    assert_eq!(refusals.len(), 2, "{history}");
+    assert!(
+        refusals
+            .iter()
+            .all(|entry| entry["details"]["code"] == "policy-changed"
+                && entry["details"]["disposition"] == "blocked"
+                && entry["details"]["refusal"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("Retry the identical request"))),
+        "{history}"
+    );
 }
 
 #[test]
@@ -318,7 +437,11 @@ fn disk_full() -> std::io::Error {
 fn a_full_disk_refusal_names_the_stage_and_the_disk_and_still_fails_closed() {
     let cases = [
         (
-            runtime_failure(Stage::RuntimeLoad, &crate::runtime::Error::Io(disk_full())),
+            runtime_failure(
+                "runtime-unavailable",
+                Stage::RuntimeLoad,
+                &RuntimeError::Io(disk_full()),
+            ),
             "runtime-unavailable",
             "load its project state",
         ),
