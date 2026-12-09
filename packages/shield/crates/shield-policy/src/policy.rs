@@ -107,6 +107,7 @@ pub const CAPABILITIES: &[&str] = &[
     "mcp-command-fields-v1",
     "mcp-effective-fields-v1",
     rules::agent_outputs::CLAUDE_MCP_PERMISSIONS,
+    rules::agent_outputs::MCP_TOOL_PERMISSIONS,
     rules::UNKNOWN_OPTIONS,
     rules::OPTION_ABBREVIATIONS,
     rules::NEGATED_SELECTORS,

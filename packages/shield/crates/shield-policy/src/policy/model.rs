@@ -352,6 +352,9 @@ impl PackDocument {
             if integration.agents.is_some() {
                 expected.insert(super::rules::agent_outputs::CLAUDE_MCP_PERMISSIONS.into());
             }
+            if integration.permissions.is_some() {
+                expected.insert(super::rules::agent_outputs::MCP_TOOL_PERMISSIONS.into());
+            }
             super::rules::capabilities(
                 &serde_json::json!({"fields":integration.fields}),
                 "mcp",

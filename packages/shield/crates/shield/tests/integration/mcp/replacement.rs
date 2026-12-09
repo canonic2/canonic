@@ -3,6 +3,10 @@ use canonic_mcp_kit::worker::installation::{Image, receipt_path};
 use std::{fs, process::Command};
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one installed worker carries the same registry and project across reconnects"
+)]
 fn installed_mcp_worker_prepares_pack_updates_after_reconnect() {
     let project = assert_fs::TempDir::new().unwrap();
     let registry = assert_fs::TempDir::new().unwrap();

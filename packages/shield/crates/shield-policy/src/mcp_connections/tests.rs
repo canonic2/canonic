@@ -35,6 +35,17 @@ fn connection() -> Value {
     json!({"transport":{"type":"http","url":"https://cloud.example.com/mcp"},"agents":{"claude":"my_cloud","codex":"another_cloud"},"packs":{"acme/cloud":"cloud"}})
 }
 
+fn pack_with_permissions(permissions: &Value) -> Value {
+    let mut source: Value = policy::parse(&pack()).unwrap();
+    source["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("mcp-tool-permissions-v1"));
+    source["mcp_integrations"]["cloud"]["permissions"] = permissions.clone();
+    source
+}
+
+/// The Claude-only form published packs use.
 fn pack_with_claude_permissions(permissions: &Value) -> Value {
     let mut source: Value = policy::parse(&pack()).unwrap();
     source["capabilities"]
@@ -46,35 +57,84 @@ fn pack_with_claude_permissions(permissions: &Value) -> Value {
 }
 
 #[test]
-fn claude_mcp_permissions_require_capability_and_exact_unqualified_tools() {
-    for permissions in [
-        json!({}),
-        json!({"*":"allow"}),
-        json!({"image*":"ask"}),
-        json!({"mcp__cloud__inspect":"deny"}),
-        json!({"inspect(*)":"allow"}),
-        json!({"inspect":["allow"]}),
-        json!({"inspect":"prompt"}),
-        json!({"inspect":{"loose":"deny","recommended":"ask","strict":"deny"}}),
+fn mcp_tool_permissions_require_capability_and_exact_unqualified_tools() {
+    for (build, capability) in [
+        (
+            pack_with_permissions as fn(&Value) -> Value,
+            "mcp-tool-permissions-v1",
+        ),
+        (pack_with_claude_permissions, "claude-mcp-permissions-v1"),
     ] {
-        let source = pack_with_claude_permissions(&permissions);
-        assert!(
-            policy::Pack::from_yaml(&source.to_string()).is_err(),
-            "{permissions}"
-        );
+        for permissions in [
+            json!({}),
+            json!({"*":"allow"}),
+            json!({"image*":"ask"}),
+            json!({"mcp__cloud__inspect":"deny"}),
+            json!({"inspect(*)":"allow"}),
+            json!({"inspect":["allow"]}),
+            json!({"inspect":"prompt"}),
+            json!({"inspect":{"loose":"deny","recommended":"ask","strict":"deny"}}),
+        ] {
+            let source = build(&permissions);
+            assert!(
+                policy::Pack::from_yaml(&source.to_string()).is_err(),
+                "{permissions}"
+            );
+        }
+        let mut source = build(&json!({"inspect":"allow"}));
+        assert!(policy::Pack::from_yaml(&source.to_string()).is_ok());
+        source["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|cap| cap != capability);
+        assert!(policy::Pack::from_yaml(&source.to_string()).is_err());
     }
-    let mut source = pack_with_claude_permissions(&json!({"inspect":"allow"}));
-    assert!(policy::Pack::from_yaml(&source.to_string()).is_ok());
-    source["capabilities"]
+    let mut both = pack_with_permissions(&json!({"inspect":"allow"}));
+    both["capabilities"]
         .as_array_mut()
         .unwrap()
-        .retain(|cap| cap != "claude-mcp-permissions-v1");
-    assert!(policy::Pack::from_yaml(&source.to_string()).is_err());
+        .push(json!("claude-mcp-permissions-v1"));
+    both["mcp_integrations"]["cloud"]["agents"] =
+        json!({"claude":{"permissions":{"delete":"deny"}}});
+    assert!(policy::Pack::from_yaml(&both.to_string()).is_err());
 }
 
 #[test]
-fn claude_mcp_permissions_compile_profiles_and_conflicts_without_changing_call_rules() {
-    let first = pack_with_claude_permissions(&json!({"inspect":"deny","delete":"allow",
+fn mcp_tool_permissions_reach_every_agent_and_claude_only_declarations_stay_claude_only() {
+    let image = |source: Value| {
+        Evaluator::new(vec![(
+            Scope::Project,
+            Candidate::from_yaml(&config(json!({"project-cloud":connection()})).to_string())
+                .unwrap()
+                .capture(&[source.to_string()], None)
+                .unwrap(),
+        )])
+        .unwrap()
+    };
+    let expected = BTreeMap::from([("inspect".into(), policy::Decision::Allow)]);
+    let neutral = image(pack_with_permissions(&json!({"inspect":"allow"})));
+    let legacy = image(pack_with_claude_permissions(&json!({"inspect":"allow"})));
+    for (image, codex) in [(&neutral, expected.clone()), (&legacy, BTreeMap::new())] {
+        assert!(image.has_mcp_tool_permissions());
+        let bound = &image.effective().mcp_connections()["project-cloud"];
+        assert_eq!(
+            image.mcp_tool_permissions(bound, "claude").unwrap(),
+            expected
+        );
+        assert_eq!(image.mcp_tool_permissions(bound, "codex").unwrap(), codex);
+        // The connection has no Gemini alias, so nothing is selected for it.
+        assert!(
+            image
+                .mcp_tool_permissions(bound, "gemini")
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn mcp_tool_permissions_compile_profiles_and_conflicts_without_changing_call_rules() {
+    let first = pack_with_permissions(&json!({"inspect":"deny","delete":"allow",
         "profiled":{"loose":"allow","recommended":"ask","strict":"deny"},"both":"ask","overlap":"allow"}));
     let mut second = pack_with_claude_permissions(&json!({"both":"allow","overlap":"deny"}));
     second["id"] = json!("acme/other");
@@ -101,9 +161,15 @@ fn claude_mcp_permissions_compile_profiles_and_conflicts_without_changing_call_r
             ("both".into(), Ask),
             ("overlap".into(), Deny),
         ]);
-        assert_eq!(image.claude_mcp_permissions(bound).unwrap(), expected);
+        assert_eq!(
+            image.mcp_tool_permissions(bound, "claude").unwrap(),
+            expected
+        );
         let auto = Connection::observed("claude", "renamed", bound.transport.clone());
-        assert_eq!(image.claude_mcp_permissions(&auto).unwrap(), expected);
+        assert_eq!(
+            image.mcp_tool_permissions(&auto, "claude").unwrap(),
+            expected
+        );
         let mismatch = Connection::observed(
             "claude",
             "my_cloud",
@@ -111,7 +177,12 @@ fn claude_mcp_permissions_compile_profiles_and_conflicts_without_changing_call_r
                 url: "https://other.example.com/mcp".into(),
             },
         );
-        assert!(image.claude_mcp_permissions(&mismatch).unwrap().is_empty());
+        assert!(
+            image
+                .mcp_tool_permissions(&mismatch, "claude")
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(decide(image, "project-cloud", "inspect"), "allow");
         assert_eq!(decide(image, "project-cloud", "delete"), "deny");
     }

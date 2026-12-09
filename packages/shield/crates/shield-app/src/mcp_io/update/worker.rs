@@ -71,7 +71,7 @@ fn test_exchange(
         });
         // The resident side is the production exchange loop.
         let reply = super::exchange(&mut resident, call, Some(review), context);
-        task.join().unwrap()?;
+        task.join().expect("worker thread panicked")?;
         reply
     })
 }

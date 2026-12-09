@@ -70,7 +70,7 @@ pub(in crate::review) fn between(
     let config =
         |candidate: &Value| crate::configuration::layers::merged(candidate).unwrap_or_default();
     let (old, new) = (config(before_candidate), config(after_candidate));
-    if let Some(native) = claude_mcp_changes(before_candidate, &old, after_candidate, &new) {
+    if let Some(native) = mcp_tool_changes(before_candidate, &old, after_candidate, &new) {
         changes.insert(0, native);
     }
     if old["schema_version"] == 1 && new["schema_version"] == 2 {
@@ -132,15 +132,17 @@ pub(in crate::review) fn between(
 }
 
 #[derive(PartialEq, Eq)]
-struct ClaudeMcpDeclaration {
+struct McpToolDeclaration {
     decision: String,
+    /// `all`, or `claude` for the Claude-only form published packs use.
+    agents: &'static str,
     matcher: String,
 }
 
-fn claude_mcp_declarations(
+fn mcp_tool_declarations(
     candidate: &Value,
     config: &Value,
-) -> BTreeMap<(String, String, String), ClaudeMcpDeclaration> {
+) -> BTreeMap<(String, String, String), McpToolDeclaration> {
     let mut declarations = BTreeMap::new();
     for (selection, artifact) in config["packs"].as_array().into_iter().flatten().zip(
         candidate["packs"]
@@ -149,7 +151,9 @@ fn claude_mcp_declarations(
             .flatten()
             .filter_map(Value::as_str),
     ) {
-        if !artifact.contains("claude-mcp-permissions-v1") {
+        if !artifact.contains("mcp-tool-permissions-v1")
+            && !artifact.contains("claude-mcp-permissions-v1")
+        {
             continue;
         }
         let Ok(pack) = crate::policy::parse::<Value>(artifact) else {
@@ -165,16 +169,18 @@ fn claude_mcp_declarations(
         for (integration, definition) in pack["mcp_integrations"].as_object().into_iter().flatten()
         {
             let matcher = json!([definition["transport"], definition["fields"]]).to_string();
-            for (tool, decision) in definition["agents"]["claude"]["permissions"]
-                .as_object()
-                .into_iter()
-                .flatten()
-            {
+            let (agents, permissions) = if definition["permissions"].is_object() {
+                ("all", &definition["permissions"])
+            } else {
+                ("claude", &definition["agents"]["claude"]["permissions"])
+            };
+            for (tool, decision) in permissions.as_object().into_iter().flatten() {
                 if let Some(decision) = decision.as_str().or_else(|| decision[profile].as_str()) {
                     declarations.insert(
                         (id.clone(), integration.clone(), tool.clone()),
-                        ClaudeMcpDeclaration {
+                        McpToolDeclaration {
                             decision: decision.to_owned(),
+                            agents,
                             matcher: matcher.clone(),
                         },
                     );
@@ -185,34 +191,56 @@ fn claude_mcp_declarations(
     declarations
 }
 
-fn claude_mcp_changes(before: &Value, old: &Value, after: &Value, new: &Value) -> Option<Value> {
-    let old = claude_mcp_declarations(before, old);
-    let new = claude_mcp_declarations(after, new);
+fn mcp_tool_changes(before: &Value, old: &Value, after: &Value, new: &Value) -> Option<Value> {
+    let old = mcp_tool_declarations(before, old);
+    let new = mcp_tool_declarations(after, new);
     let keys: BTreeSet<_> = old.keys().chain(new.keys()).collect();
     let rows: Vec<_> = keys.into_iter().filter_map(|key| {
         let before = old.get(key);
         let after = new.get(key);
         (before != after).then(|| {
             let mut row = json!({"pack":key.0,"integration":key.1,"tool":key.2,
+                "agents":after.or(before).map(|entry| entry.agents),
                 "before":before.map(|entry| &entry.decision),"after":after.map(|entry| &entry.decision)});
-            if before.zip(after).is_some_and(|(old, new)| old.matcher != new.matcher) {
-                row["matching_changed"] = json!(true);
+            if let Some((old, new)) = before.zip(after) {
+                if old.matcher != new.matcher {
+                    row["matching_changed"] = json!(true);
+                }
+                if old.agents != new.agents {
+                    row["agents_before"] = json!(old.agents);
+                }
             }
             row
         })
     }).collect();
-    (!rows.is_empty()).then(|| json!({"kind":"claude_mcp_permissions","entries": rows}))
+    (!rows.is_empty()).then(|| json!({"kind":KIND,"entries": rows}))
 }
 
-pub(in crate::review) fn claude_mcp_lines(
+const KIND: &str = "mcp_tool_permissions";
+const LEGACY_KIND: &str = "claude_mcp_permissions";
+
+/// Whether a change row describes whole-tool MCP permissions, in either kind.
+pub(in crate::review) fn is_mcp_tool_change(change: &Value) -> bool {
+    change["kind"] == KIND || change["kind"] == LEGACY_KIND
+}
+
+pub(in crate::review) fn mcp_tool_lines(
     change: &Value,
     render: impl Fn(&Value) -> String,
 ) -> Vec<String> {
     let rows = change["entries"].as_array().map_or(&[][..], Vec::as_slice);
     let mut lines = vec![format!(
-        "Change {} whole-tool Claude MCP permissions for matching aliases.",
+        "Change {} whole-tool MCP permissions for matching aliases.",
         rows.len()
     )];
+    // Proposals retained by earlier releases carry the Claude-only kind and
+    // no `agents` field.
+    let legacy = change["kind"] == LEGACY_KIND;
+    let agents = |value: &Value| match value.as_str() {
+        Some("claude") => "Claude Code",
+        None if legacy => "Claude Code",
+        _ => "every agent",
+    };
     for row in rows.iter().take(6) {
         let previous = row["before"].as_str().unwrap_or("none");
         let next = row["after"].as_str().unwrap_or("none");
@@ -221,8 +249,17 @@ pub(in crate::review) fn claude_mcp_lines(
         } else {
             ""
         };
+        let scope = if row["agents_before"].is_string() {
+            format!(
+                " Applies to {} instead of {}.",
+                agents(&row["agents"]),
+                agents(&row["agents_before"])
+            )
+        } else {
+            format!(" Applies to {}.", agents(&row["agents"]))
+        };
         lines.push(format!(
-            "{} / {} / {} ({previous} → {next}).{matching}",
+            "{} / {} / {} ({previous} → {next}).{scope}{matching}",
             render(&row["pack"]),
             render(&row["integration"]),
             render(&row["tool"])
@@ -230,7 +267,7 @@ pub(in crate::review) fn claude_mcp_lines(
     }
     if rows.len() > 6 {
         lines.push(format!(
-            "Plus {} more Claude MCP permission changes.",
+            "Plus {} more MCP tool permission changes.",
             rows.len() - 6
         ));
     }
@@ -548,28 +585,54 @@ mod tests {
     }
 
     #[test]
-    fn claude_mcp_review_shows_profile_changes_and_removals() {
-        let source = json!({"capabilities":["claude-mcp-permissions-v1"],"mcp_integrations":{"images":{
-            "agents":{"claude":{"permissions":{"image_edit":{"loose":"allow","recommended":"ask","strict":"deny"}}}}}}});
+    fn mcp_tool_review_shows_profile_changes_and_removals() {
+        let source = json!({"capabilities":["mcp-tool-permissions-v1"],"mcp_integrations":{"images":{
+            "permissions":{"image_edit":{"loose":"allow","recommended":"ask","strict":"deny"}}}}});
         let with_pack = json!({"packs":[source.to_string()]});
         let config = |profile| json!({"packs":[{"id":"acme/images","profile":profile}]});
         let recommended = config("recommended");
         let strict = config("strict");
-        let changed = claude_mcp_changes(&with_pack, &recommended, &with_pack, &strict).unwrap();
+        let changed = mcp_tool_changes(&with_pack, &recommended, &with_pack, &strict).unwrap();
+        assert_eq!(changed["kind"], "mcp_tool_permissions");
         assert_eq!(
             changed["entries"][0],
-            json!({"pack":"acme/images","integration":"images","tool":"image_edit","before":"ask","after":"deny"})
+            json!({"pack":"acme/images","integration":"images","tool":"image_edit","agents":"all","before":"ask","after":"deny"})
         );
-        let removed = claude_mcp_changes(&with_pack, &strict, &Value::Null, &Value::Null).unwrap();
+        let removed = mcp_tool_changes(&with_pack, &strict, &Value::Null, &Value::Null).unwrap();
         assert_eq!(removed["entries"][0]["before"], "deny");
         assert!(removed["entries"][0]["after"].is_null());
         let mut retargeted = source;
         retargeted["mcp_integrations"]["images"]["fields"] =
             json!({"/command":{"exact":"acme-images"}});
         let retargeted = json!({"packs":[retargeted.to_string()]});
-        let matching = claude_mcp_changes(&with_pack, &strict, &retargeted, &strict).unwrap();
+        let matching = mcp_tool_changes(&with_pack, &strict, &retargeted, &strict).unwrap();
         assert_eq!(matching["entries"][0]["matching_changed"], true);
         assert_eq!(matching["entries"][0]["after"], "deny");
+    }
+
+    #[test]
+    fn moving_a_claude_only_declaration_to_every_agent_is_a_reviewed_change() {
+        let legacy = json!({"capabilities":["claude-mcp-permissions-v1"],"mcp_integrations":{"images":{
+            "agents":{"claude":{"permissions":{"image_edit":"allow"}}}}}});
+        let neutral = json!({"capabilities":["mcp-tool-permissions-v1"],"mcp_integrations":{"images":{
+            "permissions":{"image_edit":"allow"}}}});
+        let config = json!({"packs":[{"id":"acme/images","profile":"recommended"}]});
+        let before = json!({"packs":[legacy.to_string()]});
+        let after = json!({"packs":[neutral.to_string()]});
+        assert!(mcp_tool_changes(&before, &config, &before, &config).is_none());
+        let widened = mcp_tool_changes(&before, &config, &after, &config).unwrap();
+        assert_eq!(
+            widened["entries"][0],
+            json!({"pack":"acme/images","integration":"images","tool":"image_edit",
+                "agents":"all","agents_before":"claude","before":"allow","after":"allow"})
+        );
+        let lines = mcp_tool_lines(&widened, |value| {
+            value.as_str().unwrap_or_default().to_owned()
+        });
+        assert!(
+            lines[1].contains("every agent instead of Claude Code"),
+            "{lines:?}"
+        );
     }
 
     #[test]

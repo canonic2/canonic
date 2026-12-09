@@ -6,6 +6,12 @@ use std::fs;
 const SETTINGS: &str = ".claude/settings.local.json";
 
 fn policy(profile: &str, alias: Option<&str>, version: &str) -> Bundle {
+    policy_in(profile, alias, version, false)
+}
+
+/// `neutral` declares the agent-neutral `permissions` form instead of the
+/// Claude-only `agents.claude.permissions` form published packs use.
+fn policy_in(profile: &str, alias: Option<&str>, version: &str, neutral: bool) -> Bundle {
     let mut pack = json!({"schema_version":1,"kind":"pack","id":"acme/fixture","version":version,
         "description":"Acme MCP fixture","license":"MIT","maintainers":["Acme"],"engines":{"shield":"*"},
         "capabilities":["structured-rules-v1","mcp-integrations-v1","claude-mcp-permissions-v1"],"rules":[],
@@ -15,6 +21,12 @@ fn policy(profile: &str, alias: Option<&str>, version: &str) -> Bundle {
     if version == "1.1.0" {
         pack["mcp_integrations"]["edit"]["agents"]["claude"]["permissions"]["image_edit"] =
             json!("ask");
+    }
+    if neutral {
+        let integration = &mut pack["mcp_integrations"]["edit"];
+        integration["permissions"] = integration["agents"]["claude"]["permissions"].take();
+        integration.as_object_mut().unwrap().remove("agents");
+        pack["capabilities"][2] = json!("mcp-tool-permissions-v1");
     }
     let packs = if profile.is_empty() {
         json!([])
@@ -68,6 +80,38 @@ fn apply_setup(context: &Context, choice: IntegrationChoice) -> Plan {
         .unwrap();
     integrations::apply(context, &before.operator, &plan).unwrap();
     plan
+}
+
+#[test]
+fn agent_neutral_permissions_publish_the_same_claude_entries() {
+    let root = assert_fs::TempDir::new().unwrap();
+    let path = root.path();
+    let context = review::mcp::initialize_fixture(path, &policy("", Some("acme-images"), "1.0.0"));
+    apply_setup(&context, IntegrationChoice::agent("claude"));
+    let before = state(&context);
+    let receipt = review::files::write::commit_fixture(
+        &context,
+        &before,
+        json!(policy_in("recommended", Some("acme-images"), "1.0.0", true)),
+        before.operator.clone(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(receipt["connection_publication"], "published", "{receipt}");
+    let published = permissions(path);
+    for (list, tools) in [
+        ("allow", ["image_edit", "image_list"].as_slice()),
+        ("ask", &["image_view"]),
+        ("deny", &["image_delete"]),
+    ] {
+        for tool in tools {
+            let entry = json!(format!("mcp__acme-images__{tool}"));
+            assert!(
+                published[list].as_array().unwrap().contains(&entry),
+                "{list} {published}"
+            );
+        }
+    }
 }
 
 #[test]

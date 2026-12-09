@@ -7,7 +7,10 @@ use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 use super::selectors;
 
+/// The Claude-only declaration published packs use, `agents.claude.permissions`.
 pub(crate) const CLAUDE_MCP_PERMISSIONS: &str = "claude-mcp-permissions-v1";
+/// The agent-neutral declaration, an integration's `permissions`.
+pub(crate) const MCP_TOOL_PERMISSIONS: &str = "mcp-tool-permissions-v1";
 pub(crate) const CODEX_EXECUTABLE_PREFIXES: &str = "codex-executable-prefixes-v1";
 
 pub(in crate::policy) fn validate_executable_prefixes(
@@ -36,7 +39,12 @@ pub(in crate::policy) fn validate_executable_prefixes(
     Ok(())
 }
 
-/// Whole-tool outputs belong to an MCP integration, separate from call rules.
+/// Whole-tool decisions an MCP integration declares, separate from call rules.
+/// Each agent's setup writes them as that host's own per-tool settings.
+pub(crate) type ToolPermissions = BTreeMap<String, super::Decisions>;
+
+/// The Claude-only form published packs declare. It stays Claude's alone:
+/// its reviewers approved it for Claude, not for every agent.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct McpAgents {
@@ -46,33 +54,35 @@ pub(crate) struct McpAgents {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Claude {
-    permissions: BTreeMap<String, super::Decisions>,
+    permissions: ToolPermissions,
 }
 
 impl McpAgents {
-    pub(crate) fn claude_permissions(&self) -> &BTreeMap<String, super::Decisions> {
+    pub(crate) fn claude_permissions(&self) -> &ToolPermissions {
         &self.claude.permissions
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), Error> {
-        if !(1..=64).contains(&self.claude.permissions.len()) {
-            return Err(Error::Contract(
-                "Claude MCP permissions must name 1 to 64 tools",
-            ));
-        }
-        for (tool, decision) in &self.claude.permissions {
-            if !valid_claude_mcp_tool(tool) {
-                return Err(Error::Contract(
-                    "Claude MCP permission requires an exact unqualified tool name",
-                ));
-            }
-            decision.validate(true, false)?;
-        }
-        Ok(())
     }
 }
 
-/// Names that can be emitted literally as a Claude MCP permission rule.
+/// Refuse declarations a host cannot write as one exact per-tool setting.
+pub(crate) fn validate_tool_permissions(permissions: &ToolPermissions) -> Result<(), Error> {
+    if !(1..=64).contains(&permissions.len()) {
+        return Err(Error::Contract(
+            "MCP tool permissions must name 1 to 64 tools",
+        ));
+    }
+    for (tool, decision) in permissions {
+        if !valid_claude_mcp_tool(tool) {
+            return Err(Error::Contract(
+                "MCP tool permission requires an exact unqualified tool name",
+            ));
+        }
+        decision.validate(true, false)?;
+    }
+    Ok(())
+}
+
+/// Names every host can carry as one exact per-tool setting, including a
+/// Claude MCP permission rule, where `__` separates alias and tool.
 #[must_use]
 pub fn valid_claude_mcp_tool(tool: &str) -> bool {
     (1..=128).contains(&tool.len())

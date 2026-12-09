@@ -63,7 +63,7 @@ pub(super) fn selected(
     let Some(registration) = desired.filter(|r| r.native_covers("claude")) else {
         return Ok(Selection::default());
     };
-    if !evaluator.has_claude_mcp_permissions() {
+    if !evaluator.has_mcp_tool_permissions() {
         return Ok(Selection::default());
     }
     let claude = agents::find("claude").expect("Claude adapter");
@@ -96,7 +96,7 @@ pub(super) fn selected(
     let mut selection = Selection::default();
     for (id, connection) in &connections {
         let namespace = agents::mcp_namespace("claude", &connection.agents["claude"])?;
-        let decisions = evaluator.claude_mcp_permissions(connection)?;
+        let decisions = evaluator.mcp_tool_permissions(connection, "claude")?;
         if !decisions.is_empty() && id.starts_with("host:") {
             selection
                 .observed
