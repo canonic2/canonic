@@ -346,10 +346,12 @@ Pack decision fixtures can supply an `mcp` connection map alongside `input`.
 This exercises explicit association and resolved settings through the same
 candidate evaluator as runtime policy; the fixture starts no connector.
 
-## Declare native Claude permissions
+## Declare native tool permissions
 
-A pack can add `agents.claude.permissions` to an MCP integration. Include
-`claude-mcp-permissions-v1` and `mcp-integrations-v1` in the pack's capabilities.
+A pack can add `permissions` to an MCP integration to decide whole tools in the
+agent's own settings, so the agent does not prompt for a tool the pack allows.
+Include `mcp-tool-permissions-v1` and `mcp-integrations-v1` in the pack's
+capabilities.
 
 ```yaml
 mcp_integrations:
@@ -357,13 +359,20 @@ mcp_integrations:
     transport: stdio
     fields:
       /command: {exact: acme-images}
-    agents:
-      claude:
-        permissions:
-          image_edit: allow
-          image_review: ask
-          image_delete: deny
+    permissions:
+      image_edit: allow
+      image_review: ask
+      image_delete: deny
 ```
+
+The declaration names no agent. Shield publishes it as Claude Code permission
+rules, as described below.
+
+Packs that declare `agents.claude.permissions` with
+`claude-mcp-permissions-v1` keep working. That form applies to Claude Code
+only. An integration declares one form or the other, not both. Moving a pack
+from `agents.claude.permissions` to `permissions` shows in the pack review as
+a change of the agents each tool decision applies to.
 
 An integration can declare up to 64 tools. Each name is exact and unqualified,
 with up to 128 ASCII letters, digits, underscores or hyphens. The `__` separator

@@ -182,6 +182,12 @@ pub(crate) struct Integration {
         deserialize_with = "policy::rules::present"
     )]
     pub(crate) agents: Option<policy::rules::agent_outputs::McpAgents>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "policy::rules::present"
+    )]
+    pub(crate) permissions: Option<policy::rules::agent_outputs::ToolPermissions>,
 }
 
 /// Reviewed mapping semantics: an explicit argument overrides a connection
@@ -519,8 +525,14 @@ impl Integration {
     pub(crate) fn validate(&self, name: &str) -> Result<(), Error> {
         validate_commands(&self.command_fields)?;
         validate_effective(&self.effective_fields)?;
-        if let Some(agents) = &self.agents {
-            agents.validate()?;
+        if self.agents.is_some() && self.permissions.is_some() {
+            return Err(Error::Contract(
+                "declare MCP tool permissions once, in permissions, without agents.claude.permissions",
+            ));
+        }
+        // Claude reads either form, and at most one is present.
+        if let Some(permissions) = self.tool_permissions("claude") {
+            policy::rules::agent_outputs::validate_tool_permissions(permissions)?;
         }
         if !["stdio", "http"].contains(&self.transport.as_str()) {
             return Err(Error::Contract("invalid pack MCP transport"));
@@ -545,6 +557,24 @@ impl Integration {
         }
         Ok(())
     }
+    /// The whole-tool decisions this integration declares for `agent`. The
+    /// Claude-only form published packs use applies to Claude alone.
+    pub(crate) fn tool_permissions(
+        &self,
+        agent: &str,
+    ) -> Option<&policy::rules::agent_outputs::ToolPermissions> {
+        self.permissions.as_ref().or_else(|| {
+            self.agents
+                .as_ref()
+                .filter(|_| agent == "claude")
+                .map(policy::rules::agent_outputs::McpAgents::claude_permissions)
+        })
+    }
+
+    pub(crate) fn declares_tool_permissions(&self) -> bool {
+        self.permissions.is_some() || self.agents.is_some()
+    }
+
     pub(crate) fn matches(&self, connection: &Connection) -> Result<bool, Error> {
         let transport = serde_json::to_value(&connection.transport).map_err(|_| Error::Syntax)?;
         if transport["type"] != self.transport {

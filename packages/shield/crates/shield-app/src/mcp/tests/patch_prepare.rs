@@ -3,9 +3,9 @@ use std::{fs, os::unix::fs::symlink, path::Path};
 
 const DIFF: &str = "diff --git a/readme.txt b/readme.txt\nindex abcd123..abce123 100644\n--- a/readme.txt\n+++ b/readme.txt\n@@ -1,2 +1,2 @@ example heading\n-old\n+new\n *** Update File: literal.txt\n@@ -5 +5,2 @@\n stable\n+another\n";
 
-fn call(server: Server, args: Value) -> Value {
+fn call(server: Server, args: &Value) -> Value {
     let mut messages = initialize(&json!({}), "codex").to_vec();
-    messages.push(tool(json!(2), "patch_prepare", &args));
+    messages.push(tool(json!(2), "patch_prepare", args));
     let outputs = exchange(server, &messages);
     reply(&outputs, &json!(2))["result"].clone()
 }
@@ -19,7 +19,7 @@ fn patch_prepare_batches_two_files_for_the_native_hook_without_reading_content()
     let original = [0xff, 0xfe];
     fs::write(&path, original).unwrap();
     let second = "diff --git a/.shield/config.yml b/.shield/config.yml\n--- a/.shield/config.yml\n+++ b/.shield/config.yml\n@@ -1 +1 @@\n-before\n+after\n";
-    let result = call(server, json!({"patch":format!("{DIFF}{second}")}));
+    let result = call(server, &json!({"patch":format!("{DIFF}{second}")}));
     assert_eq!(result["isError"], false, "{result}");
     let data = &result["structuredContent"]["data"];
     assert_eq!(data["target_root"], root.as_str());
@@ -77,7 +77,7 @@ fn patch_prepare_accepts_only_a_verified_hub_checkout_root_of_this_project() {
     let run = |context: &crate::review::Context, target: &Path| {
         call(
             Server::for_review(context.clone()).unwrap(),
-            json!({"patch":DIFF,"checkout":target}),
+            &json!({"patch":DIFF,"checkout":target}),
         )
     };
     assert_eq!(run(&context, &checkout)["isError"], true);
@@ -106,12 +106,12 @@ fn patch_prepare_accepts_only_a_verified_hub_checkout_root_of_this_project() {
         let server = Server::for_review(context.clone()).unwrap();
         let result = call(
             server,
-            json!({"patch":DIFF.replace("readme.txt", path),"checkout":checkout}),
+            &json!({"patch":DIFF.replace("readme.txt", path),"checkout":checkout}),
         );
         assert_eq!(result["isError"], true, "{result}");
         assert!(result["structuredContent"]["data"].is_null());
     }
-    let unrelated = call(server, json!({"patch":DIFF,"checkout":checkout}));
+    let unrelated = call(server, &json!({"patch":DIFF,"checkout":checkout}));
     assert_eq!(unrelated["isError"], true);
     assert_eq!(
         fs::read_to_string(checkout.join("readme.txt")).unwrap(),

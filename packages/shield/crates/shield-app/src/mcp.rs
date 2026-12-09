@@ -91,7 +91,7 @@ impl Server {
         let connection = Arc::new(crate::review::mcp::Connection::enrolled(&context)?);
         let preparations = Arc::new(crate::review::preparation_tasks::Runtime::new(&context));
         Ok(Self {
-            pack_update_worker: Default::default(),
+            pack_update_worker: crate::mcp_io::update::PackUpdateWorker::default(),
             worker_startup_issue: std::sync::OnceLock::new(),
             review: RwLock::new(Arc::new(context)),
             connection,

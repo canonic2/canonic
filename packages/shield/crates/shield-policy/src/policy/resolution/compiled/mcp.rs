@@ -59,27 +59,30 @@ impl ResolvedMcp {
 }
 
 impl Plan {
-    pub(crate) fn has_claude_mcp_permissions(&self) -> bool {
+    pub(crate) fn has_mcp_tool_permissions(&self) -> bool {
         self.metadata.packs.iter().any(|pack| {
             pack.document
                 .mcp_integrations
                 .values()
-                .any(|integration| integration.agents.is_some())
+                .any(crate::mcp_connections::Integration::declares_tool_permissions)
         })
     }
 
-    pub(crate) fn claude_mcp_permissions(
+    /// The strictest whole-tool decision that matching integrations declare
+    /// for `agent`'s alias of this connection.
+    pub(crate) fn mcp_tool_permissions(
         &self,
         connection: &Connection,
+        agent: &str,
     ) -> Result<BTreeMap<String, Decision>, Error> {
         let mut decisions = BTreeMap::<String, Decision>::new();
-        if !connection.enabled || !connection.agents.contains_key("claude") {
+        if !connection.enabled || !connection.agents.contains_key(agent) {
             return Ok(decisions);
         }
         for pack in &self.metadata.packs {
             let association = connection.packs.get(&pack.document.id);
             for (name, integration) in &pack.document.mcp_integrations {
-                let Some(outputs) = &integration.agents else {
+                let Some(permissions) = integration.tool_permissions(agent) else {
                     continue;
                 };
                 if association.is_some_and(|selected| selected != name)
@@ -87,7 +90,7 @@ impl Plan {
                 {
                     continue;
                 }
-                for (tool, decision) in outputs.claude_permissions() {
+                for (tool, decision) in permissions {
                     let decision = decision.selected(pack.profile);
                     decisions
                         .entry(tool.clone())
