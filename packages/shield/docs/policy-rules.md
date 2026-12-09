@@ -1281,9 +1281,29 @@ even when their tests can never hold together.
 
 ### Codex prefix rules
 
+Shield publishes Codex prefixes so that Codex does not prompt for the commands
+they cover and passes them to Shield, which decides:
+
+| Shield's decision | What happens to a covered command |
+| --- | --- |
+| Allow | It runs without a prompt, outside Codex's sandbox. |
+| Ask | Shield refuses it, even under `allow-asks`. With explicit policy it offers a one-time `request_approve`, so you still review it. |
+| Deny | Shield refuses it. |
+
+A prefix never allows a command by itself; Shield's rules make every decision.
+The same applies to [native MCP tool permissions](mcp-connections.md#choose-the-decisions),
+which remove the agent's prompt for a tool while Shield decides each call.
+Two things to keep in mind:
+
+- An allowed covered command runs outside Codex's sandbox. That lets commands
+  such as `aws` reach the network, and it means Shield's Allow rules are the
+  only check on it.
+- Prefixes rely on Shield's hooks running. Codex loads `.codex/rules/` only
+  for a trusted project, and runs a project's hooks only after you approve them
+  with `/hooks`. Until then, a covered command runs without Shield's check.
+
 `agents.codex.prefixes`, which needs the `agent-outputs-v1` capability, lists
-the command prefixes Codex may run outside its sandbox. That matters for
-commands such as `aws` that need the network. Shield publishes declarations
+the command prefixes for one rule. Shield publishes declarations
 from selected packs after applying their profiles, conditions and overrides,
 and from active custom rules. An effective Allow with a declared prefix
 contributes to `.codex/rules/shield.rules`. Ask, Deny and disabled rules
@@ -1304,7 +1324,9 @@ may add tokens after it. A rule matching `aws logs` can list
 argument prefix must be literals or a `one_of` of literals.
 
 In explicit-policy projects, a selected pack can declare a prefix containing
-only the executable. List one literal basename or `~/` path per prefix.
+only the executable. This hands every invocation of the executable to Shield,
+whether its rules allow it or ask, so you see Shield's approval instead of a
+Codex prompt. List one literal basename or `~/` path per prefix.
 A pack can list up to 16 unique prefixes, each at most 128 bytes. Use
 `codex-executable-prefixes-v1` for the declaration and also declare
 `codex-home-executable-prefixes-v1` when any prefix starts with `~/`.

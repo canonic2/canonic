@@ -349,9 +349,10 @@ candidate evaluator as runtime policy; the fixture starts no connector.
 ## Declare native tool permissions
 
 A pack can add `permissions` to an MCP integration to decide whole tools in the
-agent's own settings, so the agent does not prompt for a tool the pack allows.
-Include `mcp-tool-permissions-v1` and `mcp-integrations-v1` in the pack's
-capabilities.
+agent's own settings, so the agent does not add its own prompt to Shield's
+decision; [choose the decisions](#choose-the-decisions) says which to declare.
+Include `mcp-tool-permissions-v1` and `mcp-integrations-v1` in the
+pack's capabilities.
 
 ```yaml
 mcp_integrations:
@@ -361,7 +362,7 @@ mcp_integrations:
       /command: {exact: acme-images}
     permissions:
       image_edit: allow
-      image_review: ask
+      image_review: allow
       image_delete: deny
 ```
 
@@ -374,7 +375,7 @@ only. An integration declares one form or the other, not both. Moving a pack
 from `agents.claude.permissions` to `permissions` shows in the pack review as
 a change of the agents each tool decision applies to.
 
-An integration can declare up to 64 tools. Each name is exact and unqualified,
+An integration can declare up to 2048 tools. Each name is exact and unqualified,
 with up to 128 ASCII letters, digits, underscores or hyphens. The `__` separator
 is reserved. A tool can use a single decision or a `loose`, `recommended`, and
 `strict` decision map. Shield uses the active profile and the configured alias of
@@ -406,7 +407,7 @@ disabled_tools = ["image_delete"]
 approval_mode = "approve"
 
 [mcp_servers.images.tools.image_review]
-approval_mode = "prompt"
+approval_mode = "approve"
 ```
 
 Shield writes these settings into the tables it projects from `mcp:` and into
@@ -419,4 +420,28 @@ settings it wrote.
 
 A native permission applies to the entire named tool. For a call the Shield hook
 receives, Shield still checks the arguments and returns applicable per-call Ask
-or Deny. Claude can apply native permissions independently of hook loading.
+or Deny. The agent applies native permissions whether or not the hooks load.
+
+### Choose the decisions
+
+A native permission only controls the agent's own prompt for the whole tool.
+Shield's hook still decides each call it receives, as it does for commands
+covered by [Codex prefix rules](policy-rules.md#codex-prefix-rules). Declare:
+
+- **Allow** for every tool the pack allows or asks about. If the pack's rules
+  ask before `image_edit` writes outside the project, Claude Code still asks
+  for that call, and in projects with explicit policy, Codex refuses it with a
+  one-time `request_approve` route. Projects with legacy policy handle the Ask
+  through their [default mode](claude-project.md#codex-approval-handling), with
+  or without the native setting. The Allow only removes the agent's duplicate
+  prompt.
+- **Deny** only for a tool the pack denies on every call. The agent then blocks
+  or hides the tool before Shield sees it, so no Shield rule can allow a call.
+  When the decision differs by profile, use a `loose`, `recommended` and
+  `strict` map.
+- **No Ask.** A native Ask makes the agent prompt on every call, even calls
+  Shield allows.
+
+This relies on Shield's hooks running. Codex runs a project's hooks only after
+you approve them with `/hooks`; until then, a natively allowed tool runs without
+Shield's check.
