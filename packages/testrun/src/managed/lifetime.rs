@@ -188,17 +188,10 @@ impl Caller {
                 {
                     return Ok(None);
                 }
-                let owner = storage::read::<Connection>(&entry.path().join("owner.json"))?;
-                if let Some(owner) = &owner {
-                    self.validate_saved(directory, owner)?;
-                    if owner.directory != entry.path() {
-                        return Err(Error::new(
-                            "STATE_IO",
-                            "Device actor location does not match its record",
-                        ));
-                    }
-                }
-                Ok(owner)
+                let path = entry.path();
+                storage::read::<Connection>(&path.join("owner.json"))?
+                    .map(|owner| self.validate_owner(directory, &path, owner))
+                    .transpose()
             })();
             match owner {
                 Ok(Some(owner)) => {

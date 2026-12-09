@@ -518,6 +518,145 @@ pub(super) fn selected(mcp: &Mcp) -> (std::path::PathBuf, Value) {
     (path, record)
 }
 
+fn aliased_actor(mcp: &Mcp, record: &Value) -> std::path::PathBuf {
+    let workspace = mcp._directory.path().canonicalize().unwrap();
+    let alias = workspace.join("alias");
+    std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+    let actor = std::path::Path::new(record["directory"].as_str().unwrap());
+    alias.join(actor.strip_prefix(workspace).unwrap())
+}
+
+#[tokio::test]
+async fn saved_actor_alias_reconnects_and_preserves_cli_and_mcp_history() {
+    let mut mcp = super::network_recovery::connected().await;
+    let (selection, mut old) = selected(&mcp);
+    let target = old["target"].as_str().unwrap().to_owned();
+    let acted = mcp
+        .tool(
+            "act",
+            json!({"actions":[{"action":"tap","point":{"x":0.5,"y":0.5}}]}),
+        )
+        .await;
+    let last = &acted["data"]["lastAction"];
+    assert_eq!(last["status"], "completed", "{acted}");
+    let action_id = last["actionId"].as_str().unwrap();
+    let archived = mcp.archived_action(last).await;
+    let closed = mcp.tool("disconnect", json!({})).await;
+    assert_eq!(closed["data"]["closed"], true, "{closed}");
+
+    let alias = aliased_actor(&mcp, &old);
+    old["directory"] = json!(alias);
+    std::fs::write(&selection, serde_json::to_vec(&old).unwrap()).unwrap();
+    let records = selection.parent().unwrap();
+    let mut receipts = vec![records.join("last-action.json")];
+    receipts.extend(
+        std::fs::read_dir(records.join("receipts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path()),
+    );
+    let receipts: Vec<_> = receipts
+        .into_iter()
+        .map(|path| {
+            let mut receipt: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            receipt["connection"]["directory"] = json!(alias);
+            let bytes = serde_json::to_vec(&receipt).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            (path, bytes)
+        })
+        .collect();
+
+    let connected = mcp.tool("connect", json!({"targetId":target})).await;
+    assert_eq!(connected["data"]["state"], "ready", "{connected}");
+    assert_eq!(connected["data"]["reused"], false, "{connected}");
+    assert_eq!(connected["data"]["lastAction"]["actionId"], action_id);
+    assert_ne!(selected(&mcp).1["epoch"], old["epoch"]);
+    assert_eq!(mcp.archived_action(last).await, archived);
+
+    let owner = mcp.owner_pid().await;
+    let closed = mcp.tool("disconnect", json!({})).await;
+    assert_eq!(closed["data"]["closed"], true, "{closed}");
+    // An offline CLI can still address the previous epoch by ID or page.
+    mcp.kill_server().await;
+    manager_exits(&owner).await;
+    let outcome = run(
+        &mcp,
+        &["status", "--target", &target, "--action-id", action_id],
+    )
+    .await;
+    assert_eq!(outcome["action"], archived);
+    let history = run(&mcp, &["status", "--target", &target, "--history"]).await;
+    assert_eq!(history["history"][0]["actionId"], action_id, "{history}");
+    assert_eq!(history["history"][0]["status"], "completed", "{history}");
+    assert_eq!(mcp.commands(), ["'input' 'tap' '50' '100'"]);
+    for (path, bytes) in receipts {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn saved_actor_alias_recovers_the_same_held_owner_when_selection_is_missing() {
+    let mut mcp = super::network_recovery::connected().await;
+    let (selection, mut owner) = selected(&mcp);
+    let path = std::path::Path::new(owner["directory"].as_str().unwrap()).join("owner.json");
+    owner["directory"] = json!(aliased_actor(&mcp, &owner));
+    let bytes = serde_json::to_vec(&owner).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::remove_file(selection).unwrap();
+
+    let reconnected = mcp
+        .tool("connect", json!({"targetId":owner["target"]}))
+        .await;
+    assert_eq!(reconnected["data"]["reused"], true, "{reconnected}");
+    assert_eq!(selected(&mcp).1["epoch"], owner["epoch"]);
+    let closed = mcp.tool("disconnect", json!({})).await;
+    assert_eq!(closed["data"]["closed"], true, "{closed}");
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn saved_actor_alias_rejects_foreign_and_redirected_actor_paths() {
+    let mut mcp = super::network_recovery::connected().await;
+    let (selection, original) = selected(&mcp);
+    let actor = std::path::Path::new(original["directory"].as_str().unwrap());
+    let alias = aliased_actor(&mcp, &original);
+    let foreign = crate::Workspace::new();
+    let misplaced = foreign.data_root().join(
+        actor
+            .strip_prefix(mcp._directory.data_root().canonicalize().unwrap())
+            .unwrap(),
+    );
+    let redirect = alias.with_file_name("o-redirected");
+    std::os::unix::fs::symlink(actor, &redirect).unwrap();
+    for (directory, code) in [
+        (misplaced, "STATE_IO"),
+        (
+            alias.join("..").join(actor.file_name().unwrap()),
+            "STATE_IO",
+        ),
+        (redirect, "UNAUTHORIZED"),
+    ] {
+        let mut invalid = original.clone();
+        invalid["directory"] = json!(directory);
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        std::fs::write(&selection, &bytes).unwrap();
+        let refused = mcp
+            .tool("connect", json!({"targetId":original["target"]}))
+            .await;
+        assert_eq!(refused["code"], code, "{refused}");
+        assert_eq!(std::fs::read(&selection).unwrap(), bytes);
+        assert!(!actor.join("stop.json").exists());
+    }
+    std::fs::write(&selection, serde_json::to_vec(&original).unwrap()).unwrap();
+    let recovered = mcp
+        .tool("connect", json!({"targetId":original["target"]}))
+        .await;
+    assert_eq!(recovered["data"]["reused"], true, "{recovered}");
+    let closed = mcp.tool("disconnect", json!({})).await;
+    assert_eq!(closed["data"]["closed"], true, "{closed}");
+    assert_eq!(mcp._directory.closed_cleanup()["complete"], true);
+}
+
 #[tokio::test]
 async fn connect_hands_over_legacy_build_without_replaying_input_or_losing_history() {
     let serial = format!("Acme-build-handover-{}", uuid::Uuid::new_v4().simple());

@@ -26,84 +26,63 @@ pub(super) async fn settle(service: Arc<Service>) {
     service.set_lost(blockers);
 }
 
-/// Owner records of this layout under `root`, unparsed. Owner records sit
-/// in the target directories of each records directory.
-fn records(root: &Path) -> Vec<Value> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return found;
-    };
+/// Pools of this layout with at least one actor whose cleanup needs attention.
+fn unfinished_pools(root: &Path) -> impl Iterator<Item = PathBuf> {
     let prefix = format!("v{}-", super::WIRE);
-    for entry in entries.take(4096).flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
-            continue;
-        }
-        for parent in
-            std::iter::once(entry.path()).chain(super::selection::target_directories(&entry.path()))
-        {
-            let Ok(owners) = std::fs::read_dir(&parent) else {
-                continue;
-            };
-            for owner in owners.take(4096).flatten() {
-                if owner.file_name().to_string_lossy().starts_with("o-")
-                    && let Ok(Some(record)) =
-                        storage::read::<Value>(&owner.path().join("owner.json"))
-                {
-                    found.push(record);
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .take(4096)
+        .flatten()
+        .filter_map(move |entry| {
+            if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+                return None;
+            }
+            let pool = entry.path();
+            if crate::artifacts::check_private_directory(&pool).is_err() {
+                return None;
+            }
+            for parent in
+                std::iter::once(pool.clone()).chain(super::selection::target_directories(&pool))
+            {
+                let Ok(owners) = std::fs::read_dir(&parent) else {
+                    continue;
+                };
+                for owner in owners.take(4096).flatten() {
+                    if !owner.file_name().to_string_lossy().starts_with("o-") {
+                        continue;
+                    }
+                    let actor = owner.path();
+                    if incomplete(&actor) {
+                        return Some(pool);
+                    }
                 }
             }
-        }
-    }
-    found
+            None
+        })
 }
 
-/// The records directory an owner record's directory belongs to.
-fn records_of(owner: &Path) -> Option<&Path> {
-    let parent = owner.parent()?;
-    if parent.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .starts_with(super::selection::TARGET_PREFIX)
-    }) {
-        parent.parent()
-    } else {
-        Some(parent)
-    }
-}
-
-fn incomplete(record: &Value) -> bool {
-    record["directory"].as_str().is_some_and(|directory| {
-        storage::read::<Value>(&Path::new(directory).join("cleanup.json"))
+fn incomplete(actor: &Path) -> bool {
+    // Discovery reads the scanned actor's own cleanup marker. Settlement
+    // validates the owner record and lease before doing further work.
+    storage::read::<Value>(&actor.join("owner.json"))
+        .is_ok_and(|record| record.is_some_and(|record| record["directory"].is_string()))
+        && storage::read::<Value>(&actor.join("cleanup.json"))
             .ok()
             .flatten()
             .is_none_or(|cleanup| cleanup["complete"] != true)
-    })
 }
 
 /// Records directories with unfinished cleanup, as recovery after a manager
 /// loss finds them.
 pub(super) fn unfinished(root: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
-    for record in records(root) {
-        if !incomplete(&record) {
-            continue;
-        }
-        let Some(directory) = record["directory"]
-            .as_str()
-            .and_then(|directory| records_of(Path::new(directory)))
-        else {
-            continue;
-        };
-        if !found.iter().any(|existing| existing == directory) {
-            found.push(directory.to_owned());
-        }
-    }
-    found
+    unfinished_pools(root).collect()
 }
 
 /// Whether durable records show cleanup that recovery may settle: the rule
 /// for starting an absent manager for a recovery request.
 pub(crate) fn recovery_needed(root: &Path) -> bool {
-    records(root).iter().any(incomplete)
+    unfinished_pools(root).next().is_some()
 }
 
 #[cfg(test)]
@@ -144,5 +123,41 @@ mod tests {
         assert!(!recovery_needed(&state));
         owner(&state, super::super::WIRE, None);
         assert!(recovery_needed(&state));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_actor_alias_recovery_uses_cleanup_in_the_scanned_pool() {
+        let fixture = super::super::tests::root();
+        let workspace = fixture.path().canonicalize().unwrap();
+        let root = workspace.join("state");
+        storage::directory(&root).unwrap();
+        let foreign = workspace.join("foreign");
+        storage::directory(&foreign).unwrap();
+        let protocol = super::super::WIRE;
+        let actor = owner(&root, protocol, Some(true));
+        let foreign_actor = owner(&foreign, protocol, Some(false));
+        let alias = workspace.join("alias");
+        std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+        std::os::unix::fs::symlink(
+            foreign_actor.parent().unwrap(),
+            root.join(format!("v{protocol}-redirected")),
+        )
+        .unwrap();
+        let record_path = actor.join("owner.json");
+        let mut record: Value = storage::read(&record_path).unwrap().unwrap();
+        record["directory"] = json!(alias.join(actor.strip_prefix(&workspace).unwrap()));
+        storage::write(&record_path, &record).unwrap();
+        assert!(!recovery_needed(&root));
+
+        record["directory"] = json!(foreign_actor);
+        storage::write(&record_path, &record).unwrap();
+        assert!(!recovery_needed(&root));
+
+        record["directory"] = json!(alias.join(actor.strip_prefix(&workspace).unwrap()));
+        storage::write(&record_path, &record).unwrap();
+        storage::write(&actor.join("cleanup.json"), &json!({"complete":false})).unwrap();
+        assert_eq!(unfinished(&root), [actor.parent().unwrap()]);
+        assert!(recovery_needed(&root));
     }
 }
