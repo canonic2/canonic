@@ -1,20 +1,16 @@
 //! JSON lines over a managed workspace pipe, with bounded frames and foreground ownership.
 
-use super::{error, native::Kind, request_cancelled, usage::CodexSnapshots};
+use super::{Stop, StopCheck, error, native::Kind, request_cancelled, usage::CodexSnapshots};
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
     workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
 };
-use canonic_mcp_kit::stdio::Context;
 use serde_json::Value;
 use std::{
     net::Shutdown,
     path::Path,
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -26,6 +22,7 @@ pub(super) struct Connection {
     frames: Option<Receiver<Result<Received>>>,
     reader: Option<JoinHandle<()>>,
     observation: Observation,
+    stop: StopCheck,
 }
 
 pub(super) struct Received {
@@ -34,15 +31,7 @@ pub(super) struct Received {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Observation(Arc<Mutex<Watchers>>);
-
-#[derive(Default)]
-struct Watchers {
-    closed: bool,
-    question: Option<QuestionWatch>,
-    retire: Option<Box<dyn FnOnce() + Send>>,
-    codex: Option<CodexCapture>,
-}
+pub(super) struct Observation(Arc<Mutex<Option<CodexCapture>>>);
 
 struct CodexCapture {
     thread: String,
@@ -88,43 +77,13 @@ impl CodexCapture {
     }
 }
 
-struct QuestionWatch {
-    changed: Arc<AtomicBool>,
-    matches: Box<dyn Fn(&Value) -> bool + Send>,
-}
-
 impl Observation {
-    fn watchers(&self) -> MutexGuard<'_, Watchers> {
+    fn capture(&self) -> MutexGuard<'_, Option<CodexCapture>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn watch_question(
-        &self,
-        matches: impl Fn(&Value) -> bool + Send + 'static,
-    ) -> Arc<AtomicBool> {
-        let mut watchers = self.watchers();
-        let changed = Arc::new(AtomicBool::new(watchers.closed));
-        watchers.question = Some(QuestionWatch {
-            changed: changed.clone(),
-            matches: Box::new(matches),
-        });
-        changed
-    }
-
-    pub(crate) fn on_close(&self, retire: impl FnOnce() + Send + 'static) -> bool {
-        let mut watchers = self.watchers();
-        if watchers.closed {
-            drop(watchers);
-            retire();
-            false
-        } else {
-            watchers.retire = Some(Box::new(retire));
-            true
-        }
-    }
-
     pub(super) fn bind_codex(&self, thread: &str) {
-        self.watchers().codex = Some(CodexCapture {
+        *self.capture() = Some(CodexCapture {
             thread: thread.to_owned(),
             turn: None,
             completed: false,
@@ -134,8 +93,7 @@ impl Observation {
     }
 
     pub(super) fn codex_usage(&self, turn: Option<&str>) -> (CodexSnapshots, bool) {
-        self.watchers()
-            .codex
+        self.capture()
             .as_ref()
             .filter(|capture| turn.is_some() && capture.turn.as_deref() == turn)
             .map_or_else(Default::default, |capture| {
@@ -150,9 +108,9 @@ impl Observation {
         protocol: bool,
     ) -> bool {
         let at = Instant::now();
-        let mut watchers = self.watchers();
+        let mut capture = self.capture();
         if let Ok(frame) = &frame {
-            if let Some(codex) = watchers.codex.as_mut() {
+            if let Some(codex) = capture.as_mut() {
                 codex.record(frame);
             }
             // Telemetry never takes a slot needed by an approval, withdrawal
@@ -161,41 +119,18 @@ impl Observation {
                 return true;
             }
         }
-        let changed = watchers
-            .question
-            .as_ref()
-            .filter(|question| frame.as_ref().is_ok_and(|frame| (question.matches)(frame)));
-        if send
-            .try_send(frame.map(|frame| Received { frame, at }))
-            .is_err()
-        {
-            return false;
-        }
-        // Arm and publish under one lock. A newly armed caller can drain everything
-        // published before the watch, and a wake observes the queued frame.
-        if let Some(question) = changed {
-            question.changed.store(true, Ordering::Release);
-        }
-        true
-    }
-
-    fn finish(&self) {
-        let retire = {
-            let mut watchers = self.watchers();
-            watchers.closed = true;
-            if let Some(question) = watchers.question.take() {
-                question.changed.store(true, Ordering::Release);
-            }
-            watchers.retire.take()
-        };
-        if let Some(retire) = retire {
-            retire();
-        }
+        send.try_send(frame.map(|frame| Received { frame, at }))
+            .is_ok()
     }
 }
 
 impl Connection {
-    pub(super) fn new(session: ProtocolSession, kind: Kind, measure: bool) -> Result<Self> {
+    pub(super) fn new(
+        session: ProtocolSession,
+        kind: Kind,
+        measure: bool,
+        stop: StopCheck,
+    ) -> Result<Self> {
         session
             .stream
             .set_write_timeout(Some(Duration::from_millis(500)))?;
@@ -205,14 +140,13 @@ impl Connection {
         let source = observation.clone();
         let reader = thread::Builder::new().spawn(move || {
             read(&stream, &send, &source, kind, measure);
-            drop(send);
-            source.finish();
         })?;
         Ok(Self {
             session,
             frames: Some(frames),
             reader: Some(reader),
             observation,
+            stop,
         })
     }
 
@@ -220,19 +154,27 @@ impl Connection {
         &self.session.execution
     }
 
-    pub(super) fn execution_error(&self, root: &Path, context: &Context, cause: Error) -> Error {
+    pub(super) fn execution_error(
+        &self,
+        root: &Path,
+        stopped: &impl Fn() -> bool,
+        cause: Error,
+    ) -> Error {
         if !matches!(cause.code.as_str(), "agent_disconnected" | "io_error") {
             return cause;
         }
-        let cancelled = || context.check().is_err();
         self.session
-            .failure(root, cancelled)
-            .or_else(|| cancelled().then(request_cancelled))
+            .failure(root, stopped)
+            .or_else(|| stopped().then(request_cancelled))
             .unwrap_or(cause)
     }
 
     pub(super) fn observation(&self) -> &Observation {
         &self.observation
+    }
+
+    pub(super) fn stop(&self) -> Option<Stop> {
+        (self.stop)()
     }
 
     pub(super) fn send(&mut self, frame: &Value) -> Result<()> {
@@ -244,6 +186,11 @@ impl Connection {
             ));
         }
         bytes.push(b'\n');
+        // A cancellation that has been signalled before this delivery point
+        // wins, even if a native startup reply arrived during a blocking read.
+        if let Some(stop) = self.stop() {
+            return Err(stop.error());
+        }
         for chunk in bytes.chunks(MAX_FRAME) {
             write_frame(&self.session.stream, DATA, chunk)?;
         }
@@ -266,8 +213,7 @@ impl Connection {
         }
     }
 
-    /// Release native execution ownership without waiting for reporting or the
-    /// reader's close callback, which may itself be dropping the pending run.
+    /// Release native execution ownership without waiting for reporting.
     pub(super) fn shutdown(&self) {
         let _ = self.session.stream.shutdown(Shutdown::Both);
         let _ = self.session.owner.shutdown(Shutdown::Both);
@@ -278,10 +224,7 @@ impl Drop for Connection {
     fn drop(&mut self) {
         self.shutdown();
         self.frames.take();
-        // Transport-driven retirement can drop the run on this reader itself.
-        if let Some(reader) = self.reader.take()
-            && reader.thread().id() != thread::current().id()
-        {
+        if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
     }

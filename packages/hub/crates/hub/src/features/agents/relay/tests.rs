@@ -160,10 +160,14 @@ fn native_session_and_turn_mismatches_do_not_publish_a_prompt() {
 }
 
 fn run(kind: Kind) -> (Run, UnixStream, UnixStream) {
+    run_with_stop(kind, Arc::new(|| None))
+}
+
+fn run_with_stop(kind: Kind, stop: StopCheck) -> (Run, UnixStream, UnixStream) {
     let (stream, peer) = UnixStream::pair().unwrap();
     let (owner, parent) = UnixStream::pair().unwrap();
     let run = Run {
-        io: Connection::new(ProtocolSession::fixture(stream, owner), kind, false).unwrap(),
+        io: Connection::new(ProtocolSession::fixture(stream, owner), kind, false, stop).unwrap(),
         kind,
         root: "/workspace".into(),
         workspace: "workspace".into(),
@@ -184,6 +188,31 @@ fn run(kind: Kind) -> (Run, UnixStream, UnixStream) {
         permission_mode: None,
     };
     (run, peer, parent)
+}
+
+#[test]
+fn cancellation_at_native_handshake_prevents_prompt_delivery() {
+    let (mut run, peer, _) = run_with_stop(Kind::Codex, Arc::new(|| Some(Stop::Cancelled)));
+    run.phase = Phase::Thread;
+    let reply = json!({"id":2,"result":{"thread":{"id":"session"}}});
+    assert_eq!(
+        run.frame(&reply, Instant::now()).unwrap_err().code,
+        "request_cancelled"
+    );
+    drop(run);
+    assert!(read_frame(&peer).unwrap().is_none());
+}
+
+#[test]
+fn known_native_completion_wins_over_stop_while_verifying_usage() {
+    for stop in [Stop::Cancelled, Stop::Interrupted] {
+        let (mut run, _, _) = run_with_stop(Kind::Codex, Arc::new(move || Some(stop)));
+        run.phase = Phase::VerifyTail(Instant::now() + HISTORY_LIMIT);
+        run.text = "completed result".into();
+        let result = run.advance(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(result["outcome"], "completed");
+        assert_eq!(result["text"], "completed result");
+    }
 }
 
 #[test]
@@ -247,7 +276,7 @@ fn two_questions_from_one_child_resolve_by_request_id_and_ignore_late_answers() 
             Kind::Claude => assert_eq!(reply["response"]["request_id"], "8"),
         }
         assert_eq!(outcome(kind, &reply), &json!({"action":"accept"}));
-        assert!(run.first_question().is_none());
+        assert!(run.questions().is_none());
     }
 }
 
@@ -296,7 +325,7 @@ fn unsupported_native_inputs_fail_the_turn_and_claude_mismatched_results_refuse(
     let reply: Value = serde_json::from_slice(&reply).unwrap();
     assert_eq!(reply["id"], request["id"]);
     assert_eq!(reply["error"]["code"], -32000);
-    assert!(codex.first_question().is_none());
+    assert!(codex.questions().is_none());
     codex.complete(Outcome::Interrupted, Instant::now());
     assert!(codex.resumable().is_none());
 

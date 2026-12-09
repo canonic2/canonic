@@ -9,23 +9,19 @@ mod usage;
 use crate::features::agents::permission_mode::Selection;
 use crate::features::reporting::{Coverage, Measurement, Outcome, Tokens};
 use crate::workspaces::{self, Error, Result, client::agent_terminal::Start};
-use canonic_mcp_kit::{
-    elicitation::{Relay, Request, Requests, Response},
-    stdio::Context,
-};
+use canonic_mcp_kit::elicitation::{Relay, Requests, Response};
 use native::{Kind, Source};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::{Duration, Instant},
 };
-use transport::{Connection, Observation};
+use transport::Connection;
 use usage::Usage;
 
 const INIT_LIMIT: Duration = Duration::from_secs(30);
 const HISTORY_LIMIT: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(50);
 const MAX_NATIVE_REQUESTS: usize = 128;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 
@@ -79,21 +75,37 @@ pub(super) fn error(code: &str, message: &str) -> Error {
 }
 
 fn request_cancelled() -> Error {
-    error("request_cancelled", "The starting request ended")
+    error("request_cancelled", "The agent Task stopped")
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Stop {
+    Cancelled,
+    Interrupted,
+}
+
+pub(crate) type StopCheck = Arc<dyn Fn() -> Option<Stop> + Send + Sync>;
+
+impl Stop {
+    fn error(self) -> Error {
+        match self {
+            Self::Cancelled => request_cancelled(),
+            Self::Interrupted => error(
+                "agent_relay_interrupted",
+                "The originating MCP connection closed",
+            ),
+        }
+    }
 }
 
 impl Run {
-    pub(crate) fn observe(&self) -> Observation {
-        self.io.observation().clone()
-    }
-
     pub(crate) fn start(
         root: &Path,
         input: &Start,
         prompt: String,
         resume: Option<Resume>,
         measurement: Option<Measurement>,
-        context: &Context,
+        stop: &StopCheck,
     ) -> Result<Self> {
         let kind = match input.kind.as_str() {
             "codex" => Kind::Codex,
@@ -111,21 +123,23 @@ impl Run {
             root,
             input,
             kind.arguments(input.model.as_deref()),
-            &|| context.check().is_err(),
+            &|| stop().is_some(),
         )
         .and_then(|session| {
             let permission_mode = session.permission_mode;
-            Connection::new(session, kind, measure).map(|io| (io, permission_mode))
+            Connection::new(session, kind, measure, Arc::clone(stop))
+                .map(|io| (io, permission_mode))
         });
         let (io, permission_mode) = match connection {
             Ok(connection) => connection,
             Err(mut cause) => {
+                if cause.code == "request_cancelled"
+                    && let Some(stop) = stop()
+                {
+                    cause = stop.error();
+                }
                 if let Some(measurement) = measurement {
-                    let status = if cause.code == "request_cancelled" {
-                        Outcome::Cancelled
-                    } else {
-                        Outcome::Failed
-                    };
+                    let status = error_outcome(&cause);
                     let saved =
                         measurement.finish(status, Coverage::Unknown, Tokens::default(), None);
                     attach_report_error(&mut cause, report_id.as_deref(), saved);
@@ -163,7 +177,7 @@ impl Run {
             permission_mode,
         };
         if let Err(cause) = run.io.send(&kind.initialize()) {
-            let cause = run.io.execution_error(root, context, cause);
+            let cause = run.io.execution_error(root, &|| stop().is_some(), cause);
             return Err(run.fail(cause));
         }
         Ok(run)
@@ -213,18 +227,17 @@ impl Run {
     }
 
     /// Drain already observable resolutions and replies before publishing or settling input.
-    pub(crate) fn advance(&mut self, context: &Context, wait: bool) -> Result<Option<Value>> {
-        self.advance_frames(context, wait).map_err(|cause| {
-            let cause = self.io.execution_error(&self.root, context, cause);
+    pub(crate) fn advance(&mut self, wait: Duration) -> Result<Option<Value>> {
+        self.advance_frames(wait).map_err(|cause| {
+            let cause = self
+                .io
+                .execution_error(&self.root, &|| self.io.stop().is_some(), cause);
             self.fail(cause)
         })
     }
 
-    fn advance_frames(&mut self, context: &Context, wait: bool) -> Result<Option<Value>> {
+    fn advance_frames(&mut self, mut wait: Duration) -> Result<Option<Value>> {
         loop {
-            if context.check().is_err() {
-                return Err(request_cancelled());
-            }
             if let Phase::Complete(outcome) = self.phase {
                 let mut result = self.result(outcome);
                 if let Err(error) = self.finish_measurement(outcome, true) {
@@ -232,6 +245,16 @@ impl Run {
                     result["report_error"] = json!(error.code);
                 }
                 return Ok(Some(result));
+            }
+            if let Some(stop) = self.io.stop() {
+                if matches!(self.phase, Phase::VerifyTail(_)) {
+                    // The turn already completed. Only optional usage history
+                    // was pending, so keep the outcome with unknown counters.
+                    self.preceding = None;
+                    self.phase = Phase::Complete(Outcome::Completed);
+                    continue;
+                }
+                return Err(stop.error());
             }
             match self.phase {
                 Phase::VerifyHead(deadline) if Instant::now() >= deadline => {
@@ -245,13 +268,7 @@ impl Run {
                 }
                 _ => {}
             }
-            let pending = self.questions.first().is_some();
-            let timeout = if wait && !pending {
-                POLL
-            } else {
-                Duration::ZERO
-            };
-            let frame = match self.io.receive(timeout) {
+            let frame = match self.io.receive(std::mem::take(&mut wait)) {
                 Ok(frame) => frame,
                 Err(_) if matches!(self.phase, Phase::VerifyTail(_)) => {
                     // The native turn already ended successfully. A failed
@@ -263,13 +280,17 @@ impl Run {
             };
             if let Some(received) = frame {
                 self.frame(&received.frame, received.at)?;
-            } else if pending || !wait {
-                return Ok(None);
-            } else if !matches!(self.phase, Phase::Running) && Instant::now() >= self.startup {
+            } else if matches!(
+                self.phase,
+                Phase::Initialize | Phase::Thread | Phase::Starting
+            ) && Instant::now() >= self.startup
+            {
                 return Err(error(
                     "agent_capability",
                     "The installed agent did not start its relay protocol. Check login, trust, and agent version in an attended terminal",
                 ));
+            } else {
+                return Ok(None);
             }
         }
     }
@@ -297,42 +318,26 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) fn first_question(&self) -> Option<&str> {
-        self.questions.first().map(|(key, _, _)| key)
-    }
-
-    pub(crate) fn watch_first_question(&self) -> Option<(String, Request, Arc<AtomicBool>)> {
-        let (key, source, request) = self.questions.first()?;
-        let kind = self.kind;
-        let session = self.session.clone()?;
-        let turn = self.turn.clone();
-        let id = source.id.clone();
-        let changed = self
-            .io
-            .observation()
-            .watch_question(move |frame| match kind {
-                Kind::Codex => {
-                    let params = &frame["params"];
-                    params["threadId"] == session
-                        && match frame["method"].as_str() {
-                            Some("serverRequest/resolved") => params["requestId"] == id,
-                            Some("turn/completed") => {
-                                params["turn"]["id"].as_str() == turn.as_deref()
-                            }
-                            _ => false,
-                        }
-                }
-                Kind::Claude => match frame["type"].as_str() {
-                    Some("control_cancel_request") => frame["request_id"] == id,
-                    Some("result") => true,
-                    _ => false,
-                },
-            });
-        Some((key.to_owned(), request.clone(), changed))
+    pub(crate) fn progress(&self) -> &'static str {
+        match self.phase {
+            Phase::Initialize | Phase::Thread | Phase::VerifyHead(_) | Phase::Starting => {
+                "Starting the agent turn"
+            }
+            Phase::Running => "Agent turn is running",
+            Phase::VerifyTail(_) | Phase::Complete(_) => "Finalizing the agent result",
+        }
     }
 
     pub(crate) fn questions(&self) -> Option<Requests> {
         self.questions.requests()
+    }
+
+    pub(crate) fn reject_input(&mut self, message: &str) -> Error {
+        let mut cause = error("agent_relay_unavailable", message);
+        cause
+            .context
+            .insert("execution".into(), json!(self.io.execution()));
+        self.fail(cause)
     }
 
     fn frame(&mut self, frame: &Value, at: Instant) -> Result<()> {
@@ -638,14 +643,18 @@ impl Run {
     }
 
     fn fail(&mut self, mut cause: Error) -> Error {
-        let status = match cause.code.as_str() {
-            "request_cancelled" => Outcome::Cancelled,
-            "agent_disconnected" => Outcome::Interrupted,
-            _ => Outcome::Failed,
-        };
+        let status = error_outcome(&cause);
         let saved = self.finish_measurement(status, status == Outcome::Failed);
         attach_report_error(&mut cause, self.report_id.as_deref(), saved);
         cause
+    }
+}
+
+fn error_outcome(cause: &Error) -> Outcome {
+    match cause.code.as_str() {
+        "request_cancelled" => Outcome::Cancelled,
+        "agent_disconnected" | "agent_relay_interrupted" => Outcome::Interrupted,
+        _ => Outcome::Failed,
     }
 }
 

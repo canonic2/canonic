@@ -69,25 +69,34 @@ def nested_call():
         [tools / "hub", "--project", project, "mcp", "serve"], env=environment,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     ) as process:
-        calls = [
-            {"id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-11-25", "capabilities": {},
-                "clientInfo": {"name": "fixture", "version": "1"},
-            }},
-            {"method": "notifications/initialized"},
-            {"id": 2, "method": "tools/call", "params": {"name": "agent_run", "arguments": {
-                "kind": "codex", "workspace": os.environ["HUB_WORKSPACE_ID"],
-                "prompt": "Nested child", "evidence": {"role": "reviewer"},
-            }}},
-        ]
-        for call in calls:
-            process.stdin.write(json.dumps({"jsonrpc": "2.0", **call}) + "\n")
+        def request(request_id, method, params):
+            params["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {
+                    "extensions": {"io.modelcontextprotocol/tasks": {}},
+                },
+            }
+            process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id,
+                                            "method": method, "params": params}) + "\n")
             process.stdin.flush()
-        for line in process.stdout:
-            reply = json.loads(line)
-            if reply.get("id") == 2:
+            return json.loads(process.stdout.readline())
+
+        created = request(1, "tools/call", {"name": "agent_run", "arguments": {
+            "kind": "codex", "workspace": os.environ["HUB_WORKSPACE_ID"],
+            "prompt": "Nested child", "evidence": {"role": "reviewer"},
+        }})["result"]
+        assert created["resultType"] == "task"
+        for request_id in range(2, 202):
+            reply = request(request_id, "tasks/get", {"taskId": created["taskId"]})
+            if reply.get("error", {}).get("data", {}).get("retryable"):
+                time.sleep(0.05)
+                continue
+            snapshot = reply["result"]
+            if snapshot["status"] == "completed":
                 process.stdin.close()
-                return json.dumps(reply["result"]["structuredContent"])
+                return json.dumps(snapshot["result"]["structuredContent"])
+            assert snapshot["status"] == "working", snapshot
+            time.sleep(0.05)
     raise AssertionError("nested client returned no result")
 
 
@@ -139,10 +148,21 @@ if kind == "codex":
         send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
              "turn": {"id": "fixture-turn", "status": "completed"}}})
         sys.exit(0)
+    if prompt == "Work until released":
+        pathlib.Path("relay-turn-started").touch()
+        wait_for_operator(kind)
+        send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+             "turn": {"id": turn_id, "status": "completed"}}})
+        sys.exit(0)
     question = {"id": "source-question", "method": "mcpServer/elicitation/request", "params": {
         "threadId": "fixture-thread", "turnId": turn_id, "serverName": "fixture-server",
         "message": message, "mode": "form", "requestedSchema": schema,
     }}
+    native_approval = prompt == "Review a native command"
+    if native_approval:
+        question = {"id": "source-question", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "fixture-thread", "turnId": turn_id,
+                               "cwd": os.getcwd(), "command": "printf Acme"}}
     send(question)
     if model == "fixture-usage-burst":
         for counter in range(1, 65):
@@ -173,8 +193,12 @@ if kind == "codex":
         question["id"] = "next-question"
         send(question)
     reply = receive()
-    assert reply["id"] == question["id"] and reply["result"]["action"] == "accept"
-    label = reply["result"]["content"]["label"]
+    assert reply["id"] == question["id"]
+    if native_approval:
+        label = reply["result"]["decision"]
+    else:
+        action = reply["result"]["action"]
+        label = reply["result"]["content"]["label"] if action == "accept" else action
     if model != "fixture-usage-burst":
         codex_usage("fixture-thread", turn_id, 100 if follow_up else 20, 4 if follow_up else 2)
     codex_usage("fixture-thread", turn_id, 120 if follow_up else 100, 9 if follow_up else 4)

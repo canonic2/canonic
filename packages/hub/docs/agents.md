@@ -147,16 +147,42 @@ For example, send the tool these arguments:
 ```
 
 Hub starts one foreground turn using the workspace's normal configuration
-and relays supported approvals and other supported prompts to this client.
-The same call returns the execution ID, workspace ID, outcome and up to
-64 KiB of assistant text when the turn finishes. It has no separate terminal
-milestone feed. For a Codex follow-up, call `agent_run` again on the
-same MCP connection with the same `kind` and `workspace`, a new `prompt`, and
-the `resume` token from the completed turn. Each turn ends its foreground
-execution. Hub reopens the same native conversation for the follow-up and
-returns an updated token on success. Tokens are single-use and expire when
-the connection closes or newer tokens fill its bounded history. Starting a
-follow-up spends the token. The call fails if Codex cannot reopen that thread.
+and returns a Task handle, even for a short turn. Each call must declare
+`io.modelcontextprotocol/tasks` in its modern MCP client capabilities. Keep
+the originating connection open and use the returned `taskId` with
+`tasks/get` to follow progress. A completed snapshot's `result` contains the
+execution ID, workspace ID, outcome and up to 64 KiB of assistant text. When
+the encoded text exceeds the Task budget, the result keeps a shorter excerpt
+and sets `text_truncated`.
+
+When the Task reports `input_required`, present the entries in
+`inputRequests` to the user. Send their decisions to `tasks/update` with
+the `taskId` and an `inputResponses` map keyed by the displayed requests.
+Hub checks the originating connection and client identity before accepting
+input. Use `tasks/cancel` on that connection to request cancellation. Poll
+`tasks/get` to see how the turn settled. A cancellation request does not
+undo any effects the agent has already produced.
+
+Treat the Task ID as a private credential. A connection to the same Hub
+server project can use the ID to recover a snapshot, including a result
+after the original connection closes. To recover a lost creation reply,
+pass an optional `request_id` of 32 freshly generated lowercase hex digits
+and poll `agent-` followed by that value. An exact retry while the record
+is retained returns that Task. A turn can work for up to 30 minutes. The Task
+is retained for one hour from creation. Both clocks pause for human input.
+If a server starts outside a project, its first explicit `project` gives it
+the Task's tracking scope. Reconnect from that project to poll a retained
+handle. If the starting
+connection closes during the turn, Hub releases its child and an unfinished
+Task settles as failed. Inspect the workspace before starting another turn
+because effects may have occurred.
+
+For a Codex follow-up, call `agent_run` on the same MCP connection with the
+same `kind` and `workspace`, a new `prompt`, and the `resume` token from the
+completed result. Hub reopens the same native conversation and returns an
+updated token on success. Tokens are single-use and expire when the
+connection closes or newer tokens fill its bounded history. Starting a
+follow-up spends the token. The turn fails if Codex cannot reopen that thread.
 
 If the relayed agent fails during startup and Hub records the execution
 failure, the tool returns `agent_execution_failed` with the execution ID,
@@ -183,12 +209,6 @@ ends the relayed turn. The same limit applies if a question or set of pending
 questions exceeds 64 KiB, including the input shown in a tool approval. A
 parent client might support only some MCP revisions, modes or form schemas.
 Hub reports those capability failures without supplying a decision.
-
-Keep the initiating MCP connection open through the turn. In legacy
-MCP, Hub presents one question at a time in the original call. In modern MCP,
-the client handles the interim response and repeats the same call with its
-`requestState` and your `inputResponses`. Closing the connection stops its
-relay runs. Hub offers no tool arguments for entering approvals or form answers.
 
 #### Save and compare run measurements
 
