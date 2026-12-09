@@ -1214,11 +1214,77 @@ fn native_handoff_refuses_an_allow_that_expires_after_evaluation() {
         let latest = decisions.last().unwrap();
         assert_eq!(latest["host_decision"], "deny", "{latest}");
         assert_eq!(latest["code"], "policy-changed", "{latest}");
-        if point == BeforeDisposition {
-            assert_eq!(latest["disposition"], "blocked", "{latest}");
-            assert_eq!(latest["decision"], "allow", "{latest}");
-        }
+        assert_eq!(latest["disposition"], "blocked", "{latest}");
+        assert_eq!(latest["decision"], "allow", "{latest}");
+        assert!(
+            latest["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Retry the identical request"),
+            "{latest}"
+        );
     }
+}
+
+#[test]
+fn native_handoff_retains_a_stale_ask_as_a_refusal() {
+    let root = argv_fixture("acme", "ask");
+    let path = root.path().join(".shield/rules.yml");
+    let source = fs::read_to_string(&path).unwrap();
+    let restored = source.clone();
+    let _boundary = protocol::at_native_boundary(
+        protocol::NativeBoundaryPoint::BeforeDisposition,
+        move || {
+            let mut rules: Value = crate::policy::parse(&source).unwrap();
+            rules["rules"][0]["decision"] = json!("deny");
+            fs::write(path, rules.to_string()).unwrap();
+        },
+    );
+    let reply = call(root.path(), "claude", "acme read");
+    assert_eq!(denial_decision(&reply), "deny", "{reply}");
+    assert!(reason(&reply).contains("policy-changed"), "{reply}");
+
+    fs::write(root.path().join(".shield/rules.yml"), restored).unwrap();
+    let context = review::open(root.path()).unwrap();
+    let connection = review::mcp::Connection::new("acme-stale-ask".into());
+    let listed = review::mcp::call(
+        &context,
+        &connection,
+        "history_list",
+        &json!({"denied":true}),
+        &|| Ok(()),
+    );
+    let entries = listed["data"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{listed}");
+    let entry = &entries[0];
+    assert_eq!(entry["evaluation"]["decision"], "ask", "{entry}");
+    assert_eq!(entry["disposition"], "blocked", "{entry}");
+    let shown = review::mcp::call(
+        &context,
+        &connection,
+        "history_show",
+        &json!({"entry_id":entry["entry_id"],"section":"observations"}),
+        &|| Ok(()),
+    );
+    let observations = shown["data"]["observations"].as_array().unwrap();
+    assert!(
+        observations
+            .iter()
+            .any(|event| event["details"]["disposition"] == "approval_required"),
+        "{shown}"
+    );
+    let refused = observations
+        .iter()
+        .find(|event| event["kind"] == "handoff_refusal")
+        .unwrap();
+    assert_eq!(refused["details"]["code"], "policy-changed", "{shown}");
+    assert!(
+        refused["details"]["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Retry the identical request"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -2627,12 +2693,10 @@ fn permission_batch_aggregation_keeps_ask_and_deny_before_encoding() {
 
 #[test]
 fn invalid_policy_files_require_exact_review_and_name_the_problem() {
-    let (root, _) = fixture();
-    fs::write(
-        root.path().join(".shield/config.yml"),
-        "schema_version: 1\npacks: [\n",
-    )
-    .unwrap();
+    let (root, context) = fixture();
+    let config = root.path().join(".shield/config.yml");
+    let original = fs::read(&config).unwrap();
+    fs::write(&config, "schema_version: 1\npacks: [\n").unwrap();
     // Both hosts refuse first; only Shield's exact form can approve recovery.
     for agent in ["claude", "codex"] {
         let value = call(root.path(), agent, "git status");
@@ -2646,6 +2710,51 @@ fn invalid_policy_files_require_exact_review_and_name_the_problem() {
                 .contains("policy files in .shield/ are invalid"),
             "{agent}: {value}"
         );
+    }
+    let unbound = tool(
+        root.path(),
+        "claude",
+        "mcp__acme__search",
+        &json!({"query":"private-acme-marker"}),
+    );
+    assert_eq!(denial_decision(&unbound), "deny", "{unbound}");
+    assert!(
+        !unbound.to_string().contains("private-acme-marker"),
+        "{unbound}"
+    );
+    assert!(!journal(root.path()).contains("private-acme-marker"));
+    fs::write(config, original).unwrap();
+    let connection = review::mcp::Connection::new("acme-policy-recovery".into());
+    let listed = review::mcp::call(
+        &context,
+        &connection,
+        "history_list",
+        &json!({"denied":true}),
+        &|| Ok(()),
+    );
+    let entries = listed["data"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{listed}");
+    let mcp = entries
+        .iter()
+        .find(|entry| entry["command"]["kind"] == "mcp")
+        .unwrap();
+    assert_eq!(mcp["command"], json!({"kind":"mcp"}), "{mcp}");
+    let shown = review::mcp::call(
+        &context,
+        &connection,
+        "history_show",
+        &json!({"entry_id":mcp["entry_id"],"section":"observations"}),
+        &|| Ok(()),
+    );
+    let details = &shown["data"]["observations"][0]["details"];
+    assert!(details["original_input"].is_null(), "{shown}");
+    assert!(
+        !shown.to_string().contains("private-acme-marker"),
+        "{shown}"
+    );
+    for entry in entries {
+        assert_eq!(entry["code"], "policy-files-invalid", "{entry}");
+        assert!(entry["refusal"]["message"].is_string(), "{entry}");
     }
 }
 

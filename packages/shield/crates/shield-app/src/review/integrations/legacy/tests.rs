@@ -537,6 +537,22 @@ fn retained_sdk_protocol_cases() -> (assert_fs::TempDir, Vec<Value>) {
         Value::Null,
     );
     assert_eq!(unsupported["decision"], "deny");
+    let config = fs::read(root.join(".shield/config.yml")).unwrap();
+    fs::write(
+        root.join(".shield/config.yml"),
+        "schema_version: 1\npacks: [\n",
+    )
+    .unwrap();
+    let (failed, code) = call(
+        "read-invalid-policy",
+        json!({"kind":"read-text","path":path,"offset":null,"limit":null}),
+        json!(context.project_id),
+        Value::Null,
+    );
+    assert_eq!(code, 2, "{failed}");
+    assert_eq!(failed["code"], "runtime-unavailable", "{failed}");
+    assert_eq!(failed["decision"], "deny", "{failed}");
+    fs::write(root.join(".shield/config.yml"), config).unwrap();
     let (modern, _) = crate::enforcement::protocol::evaluate(root, &serde_json::to_vec(&json!({"protocol_version":1,
         "request_id":"registration","expected_project_id":null,"cwd":root,"operation":{"kind":"register"},"host":null,"approval_request_id":null})).unwrap());
     assert_eq!(modern.as_object().unwrap().len(), 9, "{modern}");

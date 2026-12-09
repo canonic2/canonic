@@ -203,6 +203,7 @@ fn request_entries(events: &[Value]) -> Result<BTreeMap<String, Value>, Error> {
     for (order, event) in events.iter().enumerate() {
         let kind = event["kind"].as_str().unwrap_or_default();
         if !(kind == "decision"
+            || kind == "handoff_refusal"
             || kind == "completion"
             || kind == "native_allowance"
             || kind.starts_with("read_grant_")
@@ -213,7 +214,7 @@ fn request_entries(events: &[Value]) -> Result<BTreeMap<String, Value>, Error> {
         let Some(id) = event["links"]["request_id"].as_str() else {
             continue;
         };
-        if kind == "native_allowance" && !entries.contains_key(id) {
+        if matches!(kind, "native_allowance" | "handoff_refusal") && !entries.contains_key(id) {
             continue;
         }
         let entry=entries.entry(id.into()).or_insert_with(||json!({"entry_id":id,"requested_at":event["recorded_at"],"provenance":event["provenance"],"observations":[],"approved":false,"denied":false,"outcome":"unobserved","_order":order}));
@@ -225,15 +226,30 @@ fn request_entries(events: &[Value]) -> Result<BTreeMap<String, Value>, Error> {
         if kind.ends_with("_revoked") && event["links"]["approval_id"].is_null() {
             entry["denied"] = json!(true);
         }
-        if kind == "decision" && entry.get("command").is_none() {
-            retain_decision(entry, &event["details"]);
-        }
         if kind == "decision" {
             let details = &event["details"];
-            if details["evaluation"]["decision"] == "deny"
-                || details["evaluation"]["evaluation"]["decision"] == "deny"
+            if entry.get("command").is_none() {
+                retain_decision(entry, details);
+            }
+            let evaluation = &details["evaluation"];
+            if evaluation["decision"] == "deny"
+                || evaluation["evaluation"]["decision"] == "deny"
+                || (details["disposition"] == "blocked"
+                    && details["host_decision"] == "deny"
+                    && (details["refusal"].is_object()
+                        // Older finalization records have the code only.
+                        || matches!(details["code"].as_str(),
+                            Some("policy-changed" | "runtime-busy" | "runtime-unavailable"
+                                | "compiled-cache-unavailable" | "mcp-binding-changed"
+                                | "protection-failure"))))
             {
                 entry["denied"] = json!(true);
+            }
+        }
+        if kind == "handoff_refusal" {
+            entry["denied"] = json!(true);
+            for field in ["disposition", "code", "refusal", "authorization"] {
+                entry[field] = event["details"][field].clone();
             }
         }
         if kind == "completion" {
@@ -247,6 +263,10 @@ fn request_entries(events: &[Value]) -> Result<BTreeMap<String, Value>, Error> {
             entry["denied"] = json!(false);
             entry["disposition"] = json!("allowed");
             entry["code"] = json!("one-time-approved");
+            entry
+                .as_object_mut()
+                .expect("request entry")
+                .remove("refusal");
             entry["approval"] = json!({"status":"consumed","request_id":event["links"]["source_entry_id"],"approval_id":event["links"]["approval_id"]});
         }
         entry["observations"]
@@ -276,6 +296,9 @@ fn retain_decision(entry: &mut Value, details: &Value) {
         "authorization",
     ] {
         entry[field] = details[field].clone();
+    }
+    if let Some(refusal) = details.get("refusal") {
+        entry["refusal"] = refusal.clone();
     }
     // Entries earlier releases wrote name the mode as `session_mode`, or as the
     // Ask fallback a host that could not prompt applied.
@@ -431,6 +454,35 @@ mod tests {
         }
         assert_eq!(entries["permission"]["denied"], true);
         assert_eq!(entries["permission"]["observations"], json!([events[2]]));
+    }
+
+    #[test]
+    fn denied_history_distinguishes_handoff_refusals_from_mode_blocks() {
+        let events = [
+            (
+                "failed",
+                "allow",
+                "handoff-failed",
+                json!({"message":"Run Shield doctor"}),
+            ),
+            ("older", "allow", "policy-changed", Value::Null),
+            ("mode", "ask", "approval-required", Value::Null),
+        ]
+        .map(|(id, policy, code, refusal)| {
+            let mut event = decision(id, "PreToolUse", &Value::Null, policy);
+            event["details"]["code"] = json!(code);
+            event["details"]["host_decision"] = json!("deny");
+            event["details"]["disposition"] = json!("blocked");
+            if !refusal.is_null() {
+                event["details"]["refusal"] = refusal;
+            }
+            event
+        });
+        let entries = request_entries(&events).unwrap();
+        assert_eq!(entries["failed"]["denied"], true);
+        assert_eq!(entries["older"]["denied"], true);
+        assert_eq!(entries["mode"]["denied"], false);
+        assert!(entries["older"].get("refusal").is_none());
     }
 
     #[test]

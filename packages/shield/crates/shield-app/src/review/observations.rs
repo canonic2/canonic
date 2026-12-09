@@ -69,14 +69,42 @@ pub(crate) fn decision(context: &Context, details: Value) -> Result<Value, Error
 
 /// Native handoff has settled and released authority before recording.
 pub(crate) fn native_handoff_decision(context: &Context, details: Value) -> Result<Value, Error> {
-    let can_wait = std::cell::Cell::new(true);
-    record_decision(context, details, |store| {
+    record_decision(context, details, native_handoff_lock(true))
+}
+
+fn native_handoff_lock(wait: bool) -> impl Fn(&Store) -> Result<std::fs::File, Error> {
+    let can_wait = std::cell::Cell::new(wait);
+    move |store| {
         if can_wait.replace(false) {
             history::lock(store)
         } else {
             // A legacy conversion can release and reacquire the history lock.
             history::lock_optional(store)
         }
+    }
+}
+
+/// A final refusal of a decision this callback already recorded. The caller
+/// supplies the request ID returned by that write, never a submitted ID.
+pub(crate) fn native_handoff_refusal(
+    context: &Context,
+    request: &str,
+    details: Value,
+    wait: bool,
+) -> Result<Value, Error> {
+    let store = Store::open_observations(Path::new(&context.project_root))?;
+    store.observe(context, native_handoff_lock(wait), |state| {
+        let mut event = state.event(
+            "handoff_refusal",
+            context,
+            json!({"request_id":request}),
+            json!({}),
+            details,
+        );
+        event["event_id"] = json!(history::identifier("event", &state.project_id)?);
+        let result = receipt(&event, &json!(request));
+        state.record(event);
+        Ok(result)
     })
 }
 
@@ -85,7 +113,7 @@ fn record_decision(
     mut details: Value,
     lock: impl Fn(&Store) -> Result<std::fs::File, Error>,
 ) -> Result<Value, Error> {
-    if details["operation"]["kind"] == "mcp" {
+    if details["operation"]["kind"] == "mcp" && details["operation"].get("arguments").is_some() {
         details["mcp_operation_digest"] = json!(mcp_operation_digest(&details["operation"])?);
     }
     let private_arguments = details.get_mut("operation").is_some_and(redact_mcp_sql);

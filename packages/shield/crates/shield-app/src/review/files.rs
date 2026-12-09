@@ -393,7 +393,13 @@ fn diagnose(root: &Path, error: Error) -> Error {
     let names = files
         .iter()
         .map(|(file, line)| {
-            let path = file.strip_prefix(root).unwrap_or(file).display();
+            // An explicit or linked bundle may live outside the checkout.
+            let path = file
+                .strip_prefix(root)
+                .ok()
+                .or_else(|| file.file_name().map(Path::new))
+                .unwrap_or(Path::new("policy file"))
+                .display();
             format!("{path} (line {line})")
         })
         .collect::<Vec<_>>()

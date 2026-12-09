@@ -293,16 +293,13 @@ fn handle(
         // alone cannot justify granting permission without project authority.
         Err(_) if request.shield_tool.is_some() => return Some(json!({})),
         Err(_) if request.event.post() => return None,
-        // An I/O failure is still refused; the reply names it, such as a full
-        // disk. Other failures keep the integration repair route.
         Err(error) => {
-            let cause = crate::failure_cause::Cause::new(
-                crate::failure_cause::Stage::ProjectOpen,
-                Some(crate::failure_cause::review_io(&error)?),
-            );
+            // No verified context is available to write a history entry.
+            log.event("hook_history", || json!({"status":"failed"}));
+            let refusal = protocol::project_open_failure(error);
             return Some(adapter.reply(
                 request.event,
-                &feedback::failure("protection-failure", Some(&cause.message())),
+                &feedback::failure(refusal.code, refusal.feedback_detail().as_str()),
             ));
         }
     };
@@ -342,8 +339,9 @@ fn handle(
     let operation = request.operation.as_ref()?;
     let prepared = if !request.event.post() && operation["kind"] == "mcp" {
         match prepare_mcp(root, adapter, request, operation["alias"].as_str()?, log) {
-            Ok(prepared) => Some(Ok(prepared)),
-            Err(response) => return Some(response),
+            Ok(Some(prepared)) => Some(Ok(prepared)),
+            Ok(None) => return Some(json!({})),
+            Err(error) => Some(Err(error)),
         }
     } else {
         (!request.event.post()).then(|| {
@@ -457,7 +455,7 @@ fn decide_operations(
             record_native_history(
                 root,
                 pending,
-                Some("protection-failure"),
+                Some(&"protection-failure".into()),
                 wait_for_history,
                 log,
             );
@@ -474,7 +472,7 @@ fn decide_operations(
                     record_native_history(
                         root,
                         pending,
-                        Some("policy-changed"),
+                        Some(&"policy-changed".into()),
                         wait_for_history,
                         log,
                     );
@@ -511,7 +509,7 @@ fn decide_operations(
                 reply = allowed;
             }
             if blocks(request.approval, &reply) {
-                blocked = Some("native-batch-blocked");
+                blocked = Some("native-batch-blocked".into());
             }
             if let Some(notice) = notice {
                 reply.agent_context = Some(match reply.agent_context.take() {
@@ -537,8 +535,16 @@ fn decide_operations(
                             Path::new(request.cwd.as_ref()),
                             adapter.spec().id,
                         ) {
-                            blocked = Some("mcp-binding-changed");
-                            return mcp_binding_changed(adapter, request.event, &error);
+                            let refusal = protocol::mcp_binding_failure(&error);
+                            let response = adapter.reply(
+                                request.event,
+                                &feedback::failure(
+                                    refusal.code,
+                                    refusal.feedback_detail().as_str(),
+                                ),
+                            );
+                            blocked = Some(refusal);
+                            return response;
                         }
                     }
                 }
@@ -547,32 +553,34 @@ fn decide_operations(
             Some(match authority {
                 Some(authority) => authority.with_current(disposition).unwrap_or_else(|error| {
                     let refusal = protocol::native_authority_failure(error);
-                    blocked = Some(refusal.code);
-                    adapter.reply(
+                    let response = adapter.reply(
                         request.event,
-                        &feedback::failure(refusal.code, refusal.detail.as_deref()),
-                    )
+                        &feedback::failure(refusal.code, refusal.feedback_detail().as_str()),
+                    );
+                    blocked = Some(refusal);
+                    response
                 }),
                 None => disposition(),
             })
         }
     });
-    record_native_history(root, pending, blocked, wait_for_history, log);
+    record_native_history(root, pending, blocked.as_ref(), wait_for_history, log);
     response
 }
 
 fn record_native_history(
     root: &Path,
     pending: Vec<protocol::PendingNativeHistory>,
-    blocked: Option<&str>,
+    blocked: Option<&protocol::Refusal>,
     wait_for_history: bool,
     log: &crate::diagnostics::Log,
 ) {
     for history in pending {
-        let receipt = history.record(root, blocked, wait_for_history, &|stage| {
+        if let Some(receipt) = history.record(root, blocked, wait_for_history, &|stage| {
             log.event("hook_stage", || json!({"stage":stage}));
-        });
-        log.event("hook_history", || json!({"status":receipt["status"]}));
+        }) {
+            log.event("hook_history", || json!({"status":receipt["status"]}));
+        }
     }
 }
 
@@ -696,54 +704,30 @@ fn prepare_mcp(
     request: &Request<'_>,
     alias: &str,
     log: &crate::diagnostics::Log,
-) -> Result<protocol::Prepared, Value> {
-    let mut prepared = protocol::Prepared::load(root, &|stage| log.event("hook_stage", || json!({"stage":stage})))
-        .map_err(|error| {
-            // MCP calls get no exact review while the policy files are
-            // invalid; the refusal names them and Shield's diagnostic tools.
-            if let crate::runtime::Error::PolicyFiles(message) = &error {
-                return adapter.reply(request.event, &feedback::invalid_policy_mcp(message));
-            }
-            let mut reply = feedback::deny("mcp-bindings-unavailable");
-            reply.reason = "Shield: refused. MCP bindings could not be checked. The agent can diagnose and request repair in this session.".into();
-            reply.agent_context = Some("Shield could not determine whether this MCP server is bound to project policy. Call doctor or status, then use its in-session repair route and obtain any required user confirmation before retrying.".into());
-            adapter.reply(request.event, &reply)
-        })?;
-    if prepared
+) -> Result<Option<protocol::Prepared>, protocol::PreparationError> {
+    use protocol::PreparationError::Refused;
+    let mut prepared = protocol::Prepared::load(root, &|stage| {
+        log.event("hook_stage", || json!({"stage":stage}));
+    })?;
+    prepared
         .apply_native_session(adapter.spec().id, request.session)
-        .is_err()
-    {
-        let reply = feedback::failure("protection-failure", None);
-        return Err(adapter.reply(request.event, &reply));
-    }
+        .map_err(|error| Refused(protocol::session_preparation_failure(error)))?;
     match prepared.prepare_mcp(
         root,
         Path::new(request.cwd.as_ref()),
         adapter.spec().id,
         alias,
     ) {
-        Ok(true) => Ok(prepared),
+        Ok(true) => Ok(Some(prepared)),
         Ok(false) => {
             log.event(
                 "hook_mcp_external",
                 || json!({"alias":alias,"reason":"no matching configured MCP policy"}),
             );
-            Err(json!({}))
+            Ok(None)
         }
-        Err(error) => Err(mcp_binding_changed(adapter, request.event, &error)),
+        Err(error) => Err(Refused(protocol::mcp_binding_failure(&error))),
     }
-}
-
-fn mcp_binding_changed(
-    adapter: &dyn AgentAdapter,
-    event: Event,
-    error: &crate::review::Error,
-) -> Value {
-    let mut reply = feedback::deny("mcp-binding-changed");
-    reply.reason = format!(
-        "Shield: refused. {error}. Inspect the MCP configuration with the doctor tool before retrying."
-    );
-    adapter.reply(event, &reply)
 }
 
 fn observation_id(request: &Request<'_>) -> String {
@@ -842,32 +826,30 @@ fn decide(
             }
         });
     }
-    // What in-session approval needs from a refusal; failures carry none of it.
-    let refusal = if exit == 0 {
-        approval::refusal(&receipt)
-    } else {
-        Value::Null
-    };
     if exit != 0 {
         let code = receipt["code"].as_str().unwrap_or("protection-failure");
-        let reply = if code == "policy-files-invalid" {
-            feedback::invalid_policy_files(
-                adapter,
-                receipt["diagnostics"]["message"]
-                    .as_str()
-                    .unwrap_or_default(),
-            )
-        } else {
-            feedback::failure(code, receipt["diagnostics"]["message"].as_str())
+        let detail = receipt["diagnostics"]["message"].as_str();
+        let reply = match code {
+            "policy-files-invalid" if decided["kind"] == "mcp" => {
+                feedback::invalid_policy_mcp(detail.unwrap_or_default())
+            }
+            "policy-files-invalid" => {
+                feedback::invalid_policy_files(adapter, detail.unwrap_or_default())
+            }
+            "policy-changed" | "runtime-busy" | "compiled-cache-unavailable" => {
+                feedback::deny(code)
+            }
+            _ => feedback::failure(code, detail),
         };
         return Some(NativeDecision {
             reply,
             mcp_allow_binding: None,
-            refusal,
+            refusal: Value::Null,
             authority,
             pending_history,
         });
     }
+    let refusal = approval::refusal(&receipt);
     // The gate returns an ordinary Claude Code auto-mode Ask to the host when
     // the project has not opted into Shield review; Shield's own protections
     // never carry this mark, so they keep Shield review.

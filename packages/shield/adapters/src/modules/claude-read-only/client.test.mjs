@@ -158,7 +158,7 @@ test('invalid host claims, mismatched IDs, changed enrollment and cancelled call
   assert.equal(decision(await call(input)), 'deny');
 });
 
-async function evaluator(root, variant, registrationDelayMs = 0) {
+async function evaluator(root, variant, registrationDelayMs = 0, refusal = null) {
   const path = join(root, `evaluator-${variant}.mjs`);
   await writeFile(path, `#!/usr/bin/env node
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
@@ -166,6 +166,7 @@ import { spawnSync } from 'node:child_process';
 const bytes = readFileSync(0);
 const input = JSON.parse(bytes);
 const variant = ${JSON.stringify(variant)};
+const refusal = ${JSON.stringify(refusal)};
 const publish = (path, value) => { writeFileSync(path + '.tmp', value); renameSync(path + '.tmp', path); };
 if (variant === 'hang' && input.operation.kind !== 'register') {
   process.on('SIGTERM', () => publish(${JSON.stringify(join(root, 'evaluator.term'))}, 'TERM'));
@@ -178,6 +179,10 @@ if (input.operation.kind === 'register') {
   process.stdout.write(result.stdout); process.exit(result.status);
 }
 const value = JSON.parse(result.stdout);
+if (refusal) {
+  Object.assign(value, { decision: 'deny', code: refusal.code, operation: null, identity: null });
+  value.diagnostics.message = refusal.message;
+}
 if (variant === 'path') value.operation.path += '.other';
 if (variant === 'id') value.request_id = 'another-tool';
 if (variant === 'project') value.identity.project_id = 'another-project';
@@ -197,12 +202,28 @@ if (variant === 'invalid-utf8') {
   const [before, after] = output.split('ACME_MARKER');
   process.stdout.write(Buffer.concat([Buffer.from(before), Buffer.from([0xff]), Buffer.from(after)])); process.exit(0);
 }
-process.stdout.write(output); process.exit(variant === 'exit' ? 2 : 0);
+process.stdout.write(output); process.exit(refusal || variant === 'exit' ? 2 : 0);
 }
 `);
   await chmod(path, 0o700);
   return path;
 }
+
+test('SDK callback shows the cause of a refused runtime handoff', async t => {
+  const fixture = await enrolledRuntime(t);
+  const input = hostInput(fixture.root, 'Read', { file_path: fixture.allowed });
+  for (const [code, message] of [
+    ['handoff-failed', '(policy-changed) Retry the identical request against current policy.'],
+    ['runtime-unavailable', 'Shield could not load its project state: the disk is full. Free disk space, then retry.'],
+  ]) {
+    const selected = await evaluator(fixture.root, code, 0, { code, message });
+    const call = callback(await createClaudeReadOnlyHooks({ binary: selected, project: fixture.root }));
+    const result = await call(input);
+    assert.equal(decision(result), 'deny');
+    assert.ok(result.hookSpecificOutput.permissionDecisionReason.includes(message));
+    assert.equal(result.hookSpecificOutput.updatedInput, undefined);
+  }
+});
 
 test('malformed, mismatched, failed and unavailable evaluators never return host allow', { timeout: 120000 }, async t => {
   const fixture = await enrolledRuntime(t);

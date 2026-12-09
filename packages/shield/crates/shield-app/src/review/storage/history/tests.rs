@@ -20,6 +20,20 @@ fn operation(name: &str) -> Value {
     json!({"kind":"argv","executable":"acme","arguments":[name]})
 }
 #[test]
+fn bounded_history_keeps_the_handoff_refusal() {
+    let message = "Run Shield doctor before retrying. ".repeat(25);
+    let event = bound_event(json!({
+        "kind":"decision","provenance":{"session_id":"a".repeat(8192)},
+        "details":{"decision":"allow","host_decision":"deny","disposition":"blocked","code":"handoff-failed",
+        "refusal":{"message":message},"evaluation":{"decision":"allow"}}
+    }));
+    assert!(crate::json::fits(&event, 8192), "{event}");
+    assert_eq!(event["truncated"], true);
+    assert_eq!(event["details"]["refusal"]["message"], message);
+    assert_eq!(event["details"]["host_decision"], "deny");
+    assert_eq!(event["details"]["code"], "handoff-failed");
+}
+#[test]
 fn history_identifiers_refuse_malformed_owners_without_panicking() {
     for owner in ["host", "", "éééééééééééééééé", &"z".repeat(64)] {
         assert!(identifier("event", owner).is_err());

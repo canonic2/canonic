@@ -1016,25 +1016,45 @@ pub(in crate::review) fn bound_event(mut event: Value) -> Value {
             json!(["full_evaluation", "complete_request", "complete_input"]);
     }
     if !crate::json::fits(&event, 8192) {
+        // A refusal keeps its code, which names the failure it explains.
+        let refusal = event["details"]
+            .get_mut("refusal")
+            .map(Value::take)
+            .map(|refusal| (refusal, event["details"]["code"].take()));
         let d = &event["details"];
         event["details"] = json!({"evaluation":d["evaluation"],"decision":d["decision"],"policy_revision":d["policy_revision"],"disposition":d["disposition"],"mode":d["mode"],"host_decision":d["host_decision"],"status":d["status"],"exit_code":d["exit_code"],"authorization":d["authorization"],"missing":["detail_fields"]});
+        if let Some((refusal, code)) = refusal {
+            event["details"]["refusal"] = refusal;
+            event["details"]["code"] = code;
+        }
     }
     event["truncated"] = json!(true);
     if omitted_guidance && let Some(missing) = event["details"]["missing"].as_array_mut() {
         missing.push(json!("guidance"));
     }
     if !crate::json::fits(&event, 8192) {
-        // The final text reduction must never alter retained exact requests.
-        event["details"]["evaluation"]["guidance"] = json!([]);
-        // Attribution fields can themselves exceed the entry budget. Never silently
-        // use their shortened form for exact correlation or reconstructing input.
-        for key in ["provenance", "reasons", "details"] {
-            shorten(&mut event[key]);
-        }
-        event["details"]["missing"] = json!(["detail_fields", "attribution_fields", "guidance"]);
+        compact_attribution(&mut event);
     }
     event
 }
+
+fn compact_attribution(event: &mut Value) {
+    // The final text reduction must never alter retained exact requests.
+    event["details"]["evaluation"]["guidance"] = json!([]);
+    // Attribution fields can themselves exceed the entry budget. Never silently
+    // use their shortened form for exact correlation or reconstructing input.
+    let refusal = event["details"]
+        .as_object_mut()
+        .and_then(|details| details.remove("refusal"));
+    for key in ["provenance", "reasons", "details"] {
+        shorten(&mut event[key]);
+    }
+    if let Some(refusal) = refusal {
+        event["details"]["refusal"] = refusal;
+    }
+    event["details"]["missing"] = json!(["detail_fields", "attribution_fields", "guidance"]);
+}
+
 fn shorten(value: &mut Value) {
     match value {
         Value::String(text) if text.len() > 256 => {

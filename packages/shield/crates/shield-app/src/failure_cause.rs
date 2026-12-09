@@ -10,6 +10,8 @@ pub(crate) enum Stage {
     ProjectOpen,
     /// Loading the policy snapshot and runtime state.
     RuntimeLoad,
+    /// Reading policy source files.
+    PolicyFiles,
     /// Confirming that the decided policy is still the current one.
     Authorization,
     /// Reading the protected path-access and default-mode settings.
@@ -18,6 +20,8 @@ pub(crate) enum Stage {
     ReadApproval,
     /// Checking this session's grants.
     SessionGrant,
+    /// Confirming the host's bound MCP server configuration.
+    McpBinding,
     /// Handing the request off under the current policy.
     Handoff,
     /// Writing a file in the project's Shield state folder.
@@ -29,10 +33,12 @@ impl Stage {
         match self {
             Self::ProjectOpen => "open its project state",
             Self::RuntimeLoad => "load its project state",
+            Self::PolicyFiles => "read the policy files",
             Self::Authorization => "confirm the current policy",
             Self::PathAccess => "read its protected path settings",
             Self::ReadApproval => "check the read approval",
             Self::SessionGrant => "check this session's grants",
+            Self::McpBinding => "verify the MCP configuration",
             Self::Handoff => "hand off the request under the current policy",
             Self::StateWrite => "write its project state",
         }
@@ -50,14 +56,26 @@ pub(crate) struct Cause {
 }
 
 impl Cause {
+    const DOCTOR: &str = "Run Shield doctor to find the cause, then retry.";
+
+    pub(crate) fn diagnosed(stage: Stage, why: &str) -> Self {
+        Self {
+            summary: format!(
+                "Shield could not {}: {}.",
+                stage.action(),
+                why.trim_end_matches('.')
+            ),
+            recovery: Self::DOCTOR,
+        }
+    }
+
     /// Explain a failure at `stage`, from its I/O error when one is known.
     pub(crate) fn new(stage: Stage, error: Option<&io::Error>) -> Self {
-        const DOCTOR: &str = "Run Shield doctor to find the cause, then retry.";
         let action = stage.action();
         let Some(kind) = error.map(io::Error::kind) else {
             return Self {
                 summary: format!("Shield could not {action}."),
-                recovery: DOCTOR,
+                recovery: Self::DOCTOR,
             };
         };
         let (why, recovery) = match kind {
@@ -70,13 +88,17 @@ impl Cause {
                 "the file system is read-only".into(),
                 "Make the project's .shield folder writable, then retry.",
             ),
+            ErrorKind::PermissionDenied if stage == Stage::PolicyFiles => (
+                "permission was denied".into(),
+                "Restore access to the configured policy files, then retry.",
+            ),
             ErrorKind::PermissionDenied => (
                 "permission was denied".into(),
                 "Restore access to the project's .shield folder, then retry.",
             ),
             // `ErrorKind`'s description is fixed text, never the OS message,
             // which can name a path.
-            kind => (kind.to_string(), DOCTOR),
+            kind => (kind.to_string(), Self::DOCTOR),
         };
         Self {
             summary: format!("Shield could not {action}: {why}."),
@@ -87,22 +109,6 @@ impl Cause {
     /// The summary and its recovery as one message.
     pub(crate) fn message(&self) -> String {
         format!("{} {}", self.summary, self.recovery)
-    }
-}
-
-/// The I/O error behind a review failure, when it has one.
-pub(crate) fn review_io(error: &crate::review::Error) -> Option<&io::Error> {
-    match error {
-        crate::review::Error::Io(error) => Some(error),
-        _ => None,
-    }
-}
-
-/// The I/O error behind a runtime failure, when it has one.
-pub(crate) fn runtime_io(error: &crate::runtime::Error) -> Option<&io::Error> {
-    match error {
-        crate::runtime::Error::Io(error) => Some(error),
-        _ => None,
     }
 }
 

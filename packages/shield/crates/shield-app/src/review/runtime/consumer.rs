@@ -106,7 +106,20 @@ impl From<Error> for RuntimeError {
             Error::StaleSnapshot => Self::StaleSnapshot,
             Error::StateRecreated => Self::Invalid("project state was recreated; reconnect Shield"),
             Error::CacheUnavailable => Self::CacheUnavailable,
-            Error::PolicyFiles(cause) => Self::PolicyFiles(cause.to_string()),
+            Error::PolicyFiles(cause) => {
+                // Keep policy recovery available without exposing the path
+                // or OS text that a source read error can include.
+                let message = if let Some(Error::Io(error)) = cause.downcast_ref::<Error>() {
+                    crate::failure_cause::Cause::new(
+                        crate::failure_cause::Stage::PolicyFiles,
+                        Some(error),
+                    )
+                    .message()
+                } else {
+                    cause.to_string()
+                };
+                Self::PolicyFiles(message)
+            }
             // Both name the failing files; keeping that text is their purpose.
             error @ (Error::PolicyFileConflict(_) | Error::PolicyRule { .. }) => {
                 Self::PolicyFiles(error.to_string())
