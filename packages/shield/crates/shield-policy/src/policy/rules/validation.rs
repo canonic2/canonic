@@ -364,10 +364,20 @@ fn docker_isolated_bind(value: &Value) -> Result<(), Error> {
 }
 
 fn argument_path(value: &Value) -> Result<(), Error> {
-    selectors::fields(value, &["path", "recursive", "kind"])?;
+    selectors::fields(value, &["path", "recursive", "kind", "accept"])?;
     path_predicate(&value["path"])?;
     if value.get("recursive").is_some_and(|v| !v.is_boolean()) {
         return Err(Error::Syntax);
+    }
+    // A Git directory argument names one repository, not a tree to walk.
+    if value.get("accept").is_some_and(|accept| {
+        accept != VERIFIED_MAIN_CHECKOUT
+            || value["recursive"] == true
+            || value.get("kind").is_some()
+    }) {
+        return Err(Error::Contract(
+            "an argument path accepting a verified main checkout names one nonrecursive Git directory",
+        ));
     }
     if value
         .get("kind")

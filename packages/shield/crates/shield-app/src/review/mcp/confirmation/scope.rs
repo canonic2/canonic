@@ -407,6 +407,8 @@ fn argument_paths(value: &Value) -> String {
 fn argument_path(selection: &Value) -> String {
     let kind = if selection["kind"] == "file" {
         "existing regular file "
+    } else if selection.get("accept").is_some() {
+        "Git folder or worktree Git file, with every repository folder it reads, a verified Hub main checkout accepted, "
     } else {
         ""
     };

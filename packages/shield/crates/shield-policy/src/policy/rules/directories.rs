@@ -132,8 +132,9 @@ enum Paths {
     Unchanged,
     /// The option selects a resource the tool works on, such as `git
     /// --git-dir`, while the working folder and the paths resolved from it
-    /// stay the same. The request is normalized in place only when every value
-    /// is an existing folder inside the working folder.
+    /// stay the same. The request is normalized in place only when the
+    /// location layer accepts every value: an existing folder inside the
+    /// working folder, or a linked worktree's Git file whose work tree is it.
     Selector,
 }
 

@@ -198,7 +198,7 @@ fn arguments() -> Value {
 
 fn argument_paths() -> Value {
     let selection = object(
-        json!({"path":reference("path"),"recursive":{"type":"boolean"},"kind":{"const":"file"}}),
+        json!({"path":reference("path"),"recursive":{"type":"boolean"},"kind":{"const":"file"},"accept":{"const":VERIFIED_MAIN_CHECKOUT}}),
         &["path"],
     );
     let mut paths = object(

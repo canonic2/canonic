@@ -59,6 +59,16 @@ pub(crate) trait Resources {
     ) -> Result<Option<&'static str>, Error> {
         Ok(Some("evidence_unavailable"))
     }
+    /// Check a Git directory argument, a Git folder or a linked worktree's
+    /// Git file, with every repository folder Git reads through it.
+    fn git_dir_argument(
+        &self,
+        _path: &str,
+        _predicate: &Value,
+        _patterns: &dyn Provider,
+    ) -> Result<Option<&'static str>, Error> {
+        Ok(Some("evidence_unavailable"))
+    }
     fn command_environment_path(
         &self,
         _path: &str,

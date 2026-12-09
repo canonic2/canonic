@@ -428,6 +428,32 @@ in the grammar when one must be supplied. These checks do not constrain implicit
 configuration, build scripts, imports or runtime file access. The rule still
 needs its own execution decision and `on_unmet` branch.
 
+An option that names a Git repository, such as `git --git-dir`, can set
+`accept: verified_main_checkout` on its selection. Shield then checks the
+named folder and every folder Git reads repository data from through it. A
+value naming a file must be a linked worktree's Git file whose administrative
+folder links back to it. In a Hub workspace, a `within: {root: read}` or
+`within: {root: project}` check also accepts repository folders in the main
+checkout that Hub confirms the workspace belongs to, outside its `.shield`
+folder and Shield's protected paths. This requires `argument-path-git-file-v1`
+and cannot be combined with `recursive` or `kind`. The work tree is not part
+of this check; select `--work-tree` as its own path.
+
+```yaml
+argument_paths:
+  grammar:
+    kind: options
+    leading: {flags: [], values: [--git-dir]}
+    prefix: [log]
+    flags: [--oneline]
+    values: []
+    operands: false
+  options:
+    --git-dir:
+      path: {within: {root: read}}
+      accept: verified_main_checkout
+```
+
 For GNU Make, Shield also checks directory changes in command-line order. Each
 relative `-C` or `--directory` value resolves from the previous directory. Shield
 checks other selected paths, such as `-f` makefiles and `-I` include directories,
@@ -1020,9 +1046,34 @@ the working folder stays the same, such as `git --git-dir`. Shield matches
 the command without the option in the same folder when each value is an
 existing folder inside the working folder, following links, and outside
 `.shield`. The folders Git reads repository data from through a `commondir`
-file or `objects/info/alternates` must pass the same check. A link, Git file,
-`commondir` or alternate pointing elsewhere, a missing folder or a repeated
-selector leaves the command as written. When a declared `repeat: chain` option
+file or `objects/info/alternates` must pass the same check, and a
+`core.worktree` the folder's configuration sets must name the working folder.
+A link, `commondir`, alternate or work tree pointing elsewhere, a quoted
+alternate, a configuration Shield cannot read fully (such as one with an
+include), a missing folder or a repeated selector leaves the command as
+written. So does a selector after an earlier command in the same request that
+may change files, because those files can change before Git reads them.
+
+A selector value can also name a linked worktree's Git file, such as
+`.gate/repos/public/.git` in a Hub workspace. Shield follows the file's
+`gitdir:` line to the worktree's administrative folder, which must link back
+to the same file, and then checks the repository folders as above. A relative
+`gitdir:` line is read from the folder of the path in the command, as Git
+reads it. Shield accepts the Git file only when its work tree is the working
+folder: the `core.worktree` the worktree's configuration sets, or, when none
+is set, the folder that holds the Git file must be the working folder. In a
+Hub workspace, the repository folders can also be in the
+main checkout that Hub's private workspace record and the live checkout
+confirm the workspace belongs to, outside that checkout's `.shield` folder and
+Shield's protected paths. So from the root of a Hub workspace, a rule for
+`git log` also decides
+`git --git-dir=.gate/repos/public/.git --work-tree=. log`, for commands that
+write as well as read. A Git file whose administrative folder does not link
+back to it, a different work tree, or a repository outside the working folder
+without Hub's confirmation leaves the command as written. Hub confirmation is
+available on macOS and Linux.
+
+When a declared `repeat: chain` option
 such as `git -C` comes first, Shield moves to the folder the chain selects and
 keeps any following selectors and `unchanged` options as written. Git reads
 those options from the new folder, so Shield evaluates

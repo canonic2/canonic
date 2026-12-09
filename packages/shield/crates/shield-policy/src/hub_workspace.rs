@@ -12,13 +12,25 @@ pub struct ManagedRoots {
 impl ManagedRoots {
     #[must_use]
     pub fn verifies_gate_main(checkout: &Path, main: &Path) -> bool {
+        Self::verifies(checkout, main, true)
+    }
+
+    /// Whether Hub's record of the canonical `main` lists the canonical
+    /// `checkout` as one of its workspaces and the checkout's live metadata
+    /// verifies it. Always false off Unix.
+    #[must_use]
+    pub fn verifies_workspace(checkout: &Path, main: &Path) -> bool {
+        Self::verifies(checkout, main, false)
+    }
+
+    fn verifies(checkout: &Path, main: &Path, gate: bool) -> bool {
         #[cfg(unix)]
         {
-            unix::account_home().is_some_and(|home| unix::verifies_gate_main(&home, checkout, main))
+            unix::account_home().is_some_and(|home| unix::verifies(&home, checkout, main, gate))
         }
         #[cfg(not(unix))]
         {
-            let _ = (checkout, main);
+            let _ = (checkout, main, gate);
             false
         }
     }
@@ -83,12 +95,7 @@ mod unix {
     use super::{LINK, LINK_VERSION, REGISTRY_VERSION, registry_path};
     use serde::Deserialize;
     use std::{
-        cell::OnceCell,
-        fs::{Metadata, OpenOptions},
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-        path::PathBuf,
-        time::UNIX_EPOCH,
+        cell::OnceCell, fs::Metadata, os::unix::fs::MetadataExt, path::PathBuf, time::UNIX_EPOCH,
     };
 
     pub(super) fn account_home() -> Option<PathBuf> {
@@ -162,16 +169,19 @@ mod unix {
         Some(registry)
     }
 
-    pub(super) fn verifies_gate_main(home: &Path, checkout: &Path, main: &Path) -> bool {
+    /// Whether Hub's record of `main` lists `checkout` and its live metadata
+    /// verifies it, with only Gate entries bound when `gate` is set.
+    pub(super) fn verifies(home: &Path, checkout: &Path, main: &Path, gate: bool) -> bool {
         registry(home, main).is_some_and(|registry| {
             registry.project == main
                 && registry.workspaces.iter().any(|entry| {
                     entry.checkout == checkout
                         && entry.binding.as_ref().is_some_and(|binding| {
-                            binding
-                                .gitfiles
-                                .iter()
-                                .all(|path| path.starts_with(".gate/repos"))
+                            !gate
+                                || binding
+                                    .gitfiles
+                                    .iter()
+                                    .all(|path| path.starts_with(".gate/repos"))
                         })
                         && live(entry, main, &registry.root_id).is_some()
                 })
@@ -249,15 +259,14 @@ mod unix {
             if !gitfile.starts_with(checkout) || gitfile.file_name()? != ".git" {
                 return None;
             }
-            let text = read(&gitfile, 16 * 1024, false)?;
-            let pointer = resolve(gitfile.parent()?, text.strip_prefix("gitdir: ")?)?;
-            if pointer.parent()? != common.join("worktrees") || !pointer.is_dir() {
+            let pointer = crate::git_file::admin_folder(&gitfile, gitfile.parent()?, |metadata| {
+                metadata.nlink() == 1
+            })?;
+            if pointer.parent()? != common.join("worktrees") {
                 return None;
             }
-            let backlink = read(&pointer.join("gitdir"), 16 * 1024, false)?;
             let commondir = read(&pointer.join("commondir"), 16 * 1024, false)?;
-            if resolve(&pointer, &backlink)? != gitfile || resolve(&pointer, &commondir)? != common
-            {
+            if crate::git_file::resolve(&pointer, &commondir)? != common {
                 return None;
             }
         }
@@ -277,38 +286,15 @@ mod unix {
         (common.is_dir() && common.canonicalize().ok()? == common).then_some(common)
     }
 
-    fn resolve(base: &Path, path: &str) -> Option<PathBuf> {
-        let path = path.trim_end_matches(['\r', '\n']);
-        (!path.is_empty() && !path.contains(['\r', '\n'])).then_some(())?;
-        base.join(path).canonicalize().ok()
-    }
-
     fn owned(metadata: &Metadata) -> bool {
         metadata.uid() == nix::unistd::geteuid().as_raw()
     }
 
     fn read(path: &Path, limit: u64, private: bool) -> Option<String> {
-        if path.canonicalize().ok()? != path {
-            return None;
-        }
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                nix::fcntl::OFlag::O_NOFOLLOW.bits() | nix::fcntl::OFlag::O_NONBLOCK.bits(),
-            )
-            .open(path)
-            .ok()?;
-        let metadata = file.metadata().ok()?;
-        if !metadata.is_file()
-            || metadata.nlink() != 1
-            || metadata.len() > limit
-            || (private && (!owned(&metadata) || metadata.mode() & 0o077 != 0))
-        {
-            return None;
-        }
-        let mut contents = String::new();
-        file.take(limit + 1).read_to_string(&mut contents).ok()?;
-        (contents.len() as u64 <= limit).then_some(contents)
+        crate::git_file::read(path, limit, |metadata| {
+            metadata.nlink() == 1
+                && !(private && (!owned(metadata) || metadata.mode() & 0o077 != 0))
+        })
     }
 
     fn decode<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {

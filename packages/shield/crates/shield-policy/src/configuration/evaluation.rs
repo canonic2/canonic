@@ -493,6 +493,8 @@ impl Evaluator {
                 &request,
                 evaluation.trusted_exec_fallback(),
                 self.directory_options(),
+                context.working_files.as_ref(),
+                &crate::hub_workspace::ManagedRoots::verifies_workspace,
             )
         {
             let matched_input = Input::Argv {
@@ -932,6 +934,8 @@ impl Evaluator {
                 request,
                 written.unmatched_fallback(),
                 self.directory_options(),
+                working_files,
+                &crate::hub_workspace::ManagedRoots::verifies_workspace,
             )
         {
             context.cwd.clone_from(&normalized.cwd);
@@ -1031,16 +1035,19 @@ impl Evaluator {
 
 /// A declared directory option can retry a command that only the unmatched
 /// fallback decided. An explicit decision for the submitted argv still takes
-/// precedence.
+/// precedence. `scope` supplies the request's protected roots, which a Git
+/// file's repository folders in a verified main checkout must stay out of.
 fn directory_fallback(
     request: &Request,
     unmatched: bool,
     options: &[DirectoryOption],
+    scope: Option<&crate::location::WorkingFiles>,
+    verifies: &dyn Fn(&std::path::Path, &std::path::Path) -> bool,
 ) -> Option<Request> {
     if unmatched {
         let project = std::path::Path::new(&request.project);
         directories::normalize(request, options, &|base, path| {
-            crate::location::folder_within(base, path, project)
+            crate::location::selector_within(base, path, project, scope, verifies)
         })
     } else {
         None
@@ -1118,7 +1125,16 @@ impl<'a> Prepared<'a> {
     fn decide(&self, request: &Request) -> Result<(policy::Evaluation, Option<Request>), Error> {
         let written = policy::evaluate_selected(&self.packs, &self.custom, request)?;
         let unmatched = written.trusted_exec_fallback();
-        if let Some(normalized) = directory_fallback(request, unmatched, &self.directory_options) {
+        // Policy comparison decides hypothetical requests, so it reads no
+        // per-user Hub record: a workspace's Git file outside the working
+        // folder keeps its written form here.
+        if let Some(normalized) = directory_fallback(
+            request,
+            unmatched,
+            &self.directory_options,
+            None,
+            &|_, _| false,
+        ) {
             let evaluation = policy::evaluate_selected(&self.packs, &self.custom, &normalized)?;
             return Ok((evaluation, Some(normalized)));
         }

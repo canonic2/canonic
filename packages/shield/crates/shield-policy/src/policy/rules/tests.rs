@@ -971,6 +971,37 @@ fn mcp_field_path_arrays_check_every_present_path_within_a_bound() {
 }
 
 #[test]
+fn argument_path_git_file_opt_in_is_declared_and_bounded() {
+    let grammar =
+        json!({"kind":"options","prefix":[],"flags":[],"values":["--git-dir"],"operands":true});
+    let selection = json!({"path":{"within":{"root":"project"}},"accept":"verified_main_checkout"});
+    let row = |selection: &Value| {
+        json!({"id":"git","decision":"allow","conditions":{"domain":"argv","executable":"git",
+            "arguments":{"kind":"any"}},"requirements":{"argument_paths":{"grammar":grammar,
+            "options":{"--git-dir":selection}}},"on_unmet":{"decision":"ask"}})
+    };
+    let mut source = document(&[row(&selection)]).unwrap();
+    assert!(CustomRules::from_yaml(&source.to_string()).is_ok());
+    source["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|cap| cap != "argument-path-git-file-v1");
+    assert!(CustomRules::from_yaml(&source.to_string()).is_err());
+    // The opt-in names one Git directory, not a tree or a file kind.
+    for change in [
+        json!({"recursive":true}),
+        json!({"kind":"file"}),
+        json!({"accept":"main_checkout"}),
+    ] {
+        let mut invalid = selection.clone();
+        for (key, value) in change.as_object().unwrap() {
+            invalid[key] = value.clone();
+        }
+        assert!(document(&[row(&invalid)]).is_err(), "{change}");
+    }
+}
+
+#[test]
 fn mcp_field_path_main_checkout_opt_in_is_declared_and_bounded() {
     let root = assert_fs::TempDir::new().unwrap();
     let outside = assert_fs::TempDir::new().unwrap();
