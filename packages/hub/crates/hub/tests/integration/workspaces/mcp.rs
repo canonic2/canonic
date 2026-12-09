@@ -31,6 +31,33 @@ fn mcp_report_list_accepts_whole_json_numbers_and_refuses_overflow() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn mcp_workspace_tasks_keep_their_existing_contract() {
+    let manager = Manager::new();
+    manager.attach();
+    let borrowed = manager.temp().join("deferred-directory");
+    fs::create_dir(&borrowed).unwrap();
+    let mut client = Client::start(&manager.root, &manager.checkout, json!({}));
+    let args = json!({"name":"deferred-workspace", "path":borrowed, "deferred":true});
+    let call = json!({"name":"workspace_attach", "arguments":args});
+    let refused = client.modern("tools/call", call.clone());
+    assert_eq!(refused["error"]["code"], -32021, "{refused}");
+    let created = client.tasks("tools/call", call);
+    assert_eq!(created["result"]["resultType"], "task", "{created}");
+    let id = created["result"]["taskId"].as_str().unwrap();
+    let input = client.tasks("tasks/update", json!({"taskId":id, "inputResponses":{}}));
+    assert_eq!(input["error"]["code"], -32602, "{input}");
+    let result = client.agent_result(id);
+    assert_eq!(
+        result["data"]["operation"]["phase"], "succeeded",
+        "{result}"
+    );
+    let ordinary = client.call("workspace_show", json!({"workspace":"deferred-workspace"}));
+    assert_eq!(ordinary["data"]["name"], "deferred-workspace", "{ordinary}");
+    assert!(client.close().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn mcp_report_links_use_task_project_and_admission_keeps_resume() {
     let target = Manager::new();
     target.attach();
@@ -41,21 +68,24 @@ fn mcp_report_links_use_task_project_and_admission_keeps_resume() {
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
     let path = format!("{}:/usr/bin:/bin", tools.display());
     let mut caller = Client::start_with_env(&target.root, &target.checkout, &[("PATH", &path)]);
-    let answer = |caller: &mut Client, mut call: Value| {
-        let reply = caller.modern("tools/call", call.clone());
-        let interim = &reply["result"];
-        assert_eq!(interim["resultType"], "input_required", "{reply}");
+    let answer = |caller: &mut Client, call: Value| {
+        let id = caller.agent_task(call["arguments"].clone());
+        let interim =
+            caller.wait_agent_task(&id, |snapshot| snapshot["status"] == "input_required");
         let key = interim["inputRequests"]
             .as_object()
             .unwrap()
             .keys()
             .next()
             .unwrap();
-        call["requestState"] = interim["requestState"].clone();
-        call["inputResponses"][key] =
-            json!({"action":"accept","content":{"label":"fixture answer"}});
-        let settled = caller.modern("tools/call", call);
-        let result = &settled["result"]["structuredContent"]["data"];
+        let update = caller.tasks(
+            "tasks/update",
+            json!({"taskId":id,
+            "inputResponses":{key:{"action":"accept","content":{"label":"fixture answer"}}}}),
+        );
+        assert_eq!(update["result"]["resultType"], "complete", "{update}");
+        let settled = caller.agent_result(&id);
+        let result = &settled["data"];
         assert_eq!(result["outcome"], "completed", "{settled}");
         result.clone()
     };
@@ -90,8 +120,9 @@ fn mcp_report_links_use_task_project_and_admission_keeps_resume() {
     let mut follow_up = json!({"name":"agent_run","arguments":{
         "kind":"codex","prompt":"Ask again","resume":first["resume"],"measure":true
     }});
-    let refused = caller.modern("tools/call", follow_up.clone());
-    let error = &refused["result"]["structuredContent"]["error"]["code"];
+    let id = caller.agent_task(follow_up["arguments"].clone());
+    let refused = caller.agent_result(&id);
+    let error = &refused["error"]["code"];
     assert!(
         error.is_string() && error != "agent_relay_resume",
         "{refused}"
@@ -227,16 +258,77 @@ impl Client {
     }
 
     pub(in crate::workspaces) fn modern(&mut self, method: &str, mut params: Value) -> Value {
+        self.modern_with(method, &mut params, &json!({"elicitation":{"form":{}}}))
+    }
+
+    fn modern_with(&mut self, method: &str, params: &mut Value, capabilities: &Value) -> Value {
         self.next += 1;
         params["_meta"] = json!({
             canonic_mcp_kit::modern::VERSION_KEY:canonic_mcp_kit::modern::PROTOCOL_VERSION,
-            canonic_mcp_kit::modern::CAPABILITIES_KEY:{"elicitation":{"form":{}}},
+            canonic_mcp_kit::modern::CAPABILITIES_KEY:capabilities,
             canonic_mcp_kit::modern::CLIENT_KEY:{"name":"acme-host","version":"1.0"}
         });
         self.send(&json!({"jsonrpc":"2.0","id":self.next,"method":method,"params":params}));
         let reply = self.recv();
         assert_eq!(reply["id"], self.next, "{reply}");
         reply
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::workspaces) fn tasks(&mut self, method: &str, mut params: Value) -> Value {
+        let until = Instant::now() + WAIT;
+        let capabilities = json!({
+            "elicitation":{"form":{}},"extensions":{"io.modelcontextprotocol/tasks":{}}
+        });
+        loop {
+            let reply = self.modern_with(method, &mut params, &capabilities);
+            if reply["error"]["data"]["retryable"] != true {
+                return reply;
+            }
+            assert!(Instant::now() < until, "Task tracking stayed busy: {reply}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::workspaces) fn agent_task(&mut self, arguments: Value) -> String {
+        let mut call = json!({"name":"agent_run"});
+        call["arguments"] = arguments;
+        let reply = self.tasks("tools/call", call);
+        assert_eq!(reply["result"]["resultType"], "task", "{reply}");
+        reply["result"]["taskId"].as_str().unwrap().to_owned()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::workspaces) fn wait_agent_task(
+        &mut self,
+        id: &str,
+        ready: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let until = Instant::now() + WAIT;
+        loop {
+            let reply = self.tasks("tasks/get", json!({"taskId":id}));
+            let snapshot = &reply["result"];
+            assert_eq!(snapshot["resultType"], "complete", "{reply}");
+            if ready(snapshot) {
+                return snapshot.clone();
+            }
+            assert!(
+                matches!(
+                    snapshot["status"].as_str(),
+                    Some("working" | "input_required")
+                ),
+                "{reply}"
+            );
+            assert!(Instant::now() < until, "Task {id} stayed pending: {reply}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::workspaces) fn agent_result(&mut self, id: &str) -> Value {
+        let terminal = self.wait_agent_task(id, |snapshot| snapshot["status"] == "completed");
+        terminal["result"]["structuredContent"].clone()
     }
 
     pub(super) fn send(&mut self, message: &Value) {

@@ -428,12 +428,9 @@ fn handover_preserves_the_relay_startup_failure_while_observation_is_paused() {
     let runtime = Runtime::new(json!({"version":2}));
     let path = super::agent_relay::fixture_path(&runtime);
     let mut parent = super::agent_relay::connect(&runtime, &path);
-    let request = parent.request(
-        "agent_run",
-        json!({
-            "kind":"codex","model":"fixture-startup-handover","prompt":"Never deliver this prompt"
-        }),
-    );
+    let request = parent.agent_task(json!({
+        "kind":"codex","model":"fixture-startup-handover","prompt":"Never deliver this prompt"
+    }));
     let start = runtime.manager.checkout.join("relay-startup-execution");
     let deadline = Instant::now() + Duration::from_secs(10);
     let execution = loop {
@@ -498,7 +495,7 @@ fn handover_preserves_the_relay_startup_failure_while_observation_is_paused() {
     assert!(observation["report"]["application"].is_null());
     assert!(observation["report"]["exit_code"].is_null());
     drop(pause);
-    let result = parent.result(request);
+    let result = parent.agent_result(&request);
     let error = &result["error"];
     assert_eq!(error["code"], "agent_execution_failed", "{result}");
     assert_eq!(error["context"]["execution"], execution, "{result}");

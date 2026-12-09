@@ -20,13 +20,14 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         AGENT_RUN,
-        "On explicit user request, run a foreground Codex or Claude Code turn on macOS, relay supported input requests such as approvals to this MCP client, and return the result in the same call.",
+        "On explicit user request, start one Codex or Claude Code turn on macOS with per-call Tasks support and return a Task handle for progress, supported approvals and the final result via tasks/get.",
         &[
             "workspace",
             "kind",
             "prompt",
             "model",
             "resume",
+            "request_id",
             "measure",
             "evidence",
         ],
@@ -173,6 +174,8 @@ fn schema(tool: &str, field: &str) -> Value {
         "host" => text(
             "Explicit non-secret locator of a running host, such as unix:///path/to/control.sock.",
         ),
+        "request_id" if tool == AGENT_RUN => json!({"type":"string","pattern":"^[0-9a-f]{32}$",
+            "description":"Optional secret, randomly generated 32 lowercase hex digits. Task ID is agent- followed by this value. Use it to recover a lost reply with tasks/get."}),
         "request_id" => json!({"type":"string","minLength":32,"maxLength":32,
             "description":"32 lowercase hexadecimal digits; a retry with the same input returns the same request."}),
         "if_operation_sequence" => json!({"type":"integer","minimum":0,

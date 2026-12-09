@@ -66,7 +66,7 @@ fn internal() -> RpcError {
         "Task tracking state is unavailable; inspect operation_show or status before retrying work",
     )
 }
-fn now() -> Result<Timestamp, RpcError> {
+pub(super) fn now() -> Result<Timestamp, RpcError> {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| internal())?
@@ -74,7 +74,7 @@ fn now() -> Result<Timestamp, RpcError> {
     Timestamp::from_unix_millis(u64::try_from(millis).map_err(|_| internal())?)
         .map_err(|_| internal())
 }
-fn root(cli: &Cli) -> Result<PathBuf, RpcError> {
+pub(super) fn root(cli: &Cli) -> Result<PathBuf, RpcError> {
     let location =
         workspaces::project::locate(&cli.root, cli.root_explicit).map_err(|_| internal())?;
     workspaces::project::root_of(&location.state)
@@ -112,24 +112,27 @@ fn save(root: &Path, ledger: &Ledger) -> Result<(), RpcError> {
     mcp_project::sync(&std::fs::File::open(parent).map_err(|_| internal())?).map_err(|_| internal())
 }
 fn restore(record: &Record) -> Result<Snapshot, RpcError> {
-    static CONTRACTS: std::sync::OnceLock<
-        Result<canonic_mcp_kit::Catalog, canonic_mcp_kit::CatalogError>,
-    > = std::sync::OnceLock::new();
     if !eligible(&record.tool) || record.version != 2 {
         return Err(internal());
     }
     let snapshot = Snapshot::restore(&record.snapshot).map_err(|_| internal())?;
+    validate_result(&record.tool, &snapshot)?;
+    Ok(snapshot)
+}
+
+pub(super) fn validate_result(tool: &str, snapshot: &Snapshot) -> Result<(), RpcError> {
+    static CONTRACTS: std::sync::OnceLock<
+        Result<canonic_mcp_kit::Catalog, canonic_mcp_kit::CatalogError>,
+    > = std::sync::OnceLock::new();
     if let Some(schema) = CONTRACTS
         .get_or_init(catalog::catalog)
         .as_ref()
         .map_err(|_| internal())?
-        .result_schema(&record.tool)
+        .result_schema(tool)
     {
-        schema
-            .validate_snapshot(&snapshot)
-            .map_err(|_| internal())?;
+        schema.validate_snapshot(snapshot).map_err(|_| internal())?;
     }
-    Ok(snapshot)
+    Ok(())
 }
 pub(super) fn eligible(name: &str) -> bool {
     matches!(

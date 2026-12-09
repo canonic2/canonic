@@ -120,9 +120,11 @@ Subscribe to `hub://agents/reports` for notifications from terminals this
 connection started.
 
 [`agent_run`](agents.md#run-a-turn-with-input-relayed-to-this-client) runs a
-foreground turn, relays supported approvals and returns the result through
-that call. Keep the originating MCP connection open through the turn. Use
-`agent_start` if you need a separate live terminal milestone feed.
+foreground turn and returns a Task. Declare `io.modelcontextprotocol/tasks`
+on every Task call. Poll `tasks/get` for progress, pending input and the
+final result. Answer with `tasks/update` or request cancellation with
+`tasks/cancel` on the originating connection. Use `agent_start` if you need
+a live terminal milestone feed.
 
 Set `measure: true` on `agent_run` to save a foreground run report. Inspect
 the returned `report_id` with `report_show` or query the project with
@@ -416,7 +418,8 @@ Modern hosts declaring `io.modelcontextprotocol/tasks` can pass `deferred: true`
 to `workspace_create`, `workspace_attach` or `workspace_prepare`. The call returns
 a Task handle after durable tracking intent and ordinary no-wait operation
 admission. Omit `deferred` for the ordinary call, including on older hosts.
-Other tools, including foreground `process_run` and `process_exec`, keep their existing ownership.
+`agent_run` always returns a Task for an admitted turn. Foreground
+`process_run` and `process_exec` keep their existing ownership.
 
 Use `tasks/get` with `taskId` to retrieve current state and the final version 2
 tool envelope. `tasks/cancel` records cancellation intent and requests Hub's

@@ -282,9 +282,20 @@ impl Server {
 
     fn tool(&self, public: &ToolCall, context: &Context) -> Outcome {
         if public.name == catalog::AGENT_RUN {
+            let Some(protocol) = context.request_context() else {
+                return Outcome::Method(Err(RpcError::new(-32021, "Client lacks Tasks support")));
+            };
+            if let Err(error) = protocol.require_tasks() {
+                return Outcome::Method(Err(error));
+            }
+            if context.check().is_err() {
+                return cancelled();
+            }
             #[cfg(target_os = "macos")]
             return match Self::state_root(&self.cli(&public.arguments)) {
-                Ok(root) => self.relay_runs.call(&root, &public.arguments, context),
+                Ok(root) => self
+                    .relay_runs
+                    .call(&self.base, root, &public.arguments, protocol),
                 Err(envelope) => Outcome::Tool(envelopes::result(envelope)),
             };
             #[cfg(not(target_os = "macos"))]
@@ -962,6 +973,16 @@ impl Handler for Server {
 
     fn call(&self, request: Request, context: &Context) -> Outcome {
         match request {
+            #[cfg(target_os = "macos")]
+            Request::Task(request) if relay::owns(&request) => Outcome::Task(
+                self.relay_runs.manage(
+                    &self.base,
+                    &request,
+                    context
+                        .request_context()
+                        .expect("Tasks use modern request context"),
+                ),
+            ),
             Request::Task(request) => Outcome::Task(tasks::manage(&self.base, &request)),
             Request::Tool(call) => match self.tool(&call, context) {
                 Outcome::Tool(result) => Outcome::Tool(self.installed_update.recover(result)),
