@@ -16,6 +16,12 @@ on:
         description: Sign Linux archives and publish the verified release
         default: true
         type: boolean
+      candidate_run_id:
+        description: Optional reviewed x64 candidate build run ID for a publish dispatch
+        type: string
+      candidate_run_attempt:
+        description: Attempt number of the reviewed candidate build run
+        type: string
 
 permissions:
   contents: read
@@ -34,8 +40,52 @@ jobs:
       product: testrun
       commit: ${{ inputs.commit }}
 
-  build:
+  plan:
     needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Select hosted targets
+        id: matrix
+        shell: bash
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if ! jq -e '
+            (.inputs.candidate_run_id // "") as $id
+            | (.inputs.candidate_run_attempt // "") as $attempt
+            | ($id == "" and $attempt == "") or
+              ($id | test("\\A[1-9][0-9]{0,19}\\z")) and
+              ($attempt | test("\\A[1-9][0-9]{0,9}\\z"))
+            ' "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo 'Supply both a numeric candidate run ID and attempt, or leave both empty.' >&2
+            exit 1
+          fi
+          imported=$(jq '(.inputs.candidate_run_id // "") != ""' "$GITHUB_EVENT_PATH")
+          if [[ "$imported" == true && "$PUBLISH" != true ]]; then
+            echo 'A candidate run ID requires a publish dispatch.' >&2
+            exit 1
+          fi
+          matrix=$(jq -c --argjson imported "$imported" '
+            if $imported then .include |= map(select(.candidate != true)) else . end
+            | .include |= map(del(.candidate))' <<'JSON'
+          {"include": [
+            {"runner":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu","candidate":true},
+            {"runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"},
+            {"runner":"macos-15-intel","target":"x86_64-apple-darwin"},
+            {"runner":"macos-15","target":"aarch64-apple-darwin"},
+            {"runner":"windows-2025","target":"x86_64-pc-windows-msvc","arch":"amd64","candidate":true},
+            {"runner":"windows-11-arm","target":"aarch64-pc-windows-msvc","arch":"arm64"}
+          ]}
+          JSON
+          )
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
     if: github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -47,14 +97,7 @@ jobs:
       artifact-metadata: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { runner: macos-15-intel, target: x86_64-apple-darwin }
-          - { runner: macos-15, target: aarch64-apple-darwin }
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     defaults:
       run:
         working-directory: packages/testrun
@@ -118,6 +161,18 @@ jobs:
         with:
           pattern: testrun-*
           path: release-output
+      - name: Import reviewed x64 candidates
+        if: inputs.candidate_run_id != ''
+        env:
+          CANDIDATE_REPOSITORY: ${{ secrets.TESTRUN_CANDIDATE_REPOSITORY }}
+          CANDIDATE_REPOSITORY_ID: ${{ secrets.TESTRUN_CANDIDATE_REPOSITORY_ID }}
+          CANDIDATE_WORKFLOW_ID: ${{ secrets.TESTRUN_CANDIDATE_WORKFLOW_ID }}
+          CANDIDATE_WORKFLOW_PATH: ${{ secrets.TESTRUN_CANDIDATE_WORKFLOW_PATH }}
+          CANDIDATE_WORKFLOW_SHA: ${{ secrets.TESTRUN_CANDIDATE_WORKFLOW_SHA }}
+          CANDIDATE_LABEL_PREFIX: ${{ secrets.TESTRUN_CANDIDATE_LABEL_PREFIX }}
+          CANDIDATE_ASSIGNMENTS: ${{ secrets.TESTRUN_CANDIDATE_ASSIGNMENTS }}
+          CANDIDATE_ACTIONS_TOKEN: ${{ secrets.TESTRUN_CANDIDATE_ACTIONS_TOKEN }}
+        run: python3 .github/scripts/import_testrun_candidates.py
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.5
