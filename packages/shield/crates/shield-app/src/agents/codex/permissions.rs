@@ -17,12 +17,14 @@ pub(crate) struct Update {
 /// the `previous` settings Shield wrote that are no longer selected. A setting
 /// already in the file belongs to its existing owner: Shield neither changes
 /// nor claims it. Servers the file does not define are left out, and so are
-/// servers with a `default_tools_approval_mode`, whose tool approvals another
-/// owner manages, such as Hub when it holds permission authority.
+/// servers with a `default_tools_approval_mode` outside `own`, the tables
+/// Shield projects: another owner manages their tool approvals, such as Hub
+/// when it holds permission authority.
 pub(crate) fn merge(
     source: Option<&str>,
     previous: &Tools,
     selected: &Tools,
+    own: &BTreeSet<String>,
 ) -> Result<Update, Error> {
     let text = source.unwrap_or("");
     let mut doc: DocumentMut = text
@@ -45,7 +47,7 @@ pub(crate) fn merge(
             .as_table_like_mut()
             .ok_or(Error::Invalid("Codex MCP server must be a table"))?;
         let before = previous.get(alias).unwrap_or(&empty);
-        let wanted = if server.contains_key("default_tools_approval_mode") {
+        let wanted = if server.contains_key("default_tools_approval_mode") && !own.contains(alias) {
             &empty
         } else {
             selected.get(alias).unwrap_or(&empty)
@@ -225,6 +227,11 @@ fn withdraw(server: &mut dyn TableLike, tool: &str, decision: Decision) -> Resul
 mod tests {
     use super::*;
 
+    /// A merge in a file whose tables Shield does not project.
+    fn merge(source: Option<&str>, previous: &Tools, selected: &Tools) -> Result<Update, Error> {
+        super::merge(source, previous, selected, &BTreeSet::new())
+    }
+
     fn tools(entries: &[(&str, &str, Decision)]) -> Tools {
         let mut tools = Tools::new();
         for (alias, tool, decision) in entries {
@@ -328,6 +335,11 @@ mod tests {
                 .as_str()
             )
         );
+        // A table Shield projects carries its own default, and takes settings.
+        let own = BTreeSet::from(["acme".to_owned()]);
+        let update = super::merge(Some(&managed), &selected, &selected, &own).unwrap();
+        assert_eq!(update.source.as_deref(), Some(managed.as_str()));
+        assert_eq!(update.owned, selected);
     }
 
     #[test]
