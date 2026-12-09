@@ -838,12 +838,19 @@ async fn android_network_requires_explicit_recovery_after_failures_past_dispatch
 }
 
 async fn process_alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .status()
+    // Exited processes can remain as zombies until they are reaped.
+    // `kill -0` still succeeds for a zombie, which can no longer do work.
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
         .await
-        .unwrap()
-        .success()
+        .unwrap();
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(|state| !matches!(state, 'Z' | 'X'))
 }
 
 impl Mcp {

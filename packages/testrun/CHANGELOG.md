@@ -1,6 +1,11 @@
 # Testrun changelog
 
-## 0.21.0
+## 0.22.0
+
+### Command and browser testing
+
+- Test one-shot commands, interactive terminal programs, and MCP servers with reusable goal files. Each run uses its own fixtures and can check exit codes, output, files, terminal screens, and MCP responses.
+- Run managed browsers on Windows 11 ARM64 with x64 emulation. Chrome, Firefox, and WebKit also run on Apple Silicon Macs with macOS 15.
 
 ### Status and discovery
 
@@ -10,8 +15,10 @@
 
 ### Recovery
 
+- On macOS, compatible upgrades can hand over active manager sessions while preserving selected targets and operation history. Use `testrun manager status` to see which version owns your sessions.
 - Chrome value-only evaluation timeouts leave room for other commands and context cleanup. Disconnect can reap an already-exited Chrome process on macOS and reports the cleanup stage if a retry is required.
 - Compact Android network status retains dispatch and connectivity evidence. Detailed device discovery preserves verified session capabilities when an older manager is running.
+- The background manager exits after its idle grace period once all sessions and cleanup have finished.
 
 ## 0.20.0
 
