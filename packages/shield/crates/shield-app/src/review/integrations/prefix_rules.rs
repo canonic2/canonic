@@ -4,7 +4,9 @@ use crate::{agents, policy::rules::agent_outputs::CodexPrefix};
 use serde_json::Value;
 use std::path::Path;
 
+mod index;
 mod retained;
+pub(in crate::review) use index::require_untracked;
 pub(crate) use retained::Retained;
 pub(in crate::review) use retained::retain;
 
@@ -87,6 +89,7 @@ pub(in crate::review) fn plan_for(
             && adapter.spec().id == "codex"
             && prefixes.iter().any(CodexPrefix::has_home_executable)
         {
+            require_untracked(root, path)?;
             changes.extend(home_prefix_ignore(root)?);
         }
         if before != after {
@@ -291,6 +294,131 @@ pub(in crate::review) fn diagnose(
 mod tests {
     use super::*;
     use clap::Parser as _;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn sparse_codex_index_refuses_to_expand_an_unavailable_tree() {
+        let project = assert_fs::TempDir::new().unwrap();
+        let root = project.path();
+        let path = codex_path().unwrap();
+        let destination = root.join(path);
+        let git = |args: &[&str]| {
+            let result = crate::test_support::git()
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{args:?}: {result:?}");
+            String::from_utf8(result.stdout).unwrap()
+        };
+        git(&["init", "--quiet"]);
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        std::fs::write(&destination, "portable rules fixture").unwrap();
+        git(&["add", "--", path]);
+        git(&[
+            "-c",
+            "user.name=Acme",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "Acme rules",
+        ]);
+        git(&[
+            "sparse-checkout",
+            "set",
+            "--cone",
+            "--sparse-index",
+            "included",
+        ]);
+        let listing = git(&["ls-files", "--sparse", "--stage"]);
+        let entry = listing
+            .lines()
+            .find(|line| line.ends_with("\t.codex/"))
+            .unwrap();
+        let oid = entry.split_ascii_whitespace().nth(1).unwrap();
+        let tree = root.join(".git/objects").join(&oid[..2]).join(&oid[2..]);
+        std::fs::remove_file(&tree).unwrap();
+        let index = root.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+
+        let error = require_untracked(root, path).unwrap_err();
+        assert!(
+            error.to_string().contains("Cannot verify the Git index"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(index).unwrap(), before);
+        assert!(!tree.exists());
+        assert!(!destination.exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn tracked_codex_rules_refuse_home_projection_without_changing_index() {
+        for layout in ["git", "gitfile", "gate"] {
+            let project = assert_fs::TempDir::new().unwrap();
+            let root = project.path();
+            let git_dir = match layout {
+                "gitfile" => root.join("git-metadata"),
+                "gate" => root.join(".gate/repos/acme/.git"),
+                _ => root.join(".git"),
+            };
+            std::fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+            let git = |args: &[&str]| {
+                let result = crate::test_support::git()
+                    .current_dir(root)
+                    .arg("--git-dir")
+                    .arg(&git_dir)
+                    .arg("--work-tree")
+                    .arg(root)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{args:?}: {result:?}");
+            };
+            git(&["init", "--quiet"]);
+            if layout == "gitfile" {
+                std::fs::write(root.join(".git"), "gitdir: git-metadata\n").unwrap();
+            }
+
+            let setup = super::super::setup::prepare_initial(
+                root,
+                super::super::IntegrationChoice::agent("codex"),
+            )
+            .unwrap()
+            .unwrap();
+            let meta = serde_json::json!({"integration":setup.desired});
+            let prefix = |executable: &str| -> CodexPrefix {
+                serde_json::from_value(serde_json::json!({
+                    "owner":"acme/tools", "rule":"codex_executable_prefixes", "pattern":[[executable]],
+                }))
+                .unwrap()
+            };
+            let basename = prefix("git");
+            sync(root, &meta, std::slice::from_ref(&basename), true).unwrap();
+            let path = codex_path().unwrap();
+            let rules = std::fs::read(root.join(path)).unwrap();
+            git(&["add", "--", path]);
+            let index = git_dir.join("index");
+            let before = std::fs::read(&index).unwrap();
+
+            let prefixes = [basename, prefix("~/bin/acme")];
+            let error = sync(root, &meta, &prefixes, true).unwrap_err();
+            assert!(
+                error.to_string().contains("from the Git index"),
+                "{layout}: {error}"
+            );
+            assert_eq!(std::fs::read(&index).unwrap(), before);
+            assert_eq!(std::fs::read(root.join(path)).unwrap(), rules);
+            assert!(!root.join(CODEX_RULES_IGNORE).exists());
+
+            git(&["rm", "--cached", "--", path]);
+            sync(root, &meta, &prefixes, true).unwrap();
+            git(&["check-ignore", "--", path]);
+            let published = std::fs::read_to_string(root.join(path)).unwrap();
+            assert!(published.contains("~/bin/acme"), "{published}");
+        }
+    }
 
     #[test]
     fn targeted_prefix_maintenance_skips_unowned_and_unreadable_omitted_files() {

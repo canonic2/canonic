@@ -61,7 +61,11 @@ fn helpers(request: &policy::Request) -> Result<PathBuf, Error> {
         .join("git-core"))
 }
 
-fn git_path(path: &Path) -> Result<String, Error> {
+/// Convert an absolute native Windows path to the spelling Git accepts.
+///
+/// # Errors
+/// Returns an error for ambiguous components and unsupported path forms.
+pub fn git_path(path: &Path) -> Result<String, Error> {
     for component in path.components() {
         if let std::path::Component::Normal(name) = component {
             let name = name.to_str().ok_or(Error::Unsupported)?;

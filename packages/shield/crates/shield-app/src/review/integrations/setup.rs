@@ -1022,12 +1022,44 @@ mod tests {
 
     #[test]
     fn explicit_codex_executable_prefix_preserves_command_decisions() {
-        let root = assert_fs::TempDir::new().unwrap();
+        const TEST: &str = concat!(
+            module_path!(),
+            "::explicit_codex_executable_prefix_preserves_command_decisions"
+        );
+        const PROJECT: &str = "SHIELD_TEST_CODEX_PREFIX_PROJECT";
+        const PREVIOUS_EXECUTABLE: &str = "SHIELD_TEST_CODEX_PREVIOUS_EXECUTABLE";
+        let path_in_home = |home: &Path| home.join(".local").join("bin").join("acme-tool");
+        let Some(project) = std::env::var_os(PROJECT) else {
+            let root = assert_fs::TempDir::new().unwrap();
+            let mut previous_executable = None;
+            // Publish and then repair the same project from two account homes.
+            for _ in 0..2 {
+                assert!(!shield_test_support::isolated_home_with(
+                    TEST,
+                    false,
+                    |home| {
+                        let mut child =
+                            std::process::Command::new(std::env::current_exe().unwrap());
+                        child.env(PROJECT, root.path());
+                        if let Some(previous) = previous_executable.replace(path_in_home(home)) {
+                            child.env(PREVIOUS_EXECUTABLE, previous);
+                        }
+                        child
+                    }
+                ));
+            }
+            return;
+        };
+        assert!(shield_test_support::isolated_home(TEST));
+        let root = Path::new(&project);
+        let portable = "~/.local/bin/acme-tool";
+        let absolute = path_in_home(&std::env::home_dir().unwrap());
         let pack = json!({"schema_version":1,"kind":"pack","id":"acme/git","version":"1.0.0",
-        "description":"Decide Git invocations","license":"MIT","maintainers":["Acme"],
+        "description":"Decide Git and Acme tool invocations","license":"MIT","maintainers":["Acme"],
         "engines":{"shield":env!("CARGO_PKG_VERSION")},
-        "capabilities":["agent-outputs-v1","argument-rules-v1","codex-executable-prefixes-v1","structured-rules-v1"],
-        "codex_executable_prefixes":[["git"]],
+        "capabilities":["agent-outputs-v1","argument-rules-v1","codex-executable-prefixes-v1",
+                        "codex-home-executable-prefixes-v1","structured-rules-v1"],
+        "codex_executable_prefixes":[["git"],[portable]],
         "rules":[
             {"id":"commit","decision":"allow",
                 "agents":{"codex":{"prefixes":[["git","-C",".","commit","-m","acme"]]}},
@@ -1036,38 +1068,108 @@ mod tests {
             {"id":"publish","decision":"ask","conditions":{"domain":"argv","executable":"git",
                 "arguments":{"kind":"exact","values":["push"]}}},
             {"id":"private-log","decision":"deny","conditions":{"domain":"argv","executable":"git",
-                "arguments":{"kind":"exact","values":["log","private"]}}}
+                "arguments":{"kind":"exact","values":["log","private"]}}},
+            {"id":"inspect","decision":"allow","conditions":{"domain":"argv","executable":portable,
+                "arguments":{"kind":"exact","values":["inspect"]}}},
+            {"id":"publish-tool","decision":"ask","conditions":{"domain":"argv","executable":portable,
+                "arguments":{"kind":"exact","values":["publish"]}}},
+            {"id":"private-tool","decision":"deny","conditions":{"domain":"argv","executable":portable,
+                "arguments":{"kind":"exact","values":["private"]}}}
         ]});
         let config = json!({"schema_version":2,"packs":[{"id":"acme/git","version":"1.0.0",
             "path":"git.yml","profile":"recommended"}],"access_paths":{"write":["."]}});
-        let bundle =
-            configuration::Bundle::capture(&config.to_string(), &[pack.to_string()], None).unwrap();
-        let context = crate::review::mcp::initialize_fixture(root.path(), &bundle);
+        let path = root.join(PREFIX_FILE);
+        let previous = path
+            .exists()
+            .then(|| std::fs::read_to_string(&path).unwrap());
+        let context = if previous.is_some() {
+            let context = review::open(root).unwrap();
+            let stale = native_receipt(&context, root, "git push", false);
+            assert_eq!(stale["code"], "codex-prefix-drift", "{stale}");
+            context
+        } else {
+            let bundle =
+                configuration::Bundle::capture(&config.to_string(), &[pack.to_string()], None)
+                    .unwrap();
+            crate::review::mcp::initialize_fixture(root, &bundle)
+        };
         let meta = review::project::metadata(&review::project::checkpoint(&context).unwrap());
-        let mut plan = prepare(root.path(), &meta, IntegrationChoice::agent("codex")).unwrap();
-        let preview = setup_preview(root.path(), plan.as_mut()).unwrap();
-        let path = root.path().join(PREFIX_FILE);
-        assert!(!path.exists());
-        assert_eq!(preview["codex_prefixes"].as_array().unwrap().len(), 1);
-        assert_eq!(preview["codex_prefixes"][0]["pattern"], json!([["git"]]));
+        let mut plan = prepare(root, &meta, IntegrationChoice::agent("codex")).unwrap();
+        let preview = setup_preview(root, plan.as_mut()).unwrap();
+        assert_eq!(preview["prefix_files_changed"], true, "{preview}");
+        let prefixes = preview["codex_prefixes"].as_array().unwrap();
+        assert_eq!(prefixes.len(), 2, "{preview}");
+        for pattern in [json!([["git"]]), json!([[portable]])] {
+            assert!(
+                prefixes.iter().any(|prefix| prefix["pattern"] == pattern),
+                "{preview}"
+            );
+        }
+        if let Some(previous) = previous.as_deref() {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), previous);
+        } else {
+            assert!(!path.exists());
+        }
         let receipt = finish(&context, &meta, plan.as_ref(), None).unwrap();
         assert!(receipt["setup_error"].is_null(), "{receipt}");
         let file = std::fs::read_to_string(path).unwrap();
-        assert_eq!(file.matches("prefix_rule(").count(), 1, "{file}");
+        assert_eq!(file.matches("prefix_rule(").count(), 2, "{file}");
         assert!(file.contains(r#"pattern = ["git"]"#), "{file}");
+        let quoted = serde_json::to_string(absolute.to_str().unwrap()).unwrap();
+        assert!(
+            file.contains(&format!(r#"pattern = [["{portable}", {quoted}]]"#)),
+            "{file}"
+        );
+        if let Some(previous) = previous {
+            assert!(!previous.contains(&quoted), "{previous}");
+        }
+        let ignore =
+            std::fs::read_to_string(root.join(super::super::prefix_rules::CODEX_RULES_IGNORE))
+                .unwrap();
+        assert_eq!(ignore.lines().last(), Some("/shield.rules"));
+
         for (source, disposition, code) in [
             ("git -C . commit -m acme", "allowed", "policy-allow"),
             ("git push", "blocked", "approval-required"),
             ("git log private", "blocked", "policy-deny"),
             ("other unclassified", "allowed", "host-policy"),
         ] {
-            let receipt = native_receipt(&context, root.path(), source, false);
+            let receipt = native_receipt(&context, root, source, false);
             assert_eq!(receipt["disposition"], disposition, "{source}: {receipt}");
             assert_eq!(receipt["code"], code, "{source}: {receipt}");
         }
         for source in ["git unclassified", "git -C $UNKNOWN commit -m acme"] {
-            let receipt = native_receipt(&context, root.path(), source, false);
+            let receipt = native_receipt(&context, root, source, false);
             assert_eq!(receipt["disposition"], "blocked", "{source}: {receipt}");
+        }
+        #[cfg(unix)]
+        {
+            let quote = |path: &str| format!("'{}'", path.replace('\'', "'\\''"));
+            let executable = quote(absolute.to_str().unwrap());
+            for (argument, code) in [
+                ("inspect", "policy-allow"),
+                ("publish", "approval-required"),
+                ("private", "policy-deny"),
+                ("unclassified", "codex-prefix-unverified"),
+            ] {
+                let source = format!("{executable} {argument}");
+                let receipt = native_receipt(&context, root, &source, false);
+                assert_eq!(receipt["code"], code, "{source}: {receipt}");
+            }
+            let unknown_home =
+                native_receipt(&context, root, &format!("{portable} inspect"), false);
+            assert_eq!(
+                unknown_home["code"], "codex-prefix-unverified",
+                "{unknown_home}"
+            );
+            let unrelated =
+                native_receipt(&context, root, "/opt/acme/bin/acme-tool inspect", false);
+            assert_eq!(unrelated["code"], "host-policy", "{unrelated}");
+            if let Ok(old_executable) = std::env::var(PREVIOUS_EXECUTABLE) {
+                let stale = format!("{} inspect", quote(&old_executable));
+                let receipt = native_receipt(&context, root, &stale, false);
+                assert_eq!(receipt["code"], "codex-prefix-unverified", "{receipt}");
+            }
         }
     }
 

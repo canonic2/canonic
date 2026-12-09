@@ -58,6 +58,7 @@ pub(super) struct Prepared {
     metadata: Value,
     files: Vec<integrations::files::Change>,
     codex_prefixes: Vec<crate::policy::rules::agent_outputs::CodexPrefix>,
+    home_prefix_destination: Option<&'static str>,
     /// The policy files this change was reviewed against, which hold the mode.
     policy_files: Option<String>,
 }
@@ -68,6 +69,7 @@ impl Prepared {
         let metadata = project::metadata(&state);
         let root = Path::new(&context.project_root);
         let mut codex_prefixes = Vec::new();
+        let mut home_prefix_destination = None;
         let files = if enabled == state.settings.enabled() {
             Vec::new()
         } else {
@@ -81,13 +83,20 @@ impl Prepared {
                 .as_ref()
                 .map_or(&[][..], crate::runtime::Snapshot::codex_prefixes);
             let files = integrations::prefix_rules::plan(root, &metadata, prefixes)?;
-            let codex_path = integrations::prefix_rules::codex_path();
+            let codex_path = integrations::prefix_rules::codex_path().filter(|path| {
+                files
+                    .iter()
+                    .any(|file| file.path == *path && file.after.is_some())
+            });
+            home_prefix_destination = codex_path.filter(|_| {
+                prefixes
+                    .iter()
+                    .any(crate::policy::rules::agent_outputs::CodexPrefix::has_home_executable)
+            });
             if snapshot
                 .as_ref()
                 .is_some_and(crate::runtime::Snapshot::explicit_access)
-                && files
-                    .iter()
-                    .any(|file| Some(file.path.as_str()) == codex_path && file.after.is_some())
+                && codex_path.is_some()
             {
                 codex_prefixes = prefixes.to_vec();
             }
@@ -101,6 +110,7 @@ impl Prepared {
             metadata,
             files,
             codex_prefixes,
+            home_prefix_destination,
             policy_files: super::files::digest(root).ok(),
         })
     }
@@ -193,6 +203,11 @@ impl Prepared {
                 {
                     return Err(Error::StaleSnapshot);
                 }
+                // Git can stage the destination while confirmation is open
+                // without changing the reviewed worktree bytes.
+                if let Some(path) = self.home_prefix_destination {
+                    integrations::prefix_rules::require_untracked(root, path)?;
+                }
                 if super::uses_explicit_policy(root) {
                     integrations::prefix_rules::retain(context, &self.files, None)?;
                 }
@@ -219,6 +234,83 @@ mod tests {
                 .unwrap();
         let context = super::super::mcp::initialize_fixture(root.path(), &bundle);
         (root, context)
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn enabling_rechecks_the_codex_prefix_index_after_review() {
+        let project = assert_fs::TempDir::new().unwrap();
+        let root = project.path();
+        let git = |args: &[&str]| {
+            let result = crate::test_support::git()
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{args:?}: {result:?}");
+            String::from_utf8(result.stdout).unwrap()
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(root.join("basename.rules"), "portable rules fixture").unwrap();
+        let blob = git(&["hash-object", "-w", "--", "basename.rules"]);
+        let rules = json!({"schema_version":1,"kind":"custom",
+            "capabilities":["structured-rules-v1","argument-rules-v1","agent-outputs-v1"],
+            "rules":[{"id":"check","decision":"allow",
+                "agents":{"codex":{"prefixes":[["~/bin/acme","check"]]}},
+                "conditions":{"domain":"argv","executable":"~/bin/acme",
+                    "arguments":{"kind":"prefix","values":["check"]}}}]});
+        let config =
+            "schema_version: 2\npacks: []\nrules: rules.yml\naccess_paths: {write: [.] }\n";
+        let bundle =
+            crate::configuration::Bundle::capture(config, &[], Some(&rules.to_string())).unwrap();
+        let context = super::super::mcp::initialize_fixture(root, &bundle);
+        let meta = project::metadata(&project::checkpoint(&context).unwrap());
+        let setup = integrations::setup::prepare(
+            root,
+            &meta,
+            integrations::IntegrationChoice::agent("codex"),
+        )
+        .unwrap()
+        .unwrap();
+        integrations::apply(&context, &meta, &setup).unwrap();
+        Prepared::new(&context, false)
+            .unwrap()
+            .commit(&context, &|| Ok(()))
+            .unwrap();
+
+        // An operator invocation opens the project and completes launcher
+        // maintenance before it prepares the mode review.
+        let context = super::super::open(root).unwrap();
+        let plan = Prepared::new(&context, true).unwrap();
+        let path = integrations::prefix_rules::codex_path().unwrap();
+        assert_eq!(plan.home_prefix_destination, Some(path));
+        let destination = root.join(path);
+        assert!(!destination.exists());
+        git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            blob.trim(),
+            path,
+        ]);
+        let index = root.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+
+        let state = project::checkpoint(&context).unwrap();
+        assert!(!plan.stale(&state, Path::new(&context.project_root)));
+        let receipt = plan.commit(&context, &|| Ok(())).unwrap();
+        assert_eq!(receipt["enforcement"], "enabled", "{receipt}");
+        assert_eq!(receipt["repair_needed"], true, "{receipt}");
+        assert!(
+            receipt["setup_error"]
+                .as_str()
+                .unwrap()
+                .contains("from the Git index"),
+            "{receipt}"
+        );
+        assert_eq!(std::fs::read(index).unwrap(), before);
+        assert!(!destination.exists());
     }
 
     #[test]
