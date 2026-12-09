@@ -146,6 +146,29 @@ item within transport bounds. Search may return a continuation to an empty final
 page. In read results, `start_line` reports where the returned text starts.
 Human output prints the next command. Use `--json` for the structured fields.
 
+## Open a page in an external browser
+
+Call `page_resolve` with a `target`, or run `workbench page resolve` from the
+project you want to open:
+
+```sh
+workbench page resolve pages/pricing.html --scenario annual --json
+```
+
+Workbench returns the complete `url` and the resolved `target`, including the
+space and the defaulted variant fields. Pass `url` verbatim to your browser.
+Without `--json`, the CLI prints the URL on its own. Resolution uses the live
+address for the selected space and works without the Workbench browser runtime
+or a private page handle. To reproduce the target's viewport and appearance,
+apply its returned `width`, `height`, and any `colorScheme` in the browser.
+
+The MCP connection holds the space until it disconnects. The CLI holds the
+space for the project manager's lifetime, including its five-minute idle grace
+after the last client disconnects. Resolve again after the space or its manager
+restarts. If Workbench reports `manager_upgrade_required`, reconnect after
+restarting the manager with the current Workbench version. For an ambiguous
+page, choose a space from `config_show` and include its ID in the target.
+
 ## Check a page
 
 ```sh
