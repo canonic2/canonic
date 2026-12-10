@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode};
 
 mod archive;
 mod linux;
+mod local_install;
 mod notices;
 mod process;
 mod publish;
@@ -31,10 +32,11 @@ Tasks:
       native runner: the archive, its .sha256 and candidate.json in DIR.
   {linux}
   {sign}
-  install [--prefix DIR] [-- CARGO_ARGS...]
-      Install shield into DIR/bin, default ~/.local/bin, ad-hoc signed on
-      macOS. CARGO_ARGS reach cargo install: --profile diagnostic installs a
-      build with debug symbols and automatic diagnostic logging.
+  install [--company-signed] [--prefix DIR] [-- CARGO_ARGS...]
+      Install shield into DIR/bin, default ~/.local/bin. On macOS the default is ad-hoc signing.
+      --company-signed verifies the staged binary before installation.
+      CARGO_ARGS reach cargo install: --profile diagnostic installs a build
+      with debug symbols and automatic diagnostic logging.
   adapter-test --file FILE --filter PATTERN
       Build target/debug/shield and run one named Node adapter or SDK test
       against it.
@@ -202,22 +204,25 @@ fn release_build(args: &[String]) -> Result<()> {
 }
 
 fn install(args: &[String]) -> Result<()> {
-    let options = Options::parse(args, &["prefix"])?;
+    let options = Options::parse_with(args, &["prefix"], &["company-signed"])?;
+    if let Some(argument) = options.positional.first() {
+        return Err(format!("unexpected argument {argument}\n\n{}", usage()));
+    }
+    let company_signed = options.flag("company-signed");
     let prefix = match options.get("prefix") {
         Some(prefix) => PathBuf::from(prefix),
         None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(".local"),
     };
-    run(cargo()
-        .args(["install", "--path", BINARY_CRATE, "--bin", "shield"])
-        .args(["--target-dir", "target", "--locked", "--force", "--root"])
-        .arg(&prefix)
-        .args(&options.rest))?;
-    let installed = prefix.join("bin").join(if cfg!(windows) {
-        "shield.exe"
-    } else {
-        "shield"
-    });
-    if cfg!(target_os = "macos") {
+    let installed = local_install::install(
+        cargo()
+            .args(["install", "--path", BINARY_CRATE, "--bin", "shield"])
+            .args(["--target-dir", "target", "--locked", "--force"]),
+        &prefix,
+        &format!("shield{}", std::env::consts::EXE_SUFFIX),
+        &options.rest,
+        company_signed,
+    )?;
+    if !company_signed && cfg!(target_os = "macos") {
         run(Command::new("/usr/bin/codesign")
             .args(["--sign", "-", "--force"])
             .arg(&installed))?;

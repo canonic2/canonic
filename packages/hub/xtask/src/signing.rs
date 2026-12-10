@@ -38,15 +38,21 @@ fn supported_cosign(report: &str) -> bool {
 /// relative to the file.
 const SETTINGS: &str = ".canonic/.release/linux-signing.json";
 
-/// The public key file and signing key reference: each from its environment
-/// variable, or else from `settings` when that file exists.
-fn configured(settings: &Path) -> Result<(Option<PathBuf>, Option<String>)> {
-    let mut public_key = std::env::var_os("CANONIC_LINUX_SIGNING_PUBLIC_KEY")
+fn environment_settings() -> (Option<PathBuf>, Option<String>) {
+    let public_key = std::env::var_os("CANONIC_LINUX_SIGNING_PUBLIC_KEY")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let mut signing_key = std::env::var("CANONIC_LINUX_SIGNING_KEY")
+    let signing_key = std::env::var("CANONIC_LINUX_SIGNING_KEY")
         .ok()
         .filter(|key| !key.is_empty());
+    (public_key, signing_key)
+}
+
+/// Release signing can fill missing environment values from its operator settings.
+fn release_settings(
+    settings: &Path,
+    (mut public_key, mut signing_key): (Option<PathBuf>, Option<String>),
+) -> Result<(Option<PathBuf>, Option<String>)> {
     if (public_key.is_none() || signing_key.is_none()) && settings.is_file() {
         let text = fs::read_to_string(settings)
             .map_err(|error| format!("cannot read {}: {error}", settings.display()))?;
@@ -60,15 +66,21 @@ fn configured(settings: &Path) -> Result<(Option<PathBuf>, Option<String>)> {
     Ok((public_key, signing_key))
 }
 
-/// The trusted public key and, when signing, the signing key reference.
-fn signing_inputs(sign: bool) -> Result<(PathBuf, Option<String>)> {
+fn check_cosign() -> Result<()> {
     let missing = "Install Cosign 3.1.3 or newer and put it on PATH";
     let report = output(Command::new("cosign").args(["version", "--json"]))
         .map_err(|_| missing.to_owned())?;
     if !supported_cosign(&report) {
         return Err(missing.into());
     }
-    let (public_key, signing_key) = configured(&workspace_root()?.join(SETTINGS))?;
+    Ok(())
+}
+
+/// The trusted public key and, when signing, the signing key reference for a release.
+fn signing_inputs(sign: bool) -> Result<(PathBuf, Option<String>)> {
+    check_cosign()?;
+    let (public_key, signing_key) =
+        release_settings(&workspace_root()?.join(SETTINGS), environment_settings())?;
     let public_key = public_key.filter(|path| path.is_file()).ok_or(
         "Set CANONIC_LINUX_SIGNING_PUBLIC_KEY, or public_key in .canonic/.release/linux-signing.json, \
          to the trusted public key file",
@@ -80,15 +92,42 @@ fn signing_inputs(sign: bool) -> Result<(PathBuf, Option<String>)> {
                 .into(),
         );
     }
-    let public_key = public_key
+    Ok((resolve_public_key(&public_key)?, signing_key))
+}
+
+fn resolve_public_key(public_key: &Path) -> Result<PathBuf> {
+    public_key
         .canonicalize()
-        .map_err(|error| format!("cannot resolve the public key: {error}"))?;
-    Ok((public_key, signing_key))
+        .map_err(|error| format!("cannot resolve the public key: {error}"))
 }
 
 /// Checks that Cosign and both signing settings are ready to sign.
 pub fn check() -> Result<()> {
     signing_inputs(true).map(drop)
+}
+
+pub fn local_inputs() -> Result<(PathBuf, String)> {
+    check_cosign()?;
+    // For a local install, the operator supplies both trust inputs independently
+    // of the checkout being built. Only release signing uses the release settings file.
+    local_environment_inputs(environment_settings())
+}
+
+fn local_environment_inputs(
+    (public_key, key): (Option<PathBuf>, Option<String>),
+) -> Result<(PathBuf, String)> {
+    let public_key = public_key.filter(|path| path.is_file()).ok_or(
+        "Set CANONIC_LINUX_SIGNING_PUBLIC_KEY to the independently trusted public key file",
+    )?;
+    let key = key.ok_or("Set CANONIC_LINUX_SIGNING_KEY to the company signing key reference")?;
+    if !key
+        .strip_prefix("azurekms://")
+        .and_then(|reference| reference.split_once('/'))
+        .is_some_and(|(vault, name)| !vault.is_empty() && !name.is_empty())
+    {
+        return Err("Company-signed Linux installation requires an Azure Key Vault key reference (azurekms://...)".into());
+    }
+    Ok((resolve_public_key(&public_key)?, key))
 }
 
 fn cosign(arguments: &[&std::ffi::OsStr]) -> Result<()> {
@@ -123,6 +162,32 @@ fn verify_signature(artifact: &Path, bundle: &Path, public_key: &Path) -> Result
     ])
 }
 
+fn sign_and_verify_blob(artifact: &Path, key: &str, public_key: &Path) -> Result<PathBuf> {
+    let bundle = bundle_path(artifact);
+    cosign(&[
+        "sign-blob".as_ref(),
+        "--key".as_ref(),
+        key.as_ref(),
+        "--bundle".as_ref(),
+        bundle.as_os_str(),
+        "--use-signing-config=false".as_ref(),
+        "--tlog-upload=false".as_ref(),
+        artifact.as_os_str(),
+    ])?;
+    verify_signature(artifact, &bundle, public_key)?;
+    Ok(bundle)
+}
+
+/// Sign and verify the exact executable in the installer's private staging root.
+pub fn sign_local(artifact: &Path, public_key: &Path, key: &str) -> Result<()> {
+    let expected = digest(artifact)?;
+    sign_and_verify_blob(artifact, key, public_key)?;
+    if digest(artifact)? != expected {
+        return Err(format!("{} changed during signing", artifact.display()));
+    }
+    Ok(())
+}
+
 /// Signs `artifact` when it still has `expected` as its SHA-256, staging a
 /// copy so the bundle names exactly the verified bytes.
 pub fn sign_artifact(artifact: &Path, expected: &str) -> Result<PathBuf> {
@@ -153,18 +218,7 @@ pub fn sign_artifact(artifact: &Path, expected: &str) -> Result<PathBuf> {
     if digest(&staged)? != expected {
         return Err(format!("{name} changed before signing"));
     }
-    let pending = bundle_path(&staged);
-    cosign(&[
-        "sign-blob".as_ref(),
-        "--key".as_ref(),
-        signing_key.as_ref(),
-        "--bundle".as_ref(),
-        pending.as_os_str(),
-        "--use-signing-config=false".as_ref(),
-        "--tlog-upload=false".as_ref(),
-        staged.as_os_str(),
-    ])?;
-    verify_signature(&staged, &pending, &public_key)?;
+    let pending = sign_and_verify_blob(&staged, &signing_key, &public_key)?;
     if digest(artifact)? != expected {
         return Err(format!("{name} changed during signing"));
     }
@@ -230,6 +284,51 @@ mod tests {
         assert!(!supported_cosign(r#"{"gitVersion": "v3.1.2"}"#));
         assert!(!supported_cosign(r#"{"gitVersion": "v3.1"}"#));
         assert!(!supported_cosign("not json"));
+    }
+
+    #[test]
+    fn local_signing_requires_explicit_inputs_even_when_release_settings_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("linux-signing.json");
+        let public_key = dir.path().join("release.pem");
+        let release_key = "azurekms://release.example.invalid/release";
+        fs::write(&public_key, b"fixture public key").unwrap();
+        fs::write(
+            &settings,
+            serde_json::json!({ "public_key": "release.pem", "key": release_key }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            release_settings(&settings, (None, None)).unwrap(),
+            (Some(public_key.clone()), Some(release_key.into())),
+        );
+
+        for (inputs, missing) in [
+            (
+                (None, Some(release_key.to_owned())),
+                "CANONIC_LINUX_SIGNING_PUBLIC_KEY",
+            ),
+            (
+                (Some(public_key.clone()), None),
+                "CANONIC_LINUX_SIGNING_KEY",
+            ),
+        ] {
+            assert!(
+                local_environment_inputs(inputs)
+                    .unwrap_err()
+                    .contains(missing)
+            );
+        }
+
+        let local_public_key = dir.path().join("local.pem");
+        fs::write(&local_public_key, b"independent fixture public key").unwrap();
+        let local_key = "azurekms://install.example.invalid/local".to_owned();
+        let inputs = (Some(local_public_key.clone()), Some(local_key.clone()));
+        assert_eq!(release_settings(&settings, inputs.clone()).unwrap(), inputs);
+        assert_eq!(
+            local_environment_inputs(inputs).unwrap(),
+            (local_public_key.canonicalize().unwrap(), local_key),
+        );
     }
 
     #[test]

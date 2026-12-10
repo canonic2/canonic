@@ -57,6 +57,13 @@ The installer puts `shield` in `~/.local/bin`. Add that directory to your
 `PATH`, or pass `--prefix /path/to/prefix` and add the chosen prefix's `bin`
 directory. Run `shield --version` to check that the command is available.
 
+On macOS and Linux, add `--company-signed` to require company signing and
+verification before replacing the installed binary. Set
+`CANONIC_MACOS_SIGNING_IDENTITY` to the full Canonic Inc. Developer ID
+Application name on macOS. On Linux, configure Cosign 3.1.3 or newer, the
+Azure Key Vault URI in `CANONIC_LINUX_SIGNING_KEY`, and the independently
+trusted public PEM in `CANONIC_LINUX_SIGNING_PUBLIC_KEY`.
+
 To build and check a portable Linux archive, follow
 [Linux development and packaging](development.md#native-linux-development).
 The GNU/Linux targets are x64 and ARM64. The portable release checks startup
