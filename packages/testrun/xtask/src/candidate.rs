@@ -5,6 +5,7 @@
 //!
 //! DIR receives the archive, its `.sha256`, `candidate.json` and, on Linux,
 //! the verifier's `.linux.json` record.
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -253,6 +254,24 @@ fn release_rustflags(target: &str, mappings: &[(PathBuf, &str)]) -> String {
     flags.join("\x1f")
 }
 
+fn release_cppflags(target: &str, mut flags: OsString) -> OsString {
+    let libdir = if target.ends_with("-msvc") {
+        "C:/Program Files/OpenSSL/lib"
+    } else {
+        "/usr/local/lib"
+    };
+    if !flags.is_empty() {
+        flags.push(" ");
+    }
+    // Vendored OpenSSL 3.6 defines these from its temporary install prefix.
+    // Its makefiles apply CPPFLAGS after those definitions. The outer quotes
+    // keep paths with spaces together while the escaped quotes form C strings.
+    flags.push(format!(
+        r#"-UENGINESDIR -UMODULESDIR -DENGINESDIR="\"{libdir}/engines-3\"" -DMODULESDIR="\"{libdir}/ossl-modules\"""#
+    ));
+    flags
+}
+
 fn verify_remapping(binary: &Path, mappings: &[(PathBuf, &str)]) -> Result<()> {
     let bytes = fs::read(binary)
         .map_err(|error| format!("cannot inspect {}: {error}", binary.display()))?;
@@ -302,6 +321,7 @@ fn native(
     )?);
     let mappings = publisher_mappings(&target_directory, &sysroot)?;
     let flags = release_rustflags(target, &mappings);
+    let cppflags = release_cppflags(target, std::env::var_os("CPPFLAGS").unwrap_or_default());
     run_within(
         Command::new("cargo")
             .args(["fetch", "--locked", "--target", target])
@@ -324,6 +344,7 @@ fn native(
             .arg(&target_directory)
             .env("ANDROID_HOME", sdk)
             .env("CARGO_ENCODED_RUSTFLAGS", &flags)
+            .env("CPPFLAGS", &cppflags)
             .current_dir(&package);
         cargo
     };
@@ -470,6 +491,35 @@ fn smoke(executable: &Path, version: &str, work: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_cppflags_use_stable_openssl_paths_on_unix() {
+        for target in ["x86_64-apple-darwin", "aarch64-unknown-linux-gnu"] {
+            assert_eq!(
+                release_cppflags(target, OsString::new()),
+                concat!(
+                    "-UENGINESDIR -UMODULESDIR ",
+                    r#"-DENGINESDIR="\"/usr/local/lib/engines-3\"" "#,
+                    r#"-DMODULESDIR="\"/usr/local/lib/ossl-modules\"""#,
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn release_cppflags_preserve_inherited_flags_and_quote_msvc_paths() {
+        assert_eq!(
+            release_cppflags(
+                "x86_64-pc-windows-msvc",
+                OsString::from(r#"-DVALUE="with spaces" -DOTHER=1"#),
+            ),
+            concat!(
+                r#"-DVALUE="with spaces" -DOTHER=1 -UENGINESDIR -UMODULESDIR "#,
+                r#"-DENGINESDIR="\"C:/Program Files/OpenSSL/lib/engines-3\"" "#,
+                r#"-DMODULESDIR="\"C:/Program Files/OpenSSL/lib/ossl-modules\"""#,
+            )
+        );
+    }
 
     #[test]
     fn refuses_publisher_paths_in_the_built_executable() {
