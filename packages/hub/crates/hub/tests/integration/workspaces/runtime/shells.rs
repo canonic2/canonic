@@ -130,6 +130,67 @@ fn agent_terminal_uses_a_real_pty_and_transfers_control_to_the_operator() {
 }
 
 #[test]
+fn agy_copilot_and_opencode_start_detached_and_mcp_terminals() {
+    let runtime = Runtime::new(json!({"version": 2}));
+    let path = agent_terminal_fixture_path(&runtime);
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &path)],
+    );
+    for (kind, binary, model, prompt_flag) in [
+        ("agy", "agy", "gemini-4-neon-high", "--prompt-interactive="),
+        (
+            "copilot-cli",
+            "copilot",
+            "claude-sonnet-5.5",
+            "--interactive=",
+        ),
+        (
+            "opencode",
+            "opencode",
+            "github-copilot/claude-haiku-4.5",
+            "--prompt=",
+        ),
+    ] {
+        let started = client.call(
+            "agent_start",
+            json!({"kind": kind, "model": model, "prompt": "Check adapter"}),
+        );
+        assert_eq!(
+            started["data"]["outcome"], "terminal_started",
+            "{kind}: {started}"
+        );
+        assert!(started["data"].get("pending_prompt").is_none(), "{started}");
+        let execution = started["data"]["execution"].as_str().unwrap();
+        await_agent_terminal_page(&mut client, execution, |page| {
+            terminal_output_contains(page, &format!("program: {binary}"))
+                && terminal_output_contains(page, &format!("argument: --model={model}"))
+                && terminal_output_contains(page, &format!("argument: {prompt_flag}Check adapter"))
+        });
+
+        let detached = cli_agent_start(
+            &runtime,
+            &path,
+            &[kind, "--model", model, "--prompt", "Detached check"],
+        );
+        assert_eq!(
+            detached["data"]["outcome"], "terminal_started",
+            "{kind}: {detached}"
+        );
+        let detached_id = detached["data"]["execution"].as_str().unwrap();
+        let shown = client.call("agent_show", json!({"agent": detached_id}));
+        assert_eq!(shown["data"]["agent"]["source"], "terminal", "{shown}");
+        assert_eq!(shown["data"]["agent"]["kind"], kind, "{shown}");
+        assert_eq!(shown["data"]["agent"]["turn_observable"], false, "{shown}");
+        let stopped = client.call("process_stop", json!({"execution": detached_id}));
+        assert_eq!(stopped["ok"], true, "{stopped}");
+    }
+    assert!(client.close().success());
+    runtime.wait(|status| status["state"] == "stopped");
+}
+
+#[test]
 fn agent_start_can_hold_more_than_eight_terminals_on_one_connection() {
     let runtime = Runtime::new(json!({"version": 2}));
     let path = agent_terminal_fixture_path(&runtime);
@@ -504,7 +565,9 @@ fn agent_terminal_fixture_path(runtime: &Runtime) -> String {
     fs::set_permissions(&competing, fs::Permissions::from_mode(0o700)).unwrap();
     let tools = runtime.manager.temp().join("tools");
     fs::create_dir(&tools).unwrap();
-    for name in ["claude", "gemini", "codex", "amp"] {
+    for name in [
+        "claude", "gemini", "codex", "amp", "agy", "copilot", "opencode",
+    ] {
         let path = tools.join(name);
         fs::write(
             &path,

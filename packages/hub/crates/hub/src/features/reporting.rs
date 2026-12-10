@@ -23,6 +23,7 @@ pub(crate) use storage::{delete, list, prune, show, task_links};
 const VERSION: u32 = 1;
 const MAX_EXECUTIONS: usize = 128;
 pub(crate) const LABEL_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$";
+pub(crate) const MODEL_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, clap::Args, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,6 +65,13 @@ pub struct Filters {
 pub(crate) enum Agent {
     Codex,
     Claude,
+    Agy,
+    #[serde(rename = "copilot-cli")]
+    #[value(name = "copilot-cli")]
+    CopilotCli,
+    #[serde(rename = "opencode")]
+    #[value(name = "opencode")]
+    OpenCode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
@@ -239,6 +247,17 @@ fn label(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
+/// Observed model IDs may include a provider prefix such as `provider/model`.
+fn model_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.contains("..")
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
+}
+
 fn id(value: &str) -> Result<()> {
     if model::valid_id(value) {
         Ok(())
@@ -262,7 +281,7 @@ impl Filters {
         {
             return Err(Error::new("invalid_arguments", "since must precede before"));
         }
-        for value in [&self.category, &self.role, &self.skill, &self.model]
+        for value in [&self.category, &self.role, &self.skill]
             .into_iter()
             .flatten()
         {
@@ -272,6 +291,14 @@ impl Filters {
                     "Expected an identifier of up to 64 letters, digits, periods, underscores or hyphens",
                 ));
             }
+        }
+        if let Some(model) = &self.model
+            && !model_label(model)
+        {
+            return Err(Error::new(
+                "invalid_arguments",
+                "Expected a model identifier of up to 128 letters, digits, periods, colons, slashes, underscores or hyphens",
+            ));
         }
         Ok(())
     }

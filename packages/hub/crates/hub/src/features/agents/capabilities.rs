@@ -1,6 +1,6 @@
 //! Adapter capabilities and terminal launch commands, without host autodiscovery.
 
-use super::model::{Agent, Capabilities, Capability, Verification};
+use super::model::{Agent, Capabilities, Capability};
 use crate::workspaces::{Error, Result};
 use std::path::Path;
 
@@ -65,9 +65,26 @@ pub(crate) fn shell(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// How an interactive CLI accepts an initial prompt at launch.
+#[cfg(all(unix, any(test, target_os = "macos")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptSyntax {
+    /// Pass `-- <prompt>` as a positional argument.
+    PositionalAfterSeparator,
+    /// Pass `<flag><prompt>` (for example `--prompt-interactive=<prompt>`).
+    FlagEquals(&'static str),
+    /// Return `pending_prompt` for the operator to enter manually after attaching.
+    Manual,
+}
+
 /// The recorded CLI executable for an identified local agent.
 #[cfg(all(unix, any(test, target_os = "macos")))]
 pub(crate) fn terminal_program(kind: &str) -> Option<&'static str> {
+    if let Ok(adapter) = super::adapter(kind)
+        && let Some(program) = adapter.terminal_program()
+    {
+        return Some(program);
+    }
     let host = crate::integrations::hosts::get(kind)?;
     match host.executables {
         [program] => Some(program),
@@ -103,6 +120,7 @@ pub(crate) fn terminal_invocation<'a>(
     }
     let program = terminal_program(kind)
         .ok_or_else(|| Error::new("agent_capability", "unknown local terminal adapter"))?;
+    let adapter = super::adapter(kind)?;
     let mut argv = vec![program.to_owned()];
     match kind {
         "gemini" => argv.push("--screen-reader".into()),
@@ -111,28 +129,33 @@ pub(crate) fn terminal_invocation<'a>(
         _ => {}
     }
     if let Some(model) = model {
-        if !matches!(
-            kind,
-            "claude" | "codex" | "gemini" | "agy" | "qwen" | "kimi" | "cline-cli" | "kiro"
-        ) {
+        let flag = adapter.terminal_model_flag().or_else(|| {
+            matches!(kind, "gemini" | "qwen" | "kimi" | "cline-cli" | "kiro").then_some("--model=")
+        });
+        let Some(flag) = flag else {
             return Err(Error::new(
                 "agent_capability",
                 "omit model and select it in the agent terminal; this CLI launch has no reviewed model flag",
             ));
-        }
-        argv.push(format!("--model={model}"));
+        };
+        argv.push(format!("{flag}{model}"));
     }
-    let pending_prompt = prompt.filter(|&prompt| {
+    let syntax = if adapter.id() == kind {
+        adapter.terminal_prompt_syntax()
+    } else {
         match kind {
-            "claude" | "codex" | "cline-cli" | "droid" | "kiro"
-                if prompt.len() <= MAX_ARGUMENT_BYTES =>
-            {
+            "cline-cli" | "droid" | "kiro" => PromptSyntax::PositionalAfterSeparator,
+            "gemini" | "qwen" => PromptSyntax::FlagEquals(INTERACTIVE_PROMPT),
+            _ => PromptSyntax::Manual,
+        }
+    };
+    let pending_prompt = prompt.filter(|&prompt| {
+        match syntax {
+            PromptSyntax::PositionalAfterSeparator if prompt.len() <= MAX_ARGUMENT_BYTES => {
                 argv.extend(["--".into(), prompt.into()]);
             }
-            "gemini" | "agy" | "qwen"
-                if prompt.len() <= MAX_ARGUMENT_BYTES - INTERACTIVE_PROMPT.len() =>
-            {
-                argv.push(format!("{INTERACTIVE_PROMPT}{prompt}"));
+            PromptSyntax::FlagEquals(flag) if prompt.len() <= MAX_ARGUMENT_BYTES - flag.len() => {
+                argv.push(format!("{flag}{prompt}"));
             }
             _ => return true,
         }
@@ -142,18 +165,6 @@ pub(crate) fn terminal_invocation<'a>(
         argv,
         pending_prompt,
     })
-}
-
-/// Arguments a terminal launch of `kind` in the workspace `checkout` of the
-/// project at `root` adds after the program.
-pub(crate) fn checkout_arguments(kind: &str, root: &Path, checkout: &Path) -> Vec<String> {
-    match kind {
-        "codex" => super::codex::trust::launch_arguments(
-            crate::workspaces::project::root_of(root),
-            checkout,
-        ),
-        _ => Vec::new(),
-    }
 }
 
 /// A quoted terminal command that runs `kind` in the workspace's `checkout`,
@@ -172,36 +183,7 @@ pub(crate) fn terminal_command(
         shell(&crate::workspaces::project::root_of(root).to_string_lossy()),
         shell(address)
     );
-    let mut command = match kind {
-        "codex" => {
-            let mut codex = format!("{prefix} -- codex");
-            for argument in checkout_arguments(kind, root, checkout) {
-                codex.push(' ');
-                codex.push_str(&shell(&argument));
-            }
-            if let Some(record) = agent.filter(|a| a.verification == Verification::Verified) {
-                codex = format!(
-                    "{codex} resume -C {} {}",
-                    shell(&record.checkout.path.to_string_lossy()),
-                    shell(&record.thread_id)
-                );
-            }
-            codex
-        }
-        "claude" => format!("{prefix} -- claude"),
-        _ => prefix,
-    };
-    if let Some(model) = model {
-        if !matches!(kind, "codex" | "claude") {
-            return Err(Error::new(
-                "agent_capability",
-                "the generic adapter cannot select a model",
-            ));
-        }
-        command.push_str(" --model ");
-        command.push_str(&shell(model));
-    }
-    Ok(command)
+    super::adapter(kind)?.terminal_command(&prefix, root, checkout, agent, model)
 }
 
 /// Validates a model name and prompt before any host effect.

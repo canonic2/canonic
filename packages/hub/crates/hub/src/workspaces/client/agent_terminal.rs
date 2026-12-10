@@ -14,8 +14,9 @@ use crate::{
         process::terminal::{DATA, RESIZE, read_frame, resize, write_frame},
     },
     features::agents::{
+        AgentAdapter, TerminalBusy, TerminalScreen,
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
-        claude, codex,
+        codex,
         milestones::{Event, Journal, Screen, ScreenWatch, Source, TaskWatch},
         permission_mode::Selection,
         terminal_turn_observable,
@@ -185,43 +186,29 @@ impl<'a> Launch<'a> {
         result
     }
 
-    /// The launch setup, with the permission mode Hub selected for a Claude
-    /// Code launch already among its arguments.
-    fn prepare(&self, state: &model::Registry) -> Result<(TerminalSetup, Option<Selection>)> {
-        use crate::features::agents::{capabilities, claude, require_published};
+    /// The launch setup, with the permission mode Hub selected for the adapter
+    /// already among its arguments.
+    fn prepare(
+        &self,
+        state: &model::Registry,
+    ) -> Result<(TerminalSetup, Option<Selection>, PathBuf)> {
+        use crate::features::agents::{adapter, require_published};
         let registered = state.workspaces.get(self.workspace).ok_or_else(|| {
             Error::new(
                 "workspace_missing",
                 "the selected workspace is no longer registered",
             )
         })?;
-        let checkout = &registered.checkout.path;
-        require_published(self.root, checkout, self.kind)?;
+        let checkout = registered.checkout.path.clone();
+        require_published(self.root, &checkout, self.kind)?;
         let program = installed_program(&self.argv[0])?;
-        let profile = if self.kind == "claude" {
-            claude::profile::prepare(self.root, state, registered, &program)?
-        } else {
-            None
-        };
-        let mut setup = profile.unwrap_or_else(|| {
-            let codex_hook_review =
-                self.kind == "codex" && matches!(registered.provider.as_str(), "gate" | "git");
-            TerminalSetup {
-                program,
-                arguments: if codex_hook_review {
-                    Vec::new()
-                } else {
-                    capabilities::checkout_arguments(self.kind, self.root, checkout)
-                },
-                codex_hook_review,
-                launch_files: None,
-            }
-        });
-        let mode = Selection::for_launch(self.kind, checkout);
+        let adapter = adapter(self.kind)?;
+        let mut setup = adapter.prepare_terminal(self.root, state, registered, program)?;
+        let mode = Selection::for_launch(self.kind, &checkout);
         setup
             .arguments
             .extend(mode.into_iter().flat_map(Selection::arguments));
-        Ok((setup, mode))
+        Ok((setup, mode, checkout))
     }
 
     fn open(&self, cancelled: impl Fn() -> bool + Sync) -> Result<(Session, Operator)> {
@@ -251,6 +238,7 @@ impl<'a> Launch<'a> {
                 launch_files,
             },
             permission_mode,
+            _,
         ) = self.prepare(&state)?;
         // Task changes count from the terminal's start.
         let task =
@@ -330,9 +318,10 @@ impl<'a> Launch<'a> {
 /// A foreground agent launched with protocol pipes instead of a terminal UI.
 pub(crate) struct ProtocolSession {
     pub(crate) execution: String,
+    pub(crate) checkout: PathBuf,
     pub(crate) stream: UnixStream,
     pub(crate) owner: UnixStream,
-    /// The permission mode Hub selected for a Claude Code launch.
+    /// The permission mode Hub selected for a launch whose adapter supports one.
     pub(crate) permission_mode: Option<Selection>,
     _launch_files: Option<tempfile::TempDir>,
 }
@@ -419,6 +408,7 @@ impl ProtocolSession {
     pub(crate) fn fixture(stream: UnixStream, owner: UnixStream) -> Self {
         Self {
             execution: "fixture-execution".into(),
+            checkout: PathBuf::from("/workspace"),
             stream,
             owner,
             permission_mode: None,
@@ -436,7 +426,7 @@ pub(crate) fn open_protocol(
     let launch = Launch::new(root, input)?;
     let state = storage::Store::snapshot(root)?;
     check_terminal_cancellation(Some(cancelled))?;
-    let (setup, permission_mode) = launch.prepare(&state)?;
+    let (setup, permission_mode, checkout) = launch.prepare(&state)?;
     let argv = std::iter::once(setup.program)
         .chain(setup.arguments)
         .chain(arguments)
@@ -460,6 +450,7 @@ pub(crate) fn open_protocol(
     )?;
     Ok(ProtocolSession {
         execution,
+        checkout,
         stream,
         owner,
         permission_mode,
@@ -572,45 +563,44 @@ impl State {
         self.output.extend_from_slice(bytes);
         // Rescan the observed bytes that could start a report split across
         // the chunk boundary.
-        match kind {
-            "claude" => {
-                let start = before
-                    .saturating_sub(claude::PROGRESS_REPORT_MAX)
-                    .max(observed);
-                if let Some(running) = claude::progress(&self.output[start..]) {
-                    self.running = running;
-                }
+        if let Some(observer) = crate::features::agents::adapter(kind)
+            .ok()
+            .and_then(AgentAdapter::terminal_screen)
+        {
+            let start = before
+                .saturating_sub(observer.progress_report_max())
+                .max(observed);
+            if let Some(running) = observer.progress(&self.output[start..]) {
+                self.running = running;
             }
-            "codex" => {
-                let start = before
-                    .saturating_sub(codex::terminal::STATUS_REPORT_MAX)
-                    .max(observed);
-                for (end, report) in codex::terminal::reports(&self.output[start..]) {
-                    let abs_end = self.start + (start + end) as u64;
-                    if abs_end <= self.codex_scanned_to {
-                        continue;
-                    }
-                    self.codex_scanned_to = abs_end;
-                    self.codex_grace_until = None;
-                    let screen = match report {
-                        codex::terminal::Report::Status(status) => {
-                            let screen =
-                                codex_status_screen(&status, &self.output[observed..start + end]);
-                            self.codex_status = Some(status);
-                            screen
-                        }
-                        codex::terminal::Report::Clear => {
-                            self.codex_status = None;
-                            Screen::Unknown(NOT_OBSERVABLE)
-                        }
-                    };
-                    if self.codex_pending.len() >= CODEX_PENDING_MAX {
-                        self.codex_pending.pop_front();
-                    }
-                    self.codex_pending.push_back(screen);
+        } else if kind == "codex" {
+            let start = before
+                .saturating_sub(codex::terminal::STATUS_REPORT_MAX)
+                .max(observed);
+            for (end, report) in codex::terminal::reports(&self.output[start..]) {
+                let abs_end = self.start + (start + end) as u64;
+                if abs_end <= self.codex_scanned_to {
+                    continue;
                 }
+                self.codex_scanned_to = abs_end;
+                self.codex_grace_until = None;
+                let screen = match report {
+                    codex::terminal::Report::Status(status) => {
+                        let screen =
+                            codex_status_screen(&status, &self.output[observed..start + end]);
+                        self.codex_status = Some(status);
+                        screen
+                    }
+                    codex::terminal::Report::Clear => {
+                        self.codex_status = None;
+                        Screen::Unknown(NOT_OBSERVABLE)
+                    }
+                };
+                if self.codex_pending.len() >= CODEX_PENDING_MAX {
+                    self.codex_pending.pop_front();
+                }
+                self.codex_pending.push_back(screen);
             }
-            _ => {}
         }
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
@@ -724,6 +714,12 @@ impl Terminal {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn screen_observer(&self) -> Option<&'static dyn TerminalScreen> {
+        crate::features::agents::adapter(&self.kind)
+            .ok()
+            .and_then(AgentAdapter::terminal_screen)
+    }
+
     fn cursor(&self, offset: u64) -> Result<String> {
         Ok(self
             .output_scope
@@ -733,29 +729,27 @@ impl Terminal {
     /// Hub's reading of a live interactive terminal's state, or `None` while
     /// it is still changing. Other terminals are unknown.
     fn read_screen(&self, state: &State, now: Instant) -> Option<Screen> {
-        match self.kind.as_str() {
-            "codex" => codex_screen(state, now),
-            "claude" => {
-                let observed = state.observed();
-                Some(match claude_screen_ready(state, now) {
-                    Ok(()) => Screen::Idle {
-                        interrupted: claude::interrupted(observed),
-                    },
-                    Err(NotReady::Screen(claude::Busy::Prompt)) => Screen::Attention {
-                        kind: claude::prompt_kind(observed),
-                        excerpt: claude::excerpt(observed),
-                    },
-                    Err(NotReady::Screen(claude::Busy::Working)) => Screen::Working,
-                    Err(NotReady::Screen(claude::Busy::Running)) => Screen::Running,
-                    Err(NotReady::Changing(_)) => return None,
-                    Err(NotReady::Screen(claude::Busy::Unknown)) => {
-                        Screen::Unknown("unrecognized_screen")
-                    }
-                    Err(NotReady::Terminal(name, _)) => Screen::Unknown(name),
-                })
-            }
-            _ => Some(Screen::Unknown(NOT_OBSERVABLE)),
+        if self.kind == "codex" {
+            return codex_screen(state, now);
         }
+        let Some(codec) = self.screen_observer() else {
+            return Some(Screen::Unknown(NOT_OBSERVABLE));
+        };
+        let observed = state.observed();
+        Some(match screen(codec, state, now) {
+            Ok(()) => Screen::Idle {
+                interrupted: codec.interrupted(observed),
+            },
+            Err(NotReady::Screen(TerminalBusy::Prompt)) => Screen::Attention {
+                kind: codec.prompt_kind(observed),
+                excerpt: codec.excerpt(observed),
+            },
+            Err(NotReady::Screen(TerminalBusy::Working)) => Screen::Working,
+            Err(NotReady::Screen(TerminalBusy::Running)) => Screen::Running,
+            Err(NotReady::Changing(_)) => return None,
+            Err(NotReady::Screen(TerminalBusy::Unknown)) => Screen::Unknown("unrecognized_screen"),
+            Err(NotReady::Terminal(name, _)) => Screen::Unknown(name),
+        })
     }
 
     /// What a follower may learn: whether the terminal is open, what its
@@ -765,8 +759,11 @@ impl Terminal {
     fn observation(&self, request: &Value, now: Instant) -> Result<Value> {
         let state = self.state();
         let observed = state.observed();
-        let frame = state.start
-            + (state.output.len() - observed.len() + claude::frame_start(observed)) as u64;
+        let frame_offset = self.screen_observer().map_or_else(
+            || observed.len().saturating_sub(4096),
+            |observer| observer.frame_start(observed),
+        );
+        let frame = state.start + (state.output.len() - observed.len() + frame_offset) as u64;
         let (screen, reason, excerpt) = match (state.closed, self.read_screen(&state, now)) {
             (true, _) => (None, None, None),
             (false, None) => (Some("working"), Some("output_active"), None),
@@ -951,8 +948,7 @@ impl Sessions {
     /// before releasing the state lock so capture can drain during the write.
     pub(crate) fn message(&self, root: &Path, id: &str, prompt: &str) -> Result<Value> {
         let terminal = self.terminal(root, id)?;
-        // Message delivery also needs Claude's prompt encoding and readiness checks.
-        if terminal.kind != "claude" {
+        let Some(observer) = terminal.screen_observer() else {
             let mut error = Error::new(
                 "agent_capability",
                 format!(
@@ -968,14 +964,14 @@ impl Sessions {
                 json!(crate::features::agents::attach_command(root, id)),
             );
             return Err(error);
-        }
+        };
         if prompt.len() > MESSAGE_BYTES {
             return Err(Error::new(
                 "invalid_arguments",
                 format!("a terminal message holds at most {MESSAGE_BYTES} bytes"),
             ));
         }
-        let Some(bytes) = crate::features::agents::claude::submission(prompt) else {
+        let Some(bytes) = observer.submission(prompt) else {
             return Err(Error::new(
                 "invalid_arguments",
                 "a terminal message needs text and may contain no control characters other than newlines and tabs",
@@ -983,7 +979,7 @@ impl Sessions {
         };
         {
             let mut state = terminal.state();
-            busy(&state, Instant::now())?;
+            busy(observer, &state, Instant::now())?;
             state.delivering = true;
         }
         let sent = terminal.send(DATA, &bytes);
@@ -1076,7 +1072,7 @@ enum NotReady {
     /// Output arrived, or a message was delivered, within `QUIET`.
     Changing(&'static str),
     /// The settled screen shows the agent busy.
-    Screen(claude::Busy),
+    Screen(TerminalBusy),
 }
 
 impl NotReady {
@@ -1112,18 +1108,22 @@ fn codex_screen(state: &State, now: Instant) -> Option<Screen> {
     }
 }
 
-/// Judges a live Claude terminal's latest observed screen.
-fn claude_screen_ready(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
+/// Judges a live observable terminal's latest screen.
+fn screen(
+    observer: &dyn TerminalScreen,
+    state: &State,
+    now: Instant,
+) -> std::result::Result<(), NotReady> {
     if let Some(reason) = state.capture_unavailable() {
         return Err(reason);
     }
     if state.delivering {
         return Err(NotReady::Changing("a message is still being delivered"));
     }
-    let ready = claude::input_ready(state.observed(), state.running);
-    // Claude Code redraws its spinner while a turn runs, so the screen
-    // rarely settles then; its running turn is enough.
-    if !matches!(ready, Err(claude::Busy::Working | claude::Busy::Running))
+    let ready = observer.input_ready(state.observed(), state.running);
+    // An interactive spinner redraws continuously while a turn runs, so
+    // the screen rarely settles then; its running turn is enough.
+    if !matches!(ready, Err(TerminalBusy::Working | TerminalBusy::Running))
         && state.is_changing(now)
     {
         Err(NotReady::Changing("the terminal screen is still changing"))
@@ -1133,14 +1133,14 @@ fn claude_screen_ready(state: &State, now: Instant) -> std::result::Result<(), N
 }
 
 /// Refuses unless the terminal's observed output shows it idle and settled.
-fn busy(state: &State, now: Instant) -> Result<()> {
+fn busy(observer: &dyn TerminalScreen, state: &State, now: Instant) -> Result<()> {
     const READ: &str = "Read it with agent_terminal_read and retry later";
     const WAIT: &str = "To reach it, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
     const READ_OR_WAIT: &str = "Read it with agent_terminal_read. If a turn is running, wait with agent_wait and states [\"idle\"], then retry, or add a task note with task_note_add, which reaches an agent that follows its task";
     if state.closed {
         return Err(Error::new("agent_stopped", "the agent terminal has ended"));
     }
-    let Err(reason) = claude_screen_ready(state, now) else {
+    let Err(reason) = screen(observer, state, now) else {
         return Ok(());
     };
     let (message, next) = match reason {
@@ -1148,9 +1148,9 @@ fn busy(state: &State, now: Instant) -> Result<()> {
         NotReady::Screen(busy) => (
             busy.message(),
             match busy {
-                claude::Busy::Prompt => READ,
-                claude::Busy::Working | claude::Busy::Running => WAIT,
-                claude::Busy::Unknown => READ_OR_WAIT,
+                TerminalBusy::Prompt => READ,
+                TerminalBusy::Working | TerminalBusy::Running => WAIT,
+                TerminalBusy::Unknown => READ_OR_WAIT,
             },
         ),
     };
@@ -1895,7 +1895,7 @@ mod tests {
                 .unwrap(),
             workspace: "workspace".into(),
             kind: "claude".into(),
-            permission_mode: Some(Selection::Auto),
+            permission_mode: Some(Selection::Auto(&["--permission-mode", "auto"])),
         };
         let settle = |bytes: &[u8]| {
             let mut state = terminal.state();

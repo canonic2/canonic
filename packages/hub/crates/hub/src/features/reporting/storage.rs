@@ -1,8 +1,8 @@
 //! Canonical per-run records and their disposable search index.
 
 use super::{
-    ExecutionMetadata, Filters, MAX_EXECUTIONS, Metadata, Report, VERSION, label, overall_outcome,
-    settings,
+    ExecutionMetadata, Filters, MAX_EXECUTIONS, Metadata, Report, VERSION, model_label,
+    overall_outcome, settings,
 };
 use crate::{
     features::pagination,
@@ -417,7 +417,7 @@ fn valid_report(report: &Report) -> bool {
                     .parent_execution_id
                     .as_deref()
                     .is_some_and(|parent| ids.contains(parent)))
-            && row.facets.model.as_deref().is_none_or(label)
+            && row.facets.model.as_deref().is_none_or(model_label)
             && row.facets.evidence.valid_labels()
             && row
                 .facets

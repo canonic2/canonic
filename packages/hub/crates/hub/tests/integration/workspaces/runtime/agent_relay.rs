@@ -4,7 +4,7 @@ use crate::workspaces::mcp::Client;
 pub(super) fn fixture_path(runtime: &Runtime) -> String {
     let tools = runtime.manager.temp().join("relay-bin");
     fs::create_dir(&tools).unwrap();
-    for kind in ["claude", "codex"] {
+    for kind in ["claude", "codex", "agy", "copilot", "opencode"] {
         let executable = tools.join(kind);
         fs::write(
             &executable,
@@ -773,4 +773,111 @@ fn agent_relay_retires_task_input_when_its_child_exits() {
         json!({"kind":"codex","prompt":"Ask for the fixture label"}),
     );
     assert!(parent.close().success());
+}
+
+#[test]
+fn agent_relay_runs_acp_hosts_with_permissions_resume_and_reports() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let path = fixture_path(&runtime);
+    let mut parent = connect(&runtime, &path);
+    let mut inspection = connect(&runtime, &path);
+
+    let mut saved_resume: Option<String> = None;
+    for (kind, binary, model, expected_coverage) in [
+        ("agy", "agy", "gemini-4-neon-high", "complete"),
+        ("copilot-cli", "copilot", "claude-sonnet-5.5", "complete"),
+        (
+            "opencode",
+            "opencode",
+            "github-copilot/claude-haiku-4.5",
+            "partial",
+        ),
+    ] {
+        let (task_id, interim) = park_fixture(
+            &mut parent,
+            json!({
+                "kind": kind,
+                "prompt": "Run check",
+                "model": model,
+                "measure": true,
+                "evidence": {"category": "verification"},
+            }),
+        );
+        let key = input_key(&interim);
+        let updated = parent.tasks(
+            "tasks/update",
+            json!({"taskId": task_id, "inputResponses": {key: {"action": "accept"}}}),
+        );
+        assert_eq!(updated["result"]["resultType"], "complete", "{updated}");
+        let result = parent.agent_result(&task_id);
+        assert_eq!(result["ok"], true, "{kind}: {result}");
+        let data = &result["data"];
+        assert_eq!(
+            data["text"],
+            format!("ACP {binary}:allow_once_id"),
+            "{kind}: {data}"
+        );
+        let resume_token = data["resume"]
+            .as_str()
+            .expect("ACP resume token")
+            .to_owned();
+
+        let report = inspection.call("report_show", json!({"id": data["report_id"]}));
+        let row = &report["data"]["executions"][0];
+        assert_eq!(row["facets"]["agent"], kind, "{report}");
+        assert_eq!(row["facets"]["model"], model, "{report}");
+        assert_eq!(row["facets"]["coverage"], expected_coverage, "{report}");
+        assert_eq!(row["tokens"]["input"], 15, "{report}");
+        assert_eq!(row["tokens"]["output"], 6, "{report}");
+        let listed = inspection.call("report_list", json!({"agent": kind, "model": model}));
+        assert_eq!(
+            listed["data"]["items"][0]["id"], data["report_id"],
+            "{kind}: {listed}"
+        );
+
+        // Cross-kind resume refusal: another kind cannot spend this token.
+        if let Some(other_token) = &saved_resume {
+            let wrong_kind = parent.agent_task(json!({
+                "kind": kind,
+                "prompt": "Wrong kind",
+                "resume": other_token,
+            }));
+            let refused = parent.agent_result(&wrong_kind);
+            assert_eq!(
+                refused["error"]["code"], "agent_relay_resume",
+                "{kind}: {refused}"
+            );
+        }
+
+        // Same-kind follow-up resumes cleanly and ignores session/load history replay.
+        let (follow_id, follow_interim) = park_fixture(
+            &mut parent,
+            json!({"kind": kind, "prompt": "Follow up", "resume": resume_token}),
+        );
+        let follow_key = input_key(&follow_interim);
+        let _ = parent.tasks(
+            "tasks/update",
+            json!({"taskId": follow_id, "inputResponses": {follow_key: {"action": "accept"}}}),
+        );
+        let follow = parent.agent_result(&follow_id);
+        assert_eq!(follow["ok"], true, "{kind}: {follow}");
+        assert_eq!(
+            follow["data"]["text"],
+            format!("ACP {binary}:allow_once_id"),
+            "session/load replay must not leak into follow-up text: {follow}"
+        );
+        saved_resume = Some(follow["data"]["resume"].as_str().unwrap().to_owned());
+    }
+
+    // Rejected model fails cleanly before running a turn.
+    let bad_model = parent.agent_task(json!({
+        "kind": "agy",
+        "prompt": "Check",
+        "model": "fixture-bad-model",
+    }));
+    let failed = parent.agent_result(&bad_model);
+    assert_eq!(failed["error"]["code"], "agent_capability", "{failed}");
+
+    assert!(parent.close().success());
+    assert!(inspection.close().success());
 }
