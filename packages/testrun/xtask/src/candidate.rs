@@ -1,7 +1,8 @@
 //! `cargo xtask release-build VERSION TARGET --output DIR`: build, package
-//! and check one Testrun release candidate on its native runner. GNU/Linux
-//! candidates build in the shared builder container (see `linux`), where
-//! this task runs again to build natively.
+//! and check one Testrun release candidate on its native runner, or the Intel
+//! macOS candidate on Apple Silicon. GNU/Linux candidates build in the shared
+//! builder container (see `linux`), where this task runs again to build
+//! natively.
 //!
 //! DIR receives the archive, its `.sha256`, `candidate.json` and, on Linux,
 //! the verifier's `.linux.json` record.
@@ -180,14 +181,17 @@ fn android_sdk(target: &str, work: &Path) -> Result<PathBuf> {
     }
 }
 
-/// The command-line tools download for the host that builds `target`.
+/// The command-line tools download for the host that builds `target`. macOS
+/// builds use this Mac's own tools, since Apple Silicon also builds Intel.
 fn tools_kind(target: &str) -> &'static str {
     if target.ends_with("-msvc") {
         "win"
-    } else if target == "aarch64-apple-darwin" {
-        "mac_arm64"
     } else if target.ends_with("-darwin") {
-        "mac_x86_64"
+        if std::env::consts::ARCH == "aarch64" {
+            "mac_arm64"
+        } else {
+            "mac_x86_64"
+        }
     } else {
         "linux"
     }
@@ -294,6 +298,46 @@ fn verify_remapping(binary: &Path, mappings: &[(PathBuf, &str)]) -> Result<()> {
     Ok(())
 }
 
+/// Whether a Rust toolchain for `host` can build and smoke-test `target`:
+/// its own triple, or Apple Silicon for Intel macOS, whose packaged
+/// executable then runs under Rosetta.
+fn builds_on(host: &str, target: &str) -> bool {
+    host == target || (host == "aarch64-apple-darwin" && target == "x86_64-apple-darwin")
+}
+
+/// Refuses before compiling when the selected Rust toolchain cannot build
+/// `target`, or when an Intel package built on Apple Silicon could not run
+/// its smoke test because Rosetta is missing.
+fn check_toolchain(package: &Path, target: &str) -> Result<()> {
+    let rustc = output(Command::new("rustc").arg("-vV").current_dir(package))?;
+    let host = rustc
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap_or_default();
+    if !builds_on(host, target) {
+        let apple_silicon = if target == "x86_64-apple-darwin" {
+            " or aarch64-apple-darwin"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "Select the {target}{apple_silicon} Rust toolchain to build {target}"
+        ));
+    }
+    let rosetta = || {
+        Command::new("/usr/bin/arch")
+            .args(["-x86_64", "/usr/bin/true"])
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if host != target && !rosetta() {
+        return Err(format!(
+            "Install Rosetta to test the {target} package: softwareupdate --install-rosetta"
+        ));
+    }
+    Ok(())
+}
+
 /// Compiles Testrun for `target` on this host, stages it with its resources
 /// and notices, archives it and checks the extracted executable.
 fn native(
@@ -305,10 +349,7 @@ fn native(
     out: &Path,
 ) -> Result<()> {
     let package = package_root();
-    let host = output(Command::new("rustc").arg("-vV").current_dir(&package))?;
-    if !host.lines().any(|line| line == format!("host: {target}")) {
-        return Err(format!("Select the native Rust toolchain for {target}"));
-    }
+    check_toolchain(&package, target)?;
     let windows = target.ends_with("-msvc");
     let on_linux = target.ends_with("-linux-gnu");
     let target_directory = work.join("target");
@@ -572,8 +613,13 @@ mod tests {
                 .is_some_and(|extension| extension == "zip")
         }));
         assert!(names.contains("testrun-1.2.3-aarch64-unknown-linux-gnu.tar.gz"));
-        assert_eq!(tools_kind("aarch64-apple-darwin"), "mac_arm64");
-        assert_eq!(tools_kind("x86_64-apple-darwin"), "mac_x86_64");
+        let mac = if cfg!(target_arch = "aarch64") {
+            "mac_arm64"
+        } else {
+            "mac_x86_64"
+        };
+        assert_eq!(tools_kind("aarch64-apple-darwin"), mac);
+        assert_eq!(tools_kind("x86_64-apple-darwin"), mac);
         assert_eq!(tools_kind("aarch64-pc-windows-msvc"), "win");
         assert_eq!(tools_kind("aarch64-unknown-linux-gnu"), "linux");
     }
@@ -643,6 +689,22 @@ mod tests {
                 fs::read_to_string(archive.with_file_name(format!("{file}.sha256"))).unwrap(),
                 format!("{}  {file}\n", digest(&archive).unwrap())
             );
+        }
+    }
+
+    #[test]
+    fn builds_natively_or_intel_macos_on_apple_silicon() {
+        for target in TARGETS {
+            assert!(builds_on(target, target), "{target}");
+        }
+        assert!(builds_on("aarch64-apple-darwin", "x86_64-apple-darwin"));
+        for (host, target) in [
+            ("x86_64-apple-darwin", "aarch64-apple-darwin"),
+            ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu"),
+            ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"),
+            ("", "x86_64-apple-darwin"),
+        ] {
+            assert!(!builds_on(host, target), "{host} -> {target}");
         }
     }
 
