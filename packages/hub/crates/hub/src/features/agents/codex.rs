@@ -8,6 +8,8 @@ pub(super) struct Codex;
 pub(crate) mod bridge;
 #[cfg(target_os = "macos")]
 pub(crate) mod hook_review;
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) mod terminal;
 pub(crate) mod trust;
 
 impl AgentAdapter for Codex {

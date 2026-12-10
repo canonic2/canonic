@@ -541,3 +541,46 @@ fn removed_conversation_and_preference_commands_are_rejected() {
         );
     }
 }
+
+#[test]
+fn terminal_view_marks_observable_and_non_observable_agent_kinds() {
+    use crate::execution::graph::{Execution, ExecutionPhase};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    let root = Path::new("/tmp/acme/.hub/local/state");
+    for (kind, observable) in [("claude", true), ("codex", true), ("gemini", false)] {
+        let execution = Execution {
+            id: "exec-1".into(),
+            operation_id: "op-1".into(),
+            workspace_id: "ws-1".into(),
+            manager_id: "mgr-1".into(),
+            request_digest: "digest".into(),
+            detached: false,
+            phase: ExecutionPhase::Running,
+            roots: BTreeMap::new(),
+            nodes: BTreeSet::new(),
+            service_references: BTreeSet::new(),
+            references_released: false,
+            reason: None,
+            failure: None,
+            configuration_digest: None,
+            command_kind: None,
+            timeout_ms: None,
+            binding: None,
+            agent_kind: Some(kind.into()),
+            finished: None,
+        };
+        let view = super::read::terminal_view(root, &execution);
+        assert_eq!(view["turn_observable"], observable, "{kind}: {view}");
+        if observable {
+            assert!(view.get("observation_hint").is_none(), "{kind}: {view}");
+        } else {
+            assert_eq!(
+                view["observation_hint"],
+                super::TERMINAL_OBSERVATION_HINT,
+                "{kind}: {view}"
+            );
+        }
+    }
+}

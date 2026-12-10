@@ -381,7 +381,10 @@ fn inspect_and_stop_agent_terminal(runtime: &Runtime, other: &mut Client, execut
     assert_eq!(terminal["execution"], execution, "{shown}");
     let cli = runtime.call(&["agent", "show", execution, "-w", "acme"]);
     assert_eq!(cli["agent"]["attach_command"], terminal["attach_command"]);
-    assert_eq!(terminal["turn_observable"], terminal["kind"] == "claude");
+    assert_eq!(
+        terminal["turn_observable"],
+        matches!(terminal["kind"].as_str(), Some("claude" | "codex"))
+    );
 
     let stopped = other.call("agent_stop", json!({"agent":execution}));
     assert_eq!(stopped["error"]["code"], "agent_terminal_stop", "{stopped}");
@@ -1245,7 +1248,7 @@ fn codex_terminal_wait_guides_recovery_and_preserves_reports_exit_and_raw_output
 
     let waited = client.call(
         "agent_wait",
-        json!({"execution":execution,"states":["done"],"timeout_ms":300}),
+        json!({"execution":execution,"states":["done"],"timeout_ms":1400}),
     );
     let data = &waited["data"];
     assert_eq!(data["outcome"], "timeout", "{waited}");
@@ -1279,6 +1282,199 @@ fn codex_terminal_wait_guides_recovery_and_preserves_reports_exit_and_raw_output
         execution,
         page["next_cursor"].as_str().unwrap(),
     );
+    assert!(client.close().success());
+}
+
+fn write_codex_osc_7501_fixture(tools: &Path, received_prompt: &Path) {
+    let codex = tools.join("codex");
+    fs::write(
+        &codex,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "test -t 0 && test -t 1 || exit 91\n",
+                "while [ \"$#\" -gt 0 ]; do\n",
+                "  if [ \"$1\" = '--' ]; then shift; break; fi\n",
+                "  shift\n",
+                "done\n",
+                "printf '%s' \"$1\" > '{prompt_file}'\n",
+                "printf '\\033]7501;state=idle:app=codex\\033\\\\'\n",
+                "while [ ! -f step-block ]; do /bin/sleep 0.02; done\n",
+                "printf '\\033[7;1H  1. Review hooks\\033[8;3H2.\\033[8;6HTrust\\033[8;12Hall'\n",
+                "printf '\\033]7501;state=blocked:app=codex:kind=permission:id=startup/hooks\\033\\\\'\n",
+                "while [ ! -f step-work ]; do /bin/sleep 0.02; done\n",
+                "printf '\\033]7501;state=working:app=codex\\033\\\\'\n",
+                "while [ ! -f step-idle ]; do /bin/sleep 0.02; done\n",
+                "printf '\\033]7501;state=idle:app=codex\\033\\\\'\n",
+                "while [ ! -f step-fast ]; do /bin/sleep 0.02; done\n",
+                "printf '\\033]7501;state=working:app=codex\\033\\\\\\033]7501;state=done:app=codex\\033\\\\'\n",
+                "while [ ! -f step-exit ]; do /bin/sleep 0.02; done\n",
+                "exit 0\n",
+            ),
+            prompt_file = received_prompt.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn codex_terminal_osc_7501_milestones_report_blocked_working_and_idle() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let received_prompt = runtime.manager.checkout.join("received-prompt.txt");
+    write_codex_osc_7501_fixture(&tools, &received_prompt);
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))],
+    );
+    let multiline_prompt = format!(
+        "{}End of prompt.",
+        "Paragraph with review instructions.\n\n".repeat(60)
+    );
+    let started = client.call(
+        "agent_start",
+        json!({"kind":"codex","prompt":multiline_prompt}),
+    );
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    assert!(started["data"]["pending_prompt"].is_null(), "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap();
+    let attach = &started["data"]["attach_command"];
+
+    // Initial startup idle shows state=idle on timeout without a spurious turn_settled.
+    let idle = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["idle"],"timeout_ms":500}),
+    );
+    assert_eq!(idle["data"]["outcome"], "timeout", "{idle}");
+    assert_eq!(idle["data"]["state"], "idle", "{idle}");
+    assert_eq!(
+        fs::read_to_string(&received_prompt).unwrap(),
+        multiline_prompt
+    );
+    let since = idle["data"]["cursor"].as_str().unwrap();
+
+    let step = |name: &str| fs::write(runtime.manager.checkout.join(name), "").unwrap();
+
+    // Blocked on a permission prompt wakes attention with exit status 2 and a readable excerpt.
+    step("step-block");
+    let wait_args = [
+        "--state",
+        "attention",
+        "--since",
+        since,
+        "--timeout-ms",
+        "5000",
+    ];
+    let (status, blocked) = agent_wait_result(spawn_agent_wait(&runtime, execution, &wait_args));
+    assert_eq!(status, 2, "{blocked}");
+    assert_eq!(
+        blocked["milestone"]["type"], "agent.needs_input",
+        "{blocked}"
+    );
+    assert_eq!(blocked["milestone"]["kind"], "approval", "{blocked}");
+    assert_eq!(
+        blocked["milestone"]["excerpt"], "  1. Review hooks\n2. Trust all",
+        "{blocked}"
+    );
+    assert_eq!(blocked["attach_command"], *attach, "{blocked}");
+    let since = blocked["cursor"].as_str().unwrap();
+
+    // Resolving the prompt and starting work emits agent.input_resolved.
+    step("step-work");
+    let resolved = client.call(
+        "agent_wait",
+        json!({"execution":execution,"events":["agent.input_resolved"],"since":since,"timeout_ms":5000}),
+    );
+    assert_eq!(
+        resolved["data"]["milestone"]["type"], "agent.input_resolved",
+        "{resolved}"
+    );
+    let since = resolved["data"]["cursor"].as_str().unwrap();
+
+    // Settling back to idle after working emits agent.turn_settled.
+    step("step-idle");
+    let settled = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["idle"],"since":since,"timeout_ms":5000}),
+    );
+    assert_eq!(
+        settled["data"]["milestone"]["type"], "agent.turn_settled",
+        "{settled}"
+    );
+    assert_eq!(
+        settled["data"]["milestone"]["outcome"], "unknown",
+        "{settled}"
+    );
+    let since = settled["data"]["cursor"].as_str().unwrap();
+
+    // A fast working -> done turn in one chunk still emits agent.turn_settled.
+    step("step-fast");
+    let fast = client.call(
+        "agent_wait",
+        json!({"execution":execution,"states":["idle"],"since":since,"timeout_ms":5000}),
+    );
+    assert_eq!(
+        fast["data"]["milestone"]["type"], "agent.turn_settled",
+        "{fast}"
+    );
+
+    step("step-exit");
+    let (status, exited) = agent_wait_result(spawn_agent_wait(&runtime, execution, &[]));
+    assert_eq!(status, 0, "{exited}");
+    assert_eq!(exited["milestone"]["type"], "agent.exited", "{exited}");
+    assert!(client.close().success());
+}
+
+#[test]
+fn codex_terminal_without_osc_7501_settles_to_not_observable_despite_redraws() {
+    let runtime = Runtime::new(json!({"version":2}));
+    let tools = runtime.manager.temp().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let codex = tools.join("codex");
+    fs::write(
+        &codex,
+        concat!(
+            "#!/bin/sh\n",
+            "while [ ! -f stop-redraw ]; do\n",
+            "  printf '\\033[2K\\rspinner'\n",
+            "  /bin/sleep 0.1\n",
+            "done\n",
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut client = Client::start_with_env(
+        &runtime.manager.root,
+        &runtime.manager.checkout,
+        &[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))],
+    );
+    let started = client.call("agent_start", json!({"kind":"codex"}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap();
+    let unknown = client.call(
+        "agent_wait",
+        json!({
+            "execution": execution,
+            "events": ["agent.unknown"],
+            "timeout_ms": 4000,
+        }),
+    );
+    assert_eq!(unknown["data"]["outcome"], "reached", "{unknown}");
+    assert_eq!(
+        unknown["data"]["milestone"]["reason"], "not_observable",
+        "{unknown}"
+    );
+    assert!(
+        unknown["data"]["observation_hint"]
+            .as_str()
+            .unwrap()
+            .contains("agent reports"),
+        "{unknown}"
+    );
+    fs::write(runtime.manager.checkout.join("stop-redraw"), "").unwrap();
     assert!(client.close().success());
 }
 

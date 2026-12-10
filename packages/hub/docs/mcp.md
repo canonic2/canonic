@@ -613,9 +613,10 @@ project manager from an earlier Hub release isn't listed; see
 `agent_terminal_read` from the connection that started it. The output is
 raw terminal capture and can include only redraws. If a different connection
 asks for a known live terminal, the refusal includes its `attach_command`.
-For interactive Codex,
-`agent_wait` can follow reports, task changes and exit, and gives an attach
-command when turn state is unavailable. Stop a terminal with `process_stop`
+Interactive Claude Code and Codex terminals report live turn state (`OSC 7501`
+for Codex); older Codex releases and other interactive CLI kinds fall back to
+`not_observable` with an attach command while `agent_wait` still carries
+reports, task changes and exit. Stop a terminal with `process_stop`
 using the execution ID. If given a listed terminal's execution ID,
 `agent_stop` returns that action in `error.context.stop_tool`.
 The [agent tools](agents.md)
