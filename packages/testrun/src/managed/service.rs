@@ -206,8 +206,8 @@ pub(crate) struct Service {
     lost: Mutex<Vec<Value>>,
     /// Serializes pool record writes.
     pool_records: Mutex<()>,
-    /// The budget of one recovery attempt before it answers pending.
-    recovery_budget: Duration,
+    /// The budget of one recovery attempt before it answers pending, in ms.
+    recovery_budget_ms: std::sync::atomic::AtomicU64,
     idle_grace: Duration,
     /// How long a connected target stays without use before its release.
     idle_release: Duration,
@@ -241,7 +241,7 @@ impl Service {
             changed: tokio::sync::Notify::new(),
             lost: Mutex::default(),
             pool_records: Mutex::default(),
-            recovery_budget: Duration::from_secs(45),
+            recovery_budget_ms: std::sync::atomic::AtomicU64::new(45_000),
             idle_grace: IDLE_GRACE,
             idle_release: registry::IDLE_RELEASE,
         })
@@ -367,7 +367,7 @@ impl Service {
         let mut service = Self::new(root, launcher);
         let inner = Arc::get_mut(&mut service).unwrap();
         inner.protocol = protocol;
-        inner.recovery_budget = recovery_budget;
+        inner.set_recovery_budget(recovery_budget);
         inner.idle_grace = Duration::from_millis(200);
         service
     }
@@ -386,6 +386,21 @@ impl Service {
             .await
             .unwrap_or_else(|_| Err(Error::new("INTERNAL", "The request stopped unexpectedly")))
     }
+    pub(super) fn recovery_budget(&self) -> Duration {
+        Duration::from_millis(
+            self.recovery_budget_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_recovery_budget(&self, budget: Duration) {
+        self.recovery_budget_ms.store(
+            u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.registry
             .lock()

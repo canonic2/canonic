@@ -10,7 +10,7 @@ use std::path::Path;
 /// only that target), `hold-startup`, `transition-target`, `unhealthy` (status reports
 /// uncertain input, so a reconnect replaces the actor) and, once ready,
 /// `panic-actor`;
-/// in its owner directory, `fail-cleanup` and `cleanup-delay-ms`. Batches are
+/// in its owner directory, `hold-cleanup`, `fail-cleanup` and `cleanup-delay-ms`. Batches are
 /// logged to `dispatches.log` in both the pool and target directories.
 #[cfg(unix)]
 pub(super) async fn fixture_actor(owner: &Owner) {
@@ -171,10 +171,18 @@ async fn finish_fixture_actor(owner: &Owner) {
     let mut request = owner.cleanup_request().unwrap();
     loop {
         owner.state("closing", json!({})).unwrap();
+        while connection.directory.join("hold-cleanup").exists() {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                _ = owner.terminated() => return,
+            }
+        }
         let delay = storage::read::<u64>(&connection.directory.join("cleanup-delay-ms"))
             .unwrap()
             .unwrap_or(20);
-        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         if !connection.directory.join("fail-cleanup").exists() {
             owner
                 .cleanup_progress(json!([]), None, request.as_deref())

@@ -2452,10 +2452,10 @@ fn apple_fixture(plan: Value) -> InvestigationFixture {
     std::fs::write(f.0.path().join("apple-plan.json"), plan.to_string()).unwrap();
     for name in ["xcrun", "codesign", "apple-ps"] {
         let p = f.0.path().join(name);
-        std::fs::write(&p, include_bytes!("fixtures/diagnostic-apple.mjs")).unwrap();
+        std::fs::write(&p, include_bytes!("fixtures/diagnostic-apple.sh")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    // The one-second sample should measure collection rather than Node startup.
+    // The streaming syslog fixture keeps its own PID open until stopped.
     let syslog = f.0.path().join("syslog");
     std::fs::write(
         &syslog,

@@ -35,11 +35,21 @@ esac
     (directory, recording)
 }
 
-async fn wait_for(path: &Path) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+async fn wait_for_started(path: &Path, job: &mut tokio::task::JoinHandle<Result<Value>>) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while !path.exists() {
-        assert!(tokio::time::Instant::now() < deadline, "{}", path.display());
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {}",
+            path.display()
+        );
+        tokio::select! {
+            result = &mut *job => panic!(
+                "recording worker exited before {} appeared: {result:?}",
+                path.display()
+            ),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
     }
 }
 
@@ -51,12 +61,13 @@ async fn unsuccessful_exit_preserves_partial_and_fails_natural_and_stopped_recor
         let (stop, signal) = oneshot::channel();
         let worker = recording.clone();
         let output = path.clone();
-        let job = tokio::spawn(async move { worker.run(&output, 5000, signal).await });
-        wait_for(&directory.path().join("started")).await;
+        let mut job = tokio::spawn(async move { worker.run(&output, 5000, signal).await });
         if mode == "wait" {
+            wait_for_started(&directory.path().join("started"), &mut job).await;
             stop.send(()).unwrap();
         }
         let error = job.await.unwrap().unwrap_err();
+        assert!(directory.path().join("started").exists());
         assert_eq!(error.code, "RECORDING_FAILED");
         assert_eq!(error.details.unwrap()["exitCode"], 7);
         assert_eq!(&std::fs::read(path).unwrap()[4..8], b"ftyp");
@@ -71,8 +82,8 @@ async fn aborted_worker_retains_child_and_cleanup_waits_for_remote_removal() {
     let path = directory.path().join("evidence.mp4");
     let (_stop, signal) = oneshot::channel();
     let worker = recording.clone();
-    let job = tokio::spawn(async move { worker.run(&path, 5000, signal).await });
-    wait_for(&directory.path().join("started")).await;
+    let mut job = tokio::spawn(async move { worker.run(&path, 5000, signal).await });
+    wait_for_started(&directory.path().join("started"), &mut job).await;
     // The run keeps the child in shared state even when its future is cancelled.
     job.abort();
     assert!(job.await.unwrap_err().is_cancelled());

@@ -256,11 +256,7 @@ impl Fixture {
     }
     fn with(protocol: u32) -> Self {
         let root = crate::managed::tests::root();
-        let service = Service::fixture(
-            root.path().join("state"),
-            protocol,
-            Duration::from_millis(300),
-        );
+        let service = Service::fixture(root.path().join("state"), protocol, Duration::from_secs(5));
         Self { root, service }
     }
     #[cfg(unix)]
@@ -1688,7 +1684,11 @@ async fn recovery_answers_at_once_while_a_release_is_slow() {
         .cli(&acme, "disconnect", json!({}))
         .await
         .unwrap_err();
-    storage::write(&actor.join("cleanup-delay-ms"), &2000_u64).unwrap();
+    storage::write(&actor.join("hold-cleanup"), &true).unwrap();
+    storage::write(&actor.join("cleanup-delay-ms"), &0_u64).unwrap();
+    fixture
+        .service
+        .set_recovery_budget(Duration::from_millis(150));
     let started = std::time::Instant::now();
     let blockers = fixture.control("blockers", json!({})).await.unwrap();
     assert_eq!(blockers["blockers"][0]["expiry"]["unknown"], true);
@@ -1697,13 +1697,15 @@ async fn recovery_answers_at_once_while_a_release_is_slow() {
         .await
         .unwrap();
     assert_eq!(pending["state"], "pending", "{pending}");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(5));
     let operation = pending["operationId"].as_str().unwrap().to_owned();
     let record = fixture
         .service
         .root
         .join("operations")
         .join(format!("{operation}.json"));
+    // Release the cleanup gate only after retry has already returned pending.
+    std::fs::remove_file(actor.join("hold-cleanup")).unwrap();
     fixture
         .until(|_| {
             storage::read::<Value>(&record)
@@ -1713,7 +1715,7 @@ async fn recovery_answers_at_once_while_a_release_is_slow() {
         })
         .await;
     std::fs::remove_file(actor.join("fail-cleanup")).unwrap();
-    storage::write(&actor.join("cleanup-delay-ms"), &20_u64).unwrap();
+    fixture.service.set_recovery_budget(Duration::from_secs(5));
     let recovered = fixture.control("retry", json!({})).await.unwrap();
     assert_eq!(recovered["state"], "completed", "{recovered}");
     assert!(!fixture.pooled(&device));
