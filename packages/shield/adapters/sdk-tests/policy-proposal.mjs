@@ -18,17 +18,66 @@ export function returnedData(body) {
     }).filter(Boolean);
 }
 
+function objectEnd(text, start, budget) {
+  let depth = 0;
+  let inString = false;
+  for (let index = start; index < text.length; index++) {
+    if (--budget.remaining < 0) return -1;
+    const char = text[index];
+    if (inString) {
+      if (char === '\\') index++;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === '{') {
+      depth++;
+    } else if (char === '}' && --depth === 0) {
+      return index + 1;
+    }
+  }
+  return -1;
+}
+
+function findInText(text) {
+  try { return find(JSON.parse(text)); } catch { /* wrapped text */ }
+  // A JSON object starts with a quoted key or a closing brace. Search again
+  // after an invalid candidate so stray braces in prose cannot hide a result,
+  // while keeping total scanned characters linear in the segment length.
+  const objectStart = /\{(?=\s*["}])/g;
+  const budget = { remaining: Math.max(text.length * 4, 65_536) };
+  let match;
+  while ((match = objectStart.exec(text)) !== null && budget.remaining > 0) {
+    const start = match.index;
+    const end = objectEnd(text, start, budget);
+    if (end === -1) continue;
+    let candidate;
+    try { candidate = JSON.parse(text.slice(start, end)); } catch { continue; }
+    const found = find(candidate);
+    if (found != null) return found;
+    // The recursive search already visited the contents of this object.
+    objectStart.lastIndex = end;
+  }
+  return undefined;
+}
+
 function find(value) {
   if (typeof value === 'string') {
-    // Some hosts put a text header, such as Codex's wall time, before the JSON.
-    for (const text of [value, value.slice(value.indexOf('{'))]) {
-      try { return find(JSON.parse(text)); } catch { /* not JSON */ }
+    const blocks = [...value.matchAll(/<untrusted_context>([\s\S]*?)<\/untrusted_context>/g)];
+    if (blocks.length) {
+      for (const [, block] of blocks) {
+        const found = findInText(block.trim());
+        if (found != null) return found;
+      }
     }
-    return undefined;
+    return findInText(value);
   }
   if (value && typeof value === 'object') {
-    return value.apply_arguments ?? (Array.isArray(value) ? value : Object.values(value))
-      .reduce((found, item) => found ?? find(item), undefined);
+    const direct = value.apply_arguments;
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
+    for (const item of Array.isArray(value) ? value : Object.values(value)) {
+      const found = find(item);
+      if (found != null) return found;
+    }
   }
   return undefined;
 }

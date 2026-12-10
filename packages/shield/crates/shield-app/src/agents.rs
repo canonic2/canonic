@@ -174,6 +174,16 @@ pub(crate) trait AgentAdapter: Sync {
     fn accepts_unpinned_hook_events(&self) -> bool {
         false
     }
+    /// Adjust the resolved `--project` launch directory when a host runs hooks
+    /// from its hook-configuration subdirectory rather than the project root.
+    /// Returns an error when the owning project is ambiguous.
+    fn hook_launch_dir(
+        &self,
+        _raw_root: &Path,
+        resolved: std::path::PathBuf,
+    ) -> Result<std::path::PathBuf, &'static str> {
+        Ok(resolved)
+    }
     /// The mode reviewed when first connecting to a legacy project.
     fn initial_legacy_default_mode(&self) -> crate::review::integrations::DefaultMode {
         crate::review::integrations::DefaultMode::AllowAsks
@@ -354,6 +364,12 @@ pub(crate) trait AgentAdapter: Sync {
         )
     }
     fn reply(&self, event: Event, reply: &Reply) -> Value;
+    /// Host-delegated abstention when Shield neither denies nor auto-approves.
+    /// Hosts that treat an empty pre-tool reply `{}` as a denial override this
+    /// with their native pass-through decision.
+    fn abstain(&self, _event: Event) -> Value {
+        serde_json::json!({})
+    }
     fn completion(&self, event: &str, note: Option<&str>) -> Value;
     fn hook_group(&self, command: &str) -> Value;
     /// A native argv hook when the host supports launching without a shell.

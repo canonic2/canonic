@@ -753,23 +753,27 @@ fresh authority and file checks at publication.
 ## Adapter and host checks
 
 `adapters/sdk-tests/google-interactive.test.mjs` drives the installed terminal
-UIs through the owned PTY helper. Gemini uses a local provider to verify ordinary
-Ask acceptance/cancellation and interactive form-unavailable policy refusal.
+UIs through the owned PTY helper. Gemini macOS checks on 0.67.0 and 0.73.0 used a
+local provider to verify ordinary Ask acceptance and cancellation, and policy
+apply refusal when the client omits form capability.
 Antigravity cases require `SHIELD_LIVE_AGY=1`, real account access, workspace trust
 and native MCP readiness before submitting a prompt. Run individual cases through
 `--test-name-pattern`; these fixtures need host PTYs, loopback access and signals.
 
-`adapters/sdk-tests/google-native.test.mjs` runs installed Gemini CLI 0.67.0
-against a local scripted provider in an isolated trusted workspace. It checks
+`adapters/sdk-tests/google-native.test.mjs` runs installed Gemini CLI against
+a local scripted provider in an isolated trusted workspace. macOS checks on
+0.67.0 and 0.73.0 cover
 Allow, Ask and Deny plus headless policy-change refusal without using a cloud
 account. `SHIELD_TEST_BINARY` can select an already-built development executable;
 the default is the package release executable. Run this file independently with
 `node --test packages/shield/adapters/sdk-tests/google-native.test.mjs`.
-It needs loopback access and signals for its owned CLI children. The Antigravity
-case is opt-in through `SHIELD_LIVE_AGY=1`: it uses installed, logged-in CLI 1.5.1
-with bounded print requests and therefore consumes real account access. Select
-that case explicitly when authorizing live cloud acceptance. Interactive prompts
-and other platforms need separate acceptance; the test is not evidence for them.
+It needs loopback access and signals for its owned CLI children. Gemini 0.73.0
+also loaded Shield's MCP server and intercepted calls through Hub-published
+`.gemini/settings.json` on macOS. The Antigravity case is opt-in through
+`SHIELD_LIVE_AGY=1` and uses bounded print requests against a logged-in CLI.
+macOS checks include 1.5.1 and direct and Hub-published headless enforcement on
+1.5.27. Select the case explicitly when authorizing live cloud acceptance.
+Interactive prompts on 1.5.27 and other platforms need separate checks.
 
 The dependency-free adapter suite requires the actual package release executable.
 The SDK runner executes one test file at a time; each file retains its own

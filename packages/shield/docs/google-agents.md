@@ -1,13 +1,12 @@
 # Connect Gemini CLI and Antigravity CLI
 
 Gemini CLI and Antigravity CLI use Shield's shared policy engine, setup ownership,
-proposal validation and session grants. Native checks cover macOS Gemini CLI
-0.67.0 with a local scripted provider, logged-in Antigravity CLI 1.5.1, and
-bounded headless hook checks on logged-in Antigravity CLI 1.5.27.
-Gemini's interactive Ask acceptance and cancellation are verified with the local
-provider; Antigravity's ordinary interactive Ask acceptance and refusal are verified with
-logged-in CLI 1.5.1. Interactive Ask, MCP confirmation forms, and other-platform
-native acceptance on 1.5.27 remain separate.
+proposal validation and session grants. On macOS, Gemini CLI 0.67.0 and 0.73.0
+were checked with a local scripted provider for Allow, Ask, Deny, and interactive
+Ask acceptance and cancellation. Logged-in Antigravity CLI 1.5.1 checks covered
+interactive Ask acceptance and refusal. Headless enforcement was verified on
+Antigravity CLI 1.5.27 with both direct setup and Hub-published hooks. Interactive
+Ask, MCP confirmation forms and other platforms remain unverified on 1.5.27.
 
 From an initialized Shield project, run:
 
@@ -29,6 +28,14 @@ over existing identical Google registrations. The host publishes their hooks
 and MCP entries; native per-tool approvals in this definition apply to Claude
 and Codex. Google clients retain their native permissions; in-session policy
 confirmation has the limitations described below.
+
+On macOS, Gemini CLI 0.73.0 intercepted tool calls and loaded the Shield MCP
+server from Hub-published `.gemini/settings.json`. Antigravity CLI 1.5.27
+intercepted headless tool calls from Hub-published `.agents/hooks.json`. That
+version starts workspace hooks in the project's `.agents` directory. For a
+relative `--project .` launcher, Shield uses its parent when `.agents` is not
+itself a Shield project root, and refuses fail-closed if both `.agents` and its
+parent contain Shield project roots.
 
 ## Request coverage
 
@@ -71,9 +78,11 @@ Gemini returns native `ask` decisions; the headless fixture waits for confirmati
 without returning the requested content. Antigravity uses `auto_approve` for a
 fully modeled policy Allow and `force_ask` for Ask. On Antigravity CLI 1.5.27,
 headless checks confirm `auto_approve` approves a default write prompt while
-honoring explicit `permissions.ask` rules, `allow` delegates to native permissions,
-`force_ask` rejects unavailable headless approval, and `deny` blocks the call with
-the hook reason. On the tested Antigravity CLI 1.5.1,
+honoring explicit `permissions.ask` rules, `allow` delegates to native permissions
+(which Shield also uses when abstaining on unmodeled tools, passive schema v2
+allowances, or disabled enforcement, because an empty `{}` reply denies the
+call), `force_ask` rejects unavailable headless approval, and `deny` blocks the
+call with the hook reason. On the tested Antigravity CLI 1.5.1,
 `--dangerously-skip-permissions` bypasses `force_ask` while native Deny still
 blocks. [Google hook reference](https://antigravity.google/docs/hooks/)
 
@@ -90,9 +99,10 @@ present them. When confirmation is unavailable, the agent must close the
 unapplied attempt and report the missing capability; it must not direct the user
 to a terminal to accept a saved proposal. Closed reviews are retained for outcome
 inspection, not later approval.
-Gemini 0.67.0 does not advertise MCP forms. Antigravity CLI 1.5.1 advertises them
-but cancels them without an approval UI in both interactive and headless operation,
-including skip-permissions.
+Gemini CLI 0.67.0 and 0.73.0 omit MCP form capability during initialization.
+Shield reports `approval_unavailable` when applying a proposal requires a form.
+Antigravity CLI 1.5.1 advertises forms and cancels them without an approval UI
+in both interactive and headless operation, including skip-permissions.
 Ordinary native Ask dialogs are independent: Gemini supports acceptance and
 cancellation even in yolo mode, and Antigravity's Yes action releases the
 withheld read.
@@ -107,11 +117,11 @@ server entries and settings.
 | Capability | Gemini CLI | Antigravity CLI |
 | --- | --- | --- |
 | Shared policy, setup/repair/removal, explicit MCP identity | Implemented | Implemented |
-| Native Allow/Ask/Deny | Local provider and interactive Ask verified | Logged-in CLI 1.5.1 (including interactive Ask) and headless CLI 1.5.27 verified |
-| Policy confirmation | Form adapter implemented; native 0.67.0 lacks forms | Form adapter implemented; native 1.5.1 cancels forms |
+| Native Allow/Ask/Deny | macOS 0.67.0 and 0.73.0 verified with a local provider, including interactive Ask | macOS 1.5.1 verified with interactive Ask, and 1.5.27 verified headless |
+| Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 cancels forms. Form behavior on 1.5.27 remains unverified. |
 | Skills and current-session outputs | Editable skills; read-only session outputs | Editable skills; read-only session outputs |
 | Session grant protocol | Shared implementation and transport fixtures | Shared implementation and transport fixtures |
-| Hub-managed publication | Implemented; ownership fixtures | Implemented; ownership fixtures |
+| Hub-managed publication | Hook interception and MCP server load verified on macOS 0.73.0 | Headless hook interception verified on macOS 1.5.27 |
 | Linux/Windows native acceptance | Not established | Not established |
 
 ## Skill folders

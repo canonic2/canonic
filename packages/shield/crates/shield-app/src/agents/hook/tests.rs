@@ -176,10 +176,11 @@ fn shield_mode_disabled_defers_to_host_permissions_and_enable_restores_checks() 
                 _ => ("Bash", json!({"command":"git reset --hard"})),
             };
             let result = tool(root.path(), id, name, &input);
+            let abstained = agent.abstain(Event::Before);
             if enabled {
-                assert_ne!(result, json!({}), "{id}: {result}");
+                assert_ne!(result, abstained, "{id}: {result}");
             } else {
-                assert_eq!(result, json!({}), "{id}: {result}");
+                assert_eq!(result, abstained, "{id}: {result}");
                 let own = match id {
                     "gemini" => {
                         let mut host = native_host(
@@ -207,7 +208,7 @@ fn shield_mode_disabled_defers_to_host_permissions_and_enable_restores_checks() 
                     "opencode" => tool(root.path(), id, "shield_enable", &json!({})),
                     _ => tool(root.path(), id, "mcp__shield__enable", &json!({})),
                 };
-                assert_eq!(own, json!({}), "{id}: {own}");
+                assert_eq!(own, abstained, "{id}: {own}");
             }
         }
     }
@@ -269,7 +270,11 @@ fn disabled_enforcement_still_refuses_forged_authority_and_operator_commands() {
             ),
         };
         denied(agent, write(&path));
-        assert_eq!(write(&root.path().join("notes.txt")), json!({}), "{agent}");
+        assert_eq!(
+            write(&root.path().join("notes.txt")),
+            adapter.abstain(Event::Before),
+            "{agent}"
+        );
         #[cfg(unix)]
         {
             let alias = root.path().join(format!("authority-alias-{agent}"));
