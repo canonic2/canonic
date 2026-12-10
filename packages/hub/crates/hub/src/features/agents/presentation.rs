@@ -39,6 +39,13 @@ fn agent(out: &mut String, agent: &Value) {
         if let Some(hint) = agent["observation_hint"].as_str() {
             let _ = writeln!(out, "  {hint}");
         }
+        if let Some(mode) = agent["permission_mode"].as_str() {
+            let _ = write!(out, "  permissions   {mode}");
+            if let Some(reason) = agent["permission_mode_reason"].as_str() {
+                let _ = write!(out, " ({reason})");
+            }
+            out.push('\n');
+        }
         return;
     }
     let _ = writeln!(

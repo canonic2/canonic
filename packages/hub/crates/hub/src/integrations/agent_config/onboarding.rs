@@ -84,6 +84,11 @@ impl Plan {
         self.project_root
     }
 
+    /// The folder this setup prepares.
+    pub(super) fn root(&self) -> &std::path::Path {
+        &self.root.path
+    }
+
     fn workspace(&self) -> Result<Option<String>> {
         let project = workspaces::project::locate(&self.root.path, true).map_err(failure)?;
         if self.project_root != project.linked_checkout.is_none() {
@@ -124,7 +129,7 @@ impl Plan {
         Ok(())
     }
 
-    pub(crate) fn apply(self) -> Result<Value> {
+    pub(crate) fn apply(&self) -> Result<Value> {
         self.validate()?;
         if self.create {
             configuration::initialize(

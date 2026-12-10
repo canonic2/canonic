@@ -1495,11 +1495,19 @@ impl Engine {
             // configuration, as a copied folder would; attached folders are
             // the user's own and are left as they are.
             if managed {
-                agent_setup = crate::integrations::agent_config::publication::checkout::seed(
-                    &project.root,
-                    &workspace.checkout.path,
-                )
-                .map_err(|error| Error::new("local_configuration", error.to_string()))?;
+                use crate::integrations::{agent_config::publication::checkout, shield};
+
+                let path = &workspace.checkout.path;
+                agent_setup = checkout::seed(&project.root, path)
+                    .map_err(|error| Error::new("local_configuration", error.to_string()))?
+                    .or_else(|| checkout::configure(&project.root, path));
+                if agent_setup
+                    .as_ref()
+                    .is_none_or(|setup| setup.outcome == checkout::Outcome::Configured)
+                {
+                    // Inspection observes Shield's live readiness after setup.
+                    shield::setup(path);
+                }
             }
         }
         if managed
@@ -1509,16 +1517,8 @@ impl Engine {
                 &root.join("workspaces").join(&workspace.data_id),
             )?
         {
-            return self.finish_registration(operation, generation, None, None);
+            return self.finish_registration(operation, generation, None, agent_setup);
         }
-        let agent_setup = agent_setup.or_else(|| {
-            project_root.filter(|_| managed).and_then(|project| {
-                crate::integrations::agent_config::publication::checkout::configure(
-                    project,
-                    &workspace.checkout.path,
-                )
-            })
-        });
         let receipt = provision(
             &root,
             &root_id,

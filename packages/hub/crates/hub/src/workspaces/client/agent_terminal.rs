@@ -1,6 +1,7 @@
 //! Live agent terminals and local operator attachment.
 
 pub(crate) mod detached;
+mod permission_observation;
 pub(crate) mod wait;
 
 use super::{
@@ -172,18 +173,14 @@ impl<'a> Launch<'a> {
     /// earlier Hub doesn't report one.
     fn replayed_result(&self) -> Value {
         let mut result = self.result(None);
-        if let Ok(observed) = observe_at(
-            &self.path,
-            &json!({"permission_mode": true}),
-            HANDSHAKE_TIMEOUT,
-        ) {
-            for field in ["permission_mode", "permission_mode_reason"] {
-                if let Some(value) = observed.get(field) {
-                    result[field] = value.clone();
-                }
-            }
-        }
+        permission_observation::read(&self.path, HANDSHAKE_TIMEOUT, &mut result);
         result
+    }
+
+    fn listen(&self) -> Result<Listener> {
+        let endpoint = manager::admission::endpoint_root(self.root)?;
+        storage::directory(&endpoint.path().join("a"))?;
+        Listener::bind(self.path.clone())
     }
 
     /// The launch setup, with the permission mode Hub selected for the adapter
@@ -215,9 +212,7 @@ impl<'a> Launch<'a> {
         let cancelled = Some(&cancelled as &(dyn Fn() -> bool + Sync));
         check_terminal_cancellation(cancelled)?;
         // Reserve the ID before preparing launch configuration.
-        let endpoint = manager::admission::endpoint_root(self.root)?;
-        storage::directory(&endpoint.path().join("a"))?;
-        let listener = Listener::bind(self.path.clone())?;
+        let listener = self.listen()?;
         let state = storage::Store::snapshot(self.root)?;
         if state.executions.executions.contains_key(&self.id)
             || state
@@ -323,6 +318,7 @@ pub(crate) struct ProtocolSession {
     pub(crate) owner: UnixStream,
     /// The permission mode Hub selected for a launch whose adapter supports one.
     pub(crate) permission_mode: Option<Selection>,
+    _permission_observation: Option<UnixStream>,
     _launch_files: Option<tempfile::TempDir>,
 }
 
@@ -412,6 +408,7 @@ impl ProtocolSession {
             stream,
             owner,
             permission_mode: None,
+            _permission_observation: None,
             _launch_files: None,
         }
     }
@@ -427,6 +424,9 @@ pub(crate) fn open_protocol(
     let state = storage::Store::snapshot(root)?;
     check_terminal_cancellation(Some(cancelled))?;
     let (setup, permission_mode, checkout) = launch.prepare(&state)?;
+    let permission_observation = permission_mode
+        .map(|mode| permission_observation::serve(launch.listen()?, mode))
+        .transpose()?;
     let argv = std::iter::once(setup.program)
         .chain(setup.arguments)
         .chain(arguments)
@@ -454,6 +454,7 @@ pub(crate) fn open_protocol(
         stream,
         owner,
         permission_mode,
+        _permission_observation: permission_observation,
         _launch_files: setup.launch_files,
     })
 }
@@ -791,7 +792,7 @@ impl Terminal {
         if let Some(excerpt) = excerpt {
             observation["excerpt"] = json!(excerpt);
         }
-        // Only a replayed start asks; owners from an earlier Hub ignore it.
+        // Inspection and replay can request the launch selection directly.
         if request["permission_mode"] == true
             && let Some(mode) = self.permission_mode
         {
@@ -1485,6 +1486,13 @@ fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
 /// and never more than the handshake timeout, to answer.
 pub(crate) fn observe(root: &Path, id: &str, request: &Value, window: Duration) -> Result<Value> {
     observe_at(&socket_path(root, id)?, request, window)
+}
+
+/// Reads a live owner's launch selection without probing the checkout again.
+pub(crate) fn report_permission_mode(root: &Path, id: &str, report: &mut Value) {
+    if let Ok(path) = socket_path(root, id) {
+        permission_observation::read(&path, permission_observation::TIMEOUT, report);
+    }
 }
 
 fn observe_at(path: &Path, request: &Value, window: Duration) -> Result<Value> {

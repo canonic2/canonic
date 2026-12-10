@@ -85,6 +85,32 @@ pub(crate) fn merge(
     })
 }
 
+/// Whether every setting in `owned` is still in its server table in `source`.
+/// A missing setting or table is the user's edit, which unreviewed
+/// maintenance must not undo.
+pub(crate) fn holds_all(source: Option<&str>, owned: &Tools) -> Result<bool, Error> {
+    let mut doc: DocumentMut = source
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| Error::Invalid("invalid Codex configuration"))?;
+    for (alias, tools) in owned {
+        let Some(server) = doc
+            .get_mut("mcp_servers")
+            .and_then(Item::as_table_like_mut)
+            .and_then(|servers| servers.get_mut(alias))
+            .and_then(Item::as_table_like_mut)
+        else {
+            return Ok(false);
+        };
+        for (tool, decision) in tools {
+            if !holds(server, tool, *decision)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Codex's `approval_mode` for a decision; a denied tool is disabled instead.
 fn mode(decision: Decision) -> Option<&'static str> {
     match decision {

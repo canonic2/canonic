@@ -1,5 +1,6 @@
 //! Agent configuration and MCP integrations: `.hub/` publication and skills, the
-//! host catalog, `mcp setup`, managed logins, the login passthrough and Slack app creation.
+//! host catalog, `mcp setup`, managed logins, the login passthrough, Slack app creation
+//! and running Shield's CLI for setup and readiness.
 pub(crate) mod agent_config;
 pub mod agent_setup;
 pub(crate) mod app_creation;
@@ -14,5 +15,6 @@ pub(crate) mod native_client;
 pub(crate) mod proxy;
 #[cfg(unix)]
 pub mod proxy_connector;
+pub(crate) mod shield;
 pub(crate) mod tls;
 pub(crate) mod workspace_mcp;

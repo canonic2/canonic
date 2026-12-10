@@ -1,0 +1,363 @@
+//! Hub setup runs Shield's setup in a folder that uses Shield, and a new
+//! workspace is set up, Shield included, before its `after_checkout` hooks run.
+
+use super::*;
+
+/// A fixture `shield` on the returned `PATH`: it records each call in
+/// `shield.log` beside the project, and `--json status` reports a repair
+/// until `--json ... setup` has run in the folder. A `shield-refuse` file
+/// beside the project makes setup refuse as Shield does under `--json` when a
+/// person must review its changes.
+fn fixture_tools(project: &Path) -> (std::ffi::OsString, PathBuf) {
+    let tools = project.with_file_name("tools");
+    fs::create_dir(&tools).unwrap();
+    let log = project.with_file_name("shield.log");
+    let refuse = project.with_file_name("shield-refuse");
+    let shield = format!(
+        r#"#!/bin/sh
+echo "shield $* in $PWD" >> '{log}'
+case "$*" in
+  *" setup")
+    if [ -f '{refuse}' ]; then
+      echo '{{"schema_version":1,"error":{{"code":"invalid","message":"JSON is read-only; run this command interactively"}}}}'
+      exit 1
+    fi
+    touch .shield-fixture-ready
+    echo '{{"schema_version":1,"enforcement":"enabled"}}' ;;
+  "--json status")
+    if [ -f .shield-fixture-ready ]; then repair=false; else repair=true; fi
+    echo "{{\"schema_version\":1,\"enforcement\":\"enabled\",\"repair_needed\":$repair,\"policy_files\":{{\"digest\":\"sha256:acme\"}}}}" ;;
+  *) exit 2 ;;
+esac
+"#,
+        log = log.display(),
+        refuse = refuse.display(),
+    );
+    fs::write(tools.join("shield"), shield).unwrap();
+    fs::set_permissions(tools.join("shield"), fs::Permissions::from_mode(0o700)).unwrap();
+    (format!("{}:/usr/bin:/bin", tools.display()).into(), log)
+}
+
+/// Hub's agent configuration with Shield as the permission authority and
+/// Shield's pre-tool hook for Claude Code.
+fn configure_hub_for_shield(project: &Path) {
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(
+        project.join(".hub/config.yml"),
+        "schema_version: 1\npermissions: {authority: shield}\n",
+    )
+    .unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    fs::write(
+        project.join(".hub/mcp/shield.yml"),
+        "schema_version: 1\nconnection: {transport: stdio, command: shield, args: [mcp, serve]}\nhooks:\n  - agents: [claude]\n    events: [pre_tool_use]\n    command: '{command} hook --agent {agent}'\n",
+    )
+    .unwrap();
+}
+
+fn log_lines(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn hub_setup(manager: &Manager, path: &std::ffi::OsStr, extra: &[&str]) -> Value {
+    let home = manager.home.as_ref().unwrap();
+    let output = isolated_command(env!("CARGO_BIN_EXE_hub"), home, path)
+        .current_dir(&manager.project)
+        .envs(scope_env(&manager.root))
+        .args(["setup", "--agent", "claude", "--json"])
+        .args(if extra.is_empty() {
+            &["--yes"][..]
+        } else {
+            extra
+        })
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// `hub setup` in a project with Shield's configuration runs Shield's setup
+/// for the folder after Hub's publication and reports it; a dry run only says
+/// it will. Without Shield's configuration, Hub never runs Shield.
+#[test]
+fn hub_setup_runs_shield_setup_only_where_the_project_uses_shield() {
+    let manager = Manager::create(true);
+    let project = &manager.project;
+    let (path, log) = fixture_tools(project);
+    configure_hub_for_shield(project);
+    fs::create_dir_all(project.join(".shield")).unwrap();
+    fs::write(project.join(".shield/config.yml"), "schema_version: 1\n").unwrap();
+    git::initialize_using(project, || Command::new("git"));
+
+    let review = hub_setup(&manager, &path, &["--dry-run"]);
+    assert_eq!(
+        review["data"]["shield"]["setup"], "after_publication",
+        "{review}"
+    );
+    assert!(log_lines(&log).is_empty(), "a dry run ran Shield");
+
+    let applied = hub_setup(&manager, &path, &[]);
+    assert_eq!(
+        applied["data"]["shield"]["status"], "configured",
+        "{applied}"
+    );
+    let calls = log_lines(&log);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(
+        calls[0].starts_with("shield --json --project ") && calls[0].contains(" setup in "),
+        "{calls:?}"
+    );
+
+    // A refusal that needs a person comes back with Shield's step.
+    fs::write(project.with_file_name("shield-refuse"), "").unwrap();
+    let refused = hub_setup(&manager, &path, &[]);
+    let shield = &refused["data"]["shield"];
+    assert_eq!(shield["status"], "setup_required", "{refused}");
+    assert_eq!(shield["error"]["code"], "invalid", "{refused}");
+    assert_eq!(shield["next_action"]["server"], "shield", "{refused}");
+    assert_eq!(shield["next_action"]["tool"], "setup", "{refused}");
+
+    let other = Manager::create(true);
+    let (path, log) = fixture_tools(&other.project);
+    configure_hub_for_shield(&other.project);
+    git::initialize_using(&other.project, || Command::new("git"));
+    for extra in [&["--dry-run"][..], &[]] {
+        let result = hub_setup(&other, &path, extra);
+        assert!(result["data"].get("shield").is_none(), "{result}");
+    }
+    assert!(!log.exists(), "Hub ran Shield in a project without it");
+}
+
+/// A manager with an isolated home whose `PATH` holds [`fixture_tools`]:
+/// workspace creation runs in the manager, which finds Shield there.
+#[cfg(target_os = "macos")]
+fn manager_with_fixture_tools() -> (Manager, std::ffi::OsString, PathBuf) {
+    let mut manager = Manager::create(true);
+    let (path, log) = fixture_tools(&manager.project);
+    manager.stop();
+    manager.path = Some(path.clone());
+    let home = manager.home.clone().unwrap();
+    let mut launcher = isolated_command(env!("CARGO_BIN_EXE_hub"), &home, &path);
+    launcher
+        .current_dir(&manager.project)
+        .envs(scope_env(&manager.root))
+        .arg("--json");
+    manager.start_with_command(launcher, None);
+    (manager, path, log)
+}
+
+/// A project with Shield's configuration and no Hub agent configuration still
+/// gets Shield's setup at creation, so its readiness reports Shield too: in
+/// the creation result and in the operation a caller that didn't wait follows.
+#[cfg(target_os = "macos")]
+#[test]
+fn workspace_creation_reports_shield_in_a_project_without_hub_agent_configuration() {
+    let (manager, path, log) = manager_with_fixture_tools();
+    let project = &manager.project;
+    let home = manager.home.clone().unwrap();
+    fs::create_dir_all(project.join(".shield")).unwrap();
+    fs::write(project.join(".shield/config.yml"), "schema_version: 1\n").unwrap();
+    git::initialize_using(project, || Command::new("git"));
+    fs::write(project.with_file_name("shield-refuse"), "").unwrap();
+
+    let hub = isolated_command(env!("CARGO_BIN_EXE_hub"), &home, path.as_ref());
+    let mut client = super::mcp::Client::start_command(&manager.root, project, hub);
+    let checkout = project.with_file_name("plain");
+    let created = client.call(
+        "workspace_create",
+        json!({"name":"plain","path":checkout,"from":"HEAD","no_fetch":true,"no_wait":true}),
+    );
+    let operation = created["data"]["operation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let settled = git::settled(&manager, created);
+    assert_eq!(
+        settled["data"]["operation"]["phase"], "succeeded",
+        "{settled}"
+    );
+    assert!(
+        log_lines(&log)
+            .iter()
+            .any(|line| line.ends_with("/plain") && line.contains(" setup in ")),
+        "{:?}",
+        log_lines(&log)
+    );
+    let shown = client.call("operation_show", json!({"id": operation}));
+    let workspace = &shown["data"]["workspace"];
+    assert!(workspace.get("agent_setup").is_none(), "{shown}");
+    assert_eq!(workspace["shield"]["status"], "setup_required", "{shown}");
+    assert_eq!(
+        workspace["shield"]["next_action"]["tool"], "setup",
+        "{shown}"
+    );
+    let shown = client.call("workspace_show", json!({"workspace":"plain"}));
+    assert_eq!(
+        shown["data"]["shield"]["status"], "setup_required",
+        "{shown}"
+    );
+    assert!(client.close().success());
+}
+
+/// A new workspace in a project set up with Hub and Shield gets Hub's
+/// publication and Shield's setup before its `after_checkout` hooks run, and
+/// only then is it ready: Shield reports no repair and the first Claude Code
+/// agent starts in auto mode. A Shield refusal leaves the workspace usable,
+/// with Shield's setup as the step its readiness names.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one project's workspaces before and after setup, then a refusal, share fixtures and ordering"
+)]
+fn workspace_creation_sets_up_shield_before_hooks_and_the_first_claude_launch_is_auto() {
+    let (manager, path, log) = manager_with_fixture_tools();
+    let home = manager.home.clone().unwrap();
+    let project = &manager.project;
+    let home = &home;
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/.claude.json"), "{}").unwrap();
+    let launches = project.with_file_name("claude-launches");
+    let claude = project.with_file_name("tools").join("claude");
+    fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nwhile IFS= read -r line; do :; done\n",
+            launches.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    configure_hub_for_shield(project);
+    fs::create_dir_all(project.join(".shield")).unwrap();
+    fs::write(project.join(".shield/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(
+        project.join("hub.yml"),
+        format!(
+            "version: 2\nhooks:\n  after_checkout:\n    - id: record\n      action: command\n      command: [/bin/sh, -c, \"echo after_checkout in $PWD >> '{}'\"]\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::write(project.join(".gitignore"), "hub.local.yml\n").unwrap();
+    git::initialize_using(project, || Command::new("git"));
+    fs::write(
+        project.join("hub.local.yml"),
+        "version: 2\nhooks: {allow_commands: true}\n",
+    )
+    .unwrap();
+
+    let hub = || isolated_command(env!("CARGO_BIN_EXE_hub"), home, path.as_ref());
+    let mut client = super::mcp::Client::start_command(&manager.root, project, hub());
+    let create = |client: &mut super::mcp::Client, name: &str| {
+        let checkout = project.with_file_name(name);
+        let created = client.call(
+            "workspace_create",
+            json!({"name":name,"path":checkout,"from":"HEAD","no_fetch":true}),
+        );
+        let created = git::settled(&manager, created);
+        assert_eq!(
+            created["data"]["preparation"]["outcome"], "ready",
+            "{created}"
+        );
+        created["data"]["workspace"].clone()
+    };
+    // Calls made in a checkout, in order: Shield's setup there, then the hook.
+    let calls_in = |name: &str| {
+        log_lines(&log)
+            .into_iter()
+            .filter(|line| {
+                line.ends_with(&format!("/{name}"))
+                    && (line.contains(" setup in ") || line.starts_with("after_checkout"))
+            })
+            .map(|line| line.split(" in ").next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // Before the project's setup approves new workspaces, Hub's own review
+    // comes first: creation runs no Shield setup, and readiness names Hub's
+    // step rather than sending the caller to Shield.
+    let workspace = create(&mut client, "unapproved");
+    assert_eq!(calls_in("unapproved"), ["after_checkout"]);
+    assert_eq!(
+        workspace["agent_setup"]["status"], "project_review_required",
+        "{workspace}"
+    );
+    assert!(workspace.get("shield").is_none(), "{workspace}");
+
+    let setup = hub_setup(&manager, &path, &[]);
+    assert_eq!(setup["data"]["shield"]["status"], "configured", "{setup}");
+
+    let workspace = create(&mut client, "shielded");
+    let calls = calls_in("shielded");
+    assert_eq!(
+        calls.len(),
+        2,
+        "{calls:?} {:?} {workspace}",
+        log_lines(&log)
+    );
+    assert!(calls[0].ends_with("/shielded setup"), "{calls:?}");
+    assert_eq!(calls[1], "after_checkout", "{calls:?}");
+    assert_eq!(
+        workspace["agent_setup"]["status"], "configured",
+        "{workspace}"
+    );
+    assert_eq!(workspace["shield"]["status"], "configured", "{workspace}");
+    let shown = client.call("workspace_show", json!({"workspace":"shielded"}));
+    assert_eq!(shown["data"]["shield"]["status"], "configured", "{shown}");
+
+    let started = client.call(
+        "agent_start",
+        json!({"kind":"claude","workspace":"shielded"}),
+    );
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    assert_eq!(started["data"]["permission_mode"], "auto", "{started}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let first = loop {
+        if let Some(line) = fs::read_to_string(&launches)
+            .unwrap_or_default()
+            .lines()
+            .next()
+        {
+            break line.to_owned();
+        }
+        assert!(Instant::now() < deadline, "fixture claude never launched");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(first.contains("--permission-mode auto"), "{first}");
+
+    // Shield refuses: the workspace is still created and its hooks run, and
+    // its readiness names Shield's setup in that checkout.
+    fs::write(project.with_file_name("shield-refuse"), "").unwrap();
+    let workspace = create(&mut client, "refused");
+    let calls = calls_in("refused");
+    assert!(calls[0].ends_with("/refused setup"), "{calls:?}");
+    assert_eq!(calls[1], "after_checkout", "{calls:?}");
+    let shield = &workspace["shield"];
+    assert_eq!(shield["status"], "setup_required", "{workspace}");
+    assert_eq!(shield["next_action"]["tool"], "setup", "{workspace}");
+    assert!(
+        shield["next_action"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("refused"),
+        "{workspace}"
+    );
+    let fallback = client.call(
+        "agent_start",
+        json!({"kind":"claude","workspace":"refused"}),
+    );
+    assert_eq!(
+        fallback["data"]["permission_mode"], "host_default",
+        "{fallback}"
+    );
+    assert_eq!(
+        fallback["data"]["permission_mode_reason"], "shield_not_working",
+        "{fallback}"
+    );
+    assert!(client.close().success());
+}

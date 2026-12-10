@@ -6,6 +6,20 @@ use std::collections::BTreeSet;
 mod status_tests;
 
 impl Plan {
+    /// Whether runtime maintenance prepared this plan without a review:
+    /// adoption, portability, launcher rebinding or agent output upkeep.
+    pub(in crate::review) fn automatic(&self) -> bool {
+        matches!(
+            self.scope_reason.as_deref(),
+            Some(
+                super::portable::REASON
+                    | super::portable::ADOPT_REASON
+                    | super::rebind::REASON
+                    | super::agent_outputs::REASON
+            )
+        )
+    }
+
     /// Equivalent maintenance never authorizes a different executable payload,
     /// regardless of which automatic or explicit resume path reaches it.
     pub(super) fn check_maintenance_binary(&self) -> Result<(), Error> {

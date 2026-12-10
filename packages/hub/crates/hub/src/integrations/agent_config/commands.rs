@@ -506,6 +506,9 @@ impl Publication {
         review["requires_confirmation"] = json!(self.requires_confirmation());
         if let Some(onboarding) = &self.onboarding {
             review["onboarding"] = onboarding.review();
+            if crate::integrations::shield::detected(onboarding.root()) {
+                review["shield"] = json!({"setup": "after_publication"});
+            }
         }
         if let Some(marker) = &self.marker {
             review["creates"] = marker.review();
@@ -531,10 +534,17 @@ impl Publication {
         if let Some(marker) = &self.marker {
             marker.apply()?;
         }
-        let onboarding = self.onboarding.map(onboarding::Plan::apply).transpose()?;
+        let onboarding = match &self.onboarding {
+            Some(plan) => Some((plan.root(), plan.apply()?)),
+            None => None,
+        };
         let mut result = self.plan.apply(environment)?;
-        if let Some(onboarding) = onboarding {
+        if let Some((root, onboarding)) = onboarding {
             result["onboarding"] = onboarding;
+            // Hub's entries, including Shield's hooks, are now in place.
+            if let Some(report) = crate::integrations::shield::setup(root) {
+                result["shield"] = report.view(root);
+            }
         }
         result["changed"] = json!(changed);
         if let Some(created) = created {

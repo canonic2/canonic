@@ -18,6 +18,8 @@ mod removal;
 mod runtime;
 #[cfg(all(test, target_os = "macos"))]
 mod scaling;
+#[cfg(test)]
+mod shield_setup;
 
 use assert_fs::TempDir;
 use serde_json::{Value, json};

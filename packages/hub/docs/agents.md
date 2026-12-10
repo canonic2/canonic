@@ -440,12 +440,19 @@ running. Reads never return transcripts.
 Stopped agents, and the agents of removed workspaces, stay listed.
 
 `hub agent list` also shows the workspace's live agent terminals, after the
-agents above, whoever started them: an MCP client's `agent_start` or a
+agents above, including an MCP client's `agent_start` or `agent_run` and a
 `hub agent start` in another shell. Each terminal shows its kind, execution
-ID, state and the `hub agent attach` command that opens it. In `--json`
+ID, state and a `hub agent attach` command. An `agent_start` or
+`hub agent start` terminal opens with it; an `agent_run` turn has no terminal
+to attach to, and attaching to it is refused. In `--json`
 output, terminal entries have `"source": "terminal"` and the agents above
 `"source": "host_thread"`. Pass the execution ID to `hub agent show` or
 `agent_show` in the same workspace to see that terminal on its own.
+For a live Claude Code session, both commands show the permission mode Hub
+selected when it launched the session. JSON output names it `permission_mode`
+and includes `permission_mode_reason` for a `host_default` launch. The fields
+are available while the session's owner can report them. Other agent kinds omit
+both fields.
 `state` is the execution phase, such as `running` or `stopping`.
 `turn_observable` says whether Hub can observe the agent's terminal state
 (true for interactive Claude Code and Codex terminals). For other terminal

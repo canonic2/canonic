@@ -92,6 +92,7 @@ pub(crate) use legacy::BASE as LEGACY_INTERCEPTOR_PATH;
 pub(in crate::review) mod project_sources;
 pub(in crate::review) mod setup;
 pub(crate) use connections::{mcp_projection, resolve_mcp_token};
+mod agent_outputs;
 pub(super) mod files;
 mod maintenance;
 pub(super) mod native;
@@ -963,6 +964,8 @@ fn agent_output_drift(
                     &[]
                 };
                 match files::read(root, path) {
+                    // An explicit policy's missing file waits for a reviewed setup.
+                    Ok(None) if snapshot.explicit() => false,
                     Ok(text) => text != adapter.prefix_rules(prefixes),
                     Err(_) => true,
                 }
@@ -1003,21 +1006,21 @@ fn diagnose_prefixes(
     snapshot: Option<&review::cache::Inspection>,
     enabled: bool,
     diagnostics: &mut Vec<&'static str>,
-) {
+) -> Option<&'static str> {
     let _trace = crate::diagnostics::trace::span("integration.prefix_probe");
-    let prefixed = registered.is_some_and(|r| {
+    let covered = registered.is_some_and(|r| {
         agents::ADAPTERS
             .iter()
             .any(|a| r.covers(a.spec().id) && a.spec().prefix_rules_path.is_some())
     });
     // Without loadable policy files there is nothing to compare against.
-    if let Some(prefixes) = if prefixed {
-        snapshot.map(super::cache::Inspection::codex_prefixes)
+    let prefixes = if covered {
+        snapshot?.codex_prefixes()
     } else {
-        Some([].as_slice())
-    } {
-        prefix_rules::diagnose(root, meta, prefixes, enabled, diagnostics);
-    }
+        &[]
+    };
+    let explicit = snapshot.is_some_and(super::cache::Inspection::explicit);
+    prefix_rules::diagnose(root, meta, prefixes, enabled, explicit, diagnostics)
 }
 
 /// The coverage diagnostic for a confirmed setup plan that has not finished.
@@ -1071,7 +1074,7 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
             .and_then(|cache| review::files::cached_in(root, &cache))
             .map(|evaluator| review::cache::Inspection::of(&evaluator));
         let snapshot = inspection.as_ref();
-        diagnose_prefixes(
+        let prefix_advisory = diagnose_prefixes(
             root,
             &meta,
             registered.as_ref(),
@@ -1128,6 +1131,9 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
             "discovery":"restart host; trust project, review native hooks and approve MCP",
             "operator_protection":"native hooks can be skipped or fail open on host timeout/startup failure; no same-user OS isolation"
         });
+        if let Some(advisory) = prefix_advisory {
+            report["advisories"] = json!([advisory]);
+        }
         reporting::complete(&mut report, state, published);
         Ok::<_, Error>(report)
     })();

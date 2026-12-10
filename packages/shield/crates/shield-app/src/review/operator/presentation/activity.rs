@@ -213,6 +213,9 @@ fn diagnostics(value: &Value, connected: bool) -> String {
     for diagnostic in coverage["diagnostics"].as_array().into_iter().flatten() {
         let _ = writeln!(output, "Problem: {}", label(diagnostic));
     }
+    for advisory in coverage["advisories"].as_array().into_iter().flatten() {
+        let _ = writeln!(output, "Note: {}", label(advisory));
+    }
     for check in value["checks"].as_array().into_iter().flatten() {
         // The summary and next action already state these.
         if check["check"] == "policy" && value["policy_files"]["error"].is_string()

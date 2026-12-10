@@ -22,7 +22,7 @@ pub(crate) enum State {
 }
 
 impl State {
-    pub(super) fn project_root(self, dir: &Path) -> Option<Root> {
+    pub(crate) fn project_root(self, dir: &Path) -> Option<Root> {
         let Self::Configured(source) = self else {
             return None;
         };

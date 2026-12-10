@@ -748,6 +748,12 @@ fn cli_agent_terminal_survives_the_start_command_and_detaches_without_stopping()
         assert_eq!(listed["source"], "terminal", "{listed}");
         assert_eq!(listed["kind"], kind, "{listed}");
         assert_eq!(listed["attach_command"], attach, "{listed}");
+        let shown = runtime.call(&["agent", "show", id, "-w", "acme"]);
+        for row in [listed, &shown["agent"]] {
+            for field in ["permission_mode", "permission_mode_reason"] {
+                assert_eq!(row.get(field), started["data"].get(field), "{row}");
+            }
+        }
         let changed = cli_agent_start(
             &runtime,
             &path,

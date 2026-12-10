@@ -10,6 +10,7 @@ pub(in crate::review) struct Inspection {
     prefixes: Vec<policy::rules::agent_outputs::CodexPrefix>,
     connections: crate::mcp_connections::Connections,
     automatic_mcp: bool,
+    explicit: bool,
 }
 
 impl Inspection {
@@ -19,7 +20,12 @@ impl Inspection {
             prefixes: evaluator.codex_prefixes().to_vec(),
             connections: evaluator.effective().mcp_connections().clone(),
             automatic_mcp: evaluator.has_mcp_integrations(),
+            explicit: evaluator.effective().explicit_access(),
         }
+    }
+    /// Whether the policy is explicit, where prefix publication needs review.
+    pub(in crate::review) fn explicit(&self) -> bool {
+        self.explicit
     }
     pub(in crate::review) fn codex_prefixes(&self) -> &[policy::rules::agent_outputs::CodexPrefix] {
         &self.prefixes

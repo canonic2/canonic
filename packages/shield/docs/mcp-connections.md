@@ -382,7 +382,11 @@ is reserved. A tool can use a single decision or a `loose`, `recommended`, and
 a matching server. For the alias `images`, the example writes
 `mcp__images__image_edit` to `permissions.allow` in `.claude/settings.local.json`.
 
-Shield publishes these entries during reviewed setup and policy activation.
+Shield publishes these entries during reviewed setup, policy activation and
+first use in a registered folder. A new workspace that adopts the committed
+Hub definition gets its native MCP permissions from the workspace's active
+policy. First use never restores an entry you removed or grants approvals to a
+server whose settings you changed; run `shield mcp setup` to review those.
 When Hub manages the integration, Hub publishes the configured connections and
 hooks, and Shield publishes the pack's native permissions. Run reviewed
 `shield mcp setup` to reconcile entries after changing a server in Claude or

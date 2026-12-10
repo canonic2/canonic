@@ -1,7 +1,8 @@
-//! Equivalent local launcher maintenance after operation-epoch rotation.
+//! Equivalent local launcher maintenance after operation-epoch rotation,
+//! adoption of a committed Hub definition and agent output upkeep.
 use super::{
-    Context, Error, Plan, Registration, State, activation, agents, binary_digest, files, json,
-    pending, portable, registration,
+    Context, Error, Plan, Registration, State, activation, agent_outputs, agents, binary_digest,
+    files, json, pending, portable, registration,
 };
 use crate::{
     mcp_connections::{
@@ -30,12 +31,11 @@ pub(in crate::review) fn resume(context: &Context, initial: &State) {
 fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
     if let Some(plan) = pending(&initial.operator)? {
         // The owner is a policy revision, which only the files give.
-        if matches!(
-            plan.scope_reason.as_deref(),
-            Some(REASON | portable::REASON | portable::ADOPT_REASON)
-        ) && let Some(owner) = activation::current_owner(
-            &Store::open(Path::new(&context.project_root))?.read_following_files()?,
-        ) {
+        if plan.automatic()
+            && let Some(owner) = activation::current_owner(
+                &Store::open(Path::new(&context.project_root))?.read_following_files()?,
+            )
+        {
             let guard = crate::review::publication::ProjectionLease::acquire(Path::new(
                 &context.project_root,
             ))?;
@@ -44,11 +44,15 @@ fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
         return Ok(());
     }
     let Some(previous) = registration(&initial.operator)? else {
-        return adopt_host(context, initial);
+        // An adopted registration gets the agent outputs its policy produces.
+        if adopt_host(context, initial)? {
+            agent_outputs::resume(context, None)?;
+        }
+        return Ok(());
     };
     let migrate_native = portable::needed(initial);
     if initial.operator["mcp_rebind_pending"] != true && !migrate_native {
-        return Ok(());
+        return agent_outputs::resume(context, Some(initial));
     }
     initial.check_operations()?;
     let guard =
@@ -65,7 +69,9 @@ fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
     // A different executable is an actual administrative change, not relocation.
     let executable = std::env::current_exe()?.canonicalize()?;
     if binary_digest(&executable)? != previous.binary_digest {
-        return Ok(());
+        // Agent outputs follow the policy files, not the executable.
+        drop(guard);
+        return agent_outputs::resume(context, Some(&state));
     }
     let mut native_retry = false;
     if migrate_native {
@@ -126,28 +132,31 @@ fn resume_inner(context: &Context, initial: &State) -> Result<(), Error> {
         &previous.binary_digest,
         migrate_native,
         native_retry,
-    )
+    )?;
+    drop(guard);
+    agent_outputs::resume(context, None)
 }
 
 /// Record the committed Hub definition of a folder that has no
 /// registration, such as a fresh worktree or clone, so its agents are set up
-/// as the definition says. A folder without one, or with an edited one, is unchanged.
-fn adopt_host(context: &Context, initial: &State) -> Result<(), Error> {
+/// as the definition says. A folder without one, or with an edited one, is
+/// unchanged. Returns whether a registration was adopted.
+fn adopt_host(context: &Context, initial: &State) -> Result<bool, Error> {
     let root = Path::new(&context.project_root);
     let executable = std::env::current_exe()?.canonicalize()?;
     // An attempt that did not adopt these exact files with this executable is
     // not repeated on every request; a change to either tries again.
     let Some(key) = portable::adoption_key(root, &executable) else {
-        return Ok(());
+        return Ok(false);
     };
     if initial.operator[ADOPTION_CHECKED] == key.as_str() {
-        return Ok(());
+        return Ok(false);
     }
     match portable::adopt_host(root, initial, &executable) {
         Ok(Some(_)) => {}
         outcome => {
             record_adoption_checked(context, &key)?;
-            return outcome.map(|_| ());
+            return outcome.map(|_| false);
         }
     }
     initial.check_operations()?;
@@ -157,10 +166,11 @@ fn adopt_host(context: &Context, initial: &State) -> Result<(), Error> {
     let state = store.read_following_files()?;
     state.check(context)?;
     state.check_operations()?;
-    match portable::adopt_host(root, &state, &executable)? {
-        Some(plan) => publish(context, &store, &state, &plan, &guard),
-        None => Ok(()),
-    }
+    let Some(plan) = portable::adopt_host(root, &state, &executable)? else {
+        return Ok(false);
+    };
+    publish(context, &store, &state, &plan, &guard)?;
+    Ok(true)
 }
 
 /// Operator metadata naming the last publisher adoption attempt that adopted
@@ -220,7 +230,8 @@ fn finish_maintenance(
     })
 }
 
-fn publish(
+/// Stage `plan` for the current policy revision and publish it under `guard`.
+pub(super) fn publish(
     context: &Context,
     store: &Store,
     state: &State,

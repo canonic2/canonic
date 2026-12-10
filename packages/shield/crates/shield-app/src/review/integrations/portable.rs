@@ -1,6 +1,6 @@
 //! Exact registration maintenance: direct installations, the publisher pin,
-//! and a folder's committed Hub definition. Never publisher or
-//! permission adoption.
+//! and a folder's committed Hub definition. Never publisher or permission
+//! adoption: the agent output upkeep publishes permissions from the policy.
 use super::{Error, Plan, State, files, host_definition, native, pending, registration};
 use std::path::{Path, PathBuf};
 
