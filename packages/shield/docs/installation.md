@@ -40,7 +40,8 @@ cosign verify-blob --key linux-release.pub --bundle ARCHIVE.sigstore.json --inse
 Replace `ARCHIVE` with the downloaded archive name and use its matching bundle.
 Extract into a stable directory you own, add the folder containing `shield`
 or `shield.exe` to `PATH`, and run `shield --version` in a new terminal.
-macOS and Windows archives ship without publisher signing.
+The hosted macOS signing workflow produces notarized Developer ID Application
+executables.
 
 ## macOS and GNU/Linux source builds
 

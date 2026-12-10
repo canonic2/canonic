@@ -50,8 +50,6 @@ jobs:
         include:
           - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { runner: macos-15-intel, target: x86_64-apple-darwin }
-          - { runner: macos-15, target: aarch64-apple-darwin }
           - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
           - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
     env:
@@ -99,8 +97,21 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  build-macos:
+    needs: preflight
+    uses: ./.github/workflows/cd-macos-release.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    with:
+      product: hub
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}
+
   publish:
-    needs: build
+    needs: [build, build-macos]
     if: inputs.publish && github.ref == 'refs/heads/main' && github.sha == inputs.commit
     runs-on: ubuntu-24.04
     environment: hub-release
@@ -134,6 +145,7 @@ jobs:
           AZURE_TOKEN_CREDENTIALS: AzureCLICredential
           CANONIC_LINUX_SIGNING_KEY: ${{ secrets.CANONIC_LINUX_SIGNING_KEY }}
           SIGNING_PUBLIC_PEM: ${{ vars.CANONIC_LINUX_SIGNING_PUBLIC_PEM }}
+          CANONIC_MACOS_SIGNING_FINGERPRINT: ${{ vars.CANONIC_MACOS_SIGNING_FINGERPRINT }}
         run: |
           : "${SIGNING_PUBLIC_PEM:?Set the hub-release public signing key}"
           export CANONIC_LINUX_SIGNING_PUBLIC_KEY="$RUNNER_TEMP/canonic-linux-release.pub"

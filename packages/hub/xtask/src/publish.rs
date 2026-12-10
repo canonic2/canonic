@@ -409,6 +409,37 @@ fn candidate_files(
     Ok((assets, sign))
 }
 
+// Hosted macOS jobs verify the Developer ID signature and Apple acceptance
+// before upload. Bind that evidence to the candidate selected for publication.
+fn verify_macos_candidates(root: &Path, version: &str, fingerprint: &str) -> Result<()> {
+    let fingerprint = fingerprint.to_ascii_uppercase();
+    if fingerprint.len() != 40 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(
+            "Set CANONIC_MACOS_SIGNING_FINGERPRINT to the trusted certificate fingerprint".into(),
+        );
+    }
+    for target in TARGETS
+        .iter()
+        .filter(|target| target.ends_with("-apple-darwin"))
+    {
+        let folder = root.join(format!("hub-{target}"));
+        let evidence = read_json(&folder.join("macos-signing.json"))
+            .map_err(|error| format!("Build a signed macOS candidate for {target}: {error}"))?;
+        let archive = folder.join(archive_name(version, target));
+        let notarization = evidence["notarizationId"].as_str().unwrap_or_default();
+        if evidence["fingerprint"] != fingerprint
+            || evidence["sha256"] != digest(&archive)?
+            || !notarization.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+            || !notarization
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
+            return Err(format!("Invalid macOS signing evidence for {target}"));
+        }
+    }
+    Ok(())
+}
+
 fn read_json(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -602,6 +633,8 @@ fn publish_candidates(tag: &str, version: &str, commit: &str, directory: &Path) 
     let notes = committed_notes(commit, version)?;
     let existing = release_by_tag(tag)?;
     let (assets, sign) = candidate_files(directory, version, commit)?;
+    let fingerprint = std::env::var("CANONIC_MACOS_SIGNING_FINGERPRINT").unwrap_or_default();
+    verify_macos_candidates(directory, version, &fingerprint)?;
     if let Some(current) = existing
         .as_ref()
         .filter(|release| release["draft"] == false)
@@ -832,6 +865,44 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn publishing_requires_notarized_macos_candidates_for_the_trusted_identity() {
+        let root = tempfile::tempdir().unwrap();
+        fake_candidates(root.path());
+        let fingerprint = "A".repeat(40);
+        let verify = |pin: &str| verify_macos_candidates(root.path(), VERSION, pin);
+        assert!(
+            verify(&fingerprint)
+                .unwrap_err()
+                .contains("Build a signed macOS candidate")
+        );
+        for target in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+            let folder = root.path().join(format!("hub-{target}"));
+            let sha256 = digest(&folder.join(archive_name(VERSION, target))).unwrap();
+            fs::write(
+                folder.join("macos-signing.json"),
+                json!({"fingerprint": fingerprint, "sha256": sha256,
+                    "notarizationId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        verify(&fingerprint.to_ascii_lowercase()).unwrap();
+        assert!(verify(&"B".repeat(40)).is_err());
+        fs::write(
+            root.path()
+                .join("hub-x86_64-apple-darwin")
+                .join(archive_name(VERSION, "x86_64-apple-darwin")),
+            "another build",
+        )
+        .unwrap();
+        assert!(
+            verify(&fingerprint)
+                .unwrap_err()
+                .contains("Invalid macOS signing evidence")
+        );
     }
 
     #[test]
