@@ -12,7 +12,8 @@ pub(super) use approval::OFFER;
 mod tests;
 
 pub(crate) fn run(input: &NativeHook, log: &crate::diagnostics::Log) -> ExitCode {
-    let Some(adapter) = find(&input.agent) else {
+    let agent = super::canonical_id(&input.agent);
+    let Some(adapter) = find(agent) else {
         return ExitCode::from(2);
     };
     let legacy = input.event.is_empty() && adapter.accepts_unpinned_hook_events();
@@ -20,11 +21,11 @@ pub(crate) fn run(input: &NativeHook, log: &crate::diagnostics::Log) -> ExitCode
     if pinned.is_none() && !legacy {
         return ExitCode::from(2);
     }
-    log.event("hook_start", || json!({"agent":input.agent}));
+    log.event("hook_start", || json!({"agent":agent}));
     let (bytes, oversized) = read_input(&mut std::io::stdin().lock());
     let read_ok = bytes.is_ok();
     let bytes = bytes.unwrap_or_default();
-    log.hook_input(&input.agent, &bytes, read_ok, oversized.is_some());
+    log.hook_input(agent, &bytes, read_ok, oversized.is_some());
     // Old launchers did not pin an event. Infer only from a complete, strictly
     // parsed vendor envelope. Unknown, duplicate, truncated and oversized input
     // always uses the authorization denial format, never completion silence.

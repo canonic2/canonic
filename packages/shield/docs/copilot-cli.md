@@ -4,17 +4,17 @@ Copilot is opt-in; onboarding does not preselect it from executable discovery.
 From an initialized Shield project, run:
 
 ```sh
-shield mcp setup --agent copilot
+shield mcp setup --agent copilot-cli
 ```
 
 Review and confirm setup, then restart Copilot in the project root and accept
 its folder-trust prompt. Shield writes `.github/hooks/shield.json` and adds its
 server to `.mcp.json`. It preserves unrelated callbacks and servers. Check the
 installation with `shield doctor`; remove it with
-`shield mcp setup --remove --agent copilot`.
+`shield mcp setup --remove --agent copilot-cli`.
 
 For a Hub-managed project, remove any direct Copilot installation with
-`shield mcp setup --remove --agent copilot` before switching publishers. Run
+`shield mcp setup --remove --agent copilot-cli` before switching publishers. Run
 `shield mcp setup --agent hub` to prepare Shield's definition, then run
 `hub setup` and select `copilot-cli`. Hub writes the project hooks and MCP
 entry. Use Hub to update, repair or remove those entries. Restart Copilot and

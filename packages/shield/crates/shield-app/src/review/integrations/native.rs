@@ -348,36 +348,44 @@ fn published_groups(
         Err(error) => {
             #[cfg(not(windows))]
             {
-                let generated = |binary: &str, project: &str| -> HookGroups {
+                let generated = |binary: &str, project: &str, agent: &str| -> HookGroups {
                     adapter
                         .spec()
                         .events
                         .iter()
                         .map(|(event, _)| {
-                            let command =
-                                posix_hook_command(binary, project, adapter.spec().id, event);
+                            let command = posix_hook_command(binary, project, agent, event);
                             ((*event).into(), adapter.hook_group(&command))
                         })
                         .collect()
                 };
                 // Historical callbacks expanded `{command} ... --project .` with
                 // the quoted pinned binary, or the bare command without a pin.
+                // Copilot CLI definitions also used `--agent copilot` before
+                // aligning to `copilot-cli`.
                 let pinned = quoted(binary)?;
                 let historical_roots = std::iter::once(root)
                     .chain(previous_roots.iter().copied().take(2))
                     .map(quoted)
                     .collect::<Result<Vec<_>, _>>()?;
-                let candidates = [(pinned.as_str(), "."), ("'shield'", "."), ("shield", ".")]
-                    .into_iter()
-                    .chain(
-                        historical_roots
-                            .iter()
-                            .map(|project| (pinned.as_str(), project.as_str())),
-                    );
-                for (binary, project) in candidates {
-                    let groups = generated(binary, project);
-                    if adapter.capture_hooks(source, &groups).is_ok() {
-                        return Ok(groups);
+                let agent_ids: &[&str] = if adapter.spec().id == "copilot-cli" {
+                    &["copilot-cli", "copilot"]
+                } else {
+                    &[adapter.spec().id]
+                };
+                for agent in agent_ids {
+                    let candidates = [(pinned.as_str(), "."), ("'shield'", "."), ("shield", ".")]
+                        .into_iter()
+                        .chain(
+                            historical_roots
+                                .iter()
+                                .map(|project| (pinned.as_str(), project.as_str())),
+                        );
+                    for (binary, project) in candidates {
+                        let groups = generated(binary, project, agent);
+                        if adapter.capture_hooks(source, &groups).is_ok() {
+                            return Ok(groups);
+                        }
                     }
                 }
             }

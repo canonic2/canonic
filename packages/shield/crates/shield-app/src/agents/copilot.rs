@@ -16,7 +16,7 @@ fn native_absolute(value: &Value) -> Option<&str> {
     Path::new(path).is_absolute().then_some(path)
 }
 static SPEC: AgentSpec = AgentSpec {
-    id: "copilot",
+    id: "copilot-cli",
     label: "Copilot CLI",
     events: &[
         ("preToolUse", Event::Before),
@@ -46,9 +46,6 @@ impl AgentAdapter for Copilot {
     }
     fn spec(&self) -> &'static AgentSpec {
         &SPEC
-    }
-    fn hub_agent_id(&self) -> &'static str {
-        "copilot-cli"
     }
     fn supports_published_hooks(&self) -> bool {
         true

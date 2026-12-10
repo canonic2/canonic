@@ -40,9 +40,9 @@ Tasks:
   adapter-test --file FILE --filter PATTERN
       Build target/debug/shield and run one named Node adapter or SDK test
       against it.
-  native-preflight --host copilot|opencode
+  native-preflight --host copilot-cli|opencode
       Inspect one isolated installed native agent host.
-  native-acceptance --host copilot|opencode [--binary PATH] [--filter PATTERN]
+  native-acceptance --host copilot-cli|opencode [--binary PATH] [--filter PATTERN]
       Run the no-cost generated native callbacks on this Mac against a fresh
       debug build, or against the retained executable PATH without compiling.
       Needs loopback, PTY and process-group access.
@@ -258,8 +258,10 @@ fn adapter_test(args: &[String]) -> Result<()> {
 
 fn native_host(options: &Options) -> Result<&str> {
     match options.require("host")? {
-        host @ ("copilot" | "opencode") => Ok(host),
-        other => Err(format!("--host must be copilot or opencode, not {other}")),
+        host @ ("copilot-cli" | "opencode") => Ok(host),
+        other => Err(format!(
+            "--host must be copilot-cli or opencode, not {other}"
+        )),
     }
 }
 

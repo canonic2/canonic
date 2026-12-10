@@ -372,7 +372,7 @@ pub(in crate::review) fn validate(state: &State) -> Result<(), Error> {
             entry.id.len() != 64
                 || !entry.id.bytes().all(|byte| byte.is_ascii_hexdigit())
                 || !ids.insert(&entry.id)
-                || crate::agents::find(&entry.agent).is_none()
+                || crate::agents::find(crate::agents::canonical_id(&entry.agent)).is_none()
                 || entry
                     .proposal
                     .as_ref()

@@ -70,7 +70,7 @@ fn revoke(fixture: &Fixture) {
 }
 fn install_registration(fixture: &Fixture, mode: &str) {
     Store::open(fixture.project.path()).unwrap().update_checkpoint(&fixture.context,&||Ok(()),|state| {
-        state.operator["integration"]=json!({"binary":"/fixture/shield","binary_digest":"a".repeat(64),"version":"0.20.0","entry":{},"agents":{},"box_definition":{"shared":"fixture","local":"fixture"}});
+        state.operator["integration"]=json!({"binary":"/fixture/shield","binary_digest":"a".repeat(64),"version":"0.20.0","entry":{},"agents":{},"box_definition":{"shared":"hooks:\n  - agents: [claude, codex]\n","local":"fixture"}});
         Ok(Value::Null)
     }).unwrap();
     crate::review::settings::default_mode_fixture(

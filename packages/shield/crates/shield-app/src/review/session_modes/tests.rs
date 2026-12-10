@@ -364,3 +364,48 @@ fn calls_without_an_identified_session_or_with_extra_arguments_are_refused() {
     );
     assert!(set(&mcp_context(), &json!({"mode":"everything"}), true).is_err());
 }
+
+#[test]
+fn legacy_copilot_launch_token_and_session_mode_survive_id_alignment() {
+    let token = issue("copilot-cli", Mode::DenyAsks).unwrap();
+    let value = token["value"].as_str().unwrap();
+    let (id, _) = parse_token(value).unwrap();
+    // Simulate a pre-migration launch token stored under `"copilot"`.
+    update(|ledger, _| {
+        ledger.tokens.get_mut(id).unwrap().agent = "copilot".into();
+        Ok(((), true))
+    })
+    .unwrap();
+    let effective = resolve(
+        "copilot-cli",
+        "legacy-copilot-token-session",
+        Some(std::ffi::OsStr::new(value)),
+    );
+    assert_eq!(effective.mode, Mode::DenyAsks);
+    assert!(effective.notice.is_none(), "{effective:?}");
+    end("copilot-cli", "legacy-copilot-token-session");
+
+    // Simulate an in-flight pre-migration session stored under `key("copilot", session)`.
+    let session = "legacy-copilot-active-session";
+    let legacy = key("copilot", session);
+    update(|ledger, now| {
+        ledger.sessions.insert(
+            legacy.clone(),
+            Entry {
+                agent: "copilot".into(),
+                mode: Mode::DenyAsks,
+                source: "set".into(),
+                set_at: now,
+            },
+        );
+        Ok(((), true))
+    })
+    .unwrap();
+    assert_eq!(resolve("copilot-cli", session, None).mode, Mode::DenyAsks);
+    assert_eq!(
+        stored("copilot-cli", session).unwrap().unwrap().mode,
+        Mode::DenyAsks
+    );
+    end("copilot-cli", session);
+    assert!(stored("copilot-cli", session).unwrap().is_none());
+}

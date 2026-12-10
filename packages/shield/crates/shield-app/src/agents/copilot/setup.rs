@@ -10,11 +10,14 @@ fn incompatible(value: &Value) -> bool {
         Value::Object(object) => {
             if recognized(value) {
                 let copilot = value["args"].as_array().is_some_and(|args| {
-                    args.windows(2)
-                        .any(|pair| pair[0] == "--agent" && pair[1] == "copilot")
-                }) || value["command"]
-                    .as_str()
-                    .is_some_and(|command| command.contains("--agent copilot --event "));
+                    args.windows(2).any(|pair| {
+                        pair[0] == "--agent"
+                            && matches!(pair[1].as_str(), Some("copilot-cli" | "copilot"))
+                    })
+                }) || value["command"].as_str().is_some_and(|command| {
+                    command.contains("--agent copilot-cli --event ")
+                        || command.contains("--agent copilot --event ")
+                });
                 if !copilot {
                     return true;
                 }

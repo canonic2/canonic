@@ -32,7 +32,7 @@ impl IntegrationChoice {
         let ids: Vec<_> = crate::agents::ADAPTERS
             .iter()
             .map(|a| a.spec().id)
-            .filter(|id| *id != "copilot")
+            .filter(|id| *id != "copilot-cli")
             .collect();
         Self::Agents(Self::bits(&ids).expect("registered compatible agents"))
     }

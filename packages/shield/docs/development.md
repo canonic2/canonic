@@ -545,7 +545,7 @@ Inspect the installed version/offline contract first without building Shield or
 starting a provider:
 
 ```sh
-cargo xtask native-preflight --host copilot
+cargo xtask native-preflight --host copilot-cli
 cargo xtask native-preflight --host opencode
 ```
 
@@ -554,7 +554,7 @@ failure, not a reason to install or silently try a cloud provider. Once that
 preflight passes, select one host:
 
 ```sh
-cargo xtask native-acceptance --host copilot
+cargo xtask native-acceptance --host copilot-cli
 cargo xtask native-acceptance --host opencode
 ```
 

@@ -74,7 +74,10 @@ impl Prepared {
             Vec::new()
         } else {
             let snapshot = enabled
-                .then(|| crate::runtime::Project::open(root).and_then(|project| project.snapshot()))
+                .then(|| {
+                    crate::runtime::Project::open_without_maintenance(root)
+                        .and_then(|project| project.snapshot())
+                })
                 .transpose()
                 .map_err(|_| {
                     Error::Invalid("active policy is unavailable; repair it before enabling Shield")

@@ -635,48 +635,98 @@ fn live_session_retains_diagnostic_handles_without_execution() {
     assert!(server.child.wait().unwrap().success());
 }
 
+#[cfg(any(unix, windows))]
 #[test]
-fn mcp_serve_normalizes_the_hub_copilot_surface_only_at_startup() {
+fn legacy_copilot_id_normalizes_at_runtime_callbacks_while_cli_uses_copilot_cli() {
+    if super::isolated_home() {
+        return;
+    }
     let root = assert_fs::TempDir::new().unwrap();
     root.child(".shield/config.yml")
         .write_str("schema_version: 1\npacks: []\n")
         .unwrap();
-    let logs = root.path().join("logs");
-    cargo_bin_cmd!("shield")
-        .current_dir(root.path())
-        .env("HOME", super::fixture_home(root.path()))
-        .env("LOCALAPPDATA", super::fixture_home(root.path()))
-        .env("SHIELD_DEBUG_LOG_DIR", &logs)
-        .args(["mcp", "serve", "--project", ".", "--agent", "copilot-cli"])
-        .write_stdin("")
-        .assert()
-        .success();
-    let log = std::fs::read_dir(logs)
-        .unwrap()
-        .map(|file| file.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-        .unwrap();
-    let records = std::fs::read_to_string(log).unwrap();
+    let setup = super::operator::interactive(&root, &["init", "--agent", "copilot-cli"], "\nyes\n");
+    assert_eq!(setup["code"], 0, "{setup}");
+    // Legacy MCP registrations still invoke `mcp serve --agent copilot`.
+    for agent in ["copilot-cli", "copilot"] {
+        let mut server = Server::start_with(&root, &["mcp", "serve", "--agent", agent]);
+        server.initialize();
+        server.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "session_grant_list", "arguments": {}}
+        }));
+        let reply = server.receive();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert_eq!(
+            reply["result"]["structuredContent"]["data"]["supported"], true,
+            "{reply}"
+        );
+        assert_eq!(
+            reply["result"]["structuredContent"]["data"]["consumer"], "copilot-cli",
+            "{reply}"
+        );
+        server.child.stdin.take();
+        assert!(server.child.wait().unwrap().success());
+    }
+    // Legacy installed hooks still invoke `__internal native-hook --agent copilot`.
+    for (agent, command) in [("copilot-cli", "acme status"), ("copilot", "acme check")] {
+        let payload = json!({
+            "sessionId": "legacy-copilot",
+            "timestamp": 1,
+            "cwd": root.path(),
+            "toolName": "bash",
+            "toolArgs": {
+                "command": command,
+                "description": "Run Acme check"
+            }
+        })
+        .to_string();
+        let output = cargo_bin_cmd!("shield")
+            .current_dir(root.path())
+            .env("HOME", super::fixture_home(root.path()))
+            .env("LOCALAPPDATA", super::fixture_home(root.path()))
+            .args([
+                "__internal",
+                "native-hook",
+                "--project",
+                ".",
+                "--agent",
+                agent,
+                "--event",
+                "preToolUse",
+            ])
+            .write_stdin(payload)
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["permissionDecision"], "ask", "{reply}");
+    }
+    let history = super::operator::query(&root, &["history", "list", "--agent", "copilot-cli"]);
+    let entries = history["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{history}");
     assert!(
-        records
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .any(|record| record["event"] == "mcp_start" && record["fields"]["agent"] == "copilot"),
-        "{records}"
+        entries
+            .iter()
+            .all(|entry| entry["provenance"]["agent"] == "copilot-cli"),
+        "{history}"
     );
     for command in [
         &["init"][..],
-        &["mcp", "setup"],
-        &["__internal", "native-hook"],
-        &["session", "token", "create", "--mode", "deny-asks"],
+        &["setup"][..],
+        &["mcp", "setup"][..],
+        &["session", "token", "create", "--mode", "deny-asks"][..],
     ] {
         cargo_bin_cmd!("shield")
             .current_dir(root.path())
             .args(command)
-            .args(["--agent", "copilot-cli"])
+            .args(["--agent", "copilot"])
             .assert()
             .code(2)
-            .stderr(predicates::str::contains("invalid value 'copilot-cli'"));
+            .stderr(predicates::str::contains("invalid value 'copilot'"));
     }
 }
 

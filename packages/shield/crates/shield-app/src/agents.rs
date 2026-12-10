@@ -41,12 +41,12 @@ pub(crate) fn find(name: &str) -> Option<&'static dyn AgentAdapter> {
     ADAPTERS.iter().copied().find(|a| a.spec().id == name)
 }
 
-/// Resolve Hub's launch surface to the canonical Shield caller ID at MCP startup.
-pub(crate) fn mcp_serve_agent(name: &str) -> &str {
-    ADAPTERS
-        .iter()
-        .find(|adapter| adapter.hub_agent_id() == name)
-        .map_or(name, |adapter| adapter.spec().id)
+/// Resolve historical Shield agent IDs to their canonical ID.
+pub(crate) fn canonical_id(name: &str) -> &str {
+    match name {
+        "copilot" => "copilot-cli",
+        other => other,
+    }
 }
 
 /// A valid vendor tool either maps to an operation or needs no operation check.
@@ -68,8 +68,21 @@ pub(crate) fn names() -> clap::builder::PossibleValuesParser {
     clap::builder::PossibleValuesParser::new(ADAPTERS.iter().map(|a| a.spec().id))
 }
 
+/// Accepted `--agent` values for `__internal native-hook`, including legacy
+/// `copilot` callbacks installed before the ID aligned to `copilot-cli`.
+pub(crate) fn native_hook_names() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(
+        ADAPTERS
+            .iter()
+            .map(|a| clap::builder::PossibleValue::new(a.spec().id))
+            .chain(std::iter::once(
+                clap::builder::PossibleValue::new("copilot").hide(true),
+            )),
+    )
+}
+
 pub(crate) fn label(name: &str) -> &str {
-    find(name).map_or(name, |a| a.spec().label)
+    find(canonical_id(name)).map_or(name, |a| a.spec().label)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -157,9 +170,6 @@ pub(crate) struct SettingsUpdate {
 
 /// Vendor formats and presentation. Policy, authority, aggregation and history stay shared.
 pub(crate) trait AgentAdapter: Sync {
-    fn hub_agent_id(&self) -> &'static str {
-        self.spec().id
-    }
     /// Refuse unsupported coexistence before staging native registration edits.
     /// The reader exposes already-planned file contents, including removals.
     fn check_native_setup(

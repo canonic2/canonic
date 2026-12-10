@@ -278,10 +278,10 @@ fn check_hub_alone(choice: IntegrationChoice, desired: Option<&Registration>) ->
             .any(|agent| definition.covers(agent))
     {
         if choice.host() == Some(&host_definition::HUB)
-            && registration.agents.contains_key("copilot")
+            && registration.agents.contains_key("copilot-cli")
         {
             return Err(Error::Invalid(
-                "Remove the direct Copilot installation with shield mcp setup --remove --agent copilot before setting up Hub",
+                "Remove the direct Copilot installation with shield mcp setup --remove --agent copilot-cli before setting up Hub",
             ));
         }
         return Err(Error::Invalid(
@@ -1517,7 +1517,7 @@ mod tests {
         let root = assert_fs::TempDir::new().unwrap();
         let mut previous = desired(root.path()).unwrap();
         previous.agents.insert(
-            "copilot".into(),
+            "copilot-cli".into(),
             serde_json::from_value(json!({"groups":{}})).unwrap(),
         );
         let mut next = previous.clone();
@@ -1539,7 +1539,7 @@ mod tests {
         let mut changes = vec![];
         prepare_native(
             root.path(),
-            IntegrationChoice::RemoveAgents(IntegrationChoice::bits(&["copilot"]).unwrap()),
+            IntegrationChoice::RemoveAgents(IntegrationChoice::bits(&["copilot-cli"]).unwrap()),
             Some(&previous),
             Some(&mut next),
             &[],
@@ -1547,7 +1547,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(!next.agents.contains_key("copilot"));
+        assert!(!next.agents.contains_key("copilot-cli"));
     }
 
     #[test]

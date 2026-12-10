@@ -118,6 +118,7 @@ pub(super) fn verification(state: &State) -> Value {
             }
             let Some(agent) = p["agent"]
                 .as_str()
+                .map(agents::canonical_id)
                 .filter(|agent| agents::find(agent).is_some())
             else {
                 continue;

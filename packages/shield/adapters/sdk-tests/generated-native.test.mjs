@@ -10,11 +10,11 @@ import { command, environment, hostArguments, openCodeConfig, preflight, provide
 const selected = process.env.SHIELD_NATIVE_ACCEPTANCE_HOST;
 let executed = 0;
 after(() => {
-  if (['copilot', 'opencode'].includes(selected)) {
+  if (['copilot-cli', 'opencode'].includes(selected)) {
     assert.ok(executed > 0, 'The selected native acceptance filter must execute a real case');
   }
 });
-for (const host of ['copilot', 'opencode']) {
+for (const host of ['copilot-cli', 'opencode']) {
   test(`native acceptance preflight ${host}`, { skip: selected !== host, timeout: 50_000 }, async t => {
     executed++;
     t.diagnostic(`Isolated installed ${host}: ${await preflight(host)}`);
@@ -34,7 +34,8 @@ for (const host of ['copilot', 'opencode']) {
         const local = await provider(t, host, fixture[property]);
         const env = environment(host, local.url);
         if (host === 'opencode') env.OPENCODE_CONFIG_CONTENT = JSON.stringify(openCodeConfig(local.url));
-        const outcome = await command(host, hostArguments(host), { cwd: fixture.root, env, abortSignal: t.signal });
+        const program = host === 'copilot-cli' ? 'copilot' : host;
+        const outcome = await command(program, hostArguments(host), { cwd: fixture.root, env, abortSignal: t.signal });
         assert.equal(outcome.code, 0, (outcome.stderr || outcome.stdout).slice(0, 8192));
         if (local.result.failure) throw local.result.failure;
         assert.ok(local.result.issued, 'The installed host exposed the pinned native file tool');
@@ -49,7 +50,7 @@ for (const host of ['copilot', 'opencode']) {
         const decisions = events.filter(event => event.kind === 'decision' && event.provenance.agent === host);
         assert.equal(decisions.length, 1, JSON.stringify(events));
         assert.equal(decisions[0].details.decision, decision);
-        if (host === 'copilot' && decision === 'allow') {
+        if (host === 'copilot-cli' && decision === 'allow') {
           const [before] = decisions;
           assert.equal(before.provenance.host_event_name, 'preToolUse');
           assert.equal(before.provenance.tool_use_id, 'native-acceptance-call');

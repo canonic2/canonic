@@ -218,7 +218,7 @@ fn unpublished(changes: &[files::Change]) -> bool {
 
 /// The prefixes of the current activation, from its prepared snapshot.
 pub(in crate::review) fn active(root: &Path) -> Result<Vec<CodexPrefix>, Error> {
-    let snapshot = crate::runtime::Project::open(root)
+    let snapshot = crate::runtime::Project::open_without_maintenance(root)
         .and_then(|project| project.snapshot())
         .map_err(|_| Error::Invalid("active policy is unavailable"))?;
     Ok(snapshot.codex_prefixes().to_vec())

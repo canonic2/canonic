@@ -329,8 +329,8 @@ fn hub_published_hooks_with_the_pinned_binary_are_installed() {
 fn copilot_direct_installation_requires_removal_before_hub_setup() {
     let (root, context) = fixture();
     hub_project(root.path());
-    let spec = agents::find("copilot").unwrap().spec();
-    let direct = setup(&context, choice(&["copilot"]))
+    let spec = agents::find("copilot-cli").unwrap().spec();
+    let direct = setup(&context, choice(&["copilot-cli"]))
         .unwrap()
         .desired
         .unwrap();
@@ -343,7 +343,7 @@ fn copilot_direct_installation_requires_removal_before_hub_setup() {
     assert!(
         error
             .to_string()
-            .contains("shield mcp setup --remove --agent copilot"),
+            .contains("shield mcp setup --remove --agent copilot-cli"),
         "{error}"
     );
     let retained = registration(&meta(&context)).unwrap().unwrap();
@@ -354,14 +354,14 @@ fn copilot_direct_installation_requires_removal_before_hub_setup() {
     );
     assert!(definition(root.path()).is_none());
 
-    setup(&context, removal(&["copilot"])).unwrap();
+    setup(&context, removal(&["copilot-cli"])).unwrap();
     assert!(!hook_path.exists());
     assert!(!mcp_path.exists());
     assert!(registration(&meta(&context)).unwrap().is_none());
 
     let after = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
-    assert!(!after.agents.contains_key("copilot"));
-    assert!(after.native_covers("copilot"));
+    assert!(!after.agents.contains_key("copilot-cli"));
+    assert!(after.native_covers("copilot-cli"));
     assert!(definition(root.path()).is_some());
 }
 
@@ -384,28 +384,28 @@ fn copilot_coverage_follows_the_stored_hub_hook_definition() {
 
     let legacy = registration(&meta(&context)).unwrap().unwrap();
     assert!(legacy.native_covers("claude"));
-    assert!(!legacy.native_covers("copilot"));
-    let direct = setup(&context, choice(&["copilot"]))
+    assert!(!legacy.native_covers("copilot-cli"));
+    let direct = setup(&context, choice(&["copilot-cli"]))
         .unwrap()
         .desired
         .unwrap();
-    assert!(direct.agents.contains_key("copilot"));
+    assert!(direct.agents.contains_key("copilot-cli"));
     assert!(direct.definition == legacy.definition);
-    assert!(direct.native_covers("copilot"));
+    assert!(direct.native_covers("copilot-cli"));
     let report = coverage(&context);
     assert!(
         !report["installed_integrations"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|row| { row["agent"] == "copilot" && row["managed_by"] == "hub" }),
+            .any(|row| { row["agent"] == "copilot-cli" && row["managed_by"] == "hub" }),
         "{report}"
     );
 
-    setup(&context, removal(&["copilot"])).unwrap();
+    setup(&context, removal(&["copilot-cli"])).unwrap();
     let after = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
-    assert!(after.native_covers("copilot"));
-    assert!(!after.agents.contains_key("copilot"));
+    assert!(after.native_covers("copilot-cli"));
+    assert!(!after.agents.contains_key("copilot-cli"));
 }
 
 fn copilot_status(report: &Value) -> &Value {
@@ -413,7 +413,7 @@ fn copilot_status(report: &Value) -> &Value {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["agent"] == "copilot" && row["managed_by"] == "hub")
+        .find(|row| row["agent"] == "copilot-cli" && row["managed_by"] == "hub")
         .unwrap()["status"]
 }
 
@@ -435,24 +435,37 @@ fn copilot_hub_published_hooks_are_recognized_and_coexistence_degrades_status() 
     );
     assert_eq!(
         hook["command"],
-        "{command} __internal native-hook --project . --agent copilot --event {event} || exit 2"
+        "{command} __internal native-hook --project . --agent {agent} --event {event} || exit 2"
     );
     assert_eq!(hook["timeout"], 10);
     let path = root.path().join(".github/hooks/shield.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let pinned = native::quoted(&registered.binary).unwrap();
-    for command in [pinned.as_str(), "'shield'", "shield"] {
-        let hooks: serde_json::Map<String, Value> = ["preToolUse", "postToolUse", "postToolUseFailure"]
-            .into_iter()
-            .map(|event| (event.to_owned(), json!([{
-                "type":"command",
-                "command":hook["command"].as_str().unwrap().replace("{command}", command).replace("{event}", event),
-                "timeoutSec":10
-            }])))
-            .collect();
-        fs::write(&path, json!({"version":1,"hooks":hooks}).to_string()).unwrap();
-        let report = coverage(&context);
-        assert_eq!(copilot_status(&report), "installed", "{report}");
+    for agent_flag in ["copilot-cli", "copilot"] {
+        for command in [pinned.as_str(), "'shield'", "shield"] {
+            let hooks: serde_json::Map<String, Value> =
+                ["preToolUse", "postToolUse", "postToolUseFailure"]
+                    .into_iter()
+                    .map(|event| {
+                        (
+                            event.to_owned(),
+                            json!([{
+                                "type":"command",
+                                "command":hook["command"]
+                                    .as_str()
+                                    .unwrap()
+                                    .replace("{command}", command)
+                                    .replace("{agent}", agent_flag)
+                                    .replace("{event}", event),
+                                "timeoutSec":10
+                            }]),
+                        )
+                    })
+                    .collect();
+            fs::write(&path, json!({"version":1,"hooks":hooks}).to_string()).unwrap();
+            let report = coverage(&context);
+            assert_eq!(copilot_status(&report), "installed", "{report}");
+        }
     }
     let before = fs::read(&path).unwrap();
     let mut disabled: Value = serde_json::from_slice(&before).unwrap();
@@ -473,6 +486,95 @@ fn copilot_hub_published_hooks_are_recognized_and_coexistence_degrades_status() 
         "{report}"
     );
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn legacy_copilot_registration_and_hub_definition_remain_compatible() {
+    let (root, context) = fixture();
+    hub_project(root.path());
+    let spec = agents::find("copilot-cli").unwrap().spec();
+    let direct = setup(&context, choice(&["copilot-cli"]))
+        .unwrap()
+        .desired
+        .unwrap();
+    // Simulate a pre-migration installation with `"copilot"` in meta, `.github/hooks/shield.json`,
+    // and `.mcp.json`.
+    let hook_path = root.path().join(spec.hooks_path);
+    let mcp_path = root.path().join(spec.mcp_path.unwrap());
+    for file in [&hook_path, &mcp_path] {
+        let text = fs::read_to_string(file)
+            .unwrap()
+            .replace("copilot-cli", "copilot");
+        fs::write(file, text).unwrap();
+    }
+    let mut legacy_meta = json!(direct);
+    let entry_val = legacy_meta["agents"]
+        .as_object_mut()
+        .unwrap()
+        .remove("copilot-cli")
+        .unwrap();
+    let legacy_entry: Value =
+        serde_json::from_str(&entry_val.to_string().replace("copilot-cli", "copilot")).unwrap();
+    legacy_meta["agents"]
+        .as_object_mut()
+        .unwrap()
+        .insert("copilot".into(), legacy_entry);
+    crate::review::update_operator_fixture(&context, |operator| {
+        operator["integration"] = legacy_meta.clone();
+    })
+    .unwrap();
+    let loaded = registration(&meta(&context)).unwrap().unwrap();
+    assert!(loaded.agents.contains_key("copilot-cli"));
+    let report = coverage(&context);
+    assert!(
+        report["installed_integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["agent"] == "copilot-cli" && row["status"] == "installed"),
+        "{report}"
+    );
+    // Simulate a pre-migration pending plan with `targets: ["copilot"]` and verify it loads.
+    let removal_plan = prepare(root.path(), &meta(&context), removal(&["copilot-cli"]))
+        .unwrap()
+        .unwrap();
+    let mut pending_plan = json!(removal_plan);
+    pending_plan["targets"] = json!(["copilot"]);
+    pending_plan["previous"] = legacy_meta;
+    let mut pending_meta = meta(&context);
+    pending_meta["integration_pending"] = pending_plan;
+    let loaded_pending = crate::review::integrations::pending(&pending_meta)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        loaded_pending.targets.as_deref(),
+        Some(&["copilot-cli".to_owned()][..])
+    );
+
+    // Removing the legacy installation with canonical `copilot-cli` succeeds cleanly.
+    setup(&context, removal(&["copilot-cli"])).unwrap();
+    assert!(!hook_path.exists());
+    assert!(!mcp_path.exists());
+    assert!(registration(&meta(&context)).unwrap().is_none());
+
+    // Simulate a pre-migration Hub definition using literal `--agent copilot`.
+    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    let mut def = registered.definition.unwrap();
+    def.shared = def.shared.replace(
+        "--agent {agent} --event {event}",
+        "--agent copilot --event {event}",
+    );
+    let mut parsed: Value = crate::policy::parse(&def.shared).unwrap();
+    for hook in parsed["hooks"].as_array_mut().unwrap() {
+        if hook["agents"] != json!(["copilot-cli"]) {
+            hook["command"] = json!(hook["command"].as_str().unwrap().replace(
+                "--agent copilot --event {event}",
+                "--agent {agent} --event {event}"
+            ));
+        }
+    }
+    def.shared = parsed.to_string();
+    assert!(def.portable_codec(&registered.approved_tools.unwrap_or_default()));
 }
 
 #[test]
@@ -679,8 +781,8 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
     assert_eq!(hooks.len(), supported.len());
     for (hook, adapter) in hooks.iter().zip(supported) {
         let spec = adapter.spec();
-        assert_eq!(hook["agents"], json!([adapter.hub_agent_id()]));
-        if spec.id == "copilot" {
+        assert_eq!(hook["agents"], json!([spec.id]));
+        if spec.id == "copilot-cli" {
             // Copilot's direct setup uses exec/args; its publisher uses a command string.
             continue;
         }

@@ -52,7 +52,7 @@ fn linkable(event: &Value) -> bool {
                     provenance["host_event_name"].as_str()
                 ),
                 (Some("claude" | "agy"), Some("PreToolUse"))
-                    | (Some("copilot"), Some("preToolUse"))
+                    | (Some("copilot-cli" | "copilot"), Some("preToolUse"))
             )
             && event["details"]["host_decision"] == "ask"
             && event["details"]["disposition"] == "approval_required")
@@ -66,6 +66,7 @@ fn native_before(event: &Value) -> bool {
     name == "PreToolUse"
         || provenance["agent"]
             .as_str()
+            .map(crate::agents::canonical_id)
             .and_then(crate::agents::find)
             .is_some_and(|adapter| adapter.event(name) == Some(crate::agents::Event::Before))
 }
@@ -440,7 +441,8 @@ mod tests {
             for variant in [
                 "claude",
                 "agy",
-                "copilot",
+                "copilot-cli",
+                "copilot_legacy",
                 "copilot_failure",
                 "copilot_foreign_event",
                 "blocked",
@@ -450,9 +452,10 @@ mod tests {
                 "handoff",
             ] {
                 let (agent, before, after) = match variant {
-                    "copilot" => ("copilot", "preToolUse", "postToolUse"),
-                    "copilot_failure" => ("copilot", "preToolUse", "postToolUseFailure"),
-                    "copilot_foreign_event" => ("copilot", "PreToolUse", "postToolUse"),
+                    "copilot-cli" => ("copilot-cli", "preToolUse", "postToolUse"),
+                    "copilot_legacy" => ("copilot", "preToolUse", "postToolUse"),
+                    "copilot_failure" => ("copilot-cli", "preToolUse", "postToolUseFailure"),
+                    "copilot_foreign_event" => ("copilot-cli", "PreToolUse", "postToolUse"),
                     "agy" | "codex" => (variant, "PreToolUse", "PostToolUse"),
                     _ => ("claude", "PreToolUse", "PostToolUse"),
                 };
@@ -480,7 +483,10 @@ mod tests {
                 let result = view(events, 5000);
                 assert_eq!(
                     result.last().unwrap()["links"]["request_id"] == "original",
-                    matches!(variant, "claude" | "agy" | "copilot" | "copilot_failure"),
+                    matches!(
+                        variant,
+                        "claude" | "agy" | "copilot-cli" | "copilot_legacy" | "copilot_failure"
+                    ),
                     "{variant}: {request}"
                 );
             }

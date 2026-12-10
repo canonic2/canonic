@@ -42,7 +42,8 @@ fn key(root: &Path, state: &State) -> Result<Option<String>, Error> {
         return Ok(None);
     }
     let unreadable = || json!({"unreadable": true});
-    let file = |path: &str| files::read(root, path).map_or_else(|_| unreadable(), |text| json!(text));
+    let file =
+        |path: &str| files::read(root, path).map_or_else(|_| unreadable(), |text| json!(text));
     let mut inputs = vec![
         crate::review::files::digest(root).map_or_else(|_| unreadable(), |digest| json!(digest)),
         json!(state.settings.enabled()),

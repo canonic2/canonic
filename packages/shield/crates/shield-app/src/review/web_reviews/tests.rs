@@ -298,3 +298,28 @@ fn web_reviews_capacity_does_not_evict_suppression_or_grant_permission() {
     let state = Store::open(root.path()).unwrap().read_checkpoint().unwrap();
     assert_eq!(state.web_reviews.len(), 1);
 }
+
+#[test]
+fn legacy_copilot_web_review_record_remains_valid_on_checkpoint_read() {
+    let (root, context, _) = fixture("claude");
+    Store::open(root.path())
+        .unwrap()
+        .update_checkpoint(&context, &|| Ok(()), |state| {
+            state.web_reviews.push(Entry {
+                id: "a".repeat(64),
+                agent: "copilot".into(),
+                proposal: None,
+                prompted: true,
+                created_at_ms: crate::review::clock::best_effort_ms(),
+            });
+            Ok(serde_json::json!({}))
+        })
+        .unwrap();
+    let state = Store::open(root.path()).unwrap().read_checkpoint().unwrap();
+    assert!(
+        state
+            .web_reviews
+            .iter()
+            .any(|entry| entry.agent == "copilot")
+    );
+}

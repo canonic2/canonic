@@ -166,6 +166,18 @@ fn key(agent: &str, session: &str) -> String {
     crate::policy::fingerprint(json!([agent, session]).to_string().as_bytes())
 }
 
+fn legacy_key(agent: &str, session: &str) -> Option<String> {
+    (agent == "copilot-cli").then(|| key("copilot", session))
+}
+
+fn lookup<'a>(ledger: &'a Ledger, agent: &str, session: &str, now: u64) -> Option<&'a Entry> {
+    ledger
+        .sessions
+        .get(&key(agent, session))
+        .or_else(|| legacy_key(agent, session).and_then(|legacy| ledger.sessions.get(&legacy)))
+        .filter(|entry| live(entry, now))
+}
+
 /// The per-user state folder: `$HOME/.shield`, or `%LOCALAPPDATA%\.shield`.
 #[cfg_attr(
     test,
@@ -362,7 +374,7 @@ pub(crate) fn resolve(agent: &str, session: &str, token: Option<&std::ffi::OsStr
     let Ok(ledger) = directory().and_then(|dir| read(&dir)) else {
         return unavailable();
     };
-    if let Some(entry) = ledger.sessions.get(&key).filter(|e| live(e, now)) {
+    if let Some(entry) = lookup(&ledger, agent, session, now) {
         return Effective {
             mode: entry.mode,
             notice: None,
@@ -374,7 +386,7 @@ pub(crate) fn resolve(agent: &str, session: &str, token: Option<&std::ffi::OsStr
             notice: None,
         };
     };
-    match claim(agent, &key, token) {
+    match claim(agent, session, &key, token) {
         Ok(Ok(mode)) => Effective { mode, notice: None },
         Ok(Err(reason)) => Effective {
             mode: Mode::Default,
@@ -390,6 +402,7 @@ pub(crate) fn resolve(agent: &str, session: &str, token: Option<&std::ffi::OsStr
 /// calls of the same session neither claim again nor repeat the notice.
 fn claim(
     agent: &str,
+    session: &str,
     key: &str,
     token: &std::ffi::OsStr,
 ) -> Result<Result<Mode, &'static str>, Error> {
@@ -397,7 +410,7 @@ fn claim(
     update(|ledger, now| {
         // Another hook of this session may have claimed it since our read.
         // `update` already pruned ended modes.
-        if let Some(entry) = ledger.sessions.get(key) {
+        if let Some(entry) = lookup(ledger, agent, session, now) {
             return Ok((Ok(entry.mode), false));
         }
         reserve_session(ledger, key)?;
@@ -409,7 +422,9 @@ fn claim(
                 .filter(|row| row.digest == crate::policy::fingerprint(secret.as_bytes()))
             {
                 None => Err("it is unknown or expired"),
-                Some(row) if row.agent != agent => Err("it was issued for another agent"),
+                Some(row) if crate::agents::canonical_id(&row.agent) != agent => {
+                    Err("it was issued for another agent")
+                }
                 Some(row) if row.claimed.is_some() && row.mode.loosens() => {
                     Err("another session already used it")
                 }
@@ -513,21 +528,27 @@ pub(crate) fn issue(agent: &str, mode: Mode) -> Result<Value, Error> {
 /// Ends the mode of a session that ended.
 pub(crate) fn end(agent: &str, session: &str) {
     let key = key(agent, session);
-    let present = directory()
-        .and_then(|dir| read(&dir))
-        .is_ok_and(|ledger| ledger.sessions.contains_key(&key));
+    let legacy = legacy_key(agent, session);
+    let present = directory().and_then(|dir| read(&dir)).is_ok_and(|ledger| {
+        ledger.sessions.contains_key(&key)
+            || legacy
+                .as_ref()
+                .is_some_and(|legacy| ledger.sessions.contains_key(legacy))
+    });
     if present {
-        let _ = update(|ledger, _| Ok(((), ledger.sessions.remove(&key).is_some())));
+        let _ = update(|ledger, _| {
+            let mut removed = ledger.sessions.remove(&key).is_some();
+            if let Some(legacy) = &legacy {
+                removed |= ledger.sessions.remove(legacy).is_some();
+            }
+            Ok(((), removed))
+        });
     }
 }
 
 fn stored(agent: &str, session: &str) -> Result<Option<Entry>, Error> {
     let now = super::clock::best_effort_ms();
-    Ok(read(&directory()?)?
-        .sessions
-        .get(&key(agent, session))
-        .filter(|entry| live(entry, now))
-        .cloned())
+    Ok(lookup(&read(&directory()?)?, agent, session, now).cloned())
 }
 
 /// The session a CLI or MCP call names: its `session_ref`, or the session the
@@ -653,9 +674,10 @@ pub(crate) fn set(context: &Context, args: &Value, confirmed: bool) -> Result<Va
     let mode = requested(args)?;
     let (agent, session, reference) = target(context, args)?;
     let key = key(&agent, &session);
+    let legacy = legacy_key(&agent, &session);
     let (previous, entry) = update(|ledger, now| {
         // `update` already pruned ended modes.
-        let current = ledger.sessions.get(&key);
+        let current = lookup(ledger, &agent, &session, now);
         let previous = current.map_or(Mode::Default, |e| e.mode);
         if let Some(unchanged) = current.filter(|e| e.mode == mode) {
             return Ok(((previous, unchanged.clone()), false));
@@ -664,6 +686,9 @@ pub(crate) fn set(context: &Context, args: &Value, confirmed: bool) -> Result<Va
         // confirmation was shown.
         if mode.loosens_from(previous) && !confirmed {
             return Err(Error::ApprovalRequired);
+        }
+        if let Some(legacy) = &legacy {
+            ledger.sessions.remove(legacy);
         }
         reserve_session(ledger, &key)?;
         let entry = Entry {

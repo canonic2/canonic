@@ -206,6 +206,14 @@ impl Project {
         })
     }
 
+    /// Read-only enrollment binding for previews and prepared reviews that
+    /// must not run launcher or agent-output maintenance before confirmation.
+    pub(crate) fn open_without_maintenance(root: &Path) -> Result<Self, RuntimeError> {
+        Ok(Self {
+            context: crate::review::open_authorization(root)?,
+        })
+    }
+
     /// Load and prepare the policy files' plan for repeated evaluation.
     /// Old snapshots remain immutable; candidate changes do not mutate them.
     ///

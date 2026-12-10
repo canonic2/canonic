@@ -52,7 +52,7 @@ fn fixture_with_rules(rules: Option<&str>) -> (assert_fs::TempDir, Context, Stri
     context.source = "host".into();
     context.surface = "hook".into();
     store(&context).unwrap().update_checkpoint(&context,&||Ok(()),|state| {
-        state.operator["integration"]=json!({"binary":"/fixture/shield","binary_digest":"a".repeat(64),"version":"0.20.0","entry":{},"agents":{},"ask_fallback":{},"box_definition":{"shared":"fixture","local":"fixture"}});
+        state.operator["integration"]=json!({"binary":"/fixture/shield","binary_digest":"a".repeat(64),"version":"0.20.0","entry":{},"agents":{},"ask_fallback":{},"box_definition":{"shared":"hooks:\n  - agents: [claude, codex]\n","local":"fixture"}});
         Ok(json!({}))
     }).unwrap();
     let mut receipt = json!({"code":"policy-allow","decision":"allow","disposition":"allowed"});
