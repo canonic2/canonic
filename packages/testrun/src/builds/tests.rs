@@ -506,7 +506,7 @@ async fn build_cancellation_reaps_owned_process_before_settling() {
     let build = owners.build(&ticket, &prepared);
     tokio::pin!(build);
     let cancel = async {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
             if project.path().join("started").exists() {
                 break;
@@ -518,16 +518,28 @@ async fn build_cancellation_reaps_owned_process_before_settling() {
     };
     let (result, ()) = tokio::join!(build, cancel);
     assert_eq!(result.err().unwrap().code, "CANCELLED");
-    for file in ["parent.pid", "child.pid"] {
-        let pid: u32 = std::fs::read_to_string(project.path().join(file))
+    let read_pid = |file: &str| -> u32 {
+        std::fs::read_to_string(project.path().join(file))
             .unwrap()
             .trim()
             .parse()
-            .unwrap();
+            .unwrap()
+    };
+    let parent = read_pid("parent.pid");
+    assert!(
+        crate::process::start_time(parent).is_none(),
+        "owned build parent {parent} remains alive"
+    );
+    // The grandchild was sent SIGKILL via its process group, which the kernel
+    // delivers and init reaps asynchronously after the direct child is reaped.
+    let child = read_pid("child.pid");
+    let reap_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while crate::process::start_time(child).is_some() {
         assert!(
-            crate::process::start_time(pid).is_none(),
-            "owned build process {pid} remains alive"
+            tokio::time::Instant::now() < reap_deadline,
+            "owned build grandchild {child} remains alive"
         );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     owners.finish(&ticket, Err(Error::new("CANCELLED", "Cancelled")));
     assert!(!owners.active());

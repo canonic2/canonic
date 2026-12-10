@@ -157,7 +157,7 @@ async fn cancelled_stop_resumes_cleanup_without_losing_the_worker_result() {
     let adb = root.path().join("adb");
     std::fs::write(
         &adb,
-        "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ntouch removing\nsleep 0.2\ntouch removed\n",
+        "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ntouch removing\nwhile [ ! -f release ]; do sleep 0.01; done\ntouch removed\n",
     )
     .unwrap();
     std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -187,7 +187,7 @@ async fn cancelled_stop_resumes_cleanup_without_losing_the_worker_result() {
         tokio::select! {
             result = &mut stop => panic!("Cleanup completed before fixture gate: {result:?}"),
             () = async {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
                 while !removing.exists() {
                     assert!(tokio::time::Instant::now() < deadline);
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -195,6 +195,7 @@ async fn cancelled_stop_resumes_cleanup_without_losing_the_worker_result() {
             } => {}
         }
     }
+    std::fs::write(root.path().join("release"), "").unwrap();
     let result = recordings.stop("cancelled").await.unwrap();
     assert_eq!(result["error"]["code"], "RECORDING_FAILED");
     assert!(root.path().join("removed").exists());

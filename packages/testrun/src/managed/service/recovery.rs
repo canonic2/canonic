@@ -164,7 +164,7 @@ impl Service {
                 )
             }
         };
-        let budget = self.recovery_budget;
+        let budget = self.recovery_budget();
         operation.run(attempt, budget).await
     }
 

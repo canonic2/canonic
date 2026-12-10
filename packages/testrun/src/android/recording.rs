@@ -172,14 +172,16 @@ impl Recording {
             "echo $$; exec screenrecord --time-limit {seconds} {}",
             super::adb::quote(&remote.path)
         );
+        let mut command = tokio::process::Command::new(&adapter.adb);
+        command
+            .args(["-s", &serial, "shell", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
         remote.child = Some(
-            tokio::process::Command::new(&adapter.adb)
-                .args(["-s", &serial, "shell", &script])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
+            crate::process::spawn_command(&mut command)
+                .await
                 .map_err(|_| Error::new("PREREQUISITE_MISSING", "Could not start adb"))?,
         );
         let mut output =

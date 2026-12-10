@@ -6,6 +6,30 @@ use tokio::{
     process::Command,
 };
 
+/// Spawn a Tokio child command, retrying brief Unix `ETXTBSY` races when a
+/// sibling thread forks while a newly written executable was open for write.
+pub(crate) async fn spawn_command(command: &mut Command) -> std::io::Result<tokio::process::Child> {
+    #[cfg(unix)]
+    {
+        let mut attempts = 0_u8;
+        loop {
+            match command.spawn() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 =>
+                {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        command.spawn()
+    }
+}
+
 pub struct Output {
     pub bytes: Vec<u8>,
 }
@@ -105,7 +129,7 @@ async fn build_output(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().map_err(|_| {
+    let mut child = spawn_command(&mut command).await.map_err(|_| {
         Error::new(
             "PREREQUISITE_MISSING",
             "Cannot start build tool; install it and check the selected PATH",
@@ -493,7 +517,7 @@ async fn run_owned(
     };
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = spawn_command(&mut command).await.map_err(|error| {
         Error::new(
             "PREREQUISITE_MISSING",
             "Could not start the selected platform tool",
