@@ -38,16 +38,38 @@ pub(super) fn held_escape() -> Value {
         node(),
         "-e",
         r"
-        const child = require('node:child_process').spawn(process.execPath, ['-e', `
+        require('node:child_process').spawn(process.execPath, ['-e', `
+            const fs = require('node:fs');
+            const tmp = 'escaped-pid.' + process.pid + '.tmp';
+            fs.writeFileSync(tmp, String(process.pid));
+            fs.renameSync(tmp, 'escaped-pid');
             setInterval(() => {
-                if (require('node:fs').existsSync('release')) process.exit(0);
+                if (fs.existsSync('release')) process.exit(0);
             }, 50);
             setTimeout(() => process.exit(1), 30000);
         `], { detached: true, stdio: 'ignore' });
-        require('node:fs').writeFileSync('escaped-pid', String(child.pid));
         setInterval(() => {}, 1000);
     "
     ])
+}
+
+/// Waits for the detached fixture to publish its PID file atomically.
+pub(super) fn read_escaped_pid(checkout: &Path) -> i32 {
+    let path = checkout.join("escaped-pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = fs::read_to_string(&path)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the escaped fixture did not write {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 pub(super) fn alive(pid: i32) -> bool {
@@ -66,10 +88,7 @@ fn escaped_births_settle_automatically_after_their_exit() {
             .as_str()
             .is_some_and(|failure| failure.contains("process_escaped"))
     });
-    let pid: i32 = fs::read_to_string(runtime.manager.checkout.join("escaped-pid"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let pid = read_escaped_pid(&runtime.manager.checkout);
     // Exit the escaped process and observe only. The manager must start
     // reconciliation without a new mutating request.
     drop(release);
@@ -663,10 +682,7 @@ fn a_detached_descendant_is_reported_as_incomplete_cleanup() {
             .any(|issue| issue == "process_escaped"),
         "{final_state}"
     );
-    let pid: i32 = fs::read_to_string(runtime.manager.checkout.join("escaped-pid"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let pid = read_escaped_pid(&runtime.manager.checkout);
     assert!(alive(pid), "the escaped process must still be running");
 }
 
