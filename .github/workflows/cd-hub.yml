@@ -100,6 +100,7 @@ jobs:
   build-macos:
     needs: preflight
     uses: ./.github/workflows/cd-macos-release.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
