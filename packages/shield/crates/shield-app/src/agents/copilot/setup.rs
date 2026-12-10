@@ -85,7 +85,7 @@ pub(super) fn check_compatible(
     Ok(())
 }
 
-fn document(source: Option<&str>) -> Result<Value, Error> {
+pub(super) fn document(source: Option<&str>) -> Result<Value, Error> {
     let mut value = super::super::setup::parse(source)?;
     let object = value
         .as_object_mut()
@@ -121,7 +121,10 @@ fn recognized(entry: &Value) -> bool {
 }
 
 pub(super) fn capture(source: Option<&str>, expected: &HookGroups) -> Result<HookGroups, Error> {
-    let value = document(source)?;
+    capture_document(&document(source)?, expected)
+}
+
+pub(super) fn capture_document(value: &Value, expected: &HookGroups) -> Result<HookGroups, Error> {
     let mut captured = HookGroups::new();
     for (event, entries) in value["hooks"].as_object().expect("validated hooks") {
         for entry in entries
@@ -170,6 +173,11 @@ pub(super) fn merge(
             .as_array_mut()
             .expect("validated array")
             .push(entry.clone());
+    }
+    // Remove the generated file when it has neither callbacks nor other settings.
+    if new.is_empty() && hooks.is_empty() && value.as_object().expect("validated object").len() == 2
+    {
+        return Ok(String::new());
     }
     serde_json::to_string_pretty(&value)
         .map(|value| format!("{value}\n"))

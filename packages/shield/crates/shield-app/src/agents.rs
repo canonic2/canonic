@@ -41,6 +41,14 @@ pub(crate) fn find(name: &str) -> Option<&'static dyn AgentAdapter> {
     ADAPTERS.iter().copied().find(|a| a.spec().id == name)
 }
 
+/// Resolve Hub's launch surface to the canonical Shield caller ID at MCP startup.
+pub(crate) fn mcp_serve_agent(name: &str) -> &str {
+    ADAPTERS
+        .iter()
+        .find(|adapter| adapter.hub_agent_id() == name)
+        .map_or(name, |adapter| adapter.spec().id)
+}
+
 /// A valid vendor tool either maps to an operation or needs no operation check.
 pub(crate) enum ToolMapping {
     Operation(Value),
@@ -149,6 +157,9 @@ pub(crate) struct SettingsUpdate {
 
 /// Vendor formats and presentation. Policy, authority, aggregation and history stay shared.
 pub(crate) trait AgentAdapter: Sync {
+    fn hub_agent_id(&self) -> &'static str {
+        self.spec().id
+    }
     /// Refuse unsupported coexistence before staging native registration edits.
     /// The reader exposes already-planned file contents, including removals.
     fn check_native_setup(
@@ -250,6 +261,10 @@ pub(crate) trait AgentAdapter: Sync {
     /// The host's hook schema is representable by the publisher.
     fn supports_published_hooks(&self) -> bool {
         false
+    }
+    /// Hub can reconcile the files written by a direct Shield installation.
+    fn supports_hub_handover(&self) -> bool {
+        self.supports_published_hooks()
     }
     /// Whether the publisher can publish this host's native MCP tool approval settings.
     #[cfg_attr(

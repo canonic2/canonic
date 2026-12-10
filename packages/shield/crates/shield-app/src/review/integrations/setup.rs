@@ -268,18 +268,22 @@ fn check_retired_publisher(
 /// to that agent. The selection check cannot see installations already recorded.
 fn check_hub_alone(choice: IntegrationChoice, desired: Option<&Registration>) -> Result<(), Error> {
     // Removal stays available for a record that already holds both.
-    let installs = matches!(choice, IntegrationChoice::Agents(_));
-    let competing = installs
-        && desired.is_some_and(|registration| {
-            registration
-                .definition
-                .as_ref()
-                .is_some_and(|definition| definition.host() == &host_definition::HUB)
-                && registration.agents.keys().any(|agent| {
-                    agents::find(agent).is_some_and(agents::AgentAdapter::supports_published_hooks)
-                })
-        });
-    if competing {
+    if matches!(choice, IntegrationChoice::Agents(_))
+        && let Some(registration) = desired
+        && let Some(definition) = &registration.definition
+        && definition.host() == &host_definition::HUB
+        && registration
+            .agents
+            .keys()
+            .any(|agent| definition.covers(agent))
+    {
+        if choice.host() == Some(&host_definition::HUB)
+            && registration.agents.contains_key("copilot")
+        {
+            return Err(Error::Invalid(
+                "Remove the direct Copilot installation with shield mcp setup --remove --agent copilot before setting up Hub",
+            ));
+        }
         return Err(Error::Invalid(
             "Hub covers this project's agents; set them up with --agent hub, or remove Hub first with --remove --agent hub",
         ));
@@ -369,7 +373,7 @@ pub(in crate::review) fn handed_over(
     handover: bool,
 ) -> Vec<String> {
     handed_over_with(previous, choice, handover, |agent| {
-        agents::find(agent).is_some_and(agents::AgentAdapter::supports_published_hooks)
+        agents::find(agent).is_some_and(agents::AgentAdapter::supports_hub_handover)
     })
 }
 
@@ -377,7 +381,7 @@ fn handed_over_with(
     previous: Option<&Registration>,
     choice: IntegrationChoice,
     handover: bool,
-    supports_published_hooks: impl Fn(&str) -> bool,
+    supports_hub_handover: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     match previous {
         Some(registration)
@@ -389,7 +393,7 @@ fn handed_over_with(
                 .agents
                 .keys()
                 .filter(|agent| !choice.contains(agent))
-                .filter(|agent| supports_published_hooks(agent))
+                .filter(|agent| supports_hub_handover(agent))
                 .cloned()
                 .collect()
         }

@@ -39,11 +39,12 @@ pub(super) fn host_hooks(
     state: &State,
     diagnostics: &mut Vec<&'static str>,
 ) -> Vec<Value> {
-    let Some((registration, host)) =
-        registered.and_then(|r| r.definition.as_ref().map(|d| (r, d.host())))
+    let Some((registration, definition)) =
+        registered.and_then(|r| r.definition.as_ref().map(|d| (r, d)))
     else {
         return Vec::new();
     };
+    let host = definition.host();
     let previous_roots: Vec<_> = state.operator["portable_launch_roots"]
         .as_array()
         .into_iter()
@@ -56,7 +57,7 @@ pub(super) fn host_hooks(
         .iter()
         .filter_map(|adapter| {
             let agent = adapter.spec().id;
-            if !adapter.supports_published_hooks() || registration.agents.contains_key(agent) {
+            if !definition.covers(agent) || registration.agents.contains_key(agent) {
                 return None;
             }
             let status =

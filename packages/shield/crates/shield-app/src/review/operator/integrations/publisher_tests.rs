@@ -326,6 +326,156 @@ fn hub_published_hooks_with_the_pinned_binary_are_installed() {
 }
 
 #[test]
+fn copilot_direct_installation_requires_removal_before_hub_setup() {
+    let (root, context) = fixture();
+    hub_project(root.path());
+    let spec = agents::find("copilot").unwrap().spec();
+    let direct = setup(&context, choice(&["copilot"]))
+        .unwrap()
+        .desired
+        .unwrap();
+    let hook_path = root.path().join(spec.hooks_path);
+    let mcp_path = root.path().join(spec.mcp_path.unwrap());
+    let before = [fs::read(&hook_path).unwrap(), fs::read(&mcp_path).unwrap()];
+    let Err(error) = setup(&context, choice(&["hub"])) else {
+        panic!("Hub setup must refuse while direct Copilot is installed");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("shield mcp setup --remove --agent copilot"),
+        "{error}"
+    );
+    let retained = registration(&meta(&context)).unwrap().unwrap();
+    assert_eq!(json!(retained), json!(direct));
+    assert_eq!(
+        [fs::read(&hook_path).unwrap(), fs::read(&mcp_path).unwrap()],
+        before
+    );
+    assert!(definition(root.path()).is_none());
+
+    setup(&context, removal(&["copilot"])).unwrap();
+    assert!(!hook_path.exists());
+    assert!(!mcp_path.exists());
+    assert!(registration(&meta(&context)).unwrap().is_none());
+
+    let after = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    assert!(!after.agents.contains_key("copilot"));
+    assert!(after.native_covers("copilot"));
+    assert!(definition(root.path()).is_some());
+}
+
+#[test]
+fn copilot_coverage_follows_the_stored_hub_hook_definition() {
+    let (root, context) = fixture();
+    hub_project(root.path());
+    let mut owned = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    let legacy = owned.definition.as_mut().unwrap();
+    let mut shared: Value = crate::policy::parse(&legacy.shared).unwrap();
+    let hooks = shared["hooks"].as_array_mut().unwrap();
+    hooks.retain(|hook| hook["agents"] != json!(["copilot-cli"]));
+    assert_eq!(hooks.len(), 4);
+    legacy.shared = shared.to_string();
+    fs::write(root.path().join(HUB.path), &legacy.shared).unwrap();
+    crate::review::update_operator_fixture(&context, |operator| {
+        operator["integration"] = json!(owned);
+    })
+    .unwrap();
+
+    let legacy = registration(&meta(&context)).unwrap().unwrap();
+    assert!(legacy.native_covers("claude"));
+    assert!(!legacy.native_covers("copilot"));
+    let direct = setup(&context, choice(&["copilot"]))
+        .unwrap()
+        .desired
+        .unwrap();
+    assert!(direct.agents.contains_key("copilot"));
+    assert!(direct.definition == legacy.definition);
+    assert!(direct.native_covers("copilot"));
+    let report = coverage(&context);
+    assert!(
+        !report["installed_integrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["agent"] == "copilot" && row["managed_by"] == "hub" }),
+        "{report}"
+    );
+
+    setup(&context, removal(&["copilot"])).unwrap();
+    let after = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    assert!(after.native_covers("copilot"));
+    assert!(!after.agents.contains_key("copilot"));
+}
+
+fn copilot_status(report: &Value) -> &Value {
+    &report["installed_integrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "copilot" && row["managed_by"] == "hub")
+        .unwrap()["status"]
+}
+
+#[test]
+fn copilot_hub_published_hooks_are_recognized_and_coexistence_degrades_status() {
+    let (root, context) = fixture();
+    hub_project(root.path());
+    let registered = setup(&context, choice(&["hub"])).unwrap().desired.unwrap();
+    let definition: Value = crate::policy::parse(&registered.definition.unwrap().shared).unwrap();
+    let hook = definition["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hook| hook["agents"] == json!(["copilot-cli"]))
+        .unwrap();
+    assert_eq!(
+        hook["events"],
+        json!(["pre_tool_use", "post_tool_use", "post_tool_use_failure"])
+    );
+    assert_eq!(
+        hook["command"],
+        "{command} __internal native-hook --project . --agent copilot --event {event} || exit 2"
+    );
+    assert_eq!(hook["timeout"], 10);
+    let path = root.path().join(".github/hooks/shield.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let pinned = native::quoted(&registered.binary).unwrap();
+    for command in [pinned.as_str(), "'shield'", "shield"] {
+        let hooks: serde_json::Map<String, Value> = ["preToolUse", "postToolUse", "postToolUseFailure"]
+            .into_iter()
+            .map(|event| (event.to_owned(), json!([{
+                "type":"command",
+                "command":hook["command"].as_str().unwrap().replace("{command}", command).replace("{event}", event),
+                "timeoutSec":10
+            }])))
+            .collect();
+        fs::write(&path, json!({"version":1,"hooks":hooks}).to_string()).unwrap();
+        let report = coverage(&context);
+        assert_eq!(copilot_status(&report), "installed", "{report}");
+    }
+    let before = fs::read(&path).unwrap();
+    let mut disabled: Value = serde_json::from_slice(&before).unwrap();
+    disabled["disableAllHooks"] = json!(true);
+    let disabled = disabled.to_string().into_bytes();
+    fs::write(&path, &disabled).unwrap();
+    let report = coverage(&context);
+    assert_eq!(copilot_status(&report), "degraded", "{report}");
+    assert_eq!(report["repair_needed"], true, "{report}");
+    assert_eq!(fs::read(&path).unwrap(), disabled);
+    fs::write(&path, &before).unwrap();
+    hub_published_claude_hooks(root.path(), &registered.binary);
+    let report = coverage(&context);
+    assert_eq!(copilot_status(&report), "degraded", "{report}");
+    assert_eq!(report["repair_needed"], true, "{report}");
+    assert!(
+        report["diagnostics"].to_string().contains("conflicting"),
+        "{report}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn a_fresh_worktree_adopts_its_committed_hub_definition() {
     let (root, context) = fixture();
     hub_project(root.path());
@@ -529,7 +679,11 @@ fn matches_direct_installation(root: &Path, written: &Value, allowed: &[String])
     assert_eq!(hooks.len(), supported.len());
     for (hook, adapter) in hooks.iter().zip(supported) {
         let spec = adapter.spec();
-        assert_eq!(hook["agents"], json!([spec.id]));
+        assert_eq!(hook["agents"], json!([adapter.hub_agent_id()]));
+        if spec.id == "copilot" {
+            // Copilot's direct setup uses exec/args; its publisher uses a command string.
+            continue;
+        }
         let events = hook["events"].as_array().unwrap();
         assert_eq!(events.len(), spec.events.len());
         for ((event, _), portable) in spec.events.iter().zip(events) {
@@ -1000,7 +1154,7 @@ fn google_adapters_hand_over_to_hub_with_native_hooks() {
         before
     );
     let config: Value = crate::policy::parse(&definition(root.path()).unwrap()).unwrap();
-    assert_eq!(config["hooks"].as_array().unwrap().len(), 4);
+    assert_eq!(config["hooks"].as_array().unwrap().len(), 5);
     let (root, context) = fixture();
     hub_project(root.path());
     setup(&context, choice(&["hub"])).unwrap();

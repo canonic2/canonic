@@ -316,6 +316,7 @@ pub(super) fn published_hooks(
     if captured.is_empty() {
         return Ok(None);
     }
+    adapter.check_native_setup(root, &|_| None)?;
     let extra = adapter
         .spec()
         .mcp_path
@@ -366,18 +367,15 @@ fn published_groups(
                     .chain(previous_roots.iter().copied().take(2))
                     .map(quoted)
                     .collect::<Result<Vec<_>, _>>()?;
-                let candidates = [
-                    (pinned.clone(), ".".to_owned()),
-                    ("shield".into(), ".".into()),
-                ]
-                .into_iter()
-                .chain(
-                    historical_roots
-                        .into_iter()
-                        .map(|project| (pinned.clone(), project)),
-                );
+                let candidates = [(pinned.as_str(), "."), ("'shield'", "."), ("shield", ".")]
+                    .into_iter()
+                    .chain(
+                        historical_roots
+                            .iter()
+                            .map(|project| (pinned.as_str(), project.as_str())),
+                    );
                 for (binary, project) in candidates {
-                    let groups = generated(&binary, &project);
+                    let groups = generated(binary, project);
                     if adapter.capture_hooks(source, &groups).is_ok() {
                         return Ok(groups);
                     }

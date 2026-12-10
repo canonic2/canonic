@@ -13,16 +13,24 @@ server to `.mcp.json`. It preserves unrelated callbacks and servers. Check the
 installation with `shield doctor`; remove it with
 `shield mcp setup --remove --agent copilot`.
 
+For a Hub-managed project, remove any direct Copilot installation with
+`shield mcp setup --remove --agent copilot` before switching publishers. Run
+`shield mcp setup --agent hub` to prepare Shield's definition, then run
+`hub setup` and select `copilot-cli`. Hub writes the project hooks and MCP
+entry. Use Hub to update, repair or remove those entries. Restart Copilot and
+check coverage with `shield doctor`.
+
 Copilot CLI and VS Code Copilot use separate Shield integrations. These
 instructions apply to the CLI. For a plain folder without Git metadata,
 starting Copilot in a child directory does not load the parent hook file.
 Start in the configured project root.
-Copilot also loads hooks from repository Claude settings. If Claude Shield
-hooks are installed in the same project or known Copilot user settings, setup
-refuses the incompatible combination. Use a separate trusted Copilot checkout
-or profile without those imported hooks. Shield leaves the Claude files intact;
-removing Copilot remains available. Complete plugin/managed-source coexistence
-is not verified.
+Copilot also loads hooks from repository Claude settings. Direct Shield setup
+refuses incompatible Shield callbacks in those settings or in known Copilot
+user settings. Hub refuses project publication when Copilot and Claude hooks
+would remain active in the same project. Use a separate trusted checkout
+or profile, or withdraw the competing hooks before switching. Removing Copilot
+hooks remains available. Complete plugin and managed-source coexistence is
+unverified.
 
 The integration checks shell commands, absolute file reads/writes and
 directory searches against the shared policy. Reusing a `shellId` retains
@@ -49,6 +57,9 @@ history. A linked completion after a native Ask records the observed execution
 and leaves operator approval unset. Copilot CLI 1.0.105 omits the ID, so its
 completions remain unlinked.
 
-Host loading is verified on macOS. Use the Shield setup command above to
-install the hooks. Temporary folders and selected skill libraries receive
-ordinary working-file access; session outputs and other runtime assets do not.
+macOS checks with Copilot CLI 1.0.124 and a local provider verified headless
+hook loading and Allow/Deny interception for both direct Shield installations
+and Hub-published `.github/hooks/shield.json` (with `--disable-mcp-server
+shield`). Live loading of the Hub-published MCP entry inside a Copilot session
+remains unverified. Ordinary working-file access covers temporary folders and
+selected skill libraries, excluding session outputs and other runtime assets.

@@ -59,7 +59,8 @@ pub(crate) fn run(
     }
     crate::review::retire_user_records();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let session = session_dir(input.agent.as_deref());
+    let agent = input.agent.as_deref().map(crate::agents::mcp_serve_agent);
+    let session = session_dir(agent);
     let target = match serve_project(project, &cwd, session.as_deref()) {
         Ok(target) => target,
         Err(error) => {
@@ -69,7 +70,7 @@ pub(crate) fn run(
     };
     let context = ReviewContext {
         project: target.clone(),
-        agent: input.agent.clone(),
+        agent: agent.map(str::to_owned),
         session_id: input.session_id.clone(),
         tool_use_id: input.tool_use_id.clone(),
     };

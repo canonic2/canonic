@@ -9,6 +9,13 @@ use std::fs;
 
 thread_local! {
     static INTERRUPT_AFTER_SOURCE_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AFTER_NATIVE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn after_native_write() {
+    if let Some(callback) = AFTER_NATIVE_WRITE.take() {
+        callback();
+    }
 }
 
 pub(super) fn after_source_write() {
@@ -3489,6 +3496,660 @@ fn default_allow_approves_the_whole_server_on_each_agent() {
         Project::new(&[CONFIG, (".hub/mcp/acme-search.yml", source)]).choosing(&["cursor"]);
     let error = cursor.plan(&Selection::default(), false).err().unwrap();
     assert_eq!(error.code(), "capability_unavailable");
+}
+
+#[test]
+fn copilot_hooks_publish_and_withdraw_in_project_and_user_scope() {
+    for (scope, home, hooks, mcp) in [
+        (Scope::Project, None, COPILOT_HOOKS, ".mcp.json"),
+        (
+            Scope::User,
+            None,
+            ".copilot/hooks/acme-guard.json",
+            ".copilot/mcp-config.json",
+        ),
+        (
+            Scope::User,
+            Some("acme-profile"),
+            "acme-profile/hooks/acme-guard.json",
+            "acme-profile/mcp-config.json",
+        ),
+    ] {
+        let mut p = copilot_project(COPILOT_SOURCE);
+        p.scope = scope;
+        if let Some(home) = home {
+            p.agent_homes
+                .insert("copilot-cli".into(), p.root().path.join(home));
+        }
+        let neighbor = json!({"type":"command","command":"acme-lint"});
+        p.edit(
+            hooks,
+            &json!({"hooks":{"preToolUse":[neighbor]},"settings":{"keep":true}}).to_string(),
+        );
+        p.sync().unwrap();
+        let native = p.json(hooks);
+        assert_eq!(native["version"], 1);
+        assert_eq!(
+            native["hooks"]["preToolUse"],
+            json!([neighbor, {
+                "type":"command","command":"'acme-guard' check --agent copilot-cli --event preToolUse","timeoutSec":10
+            }])
+        );
+        assert_eq!(
+            native["hooks"]["postToolUseFailure"],
+            json!([{
+                "type":"command","command":"'acme-guard' check --agent copilot-cli --event postToolUseFailure","timeoutSec":10
+            }])
+        );
+        assert_eq!(
+            native["hooks"]["postToolUse"],
+            json!([{
+                "type":"command","command":"acme-audit"
+            }])
+        );
+        assert_eq!(
+            p.json(mcp)["mcpServers"]["acme-guard"]["command"],
+            "acme-guard"
+        );
+        p.edit(
+            COPILOT_SOURCE_PATH,
+            &COPILOT_SOURCE.replace("timeout: 10", "timeout: 20"),
+        );
+        p.sync().unwrap();
+        assert_eq!(p.json(hooks)["hooks"]["preToolUse"][1]["timeoutSec"], 20);
+        assert_eq!(p.json(hooks)["version"], 1);
+        fs::remove_file(p.root().path.join(COPILOT_SOURCE_PATH)).unwrap();
+        p.sync().unwrap();
+        let withdrawn = p.json(hooks);
+        assert_eq!(withdrawn["version"], 1);
+        assert_eq!(withdrawn["settings"]["keep"], true);
+        assert_eq!(withdrawn["hooks"]["preToolUse"], json!([neighbor]));
+        assert!(!p.read(hooks).contains("acme-guard"));
+    }
+}
+
+const COPILOT_SOURCE_PATH: &str = ".hub/mcp/acme-guard.yml";
+const COPILOT_HOOKS: &str = ".github/hooks/acme-guard.json";
+const COPILOT_SOURCE: &str = "schema_version: 1
+connection: {transport: stdio, command: acme-guard}
+hooks:
+  - agents: [copilot-cli]
+    events: [pre_tool_use, post_tool_use_failure]
+    command: '{command} check --agent {agent} --event {event}'
+    timeout: 10
+  - agents: [copilot-cli]
+    events: [post_tool_use]
+    command: acme-audit
+";
+
+fn copilot_project(source: &str) -> Project {
+    Project::new(&[CONFIG, (COPILOT_SOURCE_PATH, source)]).choosing(&["copilot-cli"])
+}
+
+#[test]
+fn copilot_hooks_refuse_unsupported_events_and_metadata() {
+    for event in [
+        "permission_request",
+        "user_prompt_submit",
+        "session_start",
+        "stop",
+        "session_end",
+        "interrupt",
+    ] {
+        let p = copilot_project(&COPILOT_SOURCE.replace("pre_tool_use", event));
+        let error = p.sync().unwrap_err();
+        assert_eq!(error.code(), "capability_unavailable", "{event}: {error}");
+        assert!(error.to_string().contains("hook event"), "{error}");
+        assert_eq!(p.read(COPILOT_HOOKS), "");
+    }
+    for field in ["matcher", "status_message", "name", "description"] {
+        let p = copilot_project(
+            &COPILOT_SOURCE.replace("    timeout: 10", &format!("    {field}: acme")),
+        );
+        let error = p.sync().unwrap_err();
+        assert_eq!(error.code(), "capability_unavailable", "{field}: {error}");
+        assert_eq!(p.read(COPILOT_HOOKS), "");
+    }
+}
+
+#[test]
+fn copilot_hooks_refuse_foreign_versions_before_any_native_write() {
+    let p = copilot_project(COPILOT_SOURCE);
+    for version in [json!(2), json!("1"), Value::Null] {
+        let original = json!({"version":version,"hooks":{}}).to_string();
+        p.edit(COPILOT_HOOKS, &original);
+        let error = p.sync().unwrap_err();
+        assert!(matches!(error, Error::OwnershipConflict(_)), "{error}");
+        assert_eq!(p.read(COPILOT_HOOKS), original);
+        assert_eq!(p.read(".mcp.json"), "");
+    }
+}
+
+#[test]
+fn copilot_hooks_validate_even_events_hub_does_not_publish() {
+    let p = copilot_project(COPILOT_SOURCE);
+    for invalid in [json!({"sessionStart":{}}), json!([]), Value::Null] {
+        let original = json!({"version":1,"hooks":invalid}).to_string();
+        p.edit(COPILOT_HOOKS, &original);
+        let error = p.sync().unwrap_err();
+        assert!(matches!(error, Error::OwnershipConflict(_)), "{error}");
+        assert_eq!(p.read(COPILOT_HOOKS), original);
+        assert_eq!(p.read(".mcp.json"), "");
+    }
+    let other = json!([{"type":"command","command":"acme-session"}]);
+    p.edit(
+        COPILOT_HOOKS,
+        &json!({"version":1,"hooks":{"sessionStart":other},"custom":true}).to_string(),
+    );
+    p.sync().unwrap();
+    assert_eq!(p.json(COPILOT_HOOKS)["hooks"]["sessionStart"], other);
+    assert_eq!(p.json(COPILOT_HOOKS)["custom"], true);
+}
+
+#[test]
+fn copilot_hook_version_drift_is_restored_by_sync_adoption_and_recovery() {
+    let p = copilot_project(COPILOT_SOURCE);
+    p.sync().unwrap();
+    let original = p.json(COPILOT_HOOKS);
+    let mut versionless = original.clone();
+    versionless.as_object_mut().unwrap().remove("version");
+    for recover in [false, true] {
+        p.edit(COPILOT_HOOKS, &versionless.to_string());
+        let report = status(&p.root()).unwrap();
+        let entries = report["owned_entries"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry["destination"] == COPILOT_HOOKS)
+        );
+        for entry in entries
+            .iter()
+            .filter(|entry| entry["destination"] == COPILOT_HOOKS)
+        {
+            assert_eq!(entry["drift"], "changed", "{entry}");
+        }
+        let plan = p.plan(&Selection::default(), false).unwrap();
+        assert!(actions(&plan.review()).iter().any(|(action, destination)| {
+            action == "update" && destination.starts_with(COPILOT_HOOKS)
+        }));
+        if recover {
+            let id = interrupt(&p, &plan);
+            assert_eq!(
+                finish_operation(&p.root(), &id, &p.environment()).unwrap()["state"],
+                "complete"
+            );
+        } else {
+            plan.apply(&p.environment()).unwrap();
+        }
+        assert_eq!(p.json(COPILOT_HOOKS), original);
+    }
+
+    let unowned = copilot_project(COPILOT_SOURCE);
+    unowned.edit(COPILOT_HOOKS, &versionless.to_string());
+    unowned
+        .plan(&Selection::default(), true)
+        .unwrap()
+        .apply(&unowned.environment())
+        .unwrap();
+    assert_eq!(unowned.json(COPILOT_HOOKS), original);
+
+    p.edit(COPILOT_HOOKS, &versionless.to_string());
+    let effective = resolve::resolve(Snapshot::capture(&p.root()).unwrap()).unwrap();
+    removal(&effective, &p.environment())
+        .unwrap()
+        .apply(&p.environment())
+        .unwrap();
+    assert!(p.json(COPILOT_HOOKS)["version"].is_null());
+    assert!(!p.read(COPILOT_HOOKS).contains("acme-guard"));
+}
+
+#[test]
+fn copilot_hook_journal_refuses_older_readers() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OlderOperation {
+        #[serde(rename = "schema_version")]
+        _schema_version: u32,
+        #[serde(rename = "id")]
+        _id: String,
+        #[serde(rename = "sequence")]
+        _sequence: u64,
+        #[serde(rename = "state")]
+        _state: OperationState,
+        #[serde(rename = "catalog")]
+        _catalog: String,
+        #[serde(rename = "sources")]
+        _sources: String,
+        #[serde(rename = "effects")]
+        _effects: Vec<Effect>,
+        #[serde(rename = "receipts", default)]
+        _receipts: Receipts,
+    }
+    let project = copilot_project(COPILOT_SOURCE);
+    let operation = project
+        .plan(&Selection::default(), false)
+        .unwrap()
+        .accepted();
+    assert_eq!(operation.catalog, "2026-12-10.1");
+    let serialized = serde_json::to_value(&operation).unwrap();
+    assert_eq!(serialized["copilot_hooks"], true);
+    let Err(error) = serde_json::from_value::<OlderOperation>(serialized.clone()) else {
+        panic!("an older reader accepted a Copilot hook journal");
+    };
+    assert!(
+        error.to_string().contains("unknown field `copilot_hooks`"),
+        "{error}"
+    );
+    assert_eq!(
+        serde_json::from_value::<Operation>(serialized).unwrap(),
+        operation
+    );
+
+    let codex = Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["codex"]);
+    let operation = codex.plan(&Selection::default(), false).unwrap().accepted();
+    let serialized = serde_json::to_value(&operation).unwrap();
+    assert!(serialized.get("copilot_hooks").is_none());
+    assert!(serde_json::from_value::<OlderOperation>(serialized.clone()).is_ok());
+    assert_eq!(
+        serde_json::from_value::<Operation>(serialized).unwrap(),
+        operation
+    );
+}
+
+#[test]
+fn copilot_hook_status_refuses_relative_user_home() {
+    let mut p = copilot_project(COPILOT_SOURCE);
+    p.scope = Scope::User;
+    p.agent_homes
+        .insert("copilot-cli".into(), PathBuf::from("relative-home"));
+    let mut snapshot = Snapshot::capture(&p.root()).unwrap();
+    snapshot.agents.clone_from(&p.agents);
+    let effective = resolve::resolve(snapshot).unwrap();
+    for (error, message) in [
+        (
+            hooks::status(&effective, &p.environment()).unwrap_err(),
+            "COPILOT_HOME must be an absolute path",
+        ),
+        (
+            p.sync().unwrap_err(),
+            "Agent home override must be absolute",
+        ),
+    ] {
+        assert_eq!(error.code(), "capability_unavailable", "{error}");
+        assert!(error.to_string().contains(message), "{error}");
+    }
+    assert!(!p.root().path.join("relative-home").exists());
+}
+
+#[test]
+fn copilot_hook_repair_removes_inherited_flat_handlers_and_recovers_in_order() {
+    let p = copilot_project(COPILOT_SOURCE);
+    let before = json!({"hooks":{"preToolUse":[
+        {"type":"command","command":"acme-first"},
+        {"type":"command","command":"'/opt/acme/acme-guard' check --agent copilot-cli --event preToolUse","timeoutSec":10},
+        {"type":"command","command":"acme-last"}
+    ]}});
+    p.edit(COPILOT_HOOKS, &before.to_string());
+    let mut snapshot = Snapshot::capture(&p.root()).unwrap();
+    snapshot.agents.clone_from(&p.agents);
+    let effective = resolve::resolve(snapshot).unwrap();
+    let environment = p.environment();
+    assert_eq!(
+        hooks::status(&effective, &environment).unwrap()[0]["conflicting_groups"],
+        1
+    );
+    let ordinary = p.plan(&Selection::default(), false).unwrap();
+    assert_eq!(ordinary.review()["hook_reconciliation_required"], true);
+    let repair = plan_repair_hooks(&effective, &Selection::default(), false, &environment).unwrap();
+    let expected = repair.documents[COPILOT_HOOKS].after.clone().unwrap();
+    let operation = repair.accepted();
+    state::save(&p.root(), &operation).unwrap();
+    let pending = unfinished::assess(&p.root(), Some(&environment))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.review()["action"], "finish");
+    pending.finish(&environment).unwrap();
+    assert_eq!(p.read(COPILOT_HOOKS), expected);
+    let after = p.json(COPILOT_HOOKS);
+    assert_eq!(after["version"], 1);
+    assert_eq!(
+        after["hooks"]["preToolUse"],
+        json!([
+            before["hooks"]["preToolUse"][0], before["hooks"]["preToolUse"][2],
+            {"type":"command","command":"'acme-guard' check --agent copilot-cli --event preToolUse","timeoutSec":10}
+        ])
+    );
+    assert_eq!(
+        hooks::status(&effective, &environment).unwrap(),
+        Vec::<Value>::new()
+    );
+}
+
+const CLAUDE_SOURCE: &str = ".hub/mcp/acme-claude.yml";
+const CLAUDE_HOOK: &str = "schema_version: 1
+connection: {transport: stdio, command: acme-claude}
+hooks:
+  - agents: [claude]
+    events: [pre_tool_use]
+    command: acme-check
+";
+const CLAUDE_SHARED: &str = ".claude/settings.json";
+const OTHER_COPILOT_HOOKS: &str = ".github/hooks/other.json";
+const FOREIGN_COPILOT_HOOK: &str =
+    r#"{"version":1,"hooks":{"sessionStart":[{"type":"command","command":"acme-session"}]}}"#;
+const FOREIGN_CLAUDE_HOOK: &str =
+    r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"acme-lint"}]}]}}"#;
+
+fn switching_project(host: &str) -> Project {
+    let p = copilot_project(COPILOT_SOURCE).choosing(&[host]);
+    p.edit(CLAUDE_SOURCE, CLAUDE_HOOK);
+    // Leave ownership of the MCP approvals with the user so the first native
+    // write in the switch exercises hook withdrawal rather than approval removal.
+    p.edit(
+        CLAUDE_LOCAL,
+        r#"{"enabledMcpjsonServers":["acme-claude","acme-guard"]}"#,
+    );
+    p.sync().unwrap();
+    p
+}
+
+fn assert_hook_coexistence_conflict(result: Result<Value>) {
+    let error = result.unwrap_err();
+    assert!(matches!(error, Error::OwnershipConflict(_)), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("imports repository Claude Code hooks"),
+        "{error}"
+    );
+}
+
+#[test]
+fn copilot_unowned_hook_files_block_claude_publication_and_are_rescanned() {
+    let p = copilot_project(COPILOT_SOURCE).choosing(&["claude"]);
+    p.edit(CLAUDE_SOURCE, CLAUDE_HOOK);
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    p.edit(OTHER_COPILOT_HOOKS, FOREIGN_COPILOT_HOOK);
+    assert_hook_coexistence_conflict(plan.apply(&p.environment()));
+    assert_hook_coexistence_conflict(p.sync());
+    assert_eq!(p.read(CLAUDE_LOCAL), "");
+    assert_eq!(p.read(".mcp.json"), "");
+    assert_eq!(p.read(OTHER_COPILOT_HOOKS), FOREIGN_COPILOT_HOOK);
+
+    let invalid = r#"{"version":1,"hooks":{"sessionStart":{}}}"#;
+    p.edit(OTHER_COPILOT_HOOKS, invalid);
+    assert!(
+        matches!(p.sync(), Err(Error::OwnershipConflict(message)) if message.contains(OTHER_COPILOT_HOOKS))
+    );
+    assert_eq!(p.read(OTHER_COPILOT_HOOKS), invalid);
+    assert_eq!(p.read(CLAUDE_LOCAL), "");
+
+    let empty = r#"{"version":1,"hooks":{"sessionStart":[]}}"#;
+    p.edit(OTHER_COPILOT_HOOKS, empty);
+    let reviewed = p.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&p, &reviewed);
+    let added = ".github/hooks/added.json";
+    p.edit(added, FOREIGN_COPILOT_HOOK);
+    assert_hook_coexistence_conflict(finish_operation(&p.root(), &id, &p.environment()));
+    assert_eq!(p.read(CLAUDE_LOCAL), "");
+    assert_eq!(p.read(OTHER_COPILOT_HOOKS), empty);
+    assert_eq!(p.read(added), FOREIGN_COPILOT_HOOK);
+    fs::remove_file(p.root().path.join(added)).unwrap();
+    finish_operation(&p.root(), &id, &p.environment()).unwrap();
+    assert!(p.read(CLAUDE_LOCAL).contains("acme-check"));
+}
+
+#[test]
+fn copilot_discovery_checks_the_bound_when_existing_claude_hooks_stay_active() {
+    let p = Project::new(&[CONFIG, (".hub/mcp/acme.yml", STDIO_SERVER)]).choosing(&["codex"]);
+    p.edit(CLAUDE_SHARED, FOREIGN_CLAUDE_HOOK);
+    for index in 0..128 {
+        p.edit(
+            &format!(".github/hooks/{index}.json"),
+            r#"{"version":1,"hooks":{}}"#,
+        );
+    }
+    p.plan(&Selection::default(), false).unwrap();
+    p.edit(OTHER_COPILOT_HOOKS, FOREIGN_COPILOT_HOOK);
+    let error = p.sync().unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("more than 128 Copilot CLI hook files"),
+        "{error}"
+    );
+    assert_eq!(p.read(".codex/config.toml"), "");
+}
+
+#[test]
+fn copilot_exact_match_without_ownership_blocks_claude() {
+    let mut p = copilot_project(COPILOT_SOURCE);
+    p.edit(CLAUDE_SOURCE, CLAUDE_HOOK);
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    let exact = plan.documents[COPILOT_HOOKS].after.as_deref().unwrap();
+    p.edit(COPILOT_HOOKS, exact);
+    let review = p.sync().unwrap();
+    assert!(actions(&review).iter().any(|(action, destination)| {
+        action == "exact_match_unowned" && destination.starts_with(COPILOT_HOOKS)
+    }));
+    p.agents = vec!["claude".into()];
+    assert_hook_coexistence_conflict(p.sync());
+    assert_eq!(p.read(CLAUDE_LOCAL), "");
+    assert_eq!(p.read(COPILOT_HOOKS), exact);
+}
+
+#[test]
+fn copilot_switch_refuses_to_leave_foreign_handlers_in_a_withdrawn_file() {
+    let mut p = switching_project("copilot-cli");
+    let claude_before = p.read(CLAUDE_LOCAL);
+    let mut config = p.json(COPILOT_HOOKS);
+    config["hooks"]["preToolUse"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"command","command":"acme-foreign"}));
+    let before = config.to_string();
+    p.edit(COPILOT_HOOKS, &before);
+    p.agents = vec!["claude".into()];
+    assert_hook_coexistence_conflict(p.sync());
+    assert_eq!(p.read(COPILOT_HOOKS), before);
+    assert_eq!(p.read(CLAUDE_LOCAL), claude_before);
+}
+
+#[test]
+fn copilot_and_claude_switches_withdraw_hooks_before_the_first_activation() {
+    for (from, to, old_file, old_command, new_file, new_command) in [
+        (
+            "claude",
+            "copilot-cli",
+            CLAUDE_LOCAL,
+            "acme-check",
+            COPILOT_HOOKS,
+            "acme-guard",
+        ),
+        (
+            "copilot-cli",
+            "claude",
+            COPILOT_HOOKS,
+            "acme-guard",
+            CLAUDE_LOCAL,
+            "acme-check",
+        ),
+    ] {
+        let mut p = switching_project(from);
+        p.agents = vec![to.into()];
+        let plan = p.plan(&Selection::default(), false).unwrap();
+        let id = plan.operation.clone();
+        AFTER_NATIVE_WRITE.replace(Some(Box::new(|| {
+            panic!("interrupted after the first native write")
+        })));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            plan.apply(&p.environment())
+        }));
+        assert!(stopped.is_err(), "{from} to {to}");
+        assert!(!p.read(old_file).contains(old_command), "{from} to {to}");
+        assert!(!p.read(new_file).contains(new_command), "{from} to {to}");
+        assert_eq!(
+            finish_operation(&p.root(), &id, &p.environment()).unwrap()["state"],
+            "complete"
+        );
+        assert!(!p.read(old_file).contains(old_command), "{from} to {to}");
+        assert!(p.read(new_file).contains(new_command), "{from} to {to}");
+    }
+}
+
+#[test]
+fn copilot_recovery_rechecks_claude_hooks_after_withdrawal_before_native_writes() {
+    let mut p = switching_project("claude");
+    p.agents = vec!["copilot-cli".into()];
+    let plan = p.plan(&Selection::default(), false).unwrap();
+    let id = interrupt(&p, &plan);
+    let root = p.root();
+    p.edit(CLAUDE_SHARED, r#"{"hooks":{"PreToolUse":[]}}"#);
+    AFTER_NATIVE_WRITE.replace(Some(Box::new(move || {
+        write(&root.path, &[(CLAUDE_SHARED, FOREIGN_CLAUDE_HOOK)]);
+    })));
+    let error = finish_operation(&p.root(), &id, &p.environment()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("imports repository Claude Code hooks"),
+        "{error}"
+    );
+    assert_eq!(p.read(CLAUDE_SHARED), FOREIGN_CLAUDE_HOOK);
+    assert!(!p.read(CLAUDE_LOCAL).contains("acme-check"));
+    assert_eq!(p.read(COPILOT_HOOKS), "");
+    fs::remove_file(p.root().path.join(CLAUDE_SHARED)).unwrap();
+    finish_operation(&p.root(), &id, &p.environment()).unwrap();
+    assert!(p.read(COPILOT_HOOKS).contains("acme-guard"));
+}
+
+#[test]
+fn copilot_final_verification_rechecks_coexistence_and_version_before_receipts() {
+    for delete_version in [false, true] {
+        let p = copilot_project(COPILOT_SOURCE);
+        let root = p.root();
+        AFTER_NATIVE_WRITE.replace(Some(Box::new(move || {
+            if delete_version {
+                let path = root.path.join(COPILOT_HOOKS);
+                let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                config.as_object_mut().unwrap().remove("version");
+                fs::write(path, config.to_string()).unwrap();
+            } else {
+                write(&root.path, &[(CLAUDE_SHARED, FOREIGN_CLAUDE_HOOK)]);
+            }
+        })));
+        let error = p.sync().unwrap_err();
+        let expected = if delete_version {
+            "missing Copilot CLI hook version 1"
+        } else {
+            "imports repository Claude Code hooks"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(state::receipts(&p.root()).unwrap().1.entries.is_empty());
+    }
+}
+
+#[test]
+fn copilot_and_claude_hooks_refuse_new_and_selectively_retained_hooks() {
+    let mut p = copilot_project(COPILOT_SOURCE).choosing(&["claude", "copilot-cli"]);
+    p.edit(CLAUDE_SOURCE, CLAUDE_HOOK);
+    assert_hook_coexistence_conflict(p.sync());
+    assert_eq!(p.read(".mcp.json"), "");
+    assert_eq!(p.read(CLAUDE_LOCAL), "");
+    assert_eq!(p.read(COPILOT_HOOKS), "");
+    for (retained, added, existing, absent) in [
+        ("claude", "copilot-cli", CLAUDE_LOCAL, COPILOT_HOOKS),
+        ("copilot-cli", "claude", COPILOT_HOOKS, CLAUDE_LOCAL),
+    ] {
+        p.agents = vec![retained.into()];
+        p.sync().unwrap();
+        let before = p.read(existing);
+        let other = p.read(absent);
+        let server = p.read(".mcp.json");
+        p.agents = vec![added.into()];
+        let selected = Selection {
+            agents: vec![added.into()],
+            servers: vec![],
+        };
+        assert_hook_coexistence_conflict(
+            p.plan(&selected, false)
+                .and_then(|plan| plan.apply(&p.environment())),
+        );
+        assert_eq!(p.read(existing), before);
+        assert_eq!(p.read(".mcp.json"), server);
+        assert_eq!(p.read(absent), other);
+    }
+}
+
+#[test]
+fn copilot_hooks_check_both_claude_files_and_revalidate_before_apply() {
+    let p = copilot_project(COPILOT_SOURCE);
+    let hooks =
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"acme-lint"}]}]}}"#;
+    for file in [CLAUDE_SHARED, CLAUDE_LOCAL] {
+        p.edit(file, r#"{"hooks":{"PreToolUse":[]}}"#);
+        let reviewed = p.plan(&Selection::default(), false).unwrap();
+        p.edit(file, hooks);
+        assert_eq!(
+            reviewed.apply(&p.environment()).unwrap_err().code(),
+            "candidate_stale"
+        );
+        assert_hook_coexistence_conflict(p.sync());
+        assert_eq!(p.read(file), hooks);
+        assert_eq!(p.read(COPILOT_HOOKS), "");
+        fs::remove_file(p.root().path.join(file)).unwrap();
+    }
+}
+
+#[test]
+fn copilot_and_claude_hooks_can_switch_fully_and_remove_despite_external_hooks() {
+    let mut p = copilot_project(COPILOT_SOURCE).choosing(&["claude"]);
+    p.edit(CLAUDE_SOURCE, CLAUDE_HOOK);
+    p.sync().unwrap();
+    let hooks = r#"{"hooks":{"Other":[{"hooks":[{"command":"acme-lint"}]}]}}"#;
+    p.edit(CLAUDE_SHARED, hooks);
+    p.agents = vec!["copilot-cli".into()];
+    assert_hook_coexistence_conflict(p.sync());
+    assert_eq!(p.read(CLAUDE_SHARED), hooks);
+    assert_eq!(
+        p.json(CLAUDE_LOCAL)["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "acme-check"
+    );
+    fs::remove_file(p.root().path.join(CLAUDE_SHARED)).unwrap();
+    let operation = p.plan(&Selection::default(), false).unwrap().accepted();
+    state::save(&p.root(), &operation).unwrap();
+    p.edit(CLAUDE_SHARED, hooks);
+    let environment = p.environment();
+    let pending = unfinished::assess(&p.root(), Some(&environment))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.review()["action"], "discard");
+    assert_hook_coexistence_conflict(pending.finish(&environment));
+    assert_eq!(p.read(COPILOT_HOOKS), "");
+    assert!(p.read(CLAUDE_LOCAL).contains("acme-check"));
+    fs::remove_file(p.root().path.join(CLAUDE_SHARED)).unwrap();
+    let pending = unfinished::assess(&p.root(), Some(&environment))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.review()["action"], "finish");
+    pending.finish(&environment).unwrap();
+    assert!(!p.read(CLAUDE_LOCAL).contains("acme-check"));
+    assert_eq!(p.json(COPILOT_HOOKS)["version"], 1);
+    p.agents = vec!["claude".into()];
+    p.sync().unwrap();
+    assert!(!p.read(COPILOT_HOOKS).contains("acme-guard"));
+    assert!(p.read(CLAUDE_LOCAL).contains("acme-check"));
+    p.agents = vec!["copilot-cli".into()];
+    p.sync().unwrap();
+    p.edit(CLAUDE_SHARED, hooks);
+    let effective = resolve::resolve(Snapshot::capture(&p.root()).unwrap()).unwrap();
+    removal(&effective, &p.environment())
+        .unwrap()
+        .apply(&p.environment())
+        .unwrap();
+    assert_eq!(p.read(CLAUDE_SHARED), hooks);
+    assert_eq!(p.json(COPILOT_HOOKS)["version"], 1);
+    assert!(!p.read(COPILOT_HOOKS).contains("acme-guard"));
 }
 
 #[test]

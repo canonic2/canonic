@@ -680,7 +680,7 @@ with status 2 blocks the tool call; `|| exit 2` makes every failure of the
 check block it.
 
 Events are `pre_tool_use`, `post_tool_use`, `post_tool_use_failure` (Claude
-Code only), `permission_request`, `user_prompt_submit`, `session_start`,
+Code and Copilot CLI), `permission_request`, `user_prompt_submit`, `session_start`,
 `stop`, `session_end` and `interrupt` (Codex only). Add `agents: [claude]` to a hook when the agents need different
 events; an event an agent does not have is refused rather than skipped.
 
@@ -696,6 +696,21 @@ MCP entries in `.agents/mcp_config.json`. Both support `pre_tool_use` and
 definition; the default is `hub-<server-id>`. Gemini also accepts `description`.
 These fields are refused on other hosts; `status_message` is unavailable on the
 Google hosts. Gemini requires workspace trust before loading project hooks.
+
+Copilot CLI (`copilot-cli`) supports `pre_tool_use`, `post_tool_use` and
+`post_tool_use_failure`, with an optional timeout in seconds. It refuses
+`matcher`, `status_message`, `name` and `description`. Hub writes one hook file
+per server at `.github/hooks/<server-id>.json` for a project or
+`$COPILOT_HOME/hooks/<server-id>.json` in user scope. `COPILOT_HOME` must be an
+absolute path and defaults to `~/.copilot`.
+
+Copilot CLI imports Claude Code hooks from `.claude/settings.json` and
+`.claude/settings.local.json`. Hub refuses project publication if active Claude
+and Copilot hooks would coexist, including hooks Hub does not own in
+`.github/hooks/*.json`. To switch hosts in the same project, withdraw the
+competing hooks first. Hub withdraws hooks it owns before activating the
+replacement during setup or recovery. You can also use separate checkouts.
+
 Other agents refuse a server whose hooks reach them.
 
 ## Review and publish changes
