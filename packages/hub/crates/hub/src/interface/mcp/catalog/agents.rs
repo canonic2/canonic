@@ -20,7 +20,7 @@ const TOOLS: &[(&str, &str, &[&str], &[&str])] = &[
     ),
     (
         AGENT_RUN,
-        "On explicit user request, start one Codex or Claude Code turn on macOS with per-call Tasks support and return a Task handle for progress, supported approvals and the final result via tasks/get.",
+        "On explicit user request, start one foreground agent turn on macOS with per-call Tasks support and return a Task handle for progress, supported approvals and the final result via tasks/get.",
         &[
             "workspace",
             "kind",
@@ -108,9 +108,13 @@ fn schema(tool: &str, field: &str) -> Value {
         "workspace" => text(
             "Workspace ID or name; defaults to the workspace whose checkout contains the server's working directory.",
         ),
-        "kind" if tool == AGENT_RUN => json!({"enum":["codex","claude"],
-            "description":"Choose the installed Codex or Claude Code native protocol host."}),
-        "kind" => text("Agent kind: codex, claude or another agent ID Hub supports."),
+        "kind" if tool == AGENT_RUN => json!({
+            "enum": crate::features::agents::relay_kinds(),
+            "description": "Choose the installed native or ACP relay host."
+        }),
+        "kind" => text(
+            "Agent kind: codex, claude, agy, copilot-cli, opencode or another agent ID Hub supports.",
+        ),
         "agent" if tool == "agent_message" => text(
             "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",
         ),
@@ -151,7 +155,7 @@ fn schema(tool: &str, field: &str) -> Value {
             text("The exact prompt for the single turn, up to 128 KiB.")
         }
         "resume" if tool == AGENT_RUN => text(
-            "Single-use token from a completed Codex relay turn on this connection. Use the same workspace and kind with a new prompt.",
+            "Single-use token from a completed resumable relay turn on this connection. Use the same workspace and kind with a new prompt.",
         ),
         "measure" if tool == AGENT_RUN => json!({
             "type":"boolean","description":"Save a project report for this foreground turn. Omit to inherit from the verified caller relay or use the project default."

@@ -12,6 +12,12 @@ pub(super) fn tools() -> Vec<Tool> {
             "maxLength":64,"description":what
         })
     };
+    let model = |what: &str| {
+        json!({
+            "type":"string","pattern":crate::features::reporting::MODEL_PATTERN,
+            "maxLength":128,"description":what
+        })
+    };
     let id = |what: &str| json!({"type":"string","pattern":"^[0-9a-f]{32}$","maxLength":32,"description":what});
     let time = |what: &str| json!({"type":"integer","minimum":0,"maximum":REPORT_TIME_MAX,"description":what});
     vec![
@@ -27,9 +33,9 @@ pub(super) fn tools() -> Vec<Tool> {
                 ("skill", label("Skill ID.")),
                 (
                     "agent",
-                    json!({"enum":["codex","claude"],"description":"Agent kind."}),
+                    json!({"enum":crate::features::agents::relay_kinds(),"description":"Agent kind."}),
                 ),
-                ("model", label("Observed model.")),
+                ("model", model("Observed model.")),
                 (
                     "outcome",
                     json!({"enum":["incomplete","completed","failed","interrupted","cancelled"],"description":"Execution outcome."}),

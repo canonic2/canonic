@@ -44,7 +44,8 @@ pub(super) fn serve_completed(terminal: &Terminal, listener: &UnixListener) {
 }
 
 pub(crate) fn supported(kind: &str) -> bool {
-    matches!(kind, "claude" | "codex")
+    crate::features::agents::adapter(kind)
+        .is_ok_and(crate::features::agents::AgentAdapter::supports_detached_terminal)
 }
 
 /// Send the prompt over a private inherited socket. The child keeps the

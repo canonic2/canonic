@@ -45,7 +45,7 @@ fn capability_matrix_never_claims_unaccepted_host_effects() {
     assert_eq!(codex["inspect"].status, "available");
     let offline = super::capabilities::capabilities("codex", false).unwrap();
     assert_eq!(offline["inspect"].status, "unavailable");
-    for kind in ["claude", "gemini"] {
+    for kind in ["claude", "agy", "copilot-cli", "opencode", "gemini"] {
         let caps = super::capabilities::capabilities(kind, true).unwrap();
         assert_eq!(caps["terminal_launch"].status, "available");
         // Only Claude Code's idle prompt is recognized for terminal messages.
@@ -63,7 +63,14 @@ fn capability_matrix_never_claims_unaccepted_host_effects() {
         );
         assert!(!super::read::can_start(&caps, false));
     }
+    assert_eq!(super::adapter("agy").unwrap().id(), "agy");
+    assert_eq!(super::adapter("copilot-cli").unwrap().id(), "copilot-cli");
+    assert_eq!(super::adapter("opencode").unwrap().id(), "opencode");
     assert_eq!(super::adapter("gemini").unwrap().id(), "generic");
+    assert_eq!(
+        super::relay_kinds(),
+        ["codex", "claude", "agy", "copilot-cli", "opencode"]
+    );
     assert_eq!(
         super::adapter("acme-agent").err().unwrap().code,
         "agent_capability"
@@ -75,9 +82,19 @@ fn terminal_commands_never_contain_prompts_and_refuse_generic_models() {
     use super::capabilities::terminal_command;
     let root = std::path::Path::new("/tmp/acme/.hub/local/state");
     let checkout = std::path::Path::new("/tmp/acme-api");
-    let command =
-        terminal_command("claude", "acme#api", root, checkout, None, Some("opus")).unwrap();
-    assert!(command.ends_with("-- claude --model 'opus'"), "{command}");
+    for (kind, program, model) in [
+        ("claude", "claude", "opus"),
+        ("agy", "agy", "gemini-4-neon-high"),
+        ("copilot-cli", "copilot", "claude-sonnet-5.5"),
+        ("opencode", "opencode", "github-copilot/claude-haiku-4.5"),
+    ] {
+        let command =
+            terminal_command(kind, "acme#api", root, checkout, None, Some(model)).unwrap();
+        assert!(
+            command.ends_with(&format!("-- {program} --model '{model}'")),
+            "{kind}: {command}"
+        );
+    }
     assert_eq!(
         terminal_command("gemini", "acme#api", root, checkout, None, Some("x"))
             .unwrap_err()
@@ -231,9 +248,12 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
     use super::capabilities::{terminal_invocation, terminal_program};
     let prompt = "--help; literal prompt";
     let interactive = format!("--prompt-interactive={prompt}");
+    let copilot_prompt = format!("--interactive={prompt}");
+    let opencode_prompt = format!("--prompt={prompt}");
     let cases: &[(&str, &[&str], bool)] = &[
         ("claude", &["claude", "--", prompt], false),
         ("codex", &["codex", "--", prompt], false),
+        ("copilot-cli", &["copilot", &copilot_prompt], false),
         (
             "gemini",
             &["gemini", "--screen-reader", &interactive],
@@ -246,7 +266,7 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
         ("kiro", &["kiro-cli", "chat", "--", prompt], false),
         ("kimi", &["kimi"], true),
         ("amp", &["amp"], true),
-        ("opencode", &["opencode"], true),
+        ("opencode", &["opencode", &opencode_prompt], false),
         ("augment-cli", &["auggie"], true),
     ];
     let available = crate::integrations::hosts::ids()
@@ -265,13 +285,23 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
         assert_eq!(empty.pending_prompt, None, "{kind}");
         assert!(empty.argv.len() <= 2, "{kind}: {:?}", empty.argv);
     }
+    // First-class adapters all support model flags and detached terminals.
+    for (kind, program, model) in [
+        ("agy", "agy", "gemini-4-neon-high"),
+        ("copilot-cli", "copilot", "claude-sonnet-5.5"),
+        ("opencode", "opencode", "github-copilot/claude-haiku-4.5"),
+    ] {
+        let selected = terminal_invocation(kind, Some(model), None).unwrap();
+        assert_eq!(selected.argv, [program, &format!("--model={model}")]);
+        assert!(super::adapter(kind).unwrap().supports_detached_terminal());
+    }
     // A leading slash command reaches Claude Code as the interactive
     // session's typed first turn, so it runs the checkout's skill.
     let skill = "/acme-flow Resolve the issue";
     let invocation = terminal_invocation("claude", None, Some(skill)).unwrap();
     assert_eq!(invocation.argv, ["claude", "--", skill]);
     assert_eq!(invocation.pending_prompt, None);
-    for kind in ["cursor", "copilot-cli", "goose", "/bin/sh"] {
+    for kind in ["cursor", "copilot-vscode", "goose", "/bin/sh"] {
         assert_eq!(terminal_program(kind), None, "{kind}");
     }
     let selected = terminal_invocation("kiro", Some("example-model"), None).unwrap();
@@ -549,7 +579,14 @@ fn terminal_view_marks_observable_and_non_observable_agent_kinds() {
     use std::path::Path;
 
     let root = Path::new("/tmp/acme/.hub/local/state");
-    for (kind, observable) in [("claude", true), ("codex", true), ("gemini", false)] {
+    for (kind, observable) in [
+        ("claude", true),
+        ("codex", true),
+        ("agy", false),
+        ("copilot-cli", false),
+        ("opencode", false),
+        ("gemini", false),
+    ] {
         let execution = Execution {
             id: "exec-1".into(),
             operation_id: "op-1".into(),

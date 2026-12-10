@@ -4,7 +4,7 @@
 use super::super::settings;
 use super::super::{
     Agent, Coverage, Evidence, Execution, Facets, MAX_EXECUTIONS, Outcome, Report, Tokens, VERSION,
-    label,
+    model_label,
 };
 #[cfg(target_os = "macos")]
 use super::DIRECTORY;
@@ -280,7 +280,7 @@ impl Measurement {
         row.tokens = tokens;
         row.facets.outcome = outcome;
         row.facets.coverage = coverage;
-        row.facets.model = model.filter(|model| label(model));
+        row.facets.model = model.filter(|model| model_label(model));
         store.write(&report)
     }
 }

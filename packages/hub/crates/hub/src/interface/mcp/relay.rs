@@ -224,12 +224,20 @@ impl Runs {
         token: &str,
         root: &Path,
         workspace: &str,
+        kind: &str,
         prepare: impl FnOnce() -> workspaces::Result<MeasurementStart>,
     ) -> workspaces::Result<(Resume, MeasurementStart)> {
         let (index, resume) = {
             let mut resumes = self.resumes.lock().unwrap_or_else(PoisonError::into_inner);
-            let index = resumes.iter().position(|(key, resume)| key == token && resume.root == root && resume.workspace == workspace)
-                .ok_or_else(|| Error::new("agent_relay_resume", "The relay continuation is unknown, used or belongs to another connection or workspace"))?;
+            let index = resumes
+                .iter()
+                .position(|(key, resume)| {
+                    key == token
+                        && resume.root == root
+                        && resume.workspace == workspace
+                        && resume.kind == kind
+                })
+                .ok_or_else(|| Error::new("agent_relay_resume", "The relay continuation is unknown, used or belongs to another connection, workspace or agent kind"))?;
             let (_, resume) = resumes.remove(index).expect("located resume");
             (index, resume)
         };
@@ -436,16 +444,18 @@ impl RunInput {
         }
         let workspace = workspaces::select_id(&root, arguments["workspace"].as_str())?;
         let kind = arguments["kind"].as_str().expect("validated kind");
-        let agent = match kind {
-            "codex" => Agent::Codex,
-            "claude" => Agent::Claude,
-            _ => unreachable!("validated kind"),
-        };
+        let adapter = crate::features::agents::adapter(kind)?;
+        let agent = adapter.reporting_agent().ok_or_else(|| {
+            Error::new(
+                "agent_capability",
+                "Input relay is not available for this agent kind",
+            )
+        })?;
         let resume = arguments["resume"].as_str().map(str::to_owned);
-        if resume.is_some() && kind != "codex" {
+        if resume.is_some() && !adapter.supports_relay_resume() {
             return Err(Error::new(
                 "agent_relay_resume",
-                "Relay follow-up is available for Codex",
+                "Relay follow-up is not supported for this agent kind",
             ));
         }
         Ok(Self {
@@ -491,7 +501,7 @@ impl Runs {
                 Err(error) => Err(error),
             };
         let (resume, (measurement, notice)) = if let Some(token) = resume {
-            let (resume, prepared) = self.resume(&token, &root, &workspace, prepare)?;
+            let (resume, prepared) = self.resume(&token, &root, &workspace, &kind, prepare)?;
             (Some(resume), prepared)
         } else {
             (None, prepare()?)

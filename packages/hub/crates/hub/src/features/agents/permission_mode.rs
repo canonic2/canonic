@@ -36,34 +36,41 @@ pub(crate) enum Reason {
     NotWorking,
 }
 
-/// The permission mode Hub selected for one Claude Code launch.
+/// The permission mode Hub selected for one launch whose adapter opts into
+/// Shield-backed auto mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Selection {
-    /// Shield enforces the checkout: launch with `--permission-mode auto`.
-    Auto,
-    /// Launch without a mode, so Claude Code uses its configured default.
+    /// Shield enforces the checkout: launch with the adapter's auto-mode arguments.
+    Auto(&'static [&'static str]),
+    /// Launch without a mode, so the agent uses its configured default.
     HostDefault(Reason),
 }
 
 impl Selection {
-    /// Selects the mode for `kind` launching in `checkout`. Only Claude Code
-    /// gets a mode. Runs Shield at most once, and only when the checkout's
+    /// Selects the mode for `kind` launching in `checkout`. Runs Shield at
+    /// most once, and only when the adapter opts in and the checkout's
     /// configuration and publication already name Shield.
     pub(crate) fn for_launch(kind: &str, checkout: &Path) -> Option<Self> {
-        (kind == "claude").then(|| {
-            Self::decide(
-                shield_publication(checkout, kind).unwrap_or(ShieldPublication::NotAuthority),
-                || shield_status(checkout),
-            )
-        })
+        let arguments = super::adapter(kind)
+            .ok()?
+            .shield_permission_mode_arguments()?;
+        Some(Self::decide(
+            arguments,
+            shield_publication(checkout, kind).unwrap_or(ShieldPublication::NotAuthority),
+            || shield_status(checkout),
+        ))
     }
 
-    fn decide(publication: ShieldPublication, status: impl FnOnce() -> Option<Value>) -> Self {
+    fn decide(
+        arguments: &'static [&'static str],
+        publication: ShieldPublication,
+        status: impl FnOnce() -> Option<Value>,
+    ) -> Self {
         match publication {
             ShieldPublication::NotAuthority => Self::HostDefault(Reason::NotAuthority),
             ShieldPublication::HooksMissing => Self::HostDefault(Reason::HooksMissing),
             ShieldPublication::Published => match status().as_ref().map(working) {
-                Some(true) => Self::Auto,
+                Some(true) => Self::Auto(arguments),
                 Some(false) => Self::HostDefault(Reason::NotWorking),
                 None => Self::HostDefault(Reason::Unavailable),
             },
@@ -73,7 +80,7 @@ impl Selection {
     /// The launch arguments this selection adds.
     pub(crate) fn arguments(self) -> Vec<String> {
         match self {
-            Self::Auto => vec!["--permission-mode".into(), "auto".into()],
+            Self::Auto(arguments) => arguments.iter().map(|arg| (*arg).to_owned()).collect(),
             Self::HostDefault(_) => Vec::new(),
         }
     }
@@ -81,7 +88,7 @@ impl Selection {
     /// Adds the fields reporting this selection to a start or turn `result`.
     pub(crate) fn extend(self, result: &mut Value) {
         match self {
-            Self::Auto => result["permission_mode"] = json!("auto"),
+            Self::Auto(_) => result["permission_mode"] = json!("auto"),
             Self::HostDefault(reason) => {
                 result["permission_mode"] = json!("host_default");
                 result["permission_mode_reason"] = json!(reason);
@@ -191,20 +198,26 @@ mod tests {
             "policy_files":{"digest":"sha256:acme"}})
     }
 
+    const CLAUDE_AUTO: &[&str] = &["--permission-mode", "auto"];
+
     #[test]
     fn auto_needs_shield_authority_published_hooks_and_working_enforcement() {
         let unreachable = || -> Option<Value> { panic!("Shield must not run") };
         assert_eq!(
-            Selection::decide(ShieldPublication::NotAuthority, unreachable),
+            Selection::decide(CLAUDE_AUTO, ShieldPublication::NotAuthority, unreachable),
             Selection::HostDefault(Reason::NotAuthority)
         );
         assert_eq!(
-            Selection::decide(ShieldPublication::HooksMissing, unreachable),
+            Selection::decide(CLAUDE_AUTO, ShieldPublication::HooksMissing, unreachable),
             Selection::HostDefault(Reason::HooksMissing)
         );
-        let published =
-            |result: Option<Value>| Selection::decide(ShieldPublication::Published, || result);
-        assert_eq!(published(Some(status("enabled", false))), Selection::Auto);
+        let published = |result: Option<Value>| {
+            Selection::decide(CLAUDE_AUTO, ShieldPublication::Published, || result)
+        };
+        assert_eq!(
+            published(Some(status("enabled", false))),
+            Selection::Auto(CLAUDE_AUTO)
+        );
         let mut broken_rule = status("enabled", false);
         broken_rule["policy_files"] = json!({"error":"rule acme is invalid","code":"invalid_rule"});
         let mut refused = status("enabled", false);
@@ -283,9 +296,12 @@ mod tests {
             selection.extend(&mut result);
             result
         };
-        assert_eq!(Selection::Auto.arguments(), ["--permission-mode", "auto"]);
         assert_eq!(
-            report(Selection::Auto),
+            Selection::Auto(CLAUDE_AUTO).arguments(),
+            ["--permission-mode", "auto"]
+        );
+        assert_eq!(
+            report(Selection::Auto(CLAUDE_AUTO)),
             json!({"outcome":"terminal_started","permission_mode":"auto"})
         );
         let fallback = Selection::HostDefault(Reason::Unavailable);
@@ -295,6 +311,11 @@ mod tests {
             json!({"outcome":"terminal_started","permission_mode":"host_default",
                 "permission_mode_reason":"shield_unavailable"})
         );
-        assert!(Selection::for_launch("codex", Path::new("/nonexistent")).is_none());
+        for kind in ["codex", "agy", "copilot-cli", "opencode"] {
+            assert!(
+                Selection::for_launch(kind, Path::new("/nonexistent")).is_none(),
+                "{kind}"
+            );
+        }
     }
 }

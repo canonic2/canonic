@@ -1,6 +1,9 @@
 //! JSON lines over a managed workspace pipe, with bounded frames and foreground ownership.
 
-use super::{Stop, StopCheck, error, native::Kind, request_cancelled, usage::CodexSnapshots};
+use super::{
+    Stop, StopCheck, acp, adapter::MAX_TEXT_BYTES, claude, codex, error, request_cancelled,
+    usage::CodexSnapshots,
+};
 use crate::{
     execution::process::terminal::{DATA, MAX_FRAME, read_frame, write_frame},
     workspaces::{Error, Result, client::agent_terminal::ProtocolSession},
@@ -17,6 +20,24 @@ use std::{
 
 const FRAME_BYTES: usize = 1024 * 1024;
 
+/// Reader-thread protocol filter selecting frames the relay driver needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Filter {
+    Codex,
+    Claude,
+    Acp,
+}
+
+impl Filter {
+    fn relevant(self, frame: &Value) -> bool {
+        match self {
+            Self::Codex => codex::relevant(frame),
+            Self::Claude => claude::relevant(frame),
+            Self::Acp => acp::relevant(frame),
+        }
+    }
+}
+
 pub(super) struct Connection {
     session: ProtocolSession,
     frames: Option<Receiver<Result<Received>>>,
@@ -31,7 +52,53 @@ pub(super) struct Received {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Observation(Arc<Mutex<Option<CodexCapture>>>);
+pub(super) struct Observation(Arc<Mutex<Option<Capture>>>);
+
+enum Capture {
+    Codex(Box<CodexCapture>),
+    Acp(AcpCapture),
+}
+
+impl Capture {
+    fn record(&mut self, frame: &Value) {
+        match self {
+            Self::Codex(codex) => codex.record(frame),
+            Self::Acp(acp) => acp.record(frame),
+        }
+    }
+}
+
+/// Reader-thread accumulator for ACP `agent_message_chunk` notifications.
+/// Capturing chunks here keeps streaming bursts and `session/load` history
+/// replays out of the 16-slot protocol channel so they can never overflow the
+/// transport and disconnect an active turn.
+struct AcpCapture {
+    session: String,
+    text: String,
+}
+
+impl AcpCapture {
+    fn record(&mut self, frame: &Value) {
+        if frame["method"] != "session/update" {
+            return;
+        }
+        let params = &frame["params"];
+        if params["sessionId"] != self.session {
+            return;
+        }
+        let update = &params["update"];
+        if update["sessionUpdate"] == "agent_message_chunk"
+            && update["content"]["type"] == "text"
+            && let Some(chunk) = update["content"]["text"].as_str()
+        {
+            let remaining = MAX_TEXT_BYTES.saturating_sub(self.text.len());
+            if remaining > 0 {
+                let end = chunk.floor_char_boundary(chunk.len().min(remaining));
+                self.text.push_str(&chunk[..end]);
+            }
+        }
+    }
+}
 
 struct CodexCapture {
     thread: String,
@@ -78,27 +145,41 @@ impl CodexCapture {
 }
 
 impl Observation {
-    fn capture(&self) -> MutexGuard<'_, Option<CodexCapture>> {
+    fn capture(&self) -> MutexGuard<'_, Option<Capture>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn bind_codex(&self, thread: &str) {
-        *self.capture() = Some(CodexCapture {
+        *self.capture() = Some(Capture::Codex(Box::new(CodexCapture {
             thread: thread.to_owned(),
             turn: None,
             completed: false,
             rerouted: false,
             snapshots: CodexSnapshots::default(),
-        });
+        })));
+    }
+
+    pub(super) fn bind_acp(&self, session: &str) {
+        *self.capture() = Some(Capture::Acp(AcpCapture {
+            session: session.to_owned(),
+            text: String::new(),
+        }));
+    }
+
+    pub(super) fn take_acp_text(&self) -> String {
+        match self.capture().as_mut() {
+            Some(Capture::Acp(acp)) => std::mem::take(&mut acp.text),
+            _ => String::new(),
+        }
     }
 
     pub(super) fn codex_usage(&self, turn: Option<&str>) -> (CodexSnapshots, bool) {
-        self.capture()
-            .as_ref()
-            .filter(|capture| turn.is_some() && capture.turn.as_deref() == turn)
-            .map_or_else(Default::default, |capture| {
+        match self.capture().as_ref() {
+            Some(Capture::Codex(capture)) if turn.is_some() && capture.turn.as_deref() == turn => {
                 (capture.snapshots, capture.rerouted)
-            })
+            }
+            _ => Default::default(),
+        }
     }
 
     fn publish(
@@ -110,11 +191,11 @@ impl Observation {
         let at = Instant::now();
         let mut capture = self.capture();
         if let Ok(frame) = &frame {
-            if let Some(codex) = capture.as_mut() {
-                codex.record(frame);
+            if let Some(active) = capture.as_mut() {
+                active.record(frame);
             }
-            // Telemetry never takes a slot needed by an approval, withdrawal
-            // or completion, even while the caller is parked for input.
+            // Telemetry and streaming text never take a slot needed by an
+            // approval, withdrawal or completion, even while parked for input.
             if !protocol {
                 return true;
             }
@@ -127,7 +208,7 @@ impl Observation {
 impl Connection {
     pub(super) fn new(
         session: ProtocolSession,
-        kind: Kind,
+        filter: Filter,
         measure: bool,
         stop: StopCheck,
     ) -> Result<Self> {
@@ -139,7 +220,7 @@ impl Connection {
         let observation = Observation::default();
         let source = observation.clone();
         let reader = thread::Builder::new().spawn(move || {
-            read(&stream, &send, &source, kind, measure);
+            read(&stream, &send, &source, filter, measure);
         })?;
         Ok(Self {
             session,
@@ -234,7 +315,7 @@ fn read(
     stream: &std::os::unix::net::UnixStream,
     send: &SyncSender<Result<Received>>,
     source: &Observation,
-    host: Kind,
+    filter: Filter,
     measure: bool,
 ) {
     let mut line = Vec::new();
@@ -263,16 +344,17 @@ fn read(
                     )
                 });
                 line.clear();
-                let protocol = frame.as_ref().map_or(true, |frame| host.relevant(frame));
-                let telemetry = measure
-                    && host == Kind::Codex
-                    && frame.as_ref().is_ok_and(|frame| {
-                        matches!(
+                let protocol = frame.as_ref().map_or(true, |frame| filter.relevant(frame));
+                let observed = frame.as_ref().is_ok_and(|frame| {
+                    (measure
+                        && filter == Filter::Codex
+                        && matches!(
                             frame["method"].as_str(),
                             Some("thread/tokenUsage/updated" | "model/rerouted")
-                        )
-                    });
-                if !protocol && !telemetry {
+                        ))
+                        || (filter == Filter::Acp && acp::chunk_update(frame))
+                });
+                if !protocol && !observed {
                     continue;
                 }
                 let failed = frame.is_err();

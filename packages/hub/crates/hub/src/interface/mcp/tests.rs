@@ -457,6 +457,9 @@ fn initialization_selects_the_connected_agents_handoff_without_changing_tools() 
                     }
                 }
                 "claude-code" => assert_eq!(command, ["claude"]),
+                "agy" | "antigravity" | "antigravity-cli" => assert_eq!(command, ["agy"]),
+                "copilot-cli" | "github-copilot-cli" => assert_eq!(command, ["copilot"]),
+                "opencode" => assert_eq!(command, ["opencode"]),
                 _ => assert_eq!(command, [] as [String; 0]),
             }
         }
@@ -476,6 +479,20 @@ fn initialization_selects_the_connected_agents_handoff_without_changing_tools() 
     ));
     assert!(claude.contains("-- claude"));
     assert_ne!(claude, codex);
+    for (names, expected_cmd) in [
+        (&["agy", "antigravity", "antigravity-cli"][..], "-- agy"),
+        (&["copilot-cli", "github-copilot-cli"][..], "-- copilot"),
+        (&["opencode"][..], "-- opencode"),
+    ] {
+        let first = initialize(names[0]);
+        assert!(first.contains(expected_cmd), "{}: {first}", names[0]);
+        assert!(first.ends_with(
+            &crate::features::agents::resolve(names[0]).workspace_handoff_instructions(explicit)
+        ));
+        for alias in &names[1..] {
+            assert_eq!(initialize(alias), first, "{alias}");
+        }
+    }
     for name in ["acme", "claude-custom", "codex-custom", "", "CODEX"] {
         let generic = initialize(name);
         assert!(generic.starts_with(catalog::INSTRUCTIONS));

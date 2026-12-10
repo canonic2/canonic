@@ -377,8 +377,8 @@ fn prepare_command(
         environment,
         input.execution.as_ref().map(|_| &borrowed_plan),
         process::plan::CommandSpec {
-            // Codex treats TMPDIR as a writable root and rejects symlinks there.
-            use_storage_temp: agent_kind == Some("codex"),
+            // Some agents (such as Codex) treat TMPDIR as a writable root and reject symlinks there.
+            use_storage_temp: agent_uses_storage_temp(agent_kind),
             // Test runners and native relays start descendants in their own
             // process groups or sessions; the program's exit still ends the
             // exec. A PTY keeps its terminal job control; Compose maintenance
@@ -433,6 +433,12 @@ fn prepare_command(
         paths,
         terminal,
     })
+}
+
+fn agent_uses_storage_temp(agent_kind: Option<&str>) -> bool {
+    agent_kind
+        .and_then(|kind| crate::features::agents::adapter(kind).ok())
+        .is_some_and(crate::features::agents::AgentAdapter::use_storage_temp)
 }
 
 fn prepare_terminal(

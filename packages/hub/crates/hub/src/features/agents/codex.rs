@@ -1,6 +1,14 @@
 //! Codex's connected-client identity, control-socket host and terminal syntax.
 
-use super::{AgentAdapter, model::Capability};
+#[cfg(all(unix, any(test, target_os = "macos")))]
+use super::capabilities::PromptSyntax;
+use super::{
+    AgentAdapter,
+    capabilities::shell,
+    model::{Agent, Capability, Verification},
+};
+use crate::workspaces::Result;
+use std::path::Path;
 
 pub(super) struct Codex;
 
@@ -16,10 +24,12 @@ impl AgentAdapter for Codex {
     fn id(&self) -> &'static str {
         "codex"
     }
+
     #[cfg(unix)]
-    fn connect(&self, host: &str) -> crate::workspaces::Result<Box<dyn super::protocol::Backend>> {
+    fn connect(&self, host: &str) -> Result<Box<dyn super::protocol::Backend>> {
         Ok(Box::new(bridge::CodexHost::connect(host)?))
     }
+
     fn capabilities(&self, connected: bool) -> super::model::Capabilities {
         let mut capabilities = super::capabilities::unsupported();
         for name in ["terminal_launch", "terminal_resume"] {
@@ -51,6 +61,7 @@ impl AgentAdapter for Codex {
         }
         capabilities
     }
+
     fn client_names(&self) -> &'static [&'static str] {
         // Native MCP name: https://github.com/openai/codex/issues/36296
         &["codex", "codex-mcp-client"]
@@ -62,5 +73,103 @@ impl AgentAdapter for Codex {
             "After checkout readiness, offer `{command} -w PROJECT#WORKSPACE -- codex`, or `{command} -w PROJECT#WORKSPACE -- codex resume -C CHECKOUT SESSION_ID` only with verified session identity, quoting concrete values; {}; codex_tui.create_thread, codex_tui.fork_thread and codex_tui.create_worktree do not substitute for Hub workspace creation.",
             selection.condition()
         )
+    }
+
+    fn requires_published_config(&self) -> bool {
+        true
+    }
+
+    fn supports_detached_terminal(&self) -> bool {
+        true
+    }
+
+    fn use_storage_temp(&self) -> bool {
+        true
+    }
+
+    fn terminal_program(&self) -> Option<&'static str> {
+        Some("codex")
+    }
+
+    fn terminal_model_flag(&self) -> Option<&'static str> {
+        Some("--model=")
+    }
+
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    fn terminal_prompt_syntax(&self) -> PromptSyntax {
+        PromptSyntax::PositionalAfterSeparator
+    }
+
+    fn checkout_arguments(&self, root: &Path, checkout: &Path) -> Vec<String> {
+        trust::launch_arguments(crate::workspaces::project::root_of(root), checkout)
+    }
+
+    fn terminal_command(
+        &self,
+        prefix: &str,
+        root: &Path,
+        checkout: &Path,
+        agent: Option<&Agent>,
+        model: Option<&str>,
+    ) -> Result<String> {
+        let mut codex = format!("{prefix} -- codex");
+        for argument in self.checkout_arguments(root, checkout) {
+            codex.push(' ');
+            codex.push_str(&shell(&argument));
+        }
+        if let Some(record) = agent.filter(|a| a.verification == Verification::Verified) {
+            codex = format!(
+                "{codex} resume -C {} {}",
+                shell(&record.checkout.path.to_string_lossy()),
+                shell(&record.thread_id)
+            );
+        }
+        if let Some(model) = model {
+            codex.push_str(" --model ");
+            codex.push_str(&shell(model));
+        }
+        Ok(codex)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_terminal(
+        &self,
+        root: &Path,
+        _state: &crate::workspaces::model::Registry,
+        workspace: &crate::workspaces::model::Workspace,
+        program: String,
+    ) -> Result<crate::workspaces::client::agent_terminal::TerminalSetup> {
+        let codex_hook_review = matches!(workspace.provider.as_str(), "gate" | "git");
+        Ok(crate::workspaces::client::agent_terminal::TerminalSetup {
+            program,
+            arguments: if codex_hook_review {
+                Vec::new()
+            } else {
+                self.checkout_arguments(root, &workspace.checkout.path)
+            },
+            codex_hook_review,
+            launch_files: None,
+        })
+    }
+
+    fn terminal_turn_observable(&self) -> bool {
+        true
+    }
+
+    fn supports_relay(&self) -> bool {
+        true
+    }
+
+    fn supports_relay_resume(&self) -> bool {
+        true
+    }
+
+    fn reporting_agent(&self) -> Option<crate::features::reporting::Agent> {
+        Some(crate::features::reporting::Agent::Codex)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn relay_config(&self) -> Option<super::relay::AdapterConfig> {
+        Some(super::relay::AdapterConfig::Codex)
     }
 }

@@ -1,7 +1,8 @@
 # Agents in workspaces
 
 An agent is a coding agent working in one of your Hub workspaces: Claude Code,
-Codex or another CLI agent. `hub agent` starts agents in a workspace's checkout,
+Codex, Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`), OpenCode
+(`opencode`) or another CLI agent. `hub agent` starts agents in a workspace's checkout,
 lists them, sends them explicit prompts and stops them. A workspace can have
 several agents, of the same or different kinds.
 
@@ -27,13 +28,15 @@ presents an `unverified` one as available.
 | --- | --- | --- | --- |
 | `codex` | `terminal_launch`, `terminal_resume`; `inspect` and `reconcile` with a connected control socket | `start`, `turn_start`, `turn_message`, `archive` | `inspect` and `reconcile` are `unavailable` without a socket |
 | `claude` | `terminal_launch`, `terminal_message` | | `unsupported`: Hub receives no Claude Code thread identity |
+| `agy`, `copilot-cli`, `opencode` | `terminal_launch` | | `unsupported` for host threads; foreground `agent_run` uses ACP over stdio |
 | Another agent ID, such as `gemini` | `terminal_launch`: a Hub shell in the checkout | | `unsupported` |
 
 `terminal_message` means an MCP session can send a new prompt to a Claude Code
 terminal it started; see [Message a Claude Code terminal](#message-a-claude-code-terminal).
 
-On macOS, `hub agent start` can open a Hub-owned terminal for local Claude Code
-or Codex. The MCP tool also supports other identified local agents. Local
+On macOS, `hub agent start` can open a Hub-owned terminal for local Claude Code,
+Codex, Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`) or OpenCode
+(`opencode`). The MCP tool also supports other identified local agents. Local
 starts on other platforms return a manual launch command.
 
 ## Start an agent
@@ -68,8 +71,8 @@ environment of the client that starts the agent does not.
 
 | First prompt | Local CLI kinds |
 | --- | --- |
-| Passed at launch | `agy`, `claude`, `cline-cli`, `codex`, `droid`, `gemini`, `kiro`, `qwen` |
-| Returned as `pending_prompt` if supplied | `amp`, `augment-cli`, `kimi`, `opencode` |
+| Passed at launch | `agy`, `claude`, `cline-cli`, `codex`, `copilot-cli`, `droid`, `gemini`, `kiro`, `opencode`, `qwen` |
+| Returned as `pending_prompt` if supplied | `amp`, `augment-cli`, `kimi` |
 
 Hub also returns `pending_prompt` when the prompt and its launcher flag exceed
 the 32 KiB limit for one argument. Attach and enter the prompt in the agent.
@@ -135,7 +138,8 @@ agent's own permissions and prompts apply throughout.
 
 On macOS, use the `agent_run` MCP tool when you want to answer a child
 agent's prompts in the MCP client that starts it. Ask your agent to call the
-tool with `kind` (`codex` or `claude`), `prompt`, and the target `workspace`.
+tool with `kind` (`codex`, `claude`, `agy`, `copilot-cli` or `opencode`),
+`prompt`, and the target `workspace`.
 For example, send the tool these arguments:
 
 ```json
@@ -177,12 +181,14 @@ connection closes during the turn, Hub releases its child and an unfinished
 Task settles as failed. Inspect the workspace before starting another turn
 because effects may have occurred.
 
-For a Codex follow-up, call `agent_run` on the same MCP connection with the
+For a resumable follow-up (`codex`, `agy`, `copilot-cli` or `opencode`), call
+`agent_run` on the same MCP connection with the
 same `kind` and `workspace`, a new `prompt`, and the `resume` token from the
 completed result. Hub reopens the same native conversation and returns an
 updated token on success. Tokens are single-use and expire when the
 connection closes or newer tokens fill its bounded history. Starting a
-follow-up spends the token. The turn fails if Codex cannot reopen that thread.
+follow-up spends the token. The turn fails if the agent cannot reopen that
+session or thread.
 
 If the relayed agent fails during startup and Hub records the execution
 failure, the tool returns `agent_execution_failed` with the execution ID,
@@ -201,8 +207,10 @@ For URL prompts, review the destination and complete the external step in
 your browser. Acceptance records your consent and carries no form data. The
 requesting server checks completion separately.
 
-The relay also handles Codex command and network approvals and ordinary Claude
-Code tool permission prompts. Each acceptance applies to the displayed request
+The relay also handles Codex command and network approvals, ordinary Claude
+Code tool permission prompts, and ACP `session/request_permission` (once-only)
+and `elicitation/create` form prompts for `agy`, `copilot-cli` and `opencode`.
+Each acceptance applies to the displayed request
 once. Codex file-change approvals and permission grants, and Claude Code's
 `AskUserQuestion`, require an attended terminal. An unsupported native request
 ends the relayed turn. The same limit applies if a question or set of pending
@@ -324,7 +332,8 @@ or cancelled.
 
 ### When the checkout isn't set up yet
 
-Codex and Claude Code get Hub's tools and the project's hooks from the agent
+Codex, Claude Code, Antigravity CLI, GitHub Copilot CLI and OpenCode get Hub's
+tools and the project's hooks from the agent
 configuration that [`hub setup`](agent-configuration.md) publishes into the
 checkout. In a project with agent configuration, Hub starts them only in a
 checkout where that configuration is published for the kind you asked for.

@@ -8,6 +8,7 @@ use serde_json::Value;
 pub(super) struct Usage {
     pub(super) baseline: Option<Tokens>,
     claude: Tokens,
+    acp: Tokens,
     pub(super) model: Option<String>,
 }
 
@@ -95,6 +96,32 @@ impl Usage {
                 tokens.output,
                 tokens.cache_read_input,
                 tokens.cache_write_input,
+            ]
+            .iter()
+            .all(Option::is_some);
+        (tokens, coverage(tokens, sealed))
+    }
+
+    pub(super) fn acp_result(&mut self, result: &Value) {
+        let usage = &result["usage"];
+        self.acp = Tokens {
+            input: usage["inputTokens"].as_u64(),
+            output: usage["outputTokens"].as_u64(),
+            cache_read_input: usage["cachedReadTokens"].as_u64(),
+            cache_write_input: usage["cachedWriteTokens"].as_u64(),
+            reasoning_output: usage["thoughtTokens"].as_u64(),
+        };
+    }
+
+    pub(super) fn acp_counters(&self, complete: bool) -> (Tokens, Coverage) {
+        let tokens = self.acp;
+        let sealed = complete
+            && [
+                tokens.input,
+                tokens.output,
+                tokens.cache_read_input,
+                tokens.cache_write_input,
+                tokens.reasoning_output,
             ]
             .iter()
             .all(Option::is_some);

@@ -1,6 +1,12 @@
 //! Claude Code's fresh-session terminal launch and message delivery to a
 //! Hub-owned terminal; thread identity is never inferred.
 
+#[cfg(any(test, target_os = "macos"))]
+use super::TerminalBusy as Busy;
+#[cfg(target_os = "macos")]
+use super::TerminalScreen;
+#[cfg(all(unix, any(test, target_os = "macos")))]
+use super::capabilities::PromptSyntax;
 use super::{AgentAdapter, model::Capability};
 
 #[cfg(target_os = "macos")]
@@ -29,6 +35,7 @@ impl AgentAdapter for Claude {
     fn id(&self) -> &'static str {
         "claude"
     }
+
     fn capabilities(&self, _connected: bool) -> super::model::Capabilities {
         let mut capabilities = super::capabilities::unsupported();
         capabilities.insert(
@@ -47,6 +54,7 @@ impl AgentAdapter for Claude {
         );
         capabilities
     }
+
     fn client_names(&self) -> &'static [&'static str] {
         &["claude-code"]
     }
@@ -58,40 +66,111 @@ impl AgentAdapter for Claude {
             selection.condition()
         )
     }
-}
 
-/// Why a Claude Code terminal cannot take a new turn now.
-#[cfg(any(test, target_os = "macos"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Busy {
-    /// A permission, confirmation or choice prompt is on screen.
-    Prompt,
-    /// The latest screen update shows a running turn.
-    Working,
-    /// The latest screen update shows no marker, while the terminal's
-    /// progress report says a turn runs. This cannot show that a prompt
-    /// drawn earlier in the turn was answered.
-    Running,
-    /// The latest screen update shows no recognizable input prompt.
-    Unknown,
+    fn requires_published_config(&self) -> bool {
+        true
+    }
+
+    fn supports_detached_terminal(&self) -> bool {
+        true
+    }
+
+    fn terminal_program(&self) -> Option<&'static str> {
+        Some("claude")
+    }
+
+    fn terminal_model_flag(&self) -> Option<&'static str> {
+        Some("--model=")
+    }
+
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    fn terminal_prompt_syntax(&self) -> PromptSyntax {
+        PromptSyntax::PositionalAfterSeparator
+    }
+
+    #[cfg(target_os = "macos")]
+    fn prepare_terminal(
+        &self,
+        root: &std::path::Path,
+        state: &crate::workspaces::model::Registry,
+        workspace: &crate::workspaces::model::Workspace,
+        program: String,
+    ) -> crate::workspaces::Result<crate::workspaces::client::agent_terminal::TerminalSetup> {
+        Ok(
+            profile::prepare(root, state, workspace, &program)?.unwrap_or_else(|| {
+                crate::workspaces::client::agent_terminal::TerminalSetup {
+                    program,
+                    arguments: Vec::new(),
+                    codex_hook_review: false,
+                    launch_files: None,
+                }
+            }),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn shield_permission_mode_arguments(&self) -> Option<&'static [&'static str]> {
+        Some(&["--permission-mode", "auto"])
+    }
+
+    fn terminal_turn_observable(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn terminal_screen(&self) -> Option<&'static dyn TerminalScreen> {
+        Some(&ClaudeScreen)
+    }
+
+    fn supports_relay(&self) -> bool {
+        true
+    }
+
+    fn reporting_agent(&self) -> Option<crate::features::reporting::Agent> {
+        Some(crate::features::reporting::Agent::Claude)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn relay_config(&self) -> Option<super::relay::AdapterConfig> {
+        Some(super::relay::AdapterConfig::Claude)
+    }
 }
 
 #[cfg(target_os = "macos")]
-impl Busy {
-    pub(crate) fn state(self) -> &'static str {
-        match self {
-            Self::Prompt => "waiting_prompt",
-            Self::Working | Self::Running => "working",
-            Self::Unknown => "unknown",
-        }
+struct ClaudeScreen;
+
+#[cfg(target_os = "macos")]
+impl TerminalScreen for ClaudeScreen {
+    fn progress_report_max(&self) -> usize {
+        PROGRESS_REPORT_MAX
     }
 
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::Prompt => "the agent is waiting on a prompt that only its user answers",
-            Self::Working | Self::Running => "the agent is running a turn",
-            Self::Unknown => "the terminal output does not show the agent waiting for input",
-        }
+    fn progress(&self, bytes: &[u8]) -> Option<bool> {
+        progress(bytes)
+    }
+
+    fn frame_start(&self, output: &[u8]) -> usize {
+        frame_start(output)
+    }
+
+    fn input_ready(&self, output: &[u8], running: bool) -> Result<(), Busy> {
+        input_ready(output, running)
+    }
+
+    fn prompt_kind(&self, output: &[u8]) -> &'static str {
+        prompt_kind(output)
+    }
+
+    fn excerpt(&self, output: &[u8]) -> String {
+        excerpt(output)
+    }
+
+    fn interrupted(&self, output: &[u8]) -> bool {
+        interrupted(output)
+    }
+
+    fn submission(&self, prompt: &str) -> Option<Vec<u8>> {
+        submission(prompt)
     }
 }
 
@@ -178,7 +257,7 @@ pub(crate) const PROGRESS_REPORT: &[u8] = b"\x1b]9;4;";
 /// The longest complete progress report `progress` reads, so a report split
 /// across output chunks can be found again: prefix, state, `;100` and ST.
 #[cfg(target_os = "macos")]
-pub(crate) const PROGRESS_REPORT_MAX: usize = PROGRESS_REPORT.len() + 7;
+const PROGRESS_REPORT_MAX: usize = PROGRESS_REPORT.len() + 7;
 
 /// Where the latest screen update starts in `output`: after the last
 /// full-line or full-screen erase, or the last synchronized-update start,

@@ -451,3 +451,79 @@ fn prune_uses_last_activity_and_leaves_an_active_report_available() {
         json!({"eligible":1,"deleted":1})
     );
 }
+
+#[test]
+fn report_agents_and_provider_qualified_models_round_trip() {
+    use clap::ValueEnum;
+    let project = private_project();
+    let root = project.path();
+    let task = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for (index, (agent, expected_name, model)) in [
+        (Agent::Agy, "agy", "gemini-4-neon-high"),
+        (Agent::CopilotCli, "copilot-cli", "claude-sonnet-5.5"),
+        (
+            Agent::OpenCode,
+            "opencode",
+            "github-copilot/claude-haiku-4.5",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(serde_json::to_value(agent).unwrap(), json!(expected_name));
+        assert_eq!(
+            serde_json::from_value::<Agent>(json!(expected_name)).unwrap(),
+            agent
+        );
+        assert_eq!(Agent::from_str(expected_name, false).unwrap(), agent);
+        let execution = format!("{:032x}", index + 1);
+        let run = Measurement::start(
+            root,
+            task,
+            &execution,
+            agent,
+            None,
+            Evidence::default(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let id = run.id().to_owned();
+        run.finish(
+            Outcome::Completed,
+            Coverage::Partial,
+            Tokens {
+                input: Some(10),
+                output: Some(4),
+                ..Tokens::default()
+            },
+            Some(model.into()),
+        )
+        .unwrap();
+        let shown = show(root, &id).unwrap();
+        assert_eq!(shown["executions"][0]["facets"]["agent"], expected_name);
+        assert_eq!(shown["executions"][0]["facets"]["model"], model);
+        let filters = Filters {
+            agent: Some(agent),
+            model: Some(model.into()),
+            ..Filters::default()
+        };
+        assert_eq!(
+            list(root, &filters, &pagination::Arguments::default()).unwrap()["items"][0]["id"],
+            id
+        );
+    }
+    for rejected in ["/private/host", "provider/../escape", "bad model"] {
+        let filters = Filters {
+            model: Some(rejected.into()),
+            ..Filters::default()
+        };
+        assert_eq!(
+            list(root, &filters, &pagination::Arguments::default())
+                .unwrap_err()
+                .code,
+            "invalid_arguments",
+            "{rejected}"
+        );
+    }
+}

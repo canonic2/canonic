@@ -104,7 +104,85 @@ schema = {"type": "object", "properties": {"label": {"type": "string"}}, "requir
 message = "Give the fixture a label"
 kind = pathlib.Path(sys.argv[0]).name
 start = receive()
-if kind == "codex":
+if kind in ("agy", "copilot", "opencode"):
+    expected_flag = "--acp" if kind == "copilot" else "acp"
+    assert expected_flag in sys.argv[1:], sys.argv
+    assert start["method"] == "initialize"
+    send({
+        "jsonrpc": "2.0", "id": start["id"],
+        "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}},
+    })
+    session_req = receive()
+    resuming = session_req["method"] == "session/load"
+    if resuming:
+        assert session_req["params"]["sessionId"] == "fixture-acp-session"
+        send({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {
+                "sessionId": "fixture-acp-session",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OLD REPLAY"}},
+            },
+        })
+        result = {"models": {"currentModelId": "fixture-acp-default"}}
+        if kind != "copilot":
+            result["sessionId"] = "fixture-acp-session"
+        send({"jsonrpc": "2.0", "id": session_req["id"], "result": result})
+    else:
+        assert session_req["method"] == "session/new"
+        assert session_req["params"]["cwd"]
+        send({
+            "jsonrpc": "2.0", "id": session_req["id"],
+            "result": {
+                "sessionId": "fixture-acp-session",
+                "models": {"currentModelId": "fixture-acp-default"},
+            },
+        })
+    next_req = receive()
+    if next_req["method"] == "session/set_model":
+        model_id = next_req["params"]["modelId"]
+        if model_id == "fixture-bad-model":
+            send({"jsonrpc": "2.0", "id": next_req["id"], "error": {"code": -32602, "message": "unknown model"}})
+            sys.exit(0)
+        send({"jsonrpc": "2.0", "id": next_req["id"], "result": {}})
+        next_req = receive()
+    assert next_req["method"] == "session/prompt"
+    assert next_req["params"]["sessionId"] == "fixture-acp-session"
+    send({
+        "jsonrpc": "2.0", "id": "acp-perm-1", "method": "session/request_permission",
+        "params": {
+            "sessionId": "fixture-acp-session",
+            "toolCall": {
+                "toolCallId": "call_1", "name": "run_command", "title": "echo Acme",
+                "kind": "execute", "rawInput": {"command": "echo Acme"},
+            },
+            "options": [
+                {"optionId": "allow_once_id", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "reject_once_id", "name": "Deny", "kind": "reject_once"},
+            ],
+        },
+    })
+    perm_reply = receive()
+    assert perm_reply["id"] == "acp-perm-1"
+    decision = perm_reply["result"]["outcome"]
+    verdict = decision.get("optionId", decision.get("outcome"))
+    for chunk in ["ACP ", f"{kind}:{verdict}"]:
+        send({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {
+                "sessionId": "fixture-acp-session",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}},
+            },
+        })
+    usage = {"inputTokens": 15, "outputTokens": 6, "cachedReadTokens": 4}
+    if kind != "opencode":
+        usage["cachedWriteTokens"] = 2
+        usage["thoughtTokens"] = 1
+    send({
+        "jsonrpc": "2.0", "id": next_req["id"],
+        "result": {"stopReason": "end_turn", "usage": usage},
+    })
+    sys.exit(0)
+elif kind == "codex":
     assert start["method"] == "initialize"
     send({"id": start["id"], "result": {}})
     assert receive()["method"] == "initialized"
