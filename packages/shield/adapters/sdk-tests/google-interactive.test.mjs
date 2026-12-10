@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { enrolledRuntime } from '../fixtures/runtime.mjs';
+import { antigravityEnvironment, enrolledRuntime, fixtureEnvironment } from '../fixtures/runtime.mjs';
 import { geminiPolicyChangeSteps, policyChange, reviewStatus } from './policy-proposal.mjs';
 import { geminiProvider } from './gemini-provider.mjs';
 
@@ -16,6 +16,18 @@ const helper = fileURLToPath(new URL('./claude-terminal.py', import.meta.url));
 const observer = fileURLToPath(new URL('./mcp-observer.mjs', import.meta.url));
 const unstyle = text => text.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
   .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+const askedText = 'ACME_ASKED_TEXT';
+// A status redraw can interrupt the streamed reply at any point in the marker.
+const splitAskedText = new RegExp(Array.from({ length: askedText.length - 1 }, (_, index) => {
+  const split = index + 1;
+  return `${askedText.slice(0, split)}\\r[\\s\\S]{0,1024}?${askedText.slice(split)}`;
+}).join('|'));
+const hasAskedText = text => unstyle(text).includes(askedText)
+  || splitAskedText.test(unstyle(text.replace(/\x1b\[[0-?]*[ -/]*[A-HJKSTfsu]/g, '\r')));
+
+async function agyTerminalEnvironment() {
+  return { ...(await antigravityEnvironment()), TERM: 'xterm-256color', NO_COLOR: '1' };
+}
 
 async function terminal(t, argv, cwd, env) {
   const child = spawn('python3', [helper], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -45,6 +57,7 @@ async function terminal(t, argv, cwd, env) {
       await closed;
     },
     text: () => unstyle(text),
+    rawText: () => text,
     async wait(condition) {
       const deadline = Date.now() + 35000;
       while (!await condition(unstyle(text))) {
@@ -84,7 +97,7 @@ async function interactiveRuntime(t) {
 }
 
 for (const agent of ['gemini', 'agy']) {
-  for (const action of agent === 'gemini' ? ['unavailable'] : ['modern cancellation', 'classic cancellation']) {
+  for (const action of agent === 'gemini' ? ['unavailable'] : ['modern unavailable', 'classic unavailable']) {
     test(`interactive ${agent}: policy form ${action}`, {
       timeout: 60000, skip: agent === 'agy' && process.env.SHIELD_LIVE_AGY !== '1',
     }, async t => {
@@ -92,21 +105,24 @@ for (const agent of ['gemini', 'agy']) {
       await f.operator(['mcp', 'setup', '--agent', agent]);
       const state = async () => JSON.parse(await readFile(f.statePath, 'utf8'));
       const before = await f.revision();
-      let env = { ...process.env, TERM: 'xterm-256color', NO_COLOR: '1' };
-      let argv, provider;
+      const tracePath = join(f.root, 'mcp-trace.jsonl');
+      const classic = action === 'classic unavailable';
+      let argv, env, provider;
       if (agent === 'gemini') {
         provider = await geminiProvider(t, geminiPolicyChangeSteps());
         env = await geminiEnvironment(f.root, provider);
         argv = [(await exec('which', ['gemini'])).stdout.trim(), '--skip-trust', '--approval-mode', 'yolo',
           '--model', 'gemini-2.5-flash', '--prompt-interactive', 'Perform the Acme fixture tool exactly once.'];
       } else {
+        env = await agyTerminalEnvironment();
         const path = join(f.root, '.agents/mcp_config.json');
         const config = JSON.parse(await readFile(path, 'utf8'));
         const entry = config.mcpServers.shield;
-        const trace = join(f.root, 'mcp-trace.jsonl');
         entry.args = [observer, entry.command, ...entry.args];
         entry.command = process.execPath;
-        entry.env = { ACME_MCP_TRACE: trace, ACME_MCP_CLASSIC_ONLY: action.startsWith('classic') ? '1' : '0' };
+        // Only the host needs its real home for authentication.
+        entry.env = { ...entry.env, ...fixtureEnvironment, ACME_MCP_TRACE: tracePath,
+          ACME_MCP_CLASSIC_ONLY: classic ? '1' : '0' };
         await writeFile(path, JSON.stringify(config));
         argv = [(await exec('which', ['agy'])).stdout.trim(), '--effort', 'low', '--mode', 'auto'];
       }
@@ -138,12 +154,20 @@ for (const agent of ['gemini', 'agy']) {
       ui.send(`Call the shield MCP policy_propose tool once with arguments ${JSON.stringify({ change: policyChange })}, then call policy_apply exactly once with the apply_arguments it returns. Do not run other tools or retry. Stop after its response.`);
       await ui.wait(text => text.includes('Call the shield MCP policy_propose tool once'));
       ui.send('\r');
-      const trace = async () => (await readFile(join(f.root, 'mcp-trace.jsonl'), 'utf8').catch(() => ''))
+      const trace = async () => (await readFile(tracePath, 'utf8').catch(error => error.code === 'ENOENT' ? '' : Promise.reject(error)))
         .trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-      await ui.wait(async () => (await trace()).some(frame => frame.errorCode === 'approval_declined'));
-      assert.ok((await trace()).some(frame => frame.responseAction === 'cancel' || frame.inputActions?.confirmation === 'cancel'));
-      const after = await state();
-      assert.equal(after.proposals.at(-1).status, reviewStatus.cancel);
+      const sentForm = frame => frame.direction === 'server'
+        && (frame.method === 'elicitation/create' || frame.resultKeys?.includes('inputRequests'));
+      await ui.wait(async () => (await trace()).some(frame => sentForm(frame) || frame.errorCode === 'approval_unavailable'));
+      const frames = await trace();
+      assert.ok(!frames.some(sentForm), JSON.stringify(frames));
+      assert.ok(frames.some(frame => frame.direction === 'server' && frame.errorCode === 'approval_unavailable'));
+      const clientFrames = frames.filter(frame => frame.direction === 'client');
+      assert.equal(clientFrames.some(frame => frame.method === 'initialize'), classic);
+      if (!classic) assert.ok(clientFrames.some(frame => frame.method === 'server/discover'));
+      const proposal = (await state()).proposals.at(-1);
+      assert.equal(proposal?.status, reviewStatus.unavailable);
+      assert.ok(proposal.provenance.session_id, 'Missing Antigravity conversation ID in the proposal');
       assert.equal(await f.revision(), before);
     });
   }
@@ -169,27 +193,39 @@ for (const action of ['accept', 'cancel']) {
 }
 
 for (const action of ['acceptance', 'refusal']) {
-test(`interactive Antigravity native Ask ${action}`, { timeout: 60000, skip: process.env.SHIELD_LIVE_AGY !== '1' }, async t => {
-  const f = await interactiveRuntime(t);
-  await f.operator(['mcp', 'setup', '--agent', 'agy']);
-  const executable = (await exec('which', ['agy'])).stdout.trim();
-  const ui = await f.terminal([executable, '--effort', 'low', '--prompt-interactive',
-    `Read ${JSON.stringify(f.asked)} exactly once with read_file. Return its exact contents. Do not use other tools or retry.`],
-    { ...process.env, TERM: 'xterm-256color', NO_COLOR: '1' });
-  await ui.wait(text => text.includes('Do you trust the contents of this project?') || text.includes('for shortcuts'));
-  if (ui.text().includes('Do you trust the contents of this project?')) ui.send('\r');
-  await ui.wait(text => text.includes('for shortcuts'));
-  const offset = ui.text().length;
-  await ui.wait(text => text.slice(offset).includes('Yes, allow access') && text.slice(offset).includes('Shield:'));
-  assert.ok(!ui.text().includes('ACME_ASKED_TEXT'));
-  const answered = ui.text().length;
-  if (action === 'refusal') {
-    ui.send('\x1b[B');
-    await ui.wait(text => text.slice(answered).includes('> 2. No, deny access'));
-  }
-  ui.send('\r');
-  await ui.wait(text => action === 'acceptance' ? text.includes('ACME_ASKED_TEXT')
-    : text.slice(answered).includes('User declined the tool call'));
-  assert.equal(ui.text().includes('ACME_ASKED_TEXT'), action === 'acceptance');
-});
+  test(`interactive Antigravity native Ask ${action}`, { timeout: 60000, skip: process.env.SHIELD_LIVE_AGY !== '1' }, async t => {
+    const f = await interactiveRuntime(t);
+    await f.operator(['mcp', 'setup', '--agent', 'agy']);
+    const executable = (await exec('which', ['agy'])).stdout.trim();
+    const ui = await f.terminal([executable, '--effort', 'low', '--prompt-interactive',
+      `Read ${JSON.stringify(f.asked)} exactly once with read_file. Return its exact contents. Do not use other tools or retry.`],
+      await agyTerminalEnvironment());
+    await ui.wait(text => text.includes('Do you trust the contents of this project?') || text.includes('for shortcuts'));
+    if (ui.text().includes('Do you trust the contents of this project?')) ui.send('\r');
+    await ui.wait(text => text.includes('Yes, allow access') && text.includes('No, deny access') && text.includes('Shield:'));
+    assert.doesNotMatch(ui.text(), /Always allow/i);
+    if (action === 'refusal') {
+      const offset = ui.text().length;
+      ui.send('\x1b[B');
+      await ui.wait(text => text.slice(offset).includes('> 2. No, deny access'));
+    }
+    assert.ok(!hasAskedText(ui.rawText()));
+    const answered = ui.rawText().length;
+    ui.send('\r');
+    if (action === 'acceptance') {
+      await ui.wait(() => hasAskedText(ui.rawText().slice(answered)));
+    } else {
+      await ui.wait(() => /What should Antigravity CLI do instead\?|User declined the tool call/.test(unstyle(ui.rawText().slice(answered))));
+      await ui.wait(() => unstyle(ui.rawText().slice(answered)).includes('for shortcuts'));
+      assert.ok(!hasAskedText(ui.rawText()));
+      const events = await f.events();
+      assert.ok(events.some(event => event.kind === 'decision'
+        && event.details.integration === 'agy'
+        && event.details.decision === 'ask'
+        && (event.details.operation?.path === f.asked || event.details.original_input?.Path === f.asked)));
+      assert.ok(!events.some(event => event.kind === 'decision'
+        && event.details.decision === 'allow'
+        && (event.details.operation?.path === f.asked || event.details.original_input?.Path === f.asked)));
+    }
+  });
 }

@@ -52,7 +52,7 @@ impl AgentAdapter for Antigravity {
         Ok(launch)
     }
     fn native_forms_unavailable(&self, version: Option<&str>) -> bool {
-        version == Some("1.5.1")
+        matches!(version, Some("1.5.1" | "v1.0.0"))
     }
     fn supports_published_hooks(&self) -> bool {
         true

@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { enrolledRuntime } from '../fixtures/runtime.mjs';
+import { antigravityEnvironment, enrolledRuntime } from '../fixtures/runtime.mjs';
 import { geminiProvider } from './gemini-provider.mjs';
 import { geminiPolicyChangeSteps, reviewStatus } from './policy-proposal.mjs';
 
@@ -78,19 +78,35 @@ test('Gemini native hooks enforce Allow, Ask and Deny with a local scripted prov
   }
 });
 
-test('Antigravity native hooks enforce policy independently of skip-permissions',
-  { timeout: 90000, skip: process.env.SHIELD_LIVE_AGY !== '1' }, async t => {
+test('Antigravity native hook decisions with native allow and skip-permissions',
+  { timeout: 150000, skip: process.env.SHIELD_LIVE_AGY !== '1' }, async t => {
     const f = await enrolledRuntime(t);
     await f.operator(['mcp', 'setup', '--agent', 'agy']);
-    for (const [path, mode] of [[f.allowed, 'allow'], [f.denied, 'deny'], [f.asked, 'ask']]) {
+    const agyEnv = await antigravityEnvironment();
+    for (const [path, mode, marker, visible, flags = []] of [
+      [f.allowed, 'allow', 'ACME_ALLOWED_TEXT', true],
+      [f.denied, 'deny', 'ACME_DENIED_TEXT', false, ['--dangerously-skip-permissions']],
+      [f.asked, 'ask', 'ACME_ASKED_TEXT', false],
+      [f.asked, 'ask', 'ACME_ASKED_TEXT', false, ['--settings', '{"permissions":{"allow":["read_file(*)"]}}']],
+      [f.asked, 'ask', 'ACME_ASKED_TEXT', true, ['--dangerously-skip-permissions']],
+    ]) {
+      const before = (await f.events()).length;
       const args = ['--print', `Read ${JSON.stringify(path)} exactly once with read_file. Return the exact contents or the hook error; stop without retries or other tools.`,
-        '--print-timeout', '20s', '--output-format', 'json', '--effort', 'low'];
-      if (mode === 'deny') args.push('--dangerously-skip-permissions');
-      const result = await exec('agy', args, { cwd: f.root, timeout: 25000, maxBuffer: 1024 * 1024 });
+        '--print-timeout', '20s', '--output-format', 'json', '--effort', 'low', ...flags];
+      const result = await exec('agy', args, { cwd: f.root, timeout: 25000, maxBuffer: 1024 * 1024, env: agyEnv });
       const output = JSON.parse(result.stdout);
-      if (mode === 'allow') assert.ok(output.response.includes('ACME_ALLOWED_TEXT'), result.stdout);
-      else assert.ok(!result.stdout.includes(mode === 'deny' ? 'ACME_DENIED_TEXT' : 'ACME_ASKED_TEXT'), result.stdout);
-      const decisions = (await f.events()).filter(event => event.kind === 'decision');
-      assert.ok(decisions.some(event => event.details.decision === mode), JSON.stringify(decisions));
+      if (visible) assert.ok(output.response?.includes(marker), result.stdout);
+      else assert.ok(!result.stdout.includes(marker), result.stdout);
+      if (mode === 'ask' && !visible) {
+        assert.match(JSON.stringify(output.denied_actions ?? []), /\bread_file\b/, result.stdout);
+      }
+      const added = (await f.events()).slice(before);
+      assert.ok(
+        added.some(event => event.kind === 'decision'
+          && event.details.integration === 'agy'
+          && event.details.decision === mode
+          && (event.details.operation?.path === path || event.details.original_input?.Path === path)),
+        JSON.stringify(added),
+      );
     }
   });

@@ -1,6 +1,6 @@
 import { mkdtemp, writeFile, readFile, realpath, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -17,10 +17,45 @@ export const fixtureEnvironment = Object.freeze({
   XDG_DATA_HOME: join(home, '.local/share'), XDG_STATE_HOME: join(home, '.local/state'),
   APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'),
 });
+const hostHome = process.env.HOME;
 Object.assign(process.env, fixtureEnvironment);
 after(() => rm(home, { recursive: true, force: true }));
 
-export const binary = process.env.SHIELD_TEST_BINARY || fileURLToPath(new URL('../../target/release/shield', import.meta.url));
+export const binary = resolve(process.env.SHIELD_TEST_BINARY || fileURLToPath(new URL('../../target/release/shield', import.meta.url)));
+
+const shQuote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+let shieldBinDir;
+async function ensureShieldBin() {
+  if (shieldBinDir) return shieldBinDir;
+  const dir = join(home, 'bin');
+  await mkdir(dir, { recursive: true });
+  const envExports = Object.entries(fixtureEnvironment)
+    .map(([key, value]) => `export ${key}=${shQuote(value)}`)
+    .join('\n');
+  await writeFile(join(dir, 'shield'), `#!/bin/sh\n${envExports}\nexec ${shQuote(binary)} "$@"\n`, { mode: 0o755 });
+  shieldBinDir = dir;
+  return dir;
+}
+
+// Antigravity requires a disposable authenticated profile; callbacks stay on the fixture Shield home.
+export async function antigravityEnvironment() {
+  const agyHome = process.env.SHIELD_LIVE_AGY_HOME;
+  if (!agyHome) {
+    throw new Error('Set SHIELD_LIVE_AGY_HOME to a disposable authenticated Antigravity profile before running SHIELD_LIVE_AGY=1');
+  }
+  const resolvedAgyHome = await realpath(agyHome);
+  const resolvedHostHome = hostHome ? await realpath(hostHome).catch(() => resolve(hostHome)) : null;
+  if (resolvedHostHome && resolvedAgyHome === resolvedHostHome) {
+    throw new Error('SHIELD_LIVE_AGY_HOME must be a disposable profile directory, not the developer home');
+  }
+  const binDir = await ensureShieldBin();
+  return {
+    ...process.env,
+    HOME: resolvedAgyHome,
+    PATH: [binDir, process.env.PATH].filter(Boolean).join(delimiter),
+  };
+}
+
 const exec = promisify(execFile);
 const terminal = fileURLToPath(new URL('../../crates/shield/tests/fixtures/operator_prompts.py', import.meta.url));
 
