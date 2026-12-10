@@ -50,7 +50,7 @@ URLs, drivers and signing settings are configured separately. Configuration is
 written as quoted JSON, which is valid YAML, and the local overlay is added to
 `.gitignore`.
 
-`init` creates project configuration. `mcp setup` registers agent integrations;
+`init` creates optional project configuration. `setup` (and `mcp setup`) registers agent integrations;
 `signing setup` selects host signing preferences. `config init` remains the
 noninteractive command for an empty version-2 file.
 

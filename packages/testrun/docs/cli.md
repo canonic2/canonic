@@ -54,7 +54,8 @@ Use the [MCP catalog](mcp.md#tool-catalog) for tool names and schemas.
 | `project discover\|list\|show\|status\|start\|open` | Discover and inspect projects, or run a supported [project workflow](projects.md) |
 | `build start\|status\|log\|cancel` | Run and inspect [test-app builds](builds.md) |
 | `diagnostics` | [Plan, collect, query, and export diagnostic evidence](debugging.md) |
-| `mcp serve`, `mcp setup` | Run the MCP server, or register it with agents |
+| `setup` | Register, repair or remove Testrun's agent integration (`mcp setup` runs the same flow) |
+| `mcp serve`, `mcp setup` | Run the MCP server, or manage its agent registration |
 | `signing setup` | Choose the default XCTest signing team |
 | `task stop` | End the host task and keep connected devices available to other clients |
 | `manager status\|blockers\|retry\|operation show\|stop\|drain` | Inspect and recover the background manager |
@@ -167,7 +168,7 @@ command-line forms.
 
 ## Setup commands
 
-Agent registration uses `testrun mcp setup`, defaulting to project scope. Repeat
+Agent registration uses `testrun setup` (or `testrun mcp setup`), defaulting to project scope. Repeat
 `--agent` to select several agents, use `--remove` for targeted removal and
 `--dry-run --json` to inspect selected changes without a prompt or writes.
 Applying needs terminal confirmation or `--yes`; `--json` alone cannot apply setup.

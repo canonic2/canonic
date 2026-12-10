@@ -923,6 +923,8 @@ pub(super) enum Command {
     Docs(DocsCommand),
     /// Detect application projects and create reviewed Testrun configuration.
     Init(super::init::Options),
+    /// Install, repair or remove Testrun's agent integration (project scope by default).
+    Setup(crate::agent_setup::Options),
     /// Initialize, validate or inspect optional test-build configuration.
     Config {
         /// Project directory that holds the configuration.
@@ -1092,7 +1094,7 @@ pub(super) enum McpCommand {
         #[arg(long)]
         check: bool,
     },
-    /// Install, repair or remove selected agent MCP registrations (project scope by default).
+    /// Install, repair or remove Testrun's MCP registration; testrun setup is the primary entry point.
     Setup(crate::agent_setup::Options),
 }
 #[derive(Subcommand)]
@@ -1560,63 +1562,64 @@ mod tests {
         }
     }
     #[test]
-    fn mcp_setup_defaults_to_project_and_keeps_explicit_selection() {
-        let input = parse(&[
-            "mcp",
-            "setup",
-            "--agent",
-            "codex",
-            "--agent",
-            "claude",
-            "--dry-run",
-            "--json",
-        ]);
-        assert!(input.json);
-        let Command::Mcp(McpCommand::Setup(options)) = input.command else {
-            panic!("Expected MCP setup")
-        };
-        assert_eq!(options.scope, crate::agent_setup::Scope::Project);
-        assert_eq!(options.agents, ["codex", "claude"]);
-        assert!(options.dry_run);
-        assert!(!options.yes);
-        let Command::Mcp(McpCommand::Setup(options)) = parse(&[
-            "mcp", "setup", "--scope", "user", "--remove", "--agent", "kimi", "--yes",
-        ])
-        .command
-        else {
-            panic!("Expected MCP setup")
-        };
-        assert_eq!(options.scope, crate::agent_setup::Scope::User);
-        assert!(options.remove && options.yes);
+    fn setup_and_mcp_setup_default_to_project_and_keep_explicit_selection() {
+        for prefix in [vec!["setup"], vec!["mcp", "setup"]] {
+            let mut preview_args = prefix.clone();
+            preview_args.extend([
+                "--agent",
+                "codex",
+                "--agent",
+                "claude",
+                "--dry-run",
+                "--json",
+            ]);
+            let input = parse(&preview_args);
+            assert!(input.json);
+            let options = match input.command {
+                Command::Setup(options) | Command::Mcp(McpCommand::Setup(options)) => options,
+                _ => panic!("Expected setup command for {prefix:?}"),
+            };
+            assert_eq!(options.scope, crate::agent_setup::Scope::Project);
+            assert_eq!(options.agents, ["codex", "claude"]);
+            assert!(options.dry_run);
+            assert!(!options.yes);
+
+            let mut remove_args = prefix.clone();
+            remove_args.extend(["--scope", "user", "--remove", "--agent", "kimi", "--yes"]);
+            let options = match parse(&remove_args).command {
+                Command::Setup(options) | Command::Mcp(McpCommand::Setup(options)) => options,
+                _ => panic!("Expected setup command for {prefix:?}"),
+            };
+            assert_eq!(options.scope, crate::agent_setup::Scope::User);
+            assert!(options.remove && options.yes);
+        }
         for args in [vec!["serve"], vec!["setup", "mcp"]] {
             assert!(CommandLine::try_parse_from(std::iter::once("testrun").chain(args)).is_err());
         }
     }
     #[test]
     fn reset_tool_permissions_is_exposed_by_testrun_setup() {
-        let input = parse(&[
-            "mcp",
-            "setup",
-            "--agent",
-            "codex",
-            "--reset-tool-permissions",
-            "--dry-run",
-            "--json",
-        ]);
-        let Command::Mcp(McpCommand::Setup(options)) = input.command else {
-            panic!("Expected MCP setup");
-        };
-        assert!(options.reset_tool_permissions && options.dry_run && input.json);
-        assert!(
-            CommandLine::try_parse_from([
-                "testrun",
-                "mcp",
-                "setup",
+        for prefix in [vec!["setup"], vec!["mcp", "setup"]] {
+            let mut args = prefix.clone();
+            args.extend([
+                "--agent",
+                "codex",
                 "--reset-tool-permissions",
-                "--remove",
-            ])
-            .is_err()
-        );
+                "--dry-run",
+                "--json",
+            ]);
+            let input = parse(&args);
+            let options = match input.command {
+                Command::Setup(options) | Command::Mcp(McpCommand::Setup(options)) => options,
+                _ => panic!("Expected setup command for {prefix:?}"),
+            };
+            assert!(options.reset_tool_permissions && options.dry_run && input.json);
+
+            let mut conflict = vec!["testrun"];
+            conflict.extend(prefix);
+            conflict.extend(["--reset-tool-permissions", "--remove"]);
+            assert!(CommandLine::try_parse_from(conflict).is_err());
+        }
     }
     #[test]
     fn browser_commands_use_explicit_engines_and_strict_bounded_request_envelopes() {

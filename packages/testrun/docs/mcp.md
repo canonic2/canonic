@@ -106,8 +106,9 @@ lane and normal cancellation: a cancelled request receives no reply. The CLI's
 
 ## Agent setup
 
-Run `testrun mcp setup` in a project to choose agents and review their MCP
-registration. Project scope is the default.
+Run `testrun setup` in a project to choose agents and review their MCP
+registration (`testrun mcp setup` runs the same registration workflow). Project
+scope is the default.
 
 On Unix, guided install or repair preselects available agents whose CLIs are
 executable on `PATH`, without starting them. Press Space to change any mark.
@@ -119,11 +120,11 @@ detection. Detection does not verify agent versions, sign-in or MCP connectivity
 To select agents directly:
 
 ```sh
-testrun mcp setup --agent codex --agent claude
-testrun mcp setup --agent kimi
-testrun mcp setup --scope user --agent qwen
-testrun mcp setup --remove --agent codex
-testrun mcp setup --agent codex --dry-run --json
+testrun setup --agent codex --agent claude
+testrun setup --agent kimi
+testrun setup --scope user --agent qwen
+testrun setup --remove --agent codex
+testrun setup --agent codex --dry-run --json
 ```
 
 New or changed registrations and removals require terminal confirmation or
@@ -149,7 +150,7 @@ Select `hub` in a project configured for Hub. Hub publishes the definition to
 the agents each developer selects.
 
 ```sh
-testrun mcp setup --agent hub
+testrun setup --agent hub
 hub setup
 ```
 
@@ -161,7 +162,7 @@ is missing. Rerun it to publish later changes.
 
 Setup preserves unrecognized and edited definitions for review. Use `hub`
 alone when installing through the publisher. To switch from native setup,
-remove the native entry first. Use `testrun mcp setup --remove --agent hub`
+remove the native entry first. Use `testrun setup --remove --agent hub`
 to remove the owned definition.
 
 The setup review and `--dry-run --json` show each agent's identifier,
@@ -177,7 +178,7 @@ or Codex. Ordinary setup uses saved choices or the product defaults.
 Marked tools run without asking; unmarked tools ask each time. Every tool is
 marked by default, and a later setup starts from the approvals already
 configured. The page labels saved selections. Use
-`testrun mcp setup --agent codex --reset-tool-permissions` to restore current
+`testrun setup --agent codex --reset-tool-permissions` to restore current
 defaults; add `--dry-run --json` to preview without writes. Reset conflicts with
 `--remove` and retains normal setup authorization.
 Press Space to unmark a tool and Enter to continue. Codex gets an
@@ -196,7 +197,7 @@ The three read-only documentation tools share these defaults. When an existing
 install has saved approvals, setup keeps the tools you unmarked, also when a
 release drops one and a later release offers it again, and approves tools
 added to Testrun since, after you review the change. Re-run
-`testrun mcp setup` after an update, then reload the host. Hub and
+`testrun setup` after an update, then reload the host. Hub and
 Claude Code approvals saved by a release that did not record its offered
 tools keep every unmarked tool until you choose once with `--tool-permissions`
 or `--reset-tool-permissions`; Codex approvals from any release approve the

@@ -8,13 +8,16 @@ browser pages. `view set` is the command that changes the user's canvas.
 
 Check that your terminal and agent can find the
 [Workbench command](extension.md#the-workbench-command). Then run setup from a
-project containing `workbench.yaml` or `.config/workbench.yaml`:
+project folder (creating `workbench.yaml` and `workbench-env.d.ts` if missing,
+and registering your agents):
 
 ```sh
-workbench mcp setup
+workbench setup
 ```
 
-Choose the agents to configure and review the paths, launch command and tool
+Pass `--no-agents` to initialize the project files without configuring agents,
+or use `workbench mcp setup` for registration-only management in an existing
+project. Choose the agents to configure and review the paths, launch command and tool
 approvals before applying. Project scope is the default. A project configured
 for Hub offers a server definition for `hub`, which publishes it to the agents
 each developer selects. The picker shows the available agents and
@@ -23,8 +26,8 @@ identifies any that require user-scope or manual setup.
 For an explicit, noninteractive workflow, inspect first:
 
 ```sh
-workbench mcp setup --agent claude --agent codex --dry-run --json
-workbench mcp setup --agent claude --agent codex --yes --json
+workbench setup --agent claude --agent codex --dry-run --json
+workbench setup --agent claude --agent codex --yes --json
 ```
 
 For Codex and Claude Code, setup also installs the `UserPromptSubmit` hook
@@ -53,7 +56,7 @@ scopes, so agents must find `workbench` on `PATH`.
 All Workbench tools are selected for approval by default where the host supports
 per-tool settings, including canvas-changing and interactive tools.
 Existing saved choices remain in effect on repair and are labeled in the picker.
-Run `workbench mcp setup --agent codex --reset-tool-permissions` to restore current
+Run `workbench setup --agent codex --reset-tool-permissions` to restore current
 defaults; add `--dry-run --json` to preview without writes. Reset conflicts with
 `--remove` and retains normal setup authorization. You can also use
 `--tool-permissions` to open the permissions picker before applying setup.

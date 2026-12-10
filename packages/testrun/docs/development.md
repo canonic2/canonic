@@ -179,7 +179,7 @@ fixture uses a 720×1280 display; product deadlines are unchanged.
 `host_setup.rs` owns shared signing selection; `host_setup/identities.rs` reads
 certificate-derived teams, and `host_setup/storage.rs` owns locked per-user
 settings transactions. `cli/setup.rs` owns terminal prompts
-and `signing setup` presentation. `mcp setup` composes `agent_setup.rs`, whose
+and `signing setup` presentation. `setup` (and `mcp setup`) composes `agent_setup.rs`, whose
 `agent_setup/` modules own host codecs, ownership, review and recovery; it does
 not contact the manager.
 `device/signing.rs` owns provisioning rules.
