@@ -114,7 +114,7 @@ jobs:
     needs: [build, build-macos]
     if: inputs.publish && github.ref == 'refs/heads/main' && github.sha == inputs.commit
     runs-on: ubuntu-24.04
-    environment: hub-release
+    environment: linux-release
     timeout-minutes: 30
     permissions:
       contents: write
@@ -147,7 +147,7 @@ jobs:
           SIGNING_PUBLIC_PEM: ${{ vars.CANONIC_LINUX_SIGNING_PUBLIC_PEM }}
           CANONIC_MACOS_SIGNING_FINGERPRINT: ${{ vars.CANONIC_MACOS_SIGNING_FINGERPRINT }}
         run: |
-          : "${SIGNING_PUBLIC_PEM:?Set the hub-release public signing key}"
+          : "${SIGNING_PUBLIC_PEM:?Set the linux-release public signing key}"
           export CANONIC_LINUX_SIGNING_PUBLIC_KEY="$RUNNER_TEMP/canonic-linux-release.pub"
           printf '%s\n' "$SIGNING_PUBLIC_PEM" > "$CANONIC_LINUX_SIGNING_PUBLIC_KEY"
           cargo xtask release "$RELEASE_VERSION" --artifacts ../../release-output --commit "$GITHUB_SHA"
