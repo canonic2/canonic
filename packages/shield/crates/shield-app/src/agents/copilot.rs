@@ -1,6 +1,6 @@
-//! Copilot CLI's camelCase hooks. Native events are fixed by installation;
-//! neither an event discriminator nor a tool invocation ID is in the payload.
-use super::{AgentAdapter, AgentSpec, Decision, Event, Reply, Request, text};
+//! Copilot CLI's camelCase hooks. Installation fixes the native event name,
+//! and newer payloads carry a tool invocation ID.
+use super::{AgentAdapter, AgentSpec, Decision, Event, Reply, Request, optional, text};
 use crate::{enforcement::protocol::NativeApproval, review::Error};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -66,6 +66,7 @@ impl AgentAdapter for Copilot {
         input.as_object()?;
         let tool = text(&host["toolName"], 256)?;
         let cwd = native_absolute(&host["cwd"])?;
+        let tool_id = optional(host.get("toolCallId"), |value| text(value, 128)).ok()?;
         let shield_tool = tool
             .strip_prefix("shield-")
             .filter(|name| crate::review::mcp::is_tool(name));
@@ -94,7 +95,7 @@ impl AgentAdapter for Copilot {
             },
             tool,
             input,
-            tool_id: None,
+            tool_id,
             shield_tool,
             session: text(&host["sessionId"], 4096)?,
             cwd: cwd.into(),

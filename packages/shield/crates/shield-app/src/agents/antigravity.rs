@@ -1,5 +1,5 @@
 //! Antigravity CLI native hooks, including pre-1.5.4 payloads.
-use super::{AgentAdapter, AgentSpec, Decision, Event, Reply, Request, text};
+use super::{AgentAdapter, AgentSpec, Decision, Event, Reply, Request, optional, text};
 use crate::{enforcement::protocol::NativeApproval, review::Error};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -298,13 +298,6 @@ impl AgentAdapter for Antigravity {
     ) -> Result<(), Error> {
         setup::diagnose(source, owned, diagnostics)
     }
-}
-
-fn optional<'a, T>(
-    value: Option<&'a Value>,
-    parse: impl FnOnce(&'a Value) -> Option<T>,
-) -> Result<Option<T>, ()> {
-    value.map(|value| parse(value).ok_or(())).transpose()
 }
 
 fn shell_context<'a>(

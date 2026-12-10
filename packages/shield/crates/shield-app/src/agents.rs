@@ -552,6 +552,13 @@ fn text(value: &Value, max: usize) -> Option<&str> {
         .filter(|s| !s.is_empty() && s.len() <= max && !s.contains('\0'))
 }
 
+fn optional<'a, T>(
+    value: Option<&'a Value>,
+    parse: impl FnOnce(&'a Value) -> Option<T>,
+) -> Result<Option<T>, ()> {
+    value.map(|value| parse(value).ok_or(())).transpose()
+}
+
 fn envelope<'a>(host: &'a Value, adapter: &dyn AgentAdapter) -> Option<Request<'a>> {
     let event_name = text(&host["hook_event_name"], 128)?;
     let event = adapter.event(event_name)?;

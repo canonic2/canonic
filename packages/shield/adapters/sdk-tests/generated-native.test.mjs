@@ -49,6 +49,18 @@ for (const host of ['copilot', 'opencode']) {
         const decisions = events.filter(event => event.kind === 'decision' && event.provenance.agent === host);
         assert.equal(decisions.length, 1, JSON.stringify(events));
         assert.equal(decisions[0].details.decision, decision);
+        if (host === 'copilot' && decision === 'allow') {
+          const [before] = decisions;
+          assert.equal(before.provenance.host_event_name, 'preToolUse');
+          assert.equal(before.provenance.tool_use_id, 'native-acceptance-call');
+          const completions = events.filter(event => event.kind === 'completion' &&
+            event.provenance.agent === host && event.provenance.host_event_name === 'postToolUse');
+          assert.equal(completions.length, 1, JSON.stringify(events));
+          const [after] = completions;
+          assert.equal(after.provenance.tool_use_id, before.provenance.tool_use_id);
+          assert.equal(after.links.request_id, before.links.request_id);
+          assert.equal(after.links.decision_event_id, before.event_id);
+        }
         if (host === 'opencode' && decision === 'ask') assert.equal(decisions[0].details.host_decision, 'deny');
         t.diagnostic(`${host} ${decision}: generated callback decision recorded; native content ${decision === 'allow' ? 'observed' : 'withheld'}; ${local.result.requests} loopback requests`);
       });

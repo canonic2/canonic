@@ -42,14 +42,14 @@ export function preflight(host) {
     const env = environment(host);
     const version = await command(host, host === 'copilot' ? ['--no-auto-update', '--disable-client-telemetry', '--version'] : ['--version'], { env, timeoutMs: 15_000 });
     assert.equal(version.code, 0, version.stderr);
-    assert.match(version.stdout, host === 'copilot' ? /\b1\.0\.105\b/ : /\b1\.14\.27\b/,
+    assert.match(version.stdout, host === 'copilot' ? /\b1\.0\.124\b/ : /\b1\.14\.27\b/,
       'Installed isolated runtime differs from the pinned evidence; stop and review its contract');
     if (host === 'copilot') {
       const options = await command(host, ['--help'], { env, timeoutMs: 15_000 });
       assert.equal(options.code, 0, options.stderr);
       assert.match(options.stdout, /--disable-mcp-server\s+<[^>]+>/,
         'Focused native file callbacks require the documented per-server disable option');
-      for (const [topic, required] of [['environment', /COPILOT_OFFLINE/], ['providers', /COPILOT_PROVIDER_BASE_URL/]]) {
+      for (const [topic, required] of [['environment', /COPILOT_OFFLINE/], ['providers-env', /COPILOT_PROVIDER_BASE_URL/]]) {
         const help = await command(host, ['help', topic], { env, timeoutMs: 15_000 });
         assert.equal(help.code, 0, help.stderr);
         assert.match(help.stdout, required, 'Offline/local provider route is a prerequisite');

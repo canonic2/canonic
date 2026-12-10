@@ -39,18 +39,21 @@ fn bound(event: &Value) -> bool {
         })
 }
 
-/// Native prompt-capable `PreToolUse` hooks (Claude Code and Antigravity CLI)
-/// can emit a paired `PostToolUse` with `tool_use_id` after the user accepts
-/// the host prompt. Link observed execution to the original Ask without
-/// inventing an operator approval record.
+/// Claude Code, Antigravity CLI and Copilot CLI can report a paired completion
+/// with `tool_use_id` after the user accepts a native tool prompt. Link
+/// observed execution to the original Ask without recording operator approval.
 fn linkable(event: &Value) -> bool {
+    let provenance = &event["provenance"];
     event["details"]["host_decision"] == "allow"
-        || (event["provenance"]["surface"] == "hook"
+        || (provenance["surface"] == "hook"
             && matches!(
-                event["provenance"]["agent"].as_str(),
-                Some("claude" | "agy")
+                (
+                    provenance["agent"].as_str(),
+                    provenance["host_event_name"].as_str()
+                ),
+                (Some("claude" | "agy"), Some("PreToolUse"))
+                    | (Some("copilot"), Some("preToolUse"))
             )
-            && event["provenance"]["host_event_name"] == "PreToolUse"
             && event["details"]["host_decision"] == "ask"
             && event["details"]["disposition"] == "approval_required")
 }
@@ -435,23 +438,38 @@ mod tests {
     fn only_prompt_capable_native_pre_tool_decisions_accept_ask_completions() {
         for request in [Value::Null, json!("original")] {
             for variant in [
-                "claude", "agy", "blocked", "codex", "sdk", "denied", "handoff",
+                "claude",
+                "agy",
+                "copilot",
+                "copilot_failure",
+                "copilot_foreign_event",
+                "blocked",
+                "codex",
+                "sdk",
+                "denied",
+                "handoff",
             ] {
+                let (agent, before, after) = match variant {
+                    "copilot" => ("copilot", "preToolUse", "postToolUse"),
+                    "copilot_failure" => ("copilot", "preToolUse", "postToolUseFailure"),
+                    "copilot_foreign_event" => ("copilot", "PreToolUse", "postToolUse"),
+                    "agy" | "codex" => (variant, "PreToolUse", "PostToolUse"),
+                    _ => ("claude", "PreToolUse", "PostToolUse"),
+                };
                 let mut decided = decision("original");
                 let mut completed = completion();
-                decided["provenance"]["agent"] = json!("claude");
+                decided["provenance"]["agent"] = json!(agent);
+                decided["provenance"]["host_event_name"] = json!(before);
                 decided["details"]["host_decision"] = json!("ask");
                 decided["details"]["disposition"] = json!("approval_required");
                 match variant {
-                    "agy" => decided["provenance"]["agent"] = json!("agy"),
                     "blocked" => decided["details"]["disposition"] = json!("blocked"),
-                    "codex" => decided["provenance"]["agent"] = json!("codex"),
-                    "sdk" => decided["provenance"]["host_event_name"] = json!("Before"),
+                    "sdk" => decided["provenance"]["surface"] = json!("sdk"),
                     "denied" => decided["details"]["host_decision"] = json!("deny"),
                     _ => {}
                 }
                 completed["provenance"] = decided["provenance"].clone();
-                completed["provenance"]["host_event_name"] = json!("PostToolUse");
+                completed["provenance"]["host_event_name"] = json!(after);
                 completed["details"]["reported_request_id"] = request.clone();
                 let mut events = vec![decided];
                 if variant == "handoff" {
@@ -462,7 +480,7 @@ mod tests {
                 let result = view(events, 5000);
                 assert_eq!(
                     result.last().unwrap()["links"]["request_id"] == "original",
-                    matches!(variant, "claude" | "agy"),
+                    matches!(variant, "claude" | "agy" | "copilot" | "copilot_failure"),
                     "{variant}: {request}"
                 );
             }
