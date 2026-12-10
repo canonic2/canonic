@@ -914,8 +914,55 @@ pub(crate) fn command_waiting(
             }
         }
     }
+    observe_shield(&cli.command, &mut result);
     storage::assessment::decorate(&root, &mut result)?;
     Ok(result)
+}
+
+/// Adds whether Shield enforces the checkout to `workspace show`, to a
+/// finished creation and to the operation that a waiting caller follows
+/// instead, beside Hub's own agent setup. Shield is asked live, once, so the
+/// readiness follows Shield's setup when a person completes it.
+fn observe_shield(command: &crate::interface::cli::Command, result: &mut serde_json::Value) {
+    use crate::interface::cli::{Command, OperationCommand};
+    let view = match command {
+        Command::Workspace {
+            command: WorkspaceCommand::Show { .. },
+        } => result,
+        // Attachment runs no Shield setup (an attached folder is the user's
+        // own), so it asks Shield nothing; `hub setup` registers its folder
+        // this way and reports Shield's setup itself.
+        Command::Workspace {
+            command:
+                WorkspaceCommand::Create { no_wait: false, .. }
+                | WorkspaceCommand::Prepare { no_wait: false, .. },
+        }
+        | Command::Operation {
+            command: OperationCommand::Show { .. },
+        } if result["operation"]["phase"] == "succeeded" => {
+            let Some(workspace) = result.get_mut("workspace") else {
+                return;
+            };
+            workspace
+        }
+        _ => return,
+    };
+    // While Hub's own setup of the checkout is withheld, its next action comes
+    // first: creation ran no Shield setup, and Shield's status would only send
+    // the caller to the wrong tool. Projects without Hub agent configuration
+    // still report Shield, because creation sets Shield up there too.
+    if !matches!(
+        view["agent_setup"]["status"].as_str(),
+        None | Some("configured")
+    ) {
+        return;
+    }
+    let Some(checkout) = view["checkout"]["path"].as_str().map(Path::new) else {
+        return;
+    };
+    if let Some(report) = crate::integrations::shield::readiness(checkout) {
+        view["shield"] = report.view(checkout);
+    }
 }
 
 fn refresh_preparation(

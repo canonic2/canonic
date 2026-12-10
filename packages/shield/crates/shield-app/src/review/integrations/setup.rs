@@ -928,6 +928,11 @@ fn sync_prefix_rules_for(
     publication: &review::publication::ProjectionLease,
 ) -> Result<(), Error> {
     publication.check(context)?;
+    // Automatic maintenance has no review to bind; the agent output upkeep
+    // that follows it publishes the prefix rules from the policy files.
+    if plan.is_some_and(Plan::automatic) {
+        return Ok(());
+    }
     let root = Path::new(&context.project_root);
     let Ok((state, evaluator)) =
         super::Store::open(root).and_then(|store| store.read_current_evaluated())

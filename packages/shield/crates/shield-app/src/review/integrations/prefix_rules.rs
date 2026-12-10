@@ -182,6 +182,40 @@ pub(in crate::review) fn sync_effective(
     files::publish(root, &changes)
 }
 
+/// Bring each registered adapter's prefix rules file to `evaluator`'s policy
+/// at the maintenance point under legacy policy, which activation also
+/// publishes unreviewed. Under explicit policy every write and removal of the
+/// file stays with reviewed `shield mcp setup`, so Codex's loaded prefixes are
+/// retired only through that review. The caller holds the
+/// projection-publication lease.
+pub(in crate::review) fn maintain(
+    root: &Path,
+    meta: &Value,
+    evaluator: &crate::configuration::Evaluator,
+    enabled: bool,
+) -> Result<(), Error> {
+    if evaluator.effective().explicit_access() {
+        return Ok(());
+    }
+    sync_for(root, meta, evaluator.codex_prefixes(), enabled, None)
+}
+
+/// Whether `changes` only publish an explicit policy's missing Codex prefix
+/// rules file, with the ignore entry a home-relative executable prefix adds
+/// beside it. That file grants nothing until a reviewed setup writes it, so
+/// coverage reports it as advice rather than a repair. Any other change, such
+/// as a stale or edited file, still needs repair.
+fn unpublished(changes: &[files::Change]) -> bool {
+    let path = codex_path();
+    let created = |change: &files::Change| {
+        Some(change.path.as_str()) == path && change.before.is_none() && change.after.is_some()
+    };
+    changes.iter().any(created)
+        && changes
+            .iter()
+            .all(|change| created(change) || change.path == CODEX_RULES_IGNORE)
+}
+
 /// The prefixes of the current activation, from its prepared snapshot.
 pub(in crate::review) fn active(root: &Path) -> Result<Vec<CodexPrefix>, Error> {
     let snapshot = crate::runtime::Project::open(root)
@@ -272,22 +306,30 @@ pub(crate) fn drifted(root: &Path, prefixes: &[CodexPrefix]) -> bool {
     })
 }
 
-/// Report a missing, stale, edited or unowned prefix rules file.
+/// The advisory for an explicit policy's unpublished Codex prefix rules.
+pub(in crate::review) const UNPUBLISHED: &str =
+    "Codex prefix rules are not published; review them with shield mcp setup";
+
+/// Report prefix rules repairs and return any advisory for a missing file
+/// under explicit policy.
 pub(in crate::review) fn diagnose(
     root: &Path,
     meta: &Value,
     prefixes: &[CodexPrefix],
     enabled: bool,
+    explicit: bool,
     diagnostics: &mut Vec<&'static str>,
-) {
+) -> Option<&'static str> {
     let prefixes = if enabled { prefixes } else { &[] };
-    match plan(root, meta, prefixes) {
-        Ok(changes) if changes.is_empty() => {}
-        Ok(_) => diagnostics
-            .push("agent prefix rules differ from the active policy; run shield mcp setup"),
-        Err(Error::Invalid(message)) => diagnostics.push(message),
-        Err(_) => diagnostics.push("agent prefix rules file is unreadable"),
-    }
+    let repair = match plan(root, meta, prefixes) {
+        Ok(changes) if changes.is_empty() => return None,
+        Ok(changes) if explicit && unpublished(&changes) => return Some(UNPUBLISHED),
+        Ok(_) => "agent prefix rules differ from the active policy; run shield mcp setup",
+        Err(Error::Invalid(message)) => message,
+        Err(_) => "agent prefix rules file is unreadable",
+    };
+    diagnostics.push(repair);
+    None
 }
 
 #[cfg(test)]

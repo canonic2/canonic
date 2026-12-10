@@ -607,7 +607,10 @@ revisions. `agent_list` and `agent_show` report host-thread agent capabilities.
 connection or CLI started them, as entries with `source: "terminal"`, `kind`,
 `execution`, execution `state`, `turn_observable` and `attach_command`.
 Pass the execution ID as `agent` to `agent_show` in the same workspace to
-inspect the terminal. A terminal started through a
+inspect the terminal. For Claude Code started by `agent_start` or `agent_run`,
+both tools report the launch selection while the session's owner can report it.
+`permission_mode` is `auto` or `host_default`; `permission_mode_reason` is
+present for `host_default`. Other agent kinds omit both fields. A terminal started through a
 project manager from an earlier Hub release isn't listed; see
 [See the agents in a workspace](agents.md#see-the-agents-in-a-workspace). Read a terminal's output with
 `agent_terminal_read` from the connection that started it. The output is

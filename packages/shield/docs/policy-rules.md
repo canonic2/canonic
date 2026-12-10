@@ -1359,7 +1359,10 @@ from selected packs after applying their profiles, conditions and overrides,
 and from active custom rules. An effective Allow with a declared prefix
 contributes to `.codex/rules/shield.rules`. Ask, Deny and disabled rules
 contribute nothing. An ordinary Allow needs a prefix declaration to grant
-Codex host access. A position can list alternatives:
+Codex host access. With explicit policy, a workspace without the file stays
+healthy and `shield status` points to `shield mcp setup` to review and publish
+the prefixes. A stale or edited file still needs repair. A position can list
+alternatives:
 
 ```yaml
     agents:

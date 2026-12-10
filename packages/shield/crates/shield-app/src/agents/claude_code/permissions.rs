@@ -11,6 +11,23 @@ pub(crate) struct Update {
     pub(crate) added: BTreeSet<String>,
 }
 
+/// Whether every entry in `owned` is still in its decision's list in the
+/// settings `source`. A missing entry is the user's edit, which unreviewed
+/// maintenance must not undo.
+pub(crate) fn holds(source: Option<&str>, owned: &Rules) -> Result<bool, Error> {
+    let settings = super::super::setup::parse(source)?;
+    Ok(owned.iter().all(|(rule, decision)| {
+        let key = match decision {
+            Decision::Allow => "allow",
+            Decision::Ask => "ask",
+            Decision::Deny => "deny",
+        };
+        settings["permissions"][key]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|item| item == rule))
+    }))
+}
+
 pub(crate) fn merge(
     source: Option<&str>,
     previous: &Rules,

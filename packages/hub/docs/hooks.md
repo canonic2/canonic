@@ -108,7 +108,7 @@ hooks:
 
 | Event | When it runs |
 | --- | --- |
-| `after_checkout` | After file copies in a new managed Git or Gate checkout, before the workspace is ready. Accepts `command` and `secrets_sync`. |
+| `after_checkout` | After file copies and agent setup (Hub's, then Shield's where the checkout uses Shield) in a new managed Git or Gate checkout, before the workspace is ready. Accepts `command` and `secrets_sync`. |
 | `before_launch` | Before a new generation of the named service or command launches. A failure blocks the launch. |
 | `after_ready` | Once per generation, when the named service first passes readiness. |
 | `after_completion` | After the named finite command exits and Hub verifies its cleanup. Its exit status stays visible if the hook fails. |

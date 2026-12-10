@@ -183,6 +183,28 @@ permission picker. Existing explicit approval settings remain in effect.
 When Shield supplies an integration, Hub publishes its definition and hooks;
 Shield continues to own policy and enforcement.
 
+### Shield setup
+
+When the folder holds Shield's configuration (`.shield/config.yml` or
+`.config/shield/config.yml`), and `shield` is on Hub's `PATH` or your
+configuration selects Shield as the permission authority, `hub setup` and MCP
+`setup` finish by running Shield's own setup for that folder, after Hub's
+entries, Shield's hooks among them, are in place. The result reports it under
+`shield`:
+
+| `shield.status` | Meaning | What to do |
+| --- | --- | --- |
+| `configured` | Shield set up the folder and enforces it | Nothing |
+| `setup_required` | Shield needs changes a person must review, or refused; `error` carries Shield's code and message | Run `next_action`: `shield setup` in a terminal, or Shield's MCP `setup` |
+| `disabled` | Shield is set up, but its enforcement is turned off in this folder | Run `next_action`: `shield enable` in a terminal, or Shield's MCP `enable` |
+| `unavailable` | Hub couldn't run `shield`, or it didn't answer in time | Install Shield on Hub's `PATH`, or check `shield status` in the folder, then run `hub setup` again |
+
+Shield's routine updates need no new decision, so a repeated `hub setup`
+settles them quietly. Hub never answers Shield's review for you. A dry run
+reports `shield.setup: after_publication` and runs nothing. Other folders have
+no `shield` field, and Hub doesn't run Shield there. On Windows, where Shield's
+own setup is the route, Hub doesn't run it and reports `setup_required`.
+
 When your configuration selects Shield as the permission authority, Hub names
 it in the short setup review and leaves enforcement unverified. Use
 `shield status` and `shield doctor` in the target project to check enforcement.

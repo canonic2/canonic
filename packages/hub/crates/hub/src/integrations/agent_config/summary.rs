@@ -262,7 +262,28 @@ pub(crate) fn compact(review: &Value) -> Value {
     if diagnostics.is_array() {
         compact["recovery_diagnostics"] = diagnostics.clone();
     }
+    if let Some(shield) = review.get("shield") {
+        compact["shield"] = shield.clone();
+    }
     compact
+}
+
+/// The line for Shield's part of setup, when the folder uses Shield.
+fn shield_line(shield: &Value) -> Option<String> {
+    Some(match shield["status"].as_str() {
+        Some("configured") => "Shield set up.".to_owned(),
+        Some(_) => format!(
+            "{}. Next: {}",
+            shield["message"].as_str().unwrap_or("Shield isn't set up"),
+            shield["next_action"]["command"]
+                .as_str()
+                .unwrap_or("shield setup")
+        ),
+        None if shield["setup"] == "after_publication" => {
+            "  Set up Shield after publication".into()
+        }
+        None => return None,
+    })
 }
 
 fn discard_review(review: &Value) -> String {
@@ -317,9 +338,11 @@ pub(crate) fn human(review: &Value) -> String {
         if value["reload_required"] == true {
             lines.push(format!("Reload {agents} to load the integrations."));
         }
+        lines.extend(shield_line(&value["shield"]));
     } else {
         lines.extend(strings(&value["changes"]).map(|change| format!("  {change}")));
         lines.extend(strings(&value["recovery_diagnostics"]).map(str::to_owned));
+        lines.extend(shield_line(&value["shield"]));
         if value["changes"].as_array().is_some_and(Vec::is_empty) {
             lines.push("Already configured.".into());
         }

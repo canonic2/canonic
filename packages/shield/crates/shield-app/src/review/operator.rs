@@ -235,6 +235,15 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             }
             Err(error) => return Err(error),
         }
+    } else if matches!(
+        &input.command,
+        PublicCommand::Mcp(crate::cli::public::Mcp {
+            command: McpCommand::Setup(setup),
+        }) if setup.dry_run
+    ) {
+        // A preview writes nothing, so it skips the first-use maintenance
+        // `review::open` performs, which publishes agent files.
+        project_with(&start, super::open_authorization)?
     } else {
         project(&start)?
     };

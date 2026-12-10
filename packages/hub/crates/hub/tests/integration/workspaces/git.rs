@@ -1754,16 +1754,15 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     fs::write(home.join(".claude/.claude.json"), "{}").unwrap();
     let tools = project.with_file_name("tools");
     fs::create_dir(&tools).unwrap();
-    // Fixtures: Claude Code records each launch's arguments, and a relay
-    // launch (`-p`) then fails at startup; Shield prints whatever status the
-    // test leaves in its file, or fails without one.
+    // Claude records each launch's arguments and waits for input. Shield
+    // prints the status the test leaves in its file, or fails without one.
     let launches = project.with_file_name("claude-launches");
     let status = project.with_file_name("shield-status.json");
     for (name, script) in [
         (
             "claude",
             format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\ncase \" $* \" in *' -p '*) exit 23;; esac\nwhile IFS= read -r line; do :; done\n",
+                "#!/bin/sh\necho \"$*\" >> '{}'\nwhile IFS= read -r line; do :; done\n",
                 launches.display()
             ),
         ),
@@ -1839,6 +1838,68 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         assert_eq!(reply["data"]["outcome"], "terminal_started", "{reply}");
         reply["data"].clone()
     };
+    let list = |client: &mut super::mcp::Client| {
+        client.call("agent_list", json!({"workspace":"shielded"}))["data"]["agents"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let mut inspection = super::mcp::Client::start_command(&manager.root, project, hub());
+    let assert_modes =
+        |client: &mut super::mcp::Client, execution: &Value, mode: &str, reason: Option<&str>| {
+            let listed = list(client)
+                .into_iter()
+                .find(|row| row["execution"] == *execution)
+                .unwrap();
+            let shown = client.call(
+                "agent_show",
+                json!({"workspace":"shielded","agent":execution}),
+            );
+            for row in [&listed, &shown["data"]["agent"]] {
+                assert_eq!(row["permission_mode"], mode, "{row}");
+                assert_eq!(
+                    row.get("permission_mode_reason").and_then(Value::as_str),
+                    reason,
+                    "{row}"
+                );
+                assert_eq!(
+                    row.get("permission_mode_reason").is_some(),
+                    reason.is_some(),
+                    "{row}"
+                );
+            }
+        };
+    let inspect_relay = |client: &mut super::mcp::Client,
+                         inspection: &mut super::mcp::Client,
+                         launch: usize,
+                         mode: &str,
+                         reason: Option<&str>| {
+        let before = list(inspection);
+        let task = client.agent_task(json!({
+            "kind":"claude","workspace":"shielded","prompt":"Report the mode"
+        }));
+        let arguments = arguments_of(launch);
+        assert!(arguments.contains(" -p "), "{arguments}");
+        assert_eq!(
+            arguments.contains("--permission-mode auto"),
+            mode == "auto",
+            "{arguments}"
+        );
+        let agents = list(inspection);
+        let relay = agents
+            .iter()
+            .find(|row| {
+                !before
+                    .iter()
+                    .any(|previous| previous["execution"] == row["execution"])
+            })
+            .unwrap_or_else(|| panic!("{agents:?}"));
+        // A new probe now would select a different mode from this launch.
+        set_shield(shield("enabled", mode == "auto"));
+        assert_modes(inspection, &relay["execution"], mode, reason);
+        let cancelled = client.tasks("tasks/cancel", json!({"taskId":task}));
+        assert_eq!(cancelled["result"]["resultType"], "complete", "{cancelled}");
+    };
 
     set_shield(shield("enabled", false));
     let working = start(&mut client);
@@ -1846,22 +1907,8 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     assert!(working.get("permission_mode_reason").is_none(), "{working}");
     let arguments = arguments_of(1);
     assert!(arguments.contains("--permission-mode auto"), "{arguments}");
-    // The relay launch gets the same mode beside its protocol flags.
-    let relayed = client.modern(
-        "tools/call",
-        json!({"name":"agent_run","arguments":{
-            "kind":"claude","workspace":"shielded","prompt":"Report the mode"
-        }}),
-    );
-    assert_eq!(
-        relayed["result"]["structuredContent"]["error"]["code"], "agent_execution_failed",
-        "{relayed}"
-    );
-    let arguments = arguments_of(2);
-    assert!(
-        arguments.contains("--permission-mode auto") && arguments.contains(" -p "),
-        "{arguments}"
-    );
+    inspect_relay(&mut client, &mut inspection, 2, "auto", None);
+    assert_modes(&mut inspection, &working["execution"], "auto", None);
 
     let broken_rule = shield("enabled", false).map(|mut status| {
         status["policy_files"] = json!({"error":"rule acme is invalid","code":"invalid_rule"});
@@ -1869,9 +1916,9 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     });
     for (launch, reply, reason) in [
         (3, shield("enabled", true), "shield_not_working"),
-        (4, shield("disabled", false), "shield_not_working"),
-        (5, broken_rule, "shield_not_working"),
-        (6, None, "shield_unavailable"),
+        (5, shield("disabled", false), "shield_not_working"),
+        (6, broken_rule, "shield_not_working"),
+        (7, None, "shield_unavailable"),
     ] {
         set_shield(reply);
         let fallback = start(&mut client);
@@ -1879,7 +1926,23 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
         assert_eq!(fallback["permission_mode_reason"], reason, "{fallback}");
         let arguments = arguments_of(launch);
         assert!(!arguments.contains("--permission-mode"), "{arguments}");
+        if launch == 3 {
+            inspect_relay(
+                &mut client,
+                &mut inspection,
+                4,
+                "host_default",
+                Some(reason),
+            );
+        }
+        assert_modes(
+            &mut inspection,
+            &fallback["execution"],
+            "host_default",
+            Some(reason),
+        );
     }
+    assert!(inspection.close().success());
     assert!(client.close().success());
 }
 

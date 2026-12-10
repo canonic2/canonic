@@ -118,6 +118,21 @@ agent selection differs from what you approved, new workspaces need the
 project-root review again.
 Projects without agent configuration report no `agent_setup`.
 
+A new Git or Gate checkout is set up before it is ready, in this order: Hub
+publishes the approved agent configuration, Hub runs
+[Shield's setup](agent-configuration.md#shield-setup) when the checkout uses
+Shield, and then the [`after_checkout` hooks](hooks.md) run. In a project set up
+with Hub and Shield, the first Claude Code agent Hub starts in the new
+workspace runs in auto mode, with no command in between. A Shield refusal
+doesn't stop creation. Creation, `hub operation show` for a creation you didn't
+wait for, and `hub workspace show` report `shield` beside `agent_setup`, with
+the same statuses as `hub setup`, and the readiness summary names Shield's next
+command. Hub asks Shield for this each time, so it shows `configured` once you
+finish `next_action` (Shield's setup in the checkout). Until then, Claude Code
+starts in its own default permission mode. While the checkout's `agent_setup`
+still needs Hub's review, Hub ran no Shield setup there and leaves `shield`
+out: run Hub's `next_action` first.
+
 Hub registers existing Git checkouts or non-Git directories and retains private
 workspace data across CLI exit and manager restart. Attachment does not read the
 project configuration, run tools or change tracked files. [Managed Git worktrees](checkouts.md)

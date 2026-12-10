@@ -245,5 +245,44 @@ pub(crate) fn summary(value: &Value) -> Option<String> {
         )
         .expect("writing to a string");
     }
+    let shield = value.get("shield").unwrap_or(&value["workspace"]["shield"]);
+    if let (Some(message), Some(command)) = (
+        shield["message"].as_str(),
+        shield["next_action"]["command"].as_str(),
+    ) {
+        write!(text, "\n{message}. Next: `{command}`").expect("writing to a string");
+    }
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A Shield refusal after an otherwise ready creation is in the text a
+    /// person or agent reads first, with the step that settles it.
+    #[test]
+    fn the_summary_names_shields_step_when_shield_isnt_set_up() {
+        let created = json!({"workspace": {
+            "preparation": {"workspace_id": "acme", "outcome": "ready"},
+            "agent_setup": {"status": "configured"},
+            "shield": {"status": "setup_required", "message": "Shield needs its setup",
+                "next_action": {"command": "shield --project /acme setup"}}}});
+        let text = summary(&created).unwrap();
+        assert!(
+            text.starts_with("Workspace acme preparation: ready."),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\nShield needs its setup. Next: `shield --project /acme setup`"),
+            "{text}"
+        );
+        let configured = json!({"preparation": {"workspace_id": "acme", "outcome": "ready"},
+            "shield": {"status": "configured"}});
+        assert_eq!(
+            summary(&configured).unwrap(),
+            "Workspace acme preparation: ready."
+        );
+    }
 }
