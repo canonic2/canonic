@@ -5,6 +5,11 @@ use crate::workspaces::{model::Binding, storage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Unpinned placeholder stored in Gate branch targets so preview and manager
+/// digests do not depend on `PATH`, while older Hub readers still decode the
+/// required `executable` field and find `git` on `PATH` during recovery.
+const UNPINNED_EXECUTABLE: &str = "git";
+
 /// A branch and the exact repository and commit approved for deletion.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -43,17 +48,16 @@ impl Target {
     /// branch is absent and the checkout has checked out a branch Git's reflog
     /// shows was renamed from it, that branch is planned as kept with
     /// `branch_renamed`.
+    /// Pin the executable when it comes from a persisted checkout intent.
     pub(crate) fn plan(
         repository: &Path,
-        executable: &Path,
+        git: &Git,
+        pin_executable: bool,
         branch: &str,
         removing: Option<&Path>,
         created: bool,
         checkout: Option<&Path>,
     ) -> Result<Self> {
-        let git = Git {
-            executable: executable.into(),
-        };
         let common = git.text(
             repository,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -61,17 +65,21 @@ impl Target {
         let mut target = Self {
             repository: storage::binding(repository)?,
             common: storage::binding(Path::new(&common))?,
-            executable: executable.into(),
+            executable: if pin_executable {
+                git.executable.clone()
+            } else {
+                PathBuf::from(UNPINNED_EXECUTABLE)
+            },
             branch: branch.into(),
             head: None,
             blocked: None,
             preexisting: !created,
         };
         git.run(repository, &["check-ref-format", &target.reference()])?;
-        target.head = target.current(&git)?;
+        target.head = target.current(git)?;
         if created
             && target.head.is_none()
-            && let Some(renamed) = target.renamed(&git, checkout)?
+            && let Some(renamed) = target.renamed(git, checkout)?
         {
             return Ok(renamed);
         }
@@ -81,7 +89,7 @@ impl Target {
                     .into(),
             );
         } else if target.head.is_some()
-            && let Err(error) = target.check(&git, removing)
+            && let Err(error) = target.check(git, removing)
         {
             if matches!(error.code.as_str(), "branch_unmerged" | "branch_in_use") {
                 target.blocked = Some(format!("{}: {}", error.code, error.message));
@@ -285,8 +293,12 @@ impl Target {
         if let Some(reason) = &self.blocked {
             return Err(Error::new("branch_kept", reason));
         }
-        let git = Git {
-            executable: self.executable.clone(),
+        let git = if self.executable == Path::new(UNPINNED_EXECUTABLE) {
+            Git::installed()?
+        } else {
+            Git {
+                executable: self.executable.clone(),
+            }
         };
         storage::verify(&self.repository)?;
         storage::verify(&self.common)?;

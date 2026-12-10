@@ -1063,6 +1063,9 @@ fn stop_before_removal(
             [removal::stop_action(project, workspace), retry],
         ));
     }
+    // Check cleanup-inventory compatibility before stopping running work so an
+    // older serving manager is never stopped only to refuse the confirmation.
+    transport::require_removal_inventory(root)?;
     let result = caller::stop(
         root,
         caller::Action::Workspace {

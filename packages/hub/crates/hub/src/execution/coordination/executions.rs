@@ -2024,7 +2024,7 @@ impl<'a> TargetPlanner<'a> {
         {
             let store = lock(&engine.store)?;
             let archived =
-                storage::history::volume_history(&store.state, &store.root, &workspace.id)?;
+                storage::history::generation_history(&store.state, &store.root, &workspace.id)?;
             compose::retain_volumes(
                 &mut plan,
                 store

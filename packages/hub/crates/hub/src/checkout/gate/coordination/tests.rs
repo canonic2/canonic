@@ -2361,3 +2361,38 @@ fn creation_copies_a_path_several_patterns_match_once() {
         "dependency\n"
     );
 }
+
+#[test]
+fn gate_branch_targets_use_unpinned_git_executable_and_keep_saved_format_compatible() {
+    let f = Fixture::new();
+    let intent = gate::create_intent(&f.source, &f.target, "review").unwrap();
+    let receipt = gate::prepare(&intent).unwrap();
+    let branches = gate::branch_targets(&receipt, true, false).unwrap();
+    assert_eq!(branches.len(), 1);
+    let encoded = storage::encode(&branches[0]).unwrap();
+    let json: Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(
+        json.get("executable"),
+        Some(&json!("git")),
+        "Gate branch targets must use the unpinned \"git\" token so preview and manager digests do not depend on PATH while older readers still decode them: {json}"
+    );
+    // An inventory saved by an earlier Hub version carrying `executable` still
+    // decodes and re-encodes to identical bytes so its digest check stays valid.
+    let legacy = concat!(
+        r#"{"repository":{"path":"/source","identity":{"device":1,"inode":2}},"#,
+        r#""common":{"path":"/source/.git","identity":{"device":1,"inode":3}},"#,
+        r#""executable":"/usr/bin/git","branch":"review","#,
+        r#""head":"0123456789abcdef0123456789abcdef01234567","blocked":null}"#,
+    )
+    .as_bytes();
+    let decoded: crate::checkout::git::branches::Target = storage::decode(legacy).unwrap();
+    assert_eq!(storage::encode(&decoded).unwrap(), legacy);
+
+    let removal = gate::removal_plan(&intent, &receipt, &[], false).unwrap();
+    gate::remove(&intent, &receipt, &removal.digest, &[], false).unwrap();
+    assert!(branches[0].remove().unwrap());
+    assert_eq!(
+        git(&f.git.source, &["for-each-ref", "refs/heads/review"]),
+        ""
+    );
+}

@@ -827,7 +827,7 @@ fn archived_compose_volume_blocks_a_prefix_change_until_released() {
     assert!(!store.state.runs.contains_key(&generation));
     assert!(store.state.history.contains_key(&generation));
     let saved = storage::Store::snapshot(&f.root).unwrap();
-    let archived = storage::history::volume_history(&saved, &f.root, &f.workspace).unwrap();
+    let archived = storage::history::generation_history(&saved, &f.root, &f.workspace).unwrap();
     assert!(archived.iter().any(|bundle| {
         bundle
             .plans
@@ -1298,4 +1298,131 @@ fn command_operations_reference_workspace_arguments_and_copied_records_still_val
     drop(store);
     let state = storage::Store::snapshot(&f.root).expect("copied record validates");
     assert!(state.operations[&operation].arguments.is_some());
+}
+
+#[cfg(target_os = "macos")]
+fn provision_generation_tmps(f: &Fixture, executions: &[String]) -> Vec<(String, PathBuf)> {
+    let data = {
+        let store = lock(&f.engine.store).unwrap();
+        f.root
+            .join("workspaces")
+            .join(&store.state.workspaces[&f.workspace].data_id)
+    };
+    let generations = data.join("generations");
+    fs::remove_file(&generations).unwrap();
+    storage::directory(&generations).unwrap();
+    for dir in ["config", "data", "cache"] {
+        storage::directory(&data.join(dir)).unwrap();
+    }
+    let mut tmps = Vec::new();
+    let mut store = lock(&f.engine.store).unwrap();
+    let mut state = store.state.clone();
+    for execution in executions {
+        let generation = state.executions.executions[execution].roots["check"].clone();
+        let dir = generations.join(&generation);
+        let tmp = dir.join(".tmp");
+        storage::directory(&dir).unwrap();
+        storage::directory(&tmp).unwrap();
+        fs::write(tmp.join("scratch"), "temp\n").unwrap();
+        let run = state.runs.get_mut(&generation).unwrap();
+        run.storage = Some(crate::execution::process::model::GenerationReceipt {
+            root_id: store.root_id.clone(),
+            workspace_id: f.workspace.clone(),
+            generation_id: generation.clone(),
+            plan_digest: String::new(),
+            root: storage::binding(&f.root).unwrap(),
+            data: storage::binding(&data).unwrap(),
+            directory: storage::binding(&dir).unwrap(),
+            services: BTreeMap::new(),
+            paths: BTreeMap::from([("tmp".into(), storage::binding(&tmp).unwrap())]),
+        });
+        tmps.push((generation, tmp));
+    }
+    store.commit(state).unwrap();
+    tmps
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn archived_runs_keep_removal_and_reset_temporary_inventories_stable() {
+    use super::RECENT;
+    use crate::workspaces::model::CleanupSelection;
+
+    let f = Fixture::new();
+    let source = f.command();
+    let mut executions = f.age(&source, 1, RECENT + 1);
+    executions.push(source);
+    let tmps = provision_generation_tmps(&f, &executions);
+    let selection = CleanupSelection {
+        data: true,
+        ..CleanupSelection::default()
+    };
+    let cleanup_preview = || {
+        f.engine
+            .dispatch(Action::Cleanup {
+                workspace: f.workspace.clone(),
+                selection: selection.clone(),
+                confirm: None,
+                request_id: id().unwrap(),
+            })
+            .unwrap()
+    };
+    let data_reset = |confirm| {
+        f.engine
+            .dispatch(Action::DataReset {
+                workspace: f.workspace.clone(),
+                confirm,
+                request_id: id().unwrap(),
+            })
+            .unwrap()
+    };
+    let cleanup_before = cleanup_preview();
+    let reset_before = data_reset(None);
+    assert_eq!(
+        cleanup_before["targets"]["temporary"]["generations"],
+        serde_json::json!(RECENT + 2)
+    );
+    assert_eq!(
+        reset_before["targets"]["temporary"]["generations"],
+        serde_json::json!(RECENT + 2)
+    );
+
+    // Archiving settled runs past RECENT moves them out of state.runs into
+    // history without touching their .tmp folders on disk.
+    {
+        let mut store = lock(&f.engine.store).unwrap();
+        let retired = store
+            .update(|state| Ok(super::retire(state, &f.root, &f.workspace)))
+            .unwrap();
+        assert!(retired.is_empty());
+        assert!(
+            !store.state.runs.contains_key(&tmps[0].0),
+            "oldest run moved to history"
+        );
+        assert!(store.state.history.contains_key(&tmps[0].0));
+    }
+
+    let cleanup_after = cleanup_preview();
+    let reset_after = data_reset(None);
+    assert_eq!(cleanup_after["digest"], cleanup_before["digest"]);
+    assert_eq!(reset_after["digest"], reset_before["digest"]);
+    assert_eq!(
+        cleanup_after["targets"]["temporary"]["generations"],
+        serde_json::json!(RECENT + 2)
+    );
+
+    // Confirming with the pre-archival digest succeeds and deletes the
+    // archived run's temporary entry too.
+    let reset = data_reset(reset_before["digest"].as_str().map(str::to_owned));
+    let op = reset["operation"]["id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let current = f.engine.operation(&op).unwrap();
+        if current["operation"]["phase"] == "succeeded" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "reset did not finish: {current}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!tmps[0].1.join("scratch").exists());
 }

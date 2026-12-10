@@ -1064,6 +1064,69 @@ fn confirmed_removal_of_a_never_ready_service_stops_it_or_refuses_with_its_execu
 }
 
 #[test]
+fn confirmed_mcp_removal_stays_stable_when_stopping_work_archives_history() {
+    let runtime = Runtime::new(json!({
+        "version": 2,
+        "commands": {
+            "check": {
+                "command": ["/bin/sh", "-c", "printf ok > \"$TMPDIR/item\""]
+            }
+        },
+        "services": {
+            "worker": {
+                "kind": "process",
+                "command": ["/bin/sh", "-c", "echo $$ > service.pid; exec /bin/sleep 300"],
+                "ready": { "exec": { "command": ["/bin/sh", "-c", "test -s service.pid"] } }
+            },
+            "helper": {
+                "kind": "process",
+                "command": ["/bin/sh", "-c", "echo $$ > helper.pid; exec /bin/sleep 300"],
+                "ready": { "exec": { "command": ["/bin/sh", "-c", "test -s helper.pid"] } }
+            }
+        }
+    }));
+    // Three finished commands plus two running services exceed RECENT (4), so
+    // stopping the running services during workspace_remove archives the oldest
+    // command into history before removal admission recomputes its inventory.
+    for _ in 0..3 {
+        let ran = runtime.call(&["process", "run", "-w", "acme", "check"]);
+        assert_eq!(ran["execution"]["phase"], "succeeded", "{ran}");
+    }
+    for (index, target) in [(940_u32, "worker"), (941_u32, "helper")] {
+        let request = format!("{index:032x}");
+        invoke(
+            &runtime,
+            json!({"command":"run_targets","workspace":"acme","targets":[target],"request_id":request,"detach":true,"environment":{}}),
+        );
+        wait_execution(&runtime, &request, ready);
+    }
+    let birth = service_birth(&runtime);
+    let mut client = crate::workspaces::mcp::Client::start(
+        &runtime.manager.root,
+        &runtime.manager.project,
+        json!({"elicitation":{"form":{}}}),
+    );
+    let preview = client.call("workspace_remove_preview", json!({"workspace":"acme"}));
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(
+        preview["data"]["removal"]["plan"]["targets"]["temporary"]["generations"], 5,
+        "{preview}"
+    );
+    let id = client.request("workspace_remove", json!({"workspace":"acme"}));
+    let form = client.recv();
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    client.answer(&form, "accept");
+    let removed = client.result(id);
+    assert_eq!(
+        removed["data"]["operation"]["phase"], "succeeded",
+        "{removed}"
+    );
+    assert_eq!(removed["data"]["outcomes"]["data"], "cleared", "{removed}");
+    assert!(!birth_alive(&birth));
+    assert!(client.close().success());
+}
+
+#[test]
 fn two_detached_executions_share_initialization_and_last_owner_cleans_dependencies() {
     let runtime = Runtime::new(json!({"version":2,"services":{
         "database":{"kind":"process","command":["/bin/sleep","300"],"ready":{"exec":{"command":["/usr/bin/true"]}}},

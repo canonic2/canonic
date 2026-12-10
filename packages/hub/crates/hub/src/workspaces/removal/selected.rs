@@ -286,7 +286,8 @@ impl Engine {
             storage::verify(&intent.source)?;
             return Ok(vec![git::branches::Target::plan(
                 &intent.source.path,
-                &intent.executable,
+                &git::process::Git::for_intent(intent),
+                true,
                 &receipt.branch,
                 removing,
                 intent.new_branch,
