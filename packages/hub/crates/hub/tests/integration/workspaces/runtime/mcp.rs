@@ -588,12 +588,9 @@ fn ownerless_service_cleanup_survives_manager_loss() {
     );
     let live = client.call("process_stop", json!({"execution":execution}));
     assert_eq!(live["data"]["stop_outcome"], "recovery_required", "{live}");
-    assert!(super::native::alive(
-        fs::read_to_string(runtime.manager.checkout.join("escaped-pid"))
-            .unwrap()
-            .parse()
-            .unwrap()
-    ));
+    assert!(super::native::alive(super::native::read_escaped_pid(
+        &runtime.manager.checkout
+    )));
 
     drop(release);
     runtime.wait(|status| status["state"] == "stopped");
