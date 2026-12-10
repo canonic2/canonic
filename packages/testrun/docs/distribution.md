@@ -4,8 +4,8 @@
 
 The [Install page](https://canonic.sh/testrun/install/) lists the latest complete
 release when available. Release archives target macOS, Windows and Linux on
-ARM64 and x64 (AMD64). Linux archives carry Canonic signatures. Windows and
-macOS archives are offered without publisher signing or notarization.
+ARM64 and x64 (AMD64). Linux archives carry Canonic signatures. The hosted
+macOS signing workflow produces notarized Developer ID Application executables.
 
 ## Install from the terminal
 

@@ -1,0 +1,55 @@
+# Configure hosted macOS release signing
+
+Use the `macos-release` GitHub Actions environment in the repository that runs
+the release workflow. Restrict deployments to `main`. Where supported, you
+can also require deployment reviewers and enable prevention of self-review.
+The release dispatch must use the reviewed `main` commit and pass the product's
+release preflight. Build-only dispatches also use this environment to qualify
+signing. The product release procedure describes which candidate artifacts
+publication can reuse.
+
+In the `macos-release` environment's **Secrets** section, add the same
+password-protected Developer ID Application PKCS#12 used for native installs.
+Use a separate App Store Connect Team API key with the least role that can
+submit for notarization. Only the signing step receives these environment secrets.
+
+| Secret | Value |
+| --- | --- |
+| `CANONIC_MACOS_SIGNING_P12_BASE64` | The password-protected `.p12` export encoded as standard base64. |
+| `CANONIC_MACOS_SIGNING_P12_PASSWORD` | The raw export password as single-line ASCII. |
+| `CANONIC_APPLE_NOTARY_PRIVATE_KEY` | The raw multiline `.p8` contents, including the `BEGIN PRIVATE KEY` and `END PRIVATE KEY` lines. |
+
+Set `CANONIC_APPLE_NOTARY_KEY_ID` and `CANONIC_APPLE_NOTARY_ISSUER_ID` as
+environment variables under the same environment's **Variables** tab. Set
+`CANONIC_MACOS_SIGNING_FINGERPRINT` as a **repository Actions variable**, so
+both the signer and publisher can read it. Keep the existing configured value
+for the current certificate. Obtain a replacement from an independently
+trusted copy of the Developer ID Application certificate, for example with
+`openssl x509 -in developer-id.pem -noout -fingerprint -sha1`. Record its 40
+hexadecimal digits without the separators. Coordinate rotation of the PKCS#12,
+this fingerprint, and candidate runs before changing the release identity.
+
+Native builds run on separate, uncredentialed runners. The protected signing
+jobs fetch same-run staging inputs from the verified build jobs. These transfers
+expire after one day. The signer removes secrets from its child process
+environment, imports the identity into a disposable Keychain, and signs with
+hardened runtime and Apple's secure timestamp. It removes the temporary input
+files after import and notarization submission. Apple receives a ZIP of the
+signed code. The release job requires Apple to accept the submission, verifies
+the code extracted from the final artifact, and records the accepted submission
+ID with the artifact digest and signing fingerprint. A separate step runs the
+packaged code's startup checks after the signing step has exited. Installed
+standalone tools and their tarballs do not support stapling. Apple publishes
+their tickets for online assessment. Stapleable app bundles carry the ticket
+in the shipped artifact.
+[Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+Use a build-only dispatch for a planned release to qualify the protected jobs
+without publishing. Inspect both macOS signing receipts for the expected
+fingerprint, submission ID and final artifact digest. If Apple rejects a
+submission, inspect the submission ID in the separately authorized Apple
+operator session. Build a new signed candidate if the retained candidate
+predates signing or its certificate fingerprint differs from the release pin.
+If publication fails after the asset digests have been recorded, retry the
+publish job with its original candidate artifacts. A fresh signature carries
+a new timestamp and can change the archive digest.

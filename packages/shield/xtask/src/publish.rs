@@ -384,6 +384,37 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
+// Hosted macOS jobs verify the Developer ID signature and Apple acceptance
+// before upload. Bind that evidence to the candidate selected for publication.
+fn verify_macos_candidates(root: &Path, version: &str, fingerprint: &str) -> Result<()> {
+    let fingerprint = fingerprint.to_ascii_uppercase();
+    if fingerprint.len() != 40 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(
+            "Set CANONIC_MACOS_SIGNING_FINGERPRINT to the trusted certificate fingerprint".into(),
+        );
+    }
+    for target in TARGETS
+        .iter()
+        .filter(|target| target.ends_with("-apple-darwin"))
+    {
+        let folder = root.join(format!("shield-{target}"));
+        let evidence = read_json(&folder.join("macos-signing.json"))
+            .map_err(|error| format!("Build a signed macOS candidate for {target}: {error}"))?;
+        let archive = folder.join(archive_name(version, target));
+        let notarization = evidence["notarizationId"].as_str().unwrap_or_default();
+        if evidence["fingerprint"] != fingerprint
+            || evidence["sha256"] != digest(&archive)?
+            || !notarization.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+            || !notarization
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
+            return Err(format!("Invalid macOS signing evidence for {target}"));
+        }
+    }
+    Ok(())
+}
+
 fn read_json(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -615,6 +646,8 @@ fn publish_candidates(root: &Path, version: &str, commit: &str) -> Result<()> {
     let tag = format!("shield/v{version}");
     let notes = committed_notes(commit, version)?;
     let (assets, sign) = candidate_files(root, version, commit)?;
+    let fingerprint = std::env::var("CANONIC_MACOS_SIGNING_FINGERPRINT").unwrap_or_default();
+    verify_macos_candidates(root, version, &fingerprint)?;
     let existing = release_by_tag(&tag)?;
     if let Some(release) = existing
         .as_ref()
