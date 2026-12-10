@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.83.0
+
+- Breaking change: `agent_run` now requires MCP Tasks support and returns a protocol Task handle instead of waiting inline. Retrieve the final result with `tasks/get` and reconnect Hub MCP clients after upgrading.
+- Added Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`), and OpenCode (`opencode`) as Hub sub-agents with ACP foreground `agent_run` relay and run-report support, including provider-qualified model IDs.
+- Record opt-in foreground agent run reports with native timing and token usage, link reports to tasks, and inspect or delete them through Hub's report commands and MCP tools.
+- Added the offline `hub lint` command and read-only `lint` MCP tool to validate agent rules, skills, and definitions against host budgets, schemas, and links.
+- `hub setup` and managed workspace creation now run Shield setup automatically in projects that use Shield, reporting live Shield readiness and recovery steps alongside `agent_setup`.
+- Hub now starts Claude Code sessions and `agent_run` turns in `--permission-mode auto` when Shield enforces the checkout with active hooks, and reports `permission_mode` and `permission_mode_reason` in agent listings and details.
+- Hub now preserves Codex MCP tool approval settings written by another authority such as Shield instead of reporting drift or dropping them during setup.
+- Publish GitHub Copilot CLI hooks through `hub setup` with Claude Code coexistence checks.
+- Expanded native OAuth support to Gemini, Qwen, Kiro, and Kilo, reported host-unsupported implicit servers in `servers_skipped`, and reopened the interactive `hub setup` picker.
+- Observe Codex OSC 7501 terminal state and verify prompt delivery in Codex agent terminals.
+- Keep workspace removal inventory digests stable across `PATH` differences and archived generation history, and negotiate inventory compatibility before cleaning up against an older manager.
+- Added `cargo xtask install --company-signed` for verified company-signed source installs on macOS and Linux, and enabled Developer ID signing and Apple notarization for hosted macOS releases.
+
 ## 0.81.0
 
 - The Hub MCP tool `agent_run_relay` is now `agent_run`. Finish pending relayed turns and Codex follow-ups, update callers and per-tool permissions, then reconnect the Hub MCP client.
