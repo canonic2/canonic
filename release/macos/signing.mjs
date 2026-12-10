@@ -31,9 +31,12 @@ function invoke(program, args, { env, input, timeout = 60_000 } = {}) {
   return { ok: result.status === 0, status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
-function requiredCommand(run, program, args, message, options) {
+function requiredCommand(run, program, args, message, options, { reportStderr = false } = {}) {
   const result = run(program, args, options);
-  if (!result.ok) throw new Error(message);
+  if (!result.ok) {
+    const detail = reportStderr ? result.stderr?.trim().slice(0, 500) : '';
+    throw new Error(detail ? `${message} (${detail})` : message);
+  }
   return result;
 }
 
@@ -105,6 +108,9 @@ async function withKeychain(directory, config, run, callback) {
   const keychainPassword = randomBytes(32).toString('hex');
   try {
     keychainInput(['create-keychain', '-p', keychainPassword, keychain], 'Cannot create the release keychain.', run);
+    const { stdout: searchList } = requiredCommand(run, security, ['list-keychains', '-d', 'user'], 'Cannot inspect the user keychain search list.');
+    const existing = [...(searchList ?? '').matchAll(/"([^"]+)"/g)].map(([, entry]) => entry).filter(entry => entry !== keychain);
+    requiredCommand(run, security, ['list-keychains', '-d', 'user', '-s', keychain, ...existing], 'Cannot add the release keychain to the search list.');
     keychainInput(['unlock-keychain', '-p', keychainPassword, keychain], 'Cannot unlock the release keychain.', run);
     requiredCommand(run, security, ['set-keychain-settings', '-l', '-u', '-t', '3600', keychain], 'Cannot configure the release keychain.');
     withPrivateFile(p12, config.p12, () => keychainInput(['import', p12, '-k', keychain, '-f', 'pkcs12', '-x', '-T', codesign,
@@ -114,10 +120,10 @@ async function withKeychain(directory, config, run, callback) {
     if (!identities.some(([, fingerprint]) => fingerprint.toUpperCase() === config.fingerprint)) {
       throw new Error('The release keychain lacks the pinned Canonic Developer ID Application identity.');
     }
-    keychainInput(['set-key-partition-list', '-S', 'apple-tool:,apple:', '-s', '-k', keychainPassword, keychain], 'Cannot authorize codesign in the release keychain.', run);
+    keychainInput(['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', keychainPassword, keychain], 'Cannot authorize codesign in the release keychain.', run);
     const sign = (file, entitlements) => {
       requiredCommand(run, codesign, ['--force', '--sign', config.fingerprint, '--keychain', keychain, '--options', 'runtime',
-        '--timestamp', ...(entitlements ? ['--entitlements', entitlements] : []), file], `Cannot sign ${path.basename(file)}.`);
+        '--timestamp', ...(entitlements ? ['--entitlements', entitlements] : []), file], `Cannot sign ${path.basename(file)}.`, undefined, { reportStderr: true });
       verifyReleaseCode(file, config.fingerprint, { run });
     };
     await callback(sign);
@@ -126,7 +132,7 @@ async function withKeychain(directory, config, run, callback) {
       try {
         requiredCommand(run, security, ['lock-keychain', keychain], 'Cannot lock the disposable release keychain.');
       } finally {
-        // security create-keychain also updates the user's Keychain search list.
+        // security delete-keychain also removes the keychain from the user's search list.
         requiredCommand(run, security, ['delete-keychain', keychain], 'Cannot delete the disposable release keychain.');
       }
     }
@@ -180,7 +186,7 @@ async function stapleApp(app, id, run, wait) {
 
 export async function withReleaseSigning(callback, { env = process.env, run = invoke, wait = delay } = {}) {
   const config = credentials(env);
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'canonic-release-signing-'));
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canonic-release-signing-')));
   try {
     const notarize = async (payload, app) => {
       const archive = path.join(directory, 'notarize.zip');

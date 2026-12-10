@@ -27,7 +27,7 @@ const variables = {
 const found = { ok: true, stdout: `1) ${fingerprint} "${identity}"\n` };
 const details = { ok: true, stderr: `Authority=${identity}\nCodeDirectory v=20500 flags=0x10000(runtime)\nTimestamp=fixture\n` };
 
-function fixture({ identityResult = found, status = 'Accepted', display = details, staplerStatuses = [], importFails = false, existing } = {}) {
+function fixture({ identityResult = found, status = 'Accepted', display = details, staplerStatuses = [], importFails = false, signFails = false, existing } = {}) {
   const env = { ...secrets, ...variables };
   let directory;
   const events = [];
@@ -55,6 +55,17 @@ function fixture({ identityResult = found, status = 'Accepted', display = detail
       assert.deepEqual(fs.readFileSync(file), p12);
       if (importFails) return { ok: false, stdout: password, stderr: appleKey };
     }
+    if (operation === 'list-keychains') {
+      if (args.includes('-s')) {
+        assert.deepEqual(args, ['list-keychains', '-d', 'user', '-s', path.join(directory, 'signing.keychain-db'), '/Users/fixture/Library/Keychains/login.keychain-db']);
+        return { ok: true, stdout: '' };
+      }
+      assert.deepEqual(args, ['list-keychains', '-d', 'user']);
+      return { ok: true, stdout: '    "/Users/fixture/Library/Keychains/login.keychain-db"\n' };
+    }
+    if (program === 'security' && options.input?.startsWith('"set-key-partition-list"')) {
+      assert.ok(options.input.includes('"apple-tool:,apple:,codesign:"'));
+    }
     if (operation === 'find-identity') return identityResult;
     if (operation === 'delete-keychain') {
       assert.equal(fs.existsSync(path.join(directory, 'identity.p12')), existing === 'identity.p12');
@@ -66,6 +77,7 @@ function fixture({ identityResult = found, status = 'Accepted', display = detail
       assert.ok(args.includes('--timestamp'));
       assert.ok(!args.includes('--timestamp=none'));
       assert.equal(fs.existsSync(path.join(directory, 'identity.p12')), false);
+      if (signFails) return { ok: false, status: 1, stdout: '', stderr: 'errSecInternalComponent\n' };
     }
     if (operation === '--verify') {
       assert.ok(args.includes('--strict'));
@@ -199,6 +211,15 @@ test('the tracing guard and signing callback both see a scrubbed process.env', (
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, '');
   }
+});
+
+test('a codesign failure reports codesign stderr and cleans up the keychain', async () => {
+  const f = fixture({ signFails: true });
+  await assert.rejects(f.release(signer => signer.withKeychain(sign => sign('/fixture/hub'))), {
+    message: 'Cannot sign hub. (errSecInternalComponent)',
+  });
+  assert.deepEqual(f.events.slice(-2), ['security lock-keychain', 'security delete-keychain']);
+  assert.ok(f.cleaned());
 });
 
 test('only an unsigned or ad hoc vendor input is replaceable', () => {
