@@ -1,5 +1,4 @@
-//! Antigravity CLI 1.5.1 native protocol. Hook events are pinned by installation;
-//! the vendor payload does not contain an event name or a tool invocation ID.
+//! Antigravity CLI native hooks, including pre-1.5.4 payloads.
 use super::{AgentAdapter, AgentSpec, Decision, Event, Reply, Request, text};
 use crate::{enforcement::protocol::NativeApproval, review::Error};
 use serde_json::{Value, json};
@@ -90,40 +89,44 @@ impl AgentAdapter for Antigravity {
         super::detection::on_path("agy", paths)
     }
     fn input_event_for(&self, host: &Value, expected: Event) -> Option<Event> {
-        // Do not accept an injected event discriminator from another host.
         if host.get("hook_event_name").is_some() {
             return None;
         }
-        matches!(expected, Event::Before | Event::Completed).then_some(expected)
+        match host.get("hookEventName") {
+            Some(value) => self.event(text(value, 128)?),
+            None => matches!(expected, Event::Before | Event::Completed).then_some(expected),
+        }
     }
     fn request<'a>(&self, host: &'a Value) -> Option<Request<'a>> {
         self.request_for_event(host, Event::Before)
     }
     fn request_for_event<'a>(&self, host: &'a Value, event: Event) -> Option<Request<'a>> {
-        self.input_event_for(host, event)?;
+        if self.input_event_for(host, event) != Some(event) {
+            return None;
+        }
         let paths = host["workspacePaths"].as_array()?;
-        if paths.is_empty() || paths.len() > 64 || paths.iter().any(|p| absolute(p).is_none()) {
+        let workspace = absolute(paths.first()?)?;
+        if paths.len() > 64 || paths[1..].iter().any(|p| absolute(p).is_none()) {
             return None;
         }
         host["stepIdx"].as_u64()?;
-        let input = &host["toolCall"]["args"];
+        // Explicit helper keeps absent legacy fields as None while rejecting present malformed values.
+        let reported_cwd = optional(host.get("cwd"), absolute).ok()?;
+        let tool_call = &host["toolCall"];
+        let tool_id = optional(tool_call.get("id"), |v| text(v, 128)).ok()?;
+        let input = &tool_call["args"];
         input.as_object()?;
-        let tool = text(&host["toolCall"]["name"], 128)?;
-        let complete_shell = input.get("RequestedTerminalID").is_none()
-            && (input.get("Cwd").is_some() || paths.len() == 1);
+        let tool = text(&tool_call["name"], 128)?;
+        let shell = tool == "run_command";
+        let (cwd, incomplete_shell) = if shell {
+            shell_context(input, workspace, reported_cwd, paths.len() > 1)?
+        } else {
+            (workspace, false)
+        };
         let ambiguous_file = paths.len() > 1
             && matches!(tool, "read_file" | "edit_file" | "write_file")
             && absolute(&input["Path"]).is_none();
-        let cwd = if tool == "run_command" {
-            match input.get("Cwd") {
-                Some(value) => absolute(value)?,
-                // Verified on CLI 1.5.1: new commands start in the sole
-                // workspace even after a prior command changed directory.
-                None => absolute(&paths[0])?,
-            }
-        } else {
-            absolute(&paths[0])?
-        };
+        let partial = incomplete_shell || ambiguous_file;
         let mcp = if tool == "call_mcp_tool" {
             let alias = text(&input["ServerName"], 128)?;
             (alias == "shield" || crate::mcp_connections::valid_name(alias)).then_some(())?;
@@ -145,7 +148,7 @@ impl AgentAdapter for Antigravity {
             Some(json!({"kind":"mcp","alias":alias,"tool":name,"arguments":input["Arguments"]}))
         } else {
             let operation = operation_at(tool, input, cwd)?.into_operation();
-            if (tool == "run_command" && !complete_shell) || ambiguous_file {
+            if partial {
                 operation.map(
                     |operation| json!({"kind":"batch","operations":[operation],"unmodeled":true}),
                 )
@@ -156,8 +159,6 @@ impl AgentAdapter for Antigravity {
         if event == Event::Completed && host.get("error").is_some_and(|e| !e.is_string()) {
             return None;
         }
-        // A trajectory index is not promised to be a stable before/after call ID.
-        // Retain absent correlation rather than inventing one.
         Some(Request {
             event: if event == Event::Completed
                 && host["error"].as_str().is_some_and(|s| !s.is_empty())
@@ -177,24 +178,21 @@ impl AgentAdapter for Antigravity {
             } else {
                 input
             },
-            tool_id: None,
+            tool_id,
             shield_tool,
             session: text(&host["conversationId"], 4096)?,
             cwd: cwd.into(),
             operation,
             approval: self.approval(event),
-            context_complete: !ambiguous_file
-                && if tool == "run_command" {
-                    complete_shell
-                } else {
-                    paths.len() == 1
-                        || input["Cwd"]
-                            .as_str()
-                            .is_some_and(|p| Path::new(p).is_absolute())
-                        || input["Path"]
-                            .as_str()
-                            .is_some_and(|p| Path::new(p).is_absolute())
-                },
+            context_complete: !partial
+                && (shell
+                    || paths.len() == 1
+                    || input["Cwd"]
+                        .as_str()
+                        .is_some_and(|p| Path::new(p).is_absolute())
+                    || input["Path"]
+                        .as_str()
+                        .is_some_and(|p| Path::new(p).is_absolute())),
             working_files: None,
             harmless: false,
             session_mode: crate::review::session_modes::Mode::Default,
@@ -300,6 +298,35 @@ impl AgentAdapter for Antigravity {
     ) -> Result<(), Error> {
         setup::diagnose(source, owned, diagnostics)
     }
+}
+
+fn optional<'a, T>(
+    value: Option<&'a Value>,
+    parse: impl FnOnce(&'a Value) -> Option<T>,
+) -> Result<Option<T>, ()> {
+    value.map(|value| parse(value).ok_or(())).transpose()
+}
+
+fn shell_context<'a>(
+    input: &'a Value,
+    workspace: &'a str,
+    reported_cwd: Option<&'a str>,
+    multi_workspace: bool,
+) -> Option<(&'a str, bool)> {
+    let explicit_cwd = input.get("Cwd");
+    let cwd = match explicit_cwd {
+        Some(value) => absolute(value)?,
+        None => reported_cwd.unwrap_or(workspace),
+    };
+    let bypass_sandbox = input
+        .get("BypassSandbox")
+        .map_or(Some(false), Value::as_bool)?;
+    Some((
+        cwd,
+        bypass_sandbox
+            || input.get("RequestedTerminalID").is_some()
+            || (explicit_cwd.is_none() && multi_workspace),
+    ))
 }
 
 fn absolute(value: &Value) -> Option<&str> {

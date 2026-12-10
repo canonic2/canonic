@@ -2,10 +2,12 @@
 
 Gemini CLI and Antigravity CLI use Shield's shared policy engine, setup ownership,
 proposal validation and session grants. Native checks cover macOS Gemini CLI
-0.67.0 with a local scripted provider and logged-in Antigravity CLI 1.5.1.
+0.67.0 with a local scripted provider, logged-in Antigravity CLI 1.5.1, and
+bounded headless hook checks on logged-in Antigravity CLI 1.5.27.
 Gemini's interactive Ask acceptance and cancellation are verified with the local
-provider; Antigravity's ordinary interactive Ask acceptance and refusal are verified with the
-logged-in CLI. Other-platform native acceptance remains separate.
+provider; Antigravity's ordinary interactive Ask acceptance and refusal are verified with
+logged-in CLI 1.5.1. Interactive Ask, MCP confirmation forms, and other-platform
+native acceptance on 1.5.27 remain separate.
 
 From an initialized Shield project, run:
 
@@ -50,24 +52,38 @@ Gemini fetch calls must supply either `prompt` or `url`, never both. Mixed input
 are refused because the host's fetch modes select different fields.
 
 Antigravity supports fresh shell commands in a single workspace and explicit
-absolute `Cwd`. Reused terminals and ambiguous workspace defaults retain host
-permissions after evaluating the modeled command; Shield does not automatically
-approve them based on a guessed directory. Relative file paths in several open
-Antigravity workspaces also retain host permissions; use an absolute path for a
-complete policy check. Malformed mapped arguments receive recovery guidance.
+absolute `Cwd`. When a command omits `Cwd`, Shield uses the host's reported
+default command directory when available. Reused terminals, requests to leave
+the sandbox, and ambiguous workspace defaults retain host permissions after
+Shield checks the modeled command. Relative file paths use workspace context.
+Use an absolute file path when several workspaces are open. Malformed mapped
+arguments receive recovery guidance.
 Antigravity's `view_file_outline` and `view_code_item` receive file-read checks.
 Input to an existing terminal through `send_command_input` is blocked; start a
 fresh mapped command instead. Gemini's legacy `save_memory` is blocked; current
 memory edits use its ordinary file tools. Extended Gemini glob syntax such as
 `@(..)` and `+(..)` is refused; use explicit directories and ordinary globs.
-Neither host supplies stable tool-call IDs, so Shield does not fabricate
-before/after correlation.
+Antigravity CLI 1.5.4 and later document a shared tool-call ID for pre-tool and
+post-tool events. Shield uses it to associate completion with its decision.
+Gemini and older Antigravity payloads leave the tool-call ID absent.
 
 Gemini returns native `ask` decisions; the headless fixture waits for confirmation
 without returning the requested content. Antigravity uses `auto_approve` for a
-fully modeled policy Allow and `force_ask` for Ask. Its ordinary headless mode
-rejects unavailable approval, but `--dangerously-skip-permissions` bypasses
-`force_ask`. Native Deny still blocks in that mode.
+fully modeled policy Allow and `force_ask` for Ask. On Antigravity CLI 1.5.27,
+headless checks confirm `auto_approve` approves a default write prompt while
+honoring explicit `permissions.ask` rules, `allow` delegates to native permissions,
+`force_ask` rejects unavailable headless approval, and `deny` blocks the call with
+the hook reason. On the tested Antigravity CLI 1.5.1,
+`--dangerously-skip-permissions` bypasses `force_ask` while native Deny still
+blocks. [Google hook reference](https://antigravity.google/docs/hooks/)
+
+Antigravity CLI 1.5.25 changed how user and workspace hooks handle execution
+failures, and headless checks on CLI 1.5.27 confirm a non-zero (`exit 2`) hook
+fails open into native permissions. A missing hook executable, a timeout, or an
+invalid reply can likewise leave a call under native permissions without a Shield
+decision. Keep the host's permissions active and verify a Shield decision in
+request history after setup.
+[Antigravity CLI 1.5.25 release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25)
 
 These integrations support Shield's MCP confirmation forms when the client can
 present them. When confirmation is unavailable, the agent must close the
@@ -91,7 +107,7 @@ server entries and settings.
 | Capability | Gemini CLI | Antigravity CLI |
 | --- | --- | --- |
 | Shared policy, setup/repair/removal, explicit MCP identity | Implemented | Implemented |
-| Native Allow/Ask/Deny | Local provider and interactive Ask verified | Logged-in CLI and interactive Ask verified; skip-permissions bypasses Ask |
+| Native Allow/Ask/Deny | Local provider and interactive Ask verified | Logged-in CLI 1.5.1 (including interactive Ask) and headless CLI 1.5.27 verified |
 | Policy confirmation | Form adapter implemented; native 0.67.0 lacks forms | Form adapter implemented; native 1.5.1 cancels forms |
 | Skills and current-session outputs | Editable skills; read-only session outputs | Editable skills; read-only session outputs |
 | Session grant protocol | Shared implementation and transport fixtures | Shared implementation and transport fixtures |

@@ -82,6 +82,79 @@ fn antigravity_pinned_events_and_malformed_inputs_do_not_invent_context() {
 }
 
 #[test]
+fn antigravity_modern_events_must_match_the_installed_hook() {
+    let mut host = input();
+    host["hookEventName"] = json!("PreToolUse");
+    host["toolCall"]["id"] = json!("acme-call");
+    assert_eq!(
+        Antigravity.request(&host).unwrap().tool_id,
+        Some("acme-call")
+    );
+    assert!(
+        Antigravity
+            .request_for_event(&host, Event::Completed)
+            .is_none()
+    );
+
+    host["hookEventName"] = json!("PostToolUse");
+    assert!(Antigravity.request(&host).is_none());
+    let request = Antigravity
+        .request_for_event(&host, Event::Completed)
+        .unwrap();
+    assert_eq!(request.tool_id, Some("acme-call"));
+    assert_eq!(request.event_name, "PostToolUse");
+
+    host["hookEventName"] = json!("PreToolUse");
+    for (key, value) in [
+        ("/hookEventName", json!("BeforeTool")),
+        ("/hookEventName", Value::Null),
+        ("/toolCall/id", json!("")),
+        ("/toolCall/id", json!("a".repeat(129))),
+        ("/toolCall/id", json!(2)),
+    ] {
+        let mut invalid = host.clone();
+        *invalid.pointer_mut(key).unwrap() = value;
+        assert!(Antigravity.request(&invalid).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn antigravity_reported_cwd_is_only_the_default_for_shell_commands() {
+    let mut host = input();
+    let workspace = std::env::temp_dir();
+    let reported = workspace.join("subdirectory");
+    host["cwd"] = json!(reported);
+    host["toolCall"]["args"]["Path"] = json!("acme.txt");
+    let request = Antigravity.request(&host).unwrap();
+    assert_eq!(
+        request.operation.unwrap()["path"],
+        json!(workspace.join("acme.txt"))
+    );
+
+    host["toolCall"] = json!({"name":"run_command","args":{"CommandLine":"pwd"}});
+    assert_eq!(
+        Path::new(Antigravity.request(&host).unwrap().cwd.as_ref()),
+        reported
+    );
+    host["workspacePaths"] = json!([workspace, workspace.join("other")]);
+    let multi = Antigravity.request(&host).unwrap();
+    assert_eq!(Path::new(multi.cwd.as_ref()), reported);
+    assert!(!multi.context_complete);
+    assert_eq!(multi.operation.unwrap()["unmodeled"], true);
+    host["workspacePaths"] = json!([workspace]);
+    host["toolCall"]["args"]["Cwd"] = json!(workspace);
+    assert_eq!(
+        Path::new(Antigravity.request(&host).unwrap().cwd.as_ref()),
+        workspace
+    );
+
+    for value in [json!("relative"), json!(""), Value::Null] {
+        host["cwd"] = value;
+        assert!(Antigravity.request(&host).is_none());
+    }
+}
+
+#[test]
 fn antigravity_relative_file_paths_need_an_unambiguous_workspace() {
     let mut host = input();
     for tool in ["read_file", "edit_file", "write_file"] {

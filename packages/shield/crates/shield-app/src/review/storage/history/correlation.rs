@@ -39,12 +39,17 @@ fn bound(event: &Value) -> bool {
         })
 }
 
-/// A Claude completion can follow a host permission prompt. This links observed
-/// execution to the original Ask without inventing an operator approval record.
+/// Native prompt-capable `PreToolUse` hooks (Claude Code and Antigravity CLI)
+/// can emit a paired `PostToolUse` with `tool_use_id` after the user accepts
+/// the host prompt. Link observed execution to the original Ask without
+/// inventing an operator approval record.
 fn linkable(event: &Value) -> bool {
     event["details"]["host_decision"] == "allow"
         || (event["provenance"]["surface"] == "hook"
-            && event["provenance"]["agent"] == "claude"
+            && matches!(
+                event["provenance"]["agent"].as_str(),
+                Some("claude" | "agy")
+            )
             && event["provenance"]["host_event_name"] == "PreToolUse"
             && event["details"]["host_decision"] == "ask"
             && event["details"]["disposition"] == "approval_required")
@@ -427,15 +432,18 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_native_prompt_decisions_accept_ask_completions() {
+    fn only_prompt_capable_native_pre_tool_decisions_accept_ask_completions() {
         for request in [Value::Null, json!("original")] {
-            for variant in ["prompt", "blocked", "codex", "sdk", "denied", "handoff"] {
+            for variant in [
+                "claude", "agy", "blocked", "codex", "sdk", "denied", "handoff",
+            ] {
                 let mut decided = decision("original");
                 let mut completed = completion();
                 decided["provenance"]["agent"] = json!("claude");
                 decided["details"]["host_decision"] = json!("ask");
                 decided["details"]["disposition"] = json!("approval_required");
                 match variant {
+                    "agy" => decided["provenance"]["agent"] = json!("agy"),
                     "blocked" => decided["details"]["disposition"] = json!("blocked"),
                     "codex" => decided["provenance"]["agent"] = json!("codex"),
                     "sdk" => decided["provenance"]["host_event_name"] = json!("Before"),
@@ -454,7 +462,7 @@ mod tests {
                 let result = view(events, 5000);
                 assert_eq!(
                     result.last().unwrap()["links"]["request_id"] == "original",
-                    variant == "prompt",
+                    matches!(variant, "claude" | "agy"),
                     "{variant}: {request}"
                 );
             }
