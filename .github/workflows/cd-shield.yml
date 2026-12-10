@@ -114,7 +114,7 @@ jobs:
     needs: [build, build-macos]
     if: inputs.publish
     runs-on: ubuntu-24.04
-    environment: shield-release
+    environment: linux-release
     timeout-minutes: 30
     permissions:
       contents: write
@@ -146,8 +146,8 @@ jobs:
           SIGNING_PUBLIC_PEM: ${{ vars.CANONIC_LINUX_SIGNING_PUBLIC_PEM }}
           CANONIC_MACOS_SIGNING_FINGERPRINT: ${{ vars.CANONIC_MACOS_SIGNING_FINGERPRINT }}
         run: |
-          : "${CANONIC_LINUX_SIGNING_KEY:?Set the shield-release Key Vault key reference}"
-          : "${SIGNING_PUBLIC_PEM:?Set the shield-release public signing key}"
+          : "${CANONIC_LINUX_SIGNING_KEY:?Set the linux-release Key Vault key reference}"
+          : "${SIGNING_PUBLIC_PEM:?Set the linux-release public signing key}"
           export CANONIC_LINUX_SIGNING_PUBLIC_KEY="$RUNNER_TEMP/canonic-linux-release.pub"
           printf '%s\n' "$SIGNING_PUBLIC_PEM" > "$CANONIC_LINUX_SIGNING_PUBLIC_KEY"
           cargo xtask release "$RELEASE_VERSION" --artifacts ../../release-output --commit "$GITHUB_SHA"
