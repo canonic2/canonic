@@ -237,7 +237,7 @@ fn enrolled_setup_form_refusals_keep_the_resolved_agent_in_the_terminal_command(
 
 #[test]
 fn admin_parity_known_native_hosts_without_form_ui_report_the_in_session_gap() {
-    for (agent, version) in [("gemini", "0.67.0"), ("agy", "1.5.1")] {
+    for (agent, version) in [("gemini", "0.67.0"), ("agy", "1.5.1"), ("agy", "v1.0.0")] {
         let (server, _project) = fixture(Some(agent));
         let transport = Transport::start(server);
         let mut messages = initialize(&json!({"elicitation":{"form":{}}}), agent);
@@ -262,6 +262,99 @@ fn admin_parity_known_native_hosts_without_form_ui_report_the_in_session_gap() {
                 .unwrap()
                 .contains("enable confirmation")
         );
+    }
+
+    let (server, _project) = fixture(Some("agy"));
+    let transport = Transport::start(server);
+    let mut request = super::skills::modern(
+        1,
+        "tools/call",
+        json!({"name":"history_configure","arguments":{"enabled":false}}),
+        json!({"elicitation":{"form":{},"url":{}}}),
+    );
+    request["params"]["_meta"]["io.modelcontextprotocol/clientInfo"] =
+        json!({"name":"antigravity-client","version":"v1.0.0"});
+    let response = transport.request(&request);
+    assert_eq!(response["result"]["resultType"], "complete", "{response}");
+    assert_eq!(
+        response["result"]["structuredContent"]["error"]["code"], "approval_unavailable",
+        "{response}"
+    );
+}
+
+#[test]
+fn antigravity_v1_policy_apply_reports_missing_in_session_capability() {
+    let proposal_change = json!({
+        "change": {
+            "kind": "rule_add",
+            "rule": {
+                "id": "acme-agy-apply",
+                "decision": "allow",
+                "conditions": {
+                    "domain": "argv",
+                    "executable": "acme",
+                    "arguments": {"kind": "exact", "values": ["inspect"]}
+                }
+            }
+        }
+    });
+    for modern in [false, true] {
+        let (server, project) = fixture(Some("agy"));
+        let before = project.revision();
+        let transport = Transport::start(server);
+        let apply_args = if modern {
+            let mut propose = super::skills::modern(
+                10,
+                "tools/call",
+                json!({"name":"policy_propose","arguments":proposal_change}),
+                json!({"elicitation":{"form":{},"url":{}}}),
+            );
+            propose["params"]["_meta"]["io.modelcontextprotocol/clientInfo"] =
+                json!({"name":"antigravity-client","version":"v1.0.0"});
+            let proposed = transport.request(&propose);
+            proposed["result"]["structuredContent"]["data"]["apply_arguments"].clone()
+        } else {
+            let mut messages =
+                initialize(&json!({"elicitation":{"form":{}}}), "antigravity-client");
+            messages[0]["params"]["clientInfo"]["version"] = json!("v1.0.0");
+            for message in messages {
+                transport.send(&message);
+            }
+            assert!(transport.receive()["result"].is_object());
+            let proposed = transport.call(json!(10), "policy_propose", &proposal_change);
+            proposed["result"]["structuredContent"]["data"]["apply_arguments"].clone()
+        };
+        let response = if modern {
+            let mut apply = super::skills::modern(
+                11,
+                "tools/call",
+                json!({"name":"policy_apply","arguments":apply_args}),
+                json!({"elicitation":{"form":{},"url":{}}}),
+            );
+            apply["params"]["_meta"]["io.modelcontextprotocol/clientInfo"] =
+                json!({"name":"antigravity-client","version":"v1.0.0"});
+            let response = transport.request(&apply);
+            assert_eq!(response["result"]["resultType"], "complete", "{response}");
+            response
+        } else {
+            let response = transport.call(json!(11), "policy_apply", &apply_args);
+            assert!(response.get("method").is_none(), "{response}");
+            response
+        };
+        let content = &response["result"]["structuredContent"];
+        assert_eq!(content["data"]["status"], "withdrawn", "{response}");
+        let error = &content["error"];
+        assert_eq!(error["code"], "approval_unavailable", "{response}");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("missing in-session capability"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("Enable host confirmation prompts"),
+            "{message}"
+        );
+        assert_eq!(project.revision(), before);
     }
 }
 

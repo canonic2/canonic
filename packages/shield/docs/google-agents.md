@@ -103,9 +103,15 @@ Gemini CLI 0.67.0 and 0.73.0 omit MCP form capability during initialization.
 Shield reports `approval_unavailable` when applying a proposal requires a form.
 Antigravity CLI 1.5.1 advertises forms and cancels them without an approval UI
 in both interactive and headless operation, including skip-permissions.
+Antigravity CLI 1.5.28 identifies its MCP client as `v1.0.0` on both classic
+and modern MCP protocol modes; classic forms cancel without UI and modern
+`input_required` responses fail to decode the confirmation reply. Shield
+reports `approval_unavailable` immediately for both `1.5.1` and `v1.0.0`
+without requesting a form.
 Ordinary native Ask dialogs are independent: Gemini supports acceptance and
 cancellation even in yolo mode, and Antigravity's Yes action releases the
-withheld read.
+withheld read while No withholds it. On Antigravity CLI 1.5.28, `force_ask`
+also overrides a matching native `permissions.allow` rule.
 
 Gemini must trust the workspace before it loads project hooks. A successful
 setup or `--skip-trust` alone does not establish that the running CLI loaded them.
@@ -117,8 +123,8 @@ server entries and settings.
 | Capability | Gemini CLI | Antigravity CLI |
 | --- | --- | --- |
 | Shared policy, setup/repair/removal, explicit MCP identity | Implemented | Implemented |
-| Native Allow/Ask/Deny | macOS 0.67.0 and 0.73.0 verified with a local provider, including interactive Ask | macOS 1.5.1 verified with interactive Ask, and 1.5.27 verified headless |
-| Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 cancels forms. Form behavior on 1.5.27 remains unverified. |
+| Native Allow/Ask/Deny | macOS 0.67.0 and 0.73.0 verified with a local provider, including interactive Ask | macOS 1.5.1, 1.5.27 and 1.5.28 verified, including interactive Ask and `force_ask` overriding native `permissions.allow` on 1.5.28 |
+| Policy confirmation | Native 0.67.0 and 0.73.0 omit MCP form capability | Native 1.5.1 and 1.5.28 (`v1.0.0`) lack usable MCP forms; Shield reports `approval_unavailable` immediately |
 | Skills and current-session outputs | Editable skills; read-only session outputs | Editable skills; read-only session outputs |
 | Session grant protocol | Shared implementation and transport fixtures | Shared implementation and transport fixtures |
 | Hub-managed publication | Hook interception and MCP server load verified on macOS 0.73.0 | Headless hook interception verified on macOS 1.5.27 |

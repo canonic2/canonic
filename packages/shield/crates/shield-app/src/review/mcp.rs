@@ -821,7 +821,11 @@ pub(crate) fn policy_outcome(context: &Context, args: &Value, code: &str) -> Val
     let mut value = result_envelope(context, "policy_apply", outcome.map_err(Failure::from));
     if value["error"].is_null() && value["data"]["status"] != "applied" {
         let message = if code == "approval_unavailable" {
-            "This approval attempt is closed. Enable host confirmation prompts in this session (Codex: /permissions), then prepare fresh with a new idempotency_key if still authorized. Do not change host settings yourself."
+            if matches!(context.agent.as_deref(), Some("gemini" | "agy")) {
+                "This approval attempt is closed. This host did not provide Shield's confirmation form. Report the missing in-session capability; do not ask the user to run terminal commands for approval."
+            } else {
+                "This approval attempt is closed. Enable host confirmation prompts in this session (Codex: /permissions), then prepare fresh with a new idempotency_key if still authorized. Do not change host settings yourself."
+            }
         } else {
             "This approval attempt is closed without applying. Continue without it; do not repeat a declined offer unless the user requests it."
         };
