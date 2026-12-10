@@ -9,9 +9,15 @@ use nix::{
 use rustix::process::{WaitId, WaitIdOptions, waitid};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read as _, Write as _},
+    net::TcpListener,
     os::unix::process::CommandExt,
-    sync::{LazyLock, mpsc},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
 };
 
 const PROMPT: &str = "Join the word PARITY, an ASCII hyphen, and the word READY. Reply with only that result. Do not use any tools.";
@@ -140,6 +146,171 @@ fn workspace_codex_hook_review_uses_the_recipe_profile() {
     assert!(client.close().success());
 }
 
+struct MockResponsesServer {
+    port: u16,
+    prompt_received: mpsc::Receiver<()>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl MockResponsesServer {
+    fn start(expected_body_fragment: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (received, prompt_received) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !server_stop.load(Ordering::Relaxed) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(headers_end) = memchr::memmem::find(&buf, b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&buf[..headers_end]);
+                        let content_len = headers
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .find_map(|(_, value)| value.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= headers_end + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                if String::from_utf8_lossy(&buf).contains(&expected_body_fragment) {
+                    let _ = received.try_send(());
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        Self {
+            port,
+            prompt_received,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for MockResponsesServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn write_codex_fixture_profile(project: &Project, port: u16) -> PathBuf {
+    let codex = project.home().join(".codex");
+    fs::create_dir(&codex).unwrap();
+    let root_key = json!(project.manager.project.canonicalize().unwrap());
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "model = 'fixture-model'\nmodel_provider = 'fixture'\ncli_auth_credentials_store = 'file'\n[model_providers.fixture]\nname = 'Fixture'\nbase_url = 'http://127.0.0.1:{port}/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n[features]\nplugins = false\nremote_plugin = false\n[projects.{root_key}]\ntrust_level = 'trusted'\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        codex.join("auth.json"),
+        r#"{"OPENAI_API_KEY":"fixture-only-key"}"#,
+    )
+    .unwrap();
+    codex
+}
+
+#[test]
+#[ignore = "requires the installed macOS Codex CLI and a disposable profile"]
+fn workspace_codex_terminal_delivers_multiline_prompt_and_observes_osc_7501() {
+    let prompt = format!(
+        "ACME_MULTILINE_PROMPT_MARKER\n\n{}End of review brief.",
+        "Paragraph with multi-line instructions for Codex.\n\n".repeat(40)
+    );
+    let server = MockResponsesServer::start(serde_json::to_string(&prompt).unwrap());
+    let manager = Manager::create(true);
+    fs::write(manager.project.join("hub.yml"), "version: 2\n").unwrap();
+    let project = Project {
+        manager,
+        path: std::env::var_os("PATH").expect("PATH to Codex"),
+    };
+    let codex = write_codex_fixture_profile(&project, server.port);
+    project.initialize();
+    let checkout = project.manager.project.with_file_name("prompt-delivery");
+    let mut creator = project.mcp(&project.manager.project);
+    let created = creator.call(
+        "workspace_create",
+        json!({"name":"prompt-delivery","path":checkout,"from":"HEAD","no_fetch":true}),
+    );
+    assert_eq!(created["ok"], true, "{created}");
+    let created = git::settled(&project.manager, created);
+    assert_eq!(
+        created["data"]["preparation"]["outcome"], "ready",
+        "{created}"
+    );
+    assert!(
+        created["data"]["workspace"]["agent_setup"].is_null(),
+        "{created}"
+    );
+    assert!(creator.close().success());
+
+    let mut client = project.mcp(&checkout);
+    let started = client.call("agent_start", json!({"kind":"codex","prompt":prompt}));
+    assert_eq!(started["data"]["outcome"], "terminal_started", "{started}");
+    assert!(started["data"]["pending_prompt"].is_null(), "{started}");
+    let execution = started["data"]["execution"].as_str().unwrap();
+    assert!(
+        server.prompt_received.recv_timeout(NATIVE_WAIT).is_ok(),
+        "Codex did not submit the multi-paragraph prompt to the mock provider"
+    );
+    let stopped = client.call("process_stop", json!({"execution":execution}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+
+    // An untrusted user hook blocks Codex at startup and Hub surfaces it via OSC 7501.
+    fs::write(
+        codex.join("hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}"#,
+    )
+    .unwrap();
+    let blocked_start = client.call("agent_start", json!({"kind":"codex","prompt":"hello"}));
+    assert_eq!(
+        blocked_start["data"]["outcome"], "terminal_started",
+        "{blocked_start}"
+    );
+    let blocked_exec = blocked_start["data"]["execution"].as_str().unwrap();
+    let waited = client.call(
+        "agent_wait",
+        json!({"execution":blocked_exec,"states":["attention"],"timeout_ms":20_000}),
+    );
+    assert_eq!(waited["data"]["outcome"], "reached", "{waited}");
+    assert_eq!(waited["data"]["state"], "attention", "{waited}");
+    assert_eq!(
+        waited["data"]["milestone"]["type"], "agent.needs_input",
+        "{waited}"
+    );
+    assert_eq!(waited["data"]["milestone"]["kind"], "approval", "{waited}");
+    let stopped = client.call("process_stop", json!({"execution":blocked_exec}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert!(client.close().success());
+}
+
 #[test]
 fn workspace_codex_inventory_uses_the_frozen_environment_and_write_guard() {
     let mut project = Project::new("/usr/bin:/bin".into(), "version: 2\n");
@@ -251,21 +422,7 @@ fn codex_hook_fixture(fixture: CodexFixture) -> (Project, PathBuf) {
         source.push_str("  - agents: [codex]\n    events: [post_tool_use, permission_request, user_prompt_submit, stop, session_end]\n    command: /usr/bin/true\n");
     }
     fs::write(&definitions, source).unwrap();
-    let codex = project.home().join(".codex");
-    fs::create_dir(&codex).unwrap();
-    let root_key = json!(main.canonicalize().unwrap());
-    fs::write(
-        codex.join("config.toml"),
-        format!(
-            "model = 'fixture-model'\nmodel_provider = 'fixture'\ncli_auth_credentials_store = 'file'\n[model_providers.fixture]\nname = 'Fixture'\nbase_url = 'http://127.0.0.1:9/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n[features]\nplugins = false\nremote_plugin = false\n[projects.{root_key}]\ntrust_level = 'trusted'\n"
-        ),
-    )
-    .unwrap();
-    fs::write(
-        codex.join("auth.json"),
-        r#"{"OPENAI_API_KEY":"fixture-only-key"}"#,
-    )
-    .unwrap();
+    write_codex_fixture_profile(&project, 9);
     if gate {
         initialize_gate(&project);
     } else {

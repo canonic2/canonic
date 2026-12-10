@@ -236,7 +236,7 @@ pub(crate) fn live_terminal<'a>(state: &'a Registry, id: &str) -> Option<&'a Exe
 }
 
 /// A live agent terminal as `agent list` and `agent show` report it.
-fn terminal_view(root: &Path, execution: &Execution) -> Value {
+pub(in crate::features::agents) fn terminal_view(root: &Path, execution: &Execution) -> Value {
     let turn_observable = execution
         .agent_kind
         .as_deref()

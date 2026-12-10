@@ -116,9 +116,10 @@ pub(crate) fn attach_command(root: &std::path::Path, execution: &str) -> String 
     crate::workspaces::project::command(root, &format!("agent attach {execution}"))
 }
 
-/// Whether Hub can read an interactive terminal's screen for turn state: Claude only.
+/// Whether Hub can observe an interactive terminal's turn state: Claude Code
+/// screens and Codex OSC 7501 status reports.
 pub(crate) fn terminal_turn_observable(kind: &str) -> bool {
-    kind == "claude"
+    matches!(kind, "claude" | "codex")
 }
 
 pub(crate) const TERMINAL_OBSERVATION_HINT: &str = "Hub cannot infer turn state from this interactive terminal. Attach to inspect it, or follow agent reports, task changes and process exit with agent_wait or hub agent watch.";

@@ -15,7 +15,7 @@ use crate::{
     },
     features::agents::{
         api::{TERMINAL_PAGE_LIMITS, TERMINAL_PAGE_MIN},
-        claude,
+        claude, codex,
         milestones::{Event, Journal, Screen, ScreenWatch, Source, TaskWatch},
         permission_mode::Selection,
         terminal_turn_observable,
@@ -30,7 +30,7 @@ use nix::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{self, IsTerminal},
     net::Shutdown,
     os::fd::AsFd,
@@ -61,6 +61,8 @@ const CLOSED_GRACE: Duration = Duration::from_secs(5);
 const DETACH_KEY: u8 = 0x1d; // Ctrl+]
 /// Output this recent means the screen may still be changing.
 const QUIET: Duration = Duration::from_secs(1);
+/// Maximum queued Codex OSC 7501 transitions kept between `track` ticks.
+const CODEX_PENDING_MAX: usize = 64;
 const NOT_OBSERVABLE: &str = "not_observable";
 /// The largest message written into a terminal, as one pasted turn.
 const MESSAGE_BYTES: usize = 32 * 1024;
@@ -289,6 +291,9 @@ impl<'a> Launch<'a> {
         let terminal = Arc::new(Terminal {
             state: Mutex::new(State {
                 journal,
+                // Give Codex a bounded startup window to emit its first OSC 7501
+                // report without resetting on non-OSC redraws.
+                codex_grace_until: (self.kind == "codex").then(|| Instant::now() + QUIET),
                 ..State::default()
             }),
             stream,
@@ -544,25 +549,84 @@ struct State {
     /// Whether the latest observed terminal progress report shows a running
     /// turn; it outlives the retained bytes during a long turn.
     running: bool,
+    /// Latest Codex OSC 7501 status report; outlives the retained bytes during
+    /// a long turn and clears on private attachment or `state=clear`.
+    codex_status: Option<codex::terminal::Status>,
+    /// Newly arrived Codex OSC 7501 transitions waiting for `track()` to feed
+    /// into `ScreenWatch`, so fast turns and back-to-back prompts within one
+    /// chunk or poll interval are never dropped.
+    codex_pending: VecDeque<Screen>,
+    /// Absolute byte offset after the last Codex OSC 7501 report already
+    /// processed, preventing duplicate handling across chunk rescans.
+    codex_scanned_to: u64,
+    /// Deadline until which a Codex terminal with no OSC 7501 report yet stays
+    /// in startup grace (`output_active`) instead of emitting `not_observable`.
+    codex_grace_until: Option<Instant>,
 }
 
 impl State {
-    fn append(&mut self, bytes: &[u8]) {
+    fn append(&mut self, kind: &str, bytes: &[u8]) {
         self.changed = Some(Instant::now());
+        let observed = self.observed_offset();
+        let before = self.output.len();
+        self.output.extend_from_slice(bytes);
         // Rescan the observed bytes that could start a report split across
         // the chunk boundary.
-        let rescan = self
-            .output
-            .len()
-            .saturating_sub(claude::PROGRESS_REPORT_MAX)
-            .max(self.observed_offset());
-        self.output.extend_from_slice(bytes);
-        if let Some(running) = claude::progress(&self.output[rescan..]) {
-            self.running = running;
+        match kind {
+            "claude" => {
+                let start = before
+                    .saturating_sub(claude::PROGRESS_REPORT_MAX)
+                    .max(observed);
+                if let Some(running) = claude::progress(&self.output[start..]) {
+                    self.running = running;
+                }
+            }
+            "codex" => {
+                let start = before
+                    .saturating_sub(codex::terminal::STATUS_REPORT_MAX)
+                    .max(observed);
+                for (end, report) in codex::terminal::reports(&self.output[start..]) {
+                    let abs_end = self.start + (start + end) as u64;
+                    if abs_end <= self.codex_scanned_to {
+                        continue;
+                    }
+                    self.codex_scanned_to = abs_end;
+                    self.codex_grace_until = None;
+                    let screen = match report {
+                        codex::terminal::Report::Status(status) => {
+                            let screen =
+                                codex_status_screen(&status, &self.output[observed..start + end]);
+                            self.codex_status = Some(status);
+                            screen
+                        }
+                        codex::terminal::Report::Clear => {
+                            self.codex_status = None;
+                            Screen::Unknown(NOT_OBSERVABLE)
+                        }
+                    };
+                    if self.codex_pending.len() >= CODEX_PENDING_MAX {
+                        self.codex_pending.pop_front();
+                    }
+                    self.codex_pending.push_back(screen);
+                }
+            }
+            _ => {}
         }
         let discard = self.output.len().saturating_sub(RETAINED_BYTES);
         self.output.drain(..discard);
         self.start += discard as u64;
+    }
+
+    /// Advances the observation watermark past all retained bytes and clears
+    /// stale Codex state so post-attachment rescans never resurrect pre-attachment
+    /// reports or leak pre-attachment screen text into excerpts.
+    fn reset_codex_observation(&mut self, grace: bool) {
+        let end = self.start + self.output.len() as u64;
+        self.observed_from = end;
+        self.codex_scanned_to = end;
+        self.codex_status = None;
+        self.codex_pending.clear();
+        self.codex_grace_until = grace.then(|| Instant::now() + QUIET);
     }
 
     /// The retained bytes written since the last private attachment.
@@ -574,6 +638,27 @@ impl State {
         usize::try_from(self.observed_from.saturating_sub(self.start))
             .unwrap_or(usize::MAX)
             .min(self.output.len())
+    }
+
+    fn is_changing(&self, now: Instant) -> bool {
+        self.changed
+            .is_some_and(|changed| now.duration_since(changed) < QUIET)
+    }
+
+    fn capture_unavailable(&self) -> Option<NotReady> {
+        if self.operator.is_some() {
+            Some(NotReady::Terminal(
+                "operator_attached",
+                "a local user is attached with exclusive input",
+            ))
+        } else if self.capture_paused {
+            Some(NotReady::Terminal(
+                "capture_paused",
+                "output after a private attachment is not observed; resume capture first",
+            ))
+        } else {
+            None
+        }
     }
 
     fn available_bytes(&self) -> usize {
@@ -645,27 +730,32 @@ impl Terminal {
             .encode(&Position::Keyset(offset.to_be_bytes().to_vec()))?)
     }
 
-    /// Hub's reading of a live interactive Claude terminal's screen, or
-    /// `None` while it is still changing. Other terminals are unknown.
+    /// Hub's reading of a live interactive terminal's state, or `None` while
+    /// it is still changing. Other terminals are unknown.
     fn read_screen(&self, state: &State, now: Instant) -> Option<Screen> {
-        if !terminal_turn_observable(&self.kind) {
-            return Some(Screen::Unknown(NOT_OBSERVABLE));
+        match self.kind.as_str() {
+            "codex" => codex_screen(state, now),
+            "claude" => {
+                let observed = state.observed();
+                Some(match claude_screen_ready(state, now) {
+                    Ok(()) => Screen::Idle {
+                        interrupted: claude::interrupted(observed),
+                    },
+                    Err(NotReady::Screen(claude::Busy::Prompt)) => Screen::Attention {
+                        kind: claude::prompt_kind(observed),
+                        excerpt: claude::excerpt(observed),
+                    },
+                    Err(NotReady::Screen(claude::Busy::Working)) => Screen::Working,
+                    Err(NotReady::Screen(claude::Busy::Running)) => Screen::Running,
+                    Err(NotReady::Changing(_)) => return None,
+                    Err(NotReady::Screen(claude::Busy::Unknown)) => {
+                        Screen::Unknown("unrecognized_screen")
+                    }
+                    Err(NotReady::Terminal(name, _)) => Screen::Unknown(name),
+                })
+            }
+            _ => Some(Screen::Unknown(NOT_OBSERVABLE)),
         }
-        let observed = state.observed();
-        Some(match screen(state, now) {
-            Ok(()) => Screen::Idle {
-                interrupted: claude::interrupted(observed),
-            },
-            Err(NotReady::Screen(claude::Busy::Prompt)) => Screen::Attention {
-                kind: claude::prompt_kind(observed),
-                excerpt: claude::excerpt(observed),
-            },
-            Err(NotReady::Screen(claude::Busy::Working)) => Screen::Working,
-            Err(NotReady::Screen(claude::Busy::Running)) => Screen::Running,
-            Err(NotReady::Changing(_)) => return None,
-            Err(NotReady::Screen(claude::Busy::Unknown)) => Screen::Unknown("unrecognized_screen"),
-            Err(NotReady::Terminal(name, _)) => Screen::Unknown(name),
-        })
     }
 
     /// What a follower may learn: whether the terminal is open, what its
@@ -999,33 +1089,46 @@ impl NotReady {
     }
 }
 
+fn codex_status_screen(status: &codex::terminal::Status, observed: &[u8]) -> Screen {
+    match status {
+        codex::terminal::Status::Working => Screen::Working,
+        codex::terminal::Status::Idle => Screen::Idle { interrupted: false },
+        codex::terminal::Status::Blocked { kind, id } => Screen::Attention {
+            kind,
+            excerpt: codex::terminal::excerpt(observed, id.as_deref()),
+        },
+    }
+}
+
+/// Judges a live Codex terminal from its latest observed OSC 7501 report.
+fn codex_screen(state: &State, now: Instant) -> Option<Screen> {
+    if let Some(reason) = state.capture_unavailable() {
+        return Some(Screen::Unknown(reason.state()));
+    }
+    match &state.codex_status {
+        Some(status) => Some(codex_status_screen(status, state.observed())),
+        None if state.codex_grace_until.is_some_and(|until| now < until) => None,
+        None => Some(Screen::Unknown(NOT_OBSERVABLE)),
+    }
+}
+
 /// Judges a live Claude terminal's latest observed screen.
-fn screen(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
-    if state.operator.is_some() {
-        Err(NotReady::Terminal(
-            "operator_attached",
-            "a local user is attached with exclusive input",
-        ))
-    } else if state.capture_paused {
-        Err(NotReady::Terminal(
-            "capture_paused",
-            "output after a private attachment is not observed; resume capture first",
-        ))
-    } else if state.delivering {
-        Err(NotReady::Changing("a message is still being delivered"))
+fn claude_screen_ready(state: &State, now: Instant) -> std::result::Result<(), NotReady> {
+    if let Some(reason) = state.capture_unavailable() {
+        return Err(reason);
+    }
+    if state.delivering {
+        return Err(NotReady::Changing("a message is still being delivered"));
+    }
+    let ready = claude::input_ready(state.observed(), state.running);
+    // Claude Code redraws its spinner while a turn runs, so the screen
+    // rarely settles then; its running turn is enough.
+    if !matches!(ready, Err(claude::Busy::Working | claude::Busy::Running))
+        && state.is_changing(now)
+    {
+        Err(NotReady::Changing("the terminal screen is still changing"))
     } else {
-        let ready = claude::input_ready(state.observed(), state.running);
-        // Claude Code redraws its spinner while a turn runs, so the screen
-        // rarely settles then; its running turn is enough.
-        if !matches!(ready, Err(claude::Busy::Working | claude::Busy::Running))
-            && state
-                .changed
-                .is_some_and(|changed| now.duration_since(changed) < QUIET)
-        {
-            Err(NotReady::Changing("the terminal screen is still changing"))
-        } else {
-            ready.map_err(NotReady::Screen)
-        }
+        ready.map_err(NotReady::Screen)
     }
 }
 
@@ -1037,7 +1140,7 @@ fn busy(state: &State, now: Instant) -> Result<()> {
     if state.closed {
         return Err(Error::new("agent_stopped", "the agent terminal has ended"));
     }
-    let Err(reason) = screen(state, now) else {
+    let Err(reason) = claude_screen_ready(state, now) else {
         return Ok(());
     };
     let (message, next) = match reason {
@@ -1091,7 +1194,7 @@ fn capture(terminal: &Terminal) {
                 let _ = operator.shutdown(Shutdown::Both);
             }
         } else if !state.capture_paused {
-            state.append(&bytes);
+            state.append(&terminal.kind, &bytes);
         }
     }
     let mut state = terminal.state();
@@ -1110,12 +1213,21 @@ fn track(root: &Path, terminal: &Terminal, mut task: Option<TaskWatch>) {
         thread::sleep(POLL);
         let closed = {
             let mut state = terminal.state();
-            if terminal_turn_observable(&terminal.kind)
-                && !state.closed
-                && let Some(screen) = terminal.read_screen(&state, Instant::now())
-            {
-                for event in screens.update(screen) {
-                    state.journal.push(event);
+            if terminal_turn_observable(&terminal.kind) {
+                let mut screens_to_apply = Vec::new();
+                if terminal.kind == "codex" && state.capture_unavailable().is_none() {
+                    screens_to_apply.extend(state.codex_pending.drain(..));
+                }
+                if screens_to_apply.is_empty()
+                    && !state.closed
+                    && let Some(screen) = terminal.read_screen(&state, Instant::now())
+                {
+                    screens_to_apply.push(screen);
+                }
+                for screen in screens_to_apply {
+                    for event in screens.update(screen) {
+                        state.journal.push(event);
+                    }
                 }
             }
             state.closed
@@ -1327,7 +1439,7 @@ fn handshake(
     write_frame(stream.as_ref(), ATTACHED, &[])?;
     if mode == RESUME_CAPTURE {
         state.capture_paused = false;
-        state.observed_from = state.start + state.output.len() as u64;
+        state.reset_codex_observation(true);
         return Ok(None);
     }
     // Only the MCP connection keeps capture paused after a private attachment.
@@ -1338,8 +1450,11 @@ fn handshake(
     if !state.output.is_empty() {
         write_frame(stream.as_ref(), DATA, &state.output)?;
     }
-    // Reports the attachment receives are not observed.
+    // Reports the attachment receives are not observed; advance observed_from
+    // too so CLI terminals (which resume capture automatically on detach)
+    // cannot rescan pre-attachment reports or leak pre-attachment excerpts.
     state.running = false;
+    state.reset_codex_observation(false);
     state.operator = Some(Arc::clone(&stream));
     Ok(Some(stream))
 }
@@ -1356,7 +1471,11 @@ fn relay_input(terminal: &Terminal, stream: &UnixStream) {
 
 fn end_attachment(terminal: &Terminal, stream: &UnixStream) {
     let _ = stream.shutdown(Shutdown::Both);
-    terminal.state().operator = None;
+    let mut state = terminal.state();
+    state.operator = None;
+    if !state.capture_paused && terminal.kind == "codex" {
+        state.codex_grace_until = Some(Instant::now() + QUIET);
+    }
 }
 
 /// Observes the terminal `id` through its owner's local endpoint, the one
@@ -1557,7 +1676,7 @@ mod tests {
             kind: "claude".into(),
             permission_mode: None,
         });
-        terminal.state().append(b"existing output");
+        terminal.state().append("claude", b"existing output");
         sessions
             .reserve((root.into(), "first".into()), "first")
             .unwrap()
@@ -1618,14 +1737,16 @@ mod tests {
             }
         };
         refusal("unknown");
-        terminal
-            .state()
-            .append(b"\x1b[2K Do you want to proceed?\r\n \xe2\x9d\xaf 1. Yes\r\n Esc to cancel");
+        terminal.state().append(
+            "claude",
+            b"\x1b[2K Do you want to proceed?\r\n \xe2\x9d\xaf 1. Yes\r\n Esc to cancel",
+        );
         settle();
         refusal("waiting_prompt");
-        terminal
-            .state()
-            .append(b"\x1b[2K\x1b[G\xe2\x94\x82 > \xe2\x94\x82\r\n ? for shortcuts");
+        terminal.state().append(
+            "claude",
+            b"\x1b[2K\x1b[G\xe2\x94\x82 > \xe2\x94\x82\r\n ? for shortcuts",
+        );
         refusal("output_active");
         settle();
         let delivered = sessions
@@ -1664,17 +1785,18 @@ mod tests {
         // A turn whose progress report says it runs is working while its
         // spinner redraws, without waiting for the screen to settle; a report
         // split across output chunks still counts.
-        terminal.state().append(b"\x1b]9;4");
-        terminal.state().append(b";3;\x07");
-        terminal
-            .state()
-            .append(b"\x1b[?2026h\x1b[7A\xe2\x9c\xb6\x1b[25G7\x1b[?2026l");
+        terminal.state().append("claude", b"\x1b]9;4");
+        terminal.state().append("claude", b";3;\x07");
+        terminal.state().append(
+            "claude",
+            b"\x1b[?2026h\x1b[7A\xe2\x9c\xb6\x1b[25G7\x1b[?2026l",
+        );
         refusal("working");
         // A report counts only once its terminator arrives; the cleared
         // report then leaves an unrecognized screen unknown, not idle.
-        terminal.state().append(b"\x1b]9;4;0");
+        terminal.state().append("claude", b"\x1b]9;4;0");
         refusal("working");
-        terminal.state().append(b";\x07");
+        terminal.state().append("claude", b";\x07");
         settle();
         refusal("unknown");
         terminal.state().closed = true;
@@ -1707,7 +1829,7 @@ mod tests {
         });
         {
             let mut state = terminal.state();
-            state.append(b"\x1b[2K ? for shortcuts");
+            state.append("claude", b"\x1b[2K ? for shortcuts");
             state.changed = Instant::now().checked_sub(QUIET);
         }
         sessions
@@ -1777,7 +1899,7 @@ mod tests {
         };
         let settle = |bytes: &[u8]| {
             let mut state = terminal.state();
-            state.append(bytes);
+            state.append("claude", bytes);
             state.changed = Instant::now().checked_sub(QUIET);
         };
         settle(b"\x1b[2K\x1b[G> \r\n ? for shortcuts");
@@ -1839,7 +1961,7 @@ mod tests {
                     .starts_with(" Do you want to proceed?"),
                 "{page}"
             );
-            terminal.state().append(b"working");
+            terminal.state().append("claude", b"working");
             let observed = observe_at(&path, &json!({}), HANDSHAKE_TIMEOUT).unwrap();
             assert_eq!(
                 (&observed["screen"], &observed["reason"]),
@@ -1863,22 +1985,224 @@ mod tests {
         };
         let mut state = terminal.state();
         // The spinner never leaves the screen quiet for a second.
-        state.append(b"\x1b[2K working (esc to interrupt)");
+        state.append("claude", b"\x1b[2K working (esc to interrupt)");
         state.changed = Some(Instant::now());
         assert_eq!(
             terminal.read_screen(&state, Instant::now()),
             Some(Screen::Working)
         );
-        state.append(b"\x1b[2K Do you want to proceed?\r\n Esc to cancel");
+        state.append(
+            "claude",
+            b"\x1b[2K Do you want to proceed?\r\n Esc to cancel",
+        );
         state.changed = Some(Instant::now());
         assert_eq!(terminal.read_screen(&state, Instant::now()), None);
         // A turn known only from its progress report reads as running while
         // its spinner redraws, distinct from a screen that shows the turn.
-        state.append(b"\x1b]9;4;3;\x07\x1b[?2026h\xe2\x9c\xb6 7\x1b[?2026l");
+        state.append(
+            "claude",
+            b"\x1b]9;4;3;\x07\x1b[?2026h\xe2\x9c\xb6 7\x1b[?2026l",
+        );
         assert_eq!(
             terminal.read_screen(&state, Instant::now()),
             Some(Screen::Running)
         );
+    }
+
+    #[test]
+    fn codex_osc_7501_reports_drive_screen_state_and_honor_bounded_grace_window() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let terminal = Terminal {
+            state: Mutex::new(State {
+                codex_grace_until: Some(Instant::now() + QUIET),
+                ..State::default()
+            }),
+            stream,
+            output_scope: crate::features::pagination::scope("agent_terminal_read", &"codex-osc")
+                .unwrap(),
+            workspace: "workspace".into(),
+            kind: "codex".into(),
+            permission_mode: None,
+        };
+        let mut state = terminal.state();
+        // Slow startup before any output waits during the bounded grace window.
+        assert_eq!(terminal.read_screen(&state, Instant::now()), None);
+        // Sustained non-OSC redraws do not extend codex_grace_until.
+        let grace = state.codex_grace_until;
+        state.append("codex", b"loading");
+        assert_eq!(state.codex_grace_until, grace);
+        assert_eq!(terminal.read_screen(&state, Instant::now()), None);
+        // Once the grace deadline passes, sustained redraws settle to not_observable.
+        let expired = Instant::now().checked_sub(Duration::from_millis(1));
+        state.codex_grace_until = expired;
+        state.append("codex", b"\rredrawing");
+        assert_eq!(state.codex_grace_until, expired);
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Unknown(NOT_OBSERVABLE))
+        );
+        // A split OSC 7501 report updates immediately once its terminator arrives.
+        state.append("codex", b"\x1b]7501;state=work");
+        state.append("codex", b"ing:app=codex\x1b\\");
+        assert_eq!(state.codex_grace_until, None);
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Working)
+        );
+        state.append(
+            "codex",
+            b"\x1b[7;1H  1. Review hooks\x1b[8;3H2.\x1b[8;6HTrust\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/hooks\x1b\\",
+        );
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Attention {
+                kind: "approval",
+                excerpt: "loading\nredrawing\n  1. Review hooks\n2. Trust".into(),
+            })
+        );
+        state.append("codex", b"\x1b]7501;state=idle:app=codex\x1b\\");
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Idle { interrupted: false })
+        );
+        state.append("codex", b"\x1b]7501;state=done:app=codex\x07");
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Idle { interrupted: false })
+        );
+        state.append("codex", b"\x1b]7501;state=clear\x1b\\");
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Unknown(NOT_OBSERVABLE))
+        );
+        state.append("codex", b"\x1b]7501;state=working:app=codex\x1b\\");
+        state.capture_paused = true;
+        assert_eq!(
+            terminal.read_screen(&state, Instant::now()),
+            Some(Screen::Unknown("capture_paused"))
+        );
+    }
+
+    #[test]
+    fn codex_attachment_handshake_advances_observation_watermark_for_cli_and_mcp() {
+        for replay_digest in [Some("cli-digest"), None] {
+            let (stream, _peer) = UnixStream::pair().unwrap();
+            let terminal = Terminal {
+                state: Mutex::default(),
+                stream,
+                output_scope: crate::features::pagination::scope(
+                    "agent_terminal_read",
+                    &"codex-attach",
+                )
+                .unwrap(),
+                workspace: "workspace".into(),
+                kind: "codex".into(),
+                permission_mode: None,
+            };
+            terminal.state().append(
+                "codex",
+                b"Secret prompt\x1b]7501;state=blocked:app=codex:kind=permission:id=pre\x1b\\",
+            );
+            assert!(matches!(
+                terminal.read_screen(&terminal.state(), Instant::now()),
+                Some(Screen::Attention { .. })
+            ));
+
+            let (client, server) = UnixStream::pair().unwrap();
+            write_frame(&client, ATTACH, &[]).unwrap();
+            let operator = handshake(&terminal, server, replay_digest)
+                .unwrap()
+                .expect("attachment accepted");
+            assert_eq!(read_frame(&client).unwrap(), Some((ATTACHED, Vec::new())));
+            // Replay still delivers retained output to the attaching user.
+            let (kind, replayed) = read_frame(&client).unwrap().unwrap();
+            assert_eq!(kind, DATA);
+            assert!(replayed.starts_with(b"Secret prompt"));
+            assert_eq!(
+                terminal.read_screen(&terminal.state(), Instant::now()),
+                Some(Screen::Unknown("operator_attached"))
+            );
+            end_attachment(&terminal, &operator);
+
+            if replay_digest.is_none() {
+                assert_eq!(
+                    terminal.read_screen(&terminal.state(), Instant::now()),
+                    Some(Screen::Unknown("capture_paused"))
+                );
+                let (client, server) = UnixStream::pair().unwrap();
+                write_frame(&client, RESUME_CAPTURE, &[]).unwrap();
+                assert!(handshake(&terminal, server, None).unwrap().is_none());
+                assert_eq!(read_frame(&client).unwrap(), Some((ATTACHED, Vec::new())));
+            }
+
+            // Ordinary post-detach output must not resurrect the pre-attachment blocked report.
+            {
+                let mut state = terminal.state();
+                state.codex_grace_until = Instant::now().checked_sub(Duration::from_millis(1));
+                state.append("codex", b"ordinary redraw after detach");
+                assert_eq!(
+                    terminal.read_screen(&state, Instant::now()),
+                    Some(Screen::Unknown(NOT_OBSERVABLE))
+                );
+                // A fresh post-detach blocked report must not leak pre-attachment screen text.
+                state.append(
+                    "codex",
+                    b"\nNew choice\x1b]7501;state=blocked:app=codex:kind=question\x1b\\",
+                );
+                assert_eq!(
+                    terminal.read_screen(&state, Instant::now()),
+                    Some(Screen::Attention {
+                        kind: "question",
+                        excerpt: "ordinary redraw after detach\nNew choice".into(),
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codex_fast_transitions_queue_in_order_for_screen_watch() {
+        let mut state = State::default();
+        let mut watch = ScreenWatch::default();
+
+        // A fast working -> done turn in a single chunk must still emit agent.turn_settled.
+        state.append(
+            "codex",
+            b"\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=done:app=codex\x1b\\",
+        );
+        let events: Vec<_> = state
+            .codex_pending
+            .drain(..)
+            .flat_map(|screen| watch.update(screen))
+            .collect();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, "agent.turn_settled");
+
+        // Back-to-back blocked -> working -> blocked in one chunk emits both prompts cleanly.
+        state.append(
+            "codex",
+            b"First prompt\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\\
+              \x1b]7501;state=working:app=codex\x1b\\\
+              \nSecond prompt\x1b]7501;state=blocked:app=codex:kind=question\x1b\\",
+        );
+        let events: Vec<_> = state
+            .codex_pending
+            .drain(..)
+            .flat_map(|screen| watch.update(screen))
+            .collect();
+        let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "agent.needs_input",
+                "agent.input_resolved",
+                "agent.needs_input"
+            ]
+        );
+        assert_eq!(events[0].fields["kind"], "approval");
+        assert_eq!(events[0].fields["excerpt"], "First prompt");
+        assert_eq!(events[2].fields["kind"], "question");
+        assert_eq!(events[2].fields["excerpt"], "First prompt\nSecond prompt");
     }
 
     #[test]
@@ -1910,9 +2234,9 @@ mod tests {
     fn terminal_pages_wait_for_split_utf8_without_consuming_bytes() {
         for character in ["¢", "€", "💡"] {
             let mut state = State::default();
-            state.append(b"a\xff");
+            state.append("claude", b"a\xff");
             for (index, byte) in character.bytes().enumerate() {
-                state.append(&[byte]);
+                state.append("claude", &[byte]);
                 if index + 1 < character.len() {
                     let (page, position) = state.page(None, 8192).unwrap();
                     assert_eq!(page["output"], "a�", "{page}");
@@ -1928,7 +2252,7 @@ mod tests {
     #[test]
     fn terminal_pages_consume_an_incomplete_sequence_on_close() {
         let mut state = State::default();
-        state.append(b"\xe2\x82");
+        state.append("claude", b"\xe2\x82");
         assert_eq!(state.page(None, 8192).unwrap().1, Some(0));
         state.closed = true;
         let (page, position) = state.page(None, 8192).unwrap();
@@ -1939,7 +2263,7 @@ mod tests {
     #[test]
     fn terminal_pages_advance_over_binary_continuation_bytes() {
         let mut state = State::default();
-        state.append(&vec![0x80; 9000]);
+        state.append("claude", &vec![0x80; 9000]);
         let (_, position) = state.page(None, 8192).unwrap();
         assert!(position.is_some_and(|offset| (8189..=8192).contains(&offset)));
         let (_, position) = state.page(position, 4).unwrap();

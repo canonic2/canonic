@@ -438,10 +438,10 @@ output, terminal entries have `"source": "terminal"` and the agents above
 `"source": "host_thread"`. Pass the execution ID to `hub agent show` or
 `agent_show` in the same workspace to see that terminal on its own.
 `state` is the execution phase, such as `running` or `stopping`.
-`turn_observable` says whether Hub can attempt to classify the agent's
-screen. It is false for interactive Codex, and `observation_hint` gives the
-available ways to check progress. Use `agent_wait` or `hub agent watch`
-for milestones. A terminal leaves the list when it ends. The list
+`turn_observable` says whether Hub can observe the agent's terminal state
+(true for interactive Claude Code and Codex terminals). For other terminal
+kinds, `observation_hint` gives the available ways to check progress. Use
+`agent_wait` or `hub agent watch` for milestones. A terminal leaves the list when it ends. The list
 shows the state Hub last saved: if the project manager stopped unexpectedly,
 for example in a crash or restart, a terminal keeps its last state until a
 Hub command starts the manager again and it recovers the terminal. Terminals
@@ -572,12 +572,12 @@ It works from any process of the same user.
 Each milestone is one JSON object with `type`, a stable `id`, `occurred_at`
 (Unix seconds), `workspace_id`, `execution`, `agent_kind`, `source` and a
 `cursor`. `source` says where Hub learned it, most trusted first: `report`,
-`task` and `terminal` (Hub reading a Claude Code screen). Hub cannot infer
-turn state from an interactive Codex screen. Its feed still carries reports,
-task changes and exit, plus an initial `agent.unknown` with reason
-`not_observable`. Use `done` to wait for the agent's completion report,
-`attention` for a question or blocker report, or `exited` for process exit.
-An idle-only wait cannot detect a Codex turn settling.
+`task` and `terminal` (Claude Code screens and Codex `OSC 7501` status
+reports). Older Codex releases that do not emit `OSC 7501`, and other
+interactive CLI kinds, still carry reports, task changes and exit, plus
+`agent.unknown` with reason `not_observable`. Use `done` to wait for the
+agent's completion report, `attention` for an input prompt or blocker report,
+`idle` for a settled turn, or `exited` for process exit.
 
 ### Watch from Claude Code
 
