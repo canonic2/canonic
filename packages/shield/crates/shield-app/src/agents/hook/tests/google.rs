@@ -282,27 +282,98 @@ fn google_antigravity_relative_file_paths_in_multiple_workspaces_never_auto_appr
 }
 
 #[test]
-fn google_antigravity_reused_terminal_keeps_host_permissions_but_known_denials_apply() {
+fn google_antigravity_native_call_id_joins_completion_history() {
+    let (root, context) = fixture();
+    let mut host = input(
+        "agy",
+        root.path(),
+        "run_command",
+        json!({"CommandLine":"git status"}),
+    );
+    host["hookEventName"] = json!("PreToolUse");
+    host["toolCall"]["id"] = json!("acme-call");
+    let send = |host: &Value, event| {
+        translate_for(
+            root.path(),
+            "agy",
+            event,
+            &serde_json::to_vec(host).unwrap(),
+        )
+    };
+    assert_eq!(send(&host, Event::Completed)["decision"], "deny");
+    assert_eq!(send(&host, Event::Before)["decision"], "auto_approve");
+    host["hookEventName"] = json!("PostToolUse");
+    host["stepIdx"] = json!(3);
+    assert_eq!(send(&host, Event::Completed), json!({}));
+
+    // An accepted native force_ask also links its paired PostToolUse by toolCall.id.
+    let mut ask = input(
+        "agy",
+        root.path(),
+        "run_command",
+        json!({"CommandLine":"git push"}),
+    );
+    ask["hookEventName"] = json!("PreToolUse");
+    ask["toolCall"]["id"] = json!("acme-ask-call");
+    assert_eq!(send(&ask, Event::Before)["decision"], "force_ask");
+    ask["hookEventName"] = json!("PostToolUse");
+    ask["stepIdx"] = json!(4);
+    assert_eq!(send(&ask, Event::Completed), json!({}));
+
+    let entries = history(&context);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    for (id, expected_decision) in [("acme-call", "allow"), ("acme-ask-call", "ask")] {
+        let entry = entries
+            .iter()
+            .find(|e| e["provenance"]["tool_use_id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}: {entries:?}"));
+        assert_eq!(
+            entry["evaluation"]["decision"], expected_decision,
+            "{entry}"
+        );
+        assert_eq!(entry["observations_total"], 2, "{entry}");
+    }
+}
+
+#[test]
+fn google_antigravity_shell_retains_host_permissions_for_unmodeled_context() {
     let (root, _) = fixture();
-    for (source, denied) in [("git status", false), ("git reset --hard", true)] {
-        let host = input(
-            "agy",
-            root.path(),
-            "run_command",
-            json!({
-                "CommandLine":source,"RequestedTerminalID":"acme-terminal"
-            }),
-        );
-        let value = translate_for(
-            root.path(),
-            "agy",
-            Event::Before,
-            &serde_json::to_vec(&host).unwrap(),
-        );
-        if denied {
-            assert_eq!(value["decision"], "deny", "{value}");
-        } else {
-            assert_eq!(value, json!({}));
+    for (field, flag, status_decision, push_decision) in [
+        (
+            "RequestedTerminalID",
+            json!("acme-terminal"),
+            None,
+            Some("force_ask"),
+        ),
+        ("BypassSandbox", json!(true), None, Some("force_ask")),
+        (
+            "BypassSandbox",
+            json!(false),
+            Some("auto_approve"),
+            Some("force_ask"),
+        ),
+        ("BypassSandbox", json!("true"), Some("deny"), Some("deny")),
+        ("BypassSandbox", Value::Null, Some("deny"), Some("deny")),
+    ] {
+        for (source, expected) in [
+            ("git status", status_decision),
+            ("git push", push_decision),
+            ("git reset --hard", Some("deny")),
+        ] {
+            let mut args = json!({"CommandLine":source});
+            args[field] = flag.clone();
+            let host = input("agy", root.path(), "run_command", args);
+            let value = translate_for(
+                root.path(),
+                "agy",
+                Event::Before,
+                &serde_json::to_vec(&host).unwrap(),
+            );
+            if let Some(decision) = expected {
+                assert_eq!(value["decision"], decision, "{field} ({source}): {value}");
+            } else {
+                assert_eq!(value, json!({}), "{field} ({source}): {value}");
+            }
         }
     }
 }

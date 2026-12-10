@@ -2168,6 +2168,32 @@ fn mcp_setup_dry_run_reviews_without_writing() {
 
 #[test]
 #[cfg(any(unix, windows))]
+fn mcp_setup_agy_dry_run_reviews_without_writing() {
+    let root = TempDir::new().expect("project");
+    root.child(".shield/config.yml")
+        .write_str("schema_version: 1\npacks: []\n")
+        .expect("fixture policy");
+    query(&root, &["init", "--no-debug-log"]);
+    let state = root.path().join(".shield/state/state.json");
+    let before = std::fs::read(&state).expect("state");
+    let review = query(&root, &["mcp", "setup", "--agent", "agy", "--dry-run"]);
+    assert_eq!(review["dry_run"], true, "{review}");
+    assert_eq!(
+        review["agents"][0]["hooks"],
+        json!(["PostToolUse", "PreToolUse"])
+    );
+    assert_eq!(review["agents"][0]["mcp_server"], "shield");
+    let files = review["files"].as_array().expect("planned files");
+    for path in [".agents/hooks.json", ".agents/mcp_config.json"] {
+        assert!(files.iter().any(|file| file["path"] == path), "{review}");
+        assert!(!root.path().join(path).exists(), "{path}");
+    }
+
+    assert_eq!(std::fs::read(&state).expect("state"), before);
+}
+
+#[test]
+#[cfg(any(unix, windows))]
 fn escape_in_policy_history_and_rule_add_goes_back_with_answers_kept() {
     let root = TempDir::new().expect("project");
     assert_eq!(interactive(&root, &["init"], "yes\n")["code"], 0);
