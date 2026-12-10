@@ -115,7 +115,9 @@ pub async fn run(input: CommandLine) -> Result<()> {
         Command::Suite(command) => super::suites::run(command, machine).await,
         Command::Snapshot(command) => super::suites::snapshot(command, machine),
         Command::Build(command) => run_build_command(command, input.target, machine).await,
-        Command::Mcp(McpCommand::Setup(options)) => super::setup::run_mcp(options, machine).await,
+        Command::Setup(options) | Command::Mcp(McpCommand::Setup(options)) => {
+            super::setup::run_mcp(options, machine).await
+        }
         Command::Signing(SigningCommand::Setup {
             runner_team_id,
             non_interactive,
@@ -335,8 +337,12 @@ fn write_accessibility(native: &super::arguments::Native) -> Result<()> {
 }
 
 fn validate_setup_selectors(input: &CommandLine) -> Result<()> {
-    if matches!(&input.command, Command::Mcp(McpCommand::Setup(_))) && input.target.is_some() {
-        return Err(Error::invalid("MCP setup does not accept --target"));
+    if matches!(
+        &input.command,
+        Command::Setup(_) | Command::Mcp(McpCommand::Setup(_))
+    ) && input.target.is_some()
+    {
+        return Err(Error::invalid("Setup does not accept --target"));
     }
     Ok(())
 }

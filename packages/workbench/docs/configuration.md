@@ -33,7 +33,7 @@ In VS Code, it has to be the top of an open folder; see
 Workbench reads one manifest per project, chosen in this order:
 
 1. The file you name with `--config PATH`, on any `workbench` command that
-   reads the configuration (`start`, `check`, `list`, `build`, `init`,
+   reads or creates the configuration (`start`, `setup`, `check`, `list`, `build`, `init`,
    `config show`, `page`, `view`, `mcp serve` and the other agent commands).
    A relative path is resolved against the folder you run the command in.
 2. `workbench.yaml` at the project root.
@@ -65,9 +65,11 @@ folder and check both default locations in each folder before moving up;
 `--project PATH` names the project instead, and is never moved to a folder
 above it. `workbench start` doesn't look: it serves the folders you give it,
 or the current folder, so run it, with or without `--config`, from the
-project root or name the root. `workbench init` writes a root `workbench.yaml`
-only when neither default file exists, or the `--config` file when it is
-missing; it never replaces a manifest. Moving a default manifest between the
+project root or name the root. `workbench setup` (and `workbench init`) writes a
+root `workbench.yaml` only when neither default file exists, or a `--config`
+file when it is missing (with `workbench setup --no-agents --config PATH` or
+`workbench init --config PATH`); neither replaces an existing manifest. Moving a default
+manifest between the
 two locations keeps the project's spaces, their canvases and their
 annotations; a `--config` file makes spaces of their own.
 

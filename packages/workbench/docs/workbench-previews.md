@@ -375,8 +375,9 @@ check that each scenario's `inputs` match the preview's. Workbench still compile
 previews with its own copy, so the installed version affects types only; keep
 it at the version of your extension to type the newest fields.
 
-Without an installed package, the `init` command below writes the same types to
-a `workbench-env.d.ts` file. Include that file in your `tsconfig.json`.
+Without an installed package, `workbench setup` (or `workbench init`) writes the
+same types to a `workbench-env.d.ts` file. Include that file in your
+`tsconfig.json`.
 
 ## Command-line tools
 
@@ -397,6 +398,7 @@ the current folder when you leave out `--project`. Run `workbench --help`, or
 
 | Command | What it does |
 | --- | --- |
+| `setup` | Initializes `workbench-env.d.ts` and `workbench.yaml` when missing (without replacing existing files) and registers Workbench with coding agents. Pass `--no-agents` for project files only. |
 | `init` | Writes `workbench-env.d.ts`, the types for `@canonic2/workbench`, and a `workbench.yaml` named after the folder. Existing files are left alone. |
 | `list` | Prints, as JSON, the previews, docs pages and definition errors Workbench finds. |
 | `check` | Finds and compiles every preview without opening a browser. Prints `Built <id>` for each, lists every failure, and exits with an error if there were any. |

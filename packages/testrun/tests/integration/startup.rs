@@ -172,76 +172,123 @@ async fn bundled_docs_work_offline_with_project_replacements_and_unusable_runtim
 }
 
 #[tokio::test]
-async fn mcp_setup_json_preview_and_unattended_refusal_preserve_files() {
+async fn setup_and_mcp_setup_json_preview_and_unattended_refusal_preserve_files() {
     // Home and project are siblings: setup refuses a project containing home.
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let project = root.path().join("project");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::create_dir(&project).unwrap();
-    for dry_run in [true, false] {
-        let mut command = Command::new(binary());
-        command
-            .current_dir(&project)
-            .env("HOME", &home)
-            .args(["mcp", "setup", "--agent", "qwen", "--json"]);
-        if dry_run {
-            command.arg("--dry-run");
-        }
-        let output = command.output().await.unwrap();
-        assert_eq!(
-            output.status.success(),
-            dry_run,
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if dry_run {
-            let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(value["scope"], "project");
-            assert_eq!(
-                value["registrations"][0]["entry"]["args"],
-                json!(["mcp", "serve"])
-            );
-        } else {
-            assert!(output.stdout.is_empty());
-            assert_eq!(
-                serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"]["code"],
-                "AGENT_SETUP_CONFIRMATION_REQUIRED"
-            );
-        }
-        assert!(!project.join(".qwen").exists());
-    }
-}
-
-#[tokio::test]
-async fn mcp_setup_rejects_a_target_selector_without_writes() {
-    for selector in [vec!["--target", "device:Acme"]] {
+    for prefix in [vec!["setup"], vec!["mcp", "setup"]] {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let project = root.path().join("project");
         std::fs::create_dir(&home).unwrap();
         std::fs::create_dir(&project).unwrap();
-        let output = Command::new(binary())
+        for dry_run in [true, false] {
+            let mut command = Command::new(binary());
+            command
+                .current_dir(&project)
+                .env("HOME", &home)
+                .args(&prefix)
+                .args(["--agent", "qwen", "--json"]);
+            if dry_run {
+                command.arg("--dry-run");
+            }
+            let output = command.output().await.unwrap();
+            assert_eq!(
+                output.status.success(),
+                dry_run,
+                "prefix: {prefix:?}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if dry_run {
+                let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(value["scope"], "project");
+                assert_eq!(
+                    value["registrations"][0]["entry"]["args"],
+                    json!(["mcp", "serve"])
+                );
+            } else {
+                assert!(output.stdout.is_empty());
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"]["code"],
+                    "AGENT_SETUP_CONFIRMATION_REQUIRED"
+                );
+            }
+            assert!(!project.join(".qwen").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn top_level_setup_installs_repeats_and_removes_without_creating_project_config() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let project = root.path().join("project");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(binary());
+        command
             .current_dir(&project)
             .env("HOME", &home)
-            .args(&selector)
-            .args(["mcp", "setup", "--agent", "qwen", "--dry-run", "--json"])
-            .output()
-            .await
+            .args(["setup", "--agent", "qwen", "--json"])
+            .args(extra);
+        command
+    };
+    let installed = run(&["--yes"]).output().await.unwrap();
+    assert!(
+        installed.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let value: Value = serde_json::from_slice(&installed.stdout).unwrap();
+    assert_eq!(value["applied"], true);
+    assert!(project.join(".qwen/settings.json").is_file());
+    assert!(!project.join("testrun.yml").exists());
+
+    let repeated = run(&["--yes"]).output().await.unwrap();
+    assert!(repeated.status.success());
+    let value: Value = serde_json::from_slice(&repeated.stdout).unwrap();
+    assert_eq!(value["status"], "unchanged");
+
+    let removed = run(&["--remove", "--yes"]).output().await.unwrap();
+    assert!(removed.status.success());
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(project.join(".qwen/settings.json")).unwrap())
             .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "selector: {selector:?}\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.stdout.is_empty());
-        let value: Value = serde_json::from_slice(&output.stderr).unwrap();
-        assert_eq!(value["error"]["code"], "INVALID_ARGUMENT");
-        assert!(!project.join(".qwen").exists());
-        assert!(!home.join(".qwen").exists());
+    assert!(settings["mcpServers"].get("testrun").is_none());
+}
+
+#[tokio::test]
+async fn setup_and_mcp_setup_reject_a_target_selector_without_writes() {
+    for prefix in [vec!["setup"], vec!["mcp", "setup"]] {
+        for selector in [vec!["--target", "device:Acme"]] {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("home");
+            let project = root.path().join("project");
+            std::fs::create_dir(&home).unwrap();
+            std::fs::create_dir(&project).unwrap();
+            let output = Command::new(binary())
+                .current_dir(&project)
+                .env("HOME", &home)
+                .args(&selector)
+                .args(&prefix)
+                .args(["--agent", "qwen", "--dry-run", "--json"])
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "prefix: {prefix:?} selector: {selector:?}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.stdout.is_empty());
+            let value: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(value["error"]["code"], "INVALID_ARGUMENT");
+            assert!(!project.join(".qwen").exists());
+            assert!(!home.join(".qwen").exists());
+        }
     }
 }
 
