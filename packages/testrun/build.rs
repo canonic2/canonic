@@ -5,6 +5,7 @@ use build_support::{ArtifactCache, dependency_inputs, fingerprint, inputs, local
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(testrun_packaged)");
     let guides = canonic_mcp_kit::docs::build::embed().expect("Embed Testrun documentation");
     build_skills::embed().expect("Embed Testrun MCP skills");
     // Relative names keep the identity independent of the checkout location.
