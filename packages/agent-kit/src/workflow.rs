@@ -1032,17 +1032,17 @@ pub fn setup_defaults(context: &Context, options: &Options) -> Vec<String> {
         return detected;
     }
     let inputs = Inputs::default();
-    let owned: Vec<_> = agents::CATALOG
+    let owned: Vec<_> = agents::SURFACES
         .iter()
-        .filter(|(id, _)| agents::config_host(id).is_none())
-        .filter_map(|(id, _)| {
+        .filter_map(|surface| {
+            let id = surface.id;
             let destination = agents::destination(context, id, options.scope).ok()?;
-            if destination.surfaces.first()?.as_str() != *id {
+            if destination.surfaces.first()?.as_str() != id {
                 return None;
             }
             saved_entry(context, &destination.path, &inputs)?;
             // The shared entry alone provides no evidence of Claude-specific setup.
-            let id = if *id == "claude"
+            let id = if id == "claude"
                 && options.scope == Scope::Project
                 && saved_entry(
                     context,
@@ -1531,8 +1531,7 @@ fn select_agents(
     options: &Options,
     inputs: &Inputs,
 ) -> Result<Option<Vec<String>>> {
-    let choices = agents::CATALOG
-        .iter()
+    let choices = agents::catalog()
         .map(|(id, _)| {
             let status = inspect_inputs(context, id, options.scope, options.remove, inputs);
             let mut choice = canonic_tui_kit::picker::Choice::new(&status.id, &status.id);
@@ -1592,6 +1591,12 @@ fn inspect_inputs(
                 Err(_) => "unreadable configuration",
             }
             .into();
+            if let Some(requirement) =
+                agents::surface(id).and_then(|surface| surface.version_requirement_for(scope))
+            {
+                choice.detail.push_str(". ");
+                choice.detail.push_str(requirement);
+            }
         }
         Err(error) => {
             choice.unavailable = Some(

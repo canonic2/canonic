@@ -81,7 +81,7 @@ fn unchanged_rerun_inspects_without_edits_and_bounds_preparation_edits() {
         let (files_before, ledgers_before) = (snapshot(&paths), snapshot(&ledgers));
         let inputs = Inputs::default();
         let start = edits();
-        for (id, _) in agents::CATALOG {
+        for (id, _) in agents::catalog() {
             let status = inspect_inputs(&context, id, Scope::User, false, &inputs);
             if options.agents.iter().any(|a| a == id) {
                 assert_eq!(status.detail, "configured; ownership checked on review");

@@ -3,38 +3,6 @@ use super::{Context, Error, Result, Scope, Tool};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-/// Every setup choice with its CLI discovery names: the configuration hosts
-/// first, then each agent surface; configuration hosts, editor surfaces and
-/// ambiguous names have none.
-pub(crate) const CATALOG: &[(&str, &[&str])] = &[
-    (HUB.id, &[]),
-    ("claude", &["claude"]),
-    ("codex", &["codex"]),
-    ("copilot-vscode", &[]),
-    ("copilot-cli", &[]), // Also names an unrelated infrastructure CLI.
-    ("cursor", &[]),
-    ("gemini", &["gemini"]),
-    ("agy", &["agy"]),
-    ("kilo", &[]),
-    ("kiro", &[]),
-    ("kimi", &["kimi"]),
-    ("opencode", &["opencode"]),
-    ("qwen", &["qwen"]),
-    ("amp", &["amp"]),
-    ("droid", &["droid"]),
-    ("windsurf", &[]),
-    ("cline", &[]),
-    ("cline-cli", &["cline"]),
-    ("augment", &[]),
-    ("augment-cli", &["auggie"]),
-    ("goose", &[]), // Also names an unrelated database migration CLI.
-];
-
-/// Ordered host identifiers and their unambiguous CLI discovery names.
-pub fn catalog() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
-    CATALOG.iter().copied()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
@@ -42,6 +10,353 @@ pub enum Format {
     Jsonc,
     Toml,
     Yaml,
+}
+
+/// One native MCP configuration file location, root collection key and format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceFile {
+    /// Path relative to the project root or user home before host overrides.
+    pub path: &'static str,
+    /// Root collection key holding named server entries (literal key, e.g. `amp.mcpServers`).
+    pub key: &'static str,
+    /// Document format for this file.
+    pub format: Format,
+}
+
+/// Scope-specific version caveat that keeps automatic discovery from selecting a host implicitly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VersionRequirement {
+    /// Scope where the caveat applies; `None` means both project and user scopes.
+    pub scope: Option<Scope>,
+    /// Human-readable explanation of the version constraint.
+    pub reason: &'static str,
+}
+
+/// One coding-agent surface in Canonic's shared catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Surface {
+    /// Canonical lowercase identifier (`claude`, `codex`, `agy`, `copilot-cli`, ...).
+    pub id: &'static str,
+    /// Human-readable display label (`Claude Code`, `Antigravity CLI`, ...).
+    pub name: &'static str,
+    /// Unambiguous CLI executable names on `PATH` for discovery.
+    pub executables: &'static [&'static str],
+    /// Project-scope MCP configuration file, or the refusal reason when unavailable.
+    pub project: std::result::Result<SurfaceFile, &'static str>,
+    /// User-scope MCP configuration file, or the refusal reason when unavailable.
+    pub user: std::result::Result<SurfaceFile, &'static str>,
+    /// Other surface IDs sharing the same project-scope MCP file.
+    pub shares_project_file_with: &'static [&'static str],
+    /// Version requirement preventing automatic selection when present for the active scope.
+    pub version_requirement: Option<VersionRequirement>,
+}
+
+impl Surface {
+    /// Native MCP configuration file for `scope`, or the refusal reason when unavailable.
+    ///
+    /// # Errors
+    /// Returns the static unavailability reason when automatic registration is unsupported in `scope`.
+    pub const fn file(&self, scope: Scope) -> std::result::Result<SurfaceFile, &'static str> {
+        match scope {
+            Scope::Project => self.project,
+            Scope::User => self.user,
+        }
+    }
+
+    /// Version caveat active for `scope`, if any.
+    #[must_use]
+    pub const fn version_requirement_for(&self, scope: Scope) -> Option<&'static str> {
+        match self.version_requirement {
+            Some(VersionRequirement {
+                scope: None,
+                reason,
+            }) => Some(reason),
+            Some(VersionRequirement {
+                scope: Some(Scope::Project),
+                reason,
+            }) if matches!(scope, Scope::Project) => Some(reason),
+            Some(VersionRequirement {
+                scope: Some(Scope::User),
+                reason,
+            }) if matches!(scope, Scope::User) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// Whether `PATH` discovery may preselect this surface automatically in `scope`.
+    #[must_use]
+    pub const fn auto_discoverable(&self, scope: Scope) -> bool {
+        !self.executables.is_empty()
+            && self.file(scope).is_ok()
+            && self.version_requirement_for(scope).is_none()
+    }
+}
+
+const fn json_file(path: &'static str, key: &'static str) -> SurfaceFile {
+    SurfaceFile {
+        path,
+        key,
+        format: Format::Json,
+    }
+}
+
+const MCP_SERVERS: &str = "mcpServers";
+
+/// Every known coding-agent surface in canonical order.
+pub const SURFACES: &[Surface] = &[
+    Surface {
+        id: "claude",
+        name: "Claude Code",
+        executables: &["claude"],
+        project: Ok(json_file(".mcp.json", MCP_SERVERS)),
+        user: Ok(json_file(".claude.json", MCP_SERVERS)),
+        shares_project_file_with: &["copilot-cli"],
+        version_requirement: None,
+    },
+    Surface {
+        id: "codex",
+        name: "Codex",
+        executables: &["codex"],
+        project: Ok(SurfaceFile {
+            path: ".codex/config.toml",
+            key: "mcp_servers",
+            format: Format::Toml,
+        }),
+        user: Ok(SurfaceFile {
+            path: ".codex/config.toml",
+            key: "mcp_servers",
+            format: Format::Toml,
+        }),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "copilot-vscode",
+        name: "GitHub Copilot in VS Code",
+        executables: &[],
+        project: Ok(SurfaceFile {
+            path: ".vscode/mcp.json",
+            key: "servers",
+            format: Format::Jsonc,
+        }),
+        user: Err(
+            "Select the VS Code profile's MCP configuration manually; automatic user scope is unavailable",
+        ),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "copilot-cli",
+        name: "GitHub Copilot CLI",
+        // Also names an unrelated infrastructure CLI.
+        executables: &[],
+        project: Ok(json_file(".mcp.json", MCP_SERVERS)),
+        user: Ok(json_file(".copilot/mcp-config.json", MCP_SERVERS)),
+        shares_project_file_with: &["claude"],
+        version_requirement: None,
+    },
+    Surface {
+        id: "cursor",
+        name: "Cursor",
+        executables: &[],
+        project: Ok(json_file(".cursor/mcp.json", MCP_SERVERS)),
+        user: Ok(json_file(".cursor/mcp.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "gemini",
+        name: "Gemini CLI",
+        executables: &["gemini"],
+        project: Ok(json_file(".gemini/settings.json", MCP_SERVERS)),
+        user: Ok(json_file(".gemini/settings.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "agy",
+        name: "Antigravity CLI",
+        executables: &["agy"],
+        project: Ok(json_file(".agents/mcp_config.json", MCP_SERVERS)),
+        user: Ok(json_file(".gemini/config/mcp_config.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "kilo",
+        name: "Kilo Code",
+        executables: &[],
+        project: Ok(SurfaceFile {
+            path: ".kilo/kilo.jsonc",
+            key: "mcp",
+            format: Format::Jsonc,
+        }),
+        user: Ok(SurfaceFile {
+            path: ".config/kilo/kilo.jsonc",
+            key: "mcp",
+            format: Format::Jsonc,
+        }),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "kiro",
+        name: "Kiro",
+        executables: &[],
+        project: Ok(json_file(".kiro/settings/mcp.json", MCP_SERVERS)),
+        user: Ok(json_file(".kiro/settings/mcp.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "kimi",
+        name: "Kimi Code",
+        executables: &["kimi"],
+        project: Ok(json_file(".kimi-code/mcp.json", MCP_SERVERS)),
+        user: Ok(json_file(".kimi-code/mcp.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "opencode",
+        name: "OpenCode",
+        executables: &["opencode"],
+        project: Ok(json_file("opencode.json", "mcp")),
+        user: Ok(json_file(".config/opencode/opencode.json", "mcp")),
+        shares_project_file_with: &[],
+        version_requirement: Some(VersionRequirement {
+            scope: None,
+            reason: "Select opencode explicitly for OpenCode 1.x. OpenCode 2.x uses mcp.servers and must be configured manually.",
+        }),
+    },
+    Surface {
+        id: "qwen",
+        name: "Qwen Code",
+        executables: &["qwen"],
+        project: Ok(json_file(".qwen/settings.json", MCP_SERVERS)),
+        user: Ok(json_file(".qwen/settings.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "amp",
+        name: "Amp",
+        executables: &["amp"],
+        project: Ok(json_file(".amp/settings.json", "amp.mcpServers")),
+        user: Ok(json_file(".config/amp/settings.json", "amp.mcpServers")),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "droid",
+        name: "Factory Droid",
+        executables: &["droid"],
+        project: Ok(json_file(".factory/mcp.json", MCP_SERVERS)),
+        user: Ok(json_file(".factory/mcp.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "windsurf",
+        name: "Windsurf",
+        executables: &[],
+        project: Err(
+            "Windsurf/Devin project MCP registration is unverified; user scope must be selected explicitly",
+        ),
+        user: Ok(json_file(".config/devin/mcp_config.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "cline",
+        name: "Cline",
+        executables: &[],
+        project: Err(
+            "cline: automatic registration for this scope is unverified; configure this host manually",
+        ),
+        user: Err(
+            "cline: automatic registration for this scope is unverified; configure this host manually",
+        ),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "cline-cli",
+        name: "Cline CLI",
+        executables: &["cline"],
+        project: Err(
+            "cline-cli: automatic registration for this scope is unverified; configure this host manually",
+        ),
+        user: Ok(json_file(
+            ".cline/data/settings/cline_mcp_settings.json",
+            MCP_SERVERS,
+        )),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "augment",
+        name: "Augment",
+        executables: &[],
+        project: Err(
+            "augment: automatic registration for this scope is unverified; configure this host manually",
+        ),
+        user: Err(
+            "augment: automatic registration for this scope is unverified; configure this host manually",
+        ),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+    Surface {
+        id: "augment-cli",
+        name: "Augment CLI",
+        executables: &["auggie"],
+        // Auggie 1.x; earlier releases document only the user file.
+        project: Ok(json_file(".augment/settings.json", MCP_SERVERS)),
+        user: Ok(json_file(".augment/settings.json", MCP_SERVERS)),
+        shares_project_file_with: &[],
+        version_requirement: Some(VersionRequirement {
+            scope: Some(Scope::Project),
+            reason: "Select augment-cli explicitly for Auggie 1.x prerelease at project scope. For Auggie 0.x, use user scope.",
+        }),
+    },
+    Surface {
+        id: "goose",
+        name: "Goose",
+        // Also names an unrelated database migration CLI.
+        executables: &[],
+        project: Err(
+            "goose: automatic registration for this scope is unverified; configure this host manually",
+        ),
+        user: Ok(SurfaceFile {
+            path: ".config/goose/config.yaml",
+            key: "extensions",
+            format: Format::Yaml,
+        }),
+        shares_project_file_with: &[],
+        version_requirement: None,
+    },
+];
+
+/// Every known coding-agent surface in canonical order.
+#[must_use]
+pub const fn surfaces() -> &'static [Surface] {
+    SURFACES
+}
+
+/// Look up one coding-agent surface by its canonical identifier.
+#[must_use]
+pub fn surface(id: &str) -> Option<&'static Surface> {
+    SURFACES.iter().find(|candidate| candidate.id == id)
+}
+
+/// Ordered setup identifiers and their unambiguous CLI discovery names:
+/// configuration hosts first, then each coding-agent surface.
+pub fn catalog() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    CONFIG_HOSTS
+        .iter()
+        .map(|host| (host.id, &[][..]))
+        .chain(SURFACES.iter().map(|s| (s.id, s.executables)))
 }
 
 pub(crate) struct Destination {
@@ -67,116 +382,92 @@ pub(crate) fn destination(context: &Context, id: &str, scope: Scope) -> Result<D
             context.root.display()
         )));
     }
+    let Some(surface) = surface(id) else {
+        return Err(Error::selection(format!(
+            "Unknown agent {id}; choose one of {}",
+            catalog()
+                .map(|(candidate, _)| candidate)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    };
+    let file = surface.file(scope).map_err(Error::selection)?;
     let base = if project {
         &context.root
     } else {
         &context.home
     };
-    let (relative, key, mut format) = match id {
-        "claude" | "copilot-cli" if project => (".mcp.json", "mcpServers", Format::Json),
-        "claude" => (".claude.json", "mcpServers", Format::Json),
-        "codex" => (".codex/config.toml", "mcp_servers", Format::Toml),
-        "copilot-vscode" if project => (".vscode/mcp.json", "servers", Format::Jsonc),
-        "copilot-vscode" => {
-            return Err(Error::selection(
-                "Select the VS Code profile's MCP configuration manually; automatic user scope is unavailable",
-            ));
-        }
-        "copilot-cli" => (".copilot/mcp-config.json", "mcpServers", Format::Json),
-        "cursor" => (".cursor/mcp.json", "mcpServers", Format::Json),
-        "gemini" => (".gemini/settings.json", "mcpServers", Format::Json),
-        "agy" if project => (".agents/mcp_config.json", "mcpServers", Format::Json),
-        "agy" => (".gemini/config/mcp_config.json", "mcpServers", Format::Json),
-        "qwen" => (".qwen/settings.json", "mcpServers", Format::Json),
-        "kimi" => (".kimi-code/mcp.json", "mcpServers", Format::Json),
-        "kiro" => (".kiro/settings/mcp.json", "mcpServers", Format::Json),
-        "kilo" if project => (".kilo/kilo.jsonc", "mcp", Format::Json),
-        "kilo" => (".config/kilo/kilo.jsonc", "mcp", Format::Json),
-        "opencode" if project => ("opencode.json", "mcp", Format::Json),
-        "opencode" => (".config/opencode/opencode.json", "mcp", Format::Json),
-        "amp" => (".amp/settings.json", "amp.mcpServers", Format::Json),
-        "droid" => (".factory/mcp.json", "mcpServers", Format::Json),
-        "windsurf" if !project => (".config/devin/mcp_config.json", "mcpServers", Format::Json),
-        "windsurf" => {
-            return Err(Error::selection(
-                "Windsurf/Devin project MCP registration is unverified; user scope must be selected explicitly",
-            ));
-        }
-        "cline-cli" if !project => (
-            ".cline/data/settings/cline_mcp_settings.json",
-            "mcpServers",
-            Format::Json,
-        ),
-        "augment-cli" if !project => (".augment/settings.json", "mcpServers", Format::Json),
-        "goose" if !project => (".config/goose/config.yaml", "extensions", Format::Yaml),
-        "cline" | "cline-cli" | "augment" | "augment-cli" | "goose" => {
-            return Err(Error::selection(format!(
-                "{id}: automatic registration for this scope is unverified; configure this host manually"
-            )));
-        }
-        _ => {
-            return Err(Error::selection(format!(
-                "Unknown agent {id}; choose one of {}",
-                CATALOG
-                    .iter()
-                    .map(|(id, _)| *id)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        }
-    };
-    let mut path = base.join(relative);
+    let mut path = base.join(file.path);
     if !project {
         path = user_path(context, id, path)?;
     }
-    let path = existing_alternate(context, id, project, path)?;
+    let (path, format) = existing_alternate(context, id, project, path, file.format)?;
     if path.to_str().is_none() {
         return Err(Error::invalid("Agent configuration path is not Unicode"));
     }
     // Project files are often committed, so they name the command for PATH
     // lookup instead of this user's install path; user files keep the path.
     let program = launch_command(context, scope)?;
-    if path.extension().is_some_and(|ext| ext == "jsonc") {
-        format = Format::Jsonc;
-    }
+    let shared_surfaces = if project && !surface.shares_project_file_with.is_empty() {
+        SURFACES
+            .iter()
+            .filter(|candidate| {
+                candidate.id == surface.id
+                    || surface.shares_project_file_with.contains(&candidate.id)
+            })
+            .map(|candidate| candidate.id.to_owned())
+            .collect()
+    } else {
+        vec![id.into()]
+    };
     Ok(Destination {
         path,
-        key,
+        key: file.key,
         format,
         entry: entry(context, id, program),
-        surfaces: if project && matches!(id, "claude" | "copilot-cli") {
-            vec!["claude".into(), "copilot-cli".into()]
-        } else {
-            vec![id.into()]
-        },
+        surfaces: shared_surfaces,
     })
 }
 
 /// A user-scope path after the agent's native home and XDG overrides, so setup
 /// never writes a default file the agent ignores.
 fn user_path(context: &Context, id: &str, mut path: PathBuf) -> Result<PathBuf> {
-    if let Some(directory) = context.agent_homes.get(id) {
-        if !directory.is_absolute() {
-            return Err(Error::invalid("Agent home override must be absolute"));
-        }
-        path = if id == "cline-cli" {
-            directory.clone()
+    let absolute = |directory: &PathBuf| {
+        if directory.is_absolute() {
+            Ok(())
         } else {
-            directory.join(
+            Err(Error::invalid("Agent home override must be absolute"))
+        }
+    };
+    // Cline CLI: the settings path wins, then the data folder, then its home.
+    if id == "cline-cli" && !context.agent_homes.contains_key("cline-cli") {
+        if let Some(data) = context.agent_homes.get("cline-data") {
+            absolute(data)?;
+            path = data.join("settings/cline_mcp_settings.json");
+        } else if let Some(dir) = context.agent_homes.get("cline-dir") {
+            absolute(dir)?;
+            path = dir.join("data/settings/cline_mcp_settings.json");
+        }
+    }
+    if let Some(directory) = context.agent_homes.get(id) {
+        absolute(directory)?;
+        path = match id {
+            "cline-cli" => directory.clone(),
+            // GEMINI_CLI_HOME replaces the folder holding `.gemini`.
+            "gemini" => directory.join(".gemini/settings.json"),
+            _ => directory.join(
                 path.file_name()
                     .ok_or_else(|| Error::invalid("Agent configuration path has no file name"))?,
-            )
+            ),
         };
     }
-    if id == "amp" {
-        path = context.home.join(".config/amp/settings.json");
-    }
-    if matches!(id, "opencode" | "kilo" | "goose")
+    if matches!(id, "opencode" | "kilo" | "goose" | "windsurf")
         && let Some(config) = context.agent_homes.get("xdg").filter(|p| p.is_absolute())
     {
         path = config.join(match id {
             "opencode" => "opencode/opencode.json",
             "kilo" => "kilo/kilo.jsonc",
+            "windsurf" => "devin/mcp_config.json",
             _ => "goose/config.yaml",
         });
     }
@@ -198,7 +489,8 @@ fn existing_alternate(
     id: &str,
     project: bool,
     mut path: PathBuf,
-) -> Result<PathBuf> {
+    mut format: Format,
+) -> Result<(PathBuf, Format)> {
     if matches!(id, "opencode" | "amp") {
         let alternate = path.with_extension("jsonc");
         if path.exists() && alternate.exists() {
@@ -210,6 +502,7 @@ fn existing_alternate(
         }
         if alternate.exists() {
             path = alternate;
+            format = Format::Jsonc;
         }
     }
     if id == "kilo" {
@@ -232,8 +525,13 @@ fn existing_alternate(
         if let Some(existing) = existing.into_iter().next() {
             path = existing;
         }
+        format = if path.extension().is_some_and(|ext| ext == "jsonc") {
+            Format::Jsonc
+        } else {
+            Format::Json
+        };
     }
-    Ok(path)
+    Ok((path, format))
 }
 
 /// The server entry in the agent's own schema.
