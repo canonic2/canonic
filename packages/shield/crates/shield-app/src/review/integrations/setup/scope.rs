@@ -159,13 +159,13 @@ mod tests {
         // Selecting an agent Hub does not cover retains the host, not direct
         // installations of the agents it does.
         let (choice, _) = selection(
-            IntegrationChoice::agent("copilot"),
+            IntegrationChoice::agent("opencode"),
             Some(&previous),
             Some(&fresh),
             &tools,
         )
         .unwrap();
-        assert!(choice.contains("hub") && choice.contains("copilot"));
+        assert!(choice.contains("hub") && choice.contains("opencode"));
         assert!(!choice.contains("claude") && !choice.contains("codex"));
     }
 

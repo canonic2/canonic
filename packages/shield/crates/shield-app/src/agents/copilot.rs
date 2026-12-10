@@ -47,6 +47,19 @@ impl AgentAdapter for Copilot {
     fn spec(&self) -> &'static AgentSpec {
         &SPEC
     }
+    fn hub_agent_id(&self) -> &'static str {
+        "copilot-cli"
+    }
+    fn supports_published_hooks(&self) -> bool {
+        true
+    }
+    fn supports_hub_handover(&self) -> bool {
+        // Direct hooks use exec/args and the direct MCP entry has a different launch contract.
+        false
+    }
+    fn published_hook(&self, command: &str) -> Option<Value> {
+        Some(json!({"command": command, "timeout": 10}))
+    }
     // Explicit selection only: discovering the CLI cannot establish that its
     // imported Claude/profile callbacks are compatible with this integration.
     fn input_event_for(&self, host: &Value, expected: Event) -> Option<Event> {
@@ -208,8 +221,12 @@ impl AgentAdapter for Copilot {
         _: Option<&str>,
         diagnostics: &mut Vec<&'static str>,
     ) -> Result<(), Error> {
-        if setup::capture(source, owned)? != *owned {
+        let config = setup::document(source)?;
+        if setup::capture_document(&config, owned)? != *owned {
             diagnostics.push("Shield native hooks are missing");
+        }
+        if config["disableAllHooks"] == true {
+            diagnostics.push("native hooks are disabled in project settings");
         }
         Ok(())
     }

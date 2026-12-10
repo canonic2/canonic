@@ -636,6 +636,51 @@ fn live_session_retains_diagnostic_handles_without_execution() {
 }
 
 #[test]
+fn mcp_serve_normalizes_the_hub_copilot_surface_only_at_startup() {
+    let root = assert_fs::TempDir::new().unwrap();
+    root.child(".shield/config.yml")
+        .write_str("schema_version: 1\npacks: []\n")
+        .unwrap();
+    let logs = root.path().join("logs");
+    cargo_bin_cmd!("shield")
+        .current_dir(root.path())
+        .env("HOME", super::fixture_home(root.path()))
+        .env("LOCALAPPDATA", super::fixture_home(root.path()))
+        .env("SHIELD_DEBUG_LOG_DIR", &logs)
+        .args(["mcp", "serve", "--project", ".", "--agent", "copilot-cli"])
+        .write_stdin("")
+        .assert()
+        .success();
+    let log = std::fs::read_dir(logs)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .unwrap();
+    let records = std::fs::read_to_string(log).unwrap();
+    assert!(
+        records
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|record| record["event"] == "mcp_start" && record["fields"]["agent"] == "copilot"),
+        "{records}"
+    );
+    for command in [
+        &["init"][..],
+        &["mcp", "setup"],
+        &["__internal", "native-hook"],
+        &["session", "token", "create", "--mode", "deny-asks"],
+    ] {
+        cargo_bin_cmd!("shield")
+            .current_dir(root.path())
+            .args(command)
+            .args(["--agent", "copilot-cli"])
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains("invalid value 'copilot-cli'"));
+    }
+}
+
+#[test]
 fn startup_and_frame_failures_are_sanitized_and_never_emit_non_protocol_stdout() {
     let root = assert_fs::TempDir::new().unwrap();
     let output = cargo_bin_cmd!("shield")

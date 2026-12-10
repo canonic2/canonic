@@ -2,8 +2,7 @@
 //! `<folder>/mcp/shield.yml` the manager publishes to the agents each
 //! developer chose, and the private `<folder>/local/mcp/shield.yml` that pins
 //! this Shield binary. The shared file names the bare `shield` command and its
-//! hooks name `{command}`, which the manager expands to the pinned binary, so
-//! it renders the same hook groups Shield writes directly.
+//! hooks name `{command}`, which the manager expands to the pinned binary.
 use super::{
     Error,
     files::{self, Change},
@@ -221,6 +220,23 @@ impl Definition {
         self.host.host()
     }
 
+    pub(in crate::review) fn covers(&self, agent: &str) -> bool {
+        let Some(adapter) =
+            crate::agents::find(agent).filter(|adapter| adapter.supports_published_hooks())
+        else {
+            return false;
+        };
+        crate::policy::parse::<serde_json::Value>(&self.shared).is_ok_and(|definition| {
+            definition["hooks"].as_array().is_some_and(|hooks| {
+                hooks.iter().any(|hook| {
+                    hook["agents"].as_array().is_some_and(|agents| {
+                        agents.iter().any(|agent| agent == adapter.hub_agent_id())
+                    })
+                })
+            })
+        })
+    }
+
     /// The pin has its own exact generated codec. Direct installations can
     /// retain a different historical binary path in the shared registration.
     pub(in crate::review) fn portable_codec(&self, approved: &[String]) -> bool {
@@ -237,7 +253,7 @@ impl Definition {
     }
 
     /// Compare the entire generated contract, allowing formatting and the
-    /// closed historical tool inventory. No launcher or hook field is ignored.
+    /// closed historical tool inventory and the original four-hook definition.
     fn equivalent(&self, expected: &Self) -> bool {
         if self.host != expected.host {
             return false;
@@ -273,6 +289,13 @@ impl Definition {
         // retained, and registration grants no automatic approval for it.
         current
             .retain(|name, decision| tools.contains_key(name) || decision.as_str() != Some("ask"));
+        if !actual["hooks"]
+            .as_array()
+            .is_some_and(|hooks| hooks.iter().any(|hook| hook["agents"][0] == "copilot-cli"))
+            && let Some(hooks) = generated["hooks"].as_array_mut()
+        {
+            hooks.retain(|hook| hook["agents"][0] != "copilot-cli");
+        }
         actual == generated
     }
 
@@ -340,21 +363,17 @@ const EVENTS: &[&str] = &[
 const ALWAYS_ASK: &str = "policy_apply";
 
 /// One adapter's portable hook settings, preserving its native metadata and
-/// timeout units through the host's projection. Direct executable hooks cannot
-/// be represented by this POSIX command entry.
+/// timeout units through the host's POSIX command projection.
 #[cfg(not(windows))]
-fn hook(adapter: &dyn AgentAdapter, binary: &Path) -> Result<Value, Error> {
+fn hook(adapter: &dyn AgentAdapter) -> Result<Value, Error> {
     let spec = adapter.spec();
-    if spec.events.iter().any(|(event, _)| {
-        adapter
-            .direct_hook_group(binary, Path::new("/"), event)
-            .is_some()
-    }) {
-        return Err(Error::Invalid(
-            "an agent's direct executable hooks have no Hub equivalent; set the agent up directly",
-        ));
-    }
-    let command = super::native::posix_hook_command("{command}", ".", "{agent}", "{event}");
+    let hub_agent = adapter.hub_agent_id();
+    let agent = if hub_agent == spec.id {
+        "{agent}"
+    } else {
+        spec.id
+    };
+    let command = super::native::posix_hook_command("{command}", ".", agent, "{event}");
     let mut settings = adapter.published_hook(&command).ok_or(Error::Invalid(
         "an agent's hook settings have no Hub equivalent; set the agent up directly",
     ))?;
@@ -363,7 +382,7 @@ fn hook(adapter: &dyn AgentAdapter, binary: &Path) -> Result<Value, Error> {
         .iter()
         .map(|(event, _)| portable(event))
         .collect::<Result<Vec<_>, _>>()?;
-    settings["agents"] = json!([spec.id]);
+    settings["agents"] = json!([hub_agent]);
     settings["events"] = json!(events);
     Ok(settings)
 }
@@ -393,7 +412,7 @@ pub(in crate::review) fn render(
         let hooks = agents::ADAPTERS
             .iter()
             .filter(|adapter| adapter.supports_published_hooks())
-            .map(|adapter| hook(*adapter, binary))
+            .map(|adapter| hook(*adapter))
             .collect::<Result<Vec<_>, _>>()?;
         let mut shared = json!({"schema_version":1,
             "connection":{"transport":"stdio","command":COMMAND,"args":ARGS},
@@ -656,6 +675,8 @@ mod tests {
             ("/hooks/1/command", json!("acme-hook")),
             ("/hooks/1/timeout", json!(11)),
             ("/hooks/1/events", json!(["post_tool_use"])),
+            ("/hooks/4/command", json!("acme-copilot-hook")),
+            ("/hooks/4/agents", json!(["acme-unknown"])),
             ("/permissions/tools/policy_apply", json!("allow")),
             ("/permissions/agents", json!(["codex"])),
         ] {
@@ -667,6 +688,22 @@ mod tests {
                 "{pointer}"
             );
         }
+        for index in 0..4 {
+            let mut changed = original.clone();
+            changed["hooks"].as_array_mut().unwrap().remove(index);
+            std::fs::write(root.path().join(HUB.path), changed.to_string()).unwrap();
+            assert!(
+                committed(&HUB, root.path(), binary).unwrap().is_none(),
+                "{index}"
+            );
+        }
+        let mut duplicate = original.clone();
+        duplicate["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(original["hooks"][4].clone());
+        std::fs::write(root.path().join(HUB.path), duplicate.to_string()).unwrap();
+        assert!(committed(&HUB, root.path(), binary).unwrap().is_none());
         for (tool, decision) in [("acme-unknown", "allow"), ("cache_prepare", "acme-invalid")] {
             let mut changed = original.clone();
             changed["permissions"]["tools"][tool] = json!(decision);
@@ -690,6 +727,9 @@ mod tests {
             ("PreToolUse", "pre_tool_use"),
             ("PostToolUse", "post_tool_use"),
             ("PostToolUseFailure", "post_tool_use_failure"),
+            ("preToolUse", "pre_tool_use"),
+            ("postToolUse", "post_tool_use"),
+            ("postToolUseFailure", "post_tool_use_failure"),
             ("PermissionRequest", "permission_request"),
             ("UserPromptSubmit", "user_prompt_submit"),
             ("SessionStart", "session_start"),

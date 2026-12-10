@@ -63,6 +63,9 @@ impl Environment {
             "codex".into(),
             crate::integrations::agent_setup::codex_home(&agent_homes, &home),
         );
+        agent_homes
+            .entry("copilot-cli".into())
+            .or_insert_with(|| home.join(".copilot"));
         agent_homes.insert(
             "claude".into(),
             claude_approvals::config_dir(|| Ok(home))?.settings_dir(),
@@ -208,6 +211,7 @@ pub(crate) struct Plan {
     pauses: BTreeMap<PathBuf, Vec<u8>>,
     retirements: BTreeSet<super::managed_catalog::LegacyAddress>,
     effects: Vec<Effect>,
+    copilot_hooks: bool,
     operation: String,
     sequence: u64,
     rows: Vec<Row>,
@@ -351,6 +355,9 @@ fn observed(
             .map(Some)
             .map_err(|_| Error::RecoveryRequired("Invalid native file envelope".into()));
     }
+    if hooks::is_copilot_event(key, alias, list) {
+        hooks::has_copilot_version(text, path)?;
+    }
     if list {
         return list_edit(text, key, alias, true)
             .map(|(present, _)| present.then_some(Value::Bool(true)))
@@ -381,7 +388,12 @@ fn written(
         let key: Vec<&str> = key.iter().map(String::as_str).collect();
         document::edit_path(text, format, &key, alias, desired).map(|(_, text)| text)
     };
-    edited.map_err(|error| codec(&error, path))
+    let edited = edited.map_err(|error| codec(&error, path))?;
+    if desired.is_some() && hooks::is_copilot_event(key, alias, list) {
+        hooks::copilot_version(&edited, path)
+    } else {
+        Ok(edited)
+    }
 }
 
 pub(super) fn unresolved(root: &Root) -> Result<()> {
@@ -1189,6 +1201,13 @@ fn prepare(
         {
             action = Action::Update;
         }
+        if matches!(action, Action::Unchanged | Action::Adopt)
+            && hooks::is_copilot_event(&key.key, &key.alias, key.list)
+            && let Some(before) = document.before.as_deref()
+            && !hooks::has_copilot_version(before, &key.destination)?
+        {
+            action = Action::Update;
+        }
         let permission_entry = key.key.first().is_some_and(|part| part == "permissions");
         let allows = permission_entry && key.key.last().is_some_and(|key| key == "allow");
         let changed_identity = item
@@ -1338,6 +1357,21 @@ fn prepare(
             repair_hooks,
         )?
     };
+    let checks_coexistence = !remove
+        && root.scope == Scope::Project
+        && hooks::check_coexistence(
+            &root,
+            &desired,
+            &receipts_after,
+            &documents,
+            &mut inherited_inputs,
+        )?;
+    let copilot_hooks = checks_coexistence
+        || hooks::received_hooks(&receipts, "copilot-cli")
+        || hooks::received_hooks(&receipts_after, "copilot-cli")
+        || effects
+            .iter()
+            .any(|effect| hooks::is_copilot_event(&effect.key, &effect.alias, effect.list));
     if effects.len() != before_repair {
         hooks_changed = true;
         requires_confirmation = true;
@@ -1586,6 +1620,7 @@ fn prepare(
         pauses: managed.pauses,
         retirements: managed.retirements,
         effects,
+        copilot_hooks,
         operation,
         sequence,
         rows,
@@ -1707,6 +1742,7 @@ impl Plan {
             catalog: hosts::REVISION.into(),
             sources: self.snapshot.digest(),
             effects: self.effects.clone(),
+            copilot_hooks: self.copilot_hooks,
             source_edit: None,
             receipts: self.receipts_after.clone(),
             retirements: self.retirements.clone(),
@@ -1830,18 +1866,20 @@ impl Plan {
             .keys()
             .map(|path| self.root.path.join(path))
             .collect();
+        let mut operation = self.accepted();
+        let hook_inputs = hooks::recovery_inputs(&self.root, &operation)?;
         let _locks = lock(
             &self.root,
             self.documents
                 .values()
                 .map(|d| d.path.as_path())
                 .chain(self.inherited_inputs.keys().map(PathBuf::as_path))
+                .chain(hook_inputs.iter().map(PathBuf::as_path))
                 .chain(catalogs.iter().map(PathBuf::as_path))
                 .chain(source.as_deref()),
             environment,
             held.is_some(),
         )?;
-        let mut operation = self.accepted();
         if let Some((previous, relative)) = edit {
             self.validate_source_edit(previous)?;
             operation.source_edit = Some(self.source_edit(previous, relative)?);
@@ -1849,6 +1887,8 @@ impl Plan {
         } else {
             self.validate(None)?;
         }
+        // The directory may contain files that did not exist at review time.
+        hooks::check_recovery(&self.root, &operation)?;
         // Before the journal: recovery replays this operation's receipts, so
         // a new generation is paused before anything can name it. A record
         // left by a failed apply names a generation no receipt ever holds.
@@ -1870,9 +1910,12 @@ impl Plan {
                 tests::after_source_write();
                 self.snapshot.revalidate_with_marker(None)?;
             }
-            if operation.effects.iter().any(claude_approvals::is_approval) {
-                // Follow the same ordering as recovery when approval and
-                // registration effects share a transaction.
+            if operation
+                .effects
+                .iter()
+                .any(|effect| effect_order(effect) != EffectOrder::Native)
+            {
+                // Use recovery's order when withdrawals must precede activation.
                 replay_effects(
                     &self.root,
                     &mut operation,
@@ -1880,6 +1923,7 @@ impl Plan {
                     Some(&self.documents),
                 )?;
             } else {
+                hooks::check_before_native(&self.root, &operation)?;
                 let groups = effect_groups(&operation.effects);
                 for (name, document) in &self.documents {
                     let indices = groups
@@ -1898,6 +1942,8 @@ impl Plan {
                         document.before.as_deref(),
                         owner_only,
                     )?;
+                    #[cfg(test)]
+                    tests::after_native_write();
                     for &index in indices {
                         operation.effects[index].done = true;
                     }
@@ -1941,22 +1987,30 @@ impl Plan {
 #[derive(PartialOrd, Ord, PartialEq, Eq)]
 enum EffectOrder {
     WithdrawConnectionApproval,
+    WithdrawHooks,
     Native,
     AddConnectionApproval,
+}
+
+fn effect_order(effect: &Effect) -> EffectOrder {
+    if claude_approvals::is_approval(effect) {
+        if effect.desired.is_none() {
+            EffectOrder::WithdrawConnectionApproval
+        } else {
+            EffectOrder::AddConnectionApproval
+        }
+    } else if effect.key.first().is_some_and(|key| key == "hooks") && effect.desired.is_none() {
+        EffectOrder::WithdrawHooks
+    } else {
+        EffectOrder::Native
+    }
 }
 
 fn effect_groups(effects: &[Effect]) -> BTreeMap<(EffectOrder, String), Vec<usize>> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (index, effect) in effects.iter().enumerate() {
-        let order = if !claude_approvals::is_approval(effect) {
-            EffectOrder::Native
-        } else if effect.desired.is_none() {
-            EffectOrder::WithdrawConnectionApproval
-        } else {
-            EffectOrder::AddConnectionApproval
-        };
         groups
-            .entry((order, effect.destination.clone()))
+            .entry((effect_order(effect), effect.destination.clone()))
             .or_default()
             .push(index);
     }
@@ -2036,8 +2090,18 @@ fn verify(root: &Root, operation: &Operation) -> Result<()> {
                 effect.alias, effect.destination
             )));
         }
+        if effect.desired.is_some()
+            && hooks::is_copilot_event(&effect.key, &effect.alias, effect.list)
+            && let Some(text) = text.as_deref()
+            && !hooks::has_copilot_version(text, &effect.destination)?
+        {
+            return Err(Error::Stale(format!(
+                "{} is missing Copilot CLI hook version 1 after writing",
+                effect.destination
+            )));
+        }
     }
-    Ok(())
+    hooks::check_published(root, operation)
 }
 
 fn finish(
@@ -2105,13 +2169,14 @@ fn finish(
 /// done, entries still at their reviewed value are written, anything else is
 /// a conflict that stops finishing. A complete operation reports its outcome.
 pub(crate) fn finish_operation(root: &Root, id: &str, environment: &Environment) -> Result<Value> {
-    let mut operation = state::load(root, id)?;
+    let operation = state::load(root, id)?;
     if operation.state.terminal() {
         return Ok(json!({"operation": operation.id, "state": operation.state, "applied": false}));
     }
     let mut paths: Vec<_> = operation
         .destinations()
         .map(|d| root.path.join(d))
+        .chain(hooks::recovery_inputs(root, &operation)?)
         .collect();
     if operation
         .effects
@@ -2137,6 +2202,7 @@ pub(crate) fn finish_operation(root: &Root, id: &str, environment: &Environment)
             "The operation changed while waiting for its locks; inspect it again".into(),
         ));
     }
+    hooks::check_recovery(root, &operation_fresh)?;
     let outcome = (|| -> Result<()> {
         if let Some(source) = &operation_fresh.source_edit {
             source.apply(root)?;
@@ -2146,12 +2212,31 @@ pub(crate) fn finish_operation(root: &Root, id: &str, environment: &Environment)
         verify(root, &operation_fresh)
     })();
     finish(root, &mut operation_fresh, outcome, environment)?;
-    operation = operation_fresh;
-    Ok(json!({"operation": operation.id, "state": operation.state, "applied": true}))
+    Ok(json!({"operation": operation_fresh.id, "state": operation_fresh.state, "applied": true}))
+}
+
+fn restore_desired_envelope(
+    path: &Path,
+    destination: &str,
+    whole: bool,
+    effect: &Effect,
+    text: Option<String>,
+) -> Result<Option<String>> {
+    if whole && effect.owner_only && files::needs_owner_only(path)? {
+        return Ok(effect.desired.as_ref().map(Value::to_string));
+    }
+    if effect.desired.is_some()
+        && hooks::is_copilot_event(&effect.key, &effect.alias, effect.list)
+        && let Some(current_text) = text.as_deref()
+        && !hooks::has_copilot_version(current_text, destination)?
+    {
+        return Ok(Some(hooks::copilot_version(current_text, destination)?));
+    }
+    Ok(text)
 }
 
 /// Apply each journaled group after accepting only exact prior or desired
-/// values. Approval withdrawals precede native writes, and new approvals
+/// values. Approval and hook withdrawals precede native writes, and new approvals
 /// follow the verified registration. A file can participate in both phases.
 fn replay_effects(
     root: &Root,
@@ -2160,7 +2245,13 @@ fn replay_effects(
     reviewed: Option<&BTreeMap<String, Document>>,
 ) -> Result<()> {
     let mut written_documents = BTreeMap::new();
+    let mut native_started = false;
     for ((order, destination), indices) in effect_groups(&operation.effects) {
+        if order == EffectOrder::Native && !native_started {
+            // The competing hooks must already be gone before activating any replacements.
+            hooks::check_before_native(root, operation)?;
+            native_started = true;
+        }
         let path = root.path.join(&destination);
         let whole = indices
             .iter()
@@ -2209,9 +2300,7 @@ fn replay_effects(
             let effect = &mut operation.effects[index];
             effect.done = at_desired;
             if at_desired {
-                if whole && effect.owner_only && files::needs_owner_only(&path)? {
-                    text = effect.desired.as_ref().map(Value::to_string);
-                }
+                text = restore_desired_envelope(&path, &destination, whole, effect, text)?;
                 continue;
             }
             if effect.before.as_ref() != current.as_ref() {
@@ -2238,6 +2327,8 @@ fn replay_effects(
         }
         if text != before {
             files::write(&path, whole, text.as_deref(), before.as_deref(), owner_only)?;
+            #[cfg(test)]
+            tests::after_native_write();
         }
         if reviewed.is_some() {
             written_documents.insert(destination, text);
@@ -2290,6 +2381,15 @@ fn drift<'a>(root: &Root, receipt: &'a state::Receipt, texts: &mut Texts<'a>) ->
             receipt.list,
             &receipt.destination,
         ) {
+            Ok(Some(_))
+                if hooks::is_copilot_event(&receipt.key, &receipt.alias, receipt.list)
+                    && text.as_deref().is_some_and(|text| {
+                        hooks::has_copilot_version(text, &receipt.destination)
+                            .is_ok_and(|present| !present)
+                    }) =>
+            {
+                "changed"
+            }
             Ok(Some(value)) if receipt.value == value => "in_sync",
             Ok(Some(value))
                 if delegates_codex_approvals(

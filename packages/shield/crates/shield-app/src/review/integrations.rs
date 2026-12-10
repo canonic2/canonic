@@ -467,8 +467,10 @@ impl Registration {
 
     pub(in crate::review) fn native_covers(&self, agent: &str) -> bool {
         self.agents.contains_key(agent)
-            || (self.definition.is_some()
-                && agents::find(agent).is_some_and(agents::AgentAdapter::supports_published_hooks))
+            || self
+                .definition
+                .as_ref()
+                .is_some_and(|definition| definition.covers(agent))
     }
 }
 
@@ -1140,16 +1142,15 @@ fn diagnose_publisher_outputs(
     connections: &[Value],
     host: &mut Value,
 ) {
-    if registration.definition.is_none() {
+    let Some(definition) = &registration.definition else {
         return;
-    }
+    };
     let mut affected = Vec::new();
     let mut discovery_issues = Vec::new();
     for agent in agents::ADAPTERS
         .iter()
-        .filter(|adapter| adapter.supports_published_hooks())
         .map(|adapter| adapter.spec().id)
-        .filter(|agent| !registration.agents.contains_key(*agent))
+        .filter(|agent| definition.covers(agent) && !registration.agents.contains_key(*agent))
     {
         if agent_output_drift(root, state, snapshot, registration, agent, connections) {
             affected.push(agent);

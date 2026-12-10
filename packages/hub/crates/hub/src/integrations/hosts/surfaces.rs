@@ -192,6 +192,17 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::Stdio, IMPLEMENTED),
             (Feature::Http, documented!(COPILOT_CLI)),
             (Feature::HttpHeaders, documented!(COPILOT_CLI)),
+            (
+                Feature::Hooks,
+                Support::Supported {
+                    evidence: &[
+                        Evidence::AdapterImplemented,
+                        Evidence::FixtureCovered {
+                            test: "agent_config::publication::tests::copilot_hooks_publish_and_withdraw_in_project_and_user_scope",
+                        },
+                    ],
+                },
+            ),
         ],
     },
     Surface {

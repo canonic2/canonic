@@ -8,7 +8,7 @@
 
 use super::{
     Environment, Error, Operation, OperationState, Result, Root, claude_approvals,
-    finish_operation, lock, observed, projection::EntryKey, state,
+    finish_operation, hooks, lock, observed, projection::EntryKey, state,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +99,9 @@ pub(crate) fn assess(root: &Root, environment: Option<&Environment>) -> Result<O
         return Ok(None);
     };
     let mut diagnostics = BTreeSet::new();
+    if let Err(error) = hooks::check_recovery(root, &operation) {
+        diagnostics.insert(error.to_string());
+    }
     let approvals =
         pending_approval_inputs(root, &operation, environment).unwrap_or_else(|error| {
             diagnostics.insert(error.to_string());
@@ -197,7 +200,8 @@ impl Unfinished {
 
     /// Whether the publication can be finished exactly as accepted.
     pub(crate) fn finishable(&self) -> bool {
-        !self.observations.iter().any(|seen| seen.conflicts())
+        self.diagnostics.is_empty()
+            && !self.observations.iter().any(|seen| seen.conflicts())
             && self
                 .source
                 .as_ref()

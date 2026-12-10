@@ -466,6 +466,9 @@ pub(crate) struct Operation {
     pub(crate) catalog: String,
     pub(crate) sources: String,
     pub(crate) effects: Vec<Effect>,
+    /// Older readers must refuse journals that require Copilot hook handling.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) copilot_hooks: bool,
     /// The reviewed definition edit that must precede native publication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_edit: Option<SourceEdit>,
