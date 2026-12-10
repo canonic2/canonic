@@ -373,7 +373,6 @@ struct Manager {
 
 impl Manager {
     /// The fixture folder; the project stays directly inside it when renamed.
-    #[cfg(target_os = "macos")]
     fn temp(&self) -> &Path {
         self.project.parent().expect("fixture project folder")
     }

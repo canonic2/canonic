@@ -858,7 +858,8 @@ pub(crate) fn branch_targets(
             let created = branch_created(receipt, &observed, id, &source, &git, absent)?;
             super::git::branches::Target::plan(
                 &source,
-                &git.executable,
+                &git,
+                false,
                 &receipt.branch,
                 worktree.as_deref(),
                 created,

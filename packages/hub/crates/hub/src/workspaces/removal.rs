@@ -1409,17 +1409,26 @@ impl Engine {
     }
 
     fn data_inventory(&self, workspace: &Workspace, whole_temporary: bool) -> Result<Inventory> {
-        let (root, runs, volumes) = {
+        let (root, temporary, volumes) = {
             let store = lock(&self.store)?;
-            let runs = store
-                .state
-                .runs
-                .find(super::model::Tag::Workspace, &workspace.id);
-            (
-                store.root.clone(),
-                runs.map(|(_, run)| run.clone()).collect::<Vec<_>>(),
-                workspace_volumes(&store.state, &store.root, workspace)?,
-            )
+            let archived =
+                storage::history::generation_history(&store.state, &store.root, &workspace.id)?;
+            let runs = workspace_runs(&store.state, &archived, workspace);
+            let volumes = retained_volumes(runs.values().copied(), workspace)?;
+            // Temporary files belong to generations whose stop verified every cleanup;
+            // a removal also takes those it stops first.
+            let temporary = runs
+                .into_values()
+                .filter(|run| {
+                    run.cleanup_errors.is_empty()
+                        && (run.state == RuntimeState::Stopped || whole_temporary)
+                })
+                .filter_map(|run| {
+                    let tmp = run.storage.as_ref()?.paths.get("tmp")?;
+                    Some((run.id.clone(), tmp.clone()))
+                })
+                .collect::<Vec<_>>();
+            (store.root.clone(), temporary, volumes)
         };
         let directory = root.join("workspaces").join(&workspace.data_id);
         if never_provisioned(workspace, &directory)? {
@@ -1440,21 +1449,14 @@ impl Engine {
                 "managed application paths were replaced",
             ));
         }
-        // Temporary files belong to generations whose stop verified every cleanup;
-        // a removal also takes those it stops first.
         let mut items = Vec::new();
-        for run in runs.iter().filter(|run| {
-            run.cleanup_errors.is_empty() && (run.state == RuntimeState::Stopped || whole_temporary)
-        }) {
-            let Some(tmp) = run.storage.as_ref().and_then(|s| s.paths.get("tmp")) else {
-                continue;
-            };
+        for (generation, tmp) in temporary {
             match fs::symlink_metadata(&tmp.path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
-                Ok(_) => storage::verify(tmp)?,
+                Ok(_) => storage::verify(&tmp)?,
             }
-            let key = format!("tmp/{}", run.id);
+            let key = format!("tmp/{generation}");
             if whole_temporary
                 && let (Some(parent), Some(name)) = (
                     tmp.path.parent(),
@@ -1470,7 +1472,7 @@ impl Engine {
                 });
                 roots.insert(key, storage::binding(parent)?);
             } else {
-                roots.insert(key, tmp.clone());
+                roots.insert(key, tmp);
             }
         }
         for (key, binding) in &roots {
@@ -2481,18 +2483,19 @@ fn never_provisioned(workspace: &Workspace, directory: &Path) -> Result<bool> {
 
 type VolumeReceipt = (String, String, String, compose::Object);
 
-fn workspace_volumes(
-    state: &Registry,
-    root: &Path,
+/// Live and archived runs of `workspace`, in deterministic ID order with live
+/// registry records taking precedence over history copies.
+fn workspace_runs<'a>(
+    state: &'a Registry,
+    archived: &'a [storage::history::Bundle],
     workspace: &Workspace,
-) -> Result<Vec<VolumeReceipt>> {
-    let archived = storage::history::volume_history(state, root, &workspace.id)?;
-    let runs = state
-        .runs
-        .find(super::model::Tag::Workspace, &workspace.id)
-        .map(|(_, run)| run)
-        .chain(archived.iter().flat_map(|bundle| bundle.runs.values()));
-    retained_volumes(runs, workspace)
+) -> BTreeMap<&'a String, &'a process::model::Run> {
+    let mut runs = BTreeMap::new();
+    for bundle in archived {
+        runs.extend(&bundle.runs);
+    }
+    runs.extend(state.runs.find(super::model::Tag::Workspace, &workspace.id));
+    runs
 }
 
 /// Unreleased named-volume receipts of a workspace; differing objects for one name refuse.
@@ -2682,17 +2685,22 @@ fn volume_targets(inventory: &Inventory) -> Vec<Value> {
 
 /// Inspection view of a retired registration and the resources it retains.
 pub(crate) fn tombstone_view(root: &Path, state: &Registry, workspace: &Workspace) -> Value {
-    let volumes = workspace_volumes(state, root, workspace).map_or_else(
-        |error| json!({"error":error.code}),
-        |volumes| {
-            json!(
-                volumes
-                    .iter()
-                    .map(|(_, _, engine, object)| json!({"name":object.name,"engine":engine}))
-                    .collect::<Vec<_>>()
-            )
-        },
-    );
+    let volumes = storage::history::generation_history(state, root, &workspace.id)
+        .and_then(|archived| {
+            let runs = workspace_runs(state, &archived, workspace);
+            retained_volumes(runs.into_values(), workspace)
+        })
+        .map_or_else(
+            |error| json!({"error":error.code}),
+            |volumes| {
+                json!(
+                    volumes
+                        .iter()
+                        .map(|(_, _, engine, object)| json!({"name":object.name,"engine":engine}))
+                        .collect::<Vec<_>>()
+                )
+            },
+        );
     json!({
         "id": workspace.id,
         "name": workspace.name,

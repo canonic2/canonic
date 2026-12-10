@@ -1763,3 +1763,123 @@ fn data_reset_keeps_a_large_inventory_review_short_and_checks_fresh_consent() {
     );
     assert!(client.close().success());
 }
+
+/// Prepares a fake Gate CLI fixture plus an alternate `git` wrapper directory
+/// whose canonical path differs from the manager's `git`.
+fn setup_gate_fixture_with_alt_git(
+    manager: &Manager,
+) -> (PathBuf, std::ffi::OsString, std::ffi::OsString) {
+    let git_source = manager.temp().join("git-source");
+    fs::create_dir(&git_source).unwrap();
+    git::initialize_using(&git_source, || Command::new("git"));
+    fs::write(git_source.join(".gitignore"), ".env\n").unwrap();
+    git::git(&git_source, &["add", ".gitignore"]);
+    git::git(&git_source, &["commit", "-m", "ignore env"]);
+    fs::create_dir(manager.project.join(".gate")).unwrap();
+    fs::write(
+        manager.project.join("gate.yml"),
+        "version: 2\nrepositories:\n  a:\n    exclude: []\n",
+    )
+    .unwrap();
+    fs::write(
+        manager.project.join("hub.yml"),
+        "version: 2\ncheckout:\n  provider: gate\nservices: {}\ncommands: {}\n",
+    )
+    .unwrap();
+
+    let gate_bin = manager.temp().join("gate-bin");
+    fs::create_dir(&gate_bin).unwrap();
+    let gate = gate_bin.join("gate");
+    fs::write(&gate, include_bytes!("../../fixtures/gate_cli.py")).unwrap();
+    fs::set_permissions(&gate, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        gate.with_extension("json"),
+        serde_json::to_vec(&json!({
+            "source": manager.project.canonicalize().unwrap(),
+            "git_source": git_source.canonicalize().unwrap(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let base_path = std::env::var_os("PATH").unwrap_or_default();
+    let real_git = std::env::split_paths(&base_path)
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .expect("git on PATH")
+        .canonicalize()
+        .unwrap();
+    let alt_bin = manager.temp().join("alt-git-bin");
+    fs::create_dir(&alt_bin).unwrap();
+    let alt_git = alt_bin.join("git");
+    fs::write(
+        &alt_git,
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", real_git.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&alt_git, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let manager_path =
+        std::env::join_paths(std::iter::once(gate_bin).chain(std::env::split_paths(&base_path)))
+            .unwrap();
+    let mcp_path =
+        std::env::join_paths(std::iter::once(alt_bin).chain(std::env::split_paths(&manager_path)))
+            .unwrap();
+    (git_source, manager_path, mcp_path)
+}
+
+#[test]
+fn gate_workspace_remove_succeeds_when_mcp_and_manager_resolve_different_git_paths() {
+    let mut manager = Manager::new();
+    manager.stop();
+    let (git_source, manager_path, mcp_path) = setup_gate_fixture_with_alt_git(&manager);
+    manager.path = Some(manager_path.clone());
+    manager.start();
+    let target = manager.temp().canonicalize().unwrap().join("gate-worktree");
+    let created = command(&manager.root)
+        .env("PATH", &manager_path)
+        .args([
+            "workspace",
+            "create",
+            "review",
+            "--provider",
+            "gate",
+            "--path",
+            target.to_str().unwrap(),
+            "--no-fetch",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&created.stdout),
+        String::from_utf8_lossy(&created.stderr)
+    );
+    assert!(target.is_dir());
+
+    let mut mcp_command = Command::new(env!("CARGO_BIN_EXE_hub"));
+    mcp_command.env("PATH", mcp_path);
+    let mut client = Client::launch_command(&manager.root, &manager.project, mcp_command);
+    client.initialize("2025-11-25", json!({"elicitation":{"form":{}}}));
+
+    let id = client.request("workspace_remove", json!({"workspace":"review"}));
+    let form = client.recv();
+    assert_eq!(form["method"], "elicitation/create", "{form}");
+    client.answer(&form, "accept");
+    let removed = client.result(id);
+    assert_eq!(
+        removed["data"]["operation"]["phase"], "succeeded",
+        "{removed}"
+    );
+    assert_eq!(
+        removed["data"]["outcomes"]["checkout"], "deleted",
+        "{removed}"
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        git::git(&git_source, &["for-each-ref", "refs/heads/review"]),
+        ""
+    );
+    assert!(client.close().success());
+}

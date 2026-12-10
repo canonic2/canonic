@@ -1514,3 +1514,58 @@ fn context_reads_saved_state_when_the_manager_cannot_answer() {
     let _manager = FakeManager::start(&root, details, disconnect);
     assert!(crate::workspaces::closure::caller::context(&root).is_err());
 }
+
+#[test]
+fn confirmed_cleanup_and_reset_refuse_an_older_manager_without_removal_inventory_capability() {
+    let (_temp, root) = profile();
+    let older = Identity::new(
+        "0.82.0".into(),
+        VERSION,
+        vec![state_requirement(&root).unwrap()],
+    )
+    .unwrap();
+    let manager = FakeManager::serve(&root, older, Admission::new(), Value::Null, |_, _| {
+        panic!("an older manager lacking removal-inventory must not receive confirmed cleanup")
+    });
+    let preflight = require_removal_inventory(&root).unwrap_err();
+    assert_eq!(preflight.code, "manager_upgrade_required");
+    assert_eq!(preflight.context["request_sent"], false);
+    assert_eq!(preflight.context["manager_build"], "0.82.0");
+
+    for action in [
+        Action::Cleanup {
+            workspace: "acme".into(),
+            selection: crate::workspaces::model::CleanupSelection {
+                data: true,
+                ..Default::default()
+            },
+            confirm: Some("0".repeat(64)),
+            request_id: id().unwrap(),
+        },
+        Action::DataReset {
+            workspace: "acme".into(),
+            confirm: Some("0".repeat(64)),
+            request_id: id().unwrap(),
+        },
+    ] {
+        let error = request(&root, action, false).unwrap_err();
+        assert_eq!(error.code, "manager_upgrade_required");
+        assert_eq!(error.context["request_sent"], false);
+        assert_eq!(error.context["manager_id"], manager.manager);
+    }
+    drop(manager);
+
+    let current = Identity::new(
+        env!("CARGO_PKG_VERSION").into(),
+        VERSION,
+        vec![
+            state_requirement(&root).unwrap(),
+            REMOVAL_INVENTORY.to_owned(),
+        ],
+    )
+    .unwrap();
+    let _manager = FakeManager::serve(&root, current, Admission::new(), Value::Null, |_, _| {
+        Ok(Value::Null)
+    });
+    require_removal_inventory(&root).unwrap();
+}

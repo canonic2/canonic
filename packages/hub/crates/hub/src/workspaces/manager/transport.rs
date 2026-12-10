@@ -37,6 +37,41 @@ const PROCESS_LIST_RUNNING: &str = "hub-process-list-running-v1";
 /// The manager records an agent terminal's kind on its execution.
 const AGENT_TERMINAL_KIND: &str = "hub-agent-terminal-kind-v1";
 const EXACT_WORKSPACE: &str = "hub-exact-workspace-v1";
+/// The manager computes removal and data-reset inventories using unpinned Gate
+/// Git targets and archived generation temporary folders.
+const REMOVAL_INVENTORY: &str = "hub-removal-inventory-v1";
+
+fn removal_inventory_upgrade_error(identity: &Identity) -> Error {
+    let mut error = Error::new(
+        "manager_upgrade_required",
+        "this manager uses an earlier cleanup inventory format; run hub manager drain or let its work finish, then retry with the updated Hub",
+    );
+    error.context.insert("request_sent".into(), json!(false));
+    error
+        .context
+        .insert("manager_id".into(), json!(identity.manager_id));
+    error
+        .context
+        .insert("manager_build".into(), json!(identity.build));
+    error
+}
+
+/// Refuses a serving manager that does not compute this build's cleanup
+/// inventory digest, before stopping running work or sending a confirmation.
+pub(crate) fn require_removal_inventory(root: &Path) -> Result<()> {
+    let root = std::path::absolute(root)?;
+    let runtime = runtime_root(&root)?;
+    if let Some((identity, _)) = identify(&runtime)
+        && identity.protocol == VERSION
+        && !identity
+            .capabilities
+            .iter()
+            .any(|cap| cap == REMOVAL_INVENTORY)
+    {
+        return Err(removal_inventory_upgrade_error(&identity));
+    }
+    Ok(())
+}
 
 fn exact_workspace_requirement(action: &Action) -> Vec<String> {
     if action.selects_exact_workspace() {
@@ -761,6 +796,12 @@ fn send_request(
         Action::CheckReplacement { .. } => Some(COMPOSE_REPLACEMENT),
         Action::LogPage { tail: Some(_), .. } => Some(SAVED_LOG_TAIL),
         Action::RestartTarget { .. } => Some(PROCESS_RESTART),
+        Action::Cleanup {
+            confirm: Some(_), ..
+        }
+        | Action::DataReset {
+            confirm: Some(_), ..
+        } => Some(REMOVAL_INVENTORY),
         Action::Collection { name, .. } if name == "process_list_running" => {
             Some(PROCESS_LIST_RUNNING)
         }
@@ -865,6 +906,17 @@ fn send_request(
             );
             error.context.insert("request_sent".into(), json!(false));
             return Err(error);
+        }
+        if capability == REMOVAL_INVENTORY {
+            if identity.protocol != VERSION {
+                return Err(bound_error(
+                    &RuntimeError::Incompatible,
+                    &root,
+                    &runtime,
+                    &envelope.requires[0],
+                ));
+            }
+            return Err(removal_inventory_upgrade_error(&identity));
         }
         if capability == SAVED_LOG_TAIL && identity.protocol == VERSION && !draining {
             // The retained manager verified this state and still serves it.

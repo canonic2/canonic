@@ -551,8 +551,9 @@ pub(crate) fn retained(state: &Registry, root: &Path, workspace: &str) -> Result
     retained_matching(root, workspace, |id| state.history.contains_key(id))
 }
 
-/// Archived generation reports may still authorize volume reuse or removal.
-pub(crate) fn volume_history(
+/// Archived generation reports authorize volume reuse/removal and keep
+/// archived generations' temporary folders in cleanup and reset inventories.
+pub(crate) fn generation_history(
     state: &Registry,
     root: &Path,
     workspace: &str,
