@@ -25,7 +25,7 @@ fn envelope(tool: &str, input: Value) -> Value {
 }
 
 #[test]
-fn copilot_pinned_events_keep_complete_inputs_without_inventing_correlation() {
+fn copilot_legacy_pinned_events_keep_complete_inputs_without_inventing_correlation() {
     let host = envelope(
         "bash",
         json!({"command":"printf fixture","description":"Print fixture"}),
@@ -38,10 +38,12 @@ fn copilot_pinned_events_keep_complete_inputs_without_inventing_correlation() {
     assert!(Copilot.input_event(&host).is_none());
     let mut completed = host.clone();
     completed["toolResult"] = json!({"resultType":"success","textResultForLlm":"fixture"});
-    assert!(
+    assert_eq!(
         Copilot
             .request_for_event(&completed, Event::Completed)
-            .is_some()
+            .unwrap()
+            .tool_id,
+        None
     );
     assert!(Copilot.request_for_event(&host, Event::Completed).is_none());
     completed["hook_event_name"] = json!("PreToolUse");
@@ -52,7 +54,49 @@ fn copilot_pinned_events_keep_complete_inputs_without_inventing_correlation() {
     );
     let mut failed = host;
     failed["error"] = json!("fixture failure");
-    assert!(Copilot.request_for_event(&failed, Event::Failed).is_some());
+    assert_eq!(
+        Copilot
+            .request_for_event(&failed, Event::Failed)
+            .unwrap()
+            .tool_id,
+        None
+    );
+}
+
+#[test]
+fn copilot_validates_optional_tool_call_ids_on_every_event() {
+    let before = envelope(
+        "view",
+        json!({"path":std::env::temp_dir().join("acme.txt")}),
+    );
+    let mut completed = before.clone();
+    completed["toolResult"] = json!({"resultType":"success"});
+    let mut failed = before.clone();
+    failed["error"] = json!("Acme read failed");
+
+    for (event, mut host) in [
+        (Event::Before, before),
+        (Event::Completed, completed),
+        (Event::Failed, failed),
+    ] {
+        for id in ["acme-call".to_owned(), "é".repeat(64)] {
+            host["toolCallId"] = json!(id);
+            assert_eq!(
+                Copilot.request_for_event(&host, event).unwrap().tool_id,
+                Some(id.as_str())
+            );
+        }
+        for invalid in [
+            Value::Null,
+            json!(""),
+            json!(17),
+            json!("acme\0call"),
+            json!(format!("{}a", "é".repeat(64))),
+        ] {
+            host["toolCallId"] = invalid;
+            assert!(Copilot.request_for_event(&host, event).is_none(), "{host}");
+        }
+    }
 }
 
 #[test]

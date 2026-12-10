@@ -104,7 +104,7 @@ fn native_completion_history_records_google_successes_and_failures() {
 }
 
 #[test]
-fn native_completion_history_records_copilot_success_and_failure() {
+fn native_completion_history_records_legacy_copilot_success_and_failure() {
     for failed in [false, true] {
         let (root, context) = fixture();
         let path = root.path().join("acme.txt");
@@ -128,6 +128,53 @@ fn native_completion_history_records_copilot_success_and_failure() {
             callback,
             failed,
         );
+    }
+}
+
+#[test]
+fn native_completion_history_links_copilot_allow_and_ask() {
+    for (source, decision, name, callback) in [
+        ("git status", "allow", "postToolUse", Event::Completed),
+        ("git push", "ask", "postToolUse", Event::Completed),
+        ("git status", "allow", "postToolUseFailure", Event::Failed),
+        ("git push", "ask", "postToolUseFailure", Event::Failed),
+    ] {
+        let (root, context) = fixture();
+        let input = json!({"command":source,"description":"Acme command"});
+        let send = |name, event| {
+            let mut host = native_host(root.path(), "copilot", name, "bash", &input);
+            host["toolCallId"] = json!("acme-call");
+            translate_for(
+                root.path(),
+                "copilot",
+                event,
+                &serde_json::to_vec(&host).unwrap(),
+            )
+        };
+        let reply = send("preToolUse", Event::Before);
+        assert_eq!(reply["permissionDecision"], decision, "{reply}");
+        send(name, callback);
+
+        let history = review::mcp::call(
+            &context,
+            &review::mcp::Connection::new("copilot-completion-history".into()),
+            "history_list",
+            &json!({}),
+            &|| Ok(()),
+        );
+        let entries = history["data"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{history}");
+        let entry = &entries[0];
+        assert_eq!(entry["observations_total"], 2, "{history}");
+        assert_eq!(entry["provenance"]["tool_use_id"], "acme-call");
+        assert_eq!(entry["outcome"]["evidence"], "host-reported");
+        if callback == Event::Failed {
+            assert_eq!(entry["outcome"]["status"], "failed");
+        }
+        if decision == "ask" {
+            assert_eq!(entry["disposition"], "approval_required");
+            assert_eq!(entry["approved"], false);
+        }
     }
 }
 

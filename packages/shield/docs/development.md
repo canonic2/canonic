@@ -539,7 +539,7 @@ the selected test binary on PATH because portable hooks and MCP entries launch
 
 ### Generated Copilot/OpenCode acceptance on the selected Mac
 
-The opt-in generated-callback fixture uses installed Copilot CLI **1.0.105** or
+The opt-in generated-callback fixture uses installed Copilot CLI **1.0.124** or
 OpenCode V1 **1.14.27**, disposable projects and one isolated test-process home.
 Inspect the installed version/offline contract first without building Shield or
 starting a provider:

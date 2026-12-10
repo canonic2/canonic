@@ -41,8 +41,14 @@ command hook, but a timed-out hook continues under native permissions. Shield
 uses a ten-second limit, so a timeout leaves that call without Shield
 enforcement.
 
-The adapter has macOS evidence with Copilot CLI 1.0.105 and an offline scripted
-provider. It does not claim Linux/Windows host loading, exact before/after
-correlation or Hub-managed publication. Temporary folders and selected skill
-libraries receive ordinary working-file access; session outputs and other
-runtime assets do not.
+macOS checks with Copilot CLI 1.0.124 and a local provider verified that
+`preToolUse`, `postToolUse` and `postToolUseFailure` carry the same
+`toolCallId` for a tool invocation. Shield uses that ID and the matching
+request context to link a success or failure to its original decision in
+history. A linked completion after a native Ask records the observed execution
+and leaves operator approval unset. Copilot CLI 1.0.105 omits the ID, so its
+completions remain unlinked.
+
+Host loading is verified on macOS. Use the Shield setup command above to
+install the hooks. Temporary folders and selected skill libraries receive
+ordinary working-file access; session outputs and other runtime assets do not.
