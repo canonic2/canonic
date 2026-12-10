@@ -151,6 +151,36 @@ pub(crate) fn translate_event(
     translate_hook(root, adapter, bytes, event, &|_| None, log)
 }
 
+fn resolve_launch_root(
+    root: &Path,
+    adapter: &dyn AgentAdapter,
+    host: &Value,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf, Reply> {
+    let launch = std::path::absolute(root).map_err(|_| feedback::deny("runtime-unavailable"))?;
+    let launch = adapter
+        .hook_launch_dir(root, launch)
+        .map_err(|detail| feedback::failure("protection-failure", Some(detail)))?;
+    // Like Git, the folder the host started the session in finds its project,
+    // so a moved checkout or a worktree that inherited the hook's absolute
+    // `--project` keeps working. The agent cannot change that folder.
+    // Cwd supplies context, not policy authority.
+    if adapter.spec().id == "codex"
+        && crate::layout::is_project(&launch)
+        && crate::review::configuration_version(&launch) != Some(1)
+    {
+        // Newer Bash callbacks put the tool cwd in the envelope. Their cwd
+        // supplies request evidence and cannot select another project's policy,
+        // including when the launch project's policy cannot be loaded.
+        Ok(launch)
+    } else {
+        Ok(adapter
+            .session_dir(host, env)
+            .and_then(|session| crate::mcp_io::session_project(&session))
+            .unwrap_or(launch))
+    }
+}
+
 /// `env` reads the hook's environment, which locates the host's session folder.
 fn translate_hook(
     root: &Path,
@@ -171,30 +201,15 @@ fn translate_hook(
             deny("invalid-host-input")
         };
     };
-    let Ok(launch) = std::path::absolute(root) else {
-        return if event.post() {
-            json!({})
-        } else {
-            deny("runtime-unavailable")
-        };
-    };
-    // Like Git, the folder the host started the session in finds its project,
-    // so a moved checkout or a worktree that inherited the hook's absolute
-    // `--project` keeps working. The agent cannot change that folder.
-    // Cwd supplies context, not policy authority.
-    let launch = if adapter.spec().id == "codex"
-        && crate::layout::is_project(&launch)
-        && crate::review::configuration_version(&launch) != Some(1)
-    {
-        // Newer Bash callbacks put the tool cwd in the envelope. Their cwd
-        // supplies request evidence and cannot select another project's policy,
-        // including when the launch project's policy cannot be loaded.
-        launch
-    } else {
-        adapter
-            .session_dir(&host, env)
-            .and_then(|session| crate::mcp_io::session_project(&session))
-            .unwrap_or(launch)
+    let launch = match resolve_launch_root(root, adapter, &host, env) {
+        Ok(launch) => launch,
+        Err(reply) => {
+            return if event.post() {
+                json!({})
+            } else {
+                adapter.reply(event, &reply)
+            };
+        }
     };
     let root = launch.as_path();
     let actual = adapter.input_event_for(&host, event);
@@ -250,7 +265,7 @@ fn translate_hook(
             "hook_internal_bypass",
             || json!({"tool_name":request.tool,"post":event.post()}),
         );
-        return json!({});
+        return adapter.abstain(event);
     }
     if !request.event.post() {
         request.working_files = Some(adapter.working_files(&host, root));
@@ -291,7 +306,7 @@ fn handle(
         Ok(opened) => opened,
         // A recognized name keeps inspection/recovery reachable, but the alias
         // alone cannot justify granting permission without project authority.
-        Err(_) if request.shield_tool.is_some() => return Some(json!({})),
+        Err(_) if request.shield_tool.is_some() => return Some(adapter.abstain(request.event)),
         Err(_) if request.event.post() => return None,
         Err(error) => {
             // No verified context is available to write a history entry.
@@ -340,7 +355,7 @@ fn handle(
     let prepared = if !request.event.post() && operation["kind"] == "mcp" {
         match prepare_mcp(root, adapter, request, operation["alias"].as_str()?, log) {
             Ok(Some(prepared)) => Some(Ok(prepared)),
-            Ok(None) => return Some(json!({})),
+            Ok(None) => return Some(adapter.abstain(request.event)),
             Err(error) => Some(Err(error)),
         }
     } else {
@@ -521,13 +536,13 @@ fn decide_operations(
                 if reply.decision == Decision::Allow {
                     // The reply authorizes the whole call.
                     if unmodeled {
-                        return json!({});
+                        return adapter.abstain(request.event);
                     }
                     if authority
                         .is_some_and(crate::review::runtime::consumer::NativeAuthority::is_passive)
                     {
                         let Some(binding) = &mcp_allow_binding else {
-                            return json!({});
+                            return adapter.abstain(request.event);
                         };
                         // Configuration can drift independently of Shield's policy.
                         if let Err(error) = binding.verify_binding(
@@ -620,7 +635,7 @@ fn disabled_reply(
         || request.shield_tool.is_some()
         || (request.operation.is_none() && request.harmless)
     {
-        return json!({});
+        return adapter.abstain(request.event);
     }
     let result = request
         .operation
@@ -635,7 +650,7 @@ fn disabled_reply(
             )
         });
     match result {
-        Ok(()) => json!({}),
+        Ok(()) => adapter.abstain(request.event),
         Err(code) => adapter.reply(request.event, &feedback::deny(code)),
     }
 }
@@ -680,7 +695,7 @@ fn shield_tool_reply(
         // A tool-permission review needs the host's own prompt at either hook
         // event. Form review remains owned by the MCP server.
         return if adapter.review().confirmation() == super::review::Confirmation::ToolPermission {
-            json!({})
+            adapter.abstain(request.event)
         } else {
             allow(adapter, request.event, String::new())
         };

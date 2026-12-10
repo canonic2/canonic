@@ -32,6 +32,25 @@ impl AgentAdapter for Antigravity {
     fn portable_mcp_launcher(&self) -> bool {
         true
     }
+    fn hook_launch_dir(
+        &self,
+        raw_root: &Path,
+        mut launch: std::path::PathBuf,
+    ) -> Result<std::path::PathBuf, &'static str> {
+        if raw_root == Path::new(".") && launch.ends_with(".agents") {
+            let self_project = crate::layout::discovery_root(&launch);
+            let parent_project = launch.parent().is_some_and(crate::layout::discovery_root);
+            if self_project && parent_project {
+                return Err(
+                    "Shield could not determine whether the Antigravity hook belongs to `.agents` or its parent project",
+                );
+            }
+            if !self_project {
+                launch.pop();
+            }
+        }
+        Ok(launch)
+    }
     fn native_forms_unavailable(&self, version: Option<&str>) -> bool {
         version == Some("1.5.1")
     }
@@ -234,6 +253,13 @@ impl AgentAdapter for Antigravity {
             .collect::<Vec<_>>()
             .join("\n");
         json!({"decision":match reply.decision {Decision::Allow=>"auto_approve",Decision::Ask=>"force_ask",Decision::Deny=>"deny"},"reason":reason})
+    }
+    fn abstain(&self, event: Event) -> Value {
+        if event.post() {
+            json!({})
+        } else {
+            json!({"decision":"allow"})
+        }
     }
     fn completion(&self, _: &str, _: Option<&str>) -> Value {
         json!({})

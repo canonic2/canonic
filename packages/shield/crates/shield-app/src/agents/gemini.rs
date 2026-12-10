@@ -1,4 +1,4 @@
-//! Gemini CLI v0.67.0 native protocol and project configuration.
+//! Gemini CLI native protocol and project configuration verified on v0.67.0 and v0.73.0.
 //! Submitted paths use the best available host context, with missing context recorded.
 use super::{AgentAdapter, AgentSpec, Decision, Event, Reply, Request, text};
 use crate::{enforcement::protocol::NativeApproval, review::Error};

@@ -372,8 +372,31 @@ fn google_antigravity_shell_retains_host_permissions_for_unmodeled_context() {
             if let Some(decision) = expected {
                 assert_eq!(value["decision"], decision, "{field} ({source}): {value}");
             } else {
-                assert_eq!(value, json!({}), "{field} ({source}): {value}");
+                assert_eq!(
+                    value,
+                    json!({"decision":"allow"}),
+                    "{field} ({source}): {value}"
+                );
             }
         }
     }
+    let unmapped = input("agy", root.path(), "update_topic", json!({"title":"Acme"}));
+    assert_eq!(
+        translate_for(
+            root.path(),
+            "agy",
+            Event::Before,
+            &serde_json::to_vec(&unmapped).unwrap(),
+        ),
+        json!({"decision":"allow"})
+    );
+    assert_eq!(
+        translate_for(
+            root.path(),
+            "agy",
+            Event::Completed,
+            &serde_json::to_vec(&unmapped).unwrap(),
+        ),
+        json!({})
+    );
 }

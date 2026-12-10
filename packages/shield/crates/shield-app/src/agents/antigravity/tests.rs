@@ -1,5 +1,57 @@
 use super::*;
 
+#[test]
+fn antigravity_hook_launch_dir_respects_project_boundaries() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let hooks = root.join(".agents");
+    let nested = root.join("nested");
+    let nested_hooks = nested.join(".agents");
+    let standalone = tempfile::tempdir().unwrap();
+    let standalone_project = standalone.path().join(".agents");
+    let mark_project = |path: &Path| {
+        let shield = path.join(".shield");
+        std::fs::create_dir_all(&shield).unwrap();
+        std::fs::write(shield.join("config.yml"), "schema_version: 1\n").unwrap();
+    };
+    mark_project(root);
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::create_dir_all(&nested_hooks).unwrap();
+    mark_project(&standalone_project);
+
+    let dot = Path::new(".");
+    assert_eq!(
+        Antigravity.hook_launch_dir(dot, hooks.clone()),
+        Ok(root.to_path_buf())
+    );
+    assert_eq!(
+        Antigravity.hook_launch_dir(dot, root.to_path_buf()),
+        Ok(root.to_path_buf())
+    );
+    assert_eq!(
+        Antigravity.hook_launch_dir(&hooks, hooks.clone()),
+        Ok(hooks.clone())
+    );
+    assert_eq!(Antigravity.hook_launch_dir(dot, nested_hooks), Ok(nested));
+    assert_eq!(
+        Antigravity.hook_launch_dir(dot, standalone_project.clone()),
+        Ok(standalone_project)
+    );
+
+    for agent in ["claude", "gemini"] {
+        let adapter = crate::agents::find(agent).unwrap();
+        assert_eq!(
+            adapter.hook_launch_dir(dot, hooks.clone()),
+            Ok(hooks.clone()),
+            "{agent}"
+        );
+    }
+    // When both the parent project and `.agents` hold Shield markers, refuse
+    // instead of guessing which policy owns the hook.
+    mark_project(&hooks);
+    assert!(Antigravity.hook_launch_dir(dot, hooks).is_err());
+}
+
 fn input() -> Value {
     json!({"conversationId":"acme-session","workspacePaths":[std::env::temp_dir()],"stepIdx":2,
         "toolCall":{"name":"read_file","args":{"Path":std::env::temp_dir().join("acme.txt")}}})
