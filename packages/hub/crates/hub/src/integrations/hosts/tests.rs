@@ -52,9 +52,18 @@ fn every_surface_is_listed_once_with_a_destination_or_a_reason() {
 #[test]
 fn claims_without_evidence_are_unknown_rather_than_supported() {
     assert!(matches!(
-        get("cursor").unwrap().support(Feature::NativeOAuth),
+        get("agy").unwrap().support(Feature::NativeOAuth),
         Support::Unknown { .. }
     ));
+    for partial in ["copilot-vscode", "cursor", "opencode", "droid", "goose"] {
+        assert!(
+            matches!(
+                get(partial).unwrap().support(Feature::NativeOAuth),
+                Support::Unavailable { .. }
+            ),
+            "{partial}"
+        );
+    }
     // Documented claims carry their source and retrieval date.
     let Support::Supported { evidence } = get("gemini").unwrap().support(Feature::Http) else {
         panic!("documented")
@@ -174,5 +183,23 @@ fn native_oauth_uses_each_hosts_field_names() {
     assert_eq!(
         entry("codex", "acme", &remote).unwrap()["oauth"],
         json!({"client_id":"acme-public-client","callback_url":"http://localhost:3118/callback","callback_port":3118})
+    );
+    for host in ["gemini", "qwen"] {
+        assert_eq!(
+            entry(host, "acme", &remote).unwrap()["oauth"],
+            json!({"enabled":true,"clientId":"acme-public-client","redirectUri":"http://localhost:3118/callback"}),
+            "{host}"
+        );
+    }
+    for host in ["kiro", "kilo"] {
+        assert_eq!(
+            entry(host, "acme", &remote).unwrap()["oauth"],
+            json!({"clientId":"acme-public-client","redirectUri":"http://localhost:3118/callback"}),
+            "{host}"
+        );
+    }
+    assert_eq!(
+        entry("agy", "acme", &remote).unwrap_err().feature,
+        Feature::NativeOAuth
     );
 }

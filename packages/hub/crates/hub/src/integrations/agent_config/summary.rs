@@ -227,6 +227,9 @@ pub(crate) fn compact(review: &Value) -> Value {
     }
     let approval_writes = claude_connection_approval_changes(review, &mut changes);
     let attribution_writes = attribution_changes(review, &mut changes);
+    if review["agents_changed"] == true && changes.is_empty() {
+        changes.push("Update selected agents".into());
+    }
     let permission_notices_total = review["permission_notices"].as_array().map_or(0, Vec::len);
     let listed_servers: BTreeSet<_> = review["entries"]
         .as_array()
@@ -248,6 +251,7 @@ pub(crate) fn compact(review: &Value) -> Value {
     let mut compact = json!({"root":review["root"], "scope":review["scope"], "agents":review["agents"],
         "changed":review["changed"] != false, "applied":review["applied"] == true, "changes":changes,
         "onboarding":review["onboarding"], "agents_skipped":review["agents_skipped"],
+        "servers_skipped":review["servers_skipped"],
         "selected_servers":review["selected_servers"], "selected_agents":review["selected_agents"],
         "enforcement_notices":review["enforcement_notices"],
         "permission_notices":notices,
@@ -339,6 +343,23 @@ pub(crate) fn human(review: &Value) -> String {
         lines.push(format!(
             "Skipped {skipped} unsupported agent(s); see details."
         ));
+    }
+    if let Some(skipped_servers) = value["servers_skipped"].as_array() {
+        for skip in skipped_servers.iter().take(3) {
+            if let (Some(server), Some(agent), Some(reason)) = (
+                skip["server"].as_str(),
+                skip["agent"].as_str(),
+                skip["reason"].as_str(),
+            ) {
+                lines.push(format!("Skipped {server} on {agent}: {reason}"));
+            }
+        }
+        if skipped_servers.len() > 3 {
+            lines.push(format!(
+                "{} more skipped server(s); see details.",
+                skipped_servers.len() - 3
+            ));
+        }
     }
     lines
         .join("\n")
@@ -474,5 +495,32 @@ mod tests {
             json!(["Turn off Claude Code attribution: commit, pr"])
         );
         assert_eq!(added["reload_required"], true);
+    }
+
+    #[test]
+    fn skipped_servers_appear_in_compact_and_human_summaries() {
+        let review = json!({
+            "root": "/tmp/acme",
+            "scope": "project",
+            "agents": ["claude", "agy"],
+            "entries": [],
+            "servers_skipped": [
+                {"server": "slack", "agent": "agy", "reason": "NativeOAuth — no reviewed evidence for this host"},
+                {"server": "a", "agent": "agy", "reason": "Http — unavailable"},
+                {"server": "b", "agent": "agy", "reason": "Http — unavailable"},
+                {"server": "c", "agent": "agy", "reason": "Http — unavailable"},
+            ],
+        });
+        let compact = compact(&review);
+        assert_eq!(compact["servers_skipped"].as_array().unwrap().len(), 4);
+        let text = human(&compact);
+        assert!(
+            text.contains("Skipped slack on agy: NativeOAuth — no reviewed evidence for this host"),
+            "{text}"
+        );
+        assert!(
+            text.contains("1 more skipped server(s); see details."),
+            "{text}"
+        );
     }
 }

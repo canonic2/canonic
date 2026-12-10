@@ -59,7 +59,9 @@ reloaded agent, check for Hub's `workspace_list` tool. See
 ## Choose agents
 
 Hub keeps the selection in this checkout's private `.hub/local/agent-config/`.
-To change it:
+In an interactive terminal, plain `hub setup` opens the agent picker with your
+saved agents preselected so you can toggle newly installed agents on (Space) or
+keep the current selection (Enter). To set the choice non-interactively:
 
 ```sh
 hub setup --agent claude --agent codex
@@ -486,7 +488,13 @@ targets within the saved agent choice. The host can also prompt for server IDs
 with `select_servers: true` before asking for publication confirmation.
 
 A server's `agents` list limits it to agents it works with; omit it for every
-agent a developer chose, or set `[]` for none. A developer who chose none of
+agent a developer chose, or set `[]` for none. When a server omits `agents:`
+(and has no hooks targeting that host) and one of the chosen agents cannot
+represent its connection or authentication—for example native OAuth on an agent
+without OAuth config fields—Hub skips that server on that agent and notes it in
+the review (`servers_skipped`) instead of failing setup. Explicit `agents:`
+lists, `--server` targets, permissions, hooks and workspace routes still refuse
+unsupported hosts. A developer who chose none of
 its agents simply does not get it, and the review says so. `enabled: false`
 keeps the file but withdraws the server. Credentials never go in these files:
 Hub refuses credential headers and URLs with tokens in them.

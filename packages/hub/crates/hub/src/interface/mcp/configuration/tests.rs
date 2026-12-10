@@ -1220,6 +1220,137 @@ fn installed_agents_leave_out_those_that_cannot_take_the_definitions() {
 }
 
 #[test]
+fn interactive_setup_reopens_the_agent_picker_with_saved_agents_preselected() {
+    use std::cell::RefCell;
+
+    let c = Fresh::new();
+    let initial = SetupArgs {
+        agents: vec!["codex".into()],
+        ..SetupArgs::default()
+    };
+    let Prepared::Publish(publication) =
+        commands::prepare(&c.cli, &initial, &c.environment, no_agents, None).unwrap()
+    else {
+        panic!("expected publish");
+    };
+    publication.apply(&c.environment).unwrap();
+
+    // Plain interactive `hub setup` reopens the picker with saved agents marked.
+    let seen = RefCell::new(Vec::<Vec<String>>::new());
+    let add_agy = |_root: &Root, marked: &[String]| {
+        seen.borrow_mut().push(marked.to_vec());
+        Ok(vec!["codex".into(), "agy".into()])
+    };
+    let Prepared::Publish(updated) = commands::prepare(
+        &c.cli,
+        &SetupArgs::default(),
+        &c.environment,
+        no_agents,
+        Some(&add_agy),
+    )
+    .unwrap() else {
+        panic!("expected publish");
+    };
+    assert_eq!(seen.borrow().as_slice(), &[vec!["codex".to_owned()]]);
+    assert_eq!(updated.review()["agents"], json!(["codex", "agy"]));
+    updated.apply(&c.environment).unwrap();
+
+    // Confirming the same selection in the picker reports no changes.
+    let keep_same = |_root: &Root, marked: &[String]| Ok(marked.to_vec());
+    let Prepared::Publish(unchanged) = commands::prepare(
+        &c.cli,
+        &SetupArgs::default(),
+        &c.environment,
+        no_agents,
+        Some(&keep_same),
+    )
+    .unwrap() else {
+        panic!("expected publish");
+    };
+    assert_eq!(unchanged.review()["agents"], json!(["codex", "agy"]));
+    assert!(!unchanged.changes());
+
+    // `--dry-run`, `--agent`, `--server`, `--adopt`, and `--repair-hooks` do not open the picker.
+    let never = |_root: &Root, _marked: &[String]| -> agent_config::Result<Vec<String>> {
+        panic!("picker must not open for this setup invocation")
+    };
+    for args in [
+        SetupArgs {
+            dry_run: true,
+            ..SetupArgs::default()
+        },
+        SetupArgs {
+            agents: vec!["codex".into()],
+            ..SetupArgs::default()
+        },
+        SetupArgs {
+            servers: vec!["acme".into()],
+            ..SetupArgs::default()
+        },
+        SetupArgs {
+            adopt: true,
+            ..SetupArgs::default()
+        },
+        SetupArgs {
+            repair_hooks: true,
+            ..SetupArgs::default()
+        },
+    ] {
+        commands::prepare(&c.cli, &args, &c.environment, no_agents, Some(&never)).unwrap();
+    }
+}
+
+#[test]
+fn installed_agents_keep_hosts_when_an_implicit_native_oauth_server_is_skipped() {
+    fn claude_and_agy() -> Vec<String> {
+        vec!["claude".into(), "agy".into()]
+    }
+
+    let c = Fresh::new();
+    fs::write(
+        c.temp.path().join(".hub/mcp/slack.yml"),
+        "schema_version: 1\nconnection:\n  transport: http\n  url: https://mcp.slack.com/mcp\n  auth:\n    owner: native\n    method: oauth\n    client_id: acme-client\n    callback_url: http://localhost:3118/callback\n    callback_port: 3118\n",
+    )
+    .unwrap();
+    let review = c.setup(claude_and_agy).unwrap().review();
+    assert_eq!(review["agents"], json!(["claude", "agy"]), "{review}");
+    assert_eq!(review["agents_skipped"], json!([]), "{review}");
+    assert_eq!(
+        review["servers_skipped"],
+        json!([{
+            "server": "slack",
+            "agent": "agy",
+            "reason": "NativeOAuth — no reviewed evidence for this host",
+        }]),
+        "{review}"
+    );
+}
+
+#[test]
+fn interactive_picker_confirming_installed_agents_preserves_agents_skipped_and_choice() {
+    let c = Fresh::new();
+    let keep = |_root: &Root, marked: &[String]| Ok(marked.to_vec());
+    let Prepared::Publish(publication) = commands::prepare(
+        &c.cli,
+        &SetupArgs::default(),
+        &c.environment,
+        unqualified_hosts,
+        Some(&keep),
+    )
+    .unwrap() else {
+        panic!("expected publish");
+    };
+    let review = publication.review();
+    assert_eq!(review["agent_choice"], "installed", "{review}");
+    assert_eq!(review["agents"], json!(["gemini"]), "{review}");
+    assert_eq!(
+        review["agents_skipped"].as_array().unwrap().len(),
+        3,
+        "{review}"
+    );
+}
+
+#[test]
 fn a_workspace_checkout_takes_its_projects_agents() {
     use crate::workspaces::project;
     let base = tempfile::tempdir().unwrap();

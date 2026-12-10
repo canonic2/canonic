@@ -212,6 +212,15 @@ fn http(
                 "callbackUrl":oauth.callback_url,
                 "callbackPort":oauth.callback_port,
             }),
+            "gemini" | "qwen" => json!({
+                "enabled":true,
+                "clientId":oauth.client_id,
+                "redirectUri":oauth.callback_url,
+            }),
+            "kiro" | "kilo" => json!({
+                "clientId":oauth.client_id,
+                "redirectUri":oauth.callback_url,
+            }),
             _ => json!({
                 "client_id":oauth.client_id,
                 "callback_url":oauth.callback_url,

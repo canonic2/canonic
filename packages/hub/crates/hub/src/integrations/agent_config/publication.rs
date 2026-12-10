@@ -20,7 +20,9 @@ use super::{
     resolve::Effective,
     sources::Snapshot,
 };
-use crate::integrations::agent_config::publication::projection::{Desired, EntryKey, Selection};
+use crate::integrations::agent_config::publication::projection::{
+    Desired, EntryKey, Selection, SkippedServer,
+};
 use crate::integrations::agent_config::publication::state::{
     Effect, Operation, OperationState, Receipt, Receipts, SourceEdit,
 };
@@ -209,6 +211,7 @@ pub(crate) struct Plan {
     operation: String,
     sequence: u64,
     rows: Vec<Row>,
+    servers_skipped: Vec<SkippedServer>,
     notes: Vec<ReviewNote>,
     permission_notices: BTreeSet<String>,
     named_allowances: BTreeMap<String, usize>,
@@ -265,6 +268,7 @@ impl Plan {
             &self.receipts_after,
             &self.effects,
             &self.rows,
+            &self.servers_skipped,
             &self.permission_notices,
             &self.named_allowances,
             &self.extra,
@@ -449,7 +453,11 @@ fn glob(pattern: &str, name: &str) -> bool {
 
 /// Review notes naming each published server whose agents run every tool
 /// without asking, so the confirmation shows that scope.
-fn whole_server_approvals(effective: &Effective, selection: &Selection) -> Vec<ReviewNote> {
+fn whole_server_approvals(
+    effective: &Effective,
+    selection: &Selection,
+    skipped: &[SkippedServer],
+) -> Vec<ReviewNote> {
     use super::{
         model::{Authority, DefaultDecision},
         resolve::Activation,
@@ -466,7 +474,7 @@ fn whole_server_approvals(effective: &Effective, selection: &Selection) -> Vec<R
                 && server.permissions.default.value == DefaultDecision::Allow
         })
         .filter_map(|server| {
-            let hosts = approval_agents(server, selection);
+            let hosts = approval_agents(server, selection, skipped);
             (!hosts.is_empty()).then(|| {
                 let all = server.permissions.tools.values().all(|tool| tool.value == super::model::Decision::Allow)
                     && server.exposure.value.tools.is_none();
@@ -482,13 +490,20 @@ fn whole_server_approvals(effective: &Effective, selection: &Selection) -> Vec<R
 }
 
 /// The selected agents that receive this server's approval rules.
-fn approval_agents<'a>(server: &'a super::resolve::Server, selection: &Selection) -> Vec<&'a str> {
+fn approval_agents<'a>(
+    server: &'a super::resolve::Server,
+    selection: &Selection,
+    skipped: &[SkippedServer],
+) -> Vec<&'a str> {
     server
         .agents
         .effective
         .iter()
         .filter(|host| {
             selection.agent(host)
+                && !skipped
+                    .iter()
+                    .any(|skip| skip.server == server.id && skip.agent == **host)
                 && server
                     .permissions
                     .agents
@@ -504,6 +519,7 @@ fn approval_agents<'a>(server: &'a super::resolve::Server, selection: &Selection
 fn inherited_claude_rules(
     effective: &Effective,
     selection: &Selection,
+    skipped: &[SkippedServer],
     receipts: &Receipts,
     documents: &BTreeMap<String, Document>,
     inputs: &mut BTreeMap<PathBuf, Option<String>>,
@@ -520,7 +536,7 @@ fn inherited_claude_rules(
         .filter(|server| {
             server.activation == Activation::Active
                 && selection.server(&server.id)
-                && approval_agents(server, selection).contains(&"claude")
+                && approval_agents(server, selection, skipped).contains(&"claude")
         })
         .collect();
     if servers.is_empty() {
@@ -811,16 +827,17 @@ fn prepare(
     };
     // Native files are the developer's own: each receives the complete
     // effective configuration, local overrides included.
-    let mut desired = if remove {
-        BTreeMap::new()
+    let (mut desired, servers_skipped) = if remove {
+        (BTreeMap::new(), Vec::new())
     } else {
-        projection::project(
+        let projected = projection::project(
             effective,
             selection,
             bridge.as_deref(),
             &environment.agent_homes,
             environment.auth_settings.as_deref(),
-        )?
+        )?;
+        (projected.desired, projected.skipped)
     };
     if !remove {
         for item in super::skills::project(effective, selection, &environment.agent_homes)? {
@@ -829,6 +846,14 @@ fn prepare(
                     "Conflicting skill destinations".into(),
                 ));
             }
+        }
+        // Never persist an agent choice when every active server was skipped.
+        if desired.is_empty() && !servers_skipped.is_empty() {
+            return Err(Error::CapabilityUnavailable(format!(
+                "{}{}",
+                projection::UNREPRESENTABLE,
+                projection::skipped_reasons(&servers_skipped)
+            )));
         }
     }
 
@@ -1350,6 +1375,10 @@ fn prepare(
             )
         }));
     }
+    let agents_changed = !remove && receipts_after.agents != receipts.agents;
+    if agents_changed {
+        requires_confirmation = true;
+    }
     let receipts_changed =
         receipts_after.entries != receipts.entries || receipts_after.agents != receipts.agents;
     let sequence = state::next_sequence(&root, receipts.next_sequence)?;
@@ -1461,12 +1490,13 @@ fn prepare(
                 named_allowances.insert(id.to_owned(), count);
             }
         }
-        let whole = whole_server_approvals(effective, selection);
+        let whole = whole_server_approvals(effective, selection, &servers_skipped);
         permission_notices.extend(whole.iter().map(|note| note.message.clone()));
         notes.extend(whole);
         let mut inherited = inherited_claude_rules(
             effective,
             selection,
+            &servers_skipped,
             &receipts_after,
             &documents,
             &mut inherited_inputs,
@@ -1513,6 +1543,9 @@ fn prepare(
             [],
         ));
     }
+    for skip in &servers_skipped {
+        notes.push(ReviewNote::publication(format!("Skipped {skip}")));
+    }
     for (id, skill) in &effective.skills {
         if skill.manifest.enabled
             && skill.manifest.agents.as_ref().is_some_and(|agents| {
@@ -1556,14 +1589,15 @@ fn prepare(
         operation,
         sequence,
         rows,
+        servers_skipped,
         notes,
         permission_notices,
         named_allowances,
         unreconciled_hooks,
-        extra: serde_json::Map::from_iter([(
-            "enforcement_notices".into(),
-            json!(enforcement_notices),
-        )]),
+        extra: serde_json::Map::from_iter([
+            ("enforcement_notices".into(), json!(enforcement_notices)),
+            ("agents_changed".into(), json!(agents_changed)),
+        ]),
     };
     state::admit(&plan.accepted())?;
     Ok(plan)
@@ -1706,6 +1740,7 @@ impl Plan {
             "local_layer": if self.snapshot.local_layer { "present" } else { "absent" },
             "catalog": hosts::REVISION,
             "entries": self.rows,
+            "servers_skipped": self.servers_skipped,
             "files": self.documents.iter().filter(|(_, d)| d.before != d.after).map(|(path, _)| path).collect::<Vec<_>>(),
             "notes": notes,
             "hook_reconciliation_required": !self.unreconciled_hooks.is_empty(),

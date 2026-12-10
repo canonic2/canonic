@@ -4064,17 +4064,178 @@ fn an_owned_entry_edited_outside_hub_is_restored_by_deleting_it_and_adopting() {
 }
 
 #[test]
-fn unsupported_hosts_refuse_the_whole_candidate() {
-    let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude", "cursor"]);
-    let error = project.plan(&Selection::default(), false).err().unwrap();
+fn unsupported_hosts_skip_implicit_servers_and_refuse_explicit_targets() {
+    // Omitted `agents:` skips hosts that cannot represent NativeOAuth while
+    // publishing to compatible hosts and reporting the skip in review.
+    let project = Project::new(&[
+        CONFIG,
+        NATIVE,
+        (
+            ".hub/mcp/ordinary.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\n",
+        ),
+    ])
+    .choosing(&["claude", "cursor", "agy", "gemini"]);
+    let review = project.sync().unwrap();
+    assert_eq!(
+        project.json(".mcp.json")["mcpServers"]["acme-docs"]["oauth"]["clientId"],
+        "acme-public-client"
+    );
+    assert_eq!(
+        project.json(".gemini/settings.json")["mcpServers"]["acme-docs"]["oauth"],
+        json!({
+            "enabled": true,
+            "clientId": "acme-public-client",
+            "redirectUri": "http://localhost:3118/callback",
+        })
+    );
+    assert!(
+        project.json(".cursor/mcp.json")["mcpServers"]
+            .get("acme-docs")
+            .is_none()
+    );
+    assert!(
+        project.json(".agents/mcp_config.json")["mcpServers"]
+            .get("acme-docs")
+            .is_none()
+    );
+    assert_eq!(
+        project.json(".agents/mcp_config.json")["mcpServers"]["ordinary"]["command"],
+        "acme-mcp"
+    );
+    let skipped = review["servers_skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 2, "{review}");
+    assert!(
+        skipped
+            .iter()
+            .any(|row| row["server"] == "acme-docs" && row["agent"] == "cursor")
+    );
+    assert!(
+        skipped
+            .iter()
+            .any(|row| row["server"] == "acme-docs" && row["agent"] == "agy")
+    );
+    let human = crate::integrations::agent_config::summary::human(&review);
+    assert!(human.contains("Skipped acme-docs on agy:"), "{human}");
+
+    // Explicit `agents:` still refuses an unsupported host before writing.
+    let explicit = format!(
+        "schema_version: 1\nagents: [claude, cursor]\n{}",
+        NATIVE.1.trim_start_matches("schema_version: 1\n")
+    );
+    let refused =
+        Project::new(&[CONFIG, (NATIVE.0, explicit.as_str())]).choosing(&["claude", "cursor"]);
+    let error = refused.plan(&Selection::default(), false).err().unwrap();
     assert_eq!(error.code(), "capability_unavailable");
     assert!(error.to_string().contains("cursor"), "{error}");
-    // An explicit narrower selection is a deliberate revision.
+
+    // Explicit `--server` selection also refuses an unsupported host.
+    let server_scoped = Project::new(&[CONFIG, NATIVE]).choosing(&["claude", "agy"]);
     let selection = Selection {
-        agents: vec!["claude".into()],
-        servers: Vec::new(),
+        agents: vec!["agy".into()],
+        servers: vec!["acme-docs".into()],
     };
-    assert!(project.plan(&selection, false).is_ok());
+    let error = server_scoped.plan(&selection, false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("agy"), "{error}");
+}
+
+#[test]
+fn shared_project_file_refuses_when_one_surface_would_skip_and_the_other_writes() {
+    // Claude and Copilot CLI share .mcp.json at project scope: Hub cannot
+    // write a NativeOAuth entry for Claude and claim Copilot CLI skipped it.
+    let project = Project::new(&[CONFIG, NATIVE]).choosing(&["claude", "copilot-cli"]);
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("copilot-cli"), "{error}");
+    assert!(!project.temp.path().join(".mcp.json").exists());
+}
+
+#[test]
+fn skipping_every_active_server_refuses_even_on_a_first_setup() {
+    // With no representable servers or skills on the chosen host, even a fresh
+    // checkout (receipts.agents == []) must refuse instead of recording an
+    // empty agent selection that fails on the next setup.
+    let project = Project::new(&[CONFIG, NATIVE]).choosing(&["agy"]);
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("acme-docs on agy"), "{error}");
+}
+
+#[test]
+fn skipped_server_with_permissions_or_exposure_still_refuses() {
+    let with_permissions = format!("{}permissions:\n  tools:\n    delete: deny\n", NATIVE.1);
+    let project =
+        Project::new(&[CONFIG, (NATIVE.0, with_permissions.as_str())]).choosing(&["claude", "agy"]);
+    let error = project.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("agy"), "{error}");
+
+    let with_exposure = format!("{}exposure:\n  tools: [search]\n", NATIVE.1);
+    let exposed =
+        Project::new(&[CONFIG, (NATIVE.0, with_exposure.as_str())]).choosing(&["claude", "agy"]);
+    let error = exposed.plan(&Selection::default(), false).err().unwrap();
+    assert_eq!(error.code(), "capability_unavailable");
+    assert!(error.to_string().contains("agy"), "{error}");
+}
+
+#[test]
+fn skipped_servers_are_excluded_from_inherited_claude_rules_and_withdrawn_when_changed() {
+    // A server skipped on Claude (StdioCwd in a local connection) must not
+    // trigger inherited Claude permission rule refusals even when
+    // .claude/settings.json has a manual allow rule.
+    let cwd_server = "schema_version: 1\nconnection:\n  transport: stdio\n  command: acme-mcp\n  cwd: /opt/acme\n";
+    let project = Project::new(&[
+        CONFIG,
+        (".hub/local/mcp/acme.yml", cwd_server),
+        (
+            ".claude/settings.json",
+            &json!({"permissions":{"allow":["mcp__acme"]}}).to_string(),
+        ),
+    ])
+    .choosing(&["claude", "codex"]);
+    let review = project.sync().unwrap();
+    assert!(
+        review["servers_skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["server"] == "acme" && row["agent"] == "claude"),
+        "{review}"
+    );
+    assert!(!project.temp.path().join(".mcp.json").exists());
+
+    // When a previously published server changes to NativeOAuth, Hub withdraws
+    // it from hosts that cannot represent it and records the skip.
+    let migrating = Project::new(&[
+        CONFIG,
+        (
+            ".hub/mcp/ordinary.yml",
+            "schema_version: 1\nconnection: {transport: stdio, command: acme-mcp}\n",
+        ),
+        (
+            ".hub/mcp/acme-docs.yml",
+            "schema_version: 1\nconnection: {transport: http, url: 'https://docs.example.com/mcp'}\n",
+        ),
+    ])
+    .choosing(&["claude", "agy"]);
+    migrating.sync().unwrap();
+    assert!(
+        migrating.json(".agents/mcp_config.json")["mcpServers"]
+            .get("acme-docs")
+            .is_some()
+    );
+    migrating.edit(".hub/mcp/acme-docs.yml", NATIVE.1);
+    let plan = migrating.plan(&Selection::default(), false).unwrap();
+    assert!(plan.requires_confirmation());
+    let review = plan.apply(&migrating.environment()).unwrap();
+    assert!(
+        migrating.json(".agents/mcp_config.json")["mcpServers"]
+            .get("acme-docs")
+            .is_none()
+    );
+    assert_eq!(review["servers_skipped"][0]["server"], "acme-docs");
+    assert_eq!(review["servers_skipped"][0]["agent"], "agy");
 }
 
 #[test]

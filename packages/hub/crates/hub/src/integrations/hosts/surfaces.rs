@@ -74,6 +74,7 @@ const KIRO: &str = "https://kiro.dev/docs/mcp/configuration/";
 const KIMI: &str = "https://moonshotai.github.io/kimi-code/en/customization/mcp.html";
 const OPENCODE: &str = "https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/v1/content/mcp-servers.mdx";
 const KILO: &str = "https://kilo.ai/docs/automate/mcp/using-in-cli";
+const KILO_SCHEMA: &str = "https://app.kilo.ai/config.json";
 const AMP: &str = "https://ampcode.com/docs/customize/mcp";
 const DROID: &str = "https://docs.factory.com/harness/mcp";
 const CASCADE: &str = "https://docs.devin.ai/windsurf/plugins/cascade/mcp.md";
@@ -168,6 +169,12 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(VSCODE)),
             (Feature::Http, documented!(VSCODE)),
             (Feature::HttpHeaders, documented!(VSCODE)),
+            (
+                Feature::NativeOAuth,
+                Support::Unavailable {
+                    reason: "VS Code documents oauth.clientId only; callback URL and port are not configurable",
+                },
+            ),
         ],
     },
     Surface {
@@ -201,6 +208,12 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(CURSOR)),
             (Feature::Http, documented!(CURSOR)),
             (Feature::HttpHeaders, documented!(CURSOR)),
+            (
+                Feature::NativeOAuth,
+                Support::Unavailable {
+                    reason: "Cursor auth config has no configurable callback URL or port",
+                },
+            ),
         ],
     },
     Surface {
@@ -218,6 +231,7 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(GEMINI)),
             (Feature::Http, documented!(GEMINI)),
             (Feature::HttpHeaders, documented!(GEMINI)),
+            (Feature::NativeOAuth, documented!(GEMINI)),
             (Feature::Hooks, GOOGLE_HOOKS),
         ],
     },
@@ -259,6 +273,7 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(KILO)),
             (Feature::Http, documented!(KILO)),
             (Feature::HttpHeaders, documented!(KILO)),
+            (Feature::NativeOAuth, documented!(KILO_SCHEMA)),
         ],
     },
     Surface {
@@ -275,6 +290,7 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(KIRO)),
             (Feature::Http, documented!(KIRO)),
             (Feature::HttpHeaders, documented!(KIRO)),
+            (Feature::NativeOAuth, documented!(KIRO)),
         ],
     },
     Surface {
@@ -312,6 +328,12 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(OPENCODE)),
             (Feature::Http, documented!(OPENCODE)),
             (Feature::HttpHeaders, documented!(OPENCODE)),
+            (
+                Feature::NativeOAuth,
+                Support::Unavailable {
+                    reason: "OpenCode 1.x oauth config has no callback URL or port; those require OpenCode 2.x",
+                },
+            ),
         ],
     },
     Surface {
@@ -329,6 +351,7 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(QWEN)),
             (Feature::Http, documented!(QWEN)),
             (Feature::HttpHeaders, documented!(QWEN)),
+            (Feature::NativeOAuth, documented!(QWEN)),
         ],
     },
     Surface {
@@ -361,6 +384,12 @@ pub(crate) const SURFACES: &[Surface] = &[
             (Feature::EnvReference, documented!(DROID)),
             (Feature::Http, documented!(DROID)),
             (Feature::HttpHeaders, documented!(DROID)),
+            (
+                Feature::NativeOAuth,
+                Support::Unavailable {
+                    reason: "Factory Droid requires authorizationServerIssuer alongside oauth.clientId",
+                },
+            ),
         ],
     },
     Surface {
@@ -453,6 +482,20 @@ pub(crate) const SURFACES: &[Surface] = &[
         }),
         shares_project_file_with: &[],
         version_requirement: None,
-        capabilities: &[(Feature::Stdio, documented!(GOOSE))],
+        capabilities: &[
+            (Feature::Stdio, documented!(GOOSE)),
+            (
+                Feature::Http,
+                Support::Unavailable {
+                    reason: "Hub has no Goose streamable_http adapter yet",
+                },
+            ),
+            (
+                Feature::NativeOAuth,
+                Support::Unavailable {
+                    reason: "Goose config.yaml documents client_id only; OAuth callback URL is not configurable and callback port uses GOOSE_OAUTH_CALLBACK_PORT",
+                },
+            ),
+        ],
     },
 ];

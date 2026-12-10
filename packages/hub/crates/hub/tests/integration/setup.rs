@@ -401,11 +401,33 @@ pub(super) fn confirm_paths_in_terminal_with(
     prompts: &[&str],
     configure: impl FnOnce(&mut std::process::Command),
 ) -> (i32, String) {
+    let steps: Vec<(&str, &str)> = prompts.iter().map(|prompt| (*prompt, keys)).collect();
+    confirm_steps_in_terminal_with(root, home, arguments, &steps, configure)
+}
+
+#[cfg(unix)]
+fn confirm_steps_in_terminal(
+    root: &TestProject,
+    home: &std::path::Path,
+    arguments: &[&str],
+    steps: &[(&str, &str)],
+) -> (i32, String) {
+    confirm_steps_in_terminal_with(root.path(), home, arguments, steps, |_| {})
+}
+
+#[cfg(unix)]
+fn confirm_steps_in_terminal_with(
+    root: &std::path::Path,
+    home: &std::path::Path,
+    arguments: &[&str],
+    steps: &[(&str, &str)],
+    configure: impl FnOnce(&mut std::process::Command),
+) -> (i32, String) {
     let script = r"
-import os,pty,select,subprocess,sys,time,termios,fcntl,struct,re
+import json,os,pty,select,subprocess,sys,time,termios,fcntl,struct,re
 master,slave=pty.openpty()
 fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',40,120,0,0))
-child=subprocess.Popen([sys.argv[1],'--project',sys.argv[2]]+sys.argv[6:],
+child=subprocess.Popen([sys.argv[1],'--project',sys.argv[2]]+sys.argv[5:],
     stdin=slave,stdout=slave,stderr=slave,start_new_session=True,
     env=dict(os.environ,TERM='xterm-256color',NO_COLOR='1',HOME=sys.argv[3],
         XDG_CONFIG_HOME=os.path.join(sys.argv[3],'.config'),
@@ -421,12 +443,12 @@ def pump():
 def visible():
     return re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]',b'',output)
 deadline=time.monotonic()+20
-for prompt in sys.argv[5].split('\n'):
+for prompt,keys in json.loads(sys.argv[4]):
     prompt=re.sub(rb'\s+',b'',prompt.encode())
     while prompt not in re.sub(rb'\s+',b'',visible()):
         assert child.poll() is None and time.monotonic()<deadline,output.decode(errors='replace')
         pump()
-    os.write(master,sys.argv[4].encode().decode('unicode_escape').encode())
+    os.write(master,keys.encode().decode('unicode_escape').encode())
 while child.poll() is None:
     assert time.monotonic()<deadline,output.decode(errors='replace')
     pump()
@@ -440,8 +462,7 @@ sys.stdout.write(str(child.returncode)+'\n'+visible().decode(errors='replace'))
         .arg(assert_cmd::cargo::cargo_bin!("hub"))
         .arg(root)
         .arg(home)
-        .arg(keys)
-        .arg(prompts.join("\n"))
+        .arg(json!(steps).to_string())
         .args(arguments)
         .output()
         .expect("run the terminal fixture");
@@ -461,18 +482,31 @@ fn terminal_confirmation_applies_and_cancel_changes_nothing() {
     let root = fixture();
     let home = TempDir::new().unwrap();
     let home = home.path().canonicalize().unwrap();
-    // Escape picks the safe default, Cancel: nothing is written.
+    // Escape at the agent picker or at confirmation picks Cancel: nothing is written.
     let (status, _) =
-        confirm_in_terminal(&root, &home, "\\x1b", &["setup"], "Set up these agents?");
+        confirm_steps_in_terminal(&root, &home, &["setup"], &[("Choose your agents", "\\x1b")]);
     assert_eq!(status, 130);
     assert!(!root.path().join(".mcp.json").exists());
-    // Down then Enter chooses "Apply reviewed changes".
-    let (status, output) = confirm_in_terminal(
+    let (status, _) = confirm_steps_in_terminal(
         &root,
         &home,
-        "\\x1b[B\\r",
         &["setup"],
-        "Set up these agents?",
+        &[
+            ("Choose your agents", "\\r"),
+            ("Set up these agents?", "\\x1b"),
+        ],
+    );
+    assert_eq!(status, 130);
+    assert!(!root.path().join(".mcp.json").exists());
+    // Enter keeps the saved agents; Down then Enter chooses "Apply reviewed changes".
+    let (status, output) = confirm_steps_in_terminal(
+        &root,
+        &home,
+        &["setup"],
+        &[
+            ("Choose your agents", "\\r"),
+            ("Set up these agents?", "\\x1b[B\\r"),
+        ],
     );
     assert_eq!(status, 0, "{output}");
     let config: Value =
@@ -530,12 +564,14 @@ fn own_server_tool_approval_requires_a_terminal_and_uses_the_bundled_catalog() {
             .iter()
             .any(|entry| entry["server"] == "hub" && entry["action"] == "add")
     );
-    let (code, shown) = confirm_in_terminal(
+    let (code, shown) = confirm_steps_in_terminal(
         &root,
         &home,
-        "\\x1b[B\\r",
         &["setup"],
-        "Apply reviewed changes",
+        &[
+            ("Choose your agents", "\\r"),
+            ("Apply reviewed changes", "\\x1b[B\\r"),
+        ],
     );
     assert_eq!(code, 0, "{shown}");
     let config = fs::read_to_string(root.path().join(".codex/config.toml")).unwrap();
@@ -648,7 +684,12 @@ fn an_unfinished_publication_with_an_edited_entry_is_discarded_after_terminal_co
     assert_eq!(fs::read(&journal).unwrap(), journal_before);
     // Confirming discards it; the ordinary review that follows keeps the
     // edited entry, which Hub does not own, and refuses to replace it.
-    let (status, output) = confirm_in_terminal(&root, &home, "\\x1b[B\\r", &["setup"], prompt);
+    let (status, output) = confirm_steps_in_terminal(
+        &root,
+        &home,
+        &["setup"],
+        &[(prompt, "\\x1b[B\\r"), ("Choose your agents", "\\r")],
+    );
     assert_eq!(status, 1, "{output}");
     assert!(output.contains("acme in .mcp.json"), "{output}");
     assert!(!output.contains("fixture-value"));
@@ -691,10 +732,23 @@ fn unowned_entries_and_unsupported_hosts_refuse_in_review() {
         owned
     );
 
-    // Cursor has no reviewed remote support.
+    // Cursor lacks NativeOAuth callback support: omitted `agents:` skips it
+    // on cursor while publishing claude; explicit `agents:` still refuses.
     let root = unchosen();
     choose(&root, &["claude", "cursor"]);
     fs::write(root.path().join(".hub/mcp/acme.yml"), NATIVE_SOURCE).unwrap();
+    let preview = command(&root, &["setup", "--dry-run", "--json"])
+        .assert()
+        .success();
+    let preview = json(preview.get_output());
+    assert_eq!(preview["data"]["servers_skipped"][0]["server"], "acme");
+    assert_eq!(preview["data"]["servers_skipped"][0]["agent"], "cursor");
+
+    let explicit = NATIVE_SOURCE.replace(
+        "schema_version: 1\n",
+        "schema_version: 1\nagents: [claude, cursor]\n",
+    );
+    fs::write(root.path().join(".hub/mcp/acme.yml"), explicit).unwrap();
     let refused = command(&root, &["setup", "--dry-run", "--json"])
         .assert()
         .failure();

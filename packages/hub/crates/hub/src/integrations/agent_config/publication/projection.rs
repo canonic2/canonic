@@ -98,6 +98,50 @@ impl Selection {
     }
 }
 
+/// A server omitted from one host because that host cannot represent its
+/// connection or authentication and the server did not explicitly target it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct SkippedServer {
+    pub(crate) server: String,
+    pub(crate) agent: String,
+    pub(crate) reason: String,
+}
+
+impl std::fmt::Display for SkippedServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} on {}: {}", self.server, self.agent, self.reason)
+    }
+}
+
+pub(crate) fn skipped_reasons(skipped: &[SkippedServer]) -> String {
+    skipped
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Desired entries plus any server/host pairs skipped due to host capabilities.
+pub(crate) struct Projection {
+    pub(crate) desired: BTreeMap<EntryKey, Desired>,
+    pub(crate) skipped: Vec<SkippedServer>,
+}
+
+enum HostOutcome<T> {
+    Supported(T),
+    /// This host lacks a connection or authentication capability for this server.
+    Unsupported(String),
+}
+
+impl HostOutcome<Value> {
+    fn from_entry(result: std::result::Result<Value, hosts::EntryError>) -> Self {
+        match result {
+            Ok(entry) => Self::Supported(entry),
+            Err(error) => Self::Unsupported(entry_reason(&error)),
+        }
+    }
+}
+
 /// Desired entries for the selection, keyed by physical entry.
 pub(crate) fn project(
     effective: &Effective,
@@ -105,7 +149,7 @@ pub(crate) fn project(
     bridge_project: Option<&str>,
     agent_homes: &BTreeMap<String, PathBuf>,
     auth_settings: Option<&Path>,
-) -> Result<BTreeMap<EntryKey, Desired>> {
+) -> Result<Projection> {
     let root = &effective.snapshot.root;
     let port = std::cell::LazyCell::new(|| {
         crate::integrations::mcp_auth::workspace_publication_port(auth_settings)
@@ -124,6 +168,7 @@ pub(crate) fn project(
     // Delegated permissions are Shield's to write; Hub writes none of them.
     let approvals = effective.authority.requested == Authority::Hub;
     let mut refusals = Vec::new();
+    let mut skipped = Vec::new();
     let mut desired: BTreeMap<EntryKey, Desired> = BTreeMap::new();
     for server in effective.servers.values() {
         if !selection.server(&server.id) {
@@ -143,6 +188,7 @@ pub(crate) fn project(
                 continue;
             }
         }
+        let mut server_skipped = Vec::new();
         for host in server
             .agents
             .effective
@@ -158,45 +204,107 @@ pub(crate) fn project(
                 approvals,
                 &workspace_port,
             ) {
-                Ok(items) => {
-                    for item in items {
-                        if let Some(existing) = desired.get_mut(&item.entry) {
-                            if existing.value != item.value {
-                                refusals.push(format!(
-                                    "{} and {} share {} entry {} but need different values",
-                                    existing.surfaces.join("/"),
-                                    host,
-                                    item.entry.destination,
-                                    item.entry.alias
-                                ));
-                            } else if existing.server != item.server {
-                                refusals.push(format!(
-                                    "{} and {} both use entry {} in {}",
-                                    existing.server,
-                                    item.server,
-                                    item.entry.alias,
-                                    item.entry.destination
-                                ));
-                            }
-                            continue;
-                        }
-                        desired.insert(item.entry.clone(), item);
+                Ok(HostOutcome::Supported(items)) => {
+                    record_desired(&mut desired, &mut refusals, host, items);
+                }
+                Ok(HostOutcome::Unsupported(reason)) => {
+                    if can_skip_host(server, selection, host, approvals) {
+                        server_skipped.push(SkippedServer {
+                            server: server.id.clone(),
+                            agent: host.clone(),
+                            reason,
+                        });
+                    } else {
+                        refusals.push(format!("{} on {host}: {reason}", server.id));
                     }
                 }
                 Err(Error::CapabilityUnavailable(reason)) => refusals.push(reason),
                 Err(error) => return Err(error),
             }
         }
+        // Two surfaces sharing one project file (e.g. Claude Code and Copilot
+        // CLI in `.mcp.json`) cannot independently publish and skip the same
+        // server: promote any skip whose host reads a written entry to refusal.
+        for skip in server_skipped {
+            let shared_entry_written = desired.values().any(|item| {
+                item.server == server.id
+                    && item.surfaces.iter().any(|surface| surface == &skip.agent)
+            });
+            if shared_entry_written {
+                refusals.push(skip.to_string());
+            } else {
+                skipped.push(skip);
+            }
+        }
     }
     if refusals.is_empty() {
         project_attribution(effective, selection, agent_homes, &mut desired);
-        Ok(desired)
+        Ok(Projection { desired, skipped })
     } else {
         Err(Error::CapabilityUnavailable(format!(
             "{UNREPRESENTABLE}{}",
             refusals.join("; ")
         )))
     }
+}
+
+fn record_desired(
+    desired: &mut BTreeMap<EntryKey, Desired>,
+    refusals: &mut Vec<String>,
+    host: &str,
+    items: Vec<Desired>,
+) {
+    for item in items {
+        if let Some(existing) = desired.get_mut(&item.entry) {
+            if existing.value != item.value {
+                refusals.push(format!(
+                    "{} and {} share {} entry {} but need different values",
+                    existing.surfaces.join("/"),
+                    host,
+                    item.entry.destination,
+                    item.entry.alias
+                ));
+            } else if existing.server != item.server {
+                refusals.push(format!(
+                    "{} and {} both use entry {} in {}",
+                    existing.server, item.server, item.entry.alias, item.entry.destination
+                ));
+            }
+            continue;
+        }
+        desired.insert(item.entry.clone(), item);
+    }
+}
+
+fn can_skip_host(server: &Server, selection: &Selection, host: &str, approvals: bool) -> bool {
+    // Explicit targets, hooks, exposure limits, and active permission rules
+    // must refuse rather than silently skipping a host.
+    let has_hook_for_host = server.hooks.iter().any(|hook| {
+        hook.agents
+            .as_ref()
+            .is_none_or(|agents| agents.iter().any(|id| id == host))
+    });
+    let explicit_permission_target = server
+        .permissions
+        .agents
+        .as_ref()
+        .is_some_and(|agents| agents.iter().any(|id| id == host));
+    let selected_approvals = server
+        .permissions
+        .agents
+        .as_ref()
+        .is_none_or(|agents| agents.iter().any(|id| id == host));
+    let has_non_default_permissions = approvals
+        && selected_approvals
+        && (server.permissions.default.value != super::super::model::DefaultDecision::Ask
+            || !server.permissions.tools.is_empty());
+    let has_exposure = server.exposure.value.tools.is_some();
+    server.agents.requested.value.is_none()
+        && selection.servers.is_empty()
+        && !has_hook_for_host
+        && !explicit_permission_target
+        && !has_non_default_permissions
+        && !has_exposure
 }
 
 /// Claude Code's `attribution.commit` and `attribution.pr`: an empty string
@@ -294,7 +402,7 @@ fn entries(
     agent_homes: &BTreeMap<String, PathBuf>,
     approvals: bool,
     workspace_port: &impl Fn() -> Result<u16>,
-) -> Result<Vec<Desired>> {
+) -> Result<HostOutcome<Vec<Desired>>> {
     let surface = hosts::get(host).expect("resolution admits only catalog hosts");
     let selected_approvals = server
         .permissions
@@ -304,7 +412,10 @@ fn entries(
     let approvals = approvals && selected_approvals;
     let (path, key, format) = destination(root, host, &server.id, agent_homes)?;
     let alias = server.alias(host).to_owned();
-    let mut value = native(root, server, host, &alias, bridge_project, workspace_port)?;
+    let mut value = match native(root, server, host, &alias, bridge_project, workspace_port)? {
+        HostOutcome::Supported(value) => value,
+        HostOutcome::Unsupported(reason) => return Ok(HostOutcome::Unsupported(reason)),
+    };
     let rules = permissions::project(server, surface, approvals, &mut value)?;
     let mut surfaces = BTreeSet::from([host.to_owned()]);
     // Only project files are shared between surfaces.
@@ -370,7 +481,7 @@ fn entries(
         }));
     }
     items.extend(hook_entries(root, server, host, agent_homes, &identity)?);
-    Ok(items)
+    Ok(HostOutcome::Supported(items))
 }
 
 /// Claude Code's settings file: the personal, uncommitted
@@ -391,11 +502,17 @@ pub(crate) fn claude_settings(root: &Root, agent_homes: &BTreeMap<String, PathBu
     }
 }
 
+fn entry_reason(error: &hosts::EntryError) -> String {
+    format!("{:?} — {}", error.feature, error.reason)
+}
+
 fn refusal(server: &Server) -> impl Fn(hosts::EntryError) -> Error + '_ {
     move |error| {
         Error::CapabilityUnavailable(format!(
-            "{} on {}: {:?} — {}",
-            server.id, error.host, error.feature, error.reason
+            "{} on {}: {}",
+            server.id,
+            error.host,
+            entry_reason(&error)
         ))
     }
 }
@@ -688,7 +805,7 @@ fn stdio_entry(
     stdio: &Stdio,
     host: &str,
     alias: &str,
-) -> Result<Value> {
+) -> Result<HostOutcome<Value>> {
     let stdio = stdio.for_agent(Some(host));
     if stdio.uses_workspace_ports() {
         workspace_support(root, server, host)?;
@@ -704,6 +821,7 @@ fn stdio_entry(
                 env: &BTreeMap::new(),
             },
         )
+        .map(HostOutcome::Supported)
         .map_err(refusal(server));
     }
     let cwd = match &stdio.cwd {
@@ -749,7 +867,7 @@ fn stdio_entry(
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    hosts::entry(
+    Ok(HostOutcome::from_entry(hosts::entry(
         host,
         alias,
         &NativeConnection::Stdio {
@@ -758,8 +876,7 @@ fn stdio_entry(
             cwd,
             env: &env,
         },
-    )
-    .map_err(refusal(server))
+    )))
 }
 
 fn workspace_support(root: &Root, server: &Server, host: &str) -> Result<()> {
@@ -814,8 +931,7 @@ fn native(
     alias: &str,
     bridge_project: Option<&str>,
     workspace_port: &impl Fn() -> Result<u16>,
-) -> Result<Value> {
-    let refuse = refusal(server);
+) -> Result<HostOutcome<Value>> {
     // A Hub-owned login reaches the server through Hub's passthrough, whose
     // address names the session; only agents whose headers helper starts Hub
     // can use it.
@@ -824,13 +940,12 @@ fn native(
             "claude" => crate::integrations::native_client::Client::Claude,
             "codex" => crate::integrations::native_client::Client::Codex,
             _ => {
-                return Err(Error::CapabilityUnavailable(format!(
-                    "{} on {host}: a Hub-owned login needs an agent whose headers helper starts Hub (Claude Code or Codex)",
-                    server.id
-                )));
+                return Ok(HostOutcome::Unsupported(
+                    "a Hub-owned login needs an agent whose headers helper starts Hub (Claude Code or Codex)".into(),
+                ));
             }
         };
-        return Ok(bridge.entry_running(client, "hub"));
+        return Ok(HostOutcome::Supported(bridge.entry_running(client, "hub")));
     }
     match &server.connection {
         Connection::Stdio(stdio) => stdio_entry(root, server, stdio, host, alias),
@@ -858,7 +973,7 @@ fn native(
                             oauth: None,
                         },
                     )
-                    .map_err(refuse)?;
+                    .map_err(refusal(server))?;
                     let helper = if host == "claude" {
                         "headersHelper"
                     } else {
@@ -870,7 +985,7 @@ fn native(
                     } else {
                         json!(format!("hub mcp workspace-headers --port {port}{catalog}"))
                     };
-                    return Ok(entry);
+                    return Ok(HostOutcome::Supported(entry));
                 }
             };
             let oauth = match &http.auth {
@@ -902,7 +1017,7 @@ fn native(
                     unreachable!("Hub-owned authentication publishes a bridge")
                 }
             };
-            hosts::entry(
+            Ok(HostOutcome::from_entry(hosts::entry(
                 host,
                 alias,
                 &NativeConnection::Http {
@@ -910,8 +1025,7 @@ fn native(
                     headers: &http.headers,
                     oauth,
                 },
-            )
-            .map_err(refuse)
+            )))
         }
     }
 }

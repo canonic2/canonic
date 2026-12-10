@@ -373,8 +373,20 @@ fn refusal(
     let stand_in = "00000000-0000-4000-8000-000000000000";
     let outcome =
         publication::projection::project(effective, &selection, Some(stand_in), homes, None)
-            .and_then(|_| super::skills::project(effective, &selection, homes));
+            .and_then(|projected| {
+                super::skills::project(effective, &selection, homes)
+                    .map(|skills| (projected, skills))
+            });
     match outcome {
+        Ok((projected, skills))
+            if projected.desired.is_empty()
+                && skills.is_empty()
+                && !projected.skipped.is_empty() =>
+        {
+            Ok(Some(publication::projection::skipped_reasons(
+                &projected.skipped,
+            )))
+        }
         Ok(_) => Ok(None),
         Err(Error::CapabilityUnavailable(reason)) => Ok(Some(
             reason
@@ -614,23 +626,14 @@ pub(crate) fn prepare(
         Some(known_agents(&root, &args.agents)?)
     };
     let marker_text = marker.as_ref().map(init::Plan::config);
-    let mut chosen = choose_servers(
+    let chosen = choose_servers(
         &root,
         marker_text,
         selected.as_deref(),
         installed,
         &args.servers,
     )?;
-    if !args.remove && chosen.effective.snapshot.agents.is_empty() {
-        let pick = pick.filter(|_| !args.dry_run);
-        if let Some(pick) = pick {
-            let (_, preselected) = offered(&root, installed)?;
-            let agents = pick(&root, &preselected)?;
-            chosen = choose(&root, marker_text, Some(&agents), installed)?;
-        } else {
-            return Err(empty_choice(&chosen));
-        }
-    }
+    let chosen = pick_agents(&root, marker_text, args, chosen, installed, pick)?;
     let effective = &chosen.effective;
     let selection = Selection {
         agents: selected.filter(|_| scoped).unwrap_or_default(),
@@ -668,6 +671,39 @@ pub(crate) fn prepare(
         runtime_config: cli.config.clone(),
         onboarding,
     })))
+}
+
+/// Opens the interactive agent picker for plain terminal setup (or when no
+/// agents are selected), preselecting saved agents when present.
+fn pick_agents(
+    root: &Root,
+    marker_text: Option<&str>,
+    args: &SetupArgs,
+    chosen: Chosen,
+    installed: Installed,
+    pick: Option<Picker<'_>>,
+) -> Result<Chosen> {
+    if args.remove {
+        return Ok(chosen);
+    }
+    let pick = pick.filter(|_| !args.dry_run && args.servers.is_empty() && args.agents.is_empty());
+    let (pick, preselected) = if chosen.effective.snapshot.agents.is_empty() {
+        let Some(pick) = pick else {
+            return Err(empty_choice(&chosen));
+        };
+        (pick, offered(root, installed)?.1)
+    } else if let Some(pick) = pick.filter(|_| !args.adopt && !args.repair_hooks) {
+        (pick, chosen.effective.snapshot.agents.clone())
+    } else {
+        return Ok(chosen);
+    };
+    let agents = pick(root, &preselected)?;
+    // Preserve Installed/Project/Recorded provenance and agents_skipped when
+    // the user keeps the preselected agents unchanged.
+    if !chosen.effective.snapshot.agents.is_empty() && agents == chosen.effective.snapshot.agents {
+        return Ok(chosen);
+    }
+    choose(root, marker_text, Some(&agents), installed)
 }
 
 /// Only a full project-root setup reviews publication to future checkouts.
