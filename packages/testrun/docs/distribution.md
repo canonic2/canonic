@@ -58,7 +58,7 @@ command to update your installation.
 3. Run `testrun --version` to confirm the installed version. See
    [host requirements](#host-requirements) before connecting to a target.
 
-For Linux signature verification, download the [Canonic Linux release public key](https://canonic.sh/testrun/linux-release.pub)
+For Linux signature verification, download the [Canonic Linux release public key](https://canonic.sh/linux-release.pub)
 from the Canonic website. Replace `ARCHIVE` with the downloaded `.tar.gz` path.
 
 ```sh
