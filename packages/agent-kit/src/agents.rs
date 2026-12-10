@@ -14,6 +14,7 @@ pub(crate) const CATALOG: &[(&str, &[&str])] = &[
     ("copilot-cli", &[]), // Also names an unrelated infrastructure CLI.
     ("cursor", &[]),
     ("gemini", &["gemini"]),
+    ("agy", &["agy"]),
     ("kilo", &[]),
     ("kiro", &[]),
     ("kimi", &["kimi"]),
@@ -84,6 +85,8 @@ pub(crate) fn destination(context: &Context, id: &str, scope: Scope) -> Result<D
         "copilot-cli" => (".copilot/mcp-config.json", "mcpServers", Format::Json),
         "cursor" => (".cursor/mcp.json", "mcpServers", Format::Json),
         "gemini" => (".gemini/settings.json", "mcpServers", Format::Json),
+        "agy" if project => (".agents/mcp_config.json", "mcpServers", Format::Json),
+        "agy" => (".gemini/config/mcp_config.json", "mcpServers", Format::Json),
         "qwen" => (".qwen/settings.json", "mcpServers", Format::Json),
         "kimi" => (".kimi-code/mcp.json", "mcpServers", Format::Json),
         "kiro" => (".kiro/settings/mcp.json", "mcpServers", Format::Json),
@@ -337,11 +340,15 @@ pub(crate) fn definition_path(
     Ok(folder.join("mcp").join(format!("{}.yml", context.product)))
 }
 
-pub(crate) fn project_directory(entry: &mut Value, id: &str, context: &Context) {
-    if matches!(
+pub(crate) fn supports_project_directory(id: &str) -> bool {
+    matches!(
         id,
         "codex" | "copilot-vscode" | "gemini" | "qwen" | "kimi" | "opencode" | "kilo"
-    ) {
+    )
+}
+
+pub(crate) fn project_directory(entry: &mut Value, id: &str, context: &Context) {
+    if supports_project_directory(id) {
         entry["cwd"] = json!(context.root);
     }
 }

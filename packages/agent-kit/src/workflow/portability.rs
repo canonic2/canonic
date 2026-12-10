@@ -22,6 +22,9 @@ pub fn relocate_project(context: &Context, previous_root: &Path) -> Result<Vec<P
     }
     let mut candidates = Vec::new();
     for (id, _) in agents::catalog() {
+        if !agents::supports_project_directory(id) {
+            continue;
+        }
         let Ok(destination) = agents::destination(context, id, Scope::Project) else {
             continue;
         };

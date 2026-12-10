@@ -123,9 +123,9 @@ apply still reads fresh bytes. `catalog` supplies stable IDs/discovery names and
 `discovery_defaults` accepts an explicit PATH snapshot without executing agents.
 
 The host catalog covers Claude Code, Codex, Copilot in VS Code and its CLI,
-Cursor, Gemini, Kilo, Kiro, Kimi, OpenCode, Qwen, Amp, Droid, Windsurf,
-Cline, Augment and Goose. Unsupported automatic scopes return a manual-setup
-reason. The `hub` choice writes a whole server definition to
+Cursor, Gemini, Antigravity CLI, Kilo, Kiro, Kimi, OpenCode, Qwen, Amp, Droid,
+Windsurf, Cline, Augment and Goose. Unsupported automatic scopes return a
+manual-setup reason. The `hub` choice writes a whole server definition to
 `.hub/mcp/<product>.yml`; installation requires
 that host's `config.yml` marker in the selected scope (a project's Hub
 configuration may instead be in `.config/hub/`, which then holds the

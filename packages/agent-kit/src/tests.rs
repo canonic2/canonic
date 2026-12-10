@@ -381,7 +381,7 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
             .collect();
         let detected = detection::defaults_on_path(&context, &selected, &paths);
         assert_eq!(detected, expected);
-        for id in ["claude", "codex", "kimi", "qwen"] {
+        for id in ["claude", "codex", "agy", "kimi", "qwen"] {
             assert!(detected.iter().any(|agent| agent == id));
         }
         for id in [
@@ -1384,6 +1384,7 @@ fn project_default_user_scope_and_unavailable_scopes_are_separate() {
             "qwen",
             "kimi",
             "gemini",
+            "agy",
             "cursor",
             "kiro",
             "kilo",
@@ -1397,10 +1398,16 @@ fn project_default_user_scope_and_unavailable_scopes_are_separate() {
     .apply()
     .unwrap();
     assert!(!context.home.join(".qwen/settings.json").exists());
-    let mut user = options(&["qwen"]);
+    let agy_project = context.root.join(".agents/mcp_config.json");
+    let agy_user = context.home.join(".gemini/config/mcp_config.json");
+    let project = fs::read_to_string(&agy_project).unwrap();
+    assert!(!agy_user.exists());
+    let mut user = options(&["qwen", "agy"]);
     user.scope = Scope::User;
     prepare(&context, &user).unwrap().apply().unwrap();
     assert!(context.home.join(".qwen/settings.json").exists());
+    assert!(agy_user.is_file());
+    assert_eq!(fs::read_to_string(&agy_project).unwrap(), project);
     let text = fs::read_to_string(context.home.join(".qwen/settings.json")).unwrap();
     assert!(!text.contains("cwd"));
     for id in ["goose", "cline", "augment", "windsurf", "example-unknown"] {
@@ -1408,6 +1415,135 @@ fn project_default_user_scope_and_unavailable_scopes_are_separate() {
             prepare(&context, &options(&[id])),
             Err(Error::InvalidSelection(_))
         ));
+    }
+}
+
+#[test]
+fn agy_project_setup_repairs_and_removes_only_the_owned_entry() {
+    let (_temp, context) = fixture();
+    let relative = ".agents/mcp_config.json";
+    let path = context.root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = json!({
+        "mcpServers": {"other": {"command": "other", "args": []}},
+        "setting": true,
+    });
+    fs::write(&path, original.to_string()).unwrap();
+    let mut selected = options(&["agy"]);
+    let policy = SetupPolicy {
+        project_directory: true,
+        ..SetupPolicy::default()
+    };
+    prepare_with_policy(&context, &selected, policy)
+        .unwrap()
+        .apply()
+        .unwrap();
+    let mut expected = original.clone();
+    expected["mcpServers"]["acme"] = json!({"command": "acme", "args": ["mcp", "serve"]});
+    let read = || fs::read(&path).unwrap();
+    let parse = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+    assert_eq!(parse(&read()), expected);
+
+    fs::write(&path, original.to_string()).unwrap();
+    let repair = prepare_with_policy(&context, &selected, policy).unwrap();
+    assert!(!repair.requires_confirmation());
+    repair.apply().unwrap();
+    let installed = read();
+    assert_eq!(parse(&installed), expected);
+
+    let mut relocated = context.clone();
+    relocated.root = context.root.with_file_name("copy");
+    let copied = relocated.root.join(relative);
+    fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    fs::write(&copied, &installed).unwrap();
+    assert_eq!(
+        relocate_project(&relocated, &context.root).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(fs::read(&copied).unwrap(), installed);
+    let malformed = b"{malformed";
+    fs::write(&copied, malformed).unwrap();
+    assert_eq!(
+        relocate_project(&relocated, &context.root).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(fs::read(&copied).unwrap(), malformed);
+    assert_eq!(read(), installed);
+
+    let mut edited = expected;
+    edited["mcpServers"]["acme"]["command"] = json!("manual-launcher");
+    fs::write(&path, edited.to_string()).unwrap();
+    assert!(matches!(
+        prepare_with_policy(&context, &selected, policy),
+        Err(Error::Conflict(_))
+    ));
+    selected.remove = true;
+    assert!(matches!(
+        prepare(&context, &selected),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(parse(&read()), edited);
+
+    fs::write(&path, installed).unwrap();
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    assert_eq!(parse(&read()), original);
+}
+
+#[test]
+fn agy_user_setup_uses_absolute_command_and_respects_agent_home() {
+    let (_temp, mut context) = fixture();
+    let mut selected = options(&["agy"]);
+    selected.scope = Scope::User;
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    let path = context.home.join(".gemini/config/mcp_config.json");
+    let installed = fs::read_to_string(&path).unwrap();
+    let expected = json!({
+        "mcpServers": {"acme": {"command": context.program, "args": ["mcp", "serve"]}},
+    });
+    assert_eq!(serde_json::from_str::<Value>(&installed).unwrap(), expected);
+
+    let custom_home = context.home.join("custom-agy");
+    context
+        .agent_homes
+        .insert("agy".into(), custom_home.clone());
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    let custom = fs::read_to_string(custom_home.join("mcp_config.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&custom).unwrap(), expected);
+    assert_eq!(fs::read_to_string(path).unwrap(), installed);
+    assert!(!context.root.join(".agents/mcp_config.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_discovery_matches_only_the_agy_executable_name() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (temp, context) = fixture();
+    let make_bin = |dir: &str, names: &[&str]| {
+        let bin = temp.path().join(dir);
+        fs::create_dir(&bin).unwrap();
+        for name in names {
+            let path = bin.join(name);
+            fs::write(&path, "not a runnable program").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        vec![bin]
+    };
+    let agy_paths = make_bin("agy-only", &["agy"]);
+    let other_paths = make_bin("other-names", &["gemini", "antigravity"]);
+    for scope in [Scope::Project, Scope::User] {
+        let selected = Options {
+            scope,
+            ..Options::default()
+        };
+        assert_eq!(
+            detection::defaults_on_path(&context, &selected, &agy_paths),
+            vec!["agy"]
+        );
+        assert_eq!(
+            detection::defaults_on_path(&context, &selected, &other_paths),
+            vec!["gemini"]
+        );
     }
 }
 
