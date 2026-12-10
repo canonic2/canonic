@@ -579,6 +579,8 @@ pub enum Command {
         #[arg(long)]
         execution: Option<String>,
     },
+    /// Statically analyze project agent instructions, skills, rules and definitions; changes nothing.
+    Lint(crate::features::lint::api::Args),
 }
 
 impl Command {

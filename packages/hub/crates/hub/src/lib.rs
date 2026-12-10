@@ -141,7 +141,8 @@ fn dispatch(cli: &Cli) -> ExitCode {
                             || matches!(command, Command::Plugin { .. })
                                 && data["exit_status"]
                                     .as_u64()
-                                    .is_some_and(|status| status != 0),
+                                    .is_some_and(|status| status != 0)
+                            || matches!(command, Command::Lint(_)) && data["passed"] == false,
                     ),
                 )
             } else if configuration_command(command) {
@@ -742,24 +743,44 @@ fn execute(cli: &Cli) -> Result<(Value, Option<Command>), CommandError> {
         crate::execution::process::guard(plan, service)?;
         return Ok((json!({"guard_stopped":true}), None));
     }
-    if let Command::HookChild = &cli.command {
-        crate::execution::hooks::worker()?;
-        return Ok((json!({"hook_stopped":true}), None));
-    }
-    if let Command::ProcessGateway { root } = &cli.command {
-        crate::execution::routing::gateway::worker::serve(root)?;
-        return Ok((json!({"gateway_stopped":true}), None));
-    }
-    if let Command::Docs { command } = &cli.command {
-        return Ok((docs(command)?, None));
-    }
-    if let Command::Doctor { execution } = &cli.command {
-        return Ok((doctor::inspect_selected(cli, execution.as_deref()), None));
+    match &cli.command {
+        Command::HookChild => {
+            crate::execution::hooks::worker()?;
+            return Ok((json!({"hook_stopped":true}), None));
+        }
+        Command::ProcessGateway { root } => {
+            crate::execution::routing::gateway::worker::serve(root)?;
+            return Ok((json!({"gateway_stopped":true}), None));
+        }
+        Command::Docs { command } => return Ok((docs(command)?, None)),
+        Command::Doctor { execution } => {
+            return Ok((doctor::inspect_selected(cli, execution.as_deref()), None));
+        }
+        Command::Lint(args) => return Ok((execute_lint(cli, args)?, None)),
+        _ => {}
     }
     if configuration_command(&cli.command) {
         return Ok((execute_configuration(cli)?, None));
     }
     workspace(cli, None, None)
+}
+
+fn execute_lint(cli: &Cli, args: &crate::features::lint::api::Args) -> Result<Value, CommandError> {
+    let root = if cli.root_explicit {
+        cli.root.clone()
+    } else {
+        // Inside a linked Hub workspace, `location.root` points at the main repo while
+        // `linked_checkout.path` is the active workspace checkout the caller is editing.
+        workspaces::project::locate(&cli.root, false).map_or_else(
+            |_| cli.root.clone(),
+            |location| {
+                location
+                    .linked_checkout
+                    .map_or(location.root, |checkout| checkout.path)
+            },
+        )
+    };
+    Ok(crate::features::lint::api::run(&root, args)?)
 }
 
 #[expect(

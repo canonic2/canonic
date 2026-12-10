@@ -43,6 +43,9 @@ pub(super) fn command(name: &str, arguments: &Value) -> Option<Command> {
     if let Some(command) = crate::features::task::api::tool(name, arguments) {
         return Some(command);
     }
+    if let Some(command) = crate::features::lint::api::tool(name, arguments) {
+        return Some(command);
+    }
     if let Some(command) = report(name, arguments) {
         return Some(Command::Report { command });
     }

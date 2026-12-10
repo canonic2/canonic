@@ -20,6 +20,7 @@ Use `hub --help` to see the commands in your installed version and
 | Find your project and workspace | `hub status` | [Where am I?](workspaces.md#see-where-you-are) |
 | Read a saved operation | `hub operation show OPERATION_ID --json` | [Troubleshooting](troubleshooting.md) |
 | Check the host and project | `hub doctor` | [Troubleshooting](troubleshooting.md) |
+| Lint agent instructions, rules and skills | `hub lint` · `hub lint --path DIR --agent agy` | `hub lint --help` |
 | See which version manages this project | `hub manager status --json` | [Check which build is in use](installation.md#check-which-build-is-in-use) |
 | Find a bundled guide | `hub docs list` · `hub docs read README.md` | [Bundled documentation](mcp.md#bundled-documentation) |
 

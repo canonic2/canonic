@@ -377,6 +377,7 @@ fn render_body(command: &Command, data: &Value, style: Style) -> (String, u8) {
             )
         }
         Command::Doctor { .. } => (doctor(data, style), 0),
+        Command::Lint(_) => lint(data, style),
         Command::Process {
             command: ProcessCommand::List { .. },
         }
@@ -409,6 +410,72 @@ fn render_body(command: &Command, data: &Value, style: Style) -> (String, u8) {
             0,
         ),
     }
+}
+
+fn lint(data: &Value, style: Style) -> (String, u8) {
+    let passed = data["passed"].as_bool().unwrap_or(false);
+    let summary = &data["summary"];
+    let files = summary["files_scanned"].as_u64().unwrap_or(0);
+    let errors = summary["errors"].as_u64().unwrap_or(0);
+    let warnings = summary["warnings"].as_u64().unwrap_or(0);
+    let agents: Vec<&str> = data["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+
+    let (badge, role) = if !passed {
+        (style.fail(), Role::Err)
+    } else if warnings > 0 {
+        (style.dot(), Role::Warn)
+    } else {
+        (style.ok(), Role::Ok)
+    };
+
+    let mut out = format!(
+        "{} Lint {} ({files} files, {errors} errors, {warnings} warnings",
+        style.paint(role, badge),
+        if passed { "passed" } else { "failed" }
+    );
+    if !agents.is_empty() {
+        let _ = write!(out, "; agents: {}", agents.join(", "));
+    }
+    out.push(')');
+
+    if summary["truncated"] == true {
+        out.push_str("\n  note: discovery reached the maximum file limit; narrow with --path");
+    }
+
+    if let Some(findings) = data["findings"].as_array() {
+        for finding in findings {
+            let severity = text(&finding["severity"]);
+            let sev_role = match severity {
+                "error" => Role::Err,
+                "warning" => Role::Warn,
+                _ => Role::Dim,
+            };
+            let code = text(&finding["code"]);
+            let path = crate::escape_controls(text(&finding["path"]));
+            let message = crate::escape_controls(text(&finding["message"]));
+            let location = if let Some(line) = finding["line"].as_u64() {
+                format!("{path}:{line}")
+            } else {
+                path
+            };
+            let agent_tag = finding["agent"]
+                .as_str()
+                .map_or_else(String::new, |agent| format!(" [{agent}]"));
+            let _ = write!(
+                out,
+                "\n  {}  {}{agent_tag}  {location}\n           {message}",
+                style.paint(sev_role, &format!("{severity:<7}")),
+                style.paint(Role::Dim, code),
+            );
+        }
+    }
+
+    (out, u8::from(!passed))
 }
 
 fn stats(data: &Value) -> String {

@@ -1475,6 +1475,19 @@ fn admission_separates_reads_changes_and_owned_executions() {
     assert_eq!(operation.lane, EXECUTIONS);
     assert_eq!(operation.timeout, None);
     assert_eq!(admission("operation_show", &json!({"id":"op"})).lane, READS);
+    assert_eq!(admission("lint", &json!({})).lane, READS);
+    assert!(catalog::approved_by_default("lint"));
+    assert!(matches!(
+        commands::command(
+            "lint",
+            &json!({"paths": ["sources"], "agents": ["agy"], "severity": "warning", "strict": true})
+        ),
+        Some(Command::Lint(ref args))
+            if args.path == [PathBuf::from("sources")]
+                && args.agent == ["agy"]
+                && args.severity == Some(crate::features::lint::api::SeverityArg::Warning)
+                && args.strict
+    ));
     let exec = admission("process_exec", &json!({"command":["true"]}));
     assert_eq!(exec.timeout, None);
     // Parked agent waits keep their own workers, away from executions.

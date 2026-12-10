@@ -50,6 +50,7 @@ const READS: &[&str] = &[
     "config_plan",
     "config_schema",
     "doctor",
+    "lint",
     "manager_status",
     "process_gateway_status",
     "proxy_projects",
@@ -302,6 +303,7 @@ pub(super) const ORDER: &[&str] = &[
     "plugin_check",
     "status",
     "doctor",
+    "lint",
     "manager_status",
     "manager_stop",
     "manager_drain",
@@ -708,6 +710,38 @@ fn inspection() -> Vec<Tool> {
     ]
 }
 
+fn lint_tool() -> Tool {
+    tool(
+        "lint",
+        "Statically analyze project agent instructions, skills, rules and definitions for size limits, schema errors, broken links and hygiene issues.",
+        &[
+            (
+                "paths",
+                strings(
+                    "Explicit files or directories to lint; defaults to discovered project agent files.",
+                ),
+            ),
+            (
+                "agents",
+                json!({
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["agy", "claude", "codex", "gemini"]},
+                    "description": "Target agent host IDs to check limits for (agy, claude, codex, gemini)."
+                }),
+            ),
+            (
+                "severity",
+                choice(
+                    &["error", "warning"],
+                    "Report only findings at or above this severity.",
+                ),
+            ),
+            ("strict", flag("Fail when any warning is reported.")),
+        ],
+        &[],
+    )
+}
+
 fn project_configuration() -> Vec<Tool> {
     vec![
         tool(
@@ -750,6 +784,7 @@ fn project_configuration() -> Vec<Tool> {
             ],
             &[],
         ),
+        lint_tool(),
         tool(
             "manager_status",
             "Return the manager's identity and blockers without starting one.",
