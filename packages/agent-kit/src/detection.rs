@@ -27,13 +27,17 @@ pub fn defaults_on_path(
     {
         return vec![host.id.to_owned()];
     }
-    agents::CATALOG
+    agents::SURFACES
         .iter()
-        .filter(|(id, names)| {
-            names.iter().any(|name| on_path(name, search_path))
-                && agents::destination(context, id, options.scope).is_ok()
+        .filter(|surface| {
+            surface.auto_discoverable(options.scope)
+                && surface
+                    .executables
+                    .iter()
+                    .any(|name| on_path(name, search_path))
+                && agents::destination(context, surface.id, options.scope).is_ok()
         })
-        .map(|(id, _)| (*id).to_owned())
+        .map(|surface| surface.id.to_owned())
         .collect()
 }
 

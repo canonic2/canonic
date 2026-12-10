@@ -119,13 +119,18 @@ execution or turn an invalid catalog result into success.
 Custom inspection can use `PreparationSession::new(context, scope, policy)`:
 call `inspect` for typed host status and `prepare` with the same scope to share
 file snapshots and prepared codecs. Drop the session after building the plan;
-apply still reads fresh bytes. `catalog` supplies stable IDs/discovery names and
-`discovery_defaults` accepts an explicit PATH snapshot without executing agents.
+apply still reads fresh bytes. `surfaces()` and `surface(id)` expose structured
+`Surface` metadata (canonical IDs, display labels, discovery executables,
+per-scope destinations, shared project-file links and version caveats);
+`catalog` supplies stable IDs/discovery names and `discovery_defaults` accepts
+an explicit PATH snapshot without executing agents.
 
 The host catalog covers Claude Code, Codex, Copilot in VS Code and its CLI,
-Cursor, Gemini, Antigravity CLI, Kilo, Kiro, Kimi, OpenCode, Qwen, Amp, Droid,
-Windsurf, Cline, Augment and Goose. Unsupported automatic scopes return a
-manual-setup reason. The `hub` choice writes a whole server definition to
+Cursor, Gemini CLI, Antigravity CLI (`agy`), Kilo Code, Kiro, Kimi Code,
+OpenCode (1.x, explicit), Qwen Code, Amp, Factory Droid, Windsurf, Cline,
+Augment (and Auggie CLI 1.x project scope, explicit) and Goose. Unsupported
+automatic scopes return a manual-setup reason. The `hub` choice writes a whole
+server definition to
 `.hub/mcp/<product>.yml`; installation requires
 that host's `config.yml` marker in the selected scope (a project's Hub
 configuration may instead be in `.config/hub/`, which then holds the

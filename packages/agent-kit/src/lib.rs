@@ -14,7 +14,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use agents::{Format, catalog};
+pub use agents::{
+    Format, SURFACES, Surface, SurfaceFile, VersionRequirement, catalog, surface, surfaces,
+};
 pub use detection::defaults_on_path as discovery_defaults;
 pub use preflight::check as check_catalog;
 pub use workflow::{
@@ -176,6 +178,9 @@ impl Context {
                 ("kimi", "KIMI_CODE_HOME"),
                 ("copilot-cli", "COPILOT_HOME"),
                 ("cline-cli", "CLINE_MCP_SETTINGS_PATH"),
+                ("cline-data", "CLINE_DATA_DIR"),
+                ("cline-dir", "CLINE_DIR"),
+                ("gemini", "GEMINI_CLI_HOME"),
                 ("xdg", "XDG_CONFIG_HOME"),
                 ("roaming", "APPDATA"),
             ]

@@ -350,8 +350,8 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
     let (temp, context) = fixture();
     let bin = temp.path().join("cli");
     fs::create_dir(&bin).unwrap();
-    for (_, names) in agents::CATALOG {
-        for name in *names {
+    for (_, names) in agents::catalog() {
+        for name in names {
             let path = bin.join(name);
             // Valid executable metadata; discovery must never try to run it.
             fs::write(&path, "not a runnable program").unwrap();
@@ -372,30 +372,43 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
             scope,
             ..Options::default()
         };
-        let expected: Vec<_> = agents::CATALOG
+        let expected: Vec<_> = agents::SURFACES
             .iter()
-            .filter(|(id, names)| {
-                !names.is_empty() && agents::destination(&context, id, scope).is_ok()
+            .filter(|surface| {
+                surface.auto_discoverable(scope)
+                    && agents::destination(&context, surface.id, scope).is_ok()
             })
-            .map(|(id, _)| (*id).to_owned())
+            .map(|surface| surface.id.to_owned())
             .collect();
         let detected = detection::defaults_on_path(&context, &selected, &paths);
         assert_eq!(detected, expected);
         for id in ["claude", "codex", "agy", "kimi", "qwen"] {
-            assert!(detected.iter().any(|agent| agent == id));
+            assert!(
+                detected.iter().any(|agent| agent == id),
+                "{id} in {scope:?}"
+            );
         }
+        assert_eq!(
+            detected.iter().any(|agent| agent == "augment-cli"),
+            scope == Scope::User,
+            "augment-cli auto-discovers only in user scope"
+        );
         for id in [
             "copilot-vscode",
             "cursor",
             "kilo",
             "kiro",
+            "opencode",
             "windsurf",
             "cline",
             "augment",
             "copilot-cli",
             "goose",
         ] {
-            assert!(!detected.iter().any(|agent| agent == id));
+            assert!(
+                !detected.iter().any(|agent| agent == id),
+                "{id} should not auto-discover in {scope:?}"
+            );
         }
         selected.remove = true;
         assert_eq!(
@@ -423,10 +436,9 @@ fn discovery_defaults_follow_catalog_scope_and_explicit_intent() {
 fn config_host_setup_writes_an_owned_definition_the_host_accepts() {
     // Hub is offered before native agents.
     assert_eq!(
-        agents::CATALOG
-            .iter()
+        agents::catalog()
             .take(1)
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id)
             .collect::<Vec<_>>(),
         ["hub"]
     );
@@ -2420,4 +2432,241 @@ fn removal_of_an_already_missing_file_clears_ownership_without_recreating_it() {
     prepare(&context, &remove).unwrap().apply().unwrap();
     assert!(!path.exists());
     assert!(!ledger.exists());
+}
+
+#[test]
+fn surface_catalog_invariants_and_lookup_match_catalog() {
+    use std::collections::BTreeSet;
+
+    let all = surfaces();
+    assert_eq!(all.len(), 20);
+    let mut ids = BTreeSet::new();
+    for entry in all {
+        assert!(ids.insert(entry.id), "duplicate surface id {}", entry.id);
+        assert!(!entry.name.is_empty(), "empty label for {}", entry.id);
+        assert_eq!(surface(entry.id), Some(entry));
+        for peer in entry.shares_project_file_with {
+            let other = surface(peer).expect("shared peer must exist in catalog");
+            assert!(
+                other.shares_project_file_with.contains(&entry.id),
+                "shared project file link must be symmetric between {} and {peer}",
+                entry.id
+            );
+            assert_eq!(
+                entry.file(Scope::Project).unwrap().path,
+                other.file(Scope::Project).unwrap().path
+            );
+        }
+    }
+    assert!(surface("unknown-host").is_none());
+    let from_catalog: Vec<_> = catalog().skip(1).collect();
+    let from_surfaces: Vec<_> = all.iter().map(|s| (s.id, s.executables)).collect();
+    assert_eq!(from_catalog, from_surfaces);
+}
+
+#[test]
+fn agy_and_augment_cli_project_scope_install_repeat_and_remove() {
+    let (_temp, context) = fixture();
+
+    // Antigravity CLI project & user scopes.
+    let project_plan = prepare(&context, &options(&["agy"])).unwrap();
+    project_plan.apply().unwrap();
+    let project_file = context.root.join(".agents/mcp_config.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&project_file).unwrap()).unwrap();
+    assert_eq!(parsed["mcpServers"]["acme"]["command"], "acme");
+    assert_eq!(
+        parsed["mcpServers"]["acme"]["args"],
+        json!(["mcp", "serve"])
+    );
+    assert!(parsed["mcpServers"]["acme"].get("cwd").is_none());
+
+    let repeat = prepare(&context, &options(&["agy"])).unwrap();
+    assert_eq!(repeat.apply().unwrap()["status"], "unchanged");
+
+    let mut user_opt = options(&["agy"]);
+    user_opt.scope = Scope::User;
+    prepare(&context, &user_opt).unwrap().apply().unwrap();
+    let user_file = context.home.join(".gemini/config/mcp_config.json");
+    let user_parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&user_file).unwrap()).unwrap();
+    assert_eq!(
+        user_parsed["mcpServers"]["acme"]["command"],
+        context.program.to_str().unwrap()
+    );
+
+    let mut remove_agy = options(&["agy"]);
+    remove_agy.remove = true;
+    prepare(&context, &remove_agy).unwrap().apply().unwrap();
+    let after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&project_file).unwrap()).unwrap();
+    assert!(after["mcpServers"].get("acme").is_none());
+
+    // Augment CLI explicit project scope (Auggie 1.x prerelease).
+    prepare(&context, &options(&["augment-cli"]))
+        .unwrap()
+        .apply()
+        .unwrap();
+    let aug_file = context.root.join(".augment/settings.json");
+    let aug_parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&aug_file).unwrap()).unwrap();
+    assert_eq!(aug_parsed["mcpServers"]["acme"]["command"], "acme");
+}
+
+#[test]
+fn user_overrides_cover_gemini_cline_hierarchy_and_windsurf_xdg() {
+    let (temp, mut context) = fixture();
+    let base = temp.path().canonicalize().unwrap();
+
+    // GEMINI_CLI_HOME replaces the parent holding `.gemini/settings.json`.
+    let gemini_home = base.join("gemini-home");
+    context
+        .agent_homes
+        .insert("gemini".into(), gemini_home.clone());
+    assert_eq!(
+        agents::destination(&context, "gemini", Scope::User)
+            .unwrap()
+            .path,
+        gemini_home.join(".gemini/settings.json")
+    );
+
+    // Cline CLI override precedence: CLINE_MCP_SETTINGS_PATH > CLINE_DATA_DIR > CLINE_DIR.
+    let cline_dir = base.join("cline-dir");
+    context
+        .agent_homes
+        .insert("cline-dir".into(), cline_dir.clone());
+    assert_eq!(
+        agents::destination(&context, "cline-cli", Scope::User)
+            .unwrap()
+            .path,
+        cline_dir.join("data/settings/cline_mcp_settings.json")
+    );
+    let cline_data = base.join("cline-data");
+    context
+        .agent_homes
+        .insert("cline-data".into(), cline_data.clone());
+    assert_eq!(
+        agents::destination(&context, "cline-cli", Scope::User)
+            .unwrap()
+            .path,
+        cline_data.join("settings/cline_mcp_settings.json")
+    );
+    let cline_exact = base.join("custom-cline.json");
+    context
+        .agent_homes
+        .insert("cline-cli".into(), cline_exact.clone());
+    assert_eq!(
+        agents::destination(&context, "cline-cli", Scope::User)
+            .unwrap()
+            .path,
+        cline_exact
+    );
+
+    // XDG_CONFIG_HOME moves Windsurf user config.
+    let xdg = base.join("xdg");
+    context.agent_homes.insert("xdg".into(), xdg.clone());
+    assert_eq!(
+        agents::destination(&context, "windsurf", Scope::User)
+            .unwrap()
+            .path,
+        xdg.join("devin/mcp_config.json")
+    );
+
+    // Relative home overrides are rejected for gemini, cline-data and cline-dir.
+    for key in ["gemini", "cline-data", "cline-dir"] {
+        let mut relative = context.clone();
+        relative.agent_homes.clear();
+        relative
+            .agent_homes
+            .insert(key.into(), "relative/path".into());
+        let agent = if key == "gemini" {
+            "gemini"
+        } else {
+            "cline-cli"
+        };
+        assert!(
+            matches!(
+                agents::destination(&relative, agent, Scope::User),
+                Err(Error::Invalid(_))
+            ),
+            "relative {key} should be rejected"
+        );
+    }
+
+    // Relative XDG override is ignored for windsurf, and GEMINI_CLI_HOME never alters project scope.
+    let mut fallback = context.clone();
+    fallback
+        .agent_homes
+        .insert("xdg".into(), "relative/xdg".into());
+    assert_eq!(
+        agents::destination(&fallback, "windsurf", Scope::User)
+            .unwrap()
+            .path,
+        fallback.home.join(".config/devin/mcp_config.json")
+    );
+    assert_eq!(
+        agents::destination(&context, "gemini", Scope::Project)
+            .unwrap()
+            .path,
+        context.root.join(".gemini/settings.json")
+    );
+}
+
+#[test]
+fn kilo_json_alternate_switches_format_while_vscode_stays_jsonc() {
+    let (temp, mut context) = fixture();
+    assert_eq!(
+        agents::destination(&context, "copilot-vscode", Scope::Project)
+            .unwrap()
+            .format,
+        Format::Jsonc
+    );
+    assert_eq!(
+        agents::destination(&context, "kilo", Scope::Project)
+            .unwrap()
+            .format,
+        Format::Jsonc
+    );
+    let kilo_json = context.root.join("kilo.json");
+    fs::write(&kilo_json, "{}").unwrap();
+    let dest = agents::destination(&context, "kilo", Scope::Project).unwrap();
+    assert_eq!(dest.path, kilo_json);
+    assert_eq!(dest.format, Format::Json);
+
+    // User-scope kilo.json under XDG_CONFIG_HOME also switches to strict JSON.
+    let xdg = temp.path().canonicalize().unwrap().join("xdg");
+    fs::create_dir_all(xdg.join("kilo")).unwrap();
+    let user_kilo_json = xdg.join("kilo/kilo.json");
+    fs::write(&user_kilo_json, "{}").unwrap();
+    context.agent_homes.insert("xdg".into(), xdg);
+    let user_dest = agents::destination(&context, "kilo", Scope::User).unwrap();
+    assert_eq!(user_dest.path, user_kilo_json);
+    assert_eq!(user_dest.format, Format::Json);
+}
+
+#[test]
+fn inspection_surfaces_version_requirements_per_scope() {
+    let (_temp, context) = fixture();
+    let project = PreparationSession::new(&context, Scope::Project, SetupPolicy::default());
+    let user = PreparationSession::new(&context, Scope::User, SetupPolicy::default());
+
+    assert!(
+        project
+            .inspect("opencode", false)
+            .detail
+            .contains("OpenCode 1.x")
+    );
+    assert!(
+        user.inspect("opencode", false)
+            .detail
+            .contains("OpenCode 1.x")
+    );
+    assert!(
+        project
+            .inspect("augment-cli", false)
+            .detail
+            .contains("Auggie 1.x")
+    );
+    assert_eq!(user.inspect("augment-cli", false).detail, "not registered");
+    assert_eq!(project.inspect("agy", false).detail, "not registered");
 }
