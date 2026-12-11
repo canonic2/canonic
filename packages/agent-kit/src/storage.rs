@@ -88,6 +88,11 @@ pub fn read(path: &Path) -> Result<Option<String>> {
 /// Returns an error for linked paths, special or oversized files, or filesystem
 /// failures. Files must fit within [`LIMIT`].
 pub fn read_file(path: &Path) -> Result<Option<(Vec<u8>, u32)>> {
+    read_bounded(path, LIMIT)
+}
+
+/// [`read_file`] with its own size bound, for a file that grows past [`LIMIT`].
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Option<(Vec<u8>, u32)>> {
     let refused = || {
         Error::invalid(format!(
             "Configuration is not a bounded regular file: {}",
@@ -122,10 +127,11 @@ pub fn read_file(path: &Path) -> Result<Option<(Vec<u8>, u32)>> {
         return Err(refused());
     }
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if metadata.len() > LIMIT || bytes.len() as u64 > LIMIT {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if metadata.len() > limit || bytes.len() as u64 > limit {
         return Err(Error::invalid(format!(
-            "Configuration exceeds 16 MiB: {}",
+            "Configuration exceeds {} MiB: {}",
+            limit / 1024 / 1024,
             path.display()
         )));
     }
@@ -283,7 +289,7 @@ impl Staged {
     /// Rename the staged file over the destination; on failure, dropping
     /// `self` removes the staged file. The callers' reads already validated
     /// the destination path through [`safe`].
-    fn publish(mut self) -> Result<()> {
+    pub(crate) fn publish(mut self) -> Result<()> {
         let temporary = self.temporary.as_ref().expect("unpublished staging file");
         fs::rename(temporary, &self.path)?;
         self.temporary = None;
@@ -314,8 +320,21 @@ pub fn stage(path: &Path, contents: &str, private: bool) -> Result<Staged> {
 /// Returns an error for contents exceeding [`LIMIT`], unsafe paths, a missing
 /// parent, or directory creation, staging, permission, write or flush failures.
 pub fn stage_bytes(path: &Path, contents: &[u8], private: bool) -> Result<Staged> {
-    if contents.len() as u64 > LIMIT {
-        return Err(Error::invalid("Generated configuration exceeds 16 MiB"));
+    stage_bounded(path, contents, private, LIMIT)
+}
+
+/// [`stage_bytes`] with its own size bound, matching [`read_bounded`].
+pub(crate) fn stage_bounded(
+    path: &Path,
+    contents: &[u8],
+    private: bool,
+    limit: u64,
+) -> Result<Staged> {
+    if contents.len() as u64 > limit {
+        return Err(Error::invalid(format!(
+            "Generated configuration exceeds {} MiB",
+            limit / 1024 / 1024
+        )));
     }
     safe(path)?;
     let parent = path
@@ -330,10 +349,17 @@ pub fn stage_bytes(path: &Path, contents: &[u8], private: bool) -> Result<Staged
     ));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
+    // Created with the destination's mode, so no other user can open the
+    // staged file before its permissions are set below and then read what is
+    // written to it, such as a private configuration's contents.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(if private { 0o600 } else { 0o666 });
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(match &permissions {
+            _ if private => 0o600,
+            Some(permissions) => permissions.mode() & 0o777,
+            None => 0o666,
+        });
     }
     let mut file = options.open(&temporary)?;
     let staged = Staged {

@@ -18,22 +18,13 @@ use crate::{
         project,
     },
 };
-use serde_json::{Value, json};
+use canonic_agent_kit::claude::{self, State};
+use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
-const CONFIG: &str = ".claude.json";
-const CONFIG_LOCK: &str = ".claude.json.lock";
-/// How long Claude Code's lock may go unrefreshed before Claude takes it over.
-const LOCK_STALE: Duration = Duration::from_secs(10);
-/// Past the stale window, so an abandoned lock is always taken over in time.
-const LOCK_WAIT: Duration = Duration::from_secs(12);
-/// Claude Code keeps per-project history in `.claude.json`, so a long-used
-/// profile outgrows the project-file bound.
-const CONFIG_LIMIT: u64 = 32 * 1024 * 1024;
 /// The profile or a Claude settings file stops a managed launch; an attended
 /// session in the checkout is the way on.
 const PROFILE_UNAVAILABLE: &str = "agent_claude_profile_unavailable";
@@ -111,8 +102,8 @@ fn prepare_reviewed(
     if let Some(sandbox) = &recipe.sandbox {
         check_writable(sandbox, &profile)?;
     }
-    let document = config_document(profile.state_dir())?;
-    let mut rejected = profile_rejections(&profile, &document, project, checkout)?;
+    let state = read_state(&profile)?;
+    let mut rejected = profile_rejections(&profile, &state, project, checkout)?;
     workspace_rejections(checkout, &mut rejected)?;
     // Without a current review Hub refuses rather than launching without its
     // approvals: the checkout still holds the approvals Hub copied at
@@ -153,7 +144,7 @@ fn prepare_reviewed(
     )?;
     // Trust last, so a refused start records nothing.
     if let Some(folder) = trust {
-        record_trust(&profile, &document, folder)?;
+        record_trust(&profile, &state, folder)?;
     }
     Ok(TerminalSetup {
         program,
@@ -171,8 +162,8 @@ fn check_writable(sandbox: &Sandbox, profile: &ClaudeUserConfigDir) -> Result<()
     let (paths, entry) = match profile {
         ClaudeUserConfigDir::Home(_) => (
             vec![
-                state.join(CONFIG),
-                state.join(CONFIG_LOCK),
+                state.join(claude::STATE_FILE),
+                state.join(claude::STATE_LOCK),
                 profile.settings_dir(),
             ],
             "~/.claude*".to_owned(),
@@ -246,138 +237,29 @@ fn trust_folder(workspace: &Workspace, checkout: &Path) -> Option<PathBuf> {
 /// Only the folder's own record counts: a trusted parent folder spares the
 /// dialog, but Claude Code 2.1.337 still ignores the checkout's project
 /// settings, such as `permissions.allow`, without a record for the folder
-/// itself. Nothing is written, and the lock isn't taken, when `seen`, the
+/// itself. Agent Kit writes nothing, and takes no lock, when `seen`, the
 /// profile as already read, has that record.
-fn record_trust(profile: &ClaudeUserConfigDir, seen: &Value, folder: &Path) -> Result<()> {
-    let state = profile.state_dir();
+fn record_trust(profile: &ClaudeUserConfigDir, seen: &State, folder: &Path) -> Result<()> {
     let key = utf8(folder)?;
-    if trusted(seen, key)? {
-        return Ok(());
-    }
-    let _lock = ConfigLock::acquire(&state.join(CONFIG_LOCK), LOCK_WAIT)?;
-    // Read again under the lock: a running Claude Code may have saved since.
-    let mut document = config_document(state)?;
-    if trusted(&document, key)? {
-        return Ok(());
-    }
-    let malformed = || unavailable("Malformed Claude project decisions");
-    document
-        .as_object_mut()
-        .ok_or_else(malformed)?
-        .entry("projects")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(malformed)?
-        .entry(key)
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(malformed)?
-        .insert("hasTrustDialogAccepted".into(), Value::Bool(true));
-    let config = state.join(CONFIG);
-    replace_keeping_permissions(&config, &document).map_err(|error| {
-        unavailable(format!(
-            "Could not record Claude Code's trust for {key} in {}: {error}",
-            config.display()
-        ))
-    })
+    claude::Profile::new(profile.state_dir())
+        .record_trust(seen, key)
+        .map(drop)
+        .map_err(|error| {
+            unavailable(format!(
+                "Could not record Claude Code's trust for {key}: {error}"
+            ))
+        })
 }
 
-/// Replace the user's file in one rename, with the permissions it had.
-fn replace_keeping_permissions(path: &Path, document: &Value) -> std::io::Result<()> {
-    use std::io::Write;
-    // The bounded read already refuses a linked profile; a rename would also
-    // replace the link with a copy, cutting it from its target.
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !metadata.is_file() {
-        return Err(std::io::Error::other("it is not a regular file"));
-    }
-    let bytes = serde_json::to_vec_pretty(document)?;
-    // A larger file would refuse every later launch at the read bound.
-    if bytes.len() as u64 > CONFIG_LIMIT {
-        return Err(std::io::Error::other(format!(
-            "it would grow past {} MiB",
-            CONFIG_LIMIT / 1024 / 1024
-        )));
-    }
-    let directory = path.parent().unwrap_or(Path::new("."));
-    let mut next = tempfile::Builder::new()
-        .prefix(".claude.json.hub-")
-        .tempfile_in(directory)?;
-    next.as_file().set_permissions(metadata.permissions())?;
-    next.write_all(&bytes)?;
-    next.as_file().sync_all()?;
-    next.persist(path)?;
-    std::fs::File::open(directory)?.sync_all()
-}
-
-fn trusted(document: &Value, key: &str) -> Result<bool> {
-    Ok(project_settings(document, key)?
-        .is_some_and(|settings| settings.get("hasTrustDialogAccepted") == Some(&Value::Bool(true))))
-}
-
-/// The profile's record for the folder `key`, which must be an object.
-fn project_settings<'a>(document: &'a Value, key: &str) -> Result<Option<&'a Value>> {
-    let Some(projects) = document.get("projects") else {
-        return Ok(None);
-    };
-    let settings = projects
-        .as_object()
-        .ok_or_else(|| unavailable("Malformed Claude project decisions"))?
-        .get(key);
-    if settings.is_some_and(|settings| !settings.is_object()) {
-        return Err(unavailable("Malformed Claude project decision"));
-    }
-    Ok(settings)
-}
-
-/// Claude Code's own lock on `.claude.json`: a folder, created atomically,
-/// that every Claude Code process takes before it saves the file.
-struct ConfigLock(PathBuf);
-
-impl ConfigLock {
-    /// Take the lock, waiting up to `wait` for the holder to finish.
-    ///
-    /// Claude Code refreshes its lock while it holds it, and takes over one
-    /// left unrefreshed for `LOCK_STALE`, as from a process that was killed.
-    /// Hub does the same, so an abandoned lock never blocks every later start.
-    fn acquire(path: &Path, wait: Duration) -> Result<Self> {
-        let deadline = Instant::now() + wait;
-        loop {
-            match std::fs::create_dir(path) {
-                Ok(()) => return Ok(Self(path.to_owned())),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(path)
-                        .and_then(|lock| lock.modified())
-                        .is_ok_and(|refreshed| {
-                            refreshed.elapsed().is_ok_and(|age| age > LOCK_STALE)
-                        });
-                    if stale {
-                        let _ = std::fs::remove_dir(path);
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(unavailable(format!(
-                            "Claude Code is saving your profile and holds {}. Retry once it has saved",
-                            path.display()
-                        )));
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(error) => {
-                    return Err(unavailable(format!(
-                        "Could not lock your Claude Code profile at {}: {error}",
-                        path.display()
-                    )));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for ConfigLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
-    }
+/// Remove the record the caller's Claude Code profile keeps for a deleted
+/// checkout. It never touches another folder's record, such as the main
+/// repository a Git worktree's trust is keyed on. Returns whether a record
+/// was removed.
+pub(crate) fn forget_checkout(checkout: &Path) -> Result<bool> {
+    let profile = claude_user_config_dir().map_err(|error| unavailable(error.to_string()))?;
+    claude::Profile::new(profile.state_dir())
+        .forget_folder(utf8(checkout)?)
+        .map_err(|error| unavailable(error.to_string()))
 }
 
 /// The MCP rejections the profile records for the project root and the
@@ -387,19 +269,13 @@ impl Drop for ConfigLock {
 /// `project`, never one the user rejected in either folder.
 fn profile_rejections(
     profile: &ClaudeUserConfigDir,
-    state: &Value,
+    state: &State,
     project: &Path,
     checkout: &Path,
 ) -> Result<BTreeSet<String>> {
-    let mut denied = BTreeSet::new();
-    collect_rejections(state, &mut denied)?;
-    let decision = |folder: &Path| project_settings(state, utf8(folder)?);
-    for settings in [decision(project)?, decision(checkout)?]
-        .into_iter()
-        .flatten()
-    {
-        collect_rejections(settings, &mut denied)?;
-    }
+    let mut denied = state
+        .rejected_mcp_servers(&[utf8(project)?, utf8(checkout)?])
+        .map_err(|error| unavailable(error.to_string()))?;
     if let Some(settings) = read_document(mcp_project::read(
         &profile.settings_dir(),
         Path::new("settings.json"),
@@ -420,47 +296,38 @@ fn workspace_rejections(checkout: &Path, denied: &mut BTreeSet<String>) -> Resul
     Ok(())
 }
 
-/// Read Claude's recorded decisions without modifying the profile.
-fn config_document(state: &Path) -> Result<Value> {
+/// Read Claude's state file without modifying the profile.
+fn read_state(profile: &ClaudeUserConfigDir) -> Result<State> {
     // Without its state file Claude Code starts onboarding.
-    read_document(mcp_project::read_bounded(
-        state,
-        Path::new(CONFIG),
-        CONFIG_LIMIT,
-    ))?
-    .ok_or_else(|| {
-        unavailable(format!(
-            "Your Claude Code profile has no {CONFIG} in {}. Sign in to Claude Code once, then retry",
-            state.display()
-        ))
-    })
+    claude::Profile::new(profile.state_dir())
+        .read()
+        .map_err(|error| {
+            unavailable(format!(
+                "Could not read your Claude Code profile's decisions: {error}"
+            ))
+        })?
+        .ok_or_else(|| {
+            unavailable(format!(
+                "Your Claude Code profile has no {} in {}. Sign in to Claude Code once, then retry",
+                claude::STATE_FILE,
+                profile.state_dir().display()
+            ))
+        })
 }
 
-fn read_document(read: anyhow::Result<Option<Vec<u8>>>) -> Result<Option<Value>> {
+/// A Claude settings file, which must be one JSON object.
+fn read_document(read: anyhow::Result<Option<Vec<u8>>>) -> Result<Option<Map<String, Value>>> {
     read.map_err(|_| unavailable("Could not read your Claude MCP decisions"))?
-        .as_deref()
-        .map(parse)
+        .map(|bytes| match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(settings)) => Ok(settings),
+            _ => Err(unavailable("Malformed Claude MCP decisions")),
+        })
         .transpose()
 }
 
-fn parse(bytes: &[u8]) -> Result<Value> {
-    serde_json::from_slice::<Value>(bytes)
-        .ok()
-        .filter(Value::is_object)
-        .ok_or_else(|| unavailable("Malformed Claude MCP decisions"))
-}
-
-fn collect_rejections(value: &Value, denied: &mut BTreeSet<String>) -> Result<()> {
-    for key in ["disabledMcpjsonServers", "disabledMcpServers"] {
-        let Some(aliases) = value.get(key) else {
-            continue;
-        };
-        let malformed = || unavailable("Malformed Claude MCP rejection list");
-        for alias in aliases.as_array().ok_or_else(malformed)? {
-            denied.insert(alias.as_str().ok_or_else(malformed)?.into());
-        }
-    }
-    Ok(())
+fn collect_rejections(settings: &Map<String, Value>, denied: &mut BTreeSet<String>) -> Result<()> {
+    claude::collect_rejected_mcp_servers(settings, denied)
+        .map_err(|error| unavailable(error.to_string()))
 }
 
 fn utf8(path: &Path) -> Result<&str> {
@@ -508,152 +375,51 @@ mod tests {
     }
 
     #[test]
-    fn rejections_apply_whatever_either_folders_trust() {
+    fn rejections_combine_the_state_file_and_the_profile_settings() {
         let profile = tempfile::tempdir().unwrap();
         let selected = ClaudeUserConfigDir::Override(profile.path().into());
         let (project, checkout) = (Path::new("/srv/acme"), Path::new("/srv/acme-feature"));
-        let write = |projects: Value| {
-            fs::write(
-                profile.path().join(CONFIG),
-                json!({"projects": projects}).to_string(),
-            )
-            .unwrap();
-        };
-        let rejections = || {
-            let state = config_document(profile.path()).unwrap();
-            profile_rejections(&selected, &state, project, checkout)
-        };
-        // Claude records the new checkout as untrusted before any dialog, and
-        // the project may be trusted only through a parent folder, or not at
-        // all. The rejections apply whatever either folder's trust.
-        for root in [
-            json!({"hasTrustDialogAccepted": true, "disabledMcpServers": ["acme-db"]}),
-            json!({"hasTrustDialogAccepted": false, "disabledMcpServers": ["acme-db"]}),
-            json!({"disabledMcpServers": ["acme-db"]}),
-        ] {
-            write(json!({
-                "/srv": {"hasTrustDialogAccepted": true},
-                "/srv/acme": root,
-                "/srv/acme-feature": {"hasTrustDialogAccepted": false, "disabledMcpjsonServers": ["acme-mail"]},
-            }));
-            assert_eq!(
-                rejections().unwrap(),
-                BTreeSet::from(["acme-db".to_owned(), "acme-mail".to_owned()])
-            );
-        }
-        write(json!({"/srv": {"hasTrustDialogAccepted": true}}));
-        assert!(rejections().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_hub_checkout_gets_its_own_trust_record_once() {
-        let profile = tempfile::tempdir().unwrap();
-        let selected = ClaudeUserConfigDir::Override(profile.path().into());
-        let config = profile.path().join(CONFIG);
-        let checkout = Path::new("/srv/acme-feature");
-        let record = || record_trust(&selected, &config_document(profile.path())?, checkout);
-        // A trusted parent spares the dialog but not the project settings, so
-        // the checkout still gets its own record. Everything else is kept.
         fs::write(
-            &config,
-            json!({
-                "oauthAccount": {"emailAddress": "dev@example.com"},
-                "projects": {
-                    "/srv": {"hasTrustDialogAccepted": true},
-                    "/srv/acme-feature": {"allowedTools": [], "hasTrustDialogAccepted": false},
-                },
-            })
+            profile.path().join(claude::STATE_FILE),
+            json!({"projects": {
+                "/srv/acme": {"hasTrustDialogAccepted": false, "disabledMcpServers": ["acme-db"]},
+                "/srv/acme-feature": {"disabledMcpjsonServers": ["acme-mail"]},
+            }})
             .to_string(),
         )
         .unwrap();
-        record().unwrap();
-        let saved: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-        assert_eq!(
-            saved,
-            json!({
-                "oauthAccount": {"emailAddress": "dev@example.com"},
-                "projects": {
-                    "/srv": {"hasTrustDialogAccepted": true},
-                    "/srv/acme-feature": {"allowedTools": [], "hasTrustDialogAccepted": true},
-                },
-            })
-        );
-        assert!(!profile.path().join(CONFIG_LOCK).exists());
-        // Already trusted: the file is left as it is.
-        let before = fs::read(&config).unwrap();
-        record().unwrap();
-        assert_eq!(fs::read(&config).unwrap(), before);
-        // A profile with no projects yet gains the one record.
-        fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();
-        record().unwrap();
-        let saved: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-        assert_eq!(
-            saved,
-            json!({"numStartups": 3, "projects": {"/srv/acme-feature": {"hasTrustDialogAccepted": true}}})
-        );
-    }
-
-    #[test]
-    fn a_live_lock_is_waited_for_and_an_abandoned_one_taken_over() {
-        let profile = tempfile::tempdir().unwrap();
-        let lock = profile.path().join(CONFIG_LOCK);
-        // A Claude Code save in progress: Hub waits, then refuses.
-        fs::create_dir(&lock).unwrap();
-        let error = ConfigLock::acquire(&lock, Duration::from_millis(100))
-            .err()
-            .unwrap();
-        assert_eq!(error.code, PROFILE_UNAVAILABLE);
-        assert!(lock.is_dir());
-        // A lock nobody refreshed past the stale window was abandoned.
-        let abandoned = std::time::SystemTime::now() - LOCK_STALE - Duration::from_secs(1);
-        fs::File::open(&lock)
-            .unwrap()
-            .set_modified(abandoned)
-            .unwrap();
-        let held = ConfigLock::acquire(&lock, Duration::from_millis(100)).unwrap();
-        drop(held);
-        assert!(!lock.exists());
-    }
-
-    #[test]
-    fn a_record_that_would_outgrow_the_read_bound_is_refused() {
-        let profile = tempfile::tempdir().unwrap();
-        let config = profile.path().join(CONFIG);
-        // Compact and just inside the bound, the pretty-printed file is not.
-        let history = "x".repeat(usize::try_from(CONFIG_LIMIT).unwrap() - 64);
-        let document = json!({"history": history}).to_string();
-        fs::write(&config, &document).unwrap();
-        let selected = ClaudeUserConfigDir::Override(profile.path().into());
-        let seen = config_document(profile.path()).unwrap();
-        let error = record_trust(&selected, &seen, Path::new("/srv/acme-feature")).unwrap_err();
-        assert_eq!(error.code, PROFILE_UNAVAILABLE);
-        assert_eq!(fs::read_to_string(&config).unwrap(), document);
-    }
-
-    #[test]
-    fn a_malformed_trust_record_is_never_overwritten() {
-        let profile = tempfile::tempdir().unwrap();
-        let selected = ClaudeUserConfigDir::Override(profile.path().into());
-        let config = profile.path().join(CONFIG);
-        let document = json!({"projects": {"/srv/acme-feature": true}}).to_string();
-        fs::write(&config, &document).unwrap();
-        let seen = config_document(profile.path()).unwrap();
-        let error = record_trust(&selected, &seen, Path::new("/srv/acme-feature")).unwrap_err();
-        assert_eq!(error.code, PROFILE_UNAVAILABLE);
-        assert_eq!(fs::read_to_string(&config).unwrap(), document);
-    }
-
-    #[test]
-    fn claude_profile_trust_reads_a_long_used_state_file() {
-        let home = tempfile::tempdir().unwrap();
-        // Larger than the project-file bound, as a long-used profile becomes.
-        let history = "x".repeat(2 * 1024 * 1024);
         fs::write(
-            home.path().join(CONFIG),
-            serde_json::to_vec(&json!({"history": history, "projects": {}})).unwrap(),
+            profile.path().join("settings.json"),
+            json!({"disabledMcpjsonServers": ["acme-tracker"]}).to_string(),
         )
         .unwrap();
-        let state = config_document(home.path()).unwrap();
-        assert_eq!(state["history"].as_str().map(str::len), Some(history.len()));
+        let state = read_state(&selected).unwrap();
+        assert_eq!(
+            profile_rejections(&selected, &state, project, checkout).unwrap(),
+            BTreeSet::from(["acme-db", "acme-mail", "acme-tracker"].map(String::from))
+        );
+        fs::write(profile.path().join("settings.json"), "[]").unwrap();
+        let error = profile_rejections(&selected, &state, project, checkout).unwrap_err();
+        assert_eq!(error.code, PROFILE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn profile_problems_refuse_the_start_and_leave_the_file_alone() {
+        let profile = tempfile::tempdir().unwrap();
+        let selected = ClaudeUserConfigDir::Override(profile.path().into());
+        // Without a state file Claude Code would start onboarding.
+        let error = read_state(&selected).unwrap_err();
+        assert_eq!(error.code, PROFILE_UNAVAILABLE);
+        assert!(
+            error.message.contains("Sign in to Claude Code once"),
+            "{error:?}"
+        );
+        let config = profile.path().join(claude::STATE_FILE);
+        let document = json!({"projects": {"/srv/acme-feature": true}}).to_string();
+        fs::write(&config, &document).unwrap();
+        let seen = read_state(&selected).unwrap();
+        let error = record_trust(&selected, &seen, Path::new("/srv/acme-feature")).unwrap_err();
+        assert_eq!(error.code, PROFILE_UNAVAILABLE);
+        assert_eq!(fs::read_to_string(&config).unwrap(), document);
     }
 }

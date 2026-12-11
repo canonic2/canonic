@@ -76,6 +76,17 @@ fn removal_output_shows_kept_branches_without_partial_retention() {
         text.contains("some resources were kept; inspect the results and repeat hub workspace remove -w workspace-id"),
         "{text}"
     );
+    // A Claude profile record left behind is reported, but the removal succeeded.
+    let profile = json!({"workspace":{"address":"acme#feature"},"operation":{"phase":"succeeded",
+        "cleanup":{"kind":"cleanup","results":{"checkout":{"deleted":1,"absent":0}}}},
+        "claude_profile_error":{"code":"agent_claude_profile_unavailable","message":"Claude Code is saving your profile"}});
+    let (text, code) = render(&command, &profile, Style::plain(false));
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("Claude record kept"), "{text}");
+    assert!(
+        text.contains("Claude Code is saving your profile"),
+        "{text}"
+    );
 }
 
 #[test]

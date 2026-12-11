@@ -134,8 +134,8 @@ at any time. A prompt is the session's first turn. Claude Code loads the
 workspace's own `CLAUDE.md`, skills, settings and hooks, and owns sign-in.
 
 Hub creates the workspace from your project, so it records Claude Code's
-trust for it before the first launch, and the agent starts without a trust
-dialog. It saves the record Claude's own dialog would: for the workspace
+trust for it before the first launch, from `hub agent start` or a relayed
+`hub agent run` turn, and the agent starts without a trust dialog. It saves the record Claude's own dialog would: for the workspace
 folder in a Gate workspace, or for the main repository in a Git worktree,
 which covers every worktree of the repository. Hub takes the lock Claude
 Code uses for `.claude.json`, adds only that folder's
@@ -152,6 +152,14 @@ has saved. Hub takes over a lock left behind by a process that was killed.
 The start also refuses when `.claude.json` is a link, or when the record
 would take it past 32 MiB. The error's `next` command opens an attended
 session in the workspace instead.
+
+When `hub workspace remove` deletes a workspace's checkout, Hub removes the
+record your Claude Code profile keeps for that checkout folder, under the same
+lock. It never removes another folder's record, such as the main repository's
+trust a Git worktree uses. Hub cleans the profile of the session that runs the
+removal, as a start does. If it can't, for example because Claude Code holds
+its lock, the removal still completes and its result carries
+`claude_profile_error`; the leftover record is harmless.
 
 Claude Code doesn't reliably count the approvals in a workspace's
 `.claude/settings.local.json`, so Hub decides for each session. It approves
