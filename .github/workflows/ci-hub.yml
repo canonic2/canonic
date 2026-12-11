@@ -36,28 +36,9 @@ jobs:
   check:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' }}
-    name: Hub • ${{ matrix.name }}
+    name: Hub • Linux x64
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Rustfmt
-            command: cargo fmt --all --check
-          - name: Clippy (Linux x64)
-            command: cargo clippy --locked --workspace --all-targets
-            cache: lint
-          - name: Tests (Linux x64)
-            command: cargo nextest run --locked --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
-            nextest: true
-            cache: test
-          - name: Doctests
-            command: cargo test --doc --locked
-            cache: doctest
-          - name: Release packaging
-            command: cargo test --locked -p xtask
-            cache: packaging
     defaults:
       run:
         shell: bash
@@ -66,29 +47,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Rustfmt
+        run: cargo fmt --all --check
+      # One shared cache covers Clippy, tests, doctests, and xtask packaging.
       # Only main saves, so pull requests restore main's dependencies without
       # evicting them. Saving after a failure keeps the cache warm while a
       # check is red.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: matrix.cache
         with:
           workspaces: packages/hub -> target
-          shared-key: hub-${{ matrix.cache }}
+          shared-key: hub-linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        if: matrix.nextest
         with:
           tool: cargo-nextest
       - name: Configure Nextest reporting
-        if: matrix.nextest
         run: printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
-      - name: Run ${{ matrix.name }}
+      - name: Clippy, tests, doctests, and release packaging (Linux x64)
         env:
           NEXTEST_STATUS_LEVEL: fail
-        run: ${{ matrix.command }}
+        run: |
+          cargo clippy --locked --workspace --all-targets
+          cargo nextest run --locked --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+          cargo test --doc --locked
+          cargo test --locked -p xtask
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && matrix.nextest }}
+        if: ${{ !cancelled() }}
         with:
           name: hub-linux-x64-tests-${{ github.run_attempt }}
           path: |
@@ -106,7 +91,7 @@ jobs:
       test-target: integration
       tests: test(/^cli::(windows_cli_|explicit_target_usage_and_legacy_launch_refusals_are_discoverable|help_lists_available_commands)/)
 
-  # macOS runners are scarce and queue for minutes. The macOS job is CI's only
+  # macOS runners are scarce and billed per minute. The macOS job is CI's only
   # macOS build of Hub and its path dependencies, so a pull request skips it
   # only when every changed file is one that job never builds or reads. Pushes
   # to main, manual runs and any failure to list the files run it.
@@ -150,7 +135,7 @@ jobs:
 
   recovery-macos:
     needs: [changes, macos-scope]
-    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
+    if: ${{ !cancelled() && needs.changes.outputs.packaging-only != 'true' && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
     name: Hub runtime on macOS
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.

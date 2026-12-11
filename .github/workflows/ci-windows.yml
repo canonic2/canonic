@@ -22,14 +22,12 @@ permissions:
 jobs:
   windows:
     name: ${{ inputs.package }} on ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64-pc-windows-msvc"]' || '["x86_64-pc-windows-msvc","aarch64-pc-windows-msvc"]') }}
     env:
       TARGET: ${{ matrix.target }}
       PACKAGE: ${{ inputs.package }}
@@ -73,10 +71,10 @@ jobs:
           }
           "ANDROID_HOME=$sdk" >> $env:GITHUB_ENV
       - name: Build the release binary
-        if: ${{ !inputs.library }}
+        if: ${{ !inputs.library && github.event_name != 'pull_request' }}
         run: cargo build --release --locked --timings --bin $env:PACKAGE --target $env:TARGET
       - name: Smoke-test the release binary
-        if: ${{ !inputs.library }}
+        if: ${{ !inputs.library && github.event_name != 'pull_request' }}
         run: '& "./target/$env:TARGET/release/$env:PACKAGE.exe" --version'
       - name: Lint and type-check the library and binaries
         if: ${{ !inputs.library }}

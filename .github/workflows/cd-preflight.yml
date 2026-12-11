@@ -64,21 +64,23 @@ jobs:
             jq -e --arg product "$PRODUCT" '
               . as $run |
               (if $product == "lattice" then
-                ["Lattice • Lint", "Lattice • Format", "Lattice • Typecheck",
-                 "Lattice • Unit tests", "Lattice • Browser tests"]
+                [["Lattice • Checks", "Lattice • Browser tests"],
+                 ["Lattice • Lint", "Lattice • Format", "Lattice • Typecheck",
+                  "Lattice • Unit tests", "Lattice • Browser tests"]]
               else
-                (if $product == "hub" then
-                  ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
-                   "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"]
+                (["x86_64", "aarch64"] | map("windows / \($product) on \(.)-pc-windows-msvc")) as $windows |
+                if $product == "hub" then
+                  [["Hub • Linux x64", "Hub runtime on macOS"] + $windows,
+                   ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
+                    "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"] + $windows]
                 else
-                  ["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging"]
-                  + (if $product == "shield" or $product == "testrun" then [] else ["Tests (macOS arm64)"] end)
-                  | map("check / \($product) • \(.)")
-                end)
-                + (["x86_64", "aarch64"] | map("windows / \($product) on \(.)-pc-windows-msvc"))
-              end) as $required |
+                  (if $product == "shield" or $product == "testrun" then [] else ["Tests (macOS arm64)"] end) as $macos |
+                  [(["Linux x64"] + $macos | map("check / \($product) • \(.)")) + $windows,
+                   (["Rustfmt", "Clippy (Linux x64)", "Tests (Linux x64)", "Doctests", "Packaging"] + $macos | map("check / \($product) • \(.)")) + $windows]
+                end
+              end) as $accepted |
               if $run.status == "completed" and $run.conclusion == "success" and
-                 all($required[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success"))
+                 any($accepted[]; all(.[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success")))
               then $run.url
               else error("Required jobs must pass in \($run.url). Check CI and rerun the release.")
               end'
