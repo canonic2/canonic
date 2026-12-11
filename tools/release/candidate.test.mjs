@@ -15,8 +15,10 @@ function acme(t) {
 
 test('a candidate is a successful build-only dispatch of the product workflow from main', t => {
   const product = acme(t);
-  const args = { product, version: VERSION, commit: COMMIT };
+  const args = { product, version: VERSION };
   assert.equal(candidateProblem(candidateRun(product), args), null);
+  // The run's own commit is the main tip it was dispatched from, not the build.
+  assert.equal(candidateProblem(candidateRun(product, { head_sha: 'c'.repeat(40) }), args), null);
   assert.equal(candidateProblem(candidateRun(product, { display_title: `Acme ${VERSION} • build-only` }), args), null);
   for (const [overrides, reason] of [
     [{ path: '.github/workflows/cd-other.yml@refs/heads/main' }, /not a cd-acme.yml dispatch/],
@@ -24,7 +26,6 @@ test('a candidate is a successful build-only dispatch of the product workflow fr
     [{ head_repository: { full_name: 'example/fork' } }, /in example\/acme/],
     [{ display_title: `Acme ${VERSION} • publish` }, /not a Acme 1.2.3 candidate/],
     [{ display_title: 'Acme 1.2.4 • candidate' }, /not a Acme 1.2.3 candidate/],
-    [{ head_sha: 'c'.repeat(40) }, /not b{40}/],
     [{ conclusion: 'failure' }, /has not succeeded/],
     [{ status: 'in_progress', conclusion: null }, /has not succeeded/],
   ]) {
@@ -51,6 +52,47 @@ test('fetching dispatches one candidate run for main, saves it and verifies ever
 
   await assert.rejects(fetchCandidate({ product, version: VERSION, github: again, runId: 7, log: quiet }),
     /records run 4242/);
+});
+
+test('a just-dispatched run is saved before GitHub gives it its name', async t => {
+  const product = acme(t);
+  const running = candidateRun(product, { display_title: 'Acme Release', status: 'queued', conclusion: null });
+  const github = fakeGithub(product, { run: running });
+  // The watch ends with the named, successful run.
+  github.watch = () => Object.assign(running, candidateRun(product));
+  const result = await fetchCandidate({ product, version: VERSION, github, log: quiet });
+  assert.equal(result.run, RUN);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(result.work, 'run.json'), 'utf8')), { commit: COMMIT, run: RUN });
+});
+
+test('a candidate builds the named commit after main has moved on', async t => {
+  const product = acme(t);
+  const tip = 'c'.repeat(40);
+  // The run is dispatched from the newer main tip; its artifacts record COMMIT.
+  const github = fakeGithub(product, { run: candidateRun(product, { head_sha: tip }) });
+  const result = await fetchCandidate({ product, version: VERSION, commit: COMMIT, github, log: quiet });
+
+  assert.deepEqual(github.calls.filter(([kind]) => kind === 'dispatch'),
+    [['dispatch', 'cd-acme.yml', { version: VERSION, commit: COMMIT }]]);
+  assert.equal(github.calls.some(([kind, route]) => kind === 'api' && route === 'git/ref/heads/main'), false);
+  assert.equal(result.commit, COMMIT);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(result.work, 'run.json'), 'utf8')), { commit: COMMIT, run: RUN });
+
+  await assert.rejects(fetchCandidate({ product, version: VERSION, commit: tip, github, log: quiet }),
+    /records commit b{40}/);
+  await assert.rejects(fetchCandidate({ product, version: VERSION, commit: 'main', github, log: quiet }),
+    /full 40-character commit SHA/);
+});
+
+test('an adopted run built from an older commit needs that commit named', async t => {
+  const tip = 'c'.repeat(40);
+  const adopt = async (t, commit) => {
+    const product = acme(t);
+    const github = fakeGithub(product, { run: candidateRun(product, { head_sha: tip }) });
+    return fetchCandidate({ product, version: VERSION, runId: RUN, commit, github, log: quiet });
+  };
+  assert.equal((await adopt(t, COMMIT)).commit, COMMIT);
+  await assert.rejects(adopt(t), new RegExp(`does not match its candidate record for ${VERSION} at c{40}`));
 });
 
 test('a candidate whose bytes differ from its record is refused', async t => {
@@ -92,6 +134,13 @@ test('admission requires the candidate commit on main and every artifact still a
     /is not on main/);
   assert.throws(() => admitCandidate({ ...args, github: fakeGithub(product, { artifacts: ['acme-x86_64-apple-darwin'] }) }),
     /no longer has acme-x86_64-unknown-linux-gnu/);
-  assert.throws(() => admitCandidate({ ...args, commit: 'c'.repeat(40), github: fakeGithub(product) }),
-    /not c{40}/);
+  // A run dispatched before the commit existed on main did not build it.
+  const tip = 'c'.repeat(40);
+  const github = fakeGithub(product, {
+    run: candidateRun(product, { head_sha: tip }),
+    compare: route => (route.endsWith(`...${tip}`) ? 'behind' : 'ahead'),
+  });
+  assert.throws(() => admitCandidate({ ...args, github }), /run 4242 was dispatched from/);
+  // A run dispatched from a later tip that contains the commit is admitted.
+  admitCandidate({ ...args, github: fakeGithub(product, { run: candidateRun(product, { head_sha: tip }) }) });
 });

@@ -54,12 +54,17 @@ pub fn home() -> Result<PathBuf> {
         .ok_or_else(|| "neither HOME nor USERPROFILE is set".into())
 }
 
-/// The commit being built: Actions' `GITHUB_SHA`, which the builder
-/// container also receives, or else the checkout's `HEAD`.
+/// The commit being built: the release workflow's `RELEASE_COMMIT`, which
+/// can be older than the main tip in Actions' `GITHUB_SHA`; then
+/// `GITHUB_SHA`, which the builder container receives; or else the
+/// checkout's `HEAD`.
 fn commit() -> Result<String> {
-    let commit = match std::env::var("GITHUB_SHA") {
-        Ok(commit) if !commit.is_empty() => commit,
-        _ => output(
+    let configured = ["RELEASE_COMMIT", "GITHUB_SHA"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
+    let commit = match configured {
+        Some(commit) => commit,
+        None => output(
             Command::new("git")
                 .args(["rev-parse", "HEAD"])
                 .current_dir(package_root()),

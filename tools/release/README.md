@@ -50,13 +50,17 @@ with its `.sha256` and `candidate.json` in each.
 1. **Prepare.** Set the package's version and write one `## VERSION` entry
    in its `CHANGELOG.md`, which becomes the release notes. Push the release
    commit to `main` and wait for the product's CI.
-2. **Candidate.** `candidate PACKAGE VERSION` dispatches the product's release
-   workflow for the current `main` tip with no `candidate_run`. That run
-   checks CI, builds every target natively, signs and notarizes the macOS
-   executables, signs the Linux archives with Cosign and attests every
-   artifact. The command waits for the run, then downloads and checks every
-   target's artifact. Pass `--run ID` to adopt a candidate run that was
-   dispatched another way.
+2. **Candidate.** `candidate PACKAGE VERSION --commit SHA` dispatches the
+   product's release workflow from `main` to build SHA, with no
+   `candidate_run`. SHA can be any commit on `main` whose product CI
+   passed, so commits that land after it never hold up a release; without
+   `--commit` it is the current `main` tip. That run checks that SHA is on
+   `main` with successful CI, builds every target natively from SHA, signs
+   and notarizes the macOS executables, signs the Linux archives with
+   Cosign and attests every artifact. The command waits for the run, then
+   downloads and checks every target's artifact. Pass `--run ID` to adopt a
+   candidate run that was dispatched another way, with `--commit` when it
+   built a commit older than the `main` tip it ran from.
 3. **Install.** `install PACKAGE --candidate VERSION` installs this host's
    archive from the downloaded candidate into `~/.local/bin`, or into
    `--prefix DIR`'s `bin`. It verifies the checksum and the candidate record,

@@ -35,10 +35,11 @@ export async function digest(file) {
 /**
  * The reason `run` is not a usable candidate for `version`, or null. A
  * candidate is a successful build-only dispatch of the product's release
- * workflow from main in the product's repository. `commit`, when given, must
- * be the run's commit. With `finished: false`, a run still in progress passes.
+ * workflow from main in the product's repository. The run's own commit is
+ * the main tip it was dispatched from; it builds its `commit` input, which
+ * may be older. With `finished: false`, a run still in progress passes.
  */
-export function candidateProblem(run, { product, version, commit, finished = true }) {
+export function candidateProblem(run, { product, version, finished = true }) {
   const workflow = String(run?.path ?? '').split('@')[0];
   const titles = [`${product.title} ${version} • candidate`, `${product.title} ${version} • build-only`];
   if (workflow !== `.github/workflows/${product.workflow}` || run.event !== 'workflow_dispatch' ||
@@ -47,9 +48,6 @@ export function candidateProblem(run, { product, version, commit, finished = tru
   }
   if (!titles.includes(run.display_title)) {
     return `Run ${run.id} is "${run.display_title}", not a ${product.title} ${version} candidate.`;
-  }
-  if (commit && run.head_sha !== commit) {
-    return `Run ${run.id} built ${run.head_sha}, not ${commit}.`;
   }
   if (finished && (run.status !== 'completed' || run.conclusion !== 'success')) {
     return `Run ${run.id} has not succeeded (${run.status}, ${run.conclusion ?? 'no conclusion'}).`;
@@ -96,10 +94,13 @@ export function readState(work) {
 /**
  * Builds, or adopts, the candidate for `version` and downloads its
  * artifacts. A saved run is reused; `runId` adopts an existing run;
- * otherwise a new build-only run is dispatched for main.
+ * otherwise a new build-only run is dispatched from main for `commit`,
+ * default the main tip. A run builds the commit it was given, so commits
+ * that land on main after it change nothing.
  */
-export async function fetchCandidate({ product, version, runId, github, log = console.log }) {
+export async function fetchCandidate({ product, version, runId, commit, github, log = console.log }) {
   checkVersion(version);
+  if (commit !== undefined) checkCommit(commit);
   const repo = product.repository;
   const work = workDirectory(product, version);
   fs.mkdirSync(work, { recursive: true });
@@ -107,27 +108,36 @@ export async function fetchCandidate({ product, version, runId, github, log = co
   if (saved && runId !== undefined && saved.run !== runId) {
     throw new Error(`${path.join(work, 'run.json')} records run ${saved.run}. Move ${work} aside to use run ${runId}.`);
   }
+  if (saved && commit !== undefined && saved.commit !== commit) {
+    throw new Error(`${path.join(work, 'run.json')} records commit ${saved.commit}. Move ${work} aside to build ${commit}.`);
+  }
   let id = saved?.run ?? runId;
-  if (id === undefined) {
-    const commit = github.api('git/ref/heads/main', repo).object.sha;
-    checkCommit(commit);
-    id = github.dispatch(product.workflow, { version, commit }, repo);
-    log(`Dispatched ${product.title} ${version} candidate run ${id} for ${commit}.`);
+  let built = saved?.commit ?? commit;
+  const dispatching = id === undefined;
+  if (dispatching) {
+    built ??= github.api('git/ref/heads/main', repo).object.sha;
+    checkCommit(built);
+    id = github.dispatch(product.workflow, { version, commit: built }, repo);
+    log(`Dispatched ${product.title} ${version} candidate run ${id} for ${built}.`);
   }
   let run = github.api(`actions/runs/${id}`, repo);
+  // An adopted run without --commit is taken to build its own main tip.
+  built ??= run.head_sha;
   if (!saved) {
     // run.json pins this folder to one run, so only a candidate of this
     // product and version may be saved; a mistyped --run must not stick.
-    const problem = candidateProblem(run, { product, version, finished: false });
+    // A run this call just dispatched is ours, and GitHub names it only
+    // after it starts, so its name is checked once it finishes.
+    const problem = !dispatching && candidateProblem(run, { product, version, finished: false });
     if (problem) throw new Error(problem);
-    fs.writeFileSync(path.join(work, 'run.json'), `${JSON.stringify({ commit: run.head_sha, run: id })}\n`, { flag: 'wx' });
+    fs.writeFileSync(path.join(work, 'run.json'), `${JSON.stringify({ commit: built, run: id })}\n`, { flag: 'wx' });
   }
   if (run.status !== 'completed') {
     log(`Waiting for ${run.html_url}`);
     try { github.watch(id, repo); } catch { /* The run's conclusion below decides. */ }
     run = github.api(`actions/runs/${id}`, repo);
   }
-  const problem = candidateProblem(run, { product, version, commit: saved?.commit });
+  const problem = candidateProblem(run, { product, version });
   if (problem) throw new Error(`${problem} Inspect ${run.html_url}; rerun failed jobs there, then run this again.`);
   const artifacts = path.join(work, 'artifacts');
   if (!fs.existsSync(artifacts)) {
@@ -141,16 +151,17 @@ export async function fetchCandidate({ product, version, runId, github, log = co
     throw new Error(`${artifacts} should hold exactly ${wanted.join(', ')}.`);
   }
   for (const target of product.targets) {
-    await verifyTarget(path.join(artifacts, `${product.name}-${target}`), { name: product.name, version, target, commit: run.head_sha });
+    await verifyTarget(path.join(artifacts, `${product.name}-${target}`), { name: product.name, version, target, commit: built });
   }
-  log(`${product.title} ${version} candidate: run ${id} at ${run.head_sha}, ${product.targets.length} targets verified in ${artifacts}.`);
-  return { work, artifacts, run: id, commit: run.head_sha };
+  log(`${product.title} ${version} candidate: run ${id} at ${built}, ${product.targets.length} targets verified in ${artifacts}.`);
+  return { work, artifacts, run: id, commit: built };
 }
 
 /**
  * Confirms in the publishing workflow that `runId` is a candidate of
- * `version` built from `commit`, that `commit` is on main at `head`, and
- * that every target artifact is still available.
+ * `version` dispatched from a main that contains `commit`, that `commit` is
+ * on main at `head`, and that every target artifact is still available. The
+ * publish job then checks each artifact's record names `commit`.
  */
 export function admitCandidate({ product, version, commit, runId, head, github }) {
   checkVersion(version);
@@ -158,12 +169,15 @@ export function admitCandidate({ product, version, commit, runId, head, github }
   checkCommit(head);
   const repo = product.repository;
   const run = github.api(`actions/runs/${runId}`, repo);
-  const problem = candidateProblem(run, { product, version, commit });
+  const problem = candidateProblem(run, { product, version });
   if (problem) throw new Error(problem);
-  const compare = github.api(`compare/${commit}...${head}`, repo);
-  if (!['ahead', 'identical'].includes(compare.status)) {
-    throw new Error(`Candidate commit ${commit} is not on main at ${head}.`);
-  }
+  const contains = (tip, what) => {
+    if (!['ahead', 'identical'].includes(github.api(`compare/${commit}...${tip}`, repo).status)) {
+      throw new Error(`Candidate commit ${commit} is not on ${what}.`);
+    }
+  };
+  contains(run.head_sha, `main at ${run.head_sha}, which run ${runId} was dispatched from`);
+  contains(head, `main at ${head}`);
   const listed = github.api(`actions/runs/${runId}/artifacts?per_page=100`, repo).artifacts ?? [];
   const missing = candidateArtifacts(product).filter(name =>
     !listed.some(artifact => artifact.name === name && !artifact.expired));

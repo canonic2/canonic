@@ -28,9 +28,11 @@ describes the product; these options override it:
                        installed executable; repeatable
 
 Commands:
-  candidate PACKAGE VERSION [--run ID]
-      Build the signed candidate for VERSION on main (a build-only release
-      run), or adopt run ID, wait for it and download and verify it into
+  candidate PACKAGE VERSION [--commit SHA] [--run ID]
+      Build the signed candidate for VERSION from SHA, a commit on main
+      with successful product CI (default: the main tip), in a build-only
+      release run, or adopt run ID (built from SHA, default its own main
+      tip); wait for it and download and verify it into
       PACKAGE/dist/release/VERSION/.
   install PACKAGE --candidate VERSION [--prefix DIR]
       Install this host's target from that candidate into DIR/bin, default
@@ -41,7 +43,7 @@ Commands:
       run as candidate_run and wait for the GitHub release.
   admit PACKAGE VERSION --commit SHA --run ID --head SHA
       In the release workflow: confirm run ID is a candidate of VERSION
-      built from SHA, which is on main at --head.`;
+      dispatched from a main containing SHA, which is on main at --head.`;
 
 export async function main(argv, { root = ROOT, github = defaultGithub, env = process.env, log = console.log } = {}) {
   const { values, positionals } = parseArgs({
@@ -70,7 +72,7 @@ export async function main(argv, { root = ROOT, github = defaultGithub, env = pr
   switch (command) {
     case 'candidate':
       await fetchCandidate({
-        product, version, github, log,
+        product, version, github, log, commit: values.commit,
         runId: values.run === undefined ? undefined : checkRunId(values.run),
       });
       return;

@@ -27,6 +27,11 @@ on:
 permissions:
   contents: read
 
+# A candidate builds the named commit, which may be older than the main tip
+# that dispatched it; preflight checks it is on main with successful CI.
+env:
+  RELEASE_COMMIT: ${{ inputs.commit }}
+
 concurrency:
   group: cli-release-${{ inputs.product }}-${{ inputs.version }}
   cancel-in-progress: false
@@ -41,10 +46,11 @@ jobs:
     with:
       product: ${{ inputs.product }}
       commit: ${{ inputs.commit }}
+      any_main_commit: true
 
   build-linux:
     needs: preflight
-    if: &trusted-release inputs.candidate_run == '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.commit && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
+    if: &trusted-release inputs.candidate_run == '' && github.repository == 'canonic2/canonic' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && contains(fromJSON('["hub","shield","testrun"]'), inputs.product)
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
@@ -66,7 +72,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.commit }}
           persist-credentials: false
       - name: Build and verify Linux archive
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
@@ -211,7 +217,7 @@ jobs:
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             node release/linux/sign.mjs \
               "release-signed/$target" \
-              "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$target" "$GITHUB_SHA"
+              "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$target" "$RELEASE_COMMIT"
           done
       - name: Attest build provenance (x86_64-unknown-linux-gnu)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -270,7 +276,7 @@ jobs:
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             node release/macos/archive.mjs sign-async \
               "$RUNNER_TEMP/macos-input/$target" \
-              "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$target" "$GITHUB_SHA" \
+              "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$target" "$RELEASE_COMMIT" \
               "release-signed/$target"
           done
       - name: Smoke-test both signed archives and confirm their digests
@@ -280,7 +286,7 @@ jobs:
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             node release/macos/archive.mjs smoke \
               "release-signed/$target" \
-              "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$target" "$GITHUB_SHA"
+              "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$target" "$RELEASE_COMMIT"
           done
       - name: Transfer signed candidates for async notarization polling
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -321,7 +327,7 @@ jobs:
           CANONIC_APPLE_NOTARY_ISSUER_ID: ${{ vars.CANONIC_APPLE_NOTARY_ISSUER_ID }}
         run: >-
           node release/macos/archive.mjs wait-notarization
-          "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$GITHUB_SHA"
+          "$RELEASE_PRODUCT" "$RELEASE_VERSION" "$RELEASE_COMMIT"
           release-signed/aarch64-apple-darwin
           release-signed/x86_64-apple-darwin
       - name: Attest build provenance (aarch64-apple-darwin)

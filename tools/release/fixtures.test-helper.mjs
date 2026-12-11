@@ -92,7 +92,10 @@ export function writeTarget(directory, product, target, { calls, extra = {} } = 
   return { folder, archive: path.join(folder, archive), sha256 };
 }
 
-/** A fake of github.mjs serving `run` and recording what it was asked. */
+/**
+ * A fake of github.mjs serving `run` and recording what it was asked.
+ * `compare` is the status of every compare, or a function of its route.
+ */
 export function fakeGithub(product, { run = candidateRun(product), compare = 'ahead', artifacts, writeArtifacts } = {}) {
   const calls = [];
   const inRepository = repository => {
@@ -105,7 +108,7 @@ export function fakeGithub(product, { run = candidateRun(product), compare = 'ah
       calls.push(['api', route]);
       if (route === 'git/ref/heads/main') return { object: { sha: COMMIT } };
       if (route === `actions/runs/${run.id}`) return run;
-      if (route.startsWith('compare/')) return { status: compare };
+      if (route.startsWith('compare/')) return { status: typeof compare === 'function' ? compare(route) : compare };
       if (route.startsWith(`actions/runs/${run.id}/artifacts`)) {
         return { artifacts: (artifacts ?? product.targets.map(target => `${product.name}-${target}`)).map(name => ({ name, expired: false })) };
       }

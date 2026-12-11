@@ -10,6 +10,10 @@ on:
       commit:
         required: true
         type: string
+      any_main_commit:
+        description: Accept any commit on main, not only the dispatched tip
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -23,12 +27,23 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PRODUCT: ${{ inputs.product }}
       RELEASE_COMMIT: ${{ inputs.commit }}
+      ANY_MAIN_COMMIT: ${{ inputs.any_main_commit }}
     steps:
       - name: Require successful product CI on the release commit
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REPOSITORY" != canonic2/canonic ||
-                "$GITHUB_REF" != refs/heads/main || "$RELEASE_COMMIT" != "$GITHUB_SHA" ]]; then
+          if [[ "$GITHUB_REPOSITORY" != canonic2/canonic || "$GITHUB_REF" != refs/heads/main ||
+                ! "$RELEASE_COMMIT" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Dispatch the release from public main with a full commit SHA."
+            exit 1
+          fi
+          if [[ "$ANY_MAIN_COMMIT" == true ]]; then
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_COMMIT...$GITHUB_SHA" --jq .status)
+            if [[ "$status" != ahead && "$status" != identical ]]; then
+              echo "::error::$RELEASE_COMMIT is not on main at $GITHUB_SHA."
+              exit 1
+            fi
+          elif [[ "$RELEASE_COMMIT" != "$GITHUB_SHA" ]]; then
             echo "::error::Dispatch the release from public main with its full current commit SHA."
             exit 1
           fi
