@@ -36,20 +36,19 @@ jobs:
           persist-credentials: false
       - name: Rustfmt
         run: |
-          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+          if [[ "$PACKAGE" == hub || "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
             cargo fmt --all --check
           else
             cargo fmt --check
           fi
       # One shared cache covers Clippy, tests, doctests, and packaging.
-      # Only main saves, so pull requests restore main's dependencies without
-      # evicting them. Saving after a failure keeps the cache warm while a
-      # check is red.
+      # Pre-release main dispatches refresh the base cache; same-repo pull
+      # requests save their own isolated PR cache so follow-up pushes stay warm.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/${{ inputs.package }} -> target
           shared-key: ${{ inputs.package }}-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         if: inputs.package != 'testrun'
@@ -79,7 +78,7 @@ jobs:
           NEXTEST_STATUS_LEVEL: fail
         run: |
           workspace=false
-          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+          if [[ "$PACKAGE" == hub || "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
             workspace=true
           fi
           if $workspace; then
@@ -89,6 +88,10 @@ jobs:
           fi
           printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
           case "$PACKAGE" in
+            hub)
+              cargo nextest run --locked --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+              cargo test --doc --locked
+              cargo test --locked -p xtask ;;
             shield)
               cargo nextest run --locked --timings --workspace --exclude xtask --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
               cargo test --doc --locked
@@ -165,26 +168,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure Rust toolchain is installed
-        run: |
-          set -euo pipefail
-          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$cargo_bin/rustup" ]]; then
-            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-            /bin/sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none --profile minimal
-          fi
-          export PATH="$cargo_bin:$PATH"
-          rustup toolchain install
-          if ! rustup default >/dev/null 2>&1; then
-            rustup default "$(rustup show active-toolchain | awk '{print $1}')"
-          fi
-          echo "$cargo_bin" >> "$GITHUB_PATH"
-      # Only main saves; see the check job.
+      - uses: ./.github/actions/setup-rust-macos
+        with:
+          working-directory: packages/${{ inputs.package }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/${{ inputs.package }} -> target
           shared-key: ${{ inputs.package }}-macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:

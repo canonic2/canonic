@@ -70,7 +70,8 @@ jobs:
               else
                 (["x86_64", "aarch64"] | map("windows / \($product) on \(.)-pc-windows-msvc")) as $windows |
                 if $product == "hub" then
-                  [["Hub • Linux x64", "Hub runtime on macOS"] + $windows,
+                  [["check / hub • Linux x64", "Hub runtime on macOS"] + $windows,
+                   ["Hub • Linux x64", "Hub runtime on macOS"] + $windows,
                    ["Hub • Rustfmt", "Hub • Clippy (Linux x64)", "Hub • Tests (Linux x64)",
                     "Hub • Doctests", "Hub • Release packaging", "Hub runtime on macOS"] + $windows]
                 else
