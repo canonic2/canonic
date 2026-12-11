@@ -18,6 +18,9 @@ canonic-registry-kit.workspace = true
 canonic-mcp-kit = { workspace = true, features = ["worker-process"] }
 canonic-process-kit = { version = "0.10.0", path = "../../../process-kit" }
 tempfile.workspace = true
+# UTF-16 encoded PowerShell launch commands keep project paths literal on Windows,
+# and callback recognition decodes them on every platform.
+base64.workspace = true
 blake3 = "1.8.2"
 clap.workspace = true
 serde.workspace = true
@@ -42,8 +45,6 @@ nix = { workspace = true, features = ["fs", "signal", "process", "user"] }
 
 [target.'cfg(windows)'.dependencies]
 atomicwrites = "0.4.4"
-# UTF-16 encoded PowerShell launch commands keep project paths literal.
-base64.workspace = true
 win32job.workspace = true
 winapi-util.workspace = true
 windows-permissions.workspace = true
@@ -51,7 +52,6 @@ winsafe.workspace = true
 
 [dev-dependencies]
 assert_fs.workspace = true
-base64.workspace = true
 # Builds fixture bundles for the bundled documentation tests.
 canonic-mcp-kit = { workspace = true, features = ["docs-build"] }
 canonic-registry-kit = { workspace = true, features = ["test-support"] }

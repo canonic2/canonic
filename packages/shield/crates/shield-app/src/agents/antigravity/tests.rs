@@ -343,6 +343,16 @@ fn antigravity_named_hook_and_json_mcp_ownership_preserve_user_configuration() {
             .merge_hooks(Some(&edited), &groups, &empty)
             .is_err()
     );
+    // Unowned Windows -EncodedCommand Shield callbacks under another key are also refused.
+    let encoded_cmd = super::super::setup::encode_windows_command(
+        "& 'C:\\Acme\\shield.exe' __internal native-hook --project 'C:\\Acme' --agent 'agy' --event 'PreToolUse'",
+    );
+    let foreign_shield = json!({"custom-shield":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":encoded_cmd}]}]}}).to_string();
+    assert!(
+        Antigravity
+            .merge_hooks(Some(&foreign_shield), &empty, &groups)
+            .is_err()
+    );
     let source = json!({"mcpServers":{"acme":{"command":"acme-mcp"}},"theme":"acme"}).to_string();
     let entry = json!({"command":"shield","args":["mcp","serve"]}).to_string();
     let merged = Antigravity

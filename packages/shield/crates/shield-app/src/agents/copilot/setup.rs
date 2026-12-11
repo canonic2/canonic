@@ -5,20 +5,31 @@ use std::path::Path;
 
 const COEXISTENCE: &str = "Copilot imports incompatible Shield callbacks from another host. Use a separate trusted Copilot checkout/profile without those imported hooks; existing Claude files are unchanged";
 
+fn is_copilot_command(text: &str) -> bool {
+    text.contains("--agent copilot-cli --event ")
+        || text.contains("--agent copilot --event ")
+        || text.contains("--agent 'copilot-cli' --event ")
+        || text.contains("--agent 'copilot' --event ")
+}
+
 fn incompatible(value: &Value) -> bool {
     match value {
         Value::Object(object) => {
             if recognized(value) {
-                let copilot = value["args"].as_array().is_some_and(|args| {
-                    args.windows(2).any(|pair| {
-                        pair[0] == "--agent"
-                            && matches!(pair[1].as_str(), Some("copilot-cli" | "copilot"))
-                    })
-                }) || value["command"].as_str().is_some_and(|command| {
-                    command.contains("--agent copilot-cli --event ")
-                        || command.contains("--agent copilot --event ")
+                let args_incompatible = super::super::setup::has_shield_args(value)
+                    && !value["args"].as_array().is_some_and(|args| {
+                        args.windows(2).any(|pair| {
+                            pair[0] == "--agent"
+                                && matches!(pair[1].as_str(), Some("copilot-cli" | "copilot"))
+                        })
+                    });
+                let command_incompatible = value["command"].as_str().is_some_and(|command| {
+                    super::super::setup::command_texts(command)
+                        .iter()
+                        .filter(|text| text.contains("__internal native-hook"))
+                        .any(|text| !is_copilot_command(text))
                 });
-                if !copilot {
+                if args_incompatible || command_incompatible {
                     return true;
                 }
             }
@@ -116,11 +127,8 @@ pub(super) fn document(source: Option<&str>) -> Result<Value, Error> {
 fn recognized(entry: &Value) -> bool {
     entry["command"]
         .as_str()
-        .is_some_and(|command| command.contains("__internal native-hook"))
-        || entry["args"].as_array().is_some_and(|args| {
-            args.windows(2)
-                .any(|pair| pair[0] == "__internal" && pair[1] == "native-hook")
-        })
+        .is_some_and(super::super::setup::is_shield_command)
+        || super::super::setup::has_shield_args(entry)
 }
 
 pub(super) fn capture(source: Option<&str>, expected: &HookGroups) -> Result<HookGroups, Error> {

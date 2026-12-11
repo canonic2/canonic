@@ -147,11 +147,81 @@ pub(crate) fn portable_json_mcp(
 #[cfg(test)]
 mod tests;
 
+/// Return the raw command string together with any decoded Windows PowerShell
+/// `-EncodedCommand` (or `-enc` / `-ec`) UTF-16LE payloads, so callback
+/// ownership and coexistence checks inspect both raw and encoded invocations
+/// without letting an encoded token mask a literal Shield callback.
+pub(crate) fn command_texts(command: &str) -> Vec<std::borrow::Cow<'_, str>> {
+    use base64::Engine as _;
+
+    const MAX_ENCODED_LEN: usize = 16_384;
+    let mut texts = vec![std::borrow::Cow::Borrowed(command)];
+    let mut parts = command.split_whitespace();
+    while let Some(token) = parts.next() {
+        let Some(flag) = token.strip_prefix('-').or_else(|| token.strip_prefix('/')) else {
+            continue;
+        };
+        if !(flag.eq_ignore_ascii_case("EncodedCommand")
+            || flag.eq_ignore_ascii_case("enc")
+            || flag.eq_ignore_ascii_case("ec"))
+        {
+            continue;
+        }
+        let Some(encoded) = parts.next() else {
+            break;
+        };
+        let encoded = encoded
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| {
+                encoded
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+            })
+            .unwrap_or(encoded);
+        if encoded.len() <= MAX_ENCODED_LEN
+            && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded)
+        {
+            let (pairs, remainder) = bytes.as_chunks::<2>();
+            if remainder.is_empty() {
+                let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+                if let Ok(decoded) = String::from_utf16(&units) {
+                    texts.push(std::borrow::Cow::Owned(decoded));
+                }
+            }
+        }
+    }
+    texts
+}
+
+pub(crate) fn is_shield_command(command: &str) -> bool {
+    command_texts(command)
+        .iter()
+        .any(|text| text.contains("__internal native-hook"))
+}
+
+pub(crate) fn has_shield_args(entry: &Value) -> bool {
+    entry["args"].as_array().is_some_and(|args| {
+        args.windows(2)
+            .any(|pair| pair[0] == "__internal" && pair[1] == "native-hook")
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn encode_windows_command(script: &str) -> String {
+    use base64::Engine as _;
+
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!(
+        "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
 pub(crate) fn shield_callback(entry: &Value) -> bool {
     entry["statusMessage"] == "Shield project enforcement"
-        || entry["command"]
-            .as_str()
-            .is_some_and(|command| command.contains("__internal native-hook"))
+        || entry["command"].as_str().is_some_and(is_shield_command)
+        || has_shield_args(entry)
 }
 
 /// Header scope belongs to the owned group; callbacks from other integrations

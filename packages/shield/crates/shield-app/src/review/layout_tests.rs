@@ -151,7 +151,12 @@ fn init_plans_agent_setup_for_an_explicit_file_it_will_create() {
 
     integrations::setup::desired(&folder).unwrap();
     let hook = integrations::native::hook_command(&folder, "claude", "PreToolUse").unwrap();
-    assert!(hook.contains("--config 'policy/acme.yml'"), "{hook}");
+    assert!(
+        crate::agents::setup::command_texts(&hook)
+            .iter()
+            .any(|text| text.contains("--config 'policy/acme.yml'")),
+        "{hook}"
+    );
     let entry = crate::agents::find("claude")
         .unwrap()
         .mcp_entry(&folder, &folder, &[]);
@@ -181,7 +186,12 @@ fn agent_setup_records_an_explicit_file_relative_to_the_project() {
 
     let hook = integrations::native::hook_command(&folder, "claude", "PreToolUse").unwrap();
     assert!(
-        hook.contains("--project '.' --config 'policy/config.yml' --agent claude"),
+        crate::agents::setup::command_texts(&hook)
+            .iter()
+            .any(|text| {
+                text.contains("--project '.' --config 'policy/config.yml' --agent claude")
+                    || text.contains("--project '.' --config 'policy/config.yml' --agent 'claude'")
+            }),
         "{hook}"
     );
     let entry = crate::agents::find("claude")

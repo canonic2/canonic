@@ -143,3 +143,44 @@ fn owned_callbacks_reject_changed_headers_or_ambiguous_shield_callbacks() {
         assert!(!diagnostics.is_empty(), "{mutation}");
     }
 }
+
+#[test]
+fn windows_encoded_command_callbacks_are_recognized_without_status_message() {
+    let shield_cmd = encode_windows_command(
+        "& 'C:\\Acme tools\\shield.exe' __internal native-hook --project 'C:\\Acme' --agent 'gemini' --event 'BeforeTool'; if ($LASTEXITCODE -ne 0) { exit 2 }",
+    );
+    let other_cmd = encode_windows_command("& 'C:\\Acme tools\\lint.exe' --check");
+    assert!(shield_callback(
+        &json!({"type":"command","command":shield_cmd})
+    ));
+    assert!(!shield_callback(
+        &json!({"type":"command","command":other_cmd})
+    ));
+    assert!(!shield_callback(
+        &json!({"type":"command","command":"powershell.exe -EncodedCommand !!!not-base64!!!"})
+    ));
+    // An unrelated -EncodedCommand token cannot mask a literal Shield invocation,
+    // and an invalid -EncodedCommand token does not stop decoding a later valid one.
+    let masked_literal = format!(
+        "{other_cmd}; shield __internal native-hook --project . --agent claude --event PreToolUse"
+    );
+    assert!(shield_callback(
+        &json!({"type":"command","command":masked_literal})
+    ));
+    let (_, encoded_payload) = shield_cmd.split_once(" -EncodedCommand ").unwrap();
+    let second_valid =
+        format!("powershell.exe -EncodedCommand !!!bad!!! -enc \"{encoded_payload}\"");
+    assert!(shield_callback(
+        &json!({"type":"command","command":second_valid})
+    ));
+    // Direct argv-based Shield callbacks are recognized even if statusMessage is removed.
+    assert!(shield_callback(
+        &json!({"type":"command","command":"shield","args":["__internal","native-hook","--project",".","--agent","claude","--event","PreToolUse"]})
+    ));
+
+    let desired = owned(&shield_cmd);
+    let merged = merge(None, &HookGroups::new(), &desired).unwrap();
+    assert_eq!(capture(Some(&merged), &desired).unwrap(), desired);
+    let removed = merge(Some(&merged), &desired, &HookGroups::new()).unwrap();
+    assert_eq!(parse(Some(&removed)).unwrap(), json!({}));
+}
