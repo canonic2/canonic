@@ -29,8 +29,11 @@ permissions:
 
 # A candidate builds the named commit, which may be older than the main tip
 # that dispatched it; preflight checks it is on main with successful CI.
+# Cargo and rustup back off between their own network retries; allow more.
 env:
   RELEASE_COMMIT: ${{ inputs.commit }}
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
 
 concurrency:
   group: cli-release-${{ inputs.product }}-${{ inputs.version }}
@@ -164,7 +167,7 @@ jobs:
           set -euo pipefail
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$cargo_bin/rustup" ]]; then
-            curl --proto '=https' --tlsv1.2 --retry 3 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
             /bin/sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none --profile minimal
           fi
           export PATH="$cargo_bin:$PATH"
@@ -178,7 +181,12 @@ jobs:
         run: |
           set -euo pipefail
           if ! javac -version >/dev/null 2>&1; then
-            brew install openjdk@17
+            for delay in 15 30 60 120 240 0; do
+              brew install openjdk@17 && break
+              [[ "$delay" != 0 ]] || exit 1
+              echo "brew install failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+            done
             java_home="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
             printf 'JAVA_HOME=%s\n' "$java_home" >> "$GITHUB_ENV"
             printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"

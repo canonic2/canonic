@@ -132,7 +132,8 @@ jobs:
             published=$(jq --arg version "$RELEASE_VERSION" '[.] | flatten | index($version) != null' <<< "$versions")
           else
             index="$RUNNER_TEMP/index.jsonl"
-            status=$(curl -sS -H 'Cache-Control: no-cache' -o "$index" -w '%{http_code}' \
+            # --retry backs off on timeouts and 408, 429 and 5xx answers, not on 404.
+            status=$(curl -sS --retry 5 -H 'Cache-Control: no-cache' -o "$index" -w '%{http_code}' \
               "https://index.crates.io/ca/no/canonic-$PACKAGE")
             case "$status" in
               200) ;;
@@ -150,7 +151,7 @@ jobs:
             source=$(npm view "@canonic2/lattice@$RELEASE_VERSION" gitHead --prefer-online)
           else
             crate="canonic-$PACKAGE-$RELEASE_VERSION"
-            curl -fsSL -o "$RUNNER_TEMP/$crate.crate" "https://static.crates.io/crates/canonic-$PACKAGE/$crate.crate"
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$crate.crate" "https://static.crates.io/crates/canonic-$PACKAGE/$crate.crate"
             source=$(tar -xzOf "$RUNNER_TEMP/$crate.crate" "$crate/.cargo_vcs_info.json" 2>/dev/null |
               jq -r '.git.sha1 // empty' || true)
           fi

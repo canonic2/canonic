@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# Cargo and rustup back off between their own network retries; allow more.
+env:
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
 jobs:
   check:
     name: ${{ inputs.package }} • Linux x64
@@ -58,7 +63,14 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           if [[ ! -f "$sdk/platforms/android-36/android.jar" || ! -x "$sdk/build-tools/36.0.0/d8" ]]; then
-            sdkmanager --sdk_root="$sdk" "platforms;android-36" "build-tools;36.0.0"
+            for delay in 15 30 60 120 240 0; do
+              # sdkmanager resumes partial downloads, so drop a damaged one first.
+              rm -rf "$sdk/.temp" "$sdk/.downloadIntermediates"
+              sdkmanager --sdk_root="$sdk" "platforms;android-36" "build-tools;36.0.0" && break
+              [[ "$delay" != 0 ]] || exit 1
+              echo "sdkmanager failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+            done
           fi
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
@@ -158,7 +170,7 @@ jobs:
           set -euo pipefail
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$cargo_bin/rustup" ]]; then
-            curl --proto '=https' --tlsv1.2 --retry 3 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
             /bin/sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none --profile minimal
           fi
           export PATH="$cargo_bin:$PATH"
