@@ -66,10 +66,16 @@ impl Environment {
         agent_homes
             .entry("copilot-cli".into())
             .or_insert_with(|| home.join(".copilot"));
-        agent_homes.insert(
-            "claude".into(),
-            claude_approvals::config_dir(|| Ok(home))?.settings_dir(),
-        );
+        let claude_dir = claude_approvals::config_dir(|| Ok(home))?;
+        agent_homes.insert("claude-settings".into(), claude_dir.settings_dir());
+        match claude_dir {
+            claude_approvals::UserConfigDir::Override(directory) => {
+                agent_homes.insert("claude".into(), directory);
+            }
+            claude_approvals::UserConfigDir::Home(_) => {
+                agent_homes.remove("claude");
+            }
+        }
         Ok(Self {
             lock_dir,
             agent_homes,
@@ -576,7 +582,9 @@ fn inherited_claude_rules(
         Scope::User => vec![projection::claude_settings(root, agent_homes)],
     };
     if root.scope == Scope::Project
-        && let Some(home) = agent_homes.get("claude")
+        && let Some(home) = agent_homes
+            .get("claude-settings")
+            .or_else(|| agent_homes.get("claude"))
     {
         files.push(home.join("settings.json").to_string_lossy().into_owned());
     }

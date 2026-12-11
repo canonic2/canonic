@@ -28,6 +28,65 @@ const LOCK_WAIT: Duration = Duration::from_secs(12);
 const PROJECTS: &str = "projects";
 const TRUST: &str = "hasTrustDialogAccepted";
 
+/// Claude Code's resolved user configuration directory, distinguishing the
+/// default home profile (`~/.claude.json` + `~/.claude/settings.json`) from an
+/// explicit `CLAUDE_CONFIG_DIR` override where both files live directly in the
+/// override folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserConfigDir {
+    Home(PathBuf),
+    Override(PathBuf),
+}
+
+impl UserConfigDir {
+    /// Resolve Claude Code's user configuration directory from an explicit
+    /// `CLAUDE_CONFIG_DIR` override or `home`.
+    ///
+    /// # Errors
+    /// Returns an error if `override_dir` is empty or relative.
+    pub fn resolve(home: &Path, override_dir: Option<&Path>) -> Result<Self> {
+        match override_dir {
+            Some(directory) => {
+                if !directory.is_absolute() {
+                    return Err(Error::invalid("CLAUDE_CONFIG_DIR must be absolute"));
+                }
+                Ok(Self::Override(directory.to_path_buf()))
+            }
+            None => Ok(Self::Home(home.to_path_buf())),
+        }
+    }
+
+    /// Resolve from the process `CLAUDE_CONFIG_DIR` environment variable when
+    /// set and absolute, falling back to `home`.
+    #[must_use]
+    pub fn from_env_or_home(home: PathBuf) -> Self {
+        if let Some(directory) = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            return Self::Override(directory);
+        }
+        Self::Home(home)
+    }
+
+    /// Folder holding `settings.json`: `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`.
+    #[must_use]
+    pub fn settings_dir(&self) -> PathBuf {
+        match self {
+            Self::Home(home) => home.join(".claude"),
+            Self::Override(directory) => directory.clone(),
+        }
+    }
+
+    /// Folder holding `.claude.json`: `$CLAUDE_CONFIG_DIR` or `$HOME`.
+    #[must_use]
+    pub fn state_dir(&self) -> &Path {
+        match self {
+            Self::Home(directory) | Self::Override(directory) => directory,
+        }
+    }
+}
+
 /// The folder holding a Claude Code profile's [`STATE_FILE`]: the home folder
 /// for the default profile, or the folder an absolute `CLAUDE_CONFIG_DIR`
 /// names. The folder itself may be reached through a link; the state file may

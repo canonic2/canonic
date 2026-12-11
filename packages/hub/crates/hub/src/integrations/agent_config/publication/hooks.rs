@@ -28,32 +28,12 @@ pub(super) fn is_copilot_event(key: &[String], alias: &str, list: bool) -> bool 
         [hooks] if hooks == "hooks" && !list => alias,
         _ => return false,
     };
-    matches!(event, "preToolUse" | "postToolUse" | "postToolUseFailure")
+    canonic_agent_kit::hooks::is_copilot_event(event)
 }
 
 fn copilot_envelope(text: &str, path: &str) -> Result<Value> {
-    let invalid = || Error::OwnershipConflict(format!("{path}: invalid Copilot CLI hook settings"));
-    let config =
-        canonic_mcp_kit::json::parse(text.as_bytes(), text.len()).map_err(|_| invalid())?;
-    if !config.is_object() {
-        return Err(invalid());
-    }
-    if config
-        .get("version")
-        .is_some_and(|version| version.as_u64() != Some(1))
-    {
-        return Err(Error::OwnershipConflict(format!(
-            "{path}: Copilot CLI hooks require version 1"
-        )));
-    }
-    if config.get("hooks").is_some_and(|hooks| {
-        hooks
-            .as_object()
-            .is_none_or(|events| events.values().any(|event| !event.is_array()))
-    }) {
-        return Err(invalid());
-    }
-    Ok(config)
+    canonic_agent_kit::hooks::validate_copilot_envelope(text, path)
+        .map_err(|error| Error::OwnershipConflict(error.to_string()))
 }
 
 pub(super) fn has_copilot_version(text: &str, path: &str) -> Result<bool> {

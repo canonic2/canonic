@@ -490,10 +490,13 @@ pub(crate) fn claude_settings(root: &Root, agent_homes: &BTreeMap<String, PathBu
     match root.scope {
         Scope::Project => CLAUDE_PROJECT_SETTINGS.into(),
         Scope::User => {
-            let path = agent_homes.get("claude").map_or_else(
-                || root.path.join(".claude/settings.json"),
-                |directory| directory.join("settings.json"),
-            );
+            let path = agent_homes
+                .get("claude-settings")
+                .or_else(|| agent_homes.get("claude"))
+                .map_or_else(
+                    || root.path.join(".claude/settings.json"),
+                    |directory| directory.join("settings.json"),
+                );
             path.strip_prefix(&root.path)
                 .map_or_else(|_| path.clone(), Path::to_path_buf)
                 .to_string_lossy()
@@ -580,48 +583,18 @@ fn hook_command(
 
 /// The host's name for a portable hook event, if it has one.
 pub(super) fn native_event(host: &str, event: HookEvent) -> Option<&'static str> {
-    if host == "opencode" {
-        return match event {
-            HookEvent::PreToolUse => Some("tool.execute.before"),
-            HookEvent::PostToolUse => Some("tool.execute.after"),
-            _ => None,
-        };
-    }
-    if host == "copilot-cli" {
-        return match event {
-            HookEvent::PreToolUse => Some("preToolUse"),
-            HookEvent::PostToolUse => Some("postToolUse"),
-            HookEvent::PostToolUseFailure => Some("postToolUseFailure"),
-            _ => None,
-        };
-    }
-    if host == "gemini" {
-        return match event {
-            HookEvent::PreToolUse => Some("BeforeTool"),
-            HookEvent::PostToolUse => Some("AfterTool"),
-            _ => None,
-        };
-    }
-    if host == "agy" {
-        return match event {
-            HookEvent::PreToolUse => Some("PreToolUse"),
-            HookEvent::PostToolUse => Some("PostToolUse"),
-            _ => None,
-        };
-    }
-    let name = match event {
-        HookEvent::PreToolUse => "PreToolUse",
-        HookEvent::PostToolUse => "PostToolUse",
-        HookEvent::PostToolUseFailure if host == "claude" => "PostToolUseFailure",
-        HookEvent::PermissionRequest => "PermissionRequest",
-        HookEvent::UserPromptSubmit => "UserPromptSubmit",
-        HookEvent::SessionStart => "SessionStart",
-        HookEvent::Stop => "Stop",
-        HookEvent::SessionEnd => "SessionEnd",
-        HookEvent::Interrupt if host == "codex" => "Interrupt",
-        HookEvent::PostToolUseFailure | HookEvent::Interrupt => return None,
+    let event = match event {
+        HookEvent::PreToolUse => canonic_agent_kit::hooks::Event::PreToolUse,
+        HookEvent::PostToolUse => canonic_agent_kit::hooks::Event::PostToolUse,
+        HookEvent::PostToolUseFailure => canonic_agent_kit::hooks::Event::PostToolUseFailure,
+        HookEvent::PermissionRequest => canonic_agent_kit::hooks::Event::PermissionRequest,
+        HookEvent::UserPromptSubmit => canonic_agent_kit::hooks::Event::UserPromptSubmit,
+        HookEvent::SessionStart => canonic_agent_kit::hooks::Event::SessionStart,
+        HookEvent::Stop => canonic_agent_kit::hooks::Event::Stop,
+        HookEvent::SessionEnd => canonic_agent_kit::hooks::Event::SessionEnd,
+        HookEvent::Interrupt => canonic_agent_kit::hooks::Event::Interrupt,
     };
-    matches!(host, "claude" | "codex").then_some(name)
+    canonic_agent_kit::hooks::native_event(host, event)
 }
 
 /// The file holding the host's native hooks.
@@ -634,81 +607,21 @@ fn hooks_file(
     if host == "claude" {
         return Ok(claude_settings(root, agent_homes));
     }
-    if host == "opencode" {
-        let file = format!("plugins/{server}.js");
-        return Ok(match root.scope {
-            Scope::Project => format!(".opencode/{file}"),
-            Scope::User => {
-                let path = agent_homes
-                    .get("xdg")
-                    .filter(|p| p.is_absolute())
-                    .map_or_else(
-                        || root.path.join(".config/opencode"),
-                        |dir| dir.join("opencode"),
-                    )
-                    .join(file);
-                path.strip_prefix(&root.path)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned()
-            }
-        });
-    }
-    if host == "copilot-cli" {
-        let file = format!("hooks/{server}.json");
-        return Ok(match root.scope {
-            Scope::Project => format!(".github/{file}"),
-            Scope::User => {
-                let home = agent_homes
-                    .get(host)
-                    .map_or_else(|| root.path.join(".copilot"), Clone::clone);
-                if !home.is_absolute() {
-                    return Err(Error::CapabilityUnavailable(
-                        "COPILOT_HOME must be an absolute path".into(),
-                    ));
-                }
-                let path = home.join(file);
-                path.strip_prefix(&root.path)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned()
-            }
-        });
-    }
-    if host == "gemini" || host == "agy" {
-        let relative = if host == "gemini" {
-            ".gemini/settings.json"
-        } else {
-            ".agents/hooks.json"
-        };
-        return Ok(match root.scope {
-            Scope::Project => relative.into(),
-            Scope::User => {
-                let path = if host == "gemini" {
-                    agent_homes.get(host).unwrap_or(&root.path).join(relative)
-                } else {
-                    root.path.join(".gemini/config/hooks.json")
-                };
-                path.strip_prefix(&root.path)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned()
-            }
-        });
-    }
-    Ok(match root.scope {
-        Scope::Project => ".codex/hooks.json".into(),
-        Scope::User => {
-            let path = agent_homes
-                .get("codex")
-                .map_or_else(|| root.path.join(".codex"), Clone::clone)
-                .join("hooks.json");
-            path.strip_prefix(&root.path)
-                .map_or_else(|_| path.clone(), Path::to_path_buf)
-                .to_string_lossy()
-                .into_owned()
-        }
-    })
+    let path = canonic_agent_kit::hooks::hooks_path(
+        host,
+        root.scope.into(),
+        &root.path,
+        &root.path,
+        agent_homes,
+        server,
+    )
+    .map_err(|error| Error::CapabilityUnavailable(error.to_string()))?
+    .unwrap_or_else(|| root.path.join(".codex/hooks.json"));
+    Ok(path
+        .strip_prefix(&root.path)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// One hook group per event of each of the server's hooks that `host` gets,
@@ -768,13 +681,8 @@ pub(super) fn hook_entries(
         for event in &hook.events {
             let native = native_event(host, *event)
                 .ok_or_else(|| refuse(format!("has no {event:?} hook event")))?;
-            let group = hook_group(
-                hook,
-                host,
-                &name,
-                hook_command(root, server, host, native, command)?,
-            )
-            .map_err(refuse)?;
+            let expanded = hook_command(root, server, host, native, command)?;
+            let group = hook_group(hook, host, &name, &expanded).map_err(refuse)?;
             if host == "agy" {
                 definition[native] = json!([group]);
                 continue;
@@ -892,50 +800,20 @@ fn hook_group(
     hook: &Hook,
     host: &str,
     name: &str,
-    command: String,
+    command: &str,
 ) -> std::result::Result<Value, String> {
-    if host == "copilot-cli" && (hook.matcher.is_some() || hook.status_message.is_some()) {
-        return Err("hook matchers and status messages are unsupported for Copilot CLI".into());
-    }
-    let mut handler = serde_json::Map::new();
-    handler.insert("type".into(), json!("command"));
-    handler.insert("command".into(), Value::String(command));
-    if let Some(timeout) = hook.timeout {
-        handler.insert(
-            if host == "copilot-cli" {
-                "timeoutSec"
-            } else {
-                "timeout"
-            }
-            .into(),
-            json!(if host == "gemini" {
-                timeout * 1000
-            } else {
-                timeout
-            }),
-        );
-    }
-    if host == "copilot-cli" {
-        return Ok(Value::Object(handler));
-    }
-    if host == "gemini" {
-        if hook.status_message.is_some() {
-            return Err("hook status messages are unsupported for Gemini".into());
-        }
-        handler.insert("name".into(), json!(name));
-        if let Some(description) = &hook.description {
-            handler.insert("description".into(), json!(description));
-        }
-    }
-    if let Some(message) = &hook.status_message {
-        handler.insert("statusMessage".into(), json!(message));
-    }
-    let mut group = serde_json::Map::new();
-    if let Some(matcher) = &hook.matcher {
-        group.insert("matcher".into(), json!(matcher));
-    }
-    group.insert("hooks".into(), json!([handler]));
-    Ok(Value::Object(group))
+    canonic_agent_kit::hooks::encode_group(
+        host,
+        name,
+        &canonic_agent_kit::hooks::CommandHook {
+            command,
+            matcher: hook.matcher.as_deref(),
+            timeout: hook.timeout.map(u64::from),
+            status_message: hook.status_message.as_deref(),
+            description: hook.description.as_deref(),
+        },
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn stdio_entry(

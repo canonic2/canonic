@@ -7,8 +7,17 @@ use std::collections::{BTreeMap, BTreeSet};
 #[test]
 fn every_surface_is_listed_once_with_a_destination_or_a_reason() {
     let ids: Vec<_> = ids().collect();
+    let shared_ids: Vec<_> = canonic_agent_kit::SURFACES
+        .iter()
+        .map(|surface| surface.id)
+        .collect();
+    assert_eq!(ids, shared_ids);
     let unique: BTreeSet<_> = ids.iter().collect();
     assert_eq!(ids.len(), unique.len());
+    assert_eq!(
+        get("amp").unwrap().user.unwrap().path,
+        ".config/amp/settings.json"
+    );
     for id in [
         "claude",
         "codex",

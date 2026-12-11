@@ -1,8 +1,11 @@
 //! Owned native MCP registration, review, discovery and configuration codecs.
 mod agents;
 pub mod claude;
+pub mod codex;
 mod detection;
 pub mod document;
+pub mod entries;
+pub mod hooks;
 mod inputs;
 mod preflight;
 pub mod storage;
@@ -16,9 +19,10 @@ use std::{
 };
 
 pub use agents::{
-    Format, SURFACES, Surface, SurfaceFile, VersionRequirement, catalog, surface, surfaces,
+    CONFIG_HOSTS, ConfigHost, Format, HUB, SURFACES, Surface, SurfaceFile, VersionRequirement,
+    catalog, config_host, surface, surfaces,
 };
-pub use detection::defaults_on_path as discovery_defaults;
+pub use detection::{defaults_on_path as discovery_defaults, on_path, search_path};
 pub use preflight::check as check_catalog;
 pub use workflow::{
     AgentStatus, Plan, PreparationSession, human, prepare, prepare_with_policy, relocate_project,
@@ -92,6 +96,52 @@ pub struct Options {
     /// Explicit tool approvals; `None` reuses configured approvals or current defaults.
     #[arg(skip)]
     pub approved: Option<Vec<String>>,
+}
+
+/// Terminal-only options for products whose applying authorization boundary
+/// forbids `--yes` (`Authorization::TerminalOnly`).
+#[derive(Args, Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap represents independent command-line switches as booleans"
+)]
+pub struct TerminalOptions {
+    /// Agent to install or repair; repeat for multiple agents. Omit for a picker.
+    #[arg(long = "agent")]
+    pub agents: Vec<String>,
+    /// Configure this project, or explicitly configure this OS user's agents.
+    #[arg(long, value_enum, default_value = "project")]
+    pub scope: Scope,
+    /// Remove only the selected owned registrations.
+    #[arg(long)]
+    pub remove: bool,
+    /// Start from current tool permission defaults instead of the saved selection.
+    #[arg(long, conflicts_with = "remove")]
+    pub reset_tool_permissions: bool,
+    /// Open the tool permissions picker before applying setup.
+    #[arg(long, conflicts_with = "remove")]
+    pub tool_permissions: bool,
+    /// Inspect the selected changes without writes or confirmation (also with --json).
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Explicit tool approvals; `None` reuses configured approvals or current defaults.
+    #[arg(skip)]
+    pub approved: Option<Vec<String>>,
+}
+
+impl From<TerminalOptions> for Options {
+    fn from(options: TerminalOptions) -> Self {
+        Self {
+            agents: options.agents,
+            scope: options.scope,
+            remove: options.remove,
+            reset_tool_permissions: options.reset_tool_permissions,
+            tool_permissions: options.tool_permissions,
+            dry_run: options.dry_run,
+            yes: false,
+            approved: options.approved,
+        }
+    }
 }
 
 /// One MCP tool offered on the permissions page.
@@ -175,6 +225,7 @@ impl Context {
             home,
             state: config.join("Canonic/agent-setup"),
             agent_homes: [
+                ("claude", "CLAUDE_CONFIG_DIR"),
                 ("codex", "CODEX_HOME"),
                 ("kimi", "KIMI_CODE_HOME"),
                 ("copilot-cli", "COPILOT_HOME"),

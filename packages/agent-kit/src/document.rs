@@ -38,6 +38,11 @@ pub fn git_conflict_line(text: &str) -> Option<usize> {
     None
 }
 
+/// Parse one strict JSON object, rejecting comments, trailing commas, and duplicate keys.
+pub(crate) fn parse_json_object(source: &str) -> Result<Value> {
+    Parser::parse(source, true).map(|root| root.to_value())
+}
+
 pub(crate) struct Prepared {
     /// Shared with the command's file snapshot rather than copied.
     source: Rc<str>,

@@ -121,7 +121,12 @@ macro_rules! host {
     };
 }
 
-pub(crate) const HUB: Host = host!("hub", "Hub", ".hub", "hub setup", "hub setup");
+pub(crate) const HUB: Host = Host {
+    id: canonic_agent_kit::HUB.id,
+    label: canonic_agent_kit::HUB.name,
+    publish: canonic_agent_kit::HUB.init,
+    ..host!("hub", "Hub", ".hub", "hub setup", "hub setup")
+};
 pub(in crate::review) const RETIRED_SETUP: &str = "A retired publisher owns Shield's definition. Configure Hub to review moving it, or run shield mcp setup --remove --agent box to review removing it";
 
 // The retired publisher is recognized only for existing ownership receipts.

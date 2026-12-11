@@ -986,7 +986,11 @@ fn dropped_claude_prompt_hook_records_plain_rules_immediately() {
     // The settled shape on the first run, so the next run republishes nothing.
     assert_eq!(
         record.desired,
-        Some(json!({"permission_rules":["mcp__acme__observe"],"tools":["observe"]}))
+        Some(json!({
+            "enabled_mcpjson_server": true,
+            "permission_rules": ["mcp__acme__observe"],
+            "tools": ["observe"]
+        }))
     );
     assert_eq!(record.previous, record.desired);
     let value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -2669,4 +2673,113 @@ fn inspection_surfaces_version_requirements_per_scope() {
     );
     assert_eq!(user.inspect("augment-cli", false).detail, "not registered");
     assert_eq!(project.inspect("agy", false).detail, "not registered");
+}
+
+#[test]
+fn claude_project_setup_manages_enabled_mcpjson_servers_and_respects_disabled_list() {
+    let (_temp, context) = fixture();
+    let context = with_tools(context);
+    let settings_path = context.root.join(".claude/settings.local.json");
+    let selected = options(&["claude"]);
+
+    // Fresh install adds the product to `enabledMcpjsonServers`.
+    let install_plan = prepare(&context, &selected).unwrap();
+    assert!(
+        install_plan.review()["registrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["enabled_mcpjson_server"] == true)
+    );
+    install_plan.apply().unwrap();
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(settings["enabledMcpjsonServers"], json!(["acme"]));
+
+    // Manually removing the owned `enabledMcpjsonServers` entry refuses rather
+    // than silently re-enabling it.
+    let without_enabled = json!({
+        "permissions": settings["permissions"],
+        "enabledMcpjsonServers": []
+    });
+    fs::write(&settings_path, format!("{without_enabled}\n")).unwrap();
+    assert!(matches!(
+        prepare(&context, &selected),
+        Err(Error::Conflict(_))
+    ));
+    // Restore settings before testing owned removal.
+    fs::write(&settings_path, format!("{settings}\n")).unwrap();
+
+    // Removal withdraws the owned `enabledMcpjsonServers` item.
+    let removal = Options {
+        remove: true,
+        ..selected.clone()
+    };
+    prepare(&context, &removal).unwrap().apply().unwrap();
+    let after_remove: Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(after_remove["enabledMcpjsonServers"], json!([]));
+
+    // A pre-existing user approval stays unowned and survives removal.
+    fs::write(&settings_path, r#"{"enabledMcpjsonServers":["acme"]}"#).unwrap();
+    prepare(&context, &selected).unwrap().apply().unwrap();
+    prepare(&context, &removal).unwrap().apply().unwrap();
+    let preserved: Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(preserved["enabledMcpjsonServers"], json!(["acme"]));
+
+    // An explicit rejection in `disabledMcpjsonServers` refuses setup.
+    fs::write(&settings_path, r#"{"disabledMcpjsonServers":["acme"]}"#).unwrap();
+    assert!(matches!(
+        prepare(&context, &selected),
+        Err(Error::Conflict(_))
+    ));
+}
+
+#[test]
+fn claude_config_dir_moves_user_state_and_settings_and_rejects_relative_override() {
+    let (temp, mut context) = fixture();
+    let override_dir = temp.path().canonicalize().unwrap().join("claude-cfg");
+    context
+        .agent_homes
+        .insert("claude".into(), override_dir.clone());
+    let dest = agents::destination(&context, "claude", Scope::User).unwrap();
+    assert_eq!(dest.path, override_dir.join(".claude.json"));
+    assert_eq!(
+        agents::claude_settings(&context, Scope::User),
+        override_dir.join("settings.json")
+    );
+
+    context
+        .agent_homes
+        .insert("claude".into(), PathBuf::from("relative/claude"));
+    assert!(agents::destination(&context, "claude", Scope::User).is_err());
+}
+
+#[test]
+fn terminal_options_and_public_config_host_helpers_cover_terminal_only_and_dual_layer_hub() {
+    let terminal = TerminalOptions {
+        agents: vec!["hub".into()],
+        scope: Scope::Project,
+        dry_run: true,
+        ..TerminalOptions::default()
+    };
+    let shared: Options = terminal.into();
+    assert!(!shared.yes);
+    assert_eq!(shared.agents, vec!["hub"]);
+    assert!(shared.dry_run);
+
+    let host = config_host("hub").expect("HUB exported");
+    assert_eq!(host, &HUB);
+    assert_eq!(
+        host.publish_command(Scope::User, Path::new("/tmp/project")),
+        "hub setup --scope user"
+    );
+    assert_eq!(
+        host.publish_command(Scope::Project, Path::new("/tmp/my project")),
+        "hub setup --project '/tmp/my project'"
+    );
+    let pin = host.render_local_pin("shield", "/opt/bin/shield");
+    assert!(pin.contains("schema_version: 1"));
+    assert!(pin.contains("\"/opt/bin/shield\""));
 }

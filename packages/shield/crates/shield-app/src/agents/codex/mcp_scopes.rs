@@ -98,7 +98,7 @@ fn add_hub_servers<'a>(
         .iter()
         .map(|(alias, entry)| {
             let exact = hub.servers.get(alias).is_some_and(|value| {
-                json(entry).is_some_and(|actual| published_by_hub(actual, value))
+                json(entry).is_some_and(|actual| published_by_hub(&actual, value))
             });
             (alias, entry, exact)
         })
@@ -128,37 +128,13 @@ fn add_hub_servers<'a>(
 /// Whether a server table is the one Hub recorded. When Hub's value sets no
 /// tool approval settings, Hub leaves those in the file to their owner, such
 /// as Shield's pack decisions, so they are not part of the comparison.
-fn published_by_hub(actual: serde_json::Value, recorded: &serde_json::Value) -> bool {
-    if &actual == recorded {
+fn published_by_hub(actual: &serde_json::Value, recorded: &serde_json::Value) -> bool {
+    if actual == recorded {
         return true;
     }
-    let recorded_rest = without_approvals(recorded.clone());
-    &recorded_rest == recorded && without_approvals(actual) == recorded_rest
-}
-
-/// A server table without `default_tools_approval_mode`, `disabled_tools` and
-/// each tool's `approval_mode`, dropping tool tables left empty.
-fn without_approvals(mut value: serde_json::Value) -> serde_json::Value {
-    let Some(table) = value.as_object_mut() else {
-        return value;
-    };
-    table.remove("default_tools_approval_mode");
-    table.remove("disabled_tools");
-    if let Some(tools) = table
-        .get_mut("tools")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        tools.retain(|_, settings| {
-            settings.as_object_mut().is_none_or(|settings| {
-                settings.remove("approval_mode");
-                !settings.is_empty()
-            })
-        });
-        if tools.is_empty() {
-            table.remove("tools");
-        }
-    }
-    value
+    let recorded_rest = canonic_agent_kit::codex::without_approvals(recorded);
+    &recorded_rest == recorded
+        && canonic_agent_kit::codex::without_approvals(actual) == recorded_rest
 }
 
 /// A TOML item as the JSON value Hub records for it; `None` for values JSON

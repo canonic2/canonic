@@ -5,16 +5,12 @@ use std::path::PathBuf;
 
 /// Explicit selections and removal never infer intent from installed CLIs.
 pub(super) fn defaults(context: &Context, options: &Options) -> Vec<String> {
-    defaults_on_path(context, options, &search_path())
-}
-
-fn search_path() -> Vec<PathBuf> {
-    std::env::var_os("PATH").map_or_default(|value| std::env::split_paths(&value).collect())
+    defaults_on_path(context, options, &canonic_agent_kit::search_path())
 }
 
 /// Catalog agents whose executables are on `PATH`, found without running them.
 pub(crate) fn installed() -> Vec<String> {
-    let search_path = search_path();
+    let search_path = canonic_agent_kit::search_path();
     detected(&search_path)
         .map(|host| host.id.to_owned())
         .collect()
@@ -24,7 +20,7 @@ fn detected(search_path: &[PathBuf]) -> impl Iterator<Item = &'static hosts::Sur
     hosts::SURFACES.iter().filter(move |host| {
         host.executables
             .iter()
-            .any(|name| on_path(name, search_path))
+            .any(|name| canonic_agent_kit::on_path(name, search_path))
     })
 }
 
@@ -48,27 +44,4 @@ pub(super) fn defaults_on_path(
         })
         .map(|host| host.id.to_owned())
         .collect()
-}
-
-/// Unix setup hosts use regular executable files, including symlink targets.
-/// Other platforms remain manual until native executable rules are supplied.
-fn on_path(name: &str, search_path: &[PathBuf]) -> bool {
-    search_path.iter().any(|directory| {
-        if !directory.is_absolute() {
-            return false;
-        }
-        let path = directory.join(name);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            path.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            false
-        }
-    })
 }
