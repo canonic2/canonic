@@ -463,6 +463,14 @@ pub(crate) fn project(
     projection::project(effective, selection, homes)
 }
 
+pub(crate) fn project_host(
+    effective: &super::resolve::Effective,
+    host: &str,
+    homes: &BTreeMap<String, std::path::PathBuf>,
+) -> Result<Vec<super::publication::projection::Desired>> {
+    projection::project_host(effective, host, homes)
+}
+
 /// The bundled catalog is served by the native MCP server.
 #[cfg(any(unix, windows))]
 pub(crate) mod bundled;

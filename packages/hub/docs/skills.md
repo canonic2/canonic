@@ -2,7 +2,8 @@
 
 Keep a skill under `.hub/skills/<name>/` and publish it to your chosen coding
 agents with `hub setup`. Hub currently adapts skills for
-Claude Code and Codex. It reviews the files before writing, preserves files
+Claude Code, Codex, Gemini CLI, Antigravity CLI (`agy`), GitHub Copilot CLI
+(`copilot-cli`), OpenCode, and Cursor. It reviews the files before writing, preserves files
 edited outside Hub, and records ownership for later updates and removal.
 
 Read [agent configuration](agent-configuration.md) for how `hub setup` chooses
@@ -49,9 +50,17 @@ hub setup --agent claude --agent codex
 The dry run reports each skill's result for each agent in
 `configuration.skill_outcomes`.
 
-Claude receives `.claude/skills/review-changes/`; Codex receives
-`.agents/skills/review-changes/`. These native directories are also discovered
-by other agents. The review lists affected surfaces; a host restriction cannot
+Project-scope destinations:
+
+- Claude Code: `.claude/skills/<name>/`
+- Codex, Gemini CLI, and Antigravity CLI (`agy`): `.agents/skills/<name>/` (shared when outputs are byte-identical; incompatible per-host renders refuse)
+- GitHub Copilot CLI (`copilot-cli`): `.github/skills/<name>/`
+- OpenCode: `.opencode/skills/<name>/`
+- Cursor: `.cursor/skills/<name>/`
+
+User-scope destinations (`hub setup --scope user`): `~/.claude/skills/` (or `$CLAUDE_CONFIG_DIR/skills`), `~/.agents/skills/` for Codex and Gemini CLI (or `$GEMINI_CLI_HOME/.agents/skills`), `~/.gemini/antigravity-cli/skills/` for Antigravity CLI, `~/.copilot/skills/` (or `$COPILOT_HOME/skills`) for Copilot CLI, `~/.config/opencode/skills/` (or `$XDG_CONFIG_HOME/opencode/skills`) for OpenCode, and `~/.cursor/skills/` for Cursor.
+
+Many of these native directories are also discovered by other agents. The review lists affected surfaces; a host restriction cannot
 isolate two chosen agents that read the same directory. Hub refuses that case.
 Choosing a host without a skill adapter also refuses the whole setup
 candidate, including its MCP changes. A skill's `agents` restriction does not
@@ -170,8 +179,8 @@ bits independently, while retaining the native destination's read/write permissi
 
 ## Invocation inputs and host settings
 
-Invocation inputs are separate from propagation values. For both Claude and
-Codex, explicitly choose context mode and declare ordered inputs:
+Invocation inputs are separate from propagation values. For portable skills
+across adapters, explicitly choose context mode and declare ordered inputs:
 
 ```yaml
 arguments:
@@ -189,24 +198,32 @@ or context and has no argument interpolations.
 For Claude native substitution, use `mode: native` and `${arguments.issue}` or
 `${arguments.all}` in the entry template. References must be complete
 interpolations; conditions and functions cannot inspect future invocation input.
-Codex has no admitted native substitution mapping, and neither adapter substitutes
+Other adapters have no admitted native substitution mapping, and no adapter substitutes
 arguments in supporting files. Those cases refuse. Hub escapes literal Claude
 argument tokens separately from symbolic references. Native dynamic commands
 and literal session/directory placeholders refuse.
 
 `invocation.automatic` and `invocation.user` default true. Setting automatic to
-false writes Claude's frontmatter control or Codex's `agents/openai.yaml` policy.
-Codex cannot represent user invocation disabled. Both false is invalid; use
+false writes Claude's, Copilot CLI's, or Cursor's `disable-model-invocation`
+frontmatter control, or Codex's `agents/openai.yaml` policy; Gemini CLI,
+Antigravity CLI, and OpenCode refuse `automatic: false`. Setting `user: false`
+writes `user-invocable: false` for Claude and Copilot CLI; Codex, Gemini CLI,
+Antigravity CLI, OpenCode, and Cursor refuse `user: false`. Both false is invalid; use
 `enabled: false` to withdraw a skill.
 
 Typed extensions currently admit Claude `argument-hint`, `model`, `context`,
-`agent` and `effort`, and Codex `interface` presentation fields. Codex icons must
-name selected resource files. Claude tool permission extensions are recognized
-but unsupported: required ones refuse, optional ones are omitted with a note.
-Unknown fields refuse even when optional.
+`agent` and `effort`, Codex `interface` presentation fields, Copilot CLI
+`argument-hint`, and Cursor `paths`. Codex icons must name selected resource
+files. Claude (`allowed-tools`, `disallowed-tools`) and Copilot CLI
+(`allowed-tools`) tool permission extensions are recognized as unsupported:
+required ones refuse, optional ones are omitted with a note. Unknown fields
+refuse even when optional.
 
 An optional `packages: [web, api]` list binds the skill to packages already
-declared in `.hub/config.yml`. Each receives its own rendered native instance.
+declared in `.hub/config.yml`. Each receives its own rendered native instance
+on hosts with verified package-scoped directories (Claude Code, Codex, OpenCode,
+and Cursor); hosts without verified package-scoped roots (Gemini CLI,
+Antigravity CLI, and Copilot CLI) refuse package-bound skills.
 Omitting it publishes at the scope root; `[]` selects none. Personal skills
 cannot select project packages.
 
@@ -233,8 +250,9 @@ permissions, such as `chmod 600 .hub/local/config.yml`.
 
 Private values and output are redacted in review and inspection. The native
 files receive your effective content with owner-only permissions on Unix.
-Project output still lands in `.claude/skills/<name>/` and
-`.agents/skills/<name>/` inside the working tree. Exclude those private output
+Project output still lands in the selected host skill folders (such as
+`.claude/skills/<name>/`, `.agents/skills/<name>/`, `.github/skills/<name>/`,
+`.opencode/skills/<name>/`, and `.cursor/skills/<name>/`) inside the working tree. Exclude those private output
 folders in Git (for example in `.git/info/exclude`) before committing; Hub does
 not add ignore entries. To reset, remove the relevant private setting or
 replacement, then review and publish:

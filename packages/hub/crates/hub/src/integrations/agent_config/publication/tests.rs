@@ -1542,10 +1542,10 @@ fn a_missing_skill_adapter_explains_local_disablement_and_leaves_mcp_sync_availa
             "---\nname: review\ndescription: Review code.\n---\nReview changes.\n",
         ),
     ])
-    .choosing(&["claude", "cursor"]);
+    .choosing(&["claude", "qwen"]);
     let error = p.plan(&Selection::default(), false).err().unwrap();
     assert!(matches!(error, Error::CapabilityUnavailable(_)));
-    assert!(error.to_string().contains("skill review on cursor"));
+    assert!(error.to_string().contains("skill review on qwen"));
     assert!(error.to_string().contains("skills.review.enabled: false"));
     assert!(!p.temp.path().join(".mcp.json").exists());
     let selection = Selection {
@@ -1556,12 +1556,254 @@ fn a_missing_skill_adapter_explains_local_disablement_and_leaves_mcp_sync_availa
         .unwrap()
         .apply(&p.environment())
         .unwrap();
-    assert!(p.temp.path().join(".cursor/mcp.json").exists());
+    assert!(p.temp.path().join(".qwen/settings.json").exists());
     p.edit(
         ".hub/local/config.yml",
         "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
     );
     p.sync().unwrap();
+}
+
+#[test]
+fn core_six_and_cursor_skills_publish_deduplicate_shared_roots_and_withdraw() {
+    let all_hosts = [
+        "claude",
+        "codex",
+        "gemini",
+        "agy",
+        "copilot-cli",
+        "opencode",
+        "cursor",
+    ];
+    let p = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nextensions:\n  copilot-cli:\n    metadata:\n      argument-hint: <target>\n  cursor:\n    metadata:\n      paths: src/**/*.rs\n",
+        ),
+        (".hub/skills/review/SKILL.md", "Review changes.\n"),
+    ])
+    .choosing(&all_hosts);
+
+    let chosen_hosts: Vec<String> = all_hosts.iter().map(|h| (*h).to_owned()).collect();
+    let chosen = crate::integrations::agent_config::commands::choose(
+        &p.root(),
+        None,
+        Some(&chosen_hosts),
+        Vec::new,
+    )
+    .unwrap();
+    let show = crate::integrations::agent_config::commands::effective_review(&chosen.effective);
+    let targets = show["skill_outcomes"][0]["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), all_hosts.len());
+    for target in targets {
+        assert_eq!(target["status"], "rendered", "{target}");
+        assert_eq!(target["files"], 1, "{target}");
+    }
+
+    p.sync().unwrap();
+    for path in [
+        ".claude/skills/review/SKILL.md",
+        ".agents/skills/review/SKILL.md",
+        ".github/skills/review/SKILL.md",
+        ".opencode/skills/review/SKILL.md",
+        ".cursor/skills/review/SKILL.md",
+    ] {
+        assert!(p.read(path).contains("Review changes."), "{path}");
+    }
+    assert!(
+        p.read(".github/skills/review/SKILL.md")
+            .contains("argument-hint: <target>")
+    );
+    assert!(
+        p.read(".cursor/skills/review/SKILL.md")
+            .contains("paths: src/**/*.rs")
+    );
+    assert!(
+        !p.read(".agents/skills/review/SKILL.md")
+            .contains("argument-hint")
+    );
+    assert!(
+        !p.read(".opencode/skills/review/SKILL.md")
+            .contains("paths:")
+    );
+    assert!(!p.temp.path().join(".gemini/skills").exists());
+
+    // Disabling withdraws all five skill folders cleanly.
+    p.edit(
+        ".hub/local/config.yml",
+        "schema_version: 1\nskills:\n  review:\n    enabled: false\n",
+    );
+    p.sync().unwrap();
+    for dir in [
+        ".claude/skills/review",
+        ".agents/skills/review",
+        ".github/skills/review",
+        ".opencode/skills/review",
+        ".cursor/skills/review",
+    ] {
+        assert!(!p.temp.path().join(dir).exists(), "{dir}");
+    }
+}
+
+#[test]
+fn shared_skill_roots_refuse_differing_file_plans_and_mixed_outcomes_stay_per_host() {
+    // Incompatible per-host templates targeting the shared .agents/skills root must refuse.
+    let conflict = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nfiles:\n  render:\n    - source: SKILL.md.tftpl\n      destination: SKILL.md\n",
+        ),
+        (".hub/skills/review/SKILL.md.tftpl", "Host: ${host.id}\n"),
+    ])
+    .choosing(&["codex", "gemini"]);
+    let error = conflict.plan(&Selection::default(), false).err().unwrap();
+    assert!(matches!(error, Error::OwnershipConflict(_)), "{error}");
+    assert!(error.to_string().contains(".agents/skills/review/SKILL.md"));
+
+    // Differing file sets sharing .agents/skills/<id> must refuse instead of unioning.
+    let extra_file = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nfiles:\n  copy:\n    - source: references/codex.md\n      when: host.id == \"codex\"\n",
+        ),
+        (".hub/skills/review/SKILL.md", "Review code.\n"),
+        (".hub/skills/review/references/codex.md", "Codex note.\n"),
+    ])
+    .choosing(&["codex", "gemini"]);
+    let error = extra_file.plan(&Selection::default(), false).err().unwrap();
+    assert!(matches!(error, Error::OwnershipConflict(_)), "{error}");
+    assert!(error.to_string().contains(".agents/skills/review"));
+
+    // Mixed-capability outcomes and Choice::Installed keep capable hosts when another host is unsupported.
+    let mixed = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review code.\ndisable-model-invocation: true\n---\nReview changes.\n",
+        ),
+    ]);
+    let mixed_hosts = vec!["codex".into(), "gemini".into(), "cursor".into()];
+    let chosen_mixed = crate::integrations::agent_config::commands::choose(
+        &mixed.root(),
+        None,
+        Some(&mixed_hosts),
+        Vec::new,
+    )
+    .unwrap();
+    let mixed_show =
+        crate::integrations::agent_config::commands::effective_review(&chosen_mixed.effective);
+    let statuses: BTreeMap<_, _> = mixed_show["skill_outcomes"][0]["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["host"].as_str().unwrap(), t["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(statuses["codex"], "rendered");
+    assert_eq!(statuses["cursor"], "rendered");
+    assert_eq!(statuses["gemini"], "unsupported");
+
+    let auto =
+        crate::integrations::agent_config::commands::choose(&mixed.root(), None, None, || {
+            vec!["codex".into(), "gemini".into(), "cursor".into()]
+        })
+        .unwrap();
+    assert_eq!(auto.effective.snapshot.agents, ["codex", "cursor"]);
+    assert!(auto.skipped.iter().any(|(host, _)| host == "gemini"));
+}
+
+#[test]
+fn personal_skills_honor_agent_homes_and_isolate_overridden_readers() {
+    let mut home = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nagents: [gemini, copilot-cli, opencode, agy, cursor]\n",
+        ),
+        (".hub/skills/review/SKILL.md", "Review personal code.\n"),
+    ])
+    .choosing(&["codex", "gemini", "copilot-cli", "opencode", "agy", "cursor"]);
+    home.scope = Scope::User;
+    let gemini_home = TempDir::new().unwrap();
+    let copilot_home = TempDir::new().unwrap();
+    let xdg_home = TempDir::new().unwrap();
+    let gemini_dir = gemini_home.path().canonicalize().unwrap();
+    let copilot_dir = copilot_home.path().canonicalize().unwrap();
+    let xdg_dir = xdg_home.path().canonicalize().unwrap();
+    home.agent_homes.insert("gemini".into(), gemini_dir.clone());
+    home.agent_homes
+        .insert("copilot-cli".into(), copilot_dir.clone());
+    home.agent_homes.insert("xdg".into(), xdg_dir.clone());
+
+    // Because GEMINI_CLI_HOME moves Gemini out of ~/.agents/skills, excluding codex succeeds.
+    home.sync().unwrap();
+    assert!(
+        fs::read_to_string(gemini_dir.join(".agents/skills/review/SKILL.md"))
+            .unwrap()
+            .contains("Review personal code.")
+    );
+    assert!(
+        fs::read_to_string(copilot_dir.join("skills/review/SKILL.md"))
+            .unwrap()
+            .contains("Review personal code.")
+    );
+    assert!(
+        fs::read_to_string(xdg_dir.join("opencode/skills/review/SKILL.md"))
+            .unwrap()
+            .contains("Review personal code.")
+    );
+    assert!(
+        home.read(".gemini/antigravity-cli/skills/review/SKILL.md")
+            .contains("Review personal code.")
+    );
+    assert!(
+        home.read(".cursor/skills/review/SKILL.md")
+            .contains("Review personal code.")
+    );
+    assert!(!home.temp.path().join(".agents/skills/review").exists());
+
+    // Disabling withdraws all five user-scope bundles (including overridden homes).
+    home.edit(
+        ".hub/skills/review/skill.yml",
+        "schema_version: 1\nname: review\ndescription: Review code.\nenabled: false\n",
+    );
+    home.sync().unwrap();
+    assert!(!gemini_dir.join(".agents/skills/review").exists());
+    assert!(!copilot_dir.join("skills/review").exists());
+    assert!(!xdg_dir.join("opencode/skills/review").exists());
+    assert!(
+        !home
+            .temp
+            .path()
+            .join(".gemini/antigravity-cli/skills/review")
+            .exists()
+    );
+    assert!(!home.temp.path().join(".cursor/skills/review").exists());
+
+    // Symmetric isolation: with GEMINI_CLI_HOME overridden, agents: [codex] succeeds
+    // when only codex and gemini are chosen.
+    let mut isolated = Project::new(&[
+        CONFIG,
+        (
+            ".hub/skills/review/skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review code.\nagents: [codex]\n",
+        ),
+        (".hub/skills/review/SKILL.md", "Review codex personal.\n"),
+    ])
+    .choosing(&["codex", "gemini"]);
+    isolated.scope = Scope::User;
+    isolated
+        .agent_homes
+        .insert("gemini".into(), gemini_dir.clone());
+    isolated.sync().unwrap();
+    assert!(
+        isolated
+            .read(".agents/skills/review/SKILL.md")
+            .contains("Review codex personal.")
+    );
+    assert!(!gemini_dir.join(".agents/skills/review").exists());
 }
 
 #[test]
