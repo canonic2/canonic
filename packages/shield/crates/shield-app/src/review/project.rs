@@ -326,6 +326,14 @@ pub(super) fn agent_setup_route(coverage: &Value) -> String {
                 .filter(|row| row["managed_by"].is_null())
                 .filter_map(|row| row["agent"].as_str()),
         )
+        .chain(
+            coverage["mcp_only_integrations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["owned"] == true)
+                .filter_map(|row| row["agent"].as_str()),
+        )
         .collect();
     match agents.as_slice() {
         [agent] => format!("shield mcp setup --agent {agent}"),

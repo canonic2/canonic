@@ -226,15 +226,11 @@ fn mcp_setup_targeted_removal_keeps_other_agents_hooks_and_mcp() {
         .path()
         .join(crate::agents::find("claude").unwrap().spec().hooks_path);
     let claude_before = fs::read(&claude_path).unwrap();
-    let codex = crate::agents::ADAPTERS
-        .iter()
-        .position(|a| a.spec().id == "codex")
-        .unwrap();
     let before = meta(&context);
     let plan = prepare(
         root.path(),
         &before,
-        IntegrationChoice::RemoveAgents(1 << codex),
+        IntegrationChoice::RemoveAgents(IntegrationChoice::removal_bits(&["codex"]).unwrap()),
     )
     .unwrap()
     .unwrap();
@@ -252,14 +248,10 @@ fn mcp_setup_targeted_removal_keeps_other_agents_hooks_and_mcp() {
     assert_eq!(fs::read(&claude_path).unwrap(), claude_before);
     assert!(config(root.path())["mcpServers"].get("shield").is_some());
     let before = meta(&context);
-    let claude = crate::agents::ADAPTERS
-        .iter()
-        .position(|a| a.spec().id == "claude")
-        .unwrap();
     let plan = prepare(
         root.path(),
         &before,
-        IntegrationChoice::RemoveAgents(1 << claude),
+        IntegrationChoice::RemoveAgents(IntegrationChoice::removal_bits(&["claude"]).unwrap()),
     )
     .unwrap()
     .unwrap();
@@ -732,15 +724,11 @@ fn mcp_connections_private_stdio_uses_random_indirection_without_local_values() 
         plan.desired.as_ref().unwrap().connections["codex"]["launches"]["cloud"]["token"]
             .as_str()
             .unwrap();
-    let claude = agents::ADAPTERS
-        .iter()
-        .position(|a| a.spec().id == "claude")
-        .unwrap();
     let before = meta(&context);
     let removal = prepare(
         root.path(),
         &before,
-        IntegrationChoice::RemoveAgents(1 << claude),
+        IntegrationChoice::RemoveAgents(IntegrationChoice::removal_bits(&["claude"]).unwrap()),
     )
     .unwrap()
     .unwrap();
@@ -2089,4 +2077,204 @@ fn project_setup_dry_run_and_remove_preview_without_mutating() {
 
     assert_eq!(agents::label("copilot-cli"), "GitHub Copilot CLI");
     assert_eq!(agents::label("opencode"), "OpenCode");
+    assert_eq!(agents::label("cursor"), "Cursor");
+    assert_eq!(agents::label("copilot-vscode"), "GitHub Copilot in VS Code");
+}
+
+#[test]
+fn mcp_only_surfaces_install_report_honestly_detect_drift_and_remove_cleanly() {
+    let (root, context) = fixture();
+
+    // Pre-populate a commented JSONC file for copilot-vscode with a sibling server.
+    let vscode_path = root.path().join(".vscode/mcp.json");
+    fs::create_dir_all(vscode_path.parent().unwrap()).unwrap();
+    fs::write(
+        &vscode_path,
+        "// Team VS Code servers\n{\n  \"servers\": {\n    \"other\": { \"type\": \"stdio\", \"command\": \"other\" }\n  }\n}\n",
+    )
+    .unwrap();
+
+    // Install cursor + copilot-vscode (both MCP-only).
+    let before = meta(&context);
+    let choice =
+        IntegrationChoice::Agents(IntegrationChoice::bits(&["cursor", "copilot-vscode"]).unwrap());
+    let plan = prepare(root.path(), &before, choice).unwrap().unwrap();
+    let review = super::workflow::preview(root.path(), Some(&plan));
+    let rendered = crate::review::operator::presentation::review(&review);
+    assert!(
+        rendered.contains("MCP only; no native hook enforcement"),
+        "{rendered}"
+    );
+    assert!(rendered.contains(".cursor/mcp.json"), "{rendered}");
+    assert!(rendered.contains(".vscode/mcp.json"), "{rendered}");
+    apply(&context, &before, &plan).unwrap();
+
+    // Verify files written on disk.
+    let cursor_doc: Value =
+        serde_json::from_str(&fs::read_to_string(root.path().join(".cursor/mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(cursor_doc["mcpServers"]["shield"]["command"], "shield");
+    let vscode_text = fs::read_to_string(&vscode_path).unwrap();
+    assert!(vscode_text.contains("// Team VS Code servers"));
+    assert!(vscode_text.contains("\"other\""));
+    assert!(vscode_text.contains("\"shield\""));
+
+    // Status must report mcp-only honestly without claiming native hook enforcement.
+    let status = review::project::status(&context).unwrap();
+    assert_eq!(status["integration_state"], "mcp-only");
+    assert_eq!(status["repair_needed"], false);
+    assert_eq!(status["enforcement_evidence"]["published_hooks"], "absent");
+    assert_eq!(status["coverage"]["installed_integrations"], json!([]));
+    let mcp_only = status["coverage"]["mcp_only_integrations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(mcp_only.len(), 2);
+    assert!(
+        mcp_only
+            .iter()
+            .all(|row| row["owned"] == true && row["status"] == "mcp-only")
+    );
+    assert!(
+        status["summary"]
+            .as_str()
+            .unwrap()
+            .contains("no native hook enforcement"),
+        "{}",
+        status["summary"]
+    );
+
+    // Manual edit triggers degraded status and blocks unowned overwrite.
+    let cursor_before_tamper = fs::read_to_string(root.path().join(".cursor/mcp.json")).unwrap();
+    fs::write(
+        root.path().join(".cursor/mcp.json"),
+        "{\n  \"mcpServers\": {\n    \"shield\": { \"command\": \"tampered\" }\n  }\n}\n",
+    )
+    .unwrap();
+    let degraded = review::project::status(&context).unwrap();
+    assert_eq!(degraded["integration_state"], "degraded");
+    assert_eq!(degraded["repair_needed"], true);
+    let saved = meta(&context);
+    assert!(prepare(root.path(), &saved, IntegrationChoice::agent("cursor")).is_err());
+
+    // Restore original cursor file, then remove both surfaces.
+    fs::write(root.path().join(".cursor/mcp.json"), cursor_before_tamper).unwrap();
+    let remove_choice = IntegrationChoice::RemoveAgents(
+        IntegrationChoice::removal_bits(&["cursor", "copilot-vscode"]).unwrap(),
+    );
+    let removal = prepare(root.path(), &saved, remove_choice)
+        .unwrap()
+        .unwrap();
+    assert!(removal.desired.is_none());
+    apply(&context, &saved, &removal).unwrap();
+    assert!(
+        !root.path().join(".cursor/mcp.json").exists(),
+        "empty JSON MCP file should be deleted on removal"
+    );
+    let vscode_after = fs::read_to_string(&vscode_path).unwrap();
+    assert!(vscode_after.contains("// Team VS Code servers"));
+    assert!(vscode_after.contains("\"other\""));
+    assert!(!vscode_after.contains("\"shield\""));
+}
+
+#[test]
+fn mcp_only_coexists_with_native_adapters_refuses_non_project_surfaces_and_hub_mix() {
+    let (root, context) = fixture();
+
+    // Non-project surfaces return agent-kit's exact project-scope refusal without writing.
+    let before = meta(&context);
+    for id in ["windsurf", "cline", "cline-cli", "augment", "goose"] {
+        let err = prepare(root.path(), &before, IntegrationChoice::agent(id))
+            .err()
+            .expect("should refuse non-project surface");
+        let expected = canonic_agent_kit::surface(id)
+            .unwrap()
+            .file(canonic_agent_kit::Scope::Project)
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Invalid(actual) if actual == expected),
+            "{id}: unexpected error {err}"
+        );
+    }
+
+    // Hub cannot be combined with an MCP-only surface.
+    let hub_mix = IntegrationChoice::Agents(IntegrationChoice::bits(&["hub", "cursor"]).unwrap());
+    assert!(prepare(root.path(), &before, hub_mix).is_err());
+
+    // Mixed native (claude) + MCP-only (cursor) keeps hook enforcement honest.
+    let mixed = IntegrationChoice::Agents(IntegrationChoice::bits(&["claude", "cursor"]).unwrap());
+    let plan = prepare(root.path(), &before, mixed).unwrap().unwrap();
+    apply(&context, &before, &plan).unwrap();
+
+    let status = review::project::status(&context).unwrap();
+    assert_eq!(status["integration_state"], "installed");
+    assert_eq!(
+        status["enforcement_evidence"]["published_hooks"],
+        "configured"
+    );
+    assert_eq!(
+        status["coverage"]["installed_integrations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        status["coverage"]["installed_integrations"][0]["agent"],
+        "claude"
+    );
+    assert_eq!(
+        status["coverage"]["mcp_only_integrations"][0]["agent"],
+        "cursor"
+    );
+
+    // Removing claude leaves cursor intact in mcp-only state.
+    let before = meta(&context);
+    let remove_claude =
+        IntegrationChoice::RemoveAgents(IntegrationChoice::removal_bits(&["claude"]).unwrap());
+    let plan = prepare(root.path(), &before, remove_claude)
+        .unwrap()
+        .unwrap();
+    apply(&context, &before, &plan).unwrap();
+    let status = review::project::status(&context).unwrap();
+    assert_eq!(status["integration_state"], "mcp-only");
+    assert_eq!(status["enforcement_evidence"]["published_hooks"], "absent");
+    assert!(root.path().join(".cursor/mcp.json").exists());
+
+    // Picker exposes hub + all 20 surfaces on install and hides non-project surfaces on remove.
+    let choices = super::workflow::setup_choices(root.path(), &meta(&context), false).unwrap();
+    assert_eq!(choices.len(), 1 + canonic_agent_kit::SURFACES.len());
+    for id in ["windsurf", "cline", "cline-cli", "augment", "goose"] {
+        let choice = choices.iter().find(|c| c.id == id).expect(id);
+        assert!(
+            choice.disabled.is_some(),
+            "{id} should be disabled in picker"
+        );
+    }
+    let cursor = choices.iter().find(|c| c.id == "cursor").unwrap();
+    assert!(cursor.disabled.is_none());
+    assert!(cursor.detail.contains("configured"));
+    let remove_choices =
+        super::workflow::setup_choices(root.path(), &meta(&context), true).unwrap();
+    for id in ["windsurf", "cline", "cline-cli", "augment", "goose"] {
+        assert!(
+            remove_choices.iter().all(|c| c.id != id),
+            "{id} should not appear in remove picker"
+        );
+    }
+
+    // Switching from an MCP-only surface to Hub returns an actionable direct-removal error.
+    fs::create_dir_all(root.path().join(".hub")).unwrap();
+    fs::write(root.path().join(".hub/config.yml"), "version: 1\n").unwrap();
+    let hub_err = prepare(
+        root.path(),
+        &meta(&context),
+        IntegrationChoice::agent("hub"),
+    )
+    .err()
+    .expect("switching cursor -> hub should refuse with direct removal guidance")
+    .to_string();
+    assert!(
+        hub_err.contains("Remove direct MCP-only registrations"),
+        "{hub_err}"
+    );
 }

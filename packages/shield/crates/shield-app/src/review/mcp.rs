@@ -1518,7 +1518,9 @@ fn integration_recovery(context: &Context, data: &mut Value) {
             .flat_map(|key| data["coverage"][key].as_array().into_iter().flatten())
             .filter(|row| row["status"] == "degraded")
             .filter_map(|row| row["agent"].as_str())
-            .filter(|agent| crate::agents::find(agent).is_some())
+            .filter(|agent| {
+                crate::agents::find(agent).is_some() || canonic_agent_kit::surface(agent).is_some()
+            })
             .collect::<std::collections::BTreeSet<_>>();
         let host = &data["coverage"]["host_integration"];
         let host_status = host["status"].as_str();

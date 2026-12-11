@@ -85,6 +85,7 @@ pub(in crate::review) fn desired(root: &Path) -> Result<Registration, Error> {
         binary,
         version: env!("CARGO_PKG_VERSION").into(),
         agents: std::collections::BTreeMap::new(),
+        mcp_surfaces: std::collections::BTreeMap::new(),
         interceptor: None,
         default_mode: std::collections::BTreeMap::new(),
         approved_tools: None,
@@ -196,6 +197,7 @@ pub(in crate::review) fn prepare_with(
     check_hub_alone(choice, desired.as_ref())?;
     if desired.as_ref().is_some_and(|registration| {
         registration.agents.is_empty()
+            && registration.mcp_surfaces.is_empty()
             && registration.definition.is_none()
             && registration.interceptor.is_none()
     }) {
@@ -272,16 +274,22 @@ fn check_hub_alone(choice: IntegrationChoice, desired: Option<&Registration>) ->
         && let Some(registration) = desired
         && let Some(definition) = &registration.definition
         && definition.host() == &host_definition::HUB
-        && registration
+        && (registration
             .agents
             .keys()
             .any(|agent| definition.covers(agent))
+            || !registration.mcp_surfaces.is_empty())
     {
         if choice.host() == Some(&host_definition::HUB)
             && registration.agents.contains_key("copilot-cli")
         {
             return Err(Error::Invalid(
                 "Remove the direct Copilot installation with shield mcp setup --remove --agent copilot-cli before setting up Hub",
+            ));
+        }
+        if choice.host() == Some(&host_definition::HUB) && !registration.mcp_surfaces.is_empty() {
+            return Err(Error::Invalid(
+                "Remove direct MCP-only registrations with shield mcp setup --remove --agent <agent> before setting up Hub",
             ));
         }
         return Err(Error::Invalid(
@@ -314,7 +322,7 @@ fn selected_targets(choice: IntegrationChoice) -> Vec<String> {
     host_definition::RECEIPT_HOSTS
         .into_iter()
         .map(|host| host.id)
-        .chain(agents::ADAPTERS.iter().map(|a| a.spec().id))
+        .chain(canonic_agent_kit::SURFACES.iter().map(|s| s.id))
         .filter(|id| choice.contains(id))
         .map(str::to_owned)
         .collect()
@@ -421,6 +429,7 @@ pub(in crate::review) fn prepare_files(
         files,
         repair_hooks,
     )?;
+    super::mcp_surfaces::prepare(root, choice, previous, desired.as_deref_mut(), files)?;
     prepare_host(
         root,
         choice,
@@ -566,7 +575,16 @@ pub(in crate::review) fn capture_initial(
             }
         }
     }
-    Ok((!captured.agents.is_empty()).then_some(captured))
+    for surface in canonic_agent_kit::SURFACES {
+        let id = surface.id;
+        if super::mcp_surfaces::is_mcp_only(id)
+            && choice.contains(id)
+            && let Some(existing) = super::mcp_surfaces::capture_matching(root, id)?
+        {
+            captured.mcp_surfaces.insert(id.into(), existing);
+        }
+    }
+    Ok((!captured.agents.is_empty() || !captured.mcp_surfaces.is_empty()).then_some(captured))
 }
 
 /// Carry legacy default modes through integration maintenance.
@@ -677,6 +695,48 @@ fn host_rows(p: &Plan) -> Vec<Value> {
         .collect()
 }
 
+fn mcp_only_rows(p: &Plan) -> Vec<Value> {
+    canonic_agent_kit::SURFACES
+        .iter()
+        .map(|s| s.id)
+        .filter(|id| super::mcp_surfaces::is_mcp_only(id) && p.affects(id))
+        .filter_map(|agent| {
+            let before = p.previous.as_ref().and_then(|r| r.mcp_surfaces.get(agent));
+            let after = p.desired.as_ref().and_then(|r| r.mcp_surfaces.get(agent));
+            let change = match (before, after) {
+                (None, None) => return None,
+                (None, Some(_)) => "added",
+                (Some(_), None) => "removed",
+                (Some(b), Some(a)) if b == a => "unchanged",
+                _ => "updated",
+            };
+            Some(json!({
+                "agent": agent,
+                "change": change,
+                "hooks": [],
+                "removed_hooks": [],
+                "mcp_server": "shield",
+                "mcp_ownership": "shield",
+                "mcp_only": true
+            }))
+        })
+        .collect()
+}
+
+fn default_mode_preview(p: &Plan) -> serde_json::Map<String, Value> {
+    crate::agents::ADAPTERS
+        .iter()
+        .filter(|a| a.spec().needs_default_mode && p.affects(a.spec().id))
+        .filter_map(|a| {
+            let id = a.spec().id;
+            let before = p.previous.as_ref().and_then(|r| r.default_mode.get(id));
+            let after = p.desired.as_ref().and_then(|r| r.default_mode.get(id));
+            before.or(after)?;
+            Some((id.to_owned(), json!({"before":before,"after":after})))
+        })
+        .collect()
+}
+
 /// The operator review of an integration plan: each agent's hooks and MCP
 /// server, the Codex default mode and every owned file's exact before/after.
 pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
@@ -734,18 +794,12 @@ pub(in crate::review) fn preview(root: &Path, plan: Option<&Plan>) -> Value {
             json!({"agent":host.id,"label":host.label,"publish":host.publish,
             "direct_installations":direct,"handed_over":p.handed_over})
         });
-    let agents: Vec<_> = host_rows.into_iter().chain(native).collect();
-    let modes = crate::agents::ADAPTERS
-        .iter()
-        .filter(|a| a.spec().needs_default_mode && p.affects(a.spec().id))
-        .filter_map(|a| {
-            let id = a.spec().id;
-            let before = p.previous.as_ref().and_then(|r| r.default_mode.get(id));
-            let after = p.desired.as_ref().and_then(|r| r.default_mode.get(id));
-            before.or(after)?;
-            Some((id.to_owned(), json!({"before":before,"after":after})))
-        })
-        .collect::<serde_json::Map<String, Value>>();
+    let agents: Vec<_> = host_rows
+        .into_iter()
+        .chain(native)
+        .chain(mcp_only_rows(p))
+        .collect();
+    let modes = default_mode_preview(p);
     let (tool_approvals, approval_changes) = tool_approval_preview(p);
     let binary_changed =
         p.previous

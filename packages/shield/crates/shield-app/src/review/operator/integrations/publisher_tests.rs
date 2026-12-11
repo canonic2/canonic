@@ -677,11 +677,11 @@ fn a_fresh_worktree_adopts_its_committed_hub_definition() {
 
 #[test]
 fn hub_is_listed_first_on_every_agent_page() {
-    let rows = workflow::rows(|_| "Acme host", "Acme agent");
+    let rows = workflow::rows(|_| "Acme host", "Acme agent", "Acme MCP only", true);
     assert_eq!((rows[0].0, rows[0].1), ("hub", "Hub"));
     let rest: Vec<_> = rows[1..].iter().map(|row| row.0).collect();
-    let adapters: Vec<_> = agents::ADAPTERS.iter().map(|a| a.spec().id).collect();
-    assert_eq!(rest, adapters);
+    let surfaces: Vec<_> = canonic_agent_kit::SURFACES.iter().map(|s| s.id).collect();
+    assert_eq!(rest, surfaces);
 }
 
 #[test]

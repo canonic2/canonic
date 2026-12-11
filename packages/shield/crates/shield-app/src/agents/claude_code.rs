@@ -204,8 +204,7 @@ impl AgentAdapter for ClaudeCode {
         )
     }
     fn mcp_entry(&self, _binary: &Path, root: &Path, _approved: &[String]) -> String {
-        json!({"type":"stdio","command":"shield","args":super::setup::serve_args(root, SPEC.id)})
-            .to_string()
+        super::setup::stdio_mcp_entry(root, SPEC.id)
     }
     fn has_mcp_entry(&self, source: &str) -> Result<bool, Error> {
         let config = crate::json::parse(source.as_bytes())

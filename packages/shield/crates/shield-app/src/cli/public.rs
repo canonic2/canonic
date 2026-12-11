@@ -303,23 +303,16 @@ pub enum PendingSetup {
     Cancel,
 }
 
-/// The integrations `--agent` accepts: Hub first, then the native agent adapters.
+/// The integrations `--agent` accepts: Hub first, then every `canonic-agent-kit` surface.
 pub(crate) fn integration_names() -> clap::builder::PossibleValuesParser {
-    clap::builder::PossibleValuesParser::new(integration_ids())
-}
-
-fn integration_ids() -> impl Iterator<Item = &'static str> {
-    crate::review::integrations::host_definition::HOSTS
-        .into_iter()
-        .map(|host| host.id)
-        .chain(crate::agents::ADAPTERS.iter().map(|a| a.spec().id))
+    clap::builder::PossibleValuesParser::new(crate::review::integrations::integration_ids())
 }
 
 fn maintenance_integration_names() -> clap::builder::PossibleValuesParser {
     use crate::review::integrations::host_definition::BOX;
     use clap::builder::PossibleValue;
     clap::builder::PossibleValuesParser::new(
-        integration_ids()
+        crate::review::integrations::integration_ids()
             .map(PossibleValue::new)
             .chain([PossibleValue::new(BOX.id).hide(true)]),
     )
@@ -923,13 +916,32 @@ mod mcp_setup_tests {
     #[test]
     fn setup_and_init_accept_only_registered_agent_ids() {
         for args in [
-            vec!["shield", "mcp", "setup", "--agent", "kimi"],
+            vec!["shield", "mcp", "setup", "--agent", "unknown-agent"],
             vec!["shield", "mcp", "setup", "all"],
-            vec!["shield", "init", "--agent", "kimi"],
+            vec!["shield", "init", "--agent", "unknown-agent"],
             vec!["shield", "init", "--agent", "codex", "--no-setup"],
-            vec!["shield", "setup", "--agent", "kimi"],
+            vec!["shield", "setup", "--agent", "unknown-agent"],
+            vec![
+                "shield",
+                "__internal",
+                "native-hook",
+                "--project",
+                ".",
+                "--agent",
+                "kimi",
+            ],
+            vec![
+                "shield", "session", "token", "create", "--agent", "kimi", "--mode", "default",
+            ],
         ] {
             assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
+        for args in [
+            vec!["shield", "mcp", "setup", "--agent", "kimi"],
+            vec!["shield", "init", "--agent", "cursor"],
+            vec!["shield", "setup", "--agent", "copilot-vscode"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
         }
         let cli = Cli::try_parse_from(["shield", "init", "--agent", "codex", "--agent", "claude"])
             .unwrap();

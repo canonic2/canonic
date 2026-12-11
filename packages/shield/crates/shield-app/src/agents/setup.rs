@@ -63,6 +63,22 @@ pub(crate) fn serve_args(root: &std::path::Path, agent: &str) -> Vec<String> {
     serve_args_for_project(root, agent, ".")
 }
 
+/// Encode Shield's generated project stdio MCP server entry for `agent` via
+/// `canonic-agent-kit`.
+pub(crate) fn stdio_mcp_entry(root: &std::path::Path, agent: &str) -> String {
+    let args = serve_args(root, agent);
+    canonic_agent_kit::entries::encode_stdio(
+        agent,
+        "shield",
+        "shield",
+        &args,
+        None,
+        &BTreeMap::new(),
+    )
+    .expect("stdio MCP entry without env mappings cannot fail")
+    .to_string()
+}
+
 pub(super) fn serve_args_for_project(
     root: &std::path::Path,
     agent: &str,

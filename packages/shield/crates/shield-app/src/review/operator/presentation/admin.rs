@@ -193,12 +193,15 @@ fn integration(value: &Value) -> (String, bool) {
         if !removed.is_empty() {
             let _ = write!(out, " · remove hooks {removed}");
         }
+        if agent["mcp_only"] == true {
+            out.push_str(" · MCP only (no native hook enforcement)");
+        }
         if agent["mcp_ownership"] == "external" {
             out.push_str(" · uses an externally managed MCP entry");
         }
         out.push('\n');
     }
-    if rows(&value["agents"]).any(|agent| agent["change"] == "added") {
+    if rows(&value["agents"]).any(|agent| agent["change"] == "added" && agent["mcp_only"] != true) {
         out.push_str("Registered agents gain the adapter's scoped access to skill, temporary, and supported session files.\n");
     }
     if value["binary"].is_string() {

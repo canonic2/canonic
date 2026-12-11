@@ -7,13 +7,9 @@ pub(crate) const TOOL: &str = "setup";
 pub(crate) const DESCRIPTION: &str = "Set up or repair Shield for this connection's project. Reuse saved integration choices or detect the project's publisher or agent. Select a profile to add Baseline to a new project. Changes require human confirmation; unchanged setup does not.";
 
 pub(crate) fn schema() -> Value {
-    let ids: Vec<_> = integrations::host_definition::HOSTS
-        .iter()
-        .map(|host| host.id)
-        .chain(crate::agents::ADAPTERS.iter().map(|a| a.spec().id))
-        .collect();
+    let ids: Vec<_> = integrations::integration_ids().collect();
     json!({"type":"object","additionalProperties":false,"properties":{
-        "agents":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","enum":ids}},
+        "agents":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","enum":ids}},
         "profile":{"type":"string","enum":["loose","recommended","strict"],"description":"Select Baseline and its profile for a new project."}
     }})
 }
@@ -93,9 +89,20 @@ pub(in crate::review) fn saved_agents(
             // only the publisher route, which can replace the retired receipt.
             return Ok(Some(vec![host_definition::HUB.id.into()]));
         }
-        return Ok(Some(registration.agents.into_keys().collect()));
+        return Ok(Some(
+            registration
+                .agents
+                .into_keys()
+                .chain(registration.mcp_surfaces.into_keys())
+                .collect(),
+        ));
     }
-    Ok((!registration.agents.is_empty()).then(|| registration.agents.into_keys().collect()))
+    let saved: Vec<String> = registration
+        .agents
+        .into_keys()
+        .chain(registration.mcp_surfaces.into_keys())
+        .collect();
+    Ok((!saved.is_empty()).then_some(saved))
 }
 
 pub(crate) fn receipt(root: &Path, mut status: Value, outcome: &str) -> Value {

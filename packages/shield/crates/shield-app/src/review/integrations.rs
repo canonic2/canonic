@@ -75,6 +75,7 @@ pub(crate) fn protected_files() -> &'static [&'static str] {
                 .chain(a.spec().settings_paths.iter().copied())
         }))
         .chain(host_definition::paths())
+        .chain(mcp_surfaces::project_paths().iter().copied())
         .chain([legacy::BASE])
         .collect()
     })
@@ -87,8 +88,17 @@ mod claude_permissions;
 mod codex_permissions;
 mod connections;
 pub(crate) use activation::resume_launch as resume_mcp_launch;
-mod legacy;
+pub(in crate::review) mod legacy;
 pub(crate) use legacy::BASE as LEGACY_INTERCEPTOR_PATH;
+pub(crate) mod mcp_surfaces;
+
+/// All setup integration IDs in canonical order: Hub first, then every `canonic-agent-kit` surface.
+pub(crate) fn integration_ids() -> impl Iterator<Item = &'static str> {
+    host_definition::HOSTS
+        .into_iter()
+        .map(|host| host.id)
+        .chain(canonic_agent_kit::SURFACES.iter().map(|surface| surface.id))
+}
 pub(in crate::review) mod project_sources;
 pub(in crate::review) mod setup;
 pub(crate) use connections::{mcp_projection, resolve_mcp_token};
@@ -120,6 +130,11 @@ pub(in crate::review) struct Registration {
     pub(in crate::review) version: String,
     pub(in crate::review) entry: Value,
     pub(in crate::review) agents: std::collections::BTreeMap<String, native::Installation>,
+    /// Owned project MCP-only registrations for `canonic-agent-kit` surfaces
+    /// without a native Shield hook adapter.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(in crate::review) mcp_surfaces:
+        std::collections::BTreeMap<String, mcp_surfaces::Installation>,
     /// Exact assets retained by the earliest installed Claude mod integration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::review) interceptor: Option<legacy::Installation>,
@@ -200,6 +215,9 @@ pub(in crate::review) fn registration(meta: &Value) -> Result<Option<Registratio
     {
         return Err(Error::Invalid("unknown owned agent adapter"));
     }
+    for (id, installation) in &registration.mcp_surfaces {
+        mcp_surfaces::validate_owned(id, installation)?;
+    }
     if let Some(interceptor) = &registration.interceptor {
         interceptor.validate()?;
     }
@@ -220,17 +238,16 @@ pub(in crate::review) fn pending(meta: &Value) -> Result<Option<Plan>, Error> {
     let plan: Plan = serde_json::from_value(source)
         .map_err(|_| Error::Invalid("invalid integration repair plan"))?;
     maintenance::validate(&plan)?;
-    if [plan.previous.as_ref(), plan.desired.as_ref()]
+    for reg in [plan.previous.as_ref(), plan.desired.as_ref()]
         .into_iter()
         .flatten()
-        .any(|registration| {
-            registration
-                .agents
-                .keys()
-                .any(|id| agents::find(id).is_none())
-        })
     {
-        return Err(Error::Invalid("unknown owned agent adapter"));
+        if reg.agents.keys().any(|id| agents::find(id).is_none()) {
+            return Err(Error::Invalid("unknown owned agent adapter"));
+        }
+        for (id, installation) in &reg.mcp_surfaces {
+            mcp_surfaces::validate_owned(id, installation)?;
+        }
     }
     legacy::validate_plan(&plan)?;
     Ok(Some(plan))
@@ -886,6 +903,16 @@ fn diagnose_registered<'a>(
         }
         agents.push(agent.as_str());
     }
+    for (surface, installation) in &r.mcp_surfaces {
+        let before = diagnostics.len();
+        if mcp_surfaces::diagnose(root, surface, installation, diagnostics).is_err() {
+            diagnostics.push("owned MCP entry missing or changed");
+        }
+        if diagnostics.len() != before || unsettled.is_some_and(|p| p.affects(surface)) {
+            degraded.insert(surface.as_str());
+        }
+        agents.push(surface.as_str());
+    }
     let mut legacy_interceptor = Value::Null;
     if let Some(interceptor) = &r.interceptor {
         let before = diagnostics.len();
@@ -1100,7 +1127,9 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
             );
         }
         let published = reporting::host_hooks(root, registered.as_ref(), state, &mut diagnostics);
-        let mcp_only = reporting::mcp_only(root, registered.as_ref(), &published, &mut diagnostics);
+        let mut mcp_only =
+            reporting::mcp_only(root, registered.as_ref(), &published, &mut diagnostics);
+        mcp_only.extend(owned_mcp_only_rows(registered.as_ref(), &degraded));
         let healthy = diagnostics.is_empty();
         let mut report = json!({
             "binary_inspection":registered.as_ref().map(|registration| json!({
@@ -1112,17 +1141,8 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
             "mcp_only_integrations":mcp_only,
             "legacy_interceptor":legacy_interceptor,
             "mcp_connections":connections,
-            "registered_integrations":agents.iter().map(|agent|json!({"agent":agent,"surface":"mcp","status":if degraded.contains(agent) {"degraded"} else {"registered"}})).collect::<Vec<_>>(),
-            "installed_integrations":registered.as_ref().map_or_default(|r|r.agents.keys().map(|agent| {
-                let adapter=agents::find(agent);
-                let categories=adapter.map_or_default(crate::agents::AgentAdapter::working_file_categories);
-                json!({"agent":agent,"surface":"native-hooks","status":if degraded.contains(agent.as_str()) {"degraded"} else {"installed"},
-                    "events":r.agents[agent].groups.keys().collect::<Vec<_>>(),
-                    "working_files":{"categories":categories,"session_discovery":"request-time","runtime_assets":if categories.contains(&"runtime_assets") {"supported"} else {"unsupported"},"non_temporary_scratch":if categories.contains(&"non_temporary_scratch") {"supported"} else {"unsupported"}},
-                    "native_approval":adapter.is_some_and(|a|a.approval(agents::Event::Before)==crate::enforcement::protocol::NativeApproval::Prompt),
-                    "permission_request":adapter.is_some_and(|a|a.spec().events.iter().any(|(event,e)|*e==agents::Event::Permission && r.agents[agent].groups.contains_key(*event))),
-                    "default_mode":if adapter.is_some_and(|a|a.spec().needs_default_mode) { json!(default_mode(&meta,&state.settings,agent).unwrap_or_default()) } else { Value::Null }})
-            }).collect::<Vec<_>>()),
+            "registered_integrations":registered_integration_rows(&agents, &degraded),
+            "installed_integrations":installed_integration_rows(registered.as_ref(), &meta, state, &degraded),
             "diagnostics":diagnostics,"repair_needed":!healthy,"hook_ownership_conflicts":ownership_conflicts,
             "tool_interception":if registered.as_ref().is_some_and(|r|!r.agents.is_empty()) {"native hooks installed; host loading is unverified"} else if !legacy_interceptor.is_null() {"legacy text-read interceptor installed; host loading is unverified"} else if host_integration.is_null() {"not installed"} else if host_integration["agent"] == host_definition::HUB.id {"native hooks defined for Hub to publish; host loading is unverified"} else {"retired publisher registration; host loading is unverified"},
             "live_host_verification":"unverified",
@@ -1136,6 +1156,75 @@ pub(in crate::review) fn status(context: &Context, state: &State) -> Value {
         Ok::<_, Error>(report)
     })();
     inspected.unwrap_or_else(|e| json!({"registered_integrations":[],"installed_integrations":[],"diagnostics":[e.to_string()],"repair_needed":true,"tool_interception":"unknown","live_host_verification":"unverified","verification":{"state":"unverified"}}))
+}
+
+fn installed_integration_rows(
+    registered: Option<&Registration>,
+    meta: &Value,
+    state: &State,
+    degraded: &std::collections::BTreeSet<&str>,
+) -> Vec<Value> {
+    registered.map_or_default(|r| {
+        r.agents
+            .keys()
+            .map(|agent| {
+                let adapter = agents::find(agent);
+                let categories =
+                    adapter.map_or_default(crate::agents::AgentAdapter::working_file_categories);
+                json!({
+                    "agent": agent,
+                    "surface": "native-hooks",
+                    "status": if degraded.contains(agent.as_str()) { "degraded" } else { "installed" },
+                    "events": r.agents[agent].groups.keys().collect::<Vec<_>>(),
+                    "working_files": {
+                        "categories": categories,
+                        "session_discovery": "request-time",
+                        "runtime_assets": if categories.contains(&"runtime_assets") { "supported" } else { "unsupported" },
+                        "non_temporary_scratch": if categories.contains(&"non_temporary_scratch") { "supported" } else { "unsupported" }
+                    },
+                    "native_approval": adapter.is_some_and(|a| a.approval(agents::Event::Before) == crate::enforcement::protocol::NativeApproval::Prompt),
+                    "permission_request": adapter.is_some_and(|a| a.spec().events.iter().any(|(event, e)| *e == agents::Event::Permission && r.agents[agent].groups.contains_key(*event))),
+                    "default_mode": if adapter.is_some_and(|a| a.spec().needs_default_mode) { json!(default_mode(meta, &state.settings, agent).unwrap_or_default()) } else { Value::Null }
+                })
+            })
+            .collect()
+    })
+}
+
+fn owned_mcp_only_rows(
+    registered: Option<&Registration>,
+    degraded: &std::collections::BTreeSet<&str>,
+) -> Vec<Value> {
+    registered
+        .into_iter()
+        .flat_map(|r| r.mcp_surfaces.keys())
+        .map(|surface| {
+            json!({
+                "agent": surface,
+                "surface": "mcp",
+                "owned": true,
+                "status": if degraded.contains(surface.as_str()) { "degraded" } else { "mcp-only" },
+                "live_host_verification": "unverified"
+            })
+        })
+        .collect()
+}
+
+fn registered_integration_rows(
+    agents: &[&str],
+    degraded: &std::collections::BTreeSet<&str>,
+) -> Vec<Value> {
+    agents
+        .iter()
+        .map(|agent| {
+            json!({
+                "agent": agent,
+                "surface": "mcp",
+                "mcp_only": mcp_surfaces::is_mcp_only(agent),
+                "status": if degraded.contains(agent) { "degraded" } else { "registered" }
+            })
+        })
+        .collect()
 }
 
 fn diagnose_publisher_outputs(

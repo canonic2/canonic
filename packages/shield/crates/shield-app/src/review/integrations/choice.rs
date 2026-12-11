@@ -59,9 +59,9 @@ impl IntegrationChoice {
                 if agent == host_definition::HUB.id {
                     return bits & HUB_BIT != 0;
                 }
-                crate::agents::ADAPTERS
+                canonic_agent_kit::SURFACES
                     .iter()
-                    .position(|a| a.spec().id == agent)
+                    .position(|s| s.id == agent)
                     .is_some_and(|i| i < ADAPTER_LIMIT && bits & (1 << i) != 0)
             }
             Self::Keep => false,
@@ -113,9 +113,9 @@ impl IntegrationChoice {
                 bits |= HUB_BIT;
                 continue;
             }
-            let index = crate::agents::ADAPTERS
+            let index = canonic_agent_kit::SURFACES
                 .iter()
-                .position(|a| a.spec().id == id.as_ref())
+                .position(|s| s.id == id.as_ref())
                 .filter(|index| *index < ADAPTER_LIMIT)
                 .ok_or(Error::Invalid(
                     "unknown Shield integration; select a registered agent or Hub",

@@ -156,7 +156,7 @@ impl AgentAdapter for Gemini {
         super::setup::merge(source, old, new)
     }
     fn mcp_entry(&self, _binary: &Path, root: &Path, _: &[String]) -> String {
-        json!({"command":"shield","args":super::setup::serve_args(root, SPEC.id)}).to_string()
+        super::setup::stdio_mcp_entry(root, SPEC.id)
     }
     fn migrate_hooks(
         &self,
