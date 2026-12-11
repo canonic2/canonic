@@ -281,7 +281,39 @@ fn release_cppflags(target: &str, mut flags: OsString) -> OsString {
     flags.push(format!(
         r#"-UENGINESDIR -UMODULESDIR -DENGINESDIR="\"{libdir}/engines-3\"" -DMODULESDIR="\"{libdir}/ossl-modules\"""#
     ));
+    // On Windows, openssl-src also places OPENSSLDIR under that prefix.
+    if target.ends_with("-msvc") {
+        flags.push(r#" -UOPENSSLDIR -DOPENSSLDIR="\"C:/Program Files/Common Files/SSL\"""#);
+    }
     flags
+}
+
+/// MSVC's `cl` reads extra options from `CL` on every call, including the
+/// vendored OpenSSL makefiles that ignore the cc crate's flags. Trimming each
+/// publisher folder keeps it out of `__FILE__` strings in C dependencies.
+fn release_cl(mappings: &[(PathBuf, &str)], inherited: OsString) -> Result<OsString> {
+    let mut prefixes: Vec<String> = mappings
+        .iter()
+        .map(|(path, _)| path.to_string_lossy().trim_end_matches('\\').to_owned())
+        .filter(|path| !path.starts_with(r"\\?\"))
+        .collect();
+    // Longest first, so a folder inside another is trimmed whole.
+    prefixes.sort_by_key(|path| std::cmp::Reverse(path.len()));
+    prefixes.dedup();
+    let mut flags = inherited;
+    for prefix in prefixes {
+        // CL reserves `=` and `#`, and quoting would need escaping the final backslash.
+        if prefix.contains(['=', '#', '"', ' ']) {
+            return Err(format!(
+                "Move the build out of {prefix}: MSVC cannot trim a folder whose path contains a space, '=', '#' or '\"'"
+            ));
+        }
+        if !flags.is_empty() {
+            flags.push(" ");
+        }
+        flags.push(format!(r"/d1trimfile:{prefix}\"));
+    }
+    Ok(flags)
 }
 
 fn verify_remapping(binary: &Path, mappings: &[(PathBuf, &str)]) -> Result<()> {
@@ -334,6 +366,9 @@ fn native(
     let mappings = publisher_mappings(&target_directory, &sysroot)?;
     let flags = release_rustflags(target, &mappings);
     let cppflags = release_cppflags(target, std::env::var_os("CPPFLAGS").unwrap_or_default());
+    let cl = windows
+        .then(|| release_cl(&mappings, std::env::var_os("CL").unwrap_or_default()))
+        .transpose()?;
     run_within(
         Command::new("cargo")
             .args(["fetch", "--locked", "--target", target])
@@ -359,6 +394,9 @@ fn native(
             .env("CPPFLAGS", &cppflags)
             .env("CC_SHELL_ESCAPED_FLAGS", "1")
             .current_dir(&package);
+        if let Some(cl) = &cl {
+            cargo.env("CL", cl);
+        }
         cargo
     };
     let crates = notices::metadata(&mut build(), target)?;
@@ -529,7 +567,8 @@ mod tests {
             concat!(
                 r#"-DVALUE="with spaces" -DOTHER=1 -UENGINESDIR -UMODULESDIR "#,
                 r#"-DENGINESDIR="\"C:/Program Files/OpenSSL/lib/engines-3\"" "#,
-                r#"-DMODULESDIR="\"C:/Program Files/OpenSSL/lib/ossl-modules\"""#,
+                r#"-DMODULESDIR="\"C:/Program Files/OpenSSL/lib/ossl-modules\"" "#,
+                r#"-UOPENSSLDIR -DOPENSSLDIR="\"C:/Program Files/Common Files/SSL\"""#,
             )
         );
     }
@@ -557,7 +596,29 @@ mod tests {
                 "-UMODULESDIR",
                 r#"-DENGINESDIR="C:/Program Files/OpenSSL/lib/engines-3""#,
                 r#"-DMODULESDIR="C:/Program Files/OpenSSL/lib/ossl-modules""#,
+                "-UOPENSSLDIR",
+                r#"-DOPENSSLDIR="C:/Program Files/Common Files/SSL""#,
             ]
+        );
+    }
+
+    #[test]
+    fn msvc_trims_every_publisher_folder_longest_first() {
+        let mappings = [
+            (PathBuf::from(r"C:\Users\acme"), "/publisher"),
+            (PathBuf::from(r"\\?\C:\Users\acme"), "/publisher"),
+            (PathBuf::from(r"C:\Users\acme\.cargo\"), "/cargo"),
+            (PathBuf::from(r"D:\a\work\target"), "/build"),
+        ];
+        assert_eq!(
+            release_cl(&mappings, OsString::from("/nologo")).unwrap(),
+            r"/nologo /d1trimfile:C:\Users\acme\.cargo\ /d1trimfile:D:\a\work\target\ /d1trimfile:C:\Users\acme\"
+        );
+        let spaced = [(PathBuf::from(r"C:\Users\Acme User"), "/publisher")];
+        assert!(
+            release_cl(&spaced, OsString::new())
+                .unwrap_err()
+                .contains("space")
         );
     }
 
