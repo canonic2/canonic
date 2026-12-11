@@ -11,13 +11,61 @@ fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
-pub(super) async fn run_mcp(options: crate::agent_setup::Options, machine: bool) -> Result<()> {
-    let root = std::env::current_dir().map_err(|e| Error::new("HOST_IO", e.to_string()))?;
-    let context = mcp_setup_context(&root)?;
-    let result =
-        tokio::task::spawn_blocking(move || crate::agent_setup::run(&context, options, machine))
-            .await
-            .map_err(|e| Error::new("HOST_IO", e.to_string()))?;
+#[derive(clap::Args, Debug, Clone)]
+pub(super) struct SetupOptions {
+    #[command(flatten)]
+    pub(super) options: crate::agent_setup::Options,
+    /// Project folder to configure; defaults to the current directory.
+    #[arg(long, value_name = "PATH")]
+    pub(super) project: Option<std::path::PathBuf>,
+}
+
+fn setup_policy() -> crate::agent_setup::SetupPolicy {
+    crate::agent_setup::SetupPolicy {
+        exclusive_routes: true,
+        ..crate::agent_setup::SetupPolicy::default()
+    }
+}
+
+fn resolve_setup_context(
+    project: Option<std::path::PathBuf>,
+) -> Result<crate::agent_setup::Context> {
+    match project {
+        Some(path) => {
+            let abs =
+                std::path::absolute(&path).map_err(|e| Error::new("HOST_IO", e.to_string()))?;
+            let meta = std::fs::metadata(&abs).map_err(|_| {
+                Error::new(
+                    "AGENT_SETUP_INVALID_SELECTION",
+                    format!("Project folder does not exist: {}", abs.display()),
+                )
+            })?;
+            if !meta.is_dir() {
+                return Err(Error::new(
+                    "AGENT_SETUP_INVALID_SELECTION",
+                    format!("Project path is not a directory: {}", abs.display()),
+                ));
+            }
+            let root = abs
+                .canonicalize()
+                .map_err(|e| Error::new("HOST_IO", e.to_string()))?;
+            mcp_setup_context_at(&root, true)
+        }
+        None => {
+            let cwd = std::env::current_dir().map_err(|e| Error::new("HOST_IO", e.to_string()))?;
+            mcp_setup_context(&cwd)
+        }
+    }
+}
+
+pub(super) async fn run_mcp(setup: SetupOptions, machine: bool) -> Result<()> {
+    let context = resolve_setup_context(setup.project)?;
+    let options = setup.options;
+    let result = tokio::task::spawn_blocking(move || {
+        crate::agent_setup::run_with_policy(&context, options, machine, setup_policy())
+    })
+    .await
+    .map_err(|e| Error::new("HOST_IO", e.to_string()))?;
     let value = mcp_setup_result(result)?;
     if machine {
         return super::presentation::print_result(value, true, "MCP setup");
@@ -32,16 +80,29 @@ pub(super) async fn run_mcp(options: crate::agent_setup::Options, machine: bool)
 }
 
 fn mcp_setup_context(root: &std::path::Path) -> Result<crate::agent_setup::Context> {
+    mcp_setup_context_at(root, false)
+}
+
+fn mcp_setup_context_at(
+    root: &std::path::Path,
+    exact_root: bool,
+) -> Result<crate::agent_setup::Context> {
     // Every Testrun tool is approved by default; the permissions page can ask instead.
     let tools = crate::protocol::tools()
         .tools()
         .iter()
         .map(|tool| crate::agent_setup::Tool::new(&tool.name, &tool.description, true))
         .collect();
-    let mut context =
+    let context = if exact_root {
+        crate::agent_setup::Context::local_at_root(
+            "testrun",
+            root,
+            vec!["mcp".into(), "serve".into()],
+        )
+    } else {
         crate::agent_setup::Context::local("testrun", root, vec!["mcp".into(), "serve".into()])
-            .map_err(mcp_setup_error)?
-            .with_tools(tools);
+    };
+    let mut context = context.map_err(mcp_setup_error)?.with_tools(tools);
     context.check_arguments.push("--json".into());
     Ok(context)
 }
@@ -307,6 +368,64 @@ mod tests {
                 .unwrap();
             assert!(found.approved);
         }
+    }
+
+    #[test]
+    fn resolve_setup_context_honors_explicit_project_and_rejects_missing_or_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        std::fs::create_dir(base.join(".git")).unwrap();
+        let nested = base.join("apps/mobile");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        let explicit = resolve_setup_context(Some(nested.clone())).unwrap();
+        assert_eq!(explicit.root, nested);
+
+        let regular_file = base.join("notes.txt");
+        std::fs::write(&regular_file, "acme").unwrap();
+        assert_eq!(
+            resolve_setup_context(Some(regular_file)).unwrap_err().code,
+            "AGENT_SETUP_INVALID_SELECTION"
+        );
+
+        let missing = base.join("does-not-exist");
+        assert_eq!(
+            resolve_setup_context(Some(missing)).unwrap_err().code,
+            "AGENT_SETUP_INVALID_SELECTION"
+        );
+    }
+
+    #[test]
+    fn mcp_setup_policy_forbids_mixing_hub_and_native_agents_on_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let project = base.join("project");
+        let hub_dir = project.join(".hub");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::write(hub_dir.join("config.yml"), "schema_version: 1\n").unwrap();
+        let mut context = mcp_setup_context(&project).unwrap();
+        context.home = base.join("home");
+        context.state = base.join("state");
+        context.agent_homes.clear();
+
+        let install = crate::agent_setup::Options {
+            agents: vec!["hub".into(), "codex".into()],
+            dry_run: true,
+            ..Default::default()
+        };
+        let error = crate::agent_setup::run_with_policy(&context, install, true, setup_policy())
+            .unwrap_err();
+        assert_eq!(mcp_setup_error(error).code, "AGENT_SETUP_INVALID_SELECTION");
+
+        let remove = crate::agent_setup::Options {
+            agents: vec!["hub".into(), "codex".into()],
+            remove: true,
+            dry_run: true,
+            ..Default::default()
+        };
+        let preview =
+            crate::agent_setup::run_with_policy(&context, remove, true, setup_policy()).unwrap();
+        assert_eq!(preview["operation"], "remove");
     }
 
     #[test]

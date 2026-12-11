@@ -173,7 +173,6 @@ impl OwnedChild {
     }
     #[cfg(target_os = "linux")]
     fn group_quiescent(&self) -> Result<bool, Error> {
-        use std::io::Read as _;
         let proc = std::fs::File::open("/proc")?;
         if rustix::fs::fstatfs(&proc)
             .map_err(std::io::Error::from)?
@@ -209,27 +208,9 @@ impl OwnedChild {
             {
                 continue;
             }
-            let file = match std::fs::File::open(entry.path().join("stat")) {
-                Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
+            let Some(text) = read_proc_stat(&entry.path().join("stat"))? else {
+                continue;
             };
-            let mut text = Vec::new();
-            match file.take(8193).read_to_end(&mut text) {
-                Ok(_) => {}
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        || error.raw_os_error().is_some_and(|value| {
-                            nix::errno::Errno::from_raw(value) == nix::errno::Errno::ESRCH
-                        }) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            }
-            if text.len() > 8192 {
-                return Err(Error::Unsupported);
-            }
             if linux_live_group(&text)? == Some(self.child.id()) {
                 return Ok(false);
             }
@@ -357,6 +338,34 @@ impl Drop for OwnedChild {
             }
         }
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn proc_entry_gone(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+        || error
+            .raw_os_error()
+            .is_some_and(|value| nix::errno::Errno::from_raw(value) == nix::errno::Errno::ESRCH)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_proc_stat(path: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
+    use std::io::Read as _;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if proc_entry_gone(&error) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut text = Vec::new();
+    match file.take(8193).read_to_end(&mut text) {
+        Ok(_) => {}
+        Err(error) if proc_entry_gone(&error) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    if text.len() > 8192 {
+        return Err(Error::Unsupported);
+    }
+    Ok(Some(text))
 }
 
 #[cfg(target_os = "linux")]

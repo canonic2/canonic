@@ -1281,3 +1281,88 @@ fn removal_of_an_already_missing_file_clears_ownership_without_recreating_it() {
     assert!(!path.exists());
     assert!(!ledger.exists());
 }
+
+#[test]
+fn cli_flags_match_agent_kit_yes_and_tool_permissions_contracts() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Invocation {
+        #[command(flatten)]
+        options: Options,
+    }
+    assert!(Invocation::try_parse_from(["hub", "--yes"]).is_err());
+    let yes = Invocation::try_parse_from(["hub", "--agent", "codex", "--yes"]).unwrap();
+    assert!(yes.options.yes);
+    assert_eq!(yes.options.agents, ["codex"]);
+
+    let picker =
+        Invocation::try_parse_from(["hub", "--agent", "codex", "--tool-permissions"]).unwrap();
+    assert!(picker.options.tool_permissions);
+    assert!(Invocation::try_parse_from(["hub", "--tool-permissions", "--remove"]).is_err());
+    assert!(
+        Invocation::try_parse_from([
+            "hub",
+            "--agent",
+            "codex",
+            "--tool-permissions",
+            "--approve-tool",
+            "status",
+        ])
+        .is_err()
+    );
+
+    let (_temp, mut context) = fixture();
+    context.tools = vec![
+        Tool::new("observe", "Inspect state", true),
+        Tool::new("mutate", "Change state", false),
+    ];
+    let error = run(&context, picker.options, true).unwrap_err();
+    assert!(matches!(error, Error::ConfirmationRequired(_)), "{error}");
+
+    // Programmatic conflict and --yes checks fail before terminal checks.
+    assert!(matches!(
+        run(
+            &context,
+            Options {
+                agents: vec!["codex".into()],
+                tool_permissions: true,
+                remove: true,
+                ..Options::default()
+            },
+            true
+        ),
+        Err(Error::InvalidSelection(_))
+    ));
+    assert!(matches!(
+        run(
+            &context,
+            Options {
+                yes: true,
+                ..Options::default()
+            },
+            true
+        ),
+        Err(Error::InvalidSelection(_))
+    ));
+
+    // Picker defaults use catalog defaults on fresh setup, saved selections on repeat,
+    // and catalog defaults with saved=false when resetting.
+    let fresh = options(&["codex"]);
+    assert_eq!(
+        workflow::picker_defaults(&context, &fresh),
+        (vec!["observe".into()], false)
+    );
+    let mut saved_choice = fresh.clone();
+    saved_choice.approved = Some(vec!["mutate".into()]);
+    prepare(&context, &saved_choice).unwrap().apply().unwrap();
+    assert_eq!(
+        workflow::picker_defaults(&context, &fresh),
+        (vec!["mutate".into()], true)
+    );
+    let mut reset = fresh;
+    reset.reset_tool_permissions = true;
+    assert_eq!(
+        workflow::picker_defaults(&context, &reset),
+        (vec!["observe".into()], false)
+    );
+}

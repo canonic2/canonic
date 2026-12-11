@@ -12,7 +12,7 @@ mod tools;
 pub(super) struct OpenCode;
 static SPEC: AgentSpec = AgentSpec {
     id: "opencode",
-    label: "OpenCode V1",
+    label: "OpenCode",
     events: &[
         ("tool.execute.before", Event::Before),
         ("tool.execute.after", Event::Completed),

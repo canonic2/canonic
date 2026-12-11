@@ -51,11 +51,14 @@ pub struct Options {
     /// Start from current tool permission defaults instead of the saved selection.
     #[arg(long, conflicts_with = "remove")]
     pub reset_tool_permissions: bool,
+    /// Open the tool permissions picker before applying setup.
+    #[arg(long, conflicts_with_all = ["remove", "approved"])]
+    pub tool_permissions: bool,
     /// Inspect the selected changes without writes or confirmation (also with --json).
     #[arg(long)]
     pub dry_run: bool,
-    /// Accept setup choices without terminal prompts; ownership checks still apply.
-    #[arg(long, conflicts_with = "dry_run")]
+    /// Apply the selected changes without a terminal confirmation; requires --agent.
+    #[arg(long, conflicts_with = "dry_run", requires = "agents")]
     pub yes: bool,
     /// Show the full registration inventory.
     #[arg(long)]

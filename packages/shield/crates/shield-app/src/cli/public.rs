@@ -41,14 +41,20 @@ pub struct Cli {
 /// Everyday operations, with one confirmation per mutation.
 #[derive(Subcommand)]
 pub enum PublicCommand {
-    /// Set up or repair Shield, reusing saved agent and policy choices.
+    /// Set up, repair or with --remove uninstall Shield, reusing saved agent and policy choices.
     Setup {
         /// Select a native agent or hub explicitly. Repeat to select several.
-        #[arg(long = "agent", value_parser = integration_names())]
+        #[arg(long = "agent", value_parser = maintenance_integration_names())]
         agents: Vec<String>,
         /// Select the Baseline pack and its profile for a new project.
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, conflicts_with = "remove")]
         profile: Option<Profile>,
+        /// Remove the selected agents' hooks, MCP server and permission settings.
+        #[arg(long)]
+        remove: bool,
+        /// Show the review without writing anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Create this project's Shield policy and optionally set up agents, after confirmation.
     Init {

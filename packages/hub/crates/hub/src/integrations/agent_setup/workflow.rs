@@ -203,11 +203,36 @@ fn serialize(record: &storage::Record) -> Result<String> {
         .map_err(|_| Error::invalid("Setup ownership record path is not Unicode"))
 }
 
+fn validate_options(options: &Options) -> Result<()> {
+    if options.reset_tool_permissions && options.remove {
+        return Err(Error::selection(
+            "--reset-tool-permissions conflicts with --remove",
+        ));
+    }
+    if options.tool_permissions && options.remove {
+        return Err(Error::selection(
+            "--tool-permissions conflicts with --remove",
+        ));
+    }
+    if options.tool_permissions && options.approved.is_some() {
+        return Err(Error::selection(
+            "--tool-permissions conflicts with --approve-tool",
+        ));
+    }
+    if options.yes && options.agents.is_empty() {
+        return Err(Error::selection(
+            "--yes requires explicit --agent selections",
+        ));
+    }
+    Ok(())
+}
+
 /// Prepare every selected host before any writes. This function never prompts.
 pub(super) fn prepare(context: &Context, options: &Options) -> Result<Plan> {
     if context.product != "hub" {
         return Err(Error::invalid("Unknown setup product"));
     }
+    validate_options(options)?;
     if options.approved.as_ref().is_some_and(|tools| {
         tools
             .iter()
@@ -220,11 +245,6 @@ pub(super) fn prepare(context: &Context, options: &Options) -> Result<Plan> {
     if options.agents.is_empty() {
         return Err(Error::selection(
             "Select agents with --agent, or run hub mcp setup in a terminal",
-        ));
-    }
-    if options.reset_tool_permissions && options.remove {
-        return Err(Error::selection(
-            "--reset-tool-permissions conflicts with --remove",
         ));
     }
     let (approved, selected) = approved(context, options);
@@ -1057,8 +1077,84 @@ fn brief(plan: &Plan, applied: bool) -> Value {
         "version_requirements":plan.version_requirements})
 }
 
-/// Guided selection or --yes, with no automatic tool-permission wizard.
+pub(super) fn picker_defaults(context: &Context, options: &Options) -> (Vec<String>, bool) {
+    let saved = (!options.reset_tool_permissions)
+        .then(|| current_approvals(context, options))
+        .flatten();
+    let marked = context
+        .tools
+        .iter()
+        .filter(|tool| {
+            saved
+                .as_ref()
+                .map_or(tool.approved, |selected| selected.contains(&tool.name))
+        })
+        .map(|tool| tool.name.clone())
+        .collect();
+    (marked, saved.is_some())
+}
+
+fn select_tool_permissions(context: &Context, options: &Options) -> Result<Option<Vec<String>>> {
+    let (marked, saved) = picker_defaults(context, options);
+    let source = if saved {
+        "Saved selection. Use --reset-tool-permissions to restore current defaults."
+    } else {
+        "Current product defaults."
+    };
+    let marked: Vec<&str> = marked.iter().map(String::as_str).collect();
+    let choices = context
+        .tools
+        .iter()
+        .map(|tool| {
+            let mut choice =
+                canonic_tui_kit::picker::Choice::new(tool.name.clone(), tool.name.clone());
+            choice.detail.clone_from(&tool.description);
+            choice
+        })
+        .collect();
+    Ok(canonic_tui_kit::runtime::prompts::choose_many(
+        "Tool permissions",
+        &format!(
+            "Checked tools run without asking in supported agents; unchecked tools ask each time. {source}"
+        ),
+        choices,
+        &marked,
+        0,
+        "Ask for every tool",
+    )?)
+}
+
+fn resolve_tool_permissions(
+    context: &Context,
+    options: &mut Options,
+    interactive: bool,
+) -> Result<bool> {
+    if !options.tool_permissions || options.dry_run || options.approved.is_some() {
+        return Ok(true);
+    }
+    if !interactive {
+        return Err(Error::ConfirmationRequired(
+            "--tool-permissions requires a terminal".into(),
+        ));
+    }
+    if !context.tools.is_empty()
+        && options
+            .agents
+            .iter()
+            .any(|id| agents::approval_choices().any(|choice| choice == id))
+    {
+        let Some(selected) = select_tool_permissions(context, options)? else {
+            return Ok(false);
+        };
+        options.approved = Some(selected);
+    }
+    options.tool_permissions = false;
+    Ok(true)
+}
+
+/// Guided selection or --yes, with optional interactive tool-permission review.
 pub fn run(context: &Context, mut options: Options, machine: bool) -> Result<Value> {
+    validate_options(&options)?;
     let interactive =
         !options.yes && !machine && io::stdin().is_terminal() && io::stdout().is_terminal();
     if options.agents.is_empty() {
@@ -1068,7 +1164,7 @@ pub fn run(context: &Context, mut options: Options, machine: bool) -> Result<Val
                     .into(),
             ));
         }
-        if !options.remove && !options.reset_tool_permissions {
+        if !options.remove && !options.reset_tool_permissions && !options.tool_permissions {
             match canonic_tui_kit::runtime::prompts::setup::action()? {
                 Some(canonic_tui_kit::runtime::prompts::setup::Action::Install) => {}
                 Some(canonic_tui_kit::runtime::prompts::setup::Action::Remove) => {
@@ -1081,6 +1177,9 @@ pub fn run(context: &Context, mut options: Options, machine: bool) -> Result<Val
             Some(agents) => options.agents = agents,
             None => return Ok(json!({"cancelled_by_user":true})),
         }
+    }
+    if !resolve_tool_permissions(context, &mut options, interactive)? {
+        return Ok(json!({"cancelled_by_user":true}));
     }
     let plan = prepare(context, &options)?;
     let review = plan.review();

@@ -156,7 +156,12 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
                 json!({"mode":"preview", "docker": observation}),
             ));
         }
-        PublicCommand::Setup { agents, profile } => {
+        PublicCommand::Setup {
+            agents,
+            profile,
+            remove,
+            dry_run,
+        } => {
             let path = start.canonicalize()?;
             let root = if input.project.is_some() {
                 path.as_path()
@@ -167,10 +172,14 @@ fn dispatch(input: &Cli) -> Result<Output, Error> {
             };
             return integrations::project_setup(
                 root,
-                agents,
-                *profile,
-                input.json,
-                input.cache_dir.as_deref(),
+                integrations::ProjectSetup {
+                    agents,
+                    profile: *profile,
+                    remove: *remove,
+                    dry_run: *dry_run,
+                    json_mode: input.json,
+                    cache_dir: input.cache_dir.as_deref(),
+                },
             )
             .map(Output::independent);
         }

@@ -24,14 +24,45 @@ use crate::review::integrations::setup::{prepare, prepare_initial};
 #[cfg(all(test, unix))]
 use crate::review::integrations::{MAX_CONFIG, setup::prepare_with};
 
-pub(super) fn project_setup(
-    root: &Path,
-    agents: &[String],
-    profile: Option<crate::policy::Profile>,
-    json_mode: bool,
-    cache_dir: Option<&Path>,
-) -> Result<Value, Error> {
+#[derive(Clone, Copy)]
+pub(super) struct ProjectSetup<'a> {
+    pub(super) agents: &'a [String],
+    pub(super) profile: Option<crate::policy::Profile>,
+    pub(super) remove: bool,
+    pub(super) dry_run: bool,
+    pub(super) json_mode: bool,
+    pub(super) cache_dir: Option<&'a Path>,
+}
+
+pub(super) fn project_setup(root: &Path, options: ProjectSetup<'_>) -> Result<Value, Error> {
+    let ProjectSetup {
+        agents,
+        profile,
+        remove,
+        dry_run,
+        json_mode,
+        cache_dir,
+    } = options;
     let checkpoint = &|| Ok(());
+    if remove {
+        if !crate::layout::discovery_root(root) {
+            return Err(Error::Invalid("no Shield project found; nothing to remove"));
+        }
+        if cache_dir.is_some() {
+            return Err(Error::Invalid(
+                "use shield mcp setup --cache-dir to move an existing project's compiled policy folder",
+            ));
+        }
+        let choice = Some(IntegrationChoice::RemoveAgents(
+            IntegrationChoice::removal_bits(agents)?,
+        ));
+        if dry_run {
+            let context = review::open_authorization(root)?;
+            return setup_review(&context, choice, json_mode, false);
+        }
+        let context = review::open(root)?;
+        return setup(&context, choice, json_mode, false);
+    }
     if !crate::layout::discovery_root(root) {
         if !review::setup::first_run_target_allowed(root, std::env::home_dir().as_deref()) {
             return Err(Error::Invalid(
@@ -39,6 +70,12 @@ pub(super) fn project_setup(
             ));
         }
         let agents = review::setup::agents(root, &Value::Null, agents, None)?;
+        if dry_run {
+            let plan = review::initialization::Onboarding::prepare(root, profile, &agents)?;
+            let mut preview = plan.review().clone();
+            preview["dry_run"] = json!(true);
+            return Ok(preview);
+        }
         let mut terminal = Terminal::required(json_mode)?;
         terminal.progress("Preparing Shield setup for review…")?;
         let plan = review::initialization::Onboarding::prepare(root, profile, &agents)?;
@@ -51,8 +88,13 @@ pub(super) fn project_setup(
             "use shield mcp setup --cache-dir to move an existing project's compiled policy folder",
         ));
     }
-    let context = review::open(root)?;
-    if agents.is_empty()
+    let context = if dry_run {
+        review::open_authorization(root)?
+    } else {
+        review::open(root)?
+    };
+    if !dry_run
+        && agents.is_empty()
         && profile.is_none()
         && review::integrations::setup::resume_confirmed(&context)?
     {
@@ -70,6 +112,13 @@ pub(super) fn project_setup(
         args["profile"] = json!(profile);
     }
     let plan = review::admin::prepare(&context, review::setup::TOOL, &args, checkpoint)?;
+    if dry_run {
+        let mut preview = plan
+            .committed_result()
+            .unwrap_or_else(|| plan.review_ref().clone());
+        preview["dry_run"] = json!(true);
+        return Ok(preview);
+    }
     if let Some(receipt) = plan.committed_result() {
         return Ok(receipt);
     }
