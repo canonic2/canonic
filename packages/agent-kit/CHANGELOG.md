@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0
+
+- Added the `claude` module for Claude Code's user state file (`.claude.json`): `Profile::record_trust` records a folder's trust and `Profile::forget_folder` removes a folder's record, both under Claude Code's own lock and with a 32 MiB read bound. Edits preserve unrelated fields and fail without writing when the file cannot be parsed.
+- Added the Antigravity CLI (`agy`) host in project scope (`.agents/mcp_config.json`) and user scope (`.gemini/config/mcp_config.json`). Relocation skips hosts that do not record a project working directory.
+- Exported the `Surface`, `SurfaceFile` and `VersionRequirement` catalog types, so consumers can inspect each host's files and version gates.
+- Added an explicit project scope for `augment-cli` with scope-aware version gating.
+- Setup honors `GEMINI_CLI_HOME`, `CLINE_DATA_DIR`, `CLINE_DIR` and Windsurf's XDG configuration overrides when locating user-scope files.
+- Replaced files keep the destination's permissions: private files stay `0600`, and other files keep their existing mode.
+
 ## 0.9.0
 
 - Repeat setup preserves earlier approval choices, including for unapproved tools that leave the catalog and later return. When a saved selection records which tools were offered, newly offered tools use the consumer's defaults after review.
