@@ -16,50 +16,42 @@ permissions:
 
 jobs:
   check:
-    name: ${{ inputs.package }} • ${{ matrix.name }}
+    name: ${{ inputs.package }} • Linux x64
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Rustfmt
-            check: format
-          - name: Clippy (Linux x64)
-            check: lint
-          - name: Tests (Linux x64)
-            check: test
-          - name: Doctests
-            check: doctest
-          - name: Packaging
-            check: packaging
     defaults:
       run:
         shell: bash
         working-directory: packages/${{ inputs.package }}
     env:
       PACKAGE: ${{ inputs.package }}
-      CHECK: ${{ matrix.check }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Rustfmt
+        run: |
+          if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
+            cargo fmt --all --check
+          else
+            cargo fmt --check
+          fi
+      # One shared cache covers Clippy, tests, doctests, and packaging.
       # Only main saves, so pull requests restore main's dependencies without
       # evicting them. Saving after a failure keeps the cache warm while a
-      # check is red. Other packaging checks only list files or run Python.
+      # check is red.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: matrix.check != 'format' && (matrix.check != 'packaging' || inputs.package == 'shield' || inputs.package == 'testrun')
         with:
           workspaces: packages/${{ inputs.package }} -> target
-          shared-key: ${{ inputs.package }}-${{ matrix.check }}
+          shared-key: ${{ inputs.package }}-linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        if: (matrix.check == 'test' && inputs.package != 'testrun') || (matrix.check == 'packaging' && inputs.package == 'shield')
+        if: inputs.package != 'testrun'
         with:
           tool: cargo-nextest
       - name: Set up Android build prerequisites
-        if: inputs.package == 'testrun' && matrix.check != 'format' && matrix.check != 'packaging'
+        if: inputs.package == 'testrun'
         run: |
           sdk="${ANDROID_HOME:?The hosted runner must provide the Android SDK}"
           : "${JAVA_HOME_17_X64:?The hosted runner must provide JDK 17}"
@@ -70,7 +62,7 @@ jobs:
           fi
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-      - name: Run ${{ matrix.name }}
+      - name: Clippy, tests, doctests, and packaging (Linux x64)
         env:
           NEXTEST_STATUS_LEVEL: fail
         run: |
@@ -78,39 +70,29 @@ jobs:
           if [[ "$PACKAGE" == shield || "$PACKAGE" == testrun ]]; then
             workspace=true
           fi
-          case "$CHECK" in
-            format)
-              if $workspace; then cargo fmt --all --check; else cargo fmt --check; fi ;;
-            lint)
-              if $workspace; then
-                cargo clippy --locked --workspace --all-targets
-              else
-                cargo clippy --locked --all-targets --all-features
-              fi ;;
-            test)
-              printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
-              case "$PACKAGE" in
-                shield) cargo nextest run --locked --timings --workspace --exclude xtask --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
-                testrun) cargo test --locked --all-targets --timings -- --test-threads=4 ;;
-                *) cargo nextest run --locked --all-features --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml" ;;
-              esac ;;
-            doctest)
-              if $workspace; then
-                cargo test --doc --locked
-              else
-                cargo test --doc --locked --all-features
-              fi ;;
-            packaging)
-              case "$PACKAGE" in
-                shield) cargo nextest run --locked --package xtask ;;
-                testrun) cargo test --locked --package xtask ;;
-                *)
-                  (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
-                  cargo package --list --locked ;;
-              esac ;;
+          if $workspace; then
+            cargo clippy --locked --workspace --all-targets
+          else
+            cargo clippy --locked --all-targets --all-features
+          fi
+          printf '[profile.default.junit]\npath = "ci-junit.xml"\n' > "$RUNNER_TEMP/nextest-ci.toml"
+          case "$PACKAGE" in
+            shield)
+              cargo nextest run --locked --timings --workspace --exclude xtask --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+              cargo test --doc --locked
+              cargo nextest run --locked --package xtask ;;
+            testrun)
+              cargo test --locked --all-targets --timings -- --test-threads=4
+              cargo test --doc --locked
+              cargo test --locked --package xtask ;;
+            *)
+              cargo nextest run --locked --all-features --timings --tool-config-file "canonic-ci:$RUNNER_TEMP/nextest-ci.toml"
+              cargo test --doc --locked --all-features
+              (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
+              cargo package --list --locked ;;
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && matrix.check == 'test' }}
+        if: ${{ !cancelled() }}
         with:
           name: ${{ inputs.package }}-linux-x64-tests-${{ github.run_attempt }}
           path: |
@@ -119,8 +101,45 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Skip macOS runs on pull requests that only touch release workflows, scripts,
+  # or top-level notes that macOS tests never compile or read.
+  macos-scope:
+    if: inputs.macos && github.event_name == 'pull_request'
+    name: ${{ inputs.package }} • Select macOS job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        name: Compare changed files with files macOS tests never build
+        run: |
+          run=true
+          if git diff --name-only -z --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files" \
+            && [[ -s "$RUNNER_TEMP/files" ]]; then
+            run=false
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                LICENSE | .github/workflows/cd-*.yml | .github/workflows/package-release.yml | .github/workflows/ci-windows.yml | .github/workflows/ci-agent-kit-consumers.yml | .github/scripts/*)
+                  continue ;;
+                packages/*/*/*) ;;
+                packages/*/CHANGELOG.md | packages/*/README.md)
+                  continue ;;
+              esac
+              echo "The macOS job builds or reads $path"
+              run=true
+              break
+            done < "$RUNNER_TEMP/files"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   macos:
-    if: inputs.macos
+    needs: macos-scope
+    if: ${{ !cancelled() && inputs.macos && needs.macos-scope.result != 'failure' && (github.event_name != 'pull_request' || needs.macos-scope.outputs.run == 'true') }}
     name: ${{ inputs.package }} • Tests (macOS arm64)
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.

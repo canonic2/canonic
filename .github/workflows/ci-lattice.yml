@@ -23,33 +23,39 @@ concurrency:
 
 jobs:
   check:
-    name: Lattice • ${{ matrix.name }}
+    name: Lattice • Checks
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Release notes
-            command: (cd ../.. && python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py)
-            node: false
-          - name: Lint
-            command: pnpm run lint
-            node: true
-          - name: Format
-            command: pnpm run format:check
-            node: true
-          - name: Typecheck
-            command: pnpm run typecheck
-            node: true
-          - name: Unit tests
-            command: pnpm test
-            node: true
-          - name: Browser tests
-            command: |
-              pnpm run browser:install --with-deps
-              pnpm run test:browser
-            node: true
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/lattice
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release notes
+        working-directory: .
+        run: python3 -B -m unittest discover -s .github/scripts -p test_release_notes.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+      - name: Lint, format, typecheck, and unit tests
+        run: |
+          pnpm run lint
+          pnpm run format:check
+          pnpm run typecheck
+          pnpm test
+
+  browser:
+    name: Lattice • Browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -59,14 +65,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.node
         with:
           node-version: 24
           package-manager-cache: false
       - name: Install locked dependencies
-        if: matrix.node
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-      - name: Run ${{ matrix.name }}
-        run: ${{ matrix.command }}
+      - name: Run Browser tests
+        run: |
+          pnpm run browser:install --with-deps
+          pnpm run test:browser
