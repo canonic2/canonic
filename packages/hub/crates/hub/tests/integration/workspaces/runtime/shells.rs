@@ -139,6 +139,12 @@ fn agy_copilot_and_opencode_start_detached_and_mcp_terminals() {
         &[("PATH", &path)],
     );
     for (kind, binary, model, prompt_flag) in [
+        (
+            "gemini",
+            "gemini",
+            "gemini-2.5-pro",
+            "--prompt-interactive=",
+        ),
         ("agy", "agy", "gemini-4-neon-high", "--prompt-interactive="),
         (
             "copilot-cli",
@@ -885,7 +891,7 @@ fn cli_agent_terminal_preserves_handoffs_and_reports_missing_local_program() {
             "--prompt",
             "attended prompt",
         ][..],
-        &["gemini", "--prompt", "attended prompt"],
+        &["qwen", "--prompt", "attended prompt"],
     ] {
         let handoff = cli_agent_start(&runtime, &path, arguments);
         assert_eq!(handoff["data"]["outcome"], "requires_terminal", "{handoff}");

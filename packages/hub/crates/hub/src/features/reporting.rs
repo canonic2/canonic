@@ -47,7 +47,7 @@ pub struct Filters {
     #[arg(long)]
     pub(crate) skill: Option<String>,
     /// Agent kind recorded on an execution.
-    #[arg(long)]
+    #[arg(long, value_parser = agent_parser())]
     pub(crate) agent: Option<Agent>,
     /// Model observed on an execution.
     #[arg(long)]
@@ -60,18 +60,98 @@ pub struct Filters {
     pub(crate) coverage: Option<Coverage>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Agent {
-    Codex,
-    Claude,
-    Agy,
-    #[serde(rename = "copilot-cli")]
-    #[value(name = "copilot-cli")]
-    CopilotCli,
-    #[serde(rename = "opencode")]
-    #[value(name = "opencode")]
-    OpenCode,
+/// Canonical agent identifier backed by `canonic_agent_kit::SURFACES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Agent(&'static str);
+
+impl Agent {
+    pub(crate) const CODEX: Self = Self::known("codex");
+    pub(crate) const CLAUDE: Self = Self::known("claude");
+    pub(crate) const GEMINI: Self = Self::known("gemini");
+    pub(crate) const AGY: Self = Self::known("agy");
+    pub(crate) const COPILOT_CLI: Self = Self::known("copilot-cli");
+    pub(crate) const OPENCODE: Self = Self::known("opencode");
+
+    const fn known(id: &'static str) -> Self {
+        let mut index = 0;
+        while index < canonic_agent_kit::SURFACES.len() {
+            let candidate = canonic_agent_kit::SURFACES[index].id;
+            if candidate.len() == id.len() {
+                let mut byte = 0;
+                let mut same = true;
+                while byte < candidate.len() {
+                    if candidate.as_bytes()[byte] != id.as_bytes()[byte] {
+                        same = false;
+                        break;
+                    }
+                    byte += 1;
+                }
+                if same {
+                    return Self(candidate);
+                }
+            }
+            index += 1;
+        }
+        panic!("unknown reporting agent ID")
+    }
+
+    pub(crate) fn from_id(value: &str) -> Option<Self> {
+        canonic_agent_kit::surface(value).map(|surface| Self(surface.id))
+    }
+
+    pub(crate) fn ids() -> impl Iterator<Item = &'static str> {
+        canonic_agent_kit::SURFACES.iter().map(|surface| surface.id)
+    }
+}
+
+impl std::fmt::Display for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::str::FromStr for Agent {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Self::from_id(value).ok_or_else(|| {
+            format!(
+                "unknown agent '{value}'; expected one of {}",
+                canonic_agent_kit::SURFACES
+                    .iter()
+                    .map(|surface| surface.id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
+}
+
+impl Serialize for Agent {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Agent {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_id(&raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown reporting agent '{raw}'")))
+    }
+}
+
+fn agent_parser() -> clap::builder::ValueParser {
+    use clap::builder::{PossibleValuesParser, TypedValueParser as _};
+    clap::builder::ValueParser::new(
+        PossibleValuesParser::new(Agent::ids())
+            .map(|value| Agent::from_id(&value).expect("surface parser only yields known IDs")),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]

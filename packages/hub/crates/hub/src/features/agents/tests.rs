@@ -63,13 +63,21 @@ fn capability_matrix_never_claims_unaccepted_host_effects() {
         );
         assert!(!super::read::can_start(&caps, false));
     }
+    assert_eq!(super::adapter("gemini").unwrap().id(), "gemini");
     assert_eq!(super::adapter("agy").unwrap().id(), "agy");
     assert_eq!(super::adapter("copilot-cli").unwrap().id(), "copilot-cli");
     assert_eq!(super::adapter("opencode").unwrap().id(), "opencode");
-    assert_eq!(super::adapter("gemini").unwrap().id(), "generic");
+    assert_eq!(super::adapter("qwen").unwrap().id(), "generic");
     assert_eq!(
         super::relay_kinds(),
-        ["codex", "claude", "agy", "copilot-cli", "opencode"]
+        [
+            "codex",
+            "claude",
+            "gemini",
+            "agy",
+            "copilot-cli",
+            "opencode"
+        ]
     );
     assert_eq!(
         super::adapter("acme-agent").err().unwrap().code,
@@ -84,6 +92,7 @@ fn terminal_commands_never_contain_prompts_and_refuse_generic_models() {
     let checkout = std::path::Path::new("/tmp/acme-api");
     for (kind, program, model) in [
         ("claude", "claude", "opus"),
+        ("gemini", "gemini", "gemini-2.5-pro"),
         ("agy", "agy", "gemini-4-neon-high"),
         ("copilot-cli", "copilot", "claude-sonnet-5.5"),
         ("opencode", "opencode", "github-copilot/claude-haiku-4.5"),
@@ -96,13 +105,13 @@ fn terminal_commands_never_contain_prompts_and_refuse_generic_models() {
         );
     }
     assert_eq!(
-        terminal_command("gemini", "acme#api", root, checkout, None, Some("x"))
+        terminal_command("qwen", "acme#api", root, checkout, None, Some("x"))
             .unwrap_err()
             .code,
         "agent_capability"
     );
     assert!(
-        terminal_command("gemini", "acme#api", root, checkout, None, None)
+        terminal_command("qwen", "acme#api", root, checkout, None, None)
             .unwrap()
             .ends_with("-w 'acme#api'")
     );
@@ -286,13 +295,25 @@ fn local_terminal_invocations_use_catalog_executables_and_interactive_prompts() 
         assert!(empty.argv.len() <= 2, "{kind}: {:?}", empty.argv);
     }
     // First-class adapters all support model flags and detached terminals.
-    for (kind, program, model) in [
-        ("agy", "agy", "gemini-4-neon-high"),
-        ("copilot-cli", "copilot", "claude-sonnet-5.5"),
-        ("opencode", "opencode", "github-copilot/claude-haiku-4.5"),
+    for (kind, expected_argv) in [
+        (
+            "gemini",
+            vec!["gemini", "--screen-reader", "--model=gemini-2.5-pro"],
+        ),
+        ("agy", vec!["agy", "--model=gemini-4-neon-high"]),
+        ("copilot-cli", vec!["copilot", "--model=claude-sonnet-5.5"]),
+        (
+            "opencode",
+            vec!["opencode", "--model=github-copilot/claude-haiku-4.5"],
+        ),
     ] {
+        let model = expected_argv
+            .last()
+            .unwrap()
+            .strip_prefix("--model=")
+            .unwrap();
         let selected = terminal_invocation(kind, Some(model), None).unwrap();
-        assert_eq!(selected.argv, [program, &format!("--model={model}")]);
+        assert_eq!(selected.argv, expected_argv);
         assert!(super::adapter(kind).unwrap().supports_detached_terminal());
     }
     // A leading slash command reaches Claude Code as the interactive

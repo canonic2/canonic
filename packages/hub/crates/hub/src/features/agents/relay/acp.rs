@@ -1,6 +1,6 @@
 //! Agent Client Protocol (ACP v1) adapter for foreground `agent_run` relays:
-//! shared across Antigravity CLI (`agy acp`), GitHub Copilot CLI (`copilot --acp`)
-//! and `OpenCode` (`opencode acp`).
+//! shared across Gemini CLI (`gemini --acp`), Antigravity CLI (`agy acp`),
+//! GitHub Copilot CLI (`copilot --acp`) and `OpenCode` (`opencode acp`).
 
 use super::{
     Resume,
@@ -33,6 +33,15 @@ pub(crate) struct AcpConfig {
 }
 
 impl AcpConfig {
+    pub(crate) const fn gemini() -> Self {
+        Self {
+            id: "gemini",
+            display_name: "Gemini CLI",
+            launch_args: &["--acp"],
+            elicitation_form: false,
+        }
+    }
+
     pub(crate) const fn agy() -> Self {
         Self {
             id: "agy",

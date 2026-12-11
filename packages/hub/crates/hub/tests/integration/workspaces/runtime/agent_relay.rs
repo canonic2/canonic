@@ -4,7 +4,7 @@ use crate::workspaces::mcp::Client;
 pub(super) fn fixture_path(runtime: &Runtime) -> String {
     let tools = runtime.manager.temp().join("relay-bin");
     fs::create_dir(&tools).unwrap();
-    for kind in ["claude", "codex", "agy", "copilot", "opencode"] {
+    for kind in ["claude", "codex", "gemini", "agy", "copilot", "opencode"] {
         let executable = tools.join(kind);
         fs::write(
             &executable,
@@ -784,6 +784,7 @@ fn agent_relay_runs_acp_hosts_with_permissions_resume_and_reports() {
 
     let mut saved_resume: Option<String> = None;
     for (kind, binary, model, expected_coverage) in [
+        ("gemini", "gemini", "gemini-2.5-pro", "complete"),
         ("agy", "agy", "gemini-4-neon-high", "complete"),
         ("copilot-cli", "copilot", "claude-sonnet-5.5", "complete"),
         (

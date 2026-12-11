@@ -127,7 +127,7 @@ impl AgentAdapter for Claude {
     }
 
     fn reporting_agent(&self) -> Option<crate::features::reporting::Agent> {
-        Some(crate::features::reporting::Agent::Claude)
+        Some(crate::features::reporting::Agent::CLAUDE)
     }
 
     #[cfg(target_os = "macos")]

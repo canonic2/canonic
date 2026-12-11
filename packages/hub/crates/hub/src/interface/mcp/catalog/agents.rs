@@ -113,7 +113,7 @@ fn schema(tool: &str, field: &str) -> Value {
             "description": "Choose the installed native or ACP relay host."
         }),
         "kind" => text(
-            "Agent kind: codex, claude, agy, copilot-cli, opencode or another agent ID Hub supports.",
+            "Agent kind: codex, claude, gemini, agy, copilot-cli, opencode or another agent ID Hub supports.",
         ),
         "agent" if tool == "agent_message" => text(
             "Agent ID, or the execution ID agent_start returned for a terminal this connection started.",

@@ -104,8 +104,8 @@ schema = {"type": "object", "properties": {"label": {"type": "string"}}, "requir
 message = "Give the fixture a label"
 kind = pathlib.Path(sys.argv[0]).name
 start = receive()
-if kind in ("agy", "copilot", "opencode"):
-    expected_flag = "--acp" if kind == "copilot" else "acp"
+if kind in ("gemini", "agy", "copilot", "opencode"):
+    expected_flag = "--acp" if kind in ("gemini", "copilot") else "acp"
     assert expected_flag in sys.argv[1:], sys.argv
     assert start["method"] == "initialize"
     send({

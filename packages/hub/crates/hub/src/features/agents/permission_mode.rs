@@ -137,7 +137,7 @@ mod tests {
             json!({"outcome":"terminal_started","permission_mode":"host_default",
                 "permission_mode_reason":"shield_unavailable"})
         );
-        for kind in ["codex", "agy", "copilot-cli", "opencode"] {
+        for kind in ["codex", "gemini", "agy", "copilot-cli", "opencode"] {
             assert!(
                 Selection::for_launch(kind, Path::new("/nonexistent")).is_none(),
                 "{kind}"

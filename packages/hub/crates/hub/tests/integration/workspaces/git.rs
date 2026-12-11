@@ -1534,7 +1534,7 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
         fs::write(home.join(".claude/.claude.json"), "{}").unwrap();
     }
     // A fixture agent that records its launch; no real agent ever starts.
-    for name in ["claude", "gemini"] {
+    for name in ["claude", "gemini", "qwen"] {
         let path = tools.join(name);
         fs::write(
             &path,
@@ -1598,6 +1598,7 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     // before connecting to a host; neither records an agent.
     assert_not_ready(&hub(&["agent", "start", "claude", "-w", "unready"]));
     assert_not_ready(&hub(&["agent", "start", "codex", "-w", "unready"]));
+    assert_not_ready(&hub(&["agent", "start", "gemini", "-w", "unready"]));
     let missing_host = format!("unix://{}", home.join("missing.sock").display());
     assert_not_ready(&hub(&[
         "agent",
@@ -1624,7 +1625,7 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     );
     let agents = hub(&["agent", "list", "-w", "unready"]);
     assert_eq!(agents["data"]["agents"], json!([]), "{agents}");
-    let generic = hub(&["agent", "start", "gemini", "-w", "unready"]);
+    let generic = hub(&["agent", "start", "qwen", "-w", "unready"]);
     assert_eq!(generic["data"]["outcome"], "requires_terminal", "{generic}");
 
     // The MCP route refuses before any terminal starts; generic shells start.
@@ -1643,7 +1644,7 @@ fn agent_start_waits_for_the_checkout_publication_and_spares_generic_shells() {
     assert!(!launched.with_file_name("claude-launched-claude").exists());
     #[cfg(target_os = "macos")]
     {
-        let generic = client.call("agent_start", json!({"kind":"gemini"}));
+        let generic = client.call("agent_start", json!({"kind":"qwen"}));
         assert_eq!(generic["data"]["outcome"], "terminal_started", "{generic}");
     }
 

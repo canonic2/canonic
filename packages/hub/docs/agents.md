@@ -1,7 +1,7 @@
 # Agents in workspaces
 
 An agent is a coding agent working in one of your Hub workspaces: Claude Code,
-Codex, Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`), OpenCode
+Codex, Gemini CLI (`gemini`), Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`), OpenCode
 (`opencode`) or another CLI agent. `hub agent` starts agents in a workspace's checkout,
 lists them, sends them explicit prompts and stops them. A workspace can have
 several agents, of the same or different kinds.
@@ -28,14 +28,14 @@ presents an `unverified` one as available.
 | --- | --- | --- | --- |
 | `codex` | `terminal_launch`, `terminal_resume`; `inspect` and `reconcile` with a connected control socket | `start`, `turn_start`, `turn_message`, `archive` | `inspect` and `reconcile` are `unavailable` without a socket |
 | `claude` | `terminal_launch`, `terminal_message` | | `unsupported`: Hub receives no Claude Code thread identity |
-| `agy`, `copilot-cli`, `opencode` | `terminal_launch` | | `unsupported` for host threads; foreground `agent_run` uses ACP over stdio |
-| Another agent ID, such as `gemini` | `terminal_launch`: a Hub shell in the checkout | | `unsupported` |
+| `gemini`, `agy`, `copilot-cli`, `opencode` | `terminal_launch` | | `unsupported` for host threads; foreground `agent_run` uses ACP over stdio |
+| Another agent ID, such as `qwen` | `terminal_launch`: a Hub shell in the checkout | | `unsupported` |
 
 `terminal_message` means an MCP session can send a new prompt to a Claude Code
 terminal it started; see [Message a Claude Code terminal](#message-a-claude-code-terminal).
 
 On macOS, `hub agent start` can open a Hub-owned terminal for local Claude Code,
-Codex, Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`) or OpenCode
+Codex, Gemini CLI (`gemini`), Antigravity CLI (`agy`), GitHub Copilot CLI (`copilot-cli`) or OpenCode
 (`opencode`). The MCP tool also supports other identified local agents. Local
 starts on other platforms return a manual launch command.
 
@@ -141,7 +141,7 @@ agent's own permissions and prompts apply throughout.
 
 On macOS, use the `agent_run` MCP tool when you want to answer a child
 agent's prompts in the MCP client that starts it. Ask your agent to call the
-tool with `kind` (`codex`, `claude`, `agy`, `copilot-cli` or `opencode`),
+tool with `kind` (`codex`, `claude`, `gemini`, `agy`, `copilot-cli` or `opencode`),
 `prompt`, and the target `workspace`.
 For example, send the tool these arguments:
 
@@ -184,7 +184,7 @@ connection closes during the turn, Hub releases its child and an unfinished
 Task settles as failed. Inspect the workspace before starting another turn
 because effects may have occurred.
 
-For a resumable follow-up (`codex`, `agy`, `copilot-cli` or `opencode`), call
+For a resumable follow-up (`codex`, `gemini`, `agy`, `copilot-cli` or `opencode`), call
 `agent_run` on the same MCP connection with the
 same `kind` and `workspace`, a new `prompt`, and the `resume` token from the
 completed result. Hub reopens the same native conversation and returns an
@@ -211,8 +211,9 @@ your browser. Acceptance records your consent and carries no form data. The
 requesting server checks completion separately.
 
 The relay also handles Codex command and network approvals, ordinary Claude
-Code tool permission prompts, and ACP `session/request_permission` (once-only)
-and `elicitation/create` form prompts for `agy`, `copilot-cli` and `opencode`.
+Code tool permission prompts, ACP `session/request_permission` (once-only) for
+`gemini`, `agy`, `copilot-cli` and `opencode`, and ACP `elicitation/create`
+form prompts for `copilot-cli`.
 Each acceptance applies to the displayed request
 once. Codex file-change approvals and permission grants, and Claude Code's
 `AskUserQuestion`, require an attended terminal. An unsupported native request
@@ -335,7 +336,7 @@ or cancelled.
 
 ### When the checkout isn't set up yet
 
-Codex, Claude Code, Antigravity CLI, GitHub Copilot CLI and OpenCode get Hub's
+Codex, Claude Code, Gemini CLI, Antigravity CLI, GitHub Copilot CLI and OpenCode get Hub's
 tools and the project's hooks from the agent
 configuration that [`hub setup`](agent-configuration.md) publishes into the
 checkout. In a project with agent configuration, Hub starts them only in a
@@ -370,7 +371,7 @@ line. After show verifies publication, use `hub operation show ID --json` with
 the creation operation ID to read the recorded reason.
 [Create a workspace](workspaces.md) lists the reason kinds and their details.
 
-Other agent kinds, such as `gemini`, start as before without this check. So
+Other agent kinds, such as `qwen`, start as before without this check. So
 does a kind the setup selection leaves out, and any agent in a project or
 checkout without agent configuration.
 

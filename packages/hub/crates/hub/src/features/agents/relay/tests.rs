@@ -454,6 +454,7 @@ fn acp_chunk(session: &str, text: &str) -> Value {
 #[test]
 fn acp_lifecycle_streams_chunks_ignores_load_replay_and_reports_usage() {
     let configs = [
+        AcpConfig::gemini(),
         AcpConfig::agy(),
         AcpConfig::copilot_cli(),
         AcpConfig::opencode(),
