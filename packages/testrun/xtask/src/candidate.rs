@@ -266,6 +266,9 @@ fn release_cppflags(target: &str, mut flags: OsString) -> OsString {
     // Vendored OpenSSL 3.6 defines these from its temporary install prefix.
     // Its makefiles apply CPPFLAGS after those definitions. The outer quotes
     // keep paths with spaces together while the escaped quotes form C strings.
+    // The cc crate passes CPPFLAGS to every C build script, such as
+    // aws-lc-sys, so the build sets CC_SHELL_ESCAPED_FLAGS for it to parse
+    // them the same way.
     flags.push(format!(
         r#"-UENGINESDIR -UMODULESDIR -DENGINESDIR="\"{libdir}/engines-3\"" -DMODULESDIR="\"{libdir}/ossl-modules\"""#
     ));
@@ -345,6 +348,7 @@ fn native(
             .env("ANDROID_HOME", sdk)
             .env("CARGO_ENCODED_RUSTFLAGS", &flags)
             .env("CPPFLAGS", &cppflags)
+            .env("CC_SHELL_ESCAPED_FLAGS", "1")
             .current_dir(&package);
         cargo
     };
@@ -518,6 +522,21 @@ mod tests {
                 r#"-DENGINESDIR="\"C:/Program Files/OpenSSL/lib/engines-3\"" "#,
                 r#"-DMODULESDIR="\"C:/Program Files/OpenSSL/lib/ossl-modules\"""#,
             )
+        );
+    }
+
+    #[test]
+    fn cc_reads_each_msvc_cppflag_as_one_argument() {
+        // cc parses CPPFLAGS with shlex under CC_SHELL_ESCAPED_FLAGS.
+        let flags = release_cppflags("aarch64-pc-windows-msvc", OsString::new());
+        assert_eq!(
+            shlex::Shlex::new(&flags.to_string_lossy()).collect::<Vec<_>>(),
+            [
+                "-UENGINESDIR",
+                "-UMODULESDIR",
+                r#"-DENGINESDIR="C:/Program Files/OpenSSL/lib/engines-3""#,
+                r#"-DMODULESDIR="C:/Program Files/OpenSSL/lib/ossl-modules""#,
+            ]
         );
     }
 
