@@ -1,0 +1,8 @@
+{
+  "title": "Testrun",
+  "repository": "canonic2/canonic",
+  "workflow": "cd-testrun.yml",
+  "binary": "bin/testrun",
+  "share": "share/testrun",
+  "afterInstall": [{ "run": ["{binary}", "managed-publish"], "platforms": ["darwin"] }]
+}

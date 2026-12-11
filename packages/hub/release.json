@@ -1,0 +1,7 @@
+{
+  "title": "Hub",
+  "repository": "canonic2/canonic",
+  "workflow": "cd-hub.yml",
+  "binary": "hub",
+  "afterInstall": [{ "run": ["{binary}", "__mcp-installation", "{binary}"] }]
+}

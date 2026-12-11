@@ -1,9 +1,8 @@
-//! `cargo xtask release VERSION`: build Shield's release candidates in the
-//! Shield Release workflow, which signs the Linux archives and publishes the
-//! verified GitHub release. The signing key remains in Azure Key Vault.
-//!
-//! Progress is kept in `dist/release/VERSION/run.json`, so rerunning the
-//! same command resumes the saved Actions run and an existing draft.
+//! `cargo xtask release VERSION`: check the prepared version, and, in the
+//! Shield Release workflow's publish job, verify the admitted candidate's
+//! artifacts, sign the Linux archives and publish the GitHub release. The
+//! signing key remains in Azure Key Vault. Candidates are built, installed
+//! and published with `node tools/release/cli.mjs`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,20 +17,16 @@ use crate::release::{self, TARGETS, archive_name, check_version, prepared_releas
 use crate::{Options, Result, package_root, signing};
 
 const REPO: &str = "canonic2/canonic";
-/// The release workflow, then its earlier name, so older runs still resume.
-const WORKFLOWS: &[&str] = &["cd-shield.yml", "shield-release.yml"];
 const MCP_CHECK: &str = "shield skills-only MCP initialize";
 const API_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const USAGE: &str = "\
-  release VERSION [--only check|build] [--run-id ID]
-      Check the prepared VERSION, build its candidates in the Shield Release
-      workflow on public main, and verify the published GitHub release.
-      Rerun to resume. --only check checks the
-      manifests and changelog; --only build stops after checking the
-      candidates; --run-id resumes an Actions run that was not saved.
+  release VERSION --only check
   release VERSION --artifacts DIR --commit SHA
-      Sign verified Linux archives and publish the release from Actions.";
+      Check the prepared VERSION's manifests and changelog, or, in the
+      release workflow, verify the candidate artifacts in DIR against SHA,
+      sign the Linux archives and publish the GitHub release. Build, install
+      and publish candidates with node tools/release/cli.mjs.";
 
 fn gh() -> Command {
     let mut command = Command::new("gh");
@@ -141,174 +136,6 @@ fn committed_notes(commit: &str, version: &str) -> Result<String> {
             .map_err(|error| format!("cannot save the committed {name}: {error}"))?;
     }
     prepared_release(folder.path(), version)
-}
-
-fn dispatch(version: &str, commit: &str, publish: bool) -> Result<u64> {
-    let body = json!({"ref": "main", "inputs": {"version": version, "commit": commit, "publish": publish}});
-    let reply = api_post(
-        &format!("actions/workflows/{}/dispatches", WORKFLOWS[0]),
-        &body,
-        &["X-GitHub-Api-Version: 2026-03-10"],
-    )?;
-    reply["workflow_run_id"]
-        .as_u64()
-        .ok_or_else(|| "GitHub did not return the dispatched run".into())
-}
-
-fn matches_run(run: &Value, commit: &str) -> bool {
-    let path = run["path"].as_str().unwrap_or_default();
-    let path = path.split('@').next().unwrap_or_default();
-    run["head_sha"] == commit
-        && run["head_branch"] == "main"
-        && run["event"] == "workflow_dispatch"
-        && run["head_repository"]["full_name"] == REPO
-        && WORKFLOWS
-            .iter()
-            .any(|name| path == format!(".github/workflows/{name}"))
-}
-
-fn wait_for_run(id: u64, run_value: Value) -> Result<()> {
-    println!(
-        "Actions build {}",
-        run_value["html_url"].as_str().unwrap_or_default()
-    );
-    let mut current = run_value;
-    if current["status"] != "completed" {
-        run(gh().args([
-            "run",
-            "watch",
-            &id.to_string(),
-            "--exit-status",
-            "--repo",
-            REPO,
-        ]))?;
-        current = api(&format!("actions/runs/{id}"))?;
-    }
-    if current["conclusion"] == "success" {
-        Ok(())
-    } else {
-        Err(format!(
-            "Actions build {id} failed. Inspect and rerun failed jobs before resuming"
-        ))
-    }
-}
-
-/// Dispatches or resumes the build for `commit` and returns its downloaded
-/// artifacts folder.
-fn build(
-    version: &str,
-    commit: &str,
-    work: &Path,
-    run_id: Option<u64>,
-    publish: bool,
-) -> Result<PathBuf> {
-    let state = work.join("run.json");
-    let saved = read_state(&state)?;
-    let id = match (&saved, run_id) {
-        (Some((saved_commit, saved_run)), requested)
-            if saved_commit == commit && requested.is_none_or(|id| id == *saved_run) =>
-        {
-            *saved_run
-        }
-        (Some(_), _) => {
-            return Err(format!(
-                "{} records another build; inspect it before starting over",
-                state.display()
-            ));
-        }
-        (None, Some(id)) => id,
-        (None, None) => dispatch(version, commit, publish)?,
-    };
-    let run_value = api(&format!("actions/runs/{id}"))?;
-    if !matches_run(&run_value, commit) {
-        return Err("The Actions run does not match the prepared public commit".into());
-    }
-    if saved.is_none() {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&state)
-            .and_then(|mut file| {
-                std::io::Write::write_all(
-                    &mut file,
-                    json!({"commit": commit, "run": id}).to_string().as_bytes(),
-                )
-            })
-            .map_err(|error| format!("cannot save {}: {error}", state.display()))?;
-    }
-    wait_for_run(id, run_value)?;
-    keep_artifacts(work, |folder| download_run(id, folder))
-}
-
-/// Downloads run `id`'s `shield-*` artifacts into `folder`.
-fn download_run(id: u64, folder: &Path) -> Result<()> {
-    run(gh()
-        .args([
-            "run",
-            "download",
-            &id.to_string(),
-            "--pattern",
-            "shield-*",
-            "--dir",
-        ])
-        .arg(folder)
-        .args(["--repo", REPO]))
-}
-
-/// Downloads saved run `id` for a published release, after checking that it
-/// built `commit` and succeeded.
-fn download_saved_run(id: u64, commit: &str, folder: &Path) -> Result<()> {
-    let run_value = api(&format!("actions/runs/{id}"))?;
-    if !matches_run(&run_value, commit) {
-        return Err("The saved Actions run does not match its public commit".into());
-    }
-    wait_for_run(id, run_value)?;
-    download_run(id, folder).map_err(|error| {
-        format!(
-            "{error}\nIf the run's artifacts expired, remove run.json from the release \
-             folder to check only the published asset names and states"
-        )
-    })
-}
-
-/// `work/artifacts`, filled by `download` through a temporary folder when it
-/// is missing, so an interrupted download leaves no partial artifacts.
-fn keep_artifacts(work: &Path, download: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
-    let artifacts = work.join("artifacts");
-    if !artifacts.exists() {
-        let folder = tempfile::Builder::new()
-            .prefix("download-")
-            .tempdir_in(work)
-            .map_err(|error| format!("cannot create a download folder: {error}"))?;
-        let downloaded = folder.path().join("artifacts");
-        download(&downloaded)?;
-        fs::rename(&downloaded, &artifacts)
-            .map_err(|error| format!("cannot keep the downloaded artifacts: {error}"))?;
-    }
-    Ok(artifacts)
-}
-
-/// Holds `work/lock` so only one command writes `work` at a time.
-fn lock_release(work: &Path, version: &str) -> Result<fs::File> {
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(work.join("lock"))
-        .map_err(|error| format!("cannot open the release lock: {error}"))?;
-    lock.try_lock()
-        .map_err(|_| format!("Another Shield {version} release is running"))?;
-    Ok(lock)
-}
-
-fn read_state(state: &Path) -> Result<Option<(String, u64)>> {
-    if !state.exists() {
-        return Ok(None);
-    }
-    let value = read_json(state)?;
-    match (value["commit"].as_str(), value["run"].as_u64()) {
-        (Some(commit), Some(id)) => Ok(Some((commit.to_owned(), id))),
-        _ => Err(format!("{} is not a saved release run", state.display())),
-    }
 }
 
 /// A Linux archive to sign and its verified SHA-256.
@@ -533,27 +360,6 @@ fn asset_digests(assets: &[PathBuf]) -> Result<BTreeMap<String, String>> {
         .collect()
 }
 
-fn candidate_digests(mut assets: Vec<PathBuf>) -> Result<BTreeMap<String, String>> {
-    assets.retain(|path| !file_name(path).ends_with(".sigstore.json") || path.exists());
-    asset_digests(&assets)
-}
-
-/// The saved run's commit and its verified candidates' digests, or `None`
-/// when `work` records no run. `download` fetches the run's candidates when
-/// `work` does not hold them yet.
-fn saved_candidates(
-    work: &Path,
-    version: &str,
-    download: &dyn Fn(u64, &str, &Path) -> Result<()>,
-) -> Result<Option<(String, BTreeMap<String, String>)>> {
-    let Some((commit, id)) = read_state(&work.join("run.json"))? else {
-        return Ok(None);
-    };
-    let artifacts = keep_artifacts(work, |folder| download(id, &commit, folder))?;
-    let (assets, _) = candidate_files(&artifacts, version, &commit)?;
-    Ok(Some((commit, candidate_digests(assets)?)))
-}
-
 fn publish(
     tag: &str,
     version: &str,
@@ -696,102 +502,32 @@ fn publish_candidates(root: &Path, version: &str, commit: &str) -> Result<()> {
     Ok(())
 }
 
-/// `cargo xtask release VERSION [--only check|build] [--run-id ID]`.
+/// `cargo xtask release VERSION --only check`, or
+/// `cargo xtask release VERSION --artifacts DIR --commit SHA` in the
+/// release workflow's publish job.
 pub fn main(options: &Options) -> Result<()> {
     let [version] = &options.positional[..] else {
         return Err(format!("release needs VERSION\n\n{USAGE}"));
     };
-    let only = options.get("only");
-    if !matches!(only, None | Some("check" | "build")) {
-        return Err(format!("--only must be check or build\n\n{USAGE}"));
-    }
-    let run_id = options
-        .get("run-id")
-        .map(|id| {
-            id.parse::<u64>()
-                .map_err(|_| format!("--run-id needs a run number, not {id}"))
-        })
-        .transpose()?;
     check_version(version)?;
-    if let Some(artifacts) = options.get("artifacts") {
-        if only.is_some() || run_id.is_some() {
-            return Err("--artifacts cannot be combined with --only or --run-id".into());
+    match (
+        options.get("only"),
+        options.get("artifacts"),
+        options.get("commit"),
+    ) {
+        (Some("check"), None, None) => {
+            prepared_release(&package_root(), version)?;
+            println!("Shield {version} manifests and changelog agree");
+            Ok(())
         }
-        return publish_candidates(Path::new(artifacts), version, options.require("commit")?);
-    }
-    if options.get("commit").is_some() {
-        return Err("--commit requires --artifacts".into());
-    }
-    let package = package_root();
-    if only == Some("check") {
-        prepared_release(&package, version)?;
-        println!("Shield {version} manifests and changelog agree");
-        return Ok(());
-    }
-    let tag = format!("shield/v{version}");
-    let work = package.join("dist/release").join(version);
-    if let Some(current) = release_by_tag(&tag)?.filter(|release| release["draft"] == false) {
-        let url = current["html_url"].as_str().unwrap_or_default();
-        let saved = if work.join("run.json").exists() {
-            let _lock = lock_release(&work, version)?;
-            saved_candidates(&work, version, &download_saved_run)?
-        } else {
-            None
-        };
-        if let Some((commit, expected)) = saved {
-            verify_published(&current, version, Some(&expected))?;
-            verify_tag(&tag, &commit)?;
-            println!("Verified existing release {url} against the local candidates");
-        } else {
-            verify_published(&current, version, None)?;
-            verify_tag(
-                &tag,
-                current["target_commitish"].as_str().unwrap_or_default(),
-            )?;
-            println!(
-                "Checked the asset names and states of existing release {url}; \
-                 without a saved run their bytes were not compared"
-            );
+        (None, Some(artifacts), Some(commit)) => {
+            publish_candidates(Path::new(artifacts), version, commit)
         }
-        website_step(&tag);
-        return Ok(());
+        _ => Err(format!(
+            "Build, install and publish Shield candidates with \
+             node tools/release/cli.mjs candidate|install|publish shield\n\n{USAGE}"
+        )),
     }
-    fs::create_dir_all(&work)
-        .map_err(|error| format!("cannot create {}: {error}", work.display()))?;
-    let _lock = lock_release(&work, version)?;
-    let commit = match (read_state(&work.join("run.json"))?, run_id) {
-        (Some((commit, _)), _) => commit,
-        (None, Some(id)) => api(&format!("actions/runs/{id}"))?["head_sha"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        (None, None) => api("git/ref/heads/main")?["object"]["sha"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    };
-    check_available_tag(&tag, &commit)?;
-    committed_notes(&commit, version)?;
-    let artifacts = build(version, &commit, &work, run_id, only.is_none())?;
-    let (assets, _) = candidate_files(&artifacts, version, &commit)?;
-    println!(
-        "Verified all {} build candidates in {}",
-        TARGETS.len(),
-        artifacts.display()
-    );
-    if only == Some("build") {
-        return Ok(());
-    }
-    let release = release_by_tag(&tag)?
-        .ok_or("The Actions run did not publish the release; dispatch with publish enabled")?;
-    verify_tag(&tag, &commit)?;
-    verify_published(&release, version, Some(&candidate_digests(assets)?))?;
-    println!(
-        "Published {}",
-        release["html_url"].as_str().unwrap_or_default()
-    );
-    website_step(&tag);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -963,103 +699,6 @@ mod tests {
         );
     }
 
-    fn no_download(_: u64, _: &str, _: &Path) -> Result<()> {
-        panic!("the saved candidates are already downloaded")
-    }
-
-    fn save_run(work: &Path) {
-        fs::write(
-            work.join("run.json"),
-            json!({"commit": commit(), "run": 9}).to_string(),
-        )
-        .unwrap();
-    }
-
-    fn release_assets(digests: &BTreeMap<String, String>) -> Value {
-        let assets: Vec<Value> = digests
-            .iter()
-            .map(|(name, sha256)| json!({"name": name, "state": "uploaded", "digest": format!("sha256:{sha256}")}))
-            .collect();
-        json!({"draft": false, "prerelease": false, "assets": assets})
-    }
-
-    #[test]
-    fn a_resumed_release_downloads_the_saved_run_to_compare_its_bytes() {
-        let work = tempfile::tempdir().unwrap();
-        save_run(work.path());
-        let calls = RefCell::new(Vec::new());
-        let download = |id: u64, commit: &str, folder: &Path| {
-            calls.borrow_mut().push((id, commit.to_owned()));
-            fs::create_dir(folder).unwrap();
-            fake_candidates(folder);
-            Ok(())
-        };
-        let (saved_commit, expected) = saved_candidates(work.path(), VERSION, &download)
-            .unwrap()
-            .unwrap();
-        assert_eq!(*calls.borrow(), [(9, commit())]);
-        assert_eq!(saved_commit, commit());
-        assert!(work.path().join("artifacts").is_dir());
-        assert_eq!(expected.len(), expected_assets(VERSION).len() - 2);
-
-        let (_, again) = saved_candidates(work.path(), VERSION, &no_download)
-            .unwrap()
-            .unwrap();
-        assert_eq!(again, expected);
-
-        let failed = tempfile::tempdir().unwrap();
-        save_run(failed.path());
-        let refuse = |_: u64, _: &str, _: &Path| Err("Actions build 9 failed".to_owned());
-        let error = saved_candidates(failed.path(), VERSION, &refuse).unwrap_err();
-        assert!(error.contains("failed"), "{error}");
-        assert!(!failed.path().join("artifacts").exists());
-    }
-
-    #[test]
-    fn an_existing_release_is_checked_against_saved_candidates() {
-        let work = tempfile::tempdir().unwrap();
-        assert!(
-            saved_candidates(work.path(), VERSION, &no_download)
-                .unwrap()
-                .is_none()
-        );
-
-        let artifacts = work.path().join("artifacts");
-        fs::create_dir(&artifacts).unwrap();
-        fake_candidates(&artifacts);
-        save_run(work.path());
-        let (_, unsigned) = saved_candidates(work.path(), VERSION, &no_download)
-            .unwrap()
-            .unwrap();
-        assert_eq!(unsigned.len(), expected_assets(VERSION).len() - 2);
-
-        for target in TARGETS
-            .iter()
-            .filter(|target| target.ends_with("-linux-gnu"))
-        {
-            let archive = artifacts
-                .join(format!("shield-{target}"))
-                .join(archive_name(VERSION, target));
-            fs::write(signing::bundle_path(&archive), b"bundle").unwrap();
-        }
-        let (saved_commit, expected) = saved_candidates(work.path(), VERSION, &no_download)
-            .unwrap()
-            .unwrap();
-        assert_eq!(saved_commit, commit());
-        assert_eq!(expected.len(), unsigned.len() + 2);
-        let published = release_assets(&expected);
-        verify_published(&published, VERSION, Some(&unsigned)).unwrap();
-        verify_published(&published, VERSION, Some(&expected)).unwrap();
-
-        let mut tampered = expected.clone();
-        let archive = archive_name(VERSION, "x86_64-unknown-linux-gnu");
-        tampered.insert(archive, "f".repeat(64));
-        let release = release_assets(&tampered);
-        verify_published(&release, VERSION, None).unwrap();
-        let error = verify_published(&release, VERSION, Some(&expected)).unwrap_err();
-        assert!(error.contains("differ"), "{error}");
-    }
-
     #[test]
     fn a_published_release_needs_every_asset_and_no_draft_flag() {
         let assets: Vec<Value> = expected_assets(VERSION)
@@ -1084,15 +723,42 @@ mod tests {
     }
 
     #[test]
-    fn resumes_only_runs_of_the_release_workflow_for_the_commit() {
-        let run = |workflow: &str| {
-            json!({"head_sha": commit(), "head_branch": "main", "event": "workflow_dispatch",
-                "head_repository": {"full_name": REPO},
-                "path": format!(".github/workflows/{workflow}@refs/heads/main")})
+    fn a_published_asset_must_match_the_verified_candidate_bytes() {
+        let expected: BTreeMap<String, String> = expected_assets(VERSION)
+            .into_iter()
+            .map(|name| (name, "a".repeat(64)))
+            .collect();
+        let release = |digests: &BTreeMap<String, String>| {
+            let assets: Vec<Value> = digests
+                .iter()
+                .map(|(name, sha256)| json!({"name": name, "state": "uploaded", "digest": format!("sha256:{sha256}")}))
+                .collect();
+            json!({"draft": false, "prerelease": false, "assets": assets})
         };
-        assert!(matches_run(&run("cd-shield.yml"), &commit()));
-        assert!(matches_run(&run("shield-release.yml"), &commit()));
-        assert!(!matches_run(&run("cd-testrun.yml"), &commit()));
-        assert!(!matches_run(&run("cd-shield.yml"), &"c".repeat(40)));
+        verify_published(&release(&expected), VERSION, Some(&expected)).unwrap();
+        let mut tampered = expected.clone();
+        tampered.insert(
+            archive_name(VERSION, "x86_64-unknown-linux-gnu"),
+            "f".repeat(64),
+        );
+        verify_published(&release(&tampered), VERSION, None).unwrap();
+        let error = verify_published(&release(&tampered), VERSION, Some(&expected)).unwrap_err();
+        assert!(error.contains("differ"), "{error}");
+    }
+
+    #[test]
+    fn local_release_modes_point_to_the_candidate_tooling_before_remote_access() {
+        for args in [
+            &["1.2.3"][..],
+            &["1.2.3", "--only", "build"][..],
+            &["1.2.3", "--artifacts", "acme"][..],
+            &["1.2.3", "--commit", "abc"][..],
+        ] {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            let options =
+                Options::parse_with(&args, &["only", "artifacts", "commit"], &[]).unwrap();
+            let error = main(&options).unwrap_err();
+            assert!(error.contains("node tools/release/cli.mjs"), "{error}");
+        }
     }
 }
