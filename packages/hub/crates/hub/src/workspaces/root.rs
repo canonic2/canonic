@@ -257,6 +257,7 @@ pub(super) fn record_retirement(state: &mut Registry, workspace_id: &str) {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use assert_fs::TempDir;

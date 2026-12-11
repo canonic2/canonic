@@ -62,6 +62,7 @@ impl Store {
 
     /// [`Store::update`] that commits a new entry even when nothing changed.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn update_forced<T>(
         &mut self,
         change: impl FnOnce(&mut Registry) -> Result<T>,
@@ -730,6 +731,7 @@ pub(crate) fn stamp_touched(state: &mut Registry) {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::workspaces::{engine::Engine, model::id};

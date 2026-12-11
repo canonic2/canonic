@@ -13,15 +13,18 @@ const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const RUNTIME_STATUS: &[&str] = &["--json", "worktree", "status", "--runtime"];
 
 #[cfg(test)]
+#[cfg(unix)]
 thread_local! { static FIXTURE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
 
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) fn test_executable(executable: Option<PathBuf>) -> Option<PathBuf> {
     FIXTURE.with(|fixture| fixture.replace(executable))
 }
 
 pub(super) fn executable() -> Result<PathBuf> {
     #[cfg(test)]
+    #[cfg(unix)]
     if let Some(executable) = FIXTURE.with(|fixture| fixture.borrow().clone()) {
         return Ok(executable);
     }

@@ -207,6 +207,7 @@ fn workspaces(
         rows,
         |workspace| {
             #[cfg(test)]
+            #[cfg(unix)]
             tests::VIEWS.with(|views| views.set(views.get() + 1));
             let mut value = if let Some(view) = view {
                 view(workspace)?
@@ -583,6 +584,7 @@ fn preview_map(value: &mut Value, field: &str, tool: &str) {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::features::task::{model::Document, storage::Reference};

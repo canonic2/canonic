@@ -201,14 +201,8 @@ impl Project {
     fn link_to(&self, project: &Self) {
         use crate::workspaces::{project as runtime_project, storage};
         let location = runtime_project::locate(&project.root().path, true).unwrap();
-        let store = storage::Store::open(&location.state).unwrap();
-        runtime_project::link(
-            &self.root().path,
-            &location,
-            &store.root_id,
-            &"1".repeat(32),
-        )
-        .unwrap();
+        let root_id = storage::test_root_id(&location.state).unwrap();
+        runtime_project::link(&self.root().path, &location, &root_id, &"1".repeat(32)).unwrap();
     }
 }
 

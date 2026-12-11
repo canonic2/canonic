@@ -49,6 +49,7 @@ impl Engine {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn reserve_gate(
         &self,
         name: String,
@@ -61,6 +62,7 @@ impl Engine {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn reserve_gate_from(
         &self,
         name: String,
@@ -83,6 +85,7 @@ impl Engine {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     #[expect(
         clippy::too_many_arguments,
         reason = "Combined creation freezes initial context with provider arguments"

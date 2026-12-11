@@ -424,6 +424,7 @@ impl Drop for Pending {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use serde_json::json;

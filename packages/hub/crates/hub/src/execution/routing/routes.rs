@@ -375,6 +375,7 @@ impl Engine {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

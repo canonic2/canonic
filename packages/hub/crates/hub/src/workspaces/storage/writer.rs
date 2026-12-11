@@ -153,11 +153,13 @@ impl Writer {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(super) fn flushes(&self) -> u64 {
         self.queue().flushes
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(super) fn flushing(&self) -> bool {
         self.queue().flushing
     }

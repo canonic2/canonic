@@ -2026,4 +2026,5 @@ pub(crate) fn serve(root: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

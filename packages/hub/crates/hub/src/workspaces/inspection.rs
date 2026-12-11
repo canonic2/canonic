@@ -1103,6 +1103,7 @@ mod tests {
         assert!(!root.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn committed_snapshot_reads_share_no_writer_lease_and_do_not_repair_a_journal() {
         let temp = assert_fs::TempDir::new().unwrap();

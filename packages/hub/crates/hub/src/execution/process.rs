@@ -19,6 +19,7 @@ pub(crate) use crate::execution::process::supervisor::guard_elsewhere;
 pub(crate) use crate::execution::process::supervisor::process as command;
 pub(crate) mod terminal;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 #[cfg(not(unix))]

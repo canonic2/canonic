@@ -1314,7 +1314,7 @@ mod tests {
         // has nothing Codex could have loaded from Shield since its removal.
         let pre_upgrade = native_receipt(&context, root.path(), "gh retired-command", true);
         assert_eq!(pre_upgrade["code"], "host-policy", "{pre_upgrade}");
-        assert_eq!(legacy_codex_hook(root.path(), "gh auth status"), json!({}));
+        assert_legacy_codex_allowed(root.path(), "gh auth status");
 
         let mut reviewed = plan();
         setup_preview(root.path(), reviewed.as_mut()).unwrap();
@@ -1379,7 +1379,7 @@ mod tests {
     /// directory run Allow rules, published prefixes included, while policy
     /// refusals still stop them.
     fn check_codex_prefix_repair_handoff(context: &Context, root: &Path) {
-        assert_eq!(legacy_codex_hook(root, "gh auth status"), json!({}));
+        assert_legacy_codex_allowed(root, "gh auth status");
         for (source, code) in [
             ("gh auth status", "policy-allow"),
             ("gh pr status", "host-policy"),
@@ -1389,9 +1389,30 @@ mod tests {
             let receipt = native_receipt(context, root, source, false);
             assert_eq!(receipt["code"], code, "{source}: {receipt}");
         }
-        assert_eq!(legacy_codex_hook(root, "gh pr list --limit 5"), json!({}));
+        assert_legacy_codex_allowed(root, "gh pr list --limit 5");
         let reply = legacy_codex_hook(root, "gh pr list --repo acme/denied");
         assert_ne!(reply, json!({}), "{reply}");
+    }
+
+    /// Bare Codex `Bash` hooks map to PowerShell on Windows, where `gh` is
+    /// outside the literal native allowlist and must fail closed as
+    /// `unsupported-shell`. On POSIX hosts they evaluate as POSIX shell.
+    fn assert_legacy_codex_allowed(root: &Path, source: &str) {
+        let reply = legacy_codex_hook(root, source);
+        if cfg!(windows) {
+            assert_eq!(
+                reply["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{source}: {reply}"
+            );
+            assert!(
+                reply["hookSpecificOutput"]["permissionDecisionReason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("(unsupported-shell)")),
+                "{source}: {reply}"
+            );
+        } else {
+            assert_eq!(reply, json!({}), "{source}: {reply}");
+        }
     }
 
     /// A Codex `PreToolUse` payload without `workdir` or `tool_target_is_remote`.

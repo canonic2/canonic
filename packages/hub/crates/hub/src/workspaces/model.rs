@@ -8,6 +8,7 @@ mod records;
 pub(crate) use records::unscanned;
 pub(crate) use records::{Indexed, Records, Tag};
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) use records::{index_reads, scanned};
 
 pub(crate) use super::storage::STATE_VERSION;
@@ -184,7 +185,7 @@ impl Identity {
     /// which some file systems report for an unknown time, are unavailable.
     /// Only Unix hosts observe entry identities; elsewhere this would be dead
     /// code, which Hub's `warnings = "deny"` build rejects.
-    #[cfg(any(unix, test))]
+    #[cfg(unix)]
     pub(crate) fn birth_of(time: std::time::SystemTime) -> Option<std::num::NonZeroU64> {
         let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
         u64::try_from(since.as_nanos())
@@ -969,6 +970,7 @@ impl Registry {
     /// only the records that differ; records compare by their encoded bytes,
     /// so a change of free-form JSON object order counts.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn assign(&mut self, next: Registry) {
         fn records<V: Clone + Indexed + Serialize>(current: &mut Records<V>, next: Records<V>) {
             let encoded = |value: &V| serde_json::to_vec(value).expect("record encodes");
@@ -1134,6 +1136,7 @@ pub(crate) enum Origin {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 impl Action {
     /// A CLI cancellation of `operation`, at `generation` when given.
     pub(crate) fn cancel(operation: impl Into<String>, generation: Option<String>) -> Self {

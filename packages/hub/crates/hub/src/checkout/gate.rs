@@ -6,6 +6,7 @@ pub(crate) mod coordination;
 mod process;
 pub(crate) use base::creation_bases;
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) use process::test_executable;
 
 use crate::workspaces::{

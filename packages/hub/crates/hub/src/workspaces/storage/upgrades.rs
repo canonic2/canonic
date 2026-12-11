@@ -74,6 +74,7 @@ fn current(bytes: &[u8]) -> Result<Format> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn handover_older_formats_remain_read_only_until_writer_converts_to_current() {
         for source_version in 10..VERSION {
@@ -105,7 +106,6 @@ mod tests {
             bytes.push(b'\n');
             super::super::atomic(&journal, &bytes).unwrap();
             let before = std::fs::read(&marker).unwrap();
-            #[cfg(unix)]
             if source_version >= 17 {
                 assert_eq!(
                     super::super::handover_source(&root).unwrap(),
@@ -128,6 +128,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn current_snapshot_reads_do_not_rewrite_record_files() {
         let root = tempfile::tempdir().unwrap();
@@ -194,6 +195,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn version_refusals_preserve_records_through_preflight_snapshot_and_open() {
         let temp = tempfile::tempdir().unwrap();

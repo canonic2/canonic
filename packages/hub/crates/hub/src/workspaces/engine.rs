@@ -1128,6 +1128,7 @@ impl Engine {
 
     /// Preparation workers running now.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn preparation_workers(&self) -> usize {
         lock(&self.preparations).map_or(0, |preparations| preparations.workers)
     }
@@ -1191,6 +1192,7 @@ impl Engine {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn reserve(
         &self,
         name: String,
@@ -1203,6 +1205,7 @@ impl Engine {
 
     /// Reserves an attachment; a Hub intent marks a ready Hub workspace root.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn reserve_attachment(
         &self,
         name: String,
@@ -2622,6 +2625,7 @@ pub(crate) fn insert_registration(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod summary_tests {
     use super::*;
 

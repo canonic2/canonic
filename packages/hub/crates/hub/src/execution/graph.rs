@@ -88,6 +88,7 @@ impl Book {
 
     /// A copy of this book with the command admitted.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn admit_command(&self, input: &CommandAdmission<'_>) -> Result<Self> {
         let mut next = self.clone();
         next.admit_command_into(input)?;
@@ -168,6 +169,7 @@ impl Book {
     }
     /// A copy of this book with the execution admitted.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn admit(&self, input: &Admission<'_>) -> Result<Self> {
         let mut next = self.clone();
         next.admit_into(input)?;
@@ -495,6 +497,7 @@ impl Book {
     /// Adapter observations are generation-bound. Unknown cleanup retains the
     /// instance and all its dependent references instead of fabricating absence.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn observe(
         &mut self,
         generation: &str,
@@ -1083,4 +1086,5 @@ fn collect_needed(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

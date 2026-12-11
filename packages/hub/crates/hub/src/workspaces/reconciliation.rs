@@ -295,6 +295,7 @@ impl Engine {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::{BLOCKED_FIRST, BLOCKED_LAST, Retry};
 

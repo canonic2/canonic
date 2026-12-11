@@ -79,6 +79,7 @@ impl Engine {
     ) -> Result<()> {
         crate::interface::trace::count("copy.checkpoints", 1);
         #[cfg(test)]
+        #[cfg(unix)]
         tests::CHECKPOINTS.with(|count| count.set(count.get() + 1));
         let mut store = lock(&self.store)?;
         store.update(|state| {
@@ -353,6 +354,7 @@ fn place(staged: &Path, target: &Path, outcome: Outcome) -> std::result::Result<
         copy::run::discard(staged).map(|()| Outcome::DestinationExists)
     } else {
         #[cfg(test)]
+        #[cfg(unix)]
         tests::BEFORE_PLACE.with(|hook| {
             if let Some(hook) = hook.borrow_mut().take() {
                 hook();
@@ -448,6 +450,7 @@ fn classify(operation: &Operation, source: &Path, destination: &Path, copies: &m
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::checkout::copy::run::MAX_MATCHES;

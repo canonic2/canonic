@@ -244,6 +244,7 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         Err(error) => return Err(error.into()),
     }
     fs::rename(&next, path)?;
+    #[cfg(unix)]
     sync(&File::open(path.parent().ok_or_else(|| {
         Error::new("state_path", "missing parent")
     })?)?)?;
@@ -427,6 +428,34 @@ fn journal_name(version: u32) -> String {
 pub(crate) fn root_id(path: &Path) -> Result<String> {
     let format = format_at(path)?;
     Ok(format.root_id)
+}
+
+/// Ensures project state at `path` has a readable format receipt and returns
+/// its `root_id`, for cross-platform link tests.
+#[cfg(test)]
+pub(crate) fn test_root_id(path: &Path) -> Result<String> {
+    #[cfg(unix)]
+    {
+        Ok(Store::open(path)?.root_id.clone())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)?;
+        let marker = path.join("format.json");
+        if !marker.exists() {
+            atomic(
+                &marker,
+                &encode(&Format {
+                    version: VERSION,
+                    root_id: id()?,
+                    identity: None,
+                    files: None,
+                    repair_id: None,
+                })?,
+            )?;
+        }
+        root_id(path)
+    }
 }
 
 pub(crate) fn root_receipt(path: &Path, root_id: &str) -> Result<Binding> {
@@ -1050,6 +1079,7 @@ impl Store {
     /// committed registry as one checkpoint, as that format's writer left
     /// it, for conversion tests.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn rewrite_as_format(root: &Path, version: u32) {
         let mut store = Self::open(root).unwrap();
         store.compact();
@@ -1146,6 +1176,7 @@ impl Store {
     /// candidate: its differing records are assigned in place and committed
     /// through [`Store::update`], always as a new entry.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn commit(&mut self, state: Registry) -> Result<()> {
         self.update_forced(|current| {
             current.assign(state);
@@ -1389,11 +1420,13 @@ fn encode_checkpoint(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 thread_local! {
     static CHECKPOINT_STOP: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 fn checkpoint_boundary(step: u8) -> Result<()> {
     if CHECKPOINT_STOP.get() == step {
         CHECKPOINT_STOP.set(0);
