@@ -145,15 +145,18 @@ fn android_sdk(target: &str, work: &Path) -> Result<PathBuf> {
         .map(|(_, sha256)| *sha256)
         .expect("every target has Android tools");
     let tools = work.join("android-tools.zip");
-    download(
-        &format!(
-            "https://dl.google.com/android/repository/commandlinetools-{kind}-15859902_latest.zip"
-        ),
-        &tools,
-    )?;
-    if digest(&tools)? != expected {
-        return Err("Android command-line tools failed SHA-256 verification".into());
-    }
+    let url = format!(
+        "https://dl.google.com/android/repository/commandlinetools-{kind}-15859902_latest.zip"
+    );
+    // A damaged download fails the digest, so it is retried with the transfer.
+    retried("Downloading the Android command-line tools", || {
+        download(&url, &tools)?;
+        if digest(&tools)? == expected {
+            Ok(())
+        } else {
+            Err("Android command-line tools failed SHA-256 verification".into())
+        }
+    })?;
     let extracted = work.join("android-tools");
     archive::unpack(&tools, &extracted, true)?;
     let manager = extracted.join("cmdline-tools/bin").join(if windows {
@@ -169,18 +172,37 @@ fn android_sdk(target: &str, work: &Path) -> Result<PathBuf> {
             .map_err(|error| format!("cannot make sdkmanager executable: {error}"))?;
     }
     let sdk = work.join("android-sdk");
-    run_with_input(
-        Command::new(&manager)
-            .arg(format!("--sdk_root={}", sdk.display()))
-            .args(["platforms;android-36", "build-tools;36.0.0"]),
-        &"y\n".repeat(32),
-        Duration::from_mins(10),
+    retried(
+        "Installing Android SDK Platform 36 and Build Tools 36.0.0",
+        || install_sdk_packages(&manager, &sdk),
     )?;
     if complete(&sdk) {
         Ok(sdk)
     } else {
         Err("Android SDK Platform 36 or Build Tools 36.0.0 is missing".into())
     }
+}
+
+/// Installs Platform 36 and Build Tools 36.0.0 into `sdk`. sdkmanager resumes
+/// partial downloads, so a damaged one from an earlier attempt is dropped first.
+fn install_sdk_packages(manager: &Path, sdk: &Path) -> Result<()> {
+    for partial in [".temp", ".downloadIntermediates"] {
+        if let Err(error) = fs::remove_dir_all(sdk.join(partial))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!(
+                "cannot clear sdkmanager's {partial} folder: {error}"
+            ));
+        }
+    }
+    run_with_input(
+        Command::new(manager)
+            .arg(format!("--sdk_root={}", sdk.display()))
+            .args(["platforms;android-36", "build-tools;36.0.0"]),
+        &"y\n".repeat(32),
+        Duration::from_mins(10),
+    )
+    .map(drop)
 }
 
 /// An absolute spelling of a configured SDK. On Windows `canonicalize`
@@ -202,6 +224,45 @@ fn tools_kind(target: &str) -> &'static str {
     }
 }
 
+/// Delays between attempts of a network step: exponential backoff, about
+/// eight minutes in all, so a dropped connection or a mirror caught
+/// mid-publish has time to recover. Matches `retry` in the Linux builder.
+const RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(240),
+];
+
+/// Runs `step` until it succeeds, waiting [`RETRY_DELAYS`] between failures.
+fn retried<T>(what: &str, mut step: impl FnMut() -> Result<T>) -> Result<T> {
+    retried_after(what, &RETRY_DELAYS, std::thread::sleep, &mut step)
+}
+
+fn retried_after<T>(
+    what: &str,
+    delays: &[Duration],
+    mut sleep: impl FnMut(Duration),
+    step: &mut impl FnMut() -> Result<T>,
+) -> Result<T> {
+    for (attempt, delay) in delays.iter().enumerate() {
+        match step() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                eprintln!(
+                    "{what} failed (attempt {} of {}): {error}; retrying in {}s",
+                    attempt + 1,
+                    delays.len() + 1,
+                    delay.as_secs()
+                );
+                sleep(*delay);
+            }
+        }
+    }
+    step().map_err(|error| format!("{what} failed {} times: {error}", delays.len() + 1))
+}
+
 fn download(url: &str, destination: &Path) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_mins(10)))
@@ -218,7 +279,8 @@ fn download(url: &str, destination: &Path) -> Result<()> {
         .get(url)
         .call()
         .map_err(|error| format!("cannot download {url}: {error}"))?;
-    let mut file = fs::File::create_new(destination)
+    // A retry replaces the previous attempt's file.
+    let mut file = fs::File::create(destination)
         .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
     std::io::copy(&mut response.body_mut().as_reader(), &mut file)
         .map(drop)
@@ -542,6 +604,46 @@ fn smoke(executable: &Path, version: &str, work: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_step_recovers_after_backing_off() {
+        let mut waits = Vec::new();
+        let mut failures = 2;
+        let result = retried_after(
+            "Downloading",
+            &RETRY_DELAYS,
+            |delay| waits.push(delay.as_secs()),
+            &mut || {
+                if failures == 0 {
+                    return Ok("sdk");
+                }
+                failures -= 1;
+                Err("connection reset".into())
+            },
+        );
+        assert_eq!(result, Ok("sdk"));
+        assert_eq!(waits, [15, 30]);
+    }
+
+    #[test]
+    fn a_network_step_that_keeps_failing_reports_its_last_error() {
+        let mut waits = Vec::new();
+        let mut attempts = 0;
+        let result: Result<()> = retried_after(
+            "Downloading",
+            &RETRY_DELAYS,
+            |delay| waits.push(delay.as_secs()),
+            &mut || {
+                attempts += 1;
+                Err(format!("damaged zip {attempts}"))
+            },
+        );
+        assert_eq!(
+            result,
+            Err("Downloading failed 6 times: damaged zip 6".to_owned())
+        );
+        assert_eq!(waits, [15, 30, 60, 120, 240]);
+    }
 
     #[test]
     fn release_cppflags_use_stable_openssl_paths_on_unix() {

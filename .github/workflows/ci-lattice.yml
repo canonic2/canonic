@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+# pnpm backs off between its own network retries; allow more.
+env:
+  npm_config_fetch_retries: 5
+
 # Main runs finish so a release can find a successful run for its commit.
 concurrency:
   group: ci-lattice-${{ github.event.pull_request.number || github.ref }}

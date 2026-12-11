@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# Cargo backs off between its own network retries; allow more.
+env:
+  CARGO_NET_RETRY: 10
+
 concurrency:
   group: ci-rust-advisories-${{ github.ref }}
   cancel-in-progress: false

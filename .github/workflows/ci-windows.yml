@@ -19,6 +19,11 @@ on:
 permissions:
   contents: read
 
+# Cargo and rustup back off between their own network retries; allow more.
+env:
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
 jobs:
   windows:
     name: ${{ inputs.package }} on ${{ matrix.target }}
@@ -61,13 +66,29 @@ jobs:
             # Match the checksum-pinned Windows tools used by Testrun release builds.
             $zip = Join-Path $env:RUNNER_TEMP android-tools.zip
             $tools = Join-Path $env:RUNNER_TEMP android-tools
-            Invoke-WebRequest 'https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip' -OutFile $zip
-            if ((Get-FileHash $zip).Hash -ne '90ae805d20434428bffcb699c290860f19bb5f66a67e6b330067e3de801fb04a') {
-              throw 'Android command-line tools failed SHA-256 verification'
+            # Retry network steps with backoff; a damaged zip fails its checksum.
+            function Retry([string] $What, [scriptblock] $Step) {
+              foreach ($delay in 15, 30, 60, 120, 240, 0) {
+                try { & $Step; return } catch {
+                  if ($delay -eq 0) { throw }
+                  Write-Host "$What failed: $_; retrying in ${delay}s"
+                  Start-Sleep -Seconds $delay
+                }
+              }
+            }
+            Retry 'Downloading the Android command-line tools' {
+              Invoke-WebRequest 'https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip' -OutFile $zip
+              if ((Get-FileHash $zip).Hash -ne '90ae805d20434428bffcb699c290860f19bb5f66a67e6b330067e3de801fb04a') {
+                throw 'Android command-line tools failed SHA-256 verification'
+              }
             }
             Expand-Archive $zip $tools
-            1..32 | ForEach-Object { 'y' } | & (Join-Path $tools 'cmdline-tools/bin/sdkmanager.bat') "--sdk_root=$sdk" 'platforms;android-36' 'build-tools;36.0.0'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Retry 'Installing Android SDK Platform 36 and Build Tools 36.0.0' {
+              # sdkmanager resumes partial downloads, so drop a damaged one first.
+              Remove-Item -Recurse -Force -ErrorAction Ignore (Join-Path $sdk '.temp'), (Join-Path $sdk '.downloadIntermediates')
+              1..32 | ForEach-Object { 'y' } | & (Join-Path $tools 'cmdline-tools/bin/sdkmanager.bat') "--sdk_root=$sdk" 'platforms;android-36' 'build-tools;36.0.0'
+              if ($LASTEXITCODE -ne 0) { throw "sdkmanager exited with $LASTEXITCODE" }
+            }
           }
           "ANDROID_HOME=$sdk" >> $env:GITHUB_ENV
       - name: Build the release binary
