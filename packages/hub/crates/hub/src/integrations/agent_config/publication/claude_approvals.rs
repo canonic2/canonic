@@ -9,27 +9,7 @@ use std::{
     path::PathBuf,
 };
 
-/// Claude stores its state in the home folder or in the explicitly selected folder.
-pub(crate) enum UserConfigDir {
-    Home(PathBuf),
-    Override(PathBuf),
-}
-
-impl UserConfigDir {
-    pub(crate) fn settings_dir(&self) -> PathBuf {
-        match self {
-            Self::Home(home) => home.join(".claude"),
-            Self::Override(directory) => directory.clone(),
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn state_dir(&self) -> &std::path::Path {
-        match self {
-            Self::Home(directory) | Self::Override(directory) => directory,
-        }
-    }
-}
+pub(crate) use canonic_agent_kit::claude::UserConfigDir;
 
 pub(super) fn config_dir(home: impl FnOnce() -> Result<PathBuf>) -> Result<UserConfigDir> {
     if let Some(directory) = std::env::var_os("CLAUDE_CONFIG_DIR")
@@ -131,7 +111,8 @@ fn settings(
     .into_iter()
     .chain(
         homes
-            .get("claude")
+            .get("claude-settings")
+            .or_else(|| homes.get("claude"))
             .map(|home| (home.join("settings.json"), "Claude Code user settings")),
     )
 }

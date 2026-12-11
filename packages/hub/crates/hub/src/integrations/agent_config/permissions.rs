@@ -172,43 +172,11 @@ fn codex(server: &Server, entry: &mut Value) {
     }
 }
 
-/// The tool approval settings of a Codex server table: its default mode, its
-/// deny list and each tool's `approval_mode`.
-const CODEX_APPROVALS: [&str; 2] = ["default_tools_approval_mode", "disabled_tools"];
-
 /// `entry` without its Codex tool approval settings, and those settings.
 /// When Hub's own value for a server sets none of them, the ones in the file
 /// belong to someone else, such as Shield.
 pub(super) fn split_codex_approvals(entry: &Value) -> (Value, serde_json::Map<String, Value>) {
-    let mut rest = entry.clone();
-    let mut approvals = serde_json::Map::new();
-    let Some(table) = rest.as_object_mut() else {
-        return (rest, approvals);
-    };
-    for key in CODEX_APPROVALS {
-        if let Some(value) = table.remove(key) {
-            approvals.insert(key.into(), value);
-        }
-    }
-    if let Some(Value::Object(tools)) = table.get_mut("tools") {
-        let mut modes = serde_json::Map::new();
-        tools.retain(|name, tool| {
-            let Some(settings) = tool.as_object_mut() else {
-                return true;
-            };
-            if let Some(mode) = settings.remove("approval_mode") {
-                modes.insert(name.clone(), json!({"approval_mode": mode}));
-            }
-            !settings.is_empty()
-        });
-        if tools.is_empty() {
-            table.remove("tools");
-        }
-        if !modes.is_empty() {
-            approvals.insert("tools".into(), Value::Object(modes));
-        }
-    }
-    (rest, approvals)
+    canonic_agent_kit::codex::split_approvals(entry)
 }
 
 /// `entry` with `approvals` from [`split_codex_approvals`] added back.
@@ -216,17 +184,7 @@ pub(super) fn with_codex_approvals(
     entry: &Value,
     approvals: &serde_json::Map<String, Value>,
 ) -> Value {
-    let mut value = entry.clone();
-    for (key, approval) in approvals {
-        if key == "tools" {
-            for (tool, mode) in approval.as_object().into_iter().flatten() {
-                value["tools"][tool]["approval_mode"] = mode["approval_mode"].clone();
-            }
-        } else {
-            value[key] = approval.clone();
-        }
-    }
-    value
+    canonic_agent_kit::codex::with_approvals(entry, approvals)
 }
 
 /// Codex merges project and user tables. A missing exact tool mode can inherit

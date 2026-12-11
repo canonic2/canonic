@@ -176,6 +176,14 @@ fn user_path(
             path = dir.join("data/settings/cline_mcp_settings.json");
         }
     }
+    if id == "claude" {
+        let dir = canonic_agent_kit::claude::UserConfigDir::resolve(
+            home,
+            agent_homes.get("claude").map(PathBuf::as_path),
+        )
+        .map_err(|error| Error::invalid(error.to_string()))?;
+        return Ok(dir.state_dir().join(canonic_agent_kit::claude::STATE_FILE));
+    }
     if let Some(directory) = agent_homes.get(id) {
         absolute(directory)?;
         path = match id {
@@ -187,9 +195,6 @@ fn user_path(
                     .expect("every host file path ends in a file name"),
             ),
         };
-    }
-    if id == "amp" {
-        path = home.join(".config/amp/settings.json");
     }
     if matches!(id, "opencode" | "kilo" | "goose" | "windsurf")
         && let Some(config) = agent_homes.get("xdg").filter(|p| p.is_absolute())
@@ -346,7 +351,13 @@ pub(crate) fn codex_approvals(entry: &mut Value, tools: &[Tool], approved: &[Str
 pub(crate) fn claude_settings(context: &Context, scope: Scope) -> PathBuf {
     match scope {
         Scope::Project => context.root.join(".claude/settings.local.json"),
-        Scope::User => context.home.join(".claude/settings.json"),
+        Scope::User => canonic_agent_kit::claude::UserConfigDir::resolve(
+            &context.home,
+            context.agent_homes.get("claude").map(PathBuf::as_path),
+        )
+        .unwrap_or_else(|_| canonic_agent_kit::claude::UserConfigDir::Home(context.home.clone()))
+        .settings_dir()
+        .join("settings.json"),
     }
 }
 

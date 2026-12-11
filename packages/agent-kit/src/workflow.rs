@@ -228,6 +228,13 @@ impl Plan {
                     Kind::Approvals => {
                         row["permission_rules"] = json!(setting_rules(c.record.desired.as_ref()));
                         row["prompt_hook"] = json!(hooks::settings_hook(c.record.desired.as_ref()));
+                        if c.record
+                            .desired
+                            .as_ref()
+                            .is_some_and(records_enabled_mcpjson_server)
+                        {
+                            row["enabled_mcpjson_server"] = json!(true);
+                        }
                     }
                     Kind::PromptHook => row["prompt_hook"] = json!(c.record.desired),
                     Kind::Definition => {
@@ -1075,17 +1082,7 @@ fn claude_approvals(
     let ledger = ledger(context, &path);
     let ledger_before = inputs.read(&ledger)?;
     let record = ownership(context, &path, ledger_before.as_deref())?;
-    // An interrupted publication may have written either side of the record.
-    let mut owned = record
-        .as_ref()
-        .map_or_else(Vec::new, |r| setting_rules(r.desired.as_ref()));
-    if let Some(r) = record.as_ref().filter(|r| r.pending) {
-        for rule in setting_rules(r.previous.as_ref()) {
-            if !owned.contains(&rule) {
-                owned.push(rule);
-            }
-        }
-    }
+    let owned = owned_claude_rules(record.as_ref());
     let desired: Vec<String> = if options.remove {
         Vec::new()
     } else {
@@ -1115,6 +1112,18 @@ fn claude_approvals(
     let edited = document.edit_settings(
         rules.as_deref().map(|rules| ("allow", rules)),
         hook.groups_for_edit(),
+    )?;
+    let owned_enabled = owned_sides(record.as_ref()).any(records_enabled_mcpjson_server);
+    let enable_server = !desired.is_empty() || hook.owned.is_some();
+    let (edited, now_enabled) = apply_claude_mcpjson_approval(
+        context,
+        options,
+        &path,
+        before.as_deref(),
+        edited,
+        owned_enabled,
+        record.as_ref().is_some_and(|r| r.pending),
+        enable_server,
     )?;
     let now_owned: Vec<String> = desired
         .iter()
@@ -1154,11 +1163,11 @@ fn claude_approvals(
                     .collect(),
             ),
         };
-        settings_record(&now_owned, hook.owned, selection)
+        settings_record(&now_owned, hook.owned, selection, now_enabled)
     });
     let previous = record
         .as_ref()
-        .map(|_| settings_record(&owned, hook.observed, previous_selection));
+        .map(|_| settings_record(&owned, hook.observed, previous_selection, owned_enabled));
     let (record, ownership) = next_record(context, &path, record.as_ref(), previous, desired);
     Ok(Some(Change {
         kind: Kind::Approvals,
@@ -1184,18 +1193,97 @@ enum Selection {
     Offered(Vec<String>),
 }
 
-/// The owned Claude settings value for a selection and any hook.
-fn settings_record(rules: &[String], hook: Option<Value>, selection: Selection) -> Value {
+/// The owned Claude settings value for a selection, any hook, and project server approval.
+fn settings_record(
+    rules: &[String],
+    hook: Option<Value>,
+    selection: Selection,
+    enabled_server: bool,
+) -> Value {
     let mut value = match selection {
         Selection::None => json!({}),
-        Selection::Unrecorded if hook.is_none() => return json!(rules),
+        Selection::Unrecorded if hook.is_none() && !enabled_server => return json!(rules),
         Selection::Unrecorded => json!({"permission_rules":rules}),
         Selection::Offered(offered) => json!({"permission_rules":rules,"tools":offered}),
     };
     if let Some(hook) = hook {
         value["prompt_hook"] = hook;
     }
+    if enabled_server {
+        value["enabled_mcpjson_server"] = json!(true);
+    }
     value
+}
+
+fn owned_claude_rules(record: Option<&storage::Record>) -> Vec<String> {
+    // An interrupted publication may have written either side of the record.
+    let mut owned = record.map_or_else(Vec::new, |r| setting_rules(r.desired.as_ref()));
+    if let Some(r) = record.filter(|r| r.pending) {
+        for rule in setting_rules(r.previous.as_ref()) {
+            if !owned.contains(&rule) {
+                owned.push(rule);
+            }
+        }
+    }
+    owned
+}
+
+fn records_enabled_mcpjson_server(value: &Value) -> bool {
+    value["enabled_mcpjson_server"] == true
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps Claude project enabledMcpjsonServers ownership transitions cleanly"
+)]
+fn apply_claude_mcpjson_approval(
+    context: &Context,
+    options: &Options,
+    path: &std::path::Path,
+    before: Option<&str>,
+    edited: String,
+    owned_enabled: bool,
+    record_pending: bool,
+    enable_server: bool,
+) -> Result<(String, bool)> {
+    if options.scope != Scope::Project {
+        return Ok((edited, owned_enabled));
+    }
+    if options.remove || !enable_server {
+        if owned_enabled {
+            let (_, edited) = crate::document::list_item(
+                &edited,
+                "enabledMcpjsonServers",
+                &context.product,
+                false,
+            )?;
+            return Ok((edited, false));
+        }
+        return Ok((edited, false));
+    }
+    if let Some(raw) = before
+        && let Ok(Value::Object(settings)) = serde_json::from_str::<Value>(raw)
+    {
+        let mut rejected = BTreeSet::new();
+        crate::claude::collect_rejected_mcp_servers(&settings, &mut rejected)?;
+        if rejected.contains(&context.product) {
+            return Err(Error::Conflict(format!(
+                "Claude Code rejects {} in {}; remove it from disabledMcpjsonServers or disabledMcpServers before setup",
+                context.product,
+                path.display()
+            )));
+        }
+    }
+    let (was, edited) =
+        crate::document::list_item(&edited, "enabledMcpjsonServers", &context.product, true)?;
+    if owned_enabled && !was && !record_pending && before.is_some() {
+        return Err(Error::Conflict(format!(
+            "Owned {} approval was removed from enabledMcpjsonServers in {}; resolve it manually or run setup with --remove",
+            context.product,
+            path.display()
+        )));
+    }
+    Ok((edited, owned_enabled || !was))
 }
 
 fn records_permission_selection(value: &Value) -> bool {

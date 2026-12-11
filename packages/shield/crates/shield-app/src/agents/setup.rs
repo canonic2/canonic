@@ -141,16 +141,7 @@ pub(crate) fn shield_callback(entry: &Value) -> bool {
 /// Header scope belongs to the owned group; callbacks from other integrations
 /// may share that scope without becoming Shield-owned.
 pub(crate) fn same_hook_header(actual: &Value, owned: &Value) -> bool {
-    actual
-        .as_object()
-        .zip(owned.as_object())
-        .is_some_and(|(actual, owned)| {
-            actual.keys().filter(|key| key.as_str() != "hooks").count()
-                == owned.keys().filter(|key| key.as_str() != "hooks").count()
-                && owned
-                    .iter()
-                    .all(|(key, value)| key == "hooks" || actual.get(key) == Some(value))
-        })
+    canonic_agent_kit::hooks::same_group_header(actual, owned)
 }
 
 pub(crate) fn hook_group_matches(actual: &Value, owned: &Value) -> bool {

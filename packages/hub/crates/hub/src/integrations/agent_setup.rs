@@ -139,6 +139,7 @@ impl Context {
 /// agents' user configuration files.
 pub(crate) fn agent_homes() -> BTreeMap<String, PathBuf> {
     [
+        ("claude", "CLAUDE_CONFIG_DIR"),
         ("codex", "CODEX_HOME"),
         ("kimi", "KIMI_CODE_HOME"),
         ("copilot-cli", "COPILOT_HOME"),

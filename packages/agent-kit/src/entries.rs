@@ -1,0 +1,274 @@
+//! Host-specific MCP server entry encoders (stdio, environment references,
+//! Streamable HTTP, headers, and native OAuth) plus `OpenCode` 2.x detection.
+
+use crate::{Error, Format, Result, document};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// An environment variable value as the host should receive it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnvValue {
+    Literal(String),
+    /// Read this variable from the launching host's environment.
+    Reference(String),
+}
+
+/// Public OAuth client settings for a host that runs OAuth itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OAuth<'a> {
+    pub client_id: &'a str,
+    pub callback_url: &'a str,
+    pub callback_port: u16,
+}
+
+/// A resolved MCP connection to encode for one host.
+#[derive(Clone, Debug)]
+pub enum Connection<'a> {
+    Stdio {
+        command: &'a str,
+        args: &'a [String],
+        cwd: Option<&'a str>,
+        env: &'a BTreeMap<String, EnvValue>,
+    },
+    Http {
+        url: &'a str,
+        headers: &'a BTreeMap<String, String>,
+        oauth: Option<OAuth<'a>>,
+    },
+}
+
+/// Encode `connection` under `alias` in `host`'s native MCP configuration shape.
+///
+/// # Errors
+/// Returns an error when a setting cannot be represented in `host`'s schema
+/// (for example, Codex renaming an environment variable reference).
+pub fn encode(host: &str, alias: &str, connection: &Connection<'_>) -> Result<Value> {
+    match connection {
+        Connection::Stdio {
+            command,
+            args,
+            cwd,
+            env,
+        } => encode_stdio(host, alias, command, args, *cwd, env),
+        Connection::Http {
+            url,
+            headers,
+            oauth,
+        } => Ok(encode_http(host, url, headers, *oauth)),
+    }
+}
+
+/// Encode a stdio MCP server entry in `host`'s native schema.
+///
+/// # Errors
+/// Returns an error when Codex is asked to forward an environment variable
+/// under a different name.
+pub fn encode_stdio(
+    host: &str,
+    alias: &str,
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &BTreeMap<String, EnvValue>,
+) -> Result<Value> {
+    let mut entry = match host {
+        "goose" => {
+            json!({"type":"stdio","name":alias,"enabled":true,"cmd":command,"args":args,"envs":{},"env_keys":[],"timeout":300})
+        }
+        "opencode" | "kilo" => {
+            json!({"type":"local","command":std::iter::once(command.to_owned()).chain(args.iter().cloned()).collect::<Vec<_>>(),"enabled":true})
+        }
+        "claude" | "copilot-vscode" | "copilot-cli" | "droid" => {
+            json!({"type":"stdio","command":command,"args":args})
+        }
+        _ => json!({"command":command,"args":args}),
+    };
+    if let Some(cwd) = cwd {
+        entry["cwd"] = json!(cwd);
+    }
+    if !env.is_empty() {
+        encode_env(host, &mut entry, env)?;
+    }
+    Ok(entry)
+}
+
+fn encode_env(host: &str, entry: &mut Value, env: &BTreeMap<String, EnvValue>) -> Result<()> {
+    let mut literal = Map::new();
+    let mut passthrough = Vec::new();
+    for (name, value) in env {
+        match value {
+            EnvValue::Literal(text) => {
+                literal.insert(name.clone(), json!(text));
+            }
+            EnvValue::Reference(source) => match host {
+                // Codex forwards variables by name only.
+                "codex" if source == name => passthrough.push(json!(name)),
+                "codex" => {
+                    return Err(Error::invalid(
+                        "Codex forwards a variable only under its own name",
+                    ));
+                }
+                "copilot-vscode" | "cursor" => {
+                    literal.insert(name.clone(), json!(format!("${{env:{source}}}")));
+                }
+                "opencode" | "kilo" => {
+                    literal.insert(name.clone(), json!(format!("{{env:{source}}}")));
+                }
+                _ => {
+                    literal.insert(name.clone(), json!(format!("${{{source}}}")));
+                }
+            },
+        }
+    }
+    let field = match host {
+        "goose" => "envs",
+        "opencode" | "kilo" => "environment",
+        _ => "env",
+    };
+    if !literal.is_empty() {
+        entry[field] = Value::Object(literal);
+    }
+    if !passthrough.is_empty() {
+        entry["env_vars"] = Value::Array(passthrough);
+    }
+    Ok(())
+}
+
+/// Encode a Streamable HTTP MCP server entry in `host`'s native schema.
+#[must_use]
+pub fn encode_http(
+    host: &str,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    oauth: Option<OAuth<'_>>,
+) -> Value {
+    let mut entry = match host {
+        "codex" | "cursor" | "kiro" | "kimi" | "amp" => json!({"url":url}),
+        "agy" => json!({"serverUrl":url}),
+        // `url` alone means SSE in Gemini CLI and Qwen Code.
+        "gemini" | "qwen" => json!({"httpUrl":url}),
+        "opencode" | "kilo" => json!({"type":"remote","url":url,"enabled":true}),
+        _ => json!({"type":"http","url":url}),
+    };
+    if !headers.is_empty() {
+        entry[if host == "codex" {
+            "http_headers"
+        } else {
+            "headers"
+        }] = json!(headers);
+    }
+    if let Some(oauth) = oauth {
+        entry["oauth"] = match host {
+            "claude" => json!({
+                "clientId":oauth.client_id,
+                "callbackUrl":oauth.callback_url,
+                "callbackPort":oauth.callback_port,
+            }),
+            "gemini" | "qwen" => json!({
+                "enabled":true,
+                "clientId":oauth.client_id,
+                "redirectUri":oauth.callback_url,
+            }),
+            "kiro" | "kilo" => json!({
+                "clientId":oauth.client_id,
+                "redirectUri":oauth.callback_url,
+            }),
+            _ => json!({
+                "client_id":oauth.client_id,
+                "callback_url":oauth.callback_url,
+                "callback_port":oauth.callback_port,
+            }),
+        };
+    }
+    entry
+}
+
+/// Recognize an `OpenCode` 2.x `mcp.servers` map without confusing it with an
+/// `OpenCode` 1.x server named `servers`, whose fields carry scalar values.
+///
+/// # Errors
+/// Returns an error if `source` cannot be parsed in `format`.
+pub fn opencode_v2_file(source: &str, format: Format) -> Result<bool> {
+    let (servers, _) = document::edit(source, format, "mcp", "servers", None)?;
+    Ok(servers
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|map| map.values().all(Value::is_object)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_stdio_env_references_and_http_shapes_per_host() {
+        let env = BTreeMap::from([
+            ("LITERAL".to_owned(), EnvValue::Literal("value".into())),
+            ("TOKEN".to_owned(), EnvValue::Reference("SRC_TOKEN".into())),
+        ]);
+        let args = vec!["serve".to_owned()];
+        assert_eq!(
+            encode_stdio("claude", "acme", "acme-mcp", &args, None, &env).expect("claude"),
+            json!({
+                "type": "stdio",
+                "command": "acme-mcp",
+                "args": ["serve"],
+                "env": {"LITERAL": "value", "TOKEN": "${SRC_TOKEN}"}
+            })
+        );
+        assert_eq!(
+            encode_stdio("cursor", "acme", "acme-mcp", &args, None, &env).expect("cursor")["env"]["TOKEN"],
+            json!("${env:SRC_TOKEN}")
+        );
+        assert_eq!(
+            encode_stdio("opencode", "acme", "acme-mcp", &args, Some("/proj"), &env)
+                .expect("opencode"),
+            json!({
+                "type": "local",
+                "command": ["acme-mcp", "serve"],
+                "enabled": true,
+                "cwd": "/proj",
+                "environment": {"LITERAL": "value", "TOKEN": "{env:SRC_TOKEN}"}
+            })
+        );
+        assert!(encode_stdio("codex", "acme", "acme-mcp", &args, None, &env).is_err());
+
+        let same_name = BTreeMap::from([("TOKEN".to_owned(), EnvValue::Reference("TOKEN".into()))]);
+        assert_eq!(
+            encode_stdio("codex", "acme", "acme-mcp", &args, None, &same_name).expect("codex")["env_vars"],
+            json!(["TOKEN"])
+        );
+
+        let headers = BTreeMap::from([("X-Acme".to_owned(), "1".to_owned())]);
+        assert_eq!(
+            encode_http("codex", "https://mcp.example.com/mcp", &headers, None),
+            json!({"url": "https://mcp.example.com/mcp", "http_headers": {"X-Acme": "1"}})
+        );
+        assert_eq!(
+            encode_http("gemini", "https://mcp.example.com/mcp", &headers, None),
+            json!({"httpUrl": "https://mcp.example.com/mcp", "headers": {"X-Acme": "1"}})
+        );
+        assert_eq!(
+            encode_http("agy", "https://mcp.example.com/mcp", &BTreeMap::new(), None),
+            json!({"serverUrl": "https://mcp.example.com/mcp"})
+        );
+    }
+
+    #[test]
+    fn distinguishes_opencode_v2_servers_map_from_v1_entry_named_servers() {
+        assert!(
+            opencode_v2_file(
+                r#"{"mcp":{"servers":{"acme":{"type":"local"}}}}"#,
+                Format::Json
+            )
+            .expect("v2")
+        );
+        assert!(
+            !opencode_v2_file(
+                r#"{"mcp":{"servers":{"type":"local","command":["acme"],"enabled":true}}}"#,
+                Format::Json
+            )
+            .expect("v1")
+        );
+    }
+}

@@ -1,7 +1,7 @@
 //! Vendor-specific paths and schemas; availability is explicit per scope.
 use super::{Context, Error, Result, Scope, Tool};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -13,7 +13,7 @@ pub enum Format {
 }
 
 /// One native MCP configuration file location, root collection key and format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SurfaceFile {
     /// Path relative to the project root or user home before host overrides.
     pub path: &'static str,
@@ -449,6 +449,13 @@ fn user_path(context: &Context, id: &str, mut path: PathBuf) -> Result<PathBuf> 
             path = dir.join("data/settings/cline_mcp_settings.json");
         }
     }
+    if id == "claude" {
+        let dir = crate::claude::UserConfigDir::resolve(
+            &context.home,
+            context.agent_homes.get("claude").map(PathBuf::as_path),
+        )?;
+        return Ok(dir.state_dir().join(crate::claude::STATE_FILE));
+    }
     if let Some(directory) = context.agent_homes.get(id) {
         absolute(directory)?;
         path = match id {
@@ -536,37 +543,38 @@ fn existing_alternate(
 
 /// The server entry in the agent's own schema.
 fn entry(context: &Context, id: &str, program: &str) -> Value {
-    let mut entry = json!({"command":program,"args":context.arguments});
-    if id == "goose" {
-        entry = json!({"type":"stdio","name":context.product,"enabled":true,"cmd":program,"args":context.arguments,"envs":{},"env_keys":[],"timeout":300});
-    } else if matches!(id, "opencode" | "kilo") {
-        entry = json!({"type":"local","command":std::iter::once(program.to_string()).chain(context.arguments.clone()).collect::<Vec<_>>(),"enabled":true});
-    } else if matches!(id, "claude" | "copilot-vscode" | "copilot-cli" | "droid") {
-        entry["type"] = json!("stdio");
-    }
-    entry
+    crate::entries::encode_stdio(
+        id,
+        &context.product,
+        program,
+        &context.arguments,
+        None,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("stdio entry without env references cannot fail")
 }
 
 /// A choice that writes a server definition into an agent manager's folder
 /// instead of an agent's own file; the manager then publishes it to every
 /// agent each developer chose.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ConfigHost {
-    pub(crate) id: &'static str,
-    pub(crate) name: &'static str,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigHost {
+    pub id: &'static str,
+    pub name: &'static str,
     /// The folder in the project or home folder: `.hub`.
-    folder: &'static str,
+    pub folder: &'static str,
     /// The project folder the host reads instead when `folder` has no
     /// `config.yml`; user scope always uses `folder`.
-    grouped: Option<&'static str>,
+    pub grouped: Option<&'static str>,
     /// The command that creates the configuration marker.
-    init: &'static str,
+    pub init: &'static str,
 }
 
 impl ConfigHost {
     /// How the manager publishes a written definition in `scope`; the
     /// commands carry `--scope user` because they default to project scope.
-    pub(crate) fn publish(&self, scope: Scope) -> String {
+    #[must_use]
+    pub fn publish(&self, scope: Scope) -> String {
         let (agents, flag) = match scope {
             Scope::Project => ("each developer's agents", ""),
             Scope::User => ("your agents", " --scope user"),
@@ -576,9 +584,77 @@ impl ConfigHost {
             self.name, self.id
         )
     }
+
+    /// Shell-quoted terminal command to publish definitions in `scope` for `project_root`.
+    #[must_use]
+    pub fn publish_command(&self, scope: Scope, project_root: &Path) -> String {
+        match scope {
+            Scope::User => format!("{} setup --scope user", self.id),
+            Scope::Project => format!(
+                "{} setup --project {}",
+                self.id,
+                shell_quote(&project_root.to_string_lossy())
+            ),
+        }
+    }
+
+    /// Active configuration directory under `base` for `scope`, honoring `grouped`
+    /// in project scope when `<folder>/config.yml` is absent and `<grouped>/config.yml` exists.
+    #[must_use]
+    pub fn folder_in(&self, base: &Path, scope: Scope) -> PathBuf {
+        let mut folder = base.join(self.folder);
+        if scope == Scope::Project
+            && let Some(grouped) = self.grouped
+            && !folder.join("config.yml").is_file()
+            && base.join(grouped).join("config.yml").is_file()
+        {
+            folder = base.join(grouped);
+        }
+        folder
+    }
+
+    /// Shared MCP server definition path (`<folder>/mcp/<product>.yml`) under `base`.
+    #[must_use]
+    pub fn definition_path_in(&self, base: &Path, scope: Scope, product: &str) -> PathBuf {
+        self.folder_in(base, scope)
+            .join("mcp")
+            .join(format!("{product}.yml"))
+    }
+
+    /// Private local binary-pin layer path (`<folder>/local/mcp/<product>.yml`) under `base`.
+    #[must_use]
+    pub fn local_definition_path_in(&self, base: &Path, scope: Scope, product: &str) -> PathBuf {
+        self.folder_in(base, scope)
+            .join("local")
+            .join("mcp")
+            .join(format!("{product}.yml"))
+    }
+
+    /// Render the private local binary-pin YAML layer (`<folder>/local/mcp/<product>.yml`).
+    #[must_use]
+    pub fn render_local_pin(&self, product: &str, binary: &str) -> String {
+        let quoted = Value::String(binary.to_owned()).to_string();
+        format!(
+            "# Written by `{product} setup --agent {id}`; keep this file uncommitted.\nschema_version: 1\nconnection:\n  command: {quoted}\n",
+            id = self.id,
+        )
+    }
 }
 
-pub(crate) const HUB: ConfigHost = ConfigHost {
+fn shell_quote(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_./:-".contains(&byte))
+    {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// Canonic Hub workspace/configuration manager host.
+pub const HUB: ConfigHost = ConfigHost {
     id: "hub",
     name: "Hub",
     folder: ".hub",
@@ -587,10 +663,11 @@ pub(crate) const HUB: ConfigHost = ConfigHost {
 };
 
 /// The configuration hosts in catalog and default-selection order.
-pub(crate) const CONFIG_HOSTS: &[&ConfigHost] = &[&HUB];
+pub const CONFIG_HOSTS: &[&ConfigHost] = &[&HUB];
 
 /// The configuration host an agent ID names, if any.
-pub(crate) fn config_host(id: &str) -> Option<&'static ConfigHost> {
+#[must_use]
+pub fn config_host(id: &str) -> Option<&'static ConfigHost> {
     CONFIG_HOSTS.iter().copied().find(|host| host.id == id)
 }
 
@@ -617,13 +694,7 @@ pub(crate) fn definition_path(
         &context.home
     };
     let grouped = host.grouped.filter(|_| project);
-    let mut folder = base.join(host.folder);
-    if let Some(grouped) = grouped
-        && !folder.join("config.yml").is_file()
-        && base.join(grouped).join("config.yml").is_file()
-    {
-        folder = base.join(grouped);
-    }
+    let folder = host.folder_in(base, scope);
     if !remove && !folder.join("config.yml").is_file() {
         return Err(Error::selection(format!(
             "{} has no {} configuration ({}/config.yml{}); run `{}{}` first",
@@ -855,7 +926,13 @@ pub(crate) fn codex_approvals(
 pub(crate) fn claude_settings(context: &Context, scope: Scope) -> PathBuf {
     match scope {
         Scope::Project => context.root.join(".claude/settings.local.json"),
-        Scope::User => context.home.join(".claude/settings.json"),
+        Scope::User => crate::claude::UserConfigDir::resolve(
+            &context.home,
+            context.agent_homes.get("claude").map(PathBuf::as_path),
+        )
+        .unwrap_or_else(|_| crate::claude::UserConfigDir::Home(context.home.clone()))
+        .settings_dir()
+        .join("settings.json"),
     }
 }
 
