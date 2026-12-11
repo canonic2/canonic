@@ -215,12 +215,15 @@ report them as edits, and a later change Hub publishes to that server keeps
 them. Approvals Hub wrote before you selected Shield are withdrawn by the next
 setup.
 
-For OpenCode V1, Hub publishes Shield's MCP connection and reports that this does
-not install or verify the enforcement plugin. Use Shield's `mcp_setup_preview`,
-then its reviewed `mcp_setup` with `agents: ["opencode"]`, or
-`shield mcp setup --agent opencode` in a terminal. Shield preserves a matching
-Hub-managed MCP entry while installing its own plugin. Restart OpenCode and
-check Shield's diagnostics; MCP connectivity alone does not enforce tool calls.
+For OpenCode V1, Hub publishes both Shield's MCP entry in `opencode.json` and
+its portable enforcement plugin in `.opencode/plugins/shield.js` (or
+`$XDG_CONFIG_HOME/opencode/plugins/shield.js`, defaulting to
+`~/.config/opencode/plugins/shield.js`, for user scope) when `.hub/mcp/shield.yml`
+declares an OpenCode plugin hook. Restart OpenCode and check `shield status` and
+`shield doctor`. With an older `.hub/mcp/shield.yml` that omits the OpenCode
+plugin hook, Hub publishes the MCP connection only and warns that MCP access
+alone does not enforce tool calls; refresh Shield's Hub definition with
+`shield mcp setup --agent hub` or install Shield's OpenCode plugin directly.
 
 ## Commit and pull request attribution
 

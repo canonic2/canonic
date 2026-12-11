@@ -85,7 +85,7 @@ pub(super) fn validate_identity(value: &Value) -> Result<()> {
             .is_some_and(|bits| bits & !0o111 == 0);
     if !valid {
         return Err(Error::RecoveryRequired(
-            "Invalid retained native skill identity".into(),
+            "Invalid retained native file identity".into(),
         ));
     }
     Ok(())
@@ -99,7 +99,7 @@ struct Content {
 
 fn decode(value: &Value) -> Result<Content> {
     validate_identity(value)?;
-    let failure = || Error::RecoveryRequired("Invalid retained native skill file".into());
+    let failure = || Error::RecoveryRequired("Invalid retained native file".into());
     let encoded = value
         .get("bytes")
         .and_then(Value::as_str)
@@ -201,7 +201,7 @@ pub(crate) fn write(
     };
     if !unchanged {
         return Err(Error::Stale(
-            "Native skill file changed before publication".into(),
+            "Native file changed before publication".into(),
         ));
     }
     if let Some(after) = after {
@@ -222,9 +222,7 @@ pub(crate) fn write(
     } else {
         storage::safe(path).map_err(|e| Error::Other(e.into()))?;
         if storage::read_file(path).map_err(|e| Error::Other(e.into()))? != observed {
-            return Err(Error::Stale(
-                "Native skill file changed before withdrawal".into(),
-            ));
+            return Err(Error::Stale("Native file changed before withdrawal".into()));
         }
         if observed.is_some() {
             std::fs::remove_file(path)?;
@@ -256,7 +254,7 @@ pub(crate) fn review(value: &Value) -> Value {
 pub(super) fn prune(root: &super::Root, effects: &[super::Effect]) -> Result<()> {
     for effect in effects
         .iter()
-        .filter(|e| e.key.is_empty() && e.desired.is_none())
+        .filter(|e| e.key.is_empty() && !e.plugin_hook && e.desired.is_none())
     {
         let file = root.path.join(&effect.destination);
         let bundle = effect

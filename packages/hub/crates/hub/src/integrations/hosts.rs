@@ -15,7 +15,7 @@ use serde::Serialize;
 
 /// The catalog revision bound into candidates and receipts. Change it whenever
 /// a destination, encoding or capability claim changes.
-pub(crate) const REVISION: &str = "2026-12-10.1";
+pub(crate) const REVISION: &str = "2026-12-11.1";
 
 pub(crate) use canonic_agent_kit::Format;
 

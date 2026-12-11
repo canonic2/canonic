@@ -328,7 +328,7 @@ pub(crate) enum HookEvent {
     Interrupt,
 }
 
-/// One command hook a server installs alongside its connection.
+/// One hook or host plugin module a server installs alongside its connection.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hook {
@@ -345,8 +345,12 @@ pub(crate) struct Hook {
     /// The host's tool matcher; omission matches every tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) matcher: Option<String>,
-    /// A POSIX shell command line with `{project}`, `{agent}` and `{event}`.
-    pub(crate) command: String,
+    /// A POSIX shell command line with `{command}`, `{project}`, `{agent}` and `{event}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) command: Option<String>,
+    /// A portable JavaScript module written for plugin-hook hosts (`OpenCode` V1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin: Option<String>,
     /// Seconds before the host stops waiting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) timeout: Option<u32>,
@@ -356,6 +360,8 @@ pub(crate) struct Hook {
 
 /// Most hooks one server can declare.
 pub(crate) const MAX_HOOKS: usize = 16;
+/// Largest inline plugin module source Hub admits in a hook definition.
+pub(crate) const MAX_PLUGIN_BYTES: usize = 256 * 1024;
 
 /// `.hub/mcp/<id>.yml`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -665,71 +671,114 @@ fn hooks(hooks: &[Hook], file: &str) -> Result<()> {
             format!("at most {MAX_HOOKS} hooks per server"),
         ));
     }
-    let text = |value: &str| !value.is_empty() && !value.chars().any(char::is_control);
     for (index, hook) in hooks.iter().enumerate() {
-        let field = format!("hooks[{index}]");
-        for (name, value) in [("name", &hook.name), ("description", &hook.description)] {
-            if value
-                .as_deref()
-                .is_some_and(|value| !text(value) || value.len() > 200)
+        validate_hook(hook, file, index)?;
+    }
+    Ok(())
+}
+
+fn validate_hook(hook: &Hook, file: &str, index: usize) -> Result<()> {
+    let field = format!("hooks[{index}]");
+    if let Some(agents) = &hook.agents {
+        self::hosts(agents, file, &format!("{field}.agents"))?;
+    }
+    let mut seen = BTreeSet::new();
+    if hook.events.is_empty() || !hook.events.iter().all(|event| seen.insert(event)) {
+        return Err(Error::invalid(
+            file,
+            format!("{field}.events"),
+            "list one or more distinct events",
+        ));
+    }
+    match (&hook.command, &hook.plugin) {
+        (Some(command), None) => validate_command_hook(hook, command, file, &field),
+        (None, Some(plugin)) => {
+            if plugin.is_empty() || plugin.contains('\0') || plugin.len() > MAX_PLUGIN_BYTES {
+                return Err(Error::invalid(
+                    file,
+                    format!("{field}.plugin"),
+                    "expected nonempty UTF-8 source without NUL bytes (at most 256 KiB)",
+                ));
+            }
+            if hook.name.is_some()
+                || hook.description.is_some()
+                || hook.matcher.is_some()
+                || hook.timeout.is_some()
+                || hook.status_message.is_some()
             {
                 return Err(Error::invalid(
                     file,
-                    format!("{field}.{name}"),
-                    "expected one line of at most 200 bytes",
+                    field,
+                    "plugin hooks do not accept command hook fields (name, description, matcher, timeout, status_message)",
                 ));
             }
+            Ok(())
         }
-        if let Some(agents) = &hook.agents {
-            self::hosts(agents, file, &format!("{field}.agents"))?;
-        }
-        let mut seen = BTreeSet::new();
-        if hook.events.is_empty() || !hook.events.iter().all(|event| seen.insert(event)) {
-            return Err(Error::invalid(
-                file,
-                format!("{field}.events"),
-                "list one or more distinct events",
-            ));
-        }
-        if !text(&hook.command) {
-            return Err(Error::invalid(
-                file,
-                format!("{field}.command"),
-                "expected a nonempty one-line shell command",
-            ));
-        }
-        if hook
-            .matcher
+        (Some(_), Some(_)) => Err(Error::invalid(
+            file,
+            field,
+            "set either command or plugin, not both",
+        )),
+        (None, None) => Err(Error::invalid(
+            file,
+            field,
+            "expected either command or plugin",
+        )),
+    }
+}
+
+fn validate_command_hook(hook: &Hook, command: &str, file: &str, field: &str) -> Result<()> {
+    let text = |value: &str| !value.is_empty() && !value.chars().any(char::is_control);
+    if !text(command) {
+        return Err(Error::invalid(
+            file,
+            format!("{field}.command"),
+            "expected a nonempty one-line shell command",
+        ));
+    }
+    for (name, value) in [("name", &hook.name), ("description", &hook.description)] {
+        if value
             .as_deref()
-            .is_some_and(|matcher| !text(matcher))
+            .is_some_and(|value| !text(value) || value.len() > 200)
         {
             return Err(Error::invalid(
                 file,
-                format!("{field}.matcher"),
-                "expected a nonempty one-line matcher",
-            ));
-        }
-        if hook
-            .status_message
-            .as_deref()
-            .is_some_and(|message| !text(message) || message.len() > 200)
-        {
-            return Err(Error::invalid(
-                file,
-                format!("{field}.status_message"),
+                format!("{field}.{name}"),
                 "expected one line of at most 200 bytes",
             ));
         }
-        if hook
-            .timeout
-            .is_some_and(|seconds| !(1..=600).contains(&seconds))
-        {
-            return Err(Error::invalid(
-                file,
-                format!("{field}.timeout"),
-                "expected 1–600 seconds",
-            ));
-        }
+    }
+    if hook
+        .matcher
+        .as_deref()
+        .is_some_and(|matcher| !text(matcher))
+    {
+        return Err(Error::invalid(
+            file,
+            format!("{field}.matcher"),
+            "expected a nonempty one-line matcher",
+        ));
+    }
+    if hook
+        .status_message
+        .as_deref()
+        .is_some_and(|message| !text(message) || message.len() > 200)
+    {
+        return Err(Error::invalid(
+            file,
+            format!("{field}.status_message"),
+            "expected one line of at most 200 bytes",
+        ));
+    }
+    if hook
+        .timeout
+        .is_some_and(|seconds| !(1..=600).contains(&seconds))
+    {
+        return Err(Error::invalid(
+            file,
+            format!("{field}.timeout"),
+            "expected 1–600 seconds",
+        ));
     }
     Ok(())
 }

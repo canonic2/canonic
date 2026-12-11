@@ -8,10 +8,13 @@ use std::{collections::BTreeMap, path::Path};
 pub(super) fn mcp_only(
     root: &Path,
     registered: Option<&Registration>,
+    published: &[Value],
     diagnostics: &mut Vec<&'static str>,
 ) -> Vec<Value> {
     let agent = "opencode";
-    if registered.is_some_and(|r| r.agents.contains_key(agent)) {
+    if registered.is_some_and(|r| r.agents.contains_key(agent))
+        || published.iter().any(|row| row["agent"] == agent)
+    {
         return Vec::new();
     }
     let adapter = agents::find(agent).expect("OpenCode adapter");
@@ -23,11 +26,27 @@ pub(super) fn mcp_only(
         });
     match found {
         Ok(Some(true)) => {
-            diagnostics.push("OpenCode Shield MCP is configured without a registered enforcement plugin; review mcp_setup with agents: [opencode]. MCP access alone does not enforce tool calls");
-            vec![
-                json!({"agent":agent,"surface":"mcp","status":"plugin-not-registered",
-                "setup":{"tool":"mcp_setup","arguments":{"agents":[agent]}},"live_host_verification":"unverified"}),
-            ]
+            if let Some(definition) = registered
+                .and_then(|r| r.definition.as_ref())
+                .filter(|definition| definition.covers(agent))
+            {
+                let host = definition.host();
+                diagnostics.push("OpenCode Shield MCP is configured without the Hub-published enforcement plugin; run hub setup --agent opencode. MCP access alone does not enforce tool calls");
+                vec![json!({
+                    "agent": agent,
+                    "surface": "mcp",
+                    "status": "plugin-not-registered",
+                    "managed_by": host.id,
+                    "next_action": host.publish,
+                    "live_host_verification": "unverified"
+                })]
+            } else {
+                diagnostics.push("OpenCode Shield MCP is configured without a registered enforcement plugin; review mcp_setup with agents: [opencode]. MCP access alone does not enforce tool calls");
+                vec![
+                    json!({"agent":agent,"surface":"mcp","status":"plugin-not-registered",
+                    "setup":{"tool":"mcp_setup","arguments":{"agents":[agent]}},"live_host_verification":"unverified"}),
+                ]
+            }
         }
         _ => Vec::new(),
     }

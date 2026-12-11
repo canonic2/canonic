@@ -303,12 +303,14 @@ impl Definition {
                 }
             }
         }
-        if !actual["hooks"]
-            .as_array()
-            .is_some_and(|hooks| hooks.iter().any(|hook| hook["agents"][0] == "copilot-cli"))
-            && let Some(hooks) = generated["hooks"].as_array_mut()
-        {
-            hooks.retain(|hook| hook["agents"][0] != "copilot-cli");
+        for optional in ["copilot-cli", "opencode"] {
+            if !actual["hooks"]
+                .as_array()
+                .is_some_and(|hooks| hooks.iter().any(|hook| hook["agents"][0] == optional))
+                && let Some(hooks) = generated["hooks"].as_array_mut()
+            {
+                hooks.retain(|hook| hook["agents"][0] != optional);
+            }
         }
         actual == generated
     }
@@ -332,10 +334,10 @@ pub(in crate::review) fn project_host(root: &Path) -> Option<&'static Host> {
 /// The portable name for a native event: `PreToolUse` becomes `pre_tool_use`.
 #[cfg(not(windows))]
 fn portable(event: &str) -> Result<String, Error> {
-    if event == "BeforeTool" {
+    if matches!(event, "BeforeTool" | "tool.execute.before") {
         return Ok("pre_tool_use".into());
     }
-    if event == "AfterTool" {
+    if matches!(event, "AfterTool" | "tool.execute.after") {
         return Ok("post_tool_use".into());
     }
     let mut name = String::new();
@@ -685,6 +687,8 @@ mod tests {
             ("/hooks/1/events", json!(["post_tool_use"])),
             ("/hooks/4/command", json!("acme-copilot-hook")),
             ("/hooks/4/agents", json!(["acme-unknown"])),
+            ("/hooks/5/plugin", json!("// tampered plugin\n")),
+            ("/hooks/5/agents", json!(["acme-unknown"])),
             ("/permissions/tools/policy_apply", json!("allow")),
             ("/permissions/agents", json!(["codex"])),
         ] {
@@ -738,6 +742,8 @@ mod tests {
             ("preToolUse", "pre_tool_use"),
             ("postToolUse", "post_tool_use"),
             ("postToolUseFailure", "post_tool_use_failure"),
+            ("tool.execute.before", "pre_tool_use"),
+            ("tool.execute.after", "post_tool_use"),
             ("PermissionRequest", "permission_request"),
             ("UserPromptSubmit", "user_prompt_submit"),
             ("SessionStart", "session_start"),

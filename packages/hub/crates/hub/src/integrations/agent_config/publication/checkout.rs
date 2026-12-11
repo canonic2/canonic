@@ -744,6 +744,47 @@ pub(crate) fn shield_publication(checkout: &Path, kind: &str) -> Result<ShieldPu
     }
     let (_, receipts) = state::receipts(&root)?;
     let mut texts = BTreeMap::new();
+    if kind == "opencode" {
+        let expected = effective
+            .servers
+            .get(SHIELD_SERVER)
+            .filter(|server| {
+                server.activation == resolve::Activation::Active
+                    && server.agents.effective.iter().any(|agent| agent == kind)
+            })
+            .and_then(|server| {
+                server.hooks.iter().find_map(|hook| {
+                    let plugin = hook.plugin.as_deref()?;
+                    let targets_opencode = hook
+                        .agents
+                        .as_ref()
+                        .is_none_or(|agents| agents.iter().any(|agent| agent == kind));
+                    (targets_opencode && hook.events.contains(&HookEvent::PreToolUse)).then(|| {
+                        super::files::retained(true, &super::files::value(plugin.as_bytes(), 0))
+                    })
+                })
+            });
+        let plugins: Vec<_> = receipts
+            .owned()
+            .filter(|receipt| {
+                receipt.server == SHIELD_SERVER
+                    && receipt.key.is_empty()
+                    && receipt.surfaces.iter().any(|surface| surface == kind)
+            })
+            .collect();
+        let published = expected.is_some_and(|expected| {
+            !plugins.is_empty()
+                && plugins.iter().all(|receipt| {
+                    receipt.value == expected
+                        && super::drift(&root, receipt, &mut texts) == "in_sync"
+                })
+        });
+        return Ok(if published {
+            ShieldPublication::Published
+        } else {
+            ShieldPublication::HooksMissing
+        });
+    }
     let hooks: Vec<_> = receipts
         .owned()
         .filter(|receipt| {
