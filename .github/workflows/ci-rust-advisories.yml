@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-rust-advisories-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   advisories:
     name: ${{ matrix.package }} • Dependency advisories

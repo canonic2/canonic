@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
+import { createHash, createPrivateKey, randomBytes, sign as cryptoSign } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ const xcrun = '/usr/bin/xcrun';
 const developerId = 'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists';
 const fingerprintName = 'CANONIC_MACOS_SIGNING_FINGERPRINT';
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const notaryApiBase = 'https://appstoreconnect.apple.com/notary/v2/submissions';
 
 export function configuredFingerprint(value = process.env[fingerprintName]) {
   if (!/^[a-fA-F0-9]{40}$/.test(value ?? '')) {
@@ -70,6 +71,20 @@ function isApplePrivateKey(pem = '') {
   }
 }
 
+function notaryCredentials(env) {
+  const key = env.CANONIC_APPLE_NOTARY_PRIVATE_KEY;
+  delete env.CANONIC_APPLE_NOTARY_PRIVATE_KEY;
+  if (!isApplePrivateKey(key)) {
+    throw new Error('Set CANONIC_APPLE_NOTARY_PRIVATE_KEY to the multiline App Store Connect Team API private key (.p8).');
+  }
+  const keyId = env.CANONIC_APPLE_NOTARY_KEY_ID;
+  const issuer = env.CANONIC_APPLE_NOTARY_ISSUER_ID;
+  if (!/^[A-Z0-9]{10}$/.test(keyId ?? '') || !uuid.test(issuer ?? '')) {
+    throw new Error('Configure CANONIC_APPLE_NOTARY_KEY_ID and CANONIC_APPLE_NOTARY_ISSUER_ID for the App Store Connect Team API key.');
+  }
+  return { key, keyId, issuer };
+}
+
 function credentials(env) {
   const take = name => {
     const value = env[name];
@@ -91,15 +106,87 @@ function credentials(env) {
   if (!/^[\x20-\x7e]+$/.test(password ?? '')) {
     throw new Error('Set CANONIC_MACOS_SIGNING_P12_PASSWORD to the raw, single-line ASCII export password.');
   }
-  if (!isApplePrivateKey(key)) {
-    throw new Error('Set CANONIC_APPLE_NOTARY_PRIVATE_KEY to the multiline App Store Connect Team API private key (.p8).');
+  const notary = notaryCredentials({
+    CANONIC_APPLE_NOTARY_PRIVATE_KEY: key,
+    CANONIC_APPLE_NOTARY_KEY_ID: env.CANONIC_APPLE_NOTARY_KEY_ID,
+    CANONIC_APPLE_NOTARY_ISSUER_ID: env.CANONIC_APPLE_NOTARY_ISSUER_ID,
+  });
+  return { p12, password, ...notary, fingerprint: configuredFingerprint(env[fingerprintName] ?? '') };
+}
+
+function createNotaryJwt(privateKey, keyId, issuer, issuedAtSeconds) {
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const header = encode({ alg: 'ES256', kid: keyId, typ: 'JWT' });
+  const payload = encode({ iss: issuer, iat: issuedAtSeconds, exp: issuedAtSeconds + 900, aud: 'appstoreconnect-v1' });
+  const input = `${header}.${payload}`;
+  const signature = cryptoSign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+  return `${input}.${signature}`;
+}
+
+export async function waitForNotarization(ids, {
+  env = process.env,
+  fetchImpl = fetch,
+  wait = delay,
+  now = () => Date.now(),
+  timeoutMs = 45 * 60_000,
+  pollIntervalMs = 15_000,
+  apiBase = notaryApiBase,
+} = {}) {
+  if (!Array.isArray(ids) || ids.length === 0 || ids.some(id => typeof id !== 'string' || !uuid.test(id))) {
+    throw new Error('Expected one or more Apple notarization submission UUIDs.');
   }
-  const keyId = env.CANONIC_APPLE_NOTARY_KEY_ID;
-  const issuer = env.CANONIC_APPLE_NOTARY_ISSUER_ID;
-  if (!/^[A-Z0-9]{10}$/.test(keyId ?? '') || !uuid.test(issuer ?? '')) {
-    throw new Error('Configure CANONIC_APPLE_NOTARY_KEY_ID and CANONIC_APPLE_NOTARY_ISSUER_ID for the App Store Connect Team API key.');
+  const { key, keyId, issuer } = notaryCredentials(env);
+  const privateKey = createPrivateKey(key);
+  const pending = new Set(ids.map(id => id.toLowerCase()));
+  const deadline = now() + timeoutMs;
+  let token;
+  let tokenExpiresAt = 0;
+
+  while (pending.size > 0) {
+    const current = now();
+    if (!token || current >= tokenExpiresAt - 60_000) {
+      const issuedAt = Math.floor(current / 1000);
+      token = createNotaryJwt(privateKey, keyId, issuer, issuedAt);
+      tokenExpiresAt = (issuedAt + 900) * 1000;
+    }
+    for (const id of [...pending]) {
+      let response;
+      try {
+        response = await fetchImpl(`${apiBase}/${id}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(Math.min(30_000, Math.max(1_000, deadline - now()))),
+        });
+      } catch {
+        if (now() >= deadline) throw new Error(`Timed out waiting for Apple notarization (${id}).`);
+        continue;
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(`Apple Notary API rejected authentication (HTTP ${response.status}).`);
+      }
+      if (!response.ok) {
+        if (response.status >= 500 || response.status === 429) {
+          if (now() >= deadline) throw new Error(`Apple Notary API unavailable for ${id} (HTTP ${response.status}).`);
+          continue;
+        }
+        throw new Error(`Apple Notary API returned HTTP ${response.status} for ${id}.`);
+      }
+      let report;
+      try { report = await response.json(); } catch { /* retry on transient malformed response */ }
+      const status = report?.data?.attributes?.status;
+      if (status === 'Accepted') {
+        pending.delete(id);
+      } else if (status === 'In Progress' || status === undefined) {
+        // Still scanning; wait for next poll.
+      } else {
+        throw new Error(`Apple did not accept the notarization submission (${id}): ${status}.`);
+      }
+    }
+    if (pending.size === 0) return;
+    if (now() >= deadline) {
+      throw new Error(`Timed out waiting for Apple notarization (${[...pending].join(', ')}).`);
+    }
+    await wait(Math.min(pollIntervalMs, Math.max(0, deadline - now())));
   }
-  return { p12, password, key, keyId, issuer, fingerprint: configuredFingerprint(env[fingerprintName] ?? '') };
 }
 
 async function withKeychain(directory, config, run, callback) {
@@ -188,23 +275,33 @@ export async function withReleaseSigning(callback, { env = process.env, run = in
   const config = credentials(env);
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'canonic-release-signing-')));
   try {
-    const notarize = async (payload, app) => {
-      const archive = path.join(directory, 'notarize.zip');
+    const submit = (payload, { waitForAcceptance }) => {
+      const archive = path.join(directory, `notarize-${randomBytes(8).toString('hex')}.zip`);
       const keyPath = path.join(directory, 'AuthKey.p8');
       requiredCommand(run, '/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', payload, archive], 'Cannot prepare the notarization ZIP.');
-      const result = withPrivateFile(keyPath, config.key, () => run(xcrun, ['notarytool', 'submit', archive, '--key', keyPath,
-        '--key-id', config.keyId, '--issuer', config.issuer, '--wait', '--timeout', '45m', '--output-format', 'json', '--no-progress'],
-      { timeout: 2_760_000 }));
-      let report;
-      try { report = JSON.parse(result.stdout); } catch { /* command diagnostics may contain credential details */ }
-      const id = typeof report?.id === 'string' && uuid.test(report.id) ? report.id.toLowerCase() : undefined;
-      if (!result.ok || report?.status !== 'Accepted' || !id) {
-        throw new Error(`Apple did not accept the notarization submission${id ? ` (${id})` : ''}.`);
+      try {
+        const args = ['notarytool', 'submit', archive, '--key', keyPath, '--key-id', config.keyId, '--issuer', config.issuer,
+          ...(waitForAcceptance ? ['--wait', '--timeout', '45m'] : []), '--output-format', 'json', '--no-progress'];
+        const result = withPrivateFile(keyPath, config.key, () => run(xcrun, args,
+          { timeout: waitForAcceptance ? 2_760_000 : 300_000 }));
+        let report;
+        try { report = JSON.parse(result.stdout); } catch { /* command diagnostics may contain credential details */ }
+        const id = typeof report?.id === 'string' && uuid.test(report.id) ? report.id.toLowerCase() : undefined;
+        if (!result.ok || !id || (waitForAcceptance && report?.status !== 'Accepted')) {
+          throw new Error(`Apple did not accept the notarization submission${id ? ` (${id})` : ''}.`);
+        }
+        return id;
+      } finally {
+        if (fs.existsSync(archive)) fs.unlinkSync(archive);
       }
+    };
+    const notarize = async (payload, app) => {
+      const id = submit(payload, { waitForAcceptance: true });
       if (app) await stapleApp(app, id, run, wait);
       return id;
     };
-    return await callback({ fingerprint: config.fingerprint, notarize,
+    const submitNotarization = async payload => submit(payload, { waitForAcceptance: false });
+    return await callback({ fingerprint: config.fingerprint, notarize, submitNotarization,
       withKeychain: sign => withKeychain(directory, config, run, sign) });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

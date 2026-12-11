@@ -29,19 +29,21 @@ trusted copy of the Developer ID Application certificate, for example with
 hexadecimal digits without the separators. Coordinate rotation of the PKCS#12,
 this fingerprint, and candidate runs before changing the release identity.
 
-Native builds run on separate, uncredentialed runners. The protected signing
-jobs fetch same-run staging inputs from the verified build jobs. These transfers
-expire after one day. The signer removes secrets from its child process
-environment, imports the identity into a disposable Keychain, and signs with
-hardened runtime and Apple's secure timestamp. It removes the temporary input
-files after import and notarization submission. Apple receives a ZIP of the
-signed code. The release job requires Apple to accept the submission, verifies
-the code extracted from the final artifact, and records the accepted submission
-ID with the artifact digest and signing fingerprint. A separate step runs the
-packaged code's startup checks after the signing step has exited. Installed
-standalone tools and their tarballs do not support stapling. Apple publishes
-their tickets for online assessment. Stapleable app bundles carry the ticket
-in the shipped artifact.
+Native builds run on separate, uncredentialed runners. A single protected
+`macos-15` signing job fetches both same-run staging inputs from the verified
+build jobs. These transfers expire after one day. The signer removes secrets
+from its child process environment, imports the identity into a disposable
+Keychain, and signs both architectures with hardened runtime and Apple's secure
+timestamp. It removes the temporary input files after import and notarization
+submission. Apple receives a ZIP of the signed code without blocking the macOS
+runner, and a separate step runs both architectures' startup checks (including
+`x86_64` under Rosetta 2) after the signing step has exited. A protected
+`ubuntu-24.04` job then polls Apple's Notary API v2 until Apple accepts both
+submissions, verifies the signed archive digests, and writes the final
+notarization receipts (`macos-signing.json`) with the accepted submission ID,
+artifact digest, and signing fingerprint. Installed standalone tools and their
+tarballs do not support stapling. Apple publishes their tickets for online
+assessment. Stapleable app bundles carry the ticket in the shipped artifact.
 [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 Use a build-only dispatch for a planned release to qualify the protected jobs

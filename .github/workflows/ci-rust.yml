@@ -48,14 +48,14 @@ jobs:
       # evicting them. Saving after a failure keeps the cache warm while a
       # check is red. Other packaging checks only list files or run Python.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: matrix.check != 'format' && (matrix.check != 'packaging' || inputs.package == 'shield')
+        if: matrix.check != 'format' && (matrix.check != 'packaging' || inputs.package == 'shield' || inputs.package == 'testrun')
         with:
           workspaces: packages/${{ inputs.package }} -> target
           shared-key: ${{ inputs.package }}-${{ matrix.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-        if: inputs.package != 'testrun' && (matrix.check == 'test' || matrix.check == 'packaging')
+        if: (matrix.check == 'test' && inputs.package != 'testrun') || (matrix.check == 'packaging' && inputs.package == 'shield')
         with:
           tool: cargo-nextest
       - name: Set up Android build prerequisites

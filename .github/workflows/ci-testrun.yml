@@ -3,7 +3,9 @@ name: Testrun CI
 on:
   pull_request:
     branches: [main]
-    paths:
+    paths: &paths
+      - '.github/workflows/cd-cli-release.yml'
+      - '.github/workflows/cd-preflight.yml'
       - '.github/workflows/ci-testrun.yml'
       - '.github/workflows/cd-testrun.yml'
       - '.github/workflows/ci-windows.yml'
@@ -17,22 +19,10 @@ on:
       - 'packages/process-kit/**'
       - 'packages/tui-kit/**'
       - 'packages/shield/scripts/**'
+      - 'tools/docker/linux-release/**'
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/ci-testrun.yml'
-      - '.github/workflows/cd-testrun.yml'
-      - '.github/workflows/ci-windows.yml'
-      - '.github/workflows/ci-rust.yml'
-      - '.github/workflows/ci-agent-kit-consumers.yml'
-      - '.github/scripts/agent_kit_consumer_checks.py'
-      - 'LICENSE'
-      - 'packages/testrun/**'
-      - 'packages/agent-kit/**'
-      - 'packages/mcp-kit/**'
-      - 'packages/process-kit/**'
-      - 'packages/tui-kit/**'
-      - 'packages/shield/scripts/**'
+    paths: *paths
   workflow_dispatch:
 
 permissions:

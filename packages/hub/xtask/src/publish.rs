@@ -427,7 +427,8 @@ fn verify_macos_candidates(root: &Path, version: &str, fingerprint: &str) -> Res
             .map_err(|error| format!("Build a signed macOS candidate for {target}: {error}"))?;
         let archive = folder.join(archive_name(version, target));
         let notarization = evidence["notarizationId"].as_str().unwrap_or_default();
-        if evidence["fingerprint"] != fingerprint
+        if evidence.get("status").is_some()
+            || evidence["fingerprint"] != fingerprint
             || evidence["sha256"] != digest(&archive)?
             || !notarization.split('-').map(str::len).eq([8, 4, 4, 4, 12])
             || !notarization
@@ -643,14 +644,23 @@ fn publish_candidates(tag: &str, version: &str, commit: &str, directory: &Path) 
         verify_tag(tag, commit)?;
         return Ok(());
     }
-    signing::check()?;
+    if sign
+        .iter()
+        .all(|(archive, _)| signing::bundle_path(archive).exists())
+    {
+        signing::check_verify()?;
+    } else {
+        signing::check()?;
+    }
     for (archive, sha256) in &sign {
         let bundle = signing::bundle_path(archive);
-        if let Some(asset) = existing.as_ref().and_then(|draft| {
-            draft["assets"].as_array()?.iter().find(|asset| {
-                asset["name"].as_str() == bundle.file_name().and_then(|name| name.to_str())
+        if !bundle.exists()
+            && let Some(asset) = existing.as_ref().and_then(|draft| {
+                draft["assets"].as_array()?.iter().find(|asset| {
+                    asset["name"].as_str() == bundle.file_name().and_then(|name| name.to_str())
+                })
             })
-        }) {
+        {
             let id = asset["id"].as_u64().ok_or("Invalid draft asset ID")?;
             run(gh()
                 .args([
