@@ -2,6 +2,10 @@
 
 ## 0.22.0
 
+### Setup
+
+- Run `testrun setup` to register Testrun with your coding agents, repair the registration, or remove it with `--remove`. `testrun mcp setup` runs the same flow.
+
 ### Command and browser testing
 
 - Test one-shot commands, interactive terminal programs, and MCP servers with reusable goal files. Each run uses its own fixtures and can check exit codes, output, files, terminal screens, and MCP responses.
@@ -19,6 +23,11 @@
 - Chrome value-only evaluation timeouts leave room for other commands and context cleanup. Disconnect can reap an already-exited Chrome process on macOS and reports the cleanup stage if a retry is required.
 - Compact Android network status retains dispatch and connectivity evidence. Detailed device discovery preserves verified session capabilities when an older manager is running.
 - The background manager exits after its idle grace period once all sessions and cleanup have finished.
+- Reconnecting to a saved device keeps its session and action history when the Testrun data folder is reached through a different path, such as a symbolic link.
+
+### Downloads
+
+- macOS archives contain notarized executables signed with a Developer ID. Linux archives keep their Canonic signatures; the public key is at https://canonic.sh/linux-release.pub. Windows archives are not publisher-signed.
 
 ## 0.20.0
 
