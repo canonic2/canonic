@@ -122,15 +122,32 @@ jobs:
   macos:
     if: inputs.macos
     name: ${{ inputs.package }} • Tests (macOS arm64)
-    runs-on: macos-15
+    # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
+    # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
+    runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
     timeout-minutes: 45
     defaults:
       run:
+        shell: bash
         working-directory: packages/${{ inputs.package }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Ensure Rust toolchain is installed
+        run: |
+          set -euo pipefail
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$cargo_bin/rustup" ]]; then
+            curl --proto '=https' --tlsv1.2 --retry 3 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            /bin/sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none --profile minimal
+          fi
+          export PATH="$cargo_bin:$PATH"
+          rustup toolchain install
+          if ! rustup default >/dev/null 2>&1; then
+            rustup default "$(rustup show active-toolchain | awk '{print $1}')"
+          fi
+          echo "$cargo_bin" >> "$GITHUB_PATH"
       # Only main saves; see the check job.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

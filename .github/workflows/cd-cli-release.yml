@@ -141,22 +141,49 @@ jobs:
     if: *trusted-release
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-15-intel, target: x86_64-apple-darwin }
-          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, timeout: 150 }
+          - { runner: nomac, target: aarch64-apple-darwin, timeout: 55 }
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/${{ inputs.product }}
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
     steps:
       - *checkout
+      - name: Ensure Rust toolchain is installed
+        run: |
+          set -euo pipefail
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          if ! command -v rustup >/dev/null 2>&1 && [[ ! -x "$cargo_bin/rustup" ]]; then
+            curl --proto '=https' --tlsv1.2 --retry 3 -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            /bin/sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none --profile minimal
+          fi
+          export PATH="$cargo_bin:$PATH"
+          rustup toolchain install
+          if ! rustup default >/dev/null 2>&1; then
+            rustup default "$(rustup show active-toolchain | awk '{print $1}')"
+          fi
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+      - name: Ensure JDK 17 is installed
+        if: inputs.product == 'testrun'
+        run: |
+          set -euo pipefail
+          if ! javac -version >/dev/null 2>&1; then
+            brew install openjdk@17
+            java_home="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
+            printf 'JAVA_HOME=%s\n' "$java_home" >> "$GITHUB_ENV"
+            printf '%s/bin\n' "$java_home" >> "$GITHUB_PATH"
+          fi
       - name: Build and smoke-test native macOS archive
-        working-directory: packages/${{ inputs.product }}
         run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
       - name: Transfer verified macOS inputs to the signing runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
