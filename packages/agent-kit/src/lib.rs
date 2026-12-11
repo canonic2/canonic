@@ -1,5 +1,6 @@
 //! Owned native MCP registration, review, discovery and configuration codecs.
 mod agents;
+pub mod claude;
 mod detection;
 pub mod document;
 mod inputs;

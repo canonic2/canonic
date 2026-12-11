@@ -1946,6 +1946,209 @@ fn agent_start_selects_claude_auto_mode_only_while_shield_enforces_the_checkout(
     assert!(client.close().success());
 }
 
+/// A relayed Claude turn records Claude Code's trust like a terminal start,
+/// and removing the workspace removes only the record the profile keeps for
+/// the deleted checkout.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One workspace carries the trust record from a relayed turn through removal"
+)]
+fn claude_trust_is_recorded_for_relayed_turns_and_the_checkout_record_leaves_with_it() {
+    let manager = Manager::create(true);
+    let project = &manager.project;
+    let home = manager.home.as_ref().unwrap();
+    let state_file = home.join(".claude/.claude.json");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(&state_file, "{}").unwrap();
+    let tools = project.with_file_name("tools");
+    fs::create_dir(&tools).unwrap();
+    let launches = project.with_file_name("claude-launches");
+    fs::write(
+        tools.join("claude"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nwhile IFS= read -r line; do :; done\n",
+            launches.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(tools.join("claude"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(project.join(".hub/mcp")).unwrap();
+    fs::write(project.join(".hub/config.yml"), "schema_version: 1\n").unwrap();
+    fs::write(project.join(".hub/.gitignore"), "/local/\n").unwrap();
+    fs::write(
+        project.join(".hub/mcp/acme.yml"),
+        "schema_version: 1\nconnection: {transport: stdio, command: acme-guard}\n",
+    )
+    .unwrap();
+    fs::write(project.join("hub.yml"), "version: 2\n").unwrap();
+    initialize(&manager);
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let hub = || {
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_hub"), home, path.as_ref());
+        command.current_dir(project).envs(scope_env(&manager.root));
+        command
+    };
+    let json_of = |output: std::process::Output| -> Value {
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
+    };
+    let setup = hub()
+        .args(["setup", "--agent", "claude", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+
+    let mut client = super::mcp::Client::start_command(&manager.root, project, hub());
+    let checkout = project.with_file_name("trusted");
+    let created = client.call(
+        "workspace_create",
+        json!({"name":"trusted","path":checkout,"from":"HEAD","no_fetch":true}),
+    );
+    let created = settled(&manager, created);
+    assert_eq!(
+        created["data"]["preparation"]["outcome"], "ready",
+        "{created}"
+    );
+    let saved = || -> Value { serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap() };
+
+    // The relayed turn is the checkout's first launch.
+    let task = client.agent_task(json!({
+        "kind":"claude","workspace":"trusted","prompt":"Report the trust"
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(&launches).is_ok_and(|text| text.contains(" -p ")) {
+        assert!(Instant::now() < deadline, "fixture claude never launched");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A Git worktree's record is its main repository's, as Claude's own
+    // dialog saves it.
+    let repository = project.canonicalize().unwrap();
+    let repository = repository.to_str().unwrap();
+    assert_eq!(
+        saved()["projects"][repository]["hasTrustDialogAccepted"],
+        true,
+        "{}",
+        saved()
+    );
+    let cancelled = client.tasks("tasks/cancel", json!({"taskId":task}));
+    assert_eq!(cancelled["result"]["resultType"], "complete", "{cancelled}");
+    assert!(client.close().success());
+
+    // Claude Code keeps its own record for the folder it ran in.
+    let checkout_key = created["data"]["workspace"]["checkout"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut state = saved();
+    state["projects"][&checkout_key] = json!({"allowedTools": [], "lastCost": 0.5});
+    fs::write(&state_file, state.to_string()).unwrap();
+
+    let preview = json_of(
+        hub()
+            .args([
+                "workspace",
+                "remove",
+                "-w",
+                "trusted",
+                "--discard-changes",
+                "--json",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let digest = preview["data"]["digest"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{preview}"));
+    let removed = settled(
+        &manager,
+        json_of(
+            hub()
+                .args([
+                    "workspace",
+                    "remove",
+                    "-w",
+                    "trusted",
+                    "--discard-changes",
+                    "--confirm",
+                    digest,
+                    "--json",
+                ])
+                .output()
+                .unwrap(),
+        ),
+    );
+    assert_eq!(
+        removed["data"]["operation"]["phase"], "succeeded",
+        "{removed}"
+    );
+    assert!(
+        removed["data"].get("claude_profile_error").is_none(),
+        "{removed}"
+    );
+    assert!(!checkout.exists());
+    let after = saved();
+    assert!(
+        after["projects"].get(&checkout_key).is_none(),
+        "{after}\n{removed}"
+    );
+    assert_eq!(
+        after["projects"][repository]["hasTrustDialogAccepted"], true,
+        "{after}"
+    );
+
+    // A later workspace may reuse the path. Neither repeating the removal,
+    // which answers with the earlier operation, nor forgetting the removed
+    // workspace deletes a checkout, so neither touches that folder's record.
+    let mut state = saved();
+    state["projects"][&checkout_key] = json!({"allowedTools": [], "lastCost": 0.25});
+    fs::write(&state_file, state.to_string()).unwrap();
+    let id = removed["data"]["workspace"]["id"].as_str().unwrap();
+    let repeated = json_of(
+        hub()
+            .args(["workspace", "remove", "-w", id, "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        saved()["projects"][&checkout_key]["lastCost"],
+        0.25,
+        "{repeated}"
+    );
+    let preview = json_of(
+        hub()
+            .args(["workspace", "remove", "-w", id, "--forget", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let digest = preview["data"]["digest"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{preview}"));
+    let forgotten = settled(
+        &manager,
+        json_of(
+            hub()
+                .args([
+                    "workspace",
+                    "remove",
+                    "-w",
+                    id,
+                    "--forget",
+                    "--confirm",
+                    digest,
+                    "--json",
+                ])
+                .output()
+                .unwrap(),
+        ),
+    );
+    assert_eq!(
+        saved()["projects"][&checkout_key]["lastCost"],
+        0.25,
+        "{forgotten}"
+    );
+}
+
 /// A workspace-routed `catalog: true` server whose `tools` Allow decisions
 /// apply to Codex. Workspace MCP connections publish only on macOS.
 #[cfg(target_os = "macos")]

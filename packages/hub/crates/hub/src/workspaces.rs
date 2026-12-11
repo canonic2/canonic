@@ -872,6 +872,27 @@ pub(crate) fn command_waiting(
             }
         }
     }
+    // Claude Code keeps a record for each folder it ran in, and Hub records
+    // its trust there for a checkout it created. Remove the deleted checkout's
+    // record from this caller's profile, the one its agent starts used.
+    // Only when this confirmed request's own operation deleted the checkout:
+    // the removed-workspace record says `deleted` forever, and a later
+    // workspace may own that folder by the time its record is forgotten.
+    #[cfg(target_os = "macos")]
+    if let Command::Workspace {
+        command: WorkspaceCommand::Remove {
+            confirm: Some(_), ..
+        },
+    } = &cli.command
+        && let deleted = &result["operation"]["cleanup"]["results"]["checkout"]
+        && deleted["deleted"].as_u64().unwrap_or(0) + deleted["absent"].as_u64().unwrap_or(0) > 0
+        && deleted["failed"].as_array().is_none_or(Vec::is_empty)
+        && let Some(checkout) = result["workspace"]["checkout"].as_str().map(Path::new)
+        && let Err(error) = crate::features::agents::claude::profile::forget_checkout(checkout)
+    {
+        result["claude_profile_error"] =
+            serde_json::json!({"code":error.code,"message":error.message});
+    }
     // Current-workspace listings omit saved removal records unless requested.
     if matches!(
         cli.command,

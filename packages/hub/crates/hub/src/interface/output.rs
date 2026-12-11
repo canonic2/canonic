@@ -2567,6 +2567,14 @@ fn cleanup_result(command: &Command, data: &Value, style: Style) -> (String, u8)
         );
         code = 1;
     }
+    // The removal is complete; the profile record left behind is harmless.
+    if data["claude_profile_error"].is_object() {
+        detail(
+            &mut out,
+            "Claude record kept",
+            text(&data["claude_profile_error"]["message"]),
+        );
+    }
     (out, code)
 }
 

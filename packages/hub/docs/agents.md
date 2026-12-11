@@ -90,11 +90,14 @@ already decided about the workspace folder in Codex, Codex asks as usual.
 Claude Code starts in a workspace Hub created as an interactive session with
 your profile and the workspace's own project configuration: its `CLAUDE.md`,
 skills, settings and hooks. The agent starts work at once, with no folder
-trust dialog: before the first launch, Hub records the trust Claude Code's
-own dialog would save in your profile's `.claude.json`. For a Gate workspace
-that is the workspace folder. For a Git worktree it is the main repository,
-which covers its other worktrees too. Hub adds nothing when the folder already
-has its own record. A trusted parent folder isn't enough: Claude Code skips
+trust dialog: before the first launch, whether a terminal or a relayed
+`agent run` turn, Hub records the trust Claude Code's own dialog would save in
+your profile's `.claude.json`. For a Gate workspace that is the workspace
+folder. For a Git worktree it is the main repository, which covers its other
+worktrees too. Hub adds nothing when the folder already has its own record.
+When `hub workspace remove` deletes the checkout, Hub also removes the record
+your profile keeps for that checkout folder; the main repository's record
+stays. A trusted parent folder isn't enough: Claude Code skips
 the dialog there, but ignores the workspace's project settings, such as
 `permissions.allow`. Hub approves the MCP servers you reviewed with
 `hub setup` and still approve for that session, so Claude doesn't ask about
