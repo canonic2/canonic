@@ -82,7 +82,7 @@ fn contains_command(value: &Value) -> bool {
             fields
                 .get("command")
                 .and_then(Value::as_str)
-                .is_some_and(|s| s.contains("__internal native-hook"))
+                .is_some_and(super::super::setup::is_shield_command)
                 || fields.values().any(contains_command)
         }
         Value::Array(values) => values.iter().any(contains_command),

@@ -233,6 +233,11 @@ pub(crate) mod tests {
             &path,
             &json!({"version": 1, "project": project, "root_id": "r", "workspaces": workspaces}),
         );
+        // Ensure ancestor directories match Hub's private directory permissions
+        // even under Linux desktops with umask 0002 (group-writable defaults).
+        for directory in path.ancestors().skip(1).take(4) {
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         path
     }
 

@@ -244,4 +244,34 @@ fn copilot_setup_refuses_imported_claude_hooks_including_pending_publication() {
         std::fs::read_to_string(root.path().join(".claude/settings.local.json")).unwrap(),
         source
     );
+    // Windows PowerShell -EncodedCommand Claude hooks are also detected and refused.
+    let win_claude = json!({"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":super::super::setup::encode_windows_command("& 'C:\\Acme\\shield.exe' __internal native-hook --project 'C:\\Acme' --agent 'claude' --event 'PreToolUse'")}]}]}}).to_string();
+    let error = setup::check_project(root.path(), &|name| {
+        (name == ".claude/settings.local.json").then(|| Some(win_claude.clone()))
+    })
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("separate trusted Copilot"));
+    // Windows PowerShell -EncodedCommand Copilot hooks are allowed when Claude hooks are absent.
+    let win_copilot_cmd = super::super::setup::encode_windows_command(
+        "& 'C:\\Acme\\shield.exe' __internal native-hook --project 'C:\\Acme' --agent 'copilot-cli' --event 'preToolUse'",
+    );
+    let win_copilot =
+        json!({"hooks":{"preToolUse":[{"type":"command","command":win_copilot_cmd}]}}).to_string();
+    assert!(
+        setup::check_project(root.path(), &|name| match name {
+            ".claude/settings.local.json" => Some(None),
+            ".github/copilot/settings.json" => Some(Some(win_copilot.clone())),
+            _ => None,
+        })
+        .is_ok()
+    );
+    // An encoded Copilot payload cannot mask a literal Claude Shield invocation in the same command.
+    let mixed = json!({"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":format!("{win_copilot_cmd}; shield __internal native-hook --project . --agent claude --event PreToolUse")}]}]}}).to_string();
+    let error = setup::check_project(root.path(), &|name| {
+        (name == ".claude/settings.local.json").then(|| Some(mixed.clone()))
+    })
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("separate trusted Copilot"));
 }
