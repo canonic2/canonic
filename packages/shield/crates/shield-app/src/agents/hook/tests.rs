@@ -168,7 +168,7 @@ fn shield_mode_disabled_defers_to_host_permissions_and_enable_restores_checks() 
                     "run_command",
                     json!({"CommandLine":"git reset --hard","Cwd":root.path()}),
                 ),
-                "copilot" => (
+                "copilot-cli" => (
                     "bash",
                     json!({"command":"git reset --hard","description":"Acme reset"}),
                 ),
@@ -204,7 +204,7 @@ fn shield_mode_disabled_defers_to_host_permissions_and_enable_restores_checks() 
                         "call_mcp_tool",
                         &json!({"ServerName":"shield","ToolName":"enable","Arguments":{}}),
                     ),
-                    "copilot" => tool(root.path(), id, "shield-enable", &json!({})),
+                    "copilot-cli" => tool(root.path(), id, "shield-enable", &json!({})),
                     "opencode" => tool(root.path(), id, "shield_enable", &json!({})),
                     _ => tool(root.path(), id, "mcp__shield__enable", &json!({})),
                 };
@@ -250,7 +250,7 @@ fn disabled_enforcement_still_refuses_forged_authority_and_operator_commands() {
                 "write_to_file",
                 &json!({"TargetFile":path,"CodeContent":forged}),
             ),
-            "copilot" => tool(
+            "copilot-cli" => tool(
                 root.path(),
                 agent,
                 "create",
@@ -376,7 +376,7 @@ fn copilot_reused_shells_retain_host_permissions_after_modeled_allow() {
         "toolName":"bash","toolArgs":{"command":"git status","description":"Inspect status"}});
     let fresh = translate_for(
         root.path(),
-        "copilot",
+        "copilot-cli",
         Event::Before,
         &serde_json::to_vec(&host).unwrap(),
     );
@@ -384,7 +384,7 @@ fn copilot_reused_shells_retain_host_permissions_after_modeled_allow() {
     host["toolArgs"]["shellId"] = json!("earlier-shell");
     let reused = translate_for(
         root.path(),
-        "copilot",
+        "copilot-cli",
         Event::Before,
         &serde_json::to_vec(&host).unwrap(),
     );
@@ -392,7 +392,7 @@ fn copilot_reused_shells_retain_host_permissions_after_modeled_allow() {
     host["toolArgs"]["command"] = json!("git reset --hard");
     let denied = translate_for(
         root.path(),
-        "copilot",
+        "copilot-cli",
         Event::Before,
         &serde_json::to_vec(&host).unwrap(),
     );
@@ -2396,7 +2396,7 @@ fn shell_tool(root: &Path, agent: &str, source: &str) -> Value {
             json!({"command":source,"dir_path":root}),
         ),
         "agy" => ("run_command", json!({"CommandLine":source,"Cwd":root})),
-        "copilot" | "opencode" => (
+        "copilot-cli" | "opencode" => (
             "bash",
             json!({"command":source,"description":"Acme command"}),
         ),
@@ -2423,7 +2423,7 @@ fn tool(root: &Path, agent: &str, name: &str, input: &Value) -> Value {
 
 fn native_host(root: &Path, agent: &str, event: &str, name: &str, input: &Value) -> Value {
     match agent {
-        "copilot" => {
+        "copilot-cli" => {
             let mut host = json!({"timestamp":1,"sessionId":"acme-session","cwd":root,"toolName":name,"toolArgs":input});
             if event == "postToolUse" {
                 host["toolResult"] = json!({"resultType":"success"});
@@ -3468,10 +3468,10 @@ fn native_adapters_enforce_their_unknown_tool_boundary_without_policy_history() 
         ] {
             let input = json!({"private":"ACME_PRIVATE_INPUT","future_field":{"value":true}});
             let assert_boundary = |reply: Value, event: Event| {
-                if ["copilot", "opencode"].contains(&agent) && event == Event::Before {
+                if ["copilot-cli", "opencode"].contains(&agent) && event == Event::Before {
                     assert_eq!(denial_decision(&reply), "deny", "{agent}: {name}: {reply}");
                 } else {
-                    assert_eq!(reply, json!({}), "{agent}: {name}");
+                    assert_eq!(reply, adapter.abstain(event), "{agent}: {name}");
                 }
             };
             assert_boundary(tool(root.path(), agent, name, &input), Event::Before);

@@ -99,7 +99,7 @@ pub struct NativeHook {
     #[arg(long)]
     pub project: PathBuf,
     /// Agent protocol fixed by confirmed installation.
-    #[arg(long, value_parser = crate::agents::names())]
+    #[arg(long, value_parser = crate::agents::native_hook_names())]
     pub agent: String,
     /// Event fixed by installation; omitted only by legacy Claude/Codex hooks.
     #[arg(long, default_value = "", hide_default_value = true)]

@@ -206,7 +206,12 @@ pub(super) fn policy(context: &Context, views: &mut Views, args: &Value) -> Resu
     let session = text(args, "session_id")?;
     let rows = state.proposals.iter().filter(|p| {
         p.status == status
-            && agent.is_none_or(|a| p.provenance["agent"] == a)
+            && agent.is_none_or(|a| {
+                p.provenance["agent"]
+                    .as_str()
+                    .map(crate::agents::canonical_id)
+                    == Some(crate::agents::canonical_id(a))
+            })
             && session.is_none_or(|s| p.provenance["session_id"] == s)
     });
     let page = crate::review::page::borrowed(

@@ -216,9 +216,7 @@ pub(in crate::review) fn pending(meta: &Value) -> Result<Option<Plan>, Error> {
     if source.get("files").is_none() && legacy::historical_plan(&source) {
         source["files"] = json!([]);
     }
-    for field in ["previous", "desired"] {
-        legacy::normalize_registration(&mut source[field]);
-    }
+    legacy::normalize_plan(&mut source);
     let plan: Plan = serde_json::from_value(source)
         .map_err(|_| Error::Invalid("invalid integration repair plan"))?;
     maintenance::validate(&plan)?;

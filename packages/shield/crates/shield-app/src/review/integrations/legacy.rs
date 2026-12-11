@@ -43,6 +43,27 @@ pub(super) fn normalize_registration(value: &mut Value) {
     if value.get("agents").is_none() && historical_registration(value) {
         value["agents"] = serde_json::json!({});
     }
+    if let Some(agents) = value.get_mut("agents").and_then(Value::as_object_mut)
+        && !agents.contains_key("copilot-cli")
+        && let Some(entry) = agents.remove("copilot")
+    {
+        agents.insert("copilot-cli".into(), entry);
+    }
+}
+
+pub(super) fn normalize_plan(value: &mut Value) {
+    for field in ["previous", "desired"] {
+        normalize_registration(&mut value[field]);
+    }
+    for field in ["targets", "handed_over"] {
+        if let Some(items) = value.get_mut(field).and_then(Value::as_array_mut) {
+            for item in items {
+                if item.as_str() == Some("copilot") {
+                    *item = Value::String("copilot-cli".into());
+                }
+            }
+        }
+    }
 }
 
 impl Installation {

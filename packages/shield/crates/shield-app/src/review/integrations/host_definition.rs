@@ -229,9 +229,9 @@ impl Definition {
         crate::policy::parse::<serde_json::Value>(&self.shared).is_ok_and(|definition| {
             definition["hooks"].as_array().is_some_and(|hooks| {
                 hooks.iter().any(|hook| {
-                    hook["agents"].as_array().is_some_and(|agents| {
-                        agents.iter().any(|agent| agent == adapter.hub_agent_id())
-                    })
+                    hook["agents"]
+                        .as_array()
+                        .is_some_and(|agents| agents.iter().any(|agent| agent == adapter.spec().id))
                 })
             })
         })
@@ -289,6 +289,20 @@ impl Definition {
         // retained, and registration grants no automatic approval for it.
         current
             .retain(|name, decision| tools.contains_key(name) || decision.as_str() != Some("ask"));
+        if let Some(hooks) = actual["hooks"].as_array_mut() {
+            for hook in hooks {
+                if hook["agents"]
+                    .as_array()
+                    .is_some_and(|agents| agents.len() == 1 && agents[0] == "copilot-cli")
+                    && let Some(command) = hook["command"].as_str()
+                    && command.contains("--agent copilot --event ")
+                {
+                    hook["command"] = serde_json::Value::String(
+                        command.replace("--agent copilot --event ", "--agent {agent} --event "),
+                    );
+                }
+            }
+        }
         if !actual["hooks"]
             .as_array()
             .is_some_and(|hooks| hooks.iter().any(|hook| hook["agents"][0] == "copilot-cli"))
@@ -367,13 +381,7 @@ const ALWAYS_ASK: &str = "policy_apply";
 #[cfg(not(windows))]
 fn hook(adapter: &dyn AgentAdapter) -> Result<Value, Error> {
     let spec = adapter.spec();
-    let hub_agent = adapter.hub_agent_id();
-    let agent = if hub_agent == spec.id {
-        "{agent}"
-    } else {
-        spec.id
-    };
-    let command = super::native::posix_hook_command("{command}", ".", agent, "{event}");
+    let command = super::native::posix_hook_command("{command}", ".", "{agent}", "{event}");
     let mut settings = adapter.published_hook(&command).ok_or(Error::Invalid(
         "an agent's hook settings have no Hub equivalent; set the agent up directly",
     ))?;
@@ -382,7 +390,7 @@ fn hook(adapter: &dyn AgentAdapter) -> Result<Value, Error> {
         .iter()
         .map(|(event, _)| portable(event))
         .collect::<Result<Vec<_>, _>>()?;
-    settings["agents"] = json!([hub_agent]);
+    settings["agents"] = json!([spec.id]);
     settings["events"] = json!(events);
     Ok(settings)
 }

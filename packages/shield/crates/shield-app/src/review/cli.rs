@@ -32,7 +32,7 @@ pub(crate) fn context(input: &cli::ReviewContext) -> Result<Context, Error> {
 pub(crate) fn agent_id(label: &str) -> &str {
     match label {
         "claude-code" => "claude",
-        other => other,
+        other => crate::agents::canonical_id(other),
     }
 }
 

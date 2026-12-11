@@ -242,7 +242,12 @@ fn a_fresh_worktree_gets_the_agent_outputs_of_its_main_checkout() {
     crate::review::open(worktree.path()).unwrap();
     // Neither the prefix file nor its ignore file was written, and both
     // missing files are advice: the policy has a home-relative prefix.
-    assert!(!worktree.path().join(prefix_rules::CODEX_RULES_IGNORE).exists());
+    assert!(
+        !worktree
+            .path()
+            .join(prefix_rules::CODEX_RULES_IGNORE)
+            .exists()
+    );
     let report = status(worktree.path());
     assert_eq!(report["repair_needed"], false, "{report}");
     assert!(

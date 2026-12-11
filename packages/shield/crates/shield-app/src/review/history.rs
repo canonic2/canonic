@@ -191,9 +191,12 @@ fn preview(row: &mut Value) {
     row["observations_total"] = json!(total);
 }
 
-/// Match an agent filter against the recorded agent ID, which has one spelling.
+/// Compare agent labels after normalizing historical aliases (`copilot` -> `copilot-cli`).
 pub(super) fn agent_matches(row: &Value, filter: &str) -> bool {
-    row["provenance"]["agent"].as_str() == Some(filter)
+    row["provenance"]["agent"]
+        .as_str()
+        .map(crate::agents::canonical_id)
+        == Some(crate::agents::canonical_id(filter))
 }
 
 /// Group only by retained request IDs; command text and event order cannot

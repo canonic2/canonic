@@ -10,7 +10,7 @@ const paths = {
   bin: join(home, 'native-acceptance-bin'), tmp: join(home, 'native-acceptance-tmp'),
   copilot: join(home, 'native-acceptance-copilot'), claude: join(home, 'native-acceptance-claude'),
 };
-if (process.platform === 'darwin' && ['copilot', 'opencode'].includes(process.env.SHIELD_NATIVE_ACCEPTANCE_HOST)) {
+if (process.platform === 'darwin' && ['copilot-cli', 'opencode'].includes(process.env.SHIELD_NATIVE_ACCEPTANCE_HOST)) {
   for (const path of Object.values(paths)) await mkdir(path, { recursive: true });
   await symlink(binary, join(paths.bin, 'shield'));
 }
@@ -20,7 +20,7 @@ export function environment(host, provider) {
     TMPDIR: paths.tmp, LANG: 'C', TERM: 'dumb', NO_COLOR: '1', CI: 'true', SHELL: '/bin/bash',
     HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1,localhost',
     CLAUDE_CONFIG_DIR: paths.claude };
-  if (host === 'copilot') return { ...env, COPILOT_HOME: paths.copilot, COPILOT_OFFLINE: 'true',
+  if (host === 'copilot-cli') return { ...env, COPILOT_HOME: paths.copilot, COPILOT_OFFLINE: 'true',
     COPILOT_PROVIDER_BASE_URL: provider ?? 'http://127.0.0.1:1/v1', COPILOT_PROVIDER_TYPE: 'openai',
     COPILOT_PROVIDER_WIRE_API: 'completions', COPILOT_PROVIDER_API_KEY: 'acme-dummy-key',
     OPENAI_API_KEY: 'acme-dummy-key', COPILOT_MODEL: 'gpt-4.1', USE_TGREP: 'false' };
@@ -40,17 +40,19 @@ export function preflight(host) {
   if (!checked.has(host)) checked.set(host, (async () => {
     assert.equal(process.platform, 'darwin', 'This acceptance target is the selected Mac only');
     const env = environment(host);
-    const version = await command(host, host === 'copilot' ? ['--no-auto-update', '--disable-client-telemetry', '--version'] : ['--version'], { env, timeoutMs: 15_000 });
+    const isCopilot = host === 'copilot-cli';
+    const program = isCopilot ? 'copilot' : host;
+    const version = await command(program, isCopilot ? ['--no-auto-update', '--disable-client-telemetry', '--version'] : ['--version'], { env, timeoutMs: 15_000 });
     assert.equal(version.code, 0, version.stderr);
-    assert.match(version.stdout, host === 'copilot' ? /\b1\.0\.124\b/ : /\b1\.14\.27\b/,
+    assert.match(version.stdout, isCopilot ? /\b1\.0\.124\b/ : /\b1\.14\.27\b/,
       'Installed isolated runtime differs from the pinned evidence; stop and review its contract');
-    if (host === 'copilot') {
-      const options = await command(host, ['--help'], { env, timeoutMs: 15_000 });
+    if (isCopilot) {
+      const options = await command(program, ['--help'], { env, timeoutMs: 15_000 });
       assert.equal(options.code, 0, options.stderr);
       assert.match(options.stdout, /--disable-mcp-server\s+<[^>]+>/,
         'Focused native file callbacks require the documented per-server disable option');
       for (const [topic, required] of [['environment', /COPILOT_OFFLINE/], ['providers-env', /COPILOT_PROVIDER_BASE_URL/]]) {
-        const help = await command(host, ['help', topic], { env, timeoutMs: 15_000 });
+        const help = await command(program, ['help', topic], { env, timeoutMs: 15_000 });
         assert.equal(help.code, 0, help.stderr);
         assert.match(help.stdout, required, 'Offline/local provider route is a prerequisite');
       }
@@ -62,8 +64,8 @@ export function preflight(host) {
 
 /** A deterministic loopback Chat Completions endpoint, not a model service. */
 export async function provider(t, host, file) {
-  const toolName = host === 'copilot' ? 'view' : 'read';
-  const args = host === 'copilot' ? { path: file } : { filePath: file };
+  const toolName = host === 'copilot-cli' ? 'view' : 'read';
+  const args = host === 'copilot-cli' ? { path: file } : { filePath: file };
   const result = { issued: false, requests: 0, results: [], failure: undefined };
   const server = createServer(async (request, response) => {
     try {
@@ -113,7 +115,7 @@ export async function provider(t, host, file) {
 }
 
 export function hostArguments(host) {
-  return host === 'copilot'
+  return host === 'copilot-cli'
     ? ['--no-auto-update', '--disable-client-telemetry', '--disable-builtin-mcps', '--trust-folder', '--allow-all-tools',
       '--disable-mcp-server', 'shield',
       '--no-custom-instructions', '--no-ask-user', '--output-format', 'json', '-p', 'Perform the single requested native file read once, then finish.']

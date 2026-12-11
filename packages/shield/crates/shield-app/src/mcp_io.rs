@@ -59,7 +59,7 @@ pub(crate) fn run(
     }
     crate::review::retire_user_records();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let agent = input.agent.as_deref().map(crate::agents::mcp_serve_agent);
+    let agent = input.agent.as_deref().map(crate::agents::canonical_id);
     let session = session_dir(agent);
     let target = match serve_project(project, &cwd, session.as_deref()) {
         Ok(target) => target,

@@ -120,7 +120,7 @@ fn native_completion_history_records_legacy_copilot_success_and_failure() {
             ("postToolUse", Event::Completed)
         };
         check(
-            "copilot",
+            "copilot-cli",
             ("preToolUse", name),
             &(before, after),
             root.path(),
@@ -142,11 +142,11 @@ fn native_completion_history_links_copilot_allow_and_ask() {
         let (root, context) = fixture();
         let input = json!({"command":source,"description":"Acme command"});
         let send = |name, event| {
-            let mut host = native_host(root.path(), "copilot", name, "bash", &input);
+            let mut host = native_host(root.path(), "copilot-cli", name, "bash", &input);
             host["toolCallId"] = json!("acme-call");
             translate_for(
                 root.path(),
-                "copilot",
+                "copilot-cli",
                 event,
                 &serde_json::to_vec(&host).unwrap(),
             )

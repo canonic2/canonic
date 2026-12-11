@@ -129,10 +129,18 @@ pub(in crate::review) fn sync(
     {
         return Ok(false);
     }
-    // A fresh read of the same files and metadata captures what the last one
-    // did; a process keeps that one capture instead of repeating it.
+    // A fresh read of the same files and pack metadata captures what the last
+    // one did; a process keeps that one capture instead of repeating it when
+    // unrelated operator metadata (such as upkeep stamps) changes.
     let key = (!state.candidates.contains_key("project"))
-        .then(|| crate::json::fingerprint(&state.operator).ok())
+        .then(|| {
+            crate::json::fingerprint(&serde_json::json!([
+                &state.operator["installed"],
+                &state.operator["disabled"],
+                &state.operator["shared_installed"],
+            ]))
+            .ok()
+        })
         .flatten()
         .map(|operator| (root.to_path_buf(), digest.clone(), operator));
     let remembered = key.as_ref().and_then(|key| {
@@ -177,8 +185,22 @@ pub(in crate::review) fn sync(
         .iter()
         .any(|key| packs(&metadata, key) != packs(&state.operator, key));
     if changed {
-        state.operator = metadata;
-        state.operator["projection_file_hashes"] = hashes.into();
+        if !state.operator.is_object() {
+            state.operator = serde_json::json!({});
+        }
+        if let Some(fields) = state.operator.as_object_mut() {
+            for key in ["installed", "disabled", "shared_installed"] {
+                match metadata.get(key) {
+                    Some(value) => {
+                        fields.insert(key.into(), value.clone());
+                    }
+                    None => {
+                        fields.remove(key);
+                    }
+                }
+            }
+            fields.insert("projection_file_hashes".into(), hashes.into());
+        }
     }
     state.candidates = candidates;
     state.policy_revision = revision;
