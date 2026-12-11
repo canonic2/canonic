@@ -131,9 +131,7 @@ fn android_sdk(target: &str, work: &Path) -> Result<PathBuf> {
         .iter()
         .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
     if let Some(sdk) = configured.map(PathBuf::from).filter(|sdk| complete(sdk)) {
-        return sdk
-            .canonicalize()
-            .map_err(|error| format!("cannot resolve the Android SDK: {error}"));
+        return configured_sdk(&sdk);
     }
     let kind = tools_kind(target);
     let expected = ANDROID_TOOLS
@@ -178,6 +176,12 @@ fn android_sdk(target: &str, work: &Path) -> Result<PathBuf> {
     } else {
         Err("Android SDK Platform 36 or Build Tools 36.0.0 is missing".into())
     }
+}
+
+/// An absolute spelling of a configured SDK. On Windows `canonicalize`
+/// returns a verbatim `\\?\` path, which `javac -bootclasspath` cannot read.
+fn configured_sdk(sdk: &Path) -> Result<PathBuf> {
+    std::path::absolute(sdk).map_err(|error| format!("cannot resolve the Android SDK: {error}"))
 }
 
 /// The command-line tools download for the host that builds `target`.
@@ -522,6 +526,18 @@ mod tests {
                 r#"-DENGINESDIR="\"C:/Program Files/OpenSSL/lib/engines-3\"" "#,
                 r#"-DMODULESDIR="\"C:/Program Files/OpenSSL/lib/ossl-modules\"""#,
             )
+        );
+    }
+
+    #[test]
+    fn configured_sdk_is_absolute_and_never_verbatim() {
+        let root = tempfile::tempdir().unwrap();
+        let sdk = configured_sdk(root.path()).unwrap();
+        assert!(sdk.is_absolute());
+        assert!(!sdk.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(
+            configured_sdk(Path::new("android-sdk")).unwrap(),
+            std::env::current_dir().unwrap().join("android-sdk")
         );
     }
 
