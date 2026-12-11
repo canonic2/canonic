@@ -374,8 +374,12 @@ fn refusal(
     let outcome =
         publication::projection::project(effective, &selection, Some(stand_in), homes, None)
             .and_then(|projected| {
-                super::skills::project(effective, &selection, homes)
-                    .map(|skills| (projected, skills))
+                let skills = if servers.is_empty() {
+                    super::skills::project_host(effective, host, homes)?
+                } else {
+                    Vec::new()
+                };
+                Ok((projected, skills))
             });
     match outcome {
         Ok((projected, skills))

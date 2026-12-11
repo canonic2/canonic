@@ -26,7 +26,19 @@ pub(crate) fn project(
     selection: &Selection,
     homes: &BTreeMap<String, PathBuf>,
 ) -> Result<Vec<Desired>> {
-    selected(effective, selection, homes, None, &mut 0)
+    selected(effective, selection, homes, None, true, &mut 0)
+}
+
+pub(crate) fn project_host(
+    effective: &Effective,
+    host: &str,
+    homes: &BTreeMap<String, PathBuf>,
+) -> Result<Vec<Desired>> {
+    let selection = Selection {
+        agents: vec![host.to_owned()],
+        servers: Vec::new(),
+    };
+    selected(effective, &selection, homes, None, false, &mut 0)
 }
 
 fn selected(
@@ -34,6 +46,7 @@ fn selected(
     selection: &Selection,
     homes: &BTreeMap<String, PathBuf>,
     only: Option<&str>,
+    include_shared_readers: bool,
     total_native_bytes: &mut usize,
 ) -> Result<Vec<Desired>> {
     if !selection.servers.is_empty() {
@@ -42,6 +55,7 @@ fn selected(
     let root = &effective.snapshot.root;
     let cancelled = AtomicBool::new(false);
     let mut desired: BTreeMap<String, Desired> = BTreeMap::new();
+    let mut bundle_files: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
     for (id, skill) in &effective.skills {
         if only.is_some_and(|only| only != id)
             || !skill.manifest.enabled
@@ -58,6 +72,9 @@ fn selected(
             {
                 continue;
             }
+            if !include_shared_readers && !selection.agent(host) {
+                continue;
+            }
             let adapter = match Adapter::get(host) {
                 Ok(adapter) => adapter,
                 Err(Error::CapabilityUnavailable(reason)) if selection.agent(host) => {
@@ -68,8 +85,11 @@ fn selected(
                 Err(error) if selection.agent(host) => return Err(error),
                 Err(_) => continue,
             };
-            let readers = adapter.readers(root.scope);
-            if !selection.agent(host) && !selection.agents.iter().any(|h| readers.contains(h)) {
+            let readers = adapter.readers(root, homes)?;
+            if !selection.agent(host)
+                && (!include_shared_readers
+                    || !selection.agents.iter().any(|h| readers.contains(h)))
+            {
                 continue;
             }
             if let Some(excluded) = effective.snapshot.agents.iter().find(|reader| {
@@ -84,32 +104,10 @@ fn selected(
                     "skill {id}: {host}'s directory is also read by excluded chosen host {excluded}; Hub cannot isolate this skill between those surfaces. Disable this skill locally with skills.{id}.enabled: false in .hub/local/config.yml, or change your chosen agents with `hub setup --agent`"
                 )));
             }
-            let bindings = if let Some(names) = &skill.manifest.packages {
-                if root.scope == Scope::User && !names.is_empty() {
-                    return Err(invalid(
-                        id,
-                        "packages",
-                        "personal skills cannot bind project packages",
-                    ));
-                }
-                names
-                    .iter()
-                    .map(|n| {
-                        Some(
-                            effective
-                                .packages
-                                .iter()
-                                .find(|p| &p.name == n)
-                                .expect("validated package"),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                vec![None]
-            };
+            let bindings = skill_bindings(effective, skill, id)?;
             let mut budget = Budget::new(&cancelled);
             for binding in bindings {
-                for candidate in instance(
+                let candidates = instance(
                     effective,
                     homes,
                     skill,
@@ -117,9 +115,8 @@ fn selected(
                     host,
                     binding,
                     (&mut budget, total_native_bytes),
-                )? {
-                    merge(&mut desired, candidate)?;
-                }
+                )?;
+                merge_bundle(&mut desired, &mut bundle_files, host, candidates)?;
             }
         }
     }
@@ -135,6 +132,63 @@ fn selected(
     Ok(desired.into_values().collect())
 }
 
+fn skill_bindings<'a>(
+    effective: &'a Effective,
+    skill: &Skill,
+    id: &str,
+) -> Result<Vec<Option<&'a Package>>> {
+    let Some(names) = &skill.manifest.packages else {
+        return Ok(vec![None]);
+    };
+    if effective.snapshot.root.scope == Scope::User && !names.is_empty() {
+        return Err(invalid(
+            id,
+            "packages",
+            "personal skills cannot bind project packages",
+        ));
+    }
+    Ok(names
+        .iter()
+        .map(|n| {
+            Some(
+                effective
+                    .packages
+                    .iter()
+                    .find(|p| &p.name == n)
+                    .expect("validated package"),
+            )
+        })
+        .collect())
+}
+
+fn merge_bundle(
+    desired: &mut BTreeMap<String, Desired>,
+    bundle_files: &mut BTreeMap<String, (String, BTreeSet<String>)>,
+    host: &str,
+    candidates: Vec<Desired>,
+) -> Result<()> {
+    let bundle_root = candidates.first().and_then(|item| item.bundle_root.clone());
+    let paths: BTreeSet<String> = candidates
+        .iter()
+        .map(|item| item.entry.destination.clone())
+        .collect();
+    if let Some(bundle_root) = bundle_root {
+        if let Some((previous_host, previous_paths)) = bundle_files.get(&bundle_root) {
+            if *previous_paths != paths {
+                return Err(Error::OwnershipConflict(format!(
+                    "incompatible skill file plans share {bundle_root} ({previous_host} and {host})"
+                )));
+            }
+        } else {
+            bundle_files.insert(bundle_root, (host.to_owned(), paths));
+        }
+    }
+    for candidate in candidates {
+        merge(desired, candidate)?;
+    }
+    Ok(())
+}
+
 fn merge(desired: &mut BTreeMap<String, Desired>, candidate: Desired) -> Result<()> {
     let destination = candidate.entry.destination.clone();
     if let Some(previous) = desired.get_mut(&destination) {
@@ -146,6 +200,11 @@ fn merge(desired: &mut BTreeMap<String, Desired>, candidate: Desired) -> Result<
         previous.surfaces.extend(candidate.surfaces);
         previous.surfaces.sort();
         previous.surfaces.dedup();
+        for note in candidate.notes {
+            if !previous.notes.contains(&note) {
+                previous.notes.push(note);
+            }
+        }
     } else {
         desired.insert(destination, candidate);
     }
@@ -180,7 +239,15 @@ fn instance(
         vars.insert("package".into(), render::value(&json!(p)));
     }
     let (output, mut notes) = bundle(skill, adapter, host, &vars, budget)?;
-    notes.push(format!("Native skill directories for {host} are also read by: {}. Activation and argument guarantees apply to {host}; reload that host to load changes.",adapter.readers(root.scope).join(", ")));
+    let readers = adapter.readers(root, homes)?;
+    if readers.len() == 1 && readers[0] == host {
+        notes.push(format!("Reload {host} to load changes."));
+    } else {
+        notes.push(format!(
+            "Native skill directories for {host} are also read by: {}. Activation and argument guarantees apply to {host}; reload that host to load changes.",
+            readers.join(", ")
+        ));
+    }
     if !skill.manifest.arguments.items.is_empty() {
         notes.push(format!("Skill {id} on {host}: {} argument handling; missing required inputs rely on agent behavior",if skill.manifest.arguments.mode==ArgumentMode::Context {"prompt-level"}else{"native substitution with prompt-level presence checks"}));
     }
@@ -219,7 +286,7 @@ fn instance(
                 },
                 format: Format::Json,
                 server: format!("skill:{id}"),
-                surfaces: adapter.readers(root.scope),
+                surfaces: readers.clone(),
                 value: files::value(
                     &file.bytes,
                     if skill.private {
@@ -249,7 +316,7 @@ pub(super) fn outcomes(effective: &Effective) -> Value {
             }
             let selection=Selection{agents:vec![host.clone()],servers:Vec::new()};
             let mut total = 0;
-            match selected(effective,&selection,&homes,Some(id),&mut total) {
+            match selected(effective,&selection,&homes,Some(id),false,&mut total) {
                 Ok(files)=>json!({"host":host,"status":"rendered","files":files.len(),"private":skill.private}),
                 Err(error)=>json!({"host":host,"status":if matches!(error,Error::CapabilityUnavailable(_)){"unsupported"}else{"invalid"},"code":error.code(),"message":error.to_string()}),
             }

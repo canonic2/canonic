@@ -5,25 +5,134 @@ use super::{File, Skill, invalid, model::ArgumentMode, render::Segment, safe_pat
 use crate::integrations::agent_config::layout::{Root, Scope};
 use crate::integrations::agent_config::{Error, Result};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 #[derive(Clone, Copy)]
 pub(super) enum Adapter {
     Claude,
     Codex,
+    Gemini,
+    Agy,
+    CopilotCli,
+    Opencode,
+    Cursor,
+}
+
+const CLAUDE_PROJECT_READERS: &[&str] = &[
+    "claude",
+    "cursor",
+    "opencode",
+    "amp",
+    "augment-cli",
+    "kilo",
+    "goose",
+    "copilot-cli",
+];
+
+const CLAUDE_USER_READERS: &[&str] = &[
+    "claude",
+    "cursor",
+    "opencode",
+    "amp",
+    "augment-cli",
+    "kilo",
+    "goose",
+];
+
+const AGENTS_PROJECT_READERS: &[&str] = &[
+    "codex",
+    "agy",
+    "cursor",
+    "gemini",
+    "kimi",
+    "opencode",
+    "amp",
+    "droid",
+    "windsurf",
+    "augment-cli",
+    "kilo",
+    "goose",
+    "copilot-cli",
+];
+
+const AGENTS_USER_READERS: &[&str] = &[
+    "codex",
+    "cursor",
+    "gemini",
+    "kimi",
+    "opencode",
+    "amp",
+    "droid",
+    "windsurf",
+    "augment-cli",
+    "kilo",
+    "goose",
+    "copilot-cli",
+];
+
+const COPILOT_READERS: &[&str] = &["copilot-cli", "copilot-vscode"];
+
+fn non_empty_text(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|v| !v.trim().is_empty() && v.len() <= 1024)
+}
+
+fn absolute_override<'a>(
+    homes: &'a BTreeMap<String, PathBuf>,
+    key: &str,
+    label: &str,
+) -> Result<Option<&'a PathBuf>> {
+    let Some(dir) = homes.get(key) else {
+        return Ok(None);
+    };
+    if !dir.is_absolute() {
+        return Err(Error::invalid(
+            "skill destination",
+            label,
+            "must be an absolute path",
+        ));
+    }
+    Ok(Some(dir))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        super::path_key(&left.to_string_lossy()) == super::path_key(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn validated_override<'a>(
+    homes: &'a BTreeMap<String, PathBuf>,
+    key: &str,
+    label: &str,
+    default: &Path,
+) -> Result<Option<&'a PathBuf>> {
+    let Some(dir) = absolute_override(homes, key, label)? else {
+        return Ok(None);
+    };
+    Ok((!same_path(dir, default)).then_some(dir))
 }
 
 pub(super) fn validate_extensions(skill: &Skill) -> Result<()> {
     for (host, extension) in &skill.manifest.extensions {
         for (key, value) in &extension.metadata {
             let valid = match (host.as_str(), key.as_str()) {
-                ("claude", "argument-hint" | "model" | "agent") => value
-                    .as_str()
-                    .is_some_and(|v| !v.trim().is_empty() && v.len() <= 1024),
+                ("claude", "argument-hint" | "model" | "agent")
+                | ("copilot-cli", "argument-hint") => non_empty_text(value),
                 ("claude", "context") => value.as_str() == Some("fork"),
                 ("claude", "effort") => value
                     .as_str()
                     .is_some_and(|v| matches!(v, "low" | "medium" | "high" | "xhigh" | "max")),
-                ("claude", "allowed-tools" | "disallowed-tools") => value
+                ("claude", "allowed-tools" | "disallowed-tools")
+                | ("copilot-cli", "allowed-tools") => value
                     .as_array()
                     .is_some_and(|v| v.iter().all(Value::is_string)),
                 ("codex", "interface") => value.as_object().is_some_and(|v| {
@@ -39,6 +148,12 @@ pub(super) fn validate_extensions(skill: &Skill) -> Result<()> {
                         ) && v.is_string()
                     })
                 }),
+                ("cursor", "paths") => {
+                    non_empty_text(value)
+                        || value
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty() && v.iter().all(non_empty_text))
+                }
                 _ => false,
             };
             if !valid {
@@ -68,54 +183,122 @@ impl Adapter {
         match host {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "gemini" => Ok(Self::Gemini),
+            "agy" => Ok(Self::Agy),
+            "copilot-cli" => Ok(Self::CopilotCli),
+            "opencode" => Ok(Self::Opencode),
+            "cursor" => Ok(Self::Cursor),
             _ => Err(Error::CapabilityUnavailable(format!(
                 "{host}: Hub has no skill adapter for this host"
             ))),
         }
     }
 
-    pub(super) fn capabilities(self) -> Value {
-        json!({"automatic_invocation":true,"user_invocation":matches!(self,Self::Claude),
-            "argument_substitution":matches!(self,Self::Claude),"supporting_file_arguments":false,"package_scope":true})
+    fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Gemini => "Gemini CLI",
+            Self::Agy => "Antigravity CLI",
+            Self::CopilotCli => "GitHub Copilot CLI",
+            Self::Opencode => "OpenCode",
+            Self::Cursor => "Cursor",
+        }
     }
 
-    pub(super) fn readers(self, scope: Scope) -> Vec<String> {
-        let readers: &[&str] = match (self, scope) {
-            (Self::Claude, Scope::Project) => &[
-                "claude",
-                "cursor",
-                "opencode",
-                "amp",
-                "augment-cli",
-                "kilo",
-                "goose",
-                "copilot-cli",
-            ],
-            (Self::Claude, Scope::User) => &[
-                "claude",
-                "cursor",
-                "opencode",
-                "amp",
-                "augment-cli",
-                "kilo",
-                "goose",
-            ],
-            (Self::Codex, Scope::Project | Scope::User) => &[
-                "codex",
-                "cursor",
-                "gemini",
-                "kimi",
-                "opencode",
-                "amp",
-                "droid",
-                "windsurf",
-                "augment-cli",
-                "kilo",
-                "goose",
-                "copilot-cli",
-            ],
+    fn supports_automatic_invocation(self) -> bool {
+        matches!(
+            self,
+            Self::Claude | Self::Codex | Self::CopilotCli | Self::Cursor
+        )
+    }
+
+    fn supports_user_invocation(self) -> bool {
+        matches!(self, Self::Claude | Self::CopilotCli)
+    }
+
+    fn supports_package_scope(self) -> bool {
+        matches!(
+            self,
+            Self::Claude | Self::Codex | Self::Opencode | Self::Cursor
+        )
+    }
+
+    pub(super) fn capabilities(self) -> Value {
+        json!({
+            "automatic_invocation": self.supports_automatic_invocation(),
+            "user_invocation": self.supports_user_invocation(),
+            "argument_substitution": matches!(self, Self::Claude),
+            "supporting_file_arguments": false,
+            "package_scope": self.supports_package_scope(),
+        })
+    }
+
+    pub(super) fn readers(
+        self,
+        root: &Root,
+        homes: &BTreeMap<String, PathBuf>,
+    ) -> Result<Vec<String>> {
+        let mut readers: Vec<String> = match (self, root.scope) {
+            (Self::Claude, Scope::Project) => CLAUDE_PROJECT_READERS
+                .iter()
+                .map(|v| (*v).to_owned())
+                .collect(),
+            (Self::Claude, Scope::User) => {
+                let default = root.path.join(".claude");
+                let overridden = homes
+                    .get("claude")
+                    .filter(|dir| dir.is_absolute())
+                    .is_some_and(|dir| !same_path(dir, &default));
+                if overridden {
+                    vec!["claude".into()]
+                } else {
+                    CLAUDE_USER_READERS
+                        .iter()
+                        .map(|v| (*v).to_owned())
+                        .collect()
+                }
+            }
+            (Self::Codex | Self::Gemini | Self::Agy, Scope::Project) => AGENTS_PROJECT_READERS
+                .iter()
+                .map(|v| (*v).to_owned())
+                .collect(),
+            (Self::Codex, Scope::User) => {
+                let gemini_overridden =
+                    validated_override(homes, "gemini", "GEMINI_CLI_HOME", &root.path)?.is_some();
+                AGENTS_USER_READERS
+                    .iter()
+                    .filter(|host| !gemini_overridden || **host != "gemini")
+                    .map(|v| (*v).to_owned())
+                    .collect()
+            }
+            (Self::Gemini, Scope::User) => {
+                if validated_override(homes, "gemini", "GEMINI_CLI_HOME", &root.path)?.is_some() {
+                    vec!["gemini".into()]
+                } else {
+                    AGENTS_USER_READERS
+                        .iter()
+                        .map(|v| (*v).to_owned())
+                        .collect()
+                }
+            }
+            (Self::Agy, Scope::User) => vec!["agy".into()],
+            (Self::CopilotCli, Scope::Project) => {
+                COPILOT_READERS.iter().map(|v| (*v).to_owned()).collect()
+            }
+            (Self::CopilotCli, Scope::User) => {
+                let default = root.path.join(".copilot");
+                if validated_override(homes, "copilot-cli", "COPILOT_HOME", &default)?.is_some() {
+                    vec!["copilot-cli".into()]
+                } else {
+                    COPILOT_READERS.iter().map(|v| (*v).to_owned()).collect()
+                }
+            }
+            (Self::Opencode, Scope::Project | Scope::User) => vec!["opencode".into()],
+            (Self::Cursor, Scope::Project | Scope::User) => vec!["cursor".into()],
         };
-        readers.iter().map(|v| (*v).to_owned()).collect()
+        readers.sort();
+        Ok(readers)
     }
 
     pub(super) fn destination(
@@ -133,22 +316,52 @@ impl Adapter {
             .transpose()?;
         if let Some(path) = &binding {
             safe_path(path)?;
+            if !self.supports_package_scope() {
+                return Err(Error::CapabilityUnavailable(format!(
+                    "{host}: {} has no verified package-scoped skill directory",
+                    self.label()
+                )));
+            }
         }
+        let base = || root.path.join(binding.as_deref().unwrap_or(""));
         Ok(match (root.scope, self) {
-            (Scope::Project, Self::Claude) => root
-                .path
-                .join(binding.as_deref().unwrap_or(""))
-                .join(".claude/skills"),
-            (Scope::Project, Self::Codex) => root
-                .path
-                .join(binding.as_deref().unwrap_or(""))
-                .join(".agents/skills"),
+            (Scope::Project, Self::Claude) => base().join(".claude/skills"),
+            (Scope::Project, Self::Codex | Self::Gemini | Self::Agy) => {
+                base().join(".agents/skills")
+            }
+            (Scope::Project, Self::CopilotCli) => base().join(".github/skills"),
+            (Scope::Project, Self::Opencode) => base().join(".opencode/skills"),
+            (Scope::Project, Self::Cursor) => base().join(".cursor/skills"),
             (Scope::User, Self::Claude) => homes
                 .get(host)
+                .filter(|dir| dir.is_absolute())
                 .cloned()
                 .unwrap_or_else(|| root.path.join(".claude"))
                 .join("skills"),
             (Scope::User, Self::Codex) => root.path.join(".agents/skills"),
+            (Scope::User, Self::Gemini) => {
+                validated_override(homes, host, "GEMINI_CLI_HOME", &root.path)?
+                    .cloned()
+                    .unwrap_or_else(|| root.path.clone())
+                    .join(".agents/skills")
+            }
+            (Scope::User, Self::Agy) => root.path.join(".gemini/antigravity-cli/skills"),
+            (Scope::User, Self::CopilotCli) => {
+                let default = root.path.join(".copilot");
+                validated_override(homes, host, "COPILOT_HOME", &default)?
+                    .cloned()
+                    .unwrap_or(default)
+                    .join("skills")
+            }
+            (Scope::User, Self::Opencode) => homes
+                .get("xdg")
+                .filter(|dir| dir.is_absolute())
+                .map_or_else(
+                    || root.path.join(".config/opencode"),
+                    |dir| dir.join("opencode"),
+                )
+                .join("skills"),
+            (Scope::User, Self::Cursor) => root.path.join(".cursor/skills"),
         })
     }
 
@@ -282,6 +495,30 @@ impl Adapter {
         if !m.metadata.is_empty() {
             header["metadata"] = json!(m.metadata);
         }
+        if !m.invocation.automatic && !self.supports_automatic_invocation() {
+            return Err(Error::CapabilityUnavailable(format!(
+                "{}: {} cannot enforce automatic invocation disabled",
+                m.name,
+                self.label()
+            )));
+        }
+        if !m.invocation.user && !self.supports_user_invocation() {
+            return Err(Error::CapabilityUnavailable(format!(
+                "{}: {} cannot enforce user invocation disabled",
+                m.name,
+                self.label()
+            )));
+        }
+        if !matches!(self, Self::Claude)
+            && m.arguments.mode == ArgumentMode::Native
+            && !m.arguments.items.is_empty()
+        {
+            return Err(Error::CapabilityUnavailable(format!(
+                "{}: {} has no verified native argument mapping; explicitly select context mode",
+                m.name,
+                self.label()
+            )));
+        }
         match self {
             Self::Claude => {
                 if matches!(m.name.as_str(), "synced" | "anthropic-skills") {
@@ -300,18 +537,6 @@ impl Adapter {
                 }
             }
             Self::Codex => {
-                if !m.invocation.user {
-                    return Err(Error::CapabilityUnavailable(format!(
-                        "{}: Codex cannot enforce user invocation disabled",
-                        m.name
-                    )));
-                }
-                if m.arguments.mode == ArgumentMode::Native && !m.arguments.items.is_empty() {
-                    return Err(Error::CapabilityUnavailable(format!(
-                        "{}: Codex has no verified native argument mapping; explicitly select context mode",
-                        m.name
-                    )));
-                }
                 if !m.invocation.automatic {
                     super::plan::insert(
                         files,
@@ -324,6 +549,16 @@ impl Adapter {
                     )?;
                 }
             }
+            Self::CopilotCli => {
+                header["disable-model-invocation"] = json!(!m.invocation.automatic);
+                header["user-invocable"] = json!(m.invocation.user);
+            }
+            Self::Cursor => {
+                if !m.invocation.automatic {
+                    header["disable-model-invocation"] = json!(true);
+                }
+            }
+            Self::Gemini | Self::Agy | Self::Opencode => {}
         }
         self.extensions(skill, host, files, notes, &mut header)?;
         Ok(header)
@@ -342,10 +577,11 @@ impl Adapter {
         if let Some(extension) = m.extensions.get(host) {
             for (key, value) in &extension.metadata {
                 match (self, key.as_str()) {
-                    (Self::Claude, "argument-hint") if value.is_string() => {
+                    (Self::Claude | Self::CopilotCli, "argument-hint") if value.is_string() => {
                         header[key] = value.clone();
                     }
-                    (Self::Claude, "model" | "context" | "agent" | "effort") => {
+                    (Self::Claude, "model" | "context" | "agent" | "effort")
+                    | (Self::Cursor, "paths") => {
                         header[key] = value.clone();
                     }
                     (Self::Codex, "interface") => {

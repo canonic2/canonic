@@ -480,3 +480,284 @@ fn values_layering_and_structural_private_replacements() {
             .is_err()
     );
 }
+
+#[test]
+fn core_six_and_cursor_adapters_enforce_invocation_and_argument_capabilities() {
+    for host in [
+        "claude",
+        "codex",
+        "gemini",
+        "agy",
+        "copilot-cli",
+        "opencode",
+        "cursor",
+    ] {
+        assert!(adapters::Adapter::get(host).is_ok(), "{host}");
+    }
+    assert!(matches!(
+        adapters::Adapter::get("qwen"),
+        Err(Error::CapabilityUnavailable(_))
+    ));
+
+    let disable_auto = skill(&[(
+        "SKILL.md",
+        "---\nname: review\ndescription: Review changes.\ndisable-model-invocation: true\n---\nReview changes.\n",
+    )]);
+    for (host, allowed) in [
+        ("claude", true),
+        ("codex", true),
+        ("copilot-cli", true),
+        ("cursor", true),
+        ("gemini", false),
+        ("agy", false),
+        ("opencode", false),
+    ] {
+        let adapter = adapters::Adapter::get(host).unwrap();
+        assert_eq!(
+            adapter.capabilities()["automatic_invocation"],
+            json!(allowed)
+        );
+        let result = plan::bundle(
+            &disable_auto,
+            adapter,
+            host,
+            &Variables::new(),
+            &mut Budget::new(&AtomicBool::new(false)),
+        );
+        assert_eq!(result.is_ok(), allowed, "automatic=false on {host}");
+        if allowed && matches!(host, "copilot-cli" | "cursor") {
+            let entry = std::str::from_utf8(&result.unwrap().0["SKILL.md"].bytes)
+                .unwrap()
+                .to_owned();
+            assert!(
+                entry.contains("disable-model-invocation: true"),
+                "{host}: {entry}"
+            );
+        }
+    }
+
+    let disable_user = skill(&[(
+        "SKILL.md",
+        "---\nname: review\ndescription: Review changes.\nuser-invocable: false\n---\nReview changes.\n",
+    )]);
+    for (host, allowed) in [
+        ("claude", true),
+        ("copilot-cli", true),
+        ("codex", false),
+        ("gemini", false),
+        ("agy", false),
+        ("opencode", false),
+        ("cursor", false),
+    ] {
+        let adapter = adapters::Adapter::get(host).unwrap();
+        assert_eq!(adapter.capabilities()["user_invocation"], json!(allowed));
+        let result = plan::bundle(
+            &disable_user,
+            adapter,
+            host,
+            &Variables::new(),
+            &mut Budget::new(&AtomicBool::new(false)),
+        );
+        assert_eq!(result.is_ok(), allowed, "user=false on {host}");
+        if allowed && host == "copilot-cli" {
+            let entry = std::str::from_utf8(&result.unwrap().0["SKILL.md"].bytes)
+                .unwrap()
+                .to_owned();
+            assert!(entry.contains("user-invocable: false"), "{entry}");
+        }
+    }
+}
+
+#[test]
+fn non_claude_adapters_refuse_native_argument_mode() {
+    let native_args = skill(&[("skill.yml", MANIFEST), ("SKILL.md.tftpl", "Check code.\n")]);
+    for host in [
+        "codex",
+        "gemini",
+        "agy",
+        "copilot-cli",
+        "opencode",
+        "cursor",
+    ] {
+        let adapter = adapters::Adapter::get(host).unwrap();
+        let err = plan::bundle(
+            &native_args,
+            adapter,
+            host,
+            &Variables::new(),
+            &mut Budget::new(&AtomicBool::new(false)),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::CapabilityUnavailable(_)),
+            "{host}: {err}"
+        );
+    }
+}
+
+#[test]
+fn copilot_cli_and_cursor_skill_extensions_validate_and_emit_frontmatter() {
+    let extended = skill(&[
+        (
+            "skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review changes.\nextensions:\n  copilot-cli:\n    required: false\n    metadata:\n      argument-hint: <file>\n      allowed-tools: [Bash]\n  cursor:\n    metadata:\n      paths:\n        - src/**/*.rs\n",
+        ),
+        ("SKILL.md", "Review changes.\n"),
+    ]);
+    validate(&extended, &[]).unwrap();
+    let (copilot_files, copilot_notes) = plan::bundle(
+        &extended,
+        adapters::Adapter::get("copilot-cli").unwrap(),
+        "copilot-cli",
+        &Variables::new(),
+        &mut Budget::new(&AtomicBool::new(false)),
+    )
+    .unwrap();
+    let copilot_entry = std::str::from_utf8(&copilot_files["SKILL.md"].bytes).unwrap();
+    assert!(copilot_entry.contains("argument-hint: <file>"));
+    assert!(!copilot_entry.contains("allowed-tools"));
+    assert!(
+        copilot_notes
+            .iter()
+            .any(|note| note.contains("omitted unsupported optional skill extension allowed-tools"))
+    );
+
+    let required_tools = skill(&[
+        (
+            "skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review changes.\nextensions:\n  copilot-cli:\n    metadata:\n      allowed-tools: [Bash]\n",
+        ),
+        ("SKILL.md", "Review changes.\n"),
+    ]);
+    validate(&required_tools, &[]).unwrap();
+    let err = plan::bundle(
+        &required_tools,
+        adapters::Adapter::get("copilot-cli").unwrap(),
+        "copilot-cli",
+        &Variables::new(),
+        &mut Budget::new(&AtomicBool::new(false)),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::CapabilityUnavailable(_)), "{err}");
+
+    let (cursor_files, _) = plan::bundle(
+        &extended,
+        adapters::Adapter::get("cursor").unwrap(),
+        "cursor",
+        &Variables::new(),
+        &mut Budget::new(&AtomicBool::new(false)),
+    )
+    .unwrap();
+    let cursor_entry = std::str::from_utf8(&cursor_files["SKILL.md"].bytes).unwrap();
+    assert!(cursor_entry.contains("paths:"));
+    assert!(cursor_entry.contains("src/**/*.rs"));
+
+    let bad_cursor_ext = skill(&[
+        (
+            "skill.yml",
+            "schema_version: 1\nname: review\ndescription: Review changes.\nextensions:\n  cursor:\n    metadata:\n      paths: []\n",
+        ),
+        ("SKILL.md", "Review changes.\n"),
+    ]);
+    assert!(validate(&bad_cursor_ext, &[]).is_err());
+}
+
+#[test]
+fn core_six_and_cursor_adapters_resolve_package_and_user_destinations() {
+    use crate::integrations::agent_config::layout::{Root, Scope};
+    use crate::integrations::agent_config::model::Package;
+    use std::path::PathBuf;
+
+    let abs = |rel: &str| {
+        if cfg!(windows) {
+            PathBuf::from(r"C:\").join(rel)
+        } else {
+            PathBuf::from("/").join(rel)
+        }
+    };
+    let project = Root::new(abs("workspace"), Scope::Project);
+    let web = Package {
+        name: "web".into(),
+        path: "packages/web".into(),
+    };
+    let empty = BTreeMap::new();
+    for (host, expected) in [
+        ("claude", Some("workspace/packages/web/.claude/skills")),
+        ("codex", Some("workspace/packages/web/.agents/skills")),
+        ("opencode", Some("workspace/packages/web/.opencode/skills")),
+        ("cursor", Some("workspace/packages/web/.cursor/skills")),
+        ("gemini", None),
+        ("agy", None),
+        ("copilot-cli", None),
+    ] {
+        let adapter = adapters::Adapter::get(host).unwrap();
+        assert_eq!(
+            adapter.capabilities()["package_scope"],
+            json!(expected.is_some()),
+            "{host}"
+        );
+        let resolved = adapter.destination(&project, host, &empty, Some(&web));
+        match expected {
+            Some(path) => assert_eq!(resolved.unwrap(), abs(path), "{host}"),
+            None => assert!(
+                matches!(resolved, Err(Error::CapabilityUnavailable(_))),
+                "{host}"
+            ),
+        }
+    }
+
+    let user = Root::new(abs("home/acme"), Scope::User);
+    let custom_homes = BTreeMap::from([
+        ("gemini".into(), abs("custom/gemini")),
+        ("copilot-cli".into(), abs("custom/copilot")),
+        ("xdg".into(), abs("custom/xdg")),
+    ]);
+    assert_eq!(
+        adapters::Adapter::get("gemini")
+            .unwrap()
+            .destination(&user, "gemini", &custom_homes, None)
+            .unwrap(),
+        abs("custom/gemini/.agents/skills")
+    );
+    assert_eq!(
+        adapters::Adapter::get("agy")
+            .unwrap()
+            .destination(&user, "agy", &custom_homes, None)
+            .unwrap(),
+        abs("home/acme/.gemini/antigravity-cli/skills")
+    );
+    assert_eq!(
+        adapters::Adapter::get("copilot-cli")
+            .unwrap()
+            .destination(&user, "copilot-cli", &custom_homes, None)
+            .unwrap(),
+        abs("custom/copilot/skills")
+    );
+    assert_eq!(
+        adapters::Adapter::get("opencode")
+            .unwrap()
+            .destination(&user, "opencode", &custom_homes, None)
+            .unwrap(),
+        abs("custom/xdg/opencode/skills")
+    );
+    assert_eq!(
+        adapters::Adapter::get("cursor")
+            .unwrap()
+            .destination(&user, "cursor", &custom_homes, None)
+            .unwrap(),
+        abs("home/acme/.cursor/skills")
+    );
+    let relative = BTreeMap::from([("gemini".into(), PathBuf::from("relative/gemini"))]);
+    assert!(
+        adapters::Adapter::get("gemini")
+            .unwrap()
+            .destination(&user, "gemini", &relative, None)
+            .is_err()
+    );
+    assert!(
+        adapters::Adapter::get("gemini")
+            .unwrap()
+            .readers(&user, &relative)
+            .is_err()
+    );
+}
