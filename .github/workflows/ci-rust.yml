@@ -143,7 +143,7 @@ jobs:
     name: ${{ inputs.package }} • Tests (macOS arm64)
     # Route trusted canonic2/canonic runs to NoMac CI to avoid GitHub's
     # macos-15 arm64 queue; fork PR protection relies on repo approval policy.
-    runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
+    runs-on: ${{ github.repository == 'canonic2/canonic' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'canonic2/canonic')) && 'nomac' || 'macos-15' }}
     timeout-minutes: 45
     defaults:
       run:

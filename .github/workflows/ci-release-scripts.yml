@@ -3,15 +3,12 @@ name: Release scripts CI
 on:
   pull_request:
     branches: [main]
-    paths: &paths
+    paths:
       - '.github/workflows/cd-cli-release.yml'
       - '.github/workflows/ci-release-scripts.yml'
       - 'release/**'
       - 'tools/release/**'
       - 'packages/*/release.json'
-  push:
-    branches: [main]
-    paths: *paths
   workflow_dispatch:
 
 permissions:

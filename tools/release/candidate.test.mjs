@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { admitCandidate, candidateProblem, fetchCandidate, workDirectory } from './candidate.mjs';
-import { COMMIT, RUN, VERSION, candidateRun, fakeGithub, fixtureProduct, temporary } from './fixtures.test-helper.mjs';
+import { COMMIT, RUN, VERSION, candidateRun, ciRun, fakeGithub, fixtureProduct, temporary } from './fixtures.test-helper.mjs';
 import { archiveName } from './product.mjs';
 
 const quiet = () => {};
@@ -93,6 +93,44 @@ test('an adopted run built from an older commit needs that commit named', async 
   };
   assert.equal((await adopt(t, COMMIT)).commit, COMMIT);
   await assert.rejects(adopt(t), new RegExp(`does not match its candidate record for ${VERSION} at c{40}`));
+});
+
+test('a main tip without passing CI is tested first, and the candidate builds what CI tested', async t => {
+  const product = acme(t);
+  // Pull request runs do not count: they test the branch, not main.
+  const github = fakeGithub(product, { ciRuns: [ciRun(product, { event: 'pull_request' })] });
+  const result = await fetchCandidate({ product, version: VERSION, github, log: quiet });
+  assert.deepEqual(github.calls.filter(([kind]) => kind === 'dispatch' || kind === 'watch'), [
+    ['dispatch', 'ci-acme.yml', {}],
+    ['watch', 77],
+    ['dispatch', 'cd-acme.yml', { version: VERSION, commit: COMMIT }],
+  ]);
+  assert.equal(result.commit, COMMIT);
+});
+
+test('a CI run already in progress on the commit is waited for, not repeated', async t => {
+  const product = acme(t);
+  const github = fakeGithub(product, { ciRuns: [ciRun(product, { status: 'in_progress', conclusion: null })] });
+  await fetchCandidate({ product, version: VERSION, github, log: quiet });
+  assert.deepEqual(github.calls.filter(([kind]) => kind === 'dispatch' || kind === 'watch').map(call => call[1]),
+    [77, 'cd-acme.yml']);
+});
+
+test('failing CI stops the release before a candidate is dispatched or saved', async t => {
+  const product = acme(t);
+  const github = fakeGithub(product, { ciRuns: [], ci: ciRun(product, { conclusion: 'failure' }) });
+  await assert.rejects(fetchCandidate({ product, version: VERSION, github, log: quiet }),
+    /ci-acme.yml run 77 did not pass.*actions\/runs\/77/);
+  assert.equal(github.calls.some(([kind, workflow]) => kind === 'dispatch' && workflow === 'cd-acme.yml'), false);
+  assert.equal(fs.existsSync(path.join(workDirectory(product, VERSION), 'run.json')), false);
+});
+
+test('a named commit must already have passed CI, since a dispatch tests only the main tip', async t => {
+  const product = acme(t);
+  const github = fakeGithub(product, { ciRuns: [ciRun(product, { conclusion: 'failure' })] });
+  await assert.rejects(fetchCandidate({ product, version: VERSION, commit: COMMIT, github, log: quiet }),
+    /has not passed on b{40}\. Omit --commit/);
+  assert.equal(github.calls.some(([kind]) => kind === 'dispatch'), false);
 });
 
 test('a candidate whose bytes differ from its record is refused', async t => {

@@ -1,7 +1,7 @@
 name: Process Kit CI
 
 on:
-  pull_request: &main_changes
+  pull_request:
     branches: [main]
     paths:
       - '.github/workflows/ci-process-kit.yml'
@@ -13,7 +13,6 @@ on:
       - '.github/scripts/*release_notes.py'
       - 'LICENSE'
       - 'packages/process-kit/**'
-  push: *main_changes
   workflow_dispatch:
 
 permissions:

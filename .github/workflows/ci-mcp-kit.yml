@@ -1,7 +1,7 @@
 name: MCP Kit CI
 
 on:
-  pull_request: &main_changes
+  pull_request:
     branches: [main]
     paths:
       - '.github/workflows/ci-mcp-kit.yml'
@@ -14,7 +14,6 @@ on:
       - 'LICENSE'
       - 'packages/mcp-kit/**'
       - 'packages/process-kit/**'
-  push: *main_changes
   workflow_dispatch:
 
 permissions:

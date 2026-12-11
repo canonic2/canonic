@@ -21,6 +21,7 @@ describes the product; these options override it:
   --title TITLE        name in release run titles (default: Name)
   --repository O/N     GitHub repository that builds and publishes it
   --workflow FILE      release workflow (default: cd-NAME.yml)
+  --ci FILE            CI that must pass on main first (default: ci-NAME.yml)
   --binary PATH        executable inside the archive folder (default: NAME)
   --share PATH         resource folder installed under PREFIX/share
   --targets A,B        release targets (default: the six Rust targets)
@@ -30,7 +31,8 @@ describes the product; these options override it:
 Commands:
   candidate PACKAGE VERSION [--commit SHA] [--run ID]
       Build the signed candidate for VERSION from SHA, a commit on main
-      with successful product CI (default: the main tip), in a build-only
+      with successful product CI (default: the main tip, after running
+      product CI on main when it has not passed there), in a build-only
       release run, or adopt run ID (built from SHA, default its own main
       tip); wait for it and download and verify it into
       PACKAGE/dist/release/VERSION/.

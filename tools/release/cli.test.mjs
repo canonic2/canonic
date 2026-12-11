@@ -34,7 +34,7 @@ test('a package folder supplies the product and options override it', t => {
     { ...product, dir: undefined },
     {
       dir: undefined, name: 'widget', title: 'Widget', repository: 'example/acme', workflow: 'cd-widget.yml',
-      binary: 'bin/widget', share: 'share/widget', targets: product.targets,
+      ci: 'ci-widget.yml', binary: 'bin/widget', share: 'share/widget', targets: product.targets,
       afterInstall: [{ run: ['{binary}', 'publish-runner'], platforms: ['darwin'] }],
     });
   assert.equal(product.targets.length, 6);
@@ -44,10 +44,11 @@ test('a package folder supplies the product and options override it', t => {
   // A package needs no release.json when the options say everything.
   fs.mkdirSync(path.join(root, 'packages', 'bare'));
   const bare = loadProduct(root, 'bare', {
-    repository: 'example/private', workflow: 'release.yml', targets: 'x86_64-apple-darwin',
+    repository: 'example/private', workflow: 'release.yml', ci: 'checks.yml', targets: 'x86_64-apple-darwin',
     'after-install': ['darwin,linux: {binary} setup --quiet'],
   });
-  assert.deepEqual([bare.title, bare.binary, bare.workflow, bare.targets], ['Bare', 'bare', 'release.yml', ['x86_64-apple-darwin']]);
+  assert.deepEqual([bare.title, bare.binary, bare.workflow, bare.ci, bare.targets],
+    ['Bare', 'bare', 'release.yml', 'checks.yml', ['x86_64-apple-darwin']]);
   assert.deepEqual(bare.afterInstall, [{ run: ['{binary}', 'setup', '--quiet'], platforms: ['darwin', 'linux'] }]);
   assert.deepEqual(parseAfterInstall('{binary} register'), { run: ['{binary}', 'register'] });
 });

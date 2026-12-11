@@ -61,6 +61,19 @@ export function candidateRun(product, overrides = {}) {
   };
 }
 
+/** A product CI run on main as the Actions API reports it. */
+export function ciRun(product, overrides = {}) {
+  return {
+    id: 77,
+    event: 'workflow_dispatch',
+    head_sha: COMMIT,
+    status: 'completed',
+    conclusion: 'success',
+    html_url: `https://github.com/${product.repository}/actions/runs/77`,
+    ...overrides,
+  };
+}
+
 /**
  * Writes the artifact folder for `target`, its archive holding an executable
  * at `product.binary` that prints VERSION and records each call in `calls`.
@@ -95,8 +108,13 @@ export function writeTarget(directory, product, target, { calls, extra = {} } = 
 /**
  * A fake of github.mjs serving `run` and recording what it was asked.
  * `compare` is the status of every compare, or a function of its route.
+ * `ciRuns` are the product CI runs listed for any commit, by default one
+ * passing push; `ci` is the CI run a dispatch or watch ends with.
  */
-export function fakeGithub(product, { run = candidateRun(product), compare = 'ahead', artifacts, writeArtifacts } = {}) {
+export function fakeGithub(product, {
+  run = candidateRun(product), compare = 'ahead', artifacts, writeArtifacts,
+  ciRuns = [ciRun(product, { event: 'push' })], ci = ciRun(product),
+} = {}) {
   const calls = [];
   const inRepository = repository => {
     if (repository !== product.repository) throw new Error(`unexpected repository ${repository}`);
@@ -108,6 +126,8 @@ export function fakeGithub(product, { run = candidateRun(product), compare = 'ah
       calls.push(['api', route]);
       if (route === 'git/ref/heads/main') return { object: { sha: COMMIT } };
       if (route === `actions/runs/${run.id}`) return run;
+      if (route.startsWith(`actions/workflows/${product.ci}/runs?`)) return { workflow_runs: ciRuns };
+      if (route === `actions/runs/${ci.id}`) return ci;
       if (route.startsWith('compare/')) return { status: typeof compare === 'function' ? compare(route) : compare };
       if (route.startsWith(`actions/runs/${run.id}/artifacts`)) {
         return { artifacts: (artifacts ?? product.targets.map(target => `${product.name}-${target}`)).map(name => ({ name, expired: false })) };
@@ -120,7 +140,7 @@ export function fakeGithub(product, { run = candidateRun(product), compare = 'ah
     dispatch(workflow, inputs, repository) {
       inRepository(repository);
       calls.push(['dispatch', workflow, inputs]);
-      return run.id;
+      return workflow === product.ci ? ci.id : run.id;
     },
     watch(id, repository) {
       inRepository(repository);

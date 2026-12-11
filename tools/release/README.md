@@ -30,6 +30,7 @@ a command-line option of the same name that overrides it:
 | `title` | `--title` | `Name` | Name in run titles: `TITLE VERSION • candidate` |
 | `repository` | `--repository` | required | `OWNER/NAME` that builds and publishes it |
 | `workflow` | `--workflow` | `cd-NAME.yml` | Release workflow taking `version`, `commit` and `candidate_run` |
+| `ci` | `--ci` | `ci-NAME.yml` | CI workflow that must pass on `main` before a candidate |
 | `binary` | `--binary` | `NAME` | Executable inside the archive's top folder |
 | `share` | `--share` | none | Resource folder installed under `PREFIX/share` |
 | `targets` | `--targets A,B` | the six Rust targets | Targets the candidate holds |
@@ -48,13 +49,18 @@ with its `.sha256` and `candidate.json` in each.
 ## The flow
 
 1. **Prepare.** Set the package's version and write one `## VERSION` entry
-   in its `CHANGELOG.md`, which becomes the release notes. Push the release
-   commit to `main` and wait for the product's CI.
-2. **Candidate.** `candidate PACKAGE VERSION --commit SHA` dispatches the
-   product's release workflow from `main` to build SHA, with no
-   `candidate_run`. SHA can be any commit on `main` whose product CI
-   passed, so commits that land after it never hold up a release; without
-   `--commit` it is the current `main` tip. That run checks that SHA is on
+   in its `CHANGELOG.md`, which becomes the release notes, and land the
+   release commit on `main`. CI runs on pull requests and before releases,
+   not on pushes to `main`.
+2. **Candidate.** `candidate PACKAGE VERSION` first makes sure the product's
+   CI (`ci-NAME.yml`, or `ci` in `release.json`) passed on `main`: when the
+   `main` tip has no passing push or dispatched run, it dispatches one on
+   `main`, waits for it and builds the commit that run tested, or reuses a
+   run already in progress. It then dispatches the product's release
+   workflow from `main` to build that commit, with no `candidate_run`.
+   `--commit SHA` builds an older `main` commit instead, so commits that land
+   after it never hold up a release; SHA must already have passing CI on
+   `main`, because a dispatch tests only the tip. That run checks that SHA is on
    `main` with successful CI, builds every target natively from SHA, signs
    and notarizes the macOS executables, signs the Linux archives with
    Cosign and attests every artifact. The command waits for the run, then

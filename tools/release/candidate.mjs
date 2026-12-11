@@ -78,6 +78,39 @@ export async function verifyTarget(folder, { name, version, target, commit }) {
   return { file, sha256 };
 }
 
+/**
+ * The commit a new candidate builds, once the product's CI has passed on it.
+ * CI runs on pull requests and before releases, not on pushes to main, so a
+ * main commit without a passing push or dispatched run is tested here: a CI
+ * run dispatched on main tests the tip it starts from, and that tip is what
+ * the candidate builds. A named `commit` must already have passed, because a
+ * dispatch cannot test an older commit.
+ */
+export function testedCommit({ product, commit, github, log = console.log }) {
+  const repo = product.repository;
+  const sha = commit ?? github.api('git/ref/heads/main', repo).object.sha;
+  checkCommit(sha);
+  const runs = (github.api(`actions/workflows/${product.ci}/runs?branch=main&head_sha=${sha}&per_page=100`, repo)
+    .workflow_runs ?? []).filter(run => run.event === 'push' || run.event === 'workflow_dispatch');
+  if (runs.some(run => run.conclusion === 'success')) return sha;
+  let id = runs.find(run => run.status !== 'completed')?.id;
+  if (id === undefined) {
+    if (commit !== undefined) {
+      throw new Error(`${product.ci} has not passed on ${commit}. Omit --commit to test and release the main tip.`);
+    }
+    id = github.dispatch(product.ci, {}, repo);
+    log(`Dispatched ${product.ci} run ${id} on main.`);
+  }
+  log(`Waiting for ${product.ci} run ${id}`);
+  try { github.watch(id, repo); } catch { /* The run's conclusion below decides. */ }
+  const run = github.api(`actions/runs/${id}`, repo);
+  if (run.status !== 'completed' || run.conclusion !== 'success') {
+    throw new Error(`${product.ci} run ${id} did not pass. Fix it or rerun its failed jobs at ${run.html_url}, then run this again.`);
+  }
+  checkCommit(run.head_sha);
+  return run.head_sha;
+}
+
 export function workDirectory(product, version) {
   return path.join(product.dir, 'dist', 'release', version);
 }
@@ -95,8 +128,9 @@ export function readState(work) {
  * Builds, or adopts, the candidate for `version` and downloads its
  * artifacts. A saved run is reused; `runId` adopts an existing run;
  * otherwise a new build-only run is dispatched from main for `commit`,
- * default the main tip. A run builds the commit it was given, so commits
- * that land on main after it change nothing.
+ * default the main tip, once product CI has passed on it (testedCommit).
+ * A run builds the commit it was given, so commits that land on main after
+ * it change nothing.
  */
 export async function fetchCandidate({ product, version, runId, commit, github, log = console.log }) {
   checkVersion(version);
@@ -115,8 +149,7 @@ export async function fetchCandidate({ product, version, runId, commit, github, 
   let built = saved?.commit ?? commit;
   const dispatching = id === undefined;
   if (dispatching) {
-    built ??= github.api('git/ref/heads/main', repo).object.sha;
-    checkCommit(built);
+    built = testedCommit({ product, commit: built, github, log });
     id = github.dispatch(product.workflow, { version, commit: built }, repo);
     log(`Dispatched ${product.title} ${version} candidate run ${id} for ${built}.`);
   }
