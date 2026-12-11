@@ -49,7 +49,6 @@ jobs:
     with:
       product: ${{ inputs.product }}
       commit: ${{ inputs.commit }}
-      any_main_commit: true
 
   build-linux:
     needs: preflight
@@ -218,7 +217,13 @@ jobs:
       RELEASE_PRODUCT: ${{ inputs.product }}
       RELEASE_VERSION: ${{ inputs.version }}
     steps:
-      - *checkout
+      # Signing, notarization and admission run main's own scripts, which
+      # match this workflow's commands and read only downloaded artifacts.
+      - &main-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -288,7 +293,7 @@ jobs:
       RELEASE_PRODUCT: ${{ inputs.product }}
       RELEASE_VERSION: ${{ inputs.version }}
     steps:
-      - *checkout
+      - *main-checkout
       - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -348,7 +353,7 @@ jobs:
       RELEASE_PRODUCT: ${{ inputs.product }}
       RELEASE_VERSION: ${{ inputs.version }}
     steps:
-      - *checkout
+      - *main-checkout
       - *node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -395,14 +400,15 @@ jobs:
       actions: read
       contents: read
     steps:
-      - *checkout
+      # inputs.commit is not yet known to be on main, so its checkout must
+      # not decide whether it is.
+      - *main-checkout
       - *node
       - name: Require a successful candidate of this version, commit and product on main
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_PRODUCT: ${{ inputs.product }}
           RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_COMMIT: ${{ inputs.commit }}
           RELEASE_CANDIDATE: ${{ inputs.candidate_run }}
         run: >-
           node tools/release/cli.mjs admit "$RELEASE_PRODUCT" "$RELEASE_VERSION"
@@ -419,10 +425,7 @@ jobs:
       contents: write
     steps:
       # The candidate's own commit supplies its release notes and manifests.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
+      - *checkout
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/${{ inputs.product }} -> target
@@ -443,7 +446,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_COMMIT: ${{ inputs.commit }}
           SIGNING_PUBLIC_PEM: ${{ vars.CANONIC_LINUX_SIGNING_PUBLIC_PEM }}
           CANONIC_MACOS_SIGNING_FINGERPRINT: ${{ vars.CANONIC_MACOS_SIGNING_FINGERPRINT }}
         run: |
