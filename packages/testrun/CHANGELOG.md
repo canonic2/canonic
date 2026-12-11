@@ -5,6 +5,8 @@
 ### Setup
 
 - Run `testrun setup` to register Testrun with your coding agents, repair the registration, or remove it with `--remove`. `testrun mcp setup` runs the same flow.
+- Use `--project <PATH>` with either setup command to set up another project without changing directories.
+- Setup refuses to register Testrun through Hub (`--agent hub`) and directly with other agents in the same install. Removing both together with `--remove` still works.
 
 ### Command and browser testing
 
