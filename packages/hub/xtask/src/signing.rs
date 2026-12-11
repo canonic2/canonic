@@ -106,6 +106,11 @@ pub fn check() -> Result<()> {
     signing_inputs(true).map(drop)
 }
 
+/// Checks that Cosign and the trusted public key are ready to verify bundles.
+pub fn check_verify() -> Result<()> {
+    signing_inputs(false).map(drop)
+}
+
 pub fn local_inputs() -> Result<(PathBuf, String)> {
     check_cosign()?;
     // For a local install, the operator supplies both trust inputs independently
@@ -199,13 +204,14 @@ pub fn sign_artifact(artifact: &Path, expected: &str) -> Result<PathBuf> {
     if !lower_hex(expected, 64) || digest(artifact)? != expected {
         return Err(format!("{name} does not match the verified SHA-256"));
     }
-    let (public_key, signing_key) = signing_inputs(true)?;
-    let signing_key = signing_key.expect("signing inputs require the key");
     let bundle = bundle_path(artifact);
     if bundle.exists() {
+        let (public_key, _) = signing_inputs(false)?;
         verify_signature(artifact, &bundle, &public_key)?;
         return Ok(bundle);
     }
+    let (public_key, signing_key) = signing_inputs(true)?;
+    let signing_key = signing_key.expect("signing inputs require the key");
     let parent = artifact
         .parent()
         .ok_or("the artifact needs a parent folder")?;

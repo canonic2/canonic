@@ -4,7 +4,8 @@ import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { hasVendorSignature, withReleaseSigning } from './signing.mjs';
+import { createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { hasVendorSignature, waitForNotarization, withReleaseSigning } from './signing.mjs';
 
 const fingerprint = 'A'.repeat(40);
 const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -220,6 +221,58 @@ test('a codesign failure reports codesign stderr and cleans up the keychain', as
   });
   assert.deepEqual(f.events.slice(-2), ['security lock-keychain', 'security delete-keychain']);
   assert.ok(f.cleaned());
+});
+
+test('submitNotarization submits without --wait and waitForNotarization polls Apple Notary API v2 with an ES256 JWT', async () => {
+  const f = fixture();
+  let submittedId;
+  await f.release(async signer => {
+    await signer.withKeychain(sign => sign('/fixture/hub'));
+    submittedId = await signer.submitNotarization('/fixture/payload');
+  });
+  assert.equal(submittedId, id);
+  assert.ok(f.cleaned());
+
+  const id2 = '11111111-2222-3333-4444-555555555555';
+  const env = {
+    CANONIC_APPLE_NOTARY_PRIVATE_KEY: appleKey,
+    CANONIC_APPLE_NOTARY_KEY_ID: variables.CANONIC_APPLE_NOTARY_KEY_ID,
+    CANONIC_APPLE_NOTARY_ISSUER_ID: variables.CANONIC_APPLE_NOTARY_ISSUER_ID,
+  };
+  const publicKey = createPublicKey(appleKey);
+  const calls = new Map();
+  let polls = 0;
+  await waitForNotarization([id, id2], {
+    env,
+    pollIntervalMs: 1,
+    wait: async () => { polls++; },
+    fetchImpl: async (url, { headers }) => {
+      assert.equal(Object.hasOwn(env, 'CANONIC_APPLE_NOTARY_PRIVATE_KEY'), false);
+      const token = headers.Authorization.replace(/^Bearer /, '');
+      const [h, p, s] = token.split('.');
+      assert.equal(cryptoVerify('sha256', Buffer.from(`${h}.${p}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(s, 'base64url')), true);
+      const header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8'));
+      const payload = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+      assert.equal(header.alg, 'ES256');
+      assert.equal(header.kid, variables.CANONIC_APPLE_NOTARY_KEY_ID);
+      assert.equal(payload.iss, variables.CANONIC_APPLE_NOTARY_ISSUER_ID);
+      assert.equal(payload.aud, 'appstoreconnect-v1');
+      const sid = url.split('/').at(-1);
+      const count = (calls.get(sid) ?? 0) + 1;
+      calls.set(sid, count);
+      const status = count >= 2 ? 'Accepted' : 'In Progress';
+      return { ok: true, status: 200, json: async () => ({ data: { id: sid, attributes: { status } } }) };
+    },
+  });
+  assert.equal(polls, 1);
+  assert.equal(calls.get(id), 2);
+  assert.equal(calls.get(id2), 2);
+
+  await assert.rejects(waitForNotarization([id], {
+    env: { ...variables, CANONIC_APPLE_NOTARY_PRIVATE_KEY: appleKey },
+    wait: async () => {},
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: { id, attributes: { status: 'Invalid' } } }) }),
+  }), /Invalid/);
 });
 
 test('only an unsigned or ad hoc vendor input is replaceable', () => {

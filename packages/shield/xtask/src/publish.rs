@@ -402,7 +402,8 @@ fn verify_macos_candidates(root: &Path, version: &str, fingerprint: &str) -> Res
             .map_err(|error| format!("Build a signed macOS candidate for {target}: {error}"))?;
         let archive = folder.join(archive_name(version, target));
         let notarization = evidence["notarizationId"].as_str().unwrap_or_default();
-        if evidence["fingerprint"] != fingerprint
+        if evidence.get("status").is_some()
+            || evidence["fingerprint"] != fingerprint
             || evidence["sha256"] != digest(&archive)?
             || !notarization.split('-').map(str::len).eq([8, 4, 4, 4, 12])
             || !notarization
@@ -658,7 +659,14 @@ fn publish_candidates(root: &Path, version: &str, commit: &str) -> Result<()> {
         println!("Verified existing release {}", release["html_url"]);
         return Ok(());
     }
-    signing::check()?;
+    if sign
+        .iter()
+        .all(|(archive, _)| signing::bundle_path(archive).exists())
+    {
+        signing::check_verify()?;
+    } else {
+        signing::check()?;
+    }
     for (archive, sha256) in &sign {
         let bundle = signing::bundle_path(archive);
         let name = file_name(&bundle);

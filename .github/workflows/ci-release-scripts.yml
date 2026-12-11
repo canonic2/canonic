@@ -1,0 +1,36 @@
+name: Release scripts CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - '.github/workflows/cd-cli-release.yml'
+      - '.github/workflows/ci-release-scripts.yml'
+      - 'release/**'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-release-scripts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Release signing script tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run signing and archive unit tests
+        run: node --test release/macos/signing.test.mjs release/macos/archive.test.mjs release/linux/sign.test.mjs

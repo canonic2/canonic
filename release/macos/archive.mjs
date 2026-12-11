@@ -3,16 +3,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configuredFingerprint, digest, verifyReleaseCode, withReleaseSigning } from './signing.mjs';
+import { configuredFingerprint, digest, verifyReleaseCode, waitForNotarization, withReleaseSigning } from './signing.mjs';
 
 function command(program, args, options) {
   return execFileSync(program, args, { encoding: 'utf8', timeout: 120_000,
     stdio: [options?.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], ...options });
 }
 
-async function candidateAt(directory, product, version, target, commit, { platform = process.platform, arch = process.arch } = {}) {
-  const native = { arm64: ['aarch64-apple-darwin', 'arm64'], x64: ['x86_64-apple-darwin', 'x86_64'] }[arch];
-  if (platform !== 'darwin' || !native || target !== native[0] || !/^[a-z][a-z0-9-]*$/.test(product) ||
+const TARGET_ARCH = {
+  'aarch64-apple-darwin': 'arm64',
+  'x86_64-apple-darwin': 'x86_64',
+};
+
+async function candidateAt(directory, product, version, target, commit, { platform = process.platform, arch = process.arch, allowCrossHost = false } = {}) {
+  const architecture = TARGET_ARCH[target];
+  const hostSupportsTarget = allowCrossHost || (platform === 'darwin' && (arch === 'arm64' || (arch === 'x64' && target === 'x86_64-apple-darwin')));
+  if (!architecture || !hostSupportsTarget || !/^[a-z][a-z0-9-]*$/.test(product) ||
       !/^[0-9][0-9a-zA-Z.+-]*$/.test(version) || !/^[a-f0-9]{40}$/.test(commit)) {
     throw new Error('Expected a native macOS candidate and its release product, version, target and source SHA.');
   }
@@ -29,11 +35,11 @@ async function candidateAt(directory, product, version, target, commit, { platfo
     throw new Error('The build candidate does not match the release input.');
   }
   const binaryPath = product === 'testrun' ? `bin/${product}` : product;
-  return { name, archive, original, checksum, candidate, binaryPath, architecture: native[1] };
+  return { name, archive, original, checksum, candidate, binaryPath, architecture };
 }
 
 export async function signArchive(directory, output, product, version, target, commit, options = {}) {
-  const { run = command, verify = verifyReleaseCode, signing = withReleaseSigning } = options;
+  const { run = command, verify = verifyReleaseCode, signing = withReleaseSigning, waitForAcceptance = true } = options;
   const { name, archive, original, checksum, candidate, binaryPath, architecture } =
     await candidateAt(directory, product, version, target, commit, options);
   const working = fs.mkdtempSync(path.join(path.dirname(path.resolve(output)), '.macos-candidate-'));
@@ -60,7 +66,7 @@ export async function signArchive(directory, output, product, version, target, c
       await signer.withKeychain(sign => sign(binary));
       manifest.binary_sha256 = await digest(binary);
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-      const notarizationId = await signer.notarize(stage);
+      const notarizationId = waitForAcceptance ? await signer.notarize(stage) : await signer.submitNotarization(stage);
       // Match the native builders' portable owner, mode and timestamp metadata.
       for (const file of [stage, ...entries.map(entry => path.join(entry.parentPath, entry.name))]) {
         const info = fs.statSync(file);
@@ -77,7 +83,10 @@ export async function signArchive(directory, output, product, version, target, c
     });
     fs.writeFileSync(path.join(working, checksum), `${sha256}  ${archive}\n`);
     fs.writeFileSync(path.join(working, 'candidate.json'), JSON.stringify({ ...candidate, sha256 }) + '\n');
-    fs.writeFileSync(path.join(working, 'macos-signing.json'), JSON.stringify({ fingerprint, notarizationId, sha256 }) + '\n');
+    const evidence = waitForAcceptance
+      ? { fingerprint, notarizationId, sha256 }
+      : { fingerprint, notarizationId, sha256, status: 'Submitted' };
+    fs.writeFileSync(path.join(working, 'macos-signing.json'), JSON.stringify(evidence) + '\n');
     const files = path.join(working, 'release-output');
     fs.mkdirSync(files);
     for (const file of [archive, checksum, 'candidate.json', 'macos-signing.json']) fs.renameSync(path.join(working, file), path.join(files, file));
@@ -145,11 +154,45 @@ export async function smokeArchive(directory, product, version, target, commit, 
   }
 }
 
+export async function finalizeNotarization(directories, product, version, commit, options = {}) {
+  const { env = process.env, wait = waitForNotarization, fingerprint = env.CANONIC_MACOS_SIGNING_FINGERPRINT } = options;
+  const expectedFingerprint = configuredFingerprint(fingerprint ?? '');
+  if (!Array.isArray(directories) || directories.length === 0) {
+    throw new Error('Expected one or more signed macOS candidate directories.');
+  }
+  const entries = [];
+  for (const directory of directories) {
+    const candidate = JSON.parse(fs.readFileSync(path.join(directory, 'candidate.json'), 'utf8'));
+    const info = await candidateAt(directory, product, version, candidate.target, commit, { allowCrossHost: true });
+    const evidencePath = path.join(directory, 'macos-signing.json');
+    const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'));
+    if (evidence.fingerprint !== expectedFingerprint || evidence.sha256 !== info.candidate.sha256 ||
+        typeof evidence.notarizationId !== 'string') {
+      throw new Error(`The signed output for ${candidate.target} does not match its signing evidence.`);
+    }
+    entries.push({ evidencePath, fingerprint: expectedFingerprint, notarizationId: evidence.notarizationId, sha256: evidence.sha256 });
+  }
+  await wait(entries.map(entry => entry.notarizationId), options);
+  for (const { evidencePath, fingerprint: fp, notarizationId, sha256 } of entries) {
+    fs.writeFileSync(evidencePath, JSON.stringify({ fingerprint: fp, notarizationId, sha256 }) + '\n');
+  }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [, , operation, directory, product, version, target, commit, operand] = process.argv;
-  const run = operation === 'sign' && operand ? signArchive(directory, operand, product, version, target, commit)
-    : operation === 'smoke' ? smokeArchive(directory, product, version, target, commit, { probe: operand })
-    : Promise.reject(new Error('Expected sign with an output directory or smoke.'));
+  const [, , operation, ...rest] = process.argv;
+  let run;
+  if ((operation === 'sign' || operation === 'sign-async') && rest.length === 6) {
+    const [directory, product, version, target, commit, output] = rest;
+    run = signArchive(directory, output, product, version, target, commit, { waitForAcceptance: operation === 'sign' });
+  } else if (operation === 'smoke' && (rest.length === 5 || rest.length === 6)) {
+    const [directory, product, version, target, commit, probe] = rest;
+    run = smokeArchive(directory, product, version, target, commit, { probe });
+  } else if (operation === 'wait-notarization' && rest.length >= 4) {
+    const [product, version, commit, ...directories] = rest;
+    run = finalizeNotarization(directories, product, version, commit);
+  } else {
+    run = Promise.reject(new Error('Expected sign, sign-async, smoke, or wait-notarization.'));
+  }
   run.catch(error => {
     console.error(error.message);
     process.exitCode = 1;

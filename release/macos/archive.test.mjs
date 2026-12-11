@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { signArchive, smokeArchive } from './archive.mjs';
+import { finalizeNotarization, signArchive, smokeArchive } from './archive.mjs';
 import { digest } from './signing.mjs';
 
 const version = '1.2.3';
@@ -44,6 +44,11 @@ async function fixture(t, product, binaryPath) {
     }),
     notarize: folder => {
       steps.push('notarize');
+      assert.equal(fs.readFileSync(path.join(folder, binaryPath), 'utf8'), 'unsigned fixture signed');
+      return notarizationId;
+    },
+    submitNotarization: folder => {
+      steps.push('submitNotarization');
       assert.equal(fs.readFileSync(path.join(folder, binaryPath), 'utf8'), 'unsigned fixture signed');
       return notarizationId;
     },
@@ -126,6 +131,25 @@ test('failure to verify packed bytes leaves the original candidate and no signin
   fs.appendFileSync(f.original, 'changed bytes');
   await assert.rejects(f.sign(), /does not match the release input/);
   assert.deepEqual(f.steps, ['sign', 'notarize']);
+});
+
+test('async signing submits without waiting and finalizeNotarization finalizes macos-signing.json off-macOS', async t => {
+  const f = await fixture(t, 'hub', 'hub');
+  await f.sign({ waitForAcceptance: false });
+  assert.deepEqual(f.steps, ['sign', 'submitNotarization', 'verify final', 'cleanup']);
+  const submitted = JSON.parse(fs.readFileSync(path.join(f.output, 'macos-signing.json'), 'utf8'));
+  assert.equal(submitted.status, 'Submitted');
+  assert.equal(submitted.notarizationId, notarizationId);
+  await f.smoke();
+
+  const waited = [];
+  await finalizeNotarization([f.output], 'hub', version, commit, {
+    fingerprint,
+    wait: async ids => { waited.push(...ids); },
+  });
+  assert.deepEqual(waited, [notarizationId]);
+  const finalized = JSON.parse(fs.readFileSync(path.join(f.output, 'macos-signing.json'), 'utf8'));
+  assert.deepEqual(finalized, { fingerprint, notarizationId, sha256: submitted.sha256 });
 });
 
 test('the credential-free smoke step rejects outputs changed by the executable', async t => {

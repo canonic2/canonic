@@ -13,96 +13,19 @@ on:
         required: true
         type: string
       publish:
-        description: Sign Linux archives and publish the verified release
+        description: Create and publish the GitHub release (signing runs on main regardless)
         default: true
         type: boolean
 
-permissions:
-  contents: read
-
-concurrency:
-  group: testrun-release-${{ inputs.version }}
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  preflight:
-    uses: ./.github/workflows/cd-preflight.yml
+  release:
+    uses: ./.github/workflows/cd-cli-release.yml
+    secrets: inherit
     permissions:
       actions: read
-      contents: read
-    with:
-      product: testrun
-      commit: ${{ inputs.commit }}
-
-  build:
-    needs: preflight
-    if: github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
-    name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
-          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc, arch: amd64 }
-          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
-    defaults:
-      run:
-        working-directory: packages/testrun
-    env:
-      RELEASE_VERSION: ${{ inputs.version }}
-      RELEASE_TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Build and verify package
-        if: runner.os != 'Windows'
-        run: cargo xtask release-build "$RELEASE_VERSION" "$RELEASE_TARGET" --output ../../release-output
-      - name: Build and verify Windows package
-        if: runner.os == 'Windows'
-        shell: powershell
-        env:
-          RELEASE_ARCH: ${{ matrix.arch }}
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $install = & $vswhere -latest -products * -property installationPath
-          if (!$install) { throw 'Visual Studio is missing on the release runner.' }
-          $devShell = Join-Path $install 'Common7\Tools\Launch-VsDevShell.ps1'
-          & $devShell -Arch $env:RELEASE_ARCH -HostArch $env:RELEASE_ARCH -SkipAutomaticLocation
-          cargo xtask release-build $env:RELEASE_VERSION $env:RELEASE_TARGET --output ..\..\release-output
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload Linux Cargo timings
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cargo-timings-testrun-${{ matrix.target }}-${{ github.run_attempt }}
-          path: ~/.cache/testrun-release/*/target/cargo-timings/cargo-timing.html
-          if-no-files-found: error
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: release-output/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: testrun-${{ matrix.target }}
-          path: release-output/*
-          if-no-files-found: error
-          compression-level: 0
-
-  build-macos:
-    needs: preflight
-    uses: ./.github/workflows/cd-macos-release.yml
-    permissions:
-      contents: read
+      contents: write
       id-token: write
       attestations: write
       artifact-metadata: write
@@ -110,45 +33,4 @@ jobs:
       product: testrun
       version: ${{ inputs.version }}
       commit: ${{ inputs.commit }}
-
-  publish:
-    needs: [build, build-macos]
-    if: inputs.publish && github.repository == 'canonic2/canonic' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
-    runs-on: ubuntu-24.04
-    environment: linux-release
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: testrun-*
-          path: release-output
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v3.1.5
-      - uses: Azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-      - name: Sign Linux archives and publish verified assets
-        working-directory: packages/testrun
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ inputs.version }}
-          AZURE_TOKEN_CREDENTIALS: AzureCLICredential
-          CANONIC_LINUX_SIGNING_KEY: ${{ secrets.CANONIC_LINUX_SIGNING_KEY }}
-          SIGNING_PUBLIC_PEM: ${{ vars.CANONIC_LINUX_SIGNING_PUBLIC_PEM }}
-          CANONIC_MACOS_SIGNING_FINGERPRINT: ${{ vars.CANONIC_MACOS_SIGNING_FINGERPRINT }}
-        run: |
-          : "${CANONIC_LINUX_SIGNING_KEY:?Set the linux-release Key Vault key reference}"
-          : "${SIGNING_PUBLIC_PEM:?Set the linux-release public signing key}"
-          export CANONIC_LINUX_SIGNING_PUBLIC_KEY="$RUNNER_TEMP/canonic-linux-release.pub"
-          printf '%s\n' "$SIGNING_PUBLIC_PEM" > "$CANONIC_LINUX_SIGNING_PUBLIC_KEY"
-          cargo xtask release "$RELEASE_VERSION" --artifacts ../../release-output --commit "$GITHUB_SHA"
+      publish: ${{ inputs.publish }}

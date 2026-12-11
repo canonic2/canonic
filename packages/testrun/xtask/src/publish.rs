@@ -323,8 +323,10 @@ fn verify_publish_job(id: u64) -> Result<()> {
 
 fn publish_succeeded(jobs: &Value) -> bool {
     jobs["jobs"].as_array().is_some_and(|jobs| {
-        jobs.iter()
-            .any(|job| job["name"] == "publish" && job["conclusion"] == "success")
+        jobs.iter().any(|job| {
+            let name = job["name"].as_str().unwrap_or_default();
+            (name == "publish" || name.ends_with(" / publish")) && job["conclusion"] == "success"
+        })
     })
 }
 
@@ -453,7 +455,8 @@ fn verify_macos_candidates(root: &Path, version: &str, fingerprint: &str) -> Res
             .map_err(|error| format!("Build a signed macOS candidate for {target}: {error}"))?;
         let archive = folder.join(archive_name(version, target));
         let notarization = evidence["notarizationId"].as_str().unwrap_or_default();
-        if evidence["fingerprint"] != fingerprint
+        if evidence.get("status").is_some()
+            || evidence["fingerprint"] != fingerprint
             || evidence["sha256"] != digest(&archive)?
             || !notarization.split('-').map(str::len).eq([8, 4, 4, 4, 12])
             || !notarization
@@ -1141,6 +1144,9 @@ mod tests {
         assert!(!publish_succeeded(&jobs("skipped")));
         assert!(!publish_succeeded(&jobs("failure")));
         assert!(publish_succeeded(&jobs("success")));
+        assert!(publish_succeeded(&json!({"jobs": [
+            {"name": "release / publish", "conclusion": "success"},
+        ]})));
     }
 
     #[test]
