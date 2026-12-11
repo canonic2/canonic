@@ -29,7 +29,7 @@ fn report_is_private_rebuildable_and_references_same_execution() {
         root,
         task,
         parent,
-        Agent::Codex,
+        Agent::CODEX,
         None,
         Evidence {
             category: Some("implementation".into()),
@@ -47,7 +47,7 @@ fn report_is_private_rebuildable_and_references_same_execution() {
         root,
         other,
         child,
-        Agent::Claude,
+        Agent::CLAUDE,
         Some(parent),
         Evidence {
             category: Some("verification".into()),
@@ -87,7 +87,7 @@ fn report_is_private_rebuildable_and_references_same_execution() {
     std::fs::remove_file(state.join("records").join(format!("{id}.index"))).unwrap();
     let mut filters = Filters {
         category: Some("verification".into()),
-        agent: Some(Agent::Claude),
+        agent: Some(Agent::CLAUDE),
         ..Filters::default()
     };
     assert_eq!(
@@ -117,7 +117,7 @@ fn report_pages_verify_each_cached_row_and_isolate_an_unreadable_record() {
             root,
             task,
             execution,
-            Agent::Codex,
+            Agent::CODEX,
             None,
             Evidence {
                 role: Some("old-role".into()),
@@ -160,7 +160,7 @@ fn report_pages_verify_each_cached_row_and_isolate_an_unreadable_record() {
         root,
         task,
         "99999999999999999999999999999999",
-        Agent::Codex,
+        Agent::CODEX,
         Some("88888888888888888888888888888888"),
         Evidence::default(),
         true,
@@ -199,7 +199,7 @@ fn a_later_report_page_rebuilds_only_the_candidate_after_its_cursor() {
             root,
             task,
             &format!("{number:032x}"),
-            Agent::Codex,
+            Agent::CODEX,
             None,
             Evidence::default(),
             false,
@@ -247,7 +247,7 @@ fn an_empty_report_page_advances_past_a_bounded_group_of_unavailable_records() {
         root,
         task,
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        Agent::Codex,
+        Agent::CODEX,
         None,
         Evidence::default(),
         false,
@@ -287,7 +287,7 @@ fn an_unwritable_sidecar_does_not_change_the_committed_outcome() {
         root,
         task,
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        Agent::Codex,
+        Agent::CODEX,
         None,
         Evidence::default(),
         false,
@@ -322,7 +322,7 @@ fn report_capacity_records_omitted_executions_on_the_parent() {
         root,
         task,
         parent,
-        Agent::Codex,
+        Agent::CODEX,
         None,
         Evidence::default(),
         false,
@@ -346,7 +346,7 @@ fn report_capacity_records_omitted_executions_on_the_parent() {
         root,
         task,
         "cccccccccccccccccccccccccccccccc",
-        Agent::Claude,
+        Agent::CLAUDE,
         Some(parent),
         Evidence::default(),
         true,
@@ -405,7 +405,7 @@ fn prune_uses_last_activity_and_leaves_an_active_report_available() {
             root,
             task,
             execution,
-            Agent::Codex,
+            Agent::CODEX,
             None,
             Evidence::default(),
             false,
@@ -454,17 +454,46 @@ fn prune_uses_last_activity_and_leaves_an_active_report_available() {
 
 #[test]
 fn report_agents_and_provider_qualified_models_round_trip() {
-    use clap::ValueEnum;
+    use clap::Parser;
+    use std::str::FromStr;
+
+    #[derive(Parser)]
+    struct ReportCli {
+        #[command(flatten)]
+        filters: Filters,
+    }
+
     let project = private_project();
     let root = project.path();
     let task = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for surface in canonic_agent_kit::SURFACES {
+        let parsed = Agent::from_str(surface.id).expect(surface.id);
+        assert_eq!(parsed.to_string(), surface.id);
+        assert_eq!(serde_json::to_value(parsed).unwrap(), json!(surface.id));
+        assert_eq!(
+            serde_json::from_value::<Agent>(json!(surface.id)).unwrap(),
+            parsed
+        );
+        let cli = ReportCli::try_parse_from(["report", "--agent", surface.id]).expect(surface.id);
+        assert_eq!(cli.filters.agent, Some(parsed));
+    }
+    assert!(Agent::from_str("unknown-agent").is_err());
+    assert!(serde_json::from_value::<Agent>(json!("unknown-agent")).is_err());
+    assert!(ReportCli::try_parse_from(["report", "--agent", "unknown-agent"]).is_err());
+
     for (index, (agent, expected_name, model)) in [
-        (Agent::Agy, "agy", "gemini-4-neon-high"),
-        (Agent::CopilotCli, "copilot-cli", "claude-sonnet-5.5"),
+        (Agent::GEMINI, "gemini", "gemini-2.5-pro"),
+        (Agent::AGY, "agy", "gemini-4-neon-high"),
+        (Agent::COPILOT_CLI, "copilot-cli", "claude-sonnet-5.5"),
         (
-            Agent::OpenCode,
+            Agent::OPENCODE,
             "opencode",
             "github-copilot/claude-haiku-4.5",
+        ),
+        (
+            Agent::from_id("cursor").unwrap(),
+            "cursor",
+            "claude-sonnet-5.5",
         ),
     ]
     .into_iter()
@@ -475,7 +504,7 @@ fn report_agents_and_provider_qualified_models_round_trip() {
             serde_json::from_value::<Agent>(json!(expected_name)).unwrap(),
             agent
         );
-        assert_eq!(Agent::from_str(expected_name, false).unwrap(), agent);
+        assert_eq!(Agent::from_str(expected_name).unwrap(), agent);
         let execution = format!("{:032x}", index + 1);
         let run = Measurement::start(
             root,

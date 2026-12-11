@@ -270,6 +270,7 @@ impl ProjectSelection {
 static ADAPTERS: &[&dyn AgentAdapter] = &[
     &codex::Codex,
     &claude::Claude,
+    &acp::GEMINI,
     &acp::AGY,
     &acp::COPILOT_CLI,
     &acp::OPENCODE,
@@ -291,7 +292,7 @@ pub(crate) fn adapter(kind: &str) -> Result<&'static dyn AgentAdapter> {
     let mut error = Error::new(
         "agent_capability",
         format!(
-            "unknown agent kind {kind}; name codex, claude, agy, copilot-cli, opencode or another agent ID Hub supports"
+            "unknown agent kind {kind}; name codex, claude, gemini, agy, copilot-cli, opencode or another agent ID Hub supports"
         ),
     );
     error.context.insert("kind".into(), kind.into());

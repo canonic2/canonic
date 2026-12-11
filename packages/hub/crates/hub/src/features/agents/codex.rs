@@ -165,7 +165,7 @@ impl AgentAdapter for Codex {
     }
 
     fn reporting_agent(&self) -> Option<crate::features::reporting::Agent> {
-        Some(crate::features::reporting::Agent::Codex)
+        Some(crate::features::reporting::Agent::CODEX)
     }
 
     #[cfg(target_os = "macos")]

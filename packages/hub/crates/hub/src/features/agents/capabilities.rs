@@ -130,7 +130,7 @@ pub(crate) fn terminal_invocation<'a>(
     }
     if let Some(model) = model {
         let flag = adapter.terminal_model_flag().or_else(|| {
-            matches!(kind, "gemini" | "qwen" | "kimi" | "cline-cli" | "kiro").then_some("--model=")
+            matches!(kind, "qwen" | "kimi" | "cline-cli" | "kiro").then_some("--model=")
         });
         let Some(flag) = flag else {
             return Err(Error::new(
@@ -145,7 +145,7 @@ pub(crate) fn terminal_invocation<'a>(
     } else {
         match kind {
             "cline-cli" | "droid" | "kiro" => PromptSyntax::PositionalAfterSeparator,
-            "gemini" | "qwen" => PromptSyntax::FlagEquals(INTERACTIVE_PROMPT),
+            "qwen" => PromptSyntax::FlagEquals(INTERACTIVE_PROMPT),
             _ => PromptSyntax::Manual,
         }
     };

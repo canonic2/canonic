@@ -33,7 +33,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 ("skill", label("Skill ID.")),
                 (
                     "agent",
-                    json!({"enum":crate::features::agents::relay_kinds(),"description":"Agent kind."}),
+                    json!({"enum":crate::features::reporting::Agent::ids().collect::<Vec<_>>(),"description":"Agent kind."}),
                 ),
                 ("model", model("Observed model.")),
                 (

@@ -1,5 +1,6 @@
-//! First-class adapters for ACP-speaking CLIs (Antigravity CLI, GitHub Copilot
-//! CLI and OpenCode): interactive terminal launch, handoff and foreground relay.
+//! First-class adapters for ACP-speaking CLIs (Gemini CLI, Antigravity CLI,
+//! GitHub Copilot CLI and OpenCode): interactive terminal launch, handoff and
+//! foreground relay.
 
 #[cfg(all(unix, any(test, target_os = "macos")))]
 use super::capabilities::PromptSyntax;
@@ -18,6 +19,18 @@ pub(super) struct AcpAdapter {
     relay: super::relay::AcpConfig,
 }
 
+pub(super) const GEMINI: AcpAdapter = AcpAdapter {
+    id: "gemini",
+    display_name: "Gemini CLI",
+    program: "gemini",
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    prompt_flag: "--prompt-interactive=",
+    client_names: &["gemini-cli", "gemini"],
+    reporting_agent: ReportingAgent::GEMINI,
+    #[cfg(target_os = "macos")]
+    relay: super::relay::AcpConfig::gemini(),
+};
+
 pub(super) const AGY: AcpAdapter = AcpAdapter {
     id: "agy",
     display_name: "Antigravity CLI",
@@ -25,7 +38,7 @@ pub(super) const AGY: AcpAdapter = AcpAdapter {
     #[cfg(all(unix, any(test, target_os = "macos")))]
     prompt_flag: "--prompt-interactive=",
     client_names: &["antigravity", "antigravity-cli", "agy"],
-    reporting_agent: ReportingAgent::Agy,
+    reporting_agent: ReportingAgent::AGY,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig::agy(),
 };
@@ -37,7 +50,7 @@ pub(super) const COPILOT_CLI: AcpAdapter = AcpAdapter {
     #[cfg(all(unix, any(test, target_os = "macos")))]
     prompt_flag: "--interactive=",
     client_names: &["copilot-cli", "github-copilot-cli"],
-    reporting_agent: ReportingAgent::CopilotCli,
+    reporting_agent: ReportingAgent::COPILOT_CLI,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig::copilot_cli(),
 };
@@ -49,7 +62,7 @@ pub(super) const OPENCODE: AcpAdapter = AcpAdapter {
     #[cfg(all(unix, any(test, target_os = "macos")))]
     prompt_flag: "--prompt=",
     client_names: &["opencode"],
-    reporting_agent: ReportingAgent::OpenCode,
+    reporting_agent: ReportingAgent::OPENCODE,
     #[cfg(target_os = "macos")]
     relay: super::relay::AcpConfig::opencode(),
 };

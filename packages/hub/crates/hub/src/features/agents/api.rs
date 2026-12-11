@@ -51,7 +51,7 @@ pub struct MessagePrompt {
 pub enum Command {
     /// Start an agent of a kind in the workspace's checkout; it starts no turn without a prompt, and a kind Hub cannot start returns a terminal launch command.
     Start {
-        /// Agent kind: codex, claude, agy, copilot-cli, opencode or another agent ID Hub supports.
+        /// Agent kind: codex, claude, gemini, agy, copilot-cli, opencode or another agent ID Hub supports.
         kind: String,
         #[command(flatten)]
         selection: Selection,

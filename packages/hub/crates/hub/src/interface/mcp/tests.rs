@@ -457,6 +457,7 @@ fn initialization_selects_the_connected_agents_handoff_without_changing_tools() 
                     }
                 }
                 "claude-code" => assert_eq!(command, ["claude"]),
+                "gemini" | "gemini-cli" => assert_eq!(command, ["gemini"]),
                 "agy" | "antigravity" | "antigravity-cli" => assert_eq!(command, ["agy"]),
                 "copilot-cli" | "github-copilot-cli" => assert_eq!(command, ["copilot"]),
                 "opencode" => assert_eq!(command, ["opencode"]),
@@ -480,6 +481,7 @@ fn initialization_selects_the_connected_agents_handoff_without_changing_tools() 
     assert!(claude.contains("-- claude"));
     assert_ne!(claude, codex);
     for (names, expected_cmd) in [
+        (&["gemini", "gemini-cli"][..], "-- gemini"),
         (&["agy", "antigravity", "antigravity-cli"][..], "-- agy"),
         (&["copilot-cli", "github-copilot-cli"][..], "-- copilot"),
         (&["opencode"][..], "-- opencode"),

@@ -1318,6 +1318,7 @@ fn kinds_hub_cannot_start_return_a_terminal_command_and_record_nothing() {
     for (kind, host) in [
         ("claude", None),
         ("gemini", None),
+        ("qwen", None),
         ("codex", None),
         ("codex", Some("unix:///tmp/codex.sock")),
     ] {
@@ -1349,7 +1350,7 @@ fn kinds_hub_cannot_start_return_a_terminal_command_and_record_nothing() {
             .agent(
                 "agent_start",
                 &Input {
-                    kind: Some("gemini".into()),
+                    kind: Some("qwen".into()),
                     model: Some("pro".into()),
                     ..fixture.input()
                 },
