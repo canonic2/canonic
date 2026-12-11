@@ -506,6 +506,11 @@ fn render(command: &PublicCommand, value: &Value) -> String {
 fn primary_result(command: &PublicCommand, value: &Value) -> String {
     match command {
         PublicCommand::Init { .. } => setup::initialized(value),
+        PublicCommand::Setup { .. }
+            if value["dry_run"] == true && value["setup_status"].is_null() =>
+        {
+            format!("{}Dry run; nothing was written.\n", review(value))
+        }
         PublicCommand::Setup { .. } => setup::project_setup(value),
         PublicCommand::Mcp(_) if value["dry_run"] == true => {
             format!("{}Dry run; nothing was written.\n", review(value))

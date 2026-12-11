@@ -2015,7 +2015,18 @@ fn reviews_list_the_codex_prefixes_a_change_adds_or_removes() {
 #[test]
 fn project_setup_fresh_mutation_requires_an_operator_terminal() {
     let root = assert_fs::TempDir::new().unwrap();
-    let result = super::project_setup(root.path(), &["claude".into()], None, true, None);
+    let agents = ["claude".into()];
+    let result = super::project_setup(
+        root.path(),
+        super::ProjectSetup {
+            agents: &agents,
+            profile: None,
+            remove: false,
+            dry_run: false,
+            json_mode: true,
+            cache_dir: None,
+        },
+    );
     assert!(matches!(
         result,
         Err(Error::Invalid(
@@ -2023,4 +2034,62 @@ fn project_setup_fresh_mutation_requires_an_operator_terminal() {
         ))
     ));
     assert!(!root.path().join(".shield").exists());
+}
+
+#[test]
+fn project_setup_dry_run_and_remove_preview_without_mutating() {
+    let preview_setup = |root: &Path, agents: &[String], remove: bool, json_mode: bool| {
+        super::project_setup(
+            root,
+            super::ProjectSetup {
+                agents,
+                profile: None,
+                remove,
+                dry_run: true,
+                json_mode,
+                cache_dir: None,
+            },
+        )
+    };
+
+    let fresh = assert_fs::TempDir::new().unwrap();
+    let claude = ["claude".into()];
+    let preview = preview_setup(fresh.path(), &claude, false, true).unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["operation"], "initialize project");
+    assert!(!fresh.path().join(".shield").exists());
+
+    assert!(matches!(
+        preview_setup(fresh.path(), &claude, true, true),
+        Err(Error::Invalid("no Shield project found; nothing to remove"))
+    ));
+
+    let (root, context) = fixture();
+    let before = meta(&context);
+    let install_preview = preview_setup(root.path(), &claude, false, false).unwrap();
+    assert_eq!(install_preview["dry_run"], true);
+    let rendered = crate::review::operator::presentation::review(&install_preview);
+    assert!(rendered.contains(".mcp.json"), "{rendered}");
+    assert_eq!(meta(&context), before);
+
+    super::configure_fixture(
+        root.path(),
+        IntegrationChoice::agent("claude"),
+        DefaultMode::DenyAsks,
+    );
+    let saved = meta(&context);
+    let unchanged_preview = preview_setup(root.path(), &claude, false, true).unwrap();
+    assert_eq!(unchanged_preview["dry_run"], true);
+    assert_eq!(unchanged_preview["setup_status"], "unchanged");
+
+    let remove_preview = preview_setup(root.path(), &claude, true, true).unwrap();
+    assert_eq!(remove_preview["dry_run"], true);
+    assert_eq!(remove_preview["agents"][0]["change"], "removed");
+    assert_eq!(meta(&context), saved);
+
+    let box_agent = ["box".into()];
+    assert!(preview_setup(root.path(), &box_agent, false, true).is_err());
+
+    assert_eq!(agents::label("copilot-cli"), "GitHub Copilot CLI");
+    assert_eq!(agents::label("opencode"), "OpenCode");
 }

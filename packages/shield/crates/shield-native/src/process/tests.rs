@@ -69,6 +69,27 @@ fn linux_proc_stat_ignores_zombies_and_handles_parentheses_in_names() {
     }
 }
 
+#[test]
+fn linux_proc_entry_gone_ignores_only_not_found_and_esrch() {
+    assert!(proc_entry_gone(&std::io::Error::from(
+        std::io::ErrorKind::NotFound
+    )));
+    assert!(proc_entry_gone(&std::io::Error::from(
+        nix::errno::Errno::ESRCH
+    )));
+    assert!(!proc_entry_gone(&std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied
+    )));
+    assert!(!proc_entry_gone(&std::io::Error::from(
+        nix::errno::Errno::EACCES
+    )));
+    let root = assert_fs::TempDir::new().expect("proc stat fixture");
+    assert_eq!(
+        read_proc_stat(&root.path().join("missing-stat")).expect("missing stat is ignored"),
+        None
+    );
+}
+
 fn request() -> policy::Request {
     let cwd = std::env::temp_dir()
         .canonicalize()

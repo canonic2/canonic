@@ -17,7 +17,7 @@ fn native_absolute(value: &Value) -> Option<&str> {
 }
 static SPEC: AgentSpec = AgentSpec {
     id: "copilot-cli",
-    label: "Copilot CLI",
+    label: "GitHub Copilot CLI",
     events: &[
         ("preToolUse", Event::Before),
         ("postToolUse", Event::Completed),
